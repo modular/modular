@@ -71,7 +71,6 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/mimo_v2_modulev3",
         "//max/python/max/pipelines/architectures/mtp_glm5_next",
         "//max/python/max/pipelines/architectures/mtp_inkling",
-        "//max/python/max/pipelines/architectures/mtp_qwen3_5",
         "//max/python/max/pipelines/architectures/qwen3_5",
     ],
     deps = [
@@ -90,7 +89,6 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/mimo_v2_modulev3",
         "//max/python/max/pipelines/architectures/mtp_glm5_next",
         "//max/python/max/pipelines/architectures/mtp_inkling",
-        "//max/python/max/pipelines/architectures/mtp_qwen3_5",
         "//max/python/max/pipelines/architectures/qwen3_5",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",
@@ -119,7 +117,8 @@ modular_py_test(
     ignore_extra_deps = ALL_ARCHITECTURES,
     deps = [
         "//max/python/max/dtype",
-        # GLM-5.3-Flash's condition asks the KDA ops for the accelerator.
+        # GLM-5.3-Flash's and Kimi K3's conditions ask the KDA ops for the
+        # accelerator.
         "//max/python/max/nn/_graph_ops",
         # The registry imports each architecture's module and adapter by name.
         "//max/python/max/pipelines/architectures",
@@ -177,6 +176,7 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/mistral_large4_modulev3",
         "//max/python/max/pipelines/architectures/mimo_v2_modulev3",
         "//max/python/max/pipelines/architectures/qwen3_5",
+        "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
     ],
     deps = [
         "//max/python/max/pipelines",
@@ -188,6 +188,7 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/mimo_v2_modulev3",
         "//max/python/max/pipelines/architectures/mistral_large4_modulev3",
         "//max/python/max/pipelines/architectures/qwen3_5",
+        "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
         "//max/python/max/pipelines/lib",
     ],
 )

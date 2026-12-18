@@ -63,10 +63,10 @@ Output stores:
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 from max.gpu.host import DeviceContext
 from qaic_max._qaic_target_info import default_qaic_accelerator
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_num_cores,
@@ -82,9 +82,10 @@ from std.utils import StaticTuple
 
 from .elemwise import _gelu_gate_up_prod_row
 from .matmul.epilogue import plain_store
-from qaic_std.sync import sync_hvx_threads
+from qaic_max.sync import sync_hvx_threads
 from .softmax.reduce import reduce_add
-from .utils import DMAOps, fmac_sf_hf
+from .utils import fmac_sf_hf
+from qaic_max.dma import DMAOps
 
 
 comptime _GEMV_NUM_COMPUTE_THREADS: Int = num_hvx_threads()

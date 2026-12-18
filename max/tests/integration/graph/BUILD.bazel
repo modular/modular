@@ -75,6 +75,7 @@ _SEPARATE_TARGET_TESTS = [
     "test_megaffn_mimo_gpu.py",
     "test_rms_norm_residual_add.py",
     "test_rowwise_reductions.py",
+    "test_rowwise_reductions_cpu.py",
     "test_rowwise_reductions_fuzz.py",
     "test_runtime_source_notes.py",
     "test_nms.py",
@@ -149,6 +150,7 @@ modular_py_test(
             "_mega_ffn_graphs.py",
             "_megaffn_mimo_graphs.py",
             "_rowwise_reduction_specs.py",
+            "_rowwise_reduction_tests.py",
             "buffer_create_init_shared.py",
             "fusion_utils.py",
             "run_time_ops.py",
@@ -177,7 +179,6 @@ modular_py_test(
     # Every case compiles its own graph, which times the file out as one shard.
     per_test_shard_count = {
         "test_horizontal_fusion.py": 4,
-        "test_mamba2_fused_inputs.py": 4,
     },
     per_test_tags = {
         "test_epilogue_fusion.py": ["postsubmit"],
@@ -189,9 +190,10 @@ modular_py_test(
     precompile_mefs = True,
     precompile_shards = {
         "test_kda_ops.py": 4,
-        "test_mamba2_fused_inputs.py": 4,
+        "test_reshape_epilogue_fusion.py": 4,
         "test_resize_linear.py": 4,
         "test_resize_nearest.py": 8,
+        "test_rowwise_concat.py": 4,
     },
     tags = [
         "gpu",
@@ -258,7 +260,7 @@ modular_py_test(
     precompile_mefs = True,
     # Manual: a numeric byte comparison across graphs, so `//...` skips it. The
     # op's numerics have their own gate in the Mojo test
-    # //Kernels/test/gpu/Moka:test_megaffn_mimo_port.mojo.test.
+    # //Kernels/moka:test_megaffn_mimo_port.mojo.test.
     tags = [
         "gpu",
         "manual",
@@ -857,24 +859,46 @@ modular_py_library(
     ],
 )
 
+modular_py_library(
+    name = "rowwise_reduction_tests",
+    testonly = True,
+    srcs = ["_rowwise_reduction_tests.py"],
+    imports = ["."],
+    deps = [
+        ":rowwise_reduction_specs",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/tests/integration/test_common:reduction_graphs",
+        requirement("numpy"),
+        requirement("pytest"),
+        requirement("torch"),
+    ],
+)
+
 # Row-wise reduction correctness tests. Each parametrization compiles one
-# symbolic-dimension graph and feeds several concrete shapes as data. The
-# compiles happen in CPU build actions (`precompile_mefs`, eight of them), so
-# the GPU worker only initializes and executes.
+# symbolic-dimension graph and feeds several concrete shapes as data.
 #
-# Needs a GPU lane: every case is parametrized over CPU and GPU, and the GPU half
-# is the priority -- the cooperative tiers, the cross-thread combine and the
-# split-K path exist only there, and a fault in them can be silent memory
-# corruption rather than a crash. The CPU half pins DeviceRef.CPU() explicitly,
-# so one target on a GPU worker executes on both devices while compiling on
-# neither. Apple is excluded because `syncwarp` there is execution-only (no
-# shared-memory fence), which the combine's shmem tree relies on.
+# `_rowwise_reduction_tests.py` attaches `cpu`/`gpu` pytest markers derived from
+# `spec.device` (enforced by `test_every_rowwise_test_has_device_marker`), and
+# the two targets below select their subsets via `-m gpu` and `-m cpu`.
+#
+# GPU cases compile in CPU build actions (`precompile_mefs`), so the GPU worker
+# only initializes and executes. Apple is excluded because `syncwarp` there is
+# execution-only (no shared-memory fence), which the combine's shmem tree relies
+# on. CPU-only cases live in `test_rowwise_reductions_cpu` below so they run on
+# CPU workers rather than duplicating compiles and execution across GPU lanes.
 modular_py_test(
     name = "test_rowwise_reductions",
     size = "large",
     srcs = [
         "conftest.py",
         "test_rowwise_reductions.py",
+    ],
+    args = [
+        "-m",
+        "gpu",
     ],
     exec_properties = {
         "test.resources:gpu-memory": "2",
@@ -885,18 +909,49 @@ modular_py_test(
     }),
     imports = ["."],
     precompile_mefs = True,
-    precompile_shards = 8,
+    precompile_shards = 12,
+    shard_count = 2,
     tags = ["gpu"],
     deps = [
-        ":rowwise_reduction_specs",
+        ":rowwise_reduction_tests",
         "//max/python/max/driver",
-        "//max/python/max/dtype",
         "//max/python/max/engine",
-        "//max/python/max/graph",
-        "//max/tests/integration/test_common:reduction_graphs",
         requirement("hypothesis"),
-        requirement("numpy"),
-        requirement("torch"),
+    ],
+)
+
+modular_py_test(
+    name = "test_rowwise_reductions_cpu",
+    size = "large",
+    srcs = [
+        "conftest.py",
+        "test_rowwise_reductions_cpu.py",
+    ],
+    args = [
+        "-m",
+        "cpu",
+    ],
+    imports = ["."],
+    shard_count = 16,
+    # Previously gated under `tags = ["gpu"]` with `//:apple_gpu` excluded, so
+    # these 95 graph-compile cases did not run on macOS or ASAN; keep those
+    # exclusions so splitting off the GPU target does not add 95 JIT compiles
+    # to the slower macOS and ASAN CI lanes. The GPU lanes were x86 hosts, so
+    # the cases never ran on Linux aarch64 either, and aarch64 CPUs reject the
+    # f16 graphs in them.
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//:asan": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }) + select({
+        "//:linux_aarch64": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":rowwise_reduction_tests",
+        "//max/python/max/driver",
+        "//max/python/max/engine",
+        requirement("hypothesis"),
     ],
 )
 

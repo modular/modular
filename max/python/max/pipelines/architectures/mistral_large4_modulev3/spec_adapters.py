@@ -56,7 +56,10 @@ from max.pipelines.speculative.block_driver import (
     DraftSampler,
 )
 from max.pipelines.speculative.driver import SequentialBatch, TensorAdapter
-from max.pipelines.speculative.spec_adapters.target_adapter import TargetAdapter
+from max.pipelines.speculative.spec_adapters.target_adapter import (
+    TargetAdapter,
+    always_takes_prefill_rows,
+)
 from max.pipelines.speculative.spec_target import Verified
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh
@@ -363,15 +366,9 @@ class DSparkMistralLarge4Proposer(TensorAdapter):
         # so the row count only needs naming as the driver's sequence count.
         #
         # The chain drafts in int32, because the Markov gather indexes with the
-        # token, but the engine's draft-token slot -- and the overlap feed that
-        # stages it -- are int64. The head is where a block leaves the drafter,
-        # so it is where the exported dtype is chosen; the steps above keep the
-        # narrow tokens they need.
-        return (
-            tokens[0]
-            .reshape([batch.num_draft_seqs, self.block_size])
-            .cast(DType.int64)
-        )
+        # token, and draft tokens leave the graph as int32, so the block is
+        # returned as it was drafted.
+        return tokens[0].reshape([batch.num_draft_seqs, self.block_size])
 
     def _write_context(
         self,
@@ -571,4 +568,8 @@ ADAPTER = TargetAdapter(
     relaxed_thinking_acceptance=False,
     # The verify scores text only, so the pairing serves no images.
     takes_vision_inputs=lambda target_config: False,
+    # A prompt chunk is one more ragged row through sparse MLA and the indexer;
+    # the drafter writes all merged rows' taps at pre-iteration lengths and
+    # attends up to each row's committed anchor (block.cache_lengths - 1).
+    verify_takes_prefill_rows=always_takes_prefill_rows,
 )

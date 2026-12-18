@@ -39,19 +39,19 @@ Both accumulate in fp32 and round once to fp16, as the generic batched matmul
 does. No unit shares data with another, so a stage needs no barrier inside.
 """
 
-from std.math import ceildiv
 from std.utils import StaticTuple
 
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ..softmax.reduce import reduce_add
-from ..utils import DMAOps, extract_word, fmac_sf_hf, splat_word_hf
+from ..utils import extract_word, fmac_sf_hf, splat_word_hf
+from qaic_max.dma import DMAOps
 from .common import NUM_COMPUTE_THREADS
 
 comptime F16Ptr = Pointer[Float16, MutUnsafeAnyOrigin]
@@ -202,7 +202,7 @@ def absorb_q_body[
             base,
             0,
         )
-        var handle = DMAOps.submit_2d(
+        var handle = DMAOps.submit_2d_unsafe(
             UInt32(tid),
             head_rows.unsafe_bitcast[UInt8](),
             bufs[0],
@@ -221,7 +221,7 @@ def absorb_q_body[
         for c in range(chunks):
             var next: UInt32 = 0
             if c + 1 < chunks:
-                next = DMAOps.submit_2d(
+                next = DMAOps.submit_2d_unsafe(
                     UInt32(tid),
                     head_rows.unsafe_offset(
                         (c + 1) * _Q_CHUNK_ROWS * latent

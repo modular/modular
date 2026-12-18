@@ -90,17 +90,7 @@ _FLUX2_ARCH_NAMES = {
     "Flux2Pipeline_ModuleV3",
     "Flux2KleinPipeline",
 }
-QWEN_IMAGE_ARCH_NAMES = {
-    "QwenImagePipeline",
-    "QwenImageEditPipeline",
-    "QwenImageEditPlusPipeline",
-}
-QWEN_IMAGE_EDIT_ARCH_NAMES = {
-    "QwenImageEditPipeline",
-    "QwenImageEditPlusPipeline",
-}
-QWEN_DEFAULT_GUIDANCE_SCALE = 1.0
-QWEN_DEFAULT_TRUE_CFG_SCALE = 4.0
+QWEN_IMAGE_ARCH_NAMES = {"QwenImagePipeline"}
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -177,19 +167,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--guidance-scale",
         type=float,
         default=None,
-        help=(
-            "Guidance scale for classifier-free guidance. "
-            "If omitted, defaults to 1.0 for QwenImage family and 3.5 otherwise."
-        ),
+        help="Guidance scale for classifier-free guidance. If omitted, "
+        "defaults to 3.5.",
     )
     parser.add_argument(
         "--true-cfg-scale",
         type=float,
         default=None,
         help=(
-            "True classifier-free guidance scale. "
-            "If omitted, defaults to 4.0 for QwenImage family when negative prompt is provided, "
-            "and 1.0 otherwise."
+            "True classifier-free guidance scale. If omitted, defaults to 1.0."
         ),
     )
     parser.add_argument(
@@ -585,19 +571,13 @@ async def generate_image(args: argparse.Namespace) -> None:
             if uri is not None:
                 input_image_data_uris.append(uri)
 
-    is_qwen_image_edit_family = arch.name in QWEN_IMAGE_EDIT_ARCH_NAMES
     guidance_scale = args.guidance_scale
     if guidance_scale is None:
-        guidance_scale = (
-            QWEN_DEFAULT_GUIDANCE_SCALE if is_qwen_image_edit_family else 3.5
-        )
+        guidance_scale = 3.5
 
     true_cfg_scale = args.true_cfg_scale
     if true_cfg_scale is None:
-        if is_qwen_image_edit_family and args.negative_prompt is not None:
-            true_cfg_scale = QWEN_DEFAULT_TRUE_CFG_SCALE
-        else:
-            true_cfg_scale = 1.0
+        true_cfg_scale = 1.0
 
     # Create request with structured message if images are provided
     if input_image_data_uris:

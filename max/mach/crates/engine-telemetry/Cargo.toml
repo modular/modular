@@ -1,0 +1,62 @@
+[package]
+name = "engine-telemetry"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+publish = false
+description = "Shared observability setup for the engine binaries: tracing-subscriber init, with a seam for an OTLP export layer."
+autotests = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+# Takes a CPU profile, and the SIGPROF sampler it arms samples every thread of
+# the process, so the other tests' threads would land in its capture.
+[[test]]
+name = "digest_endpoint_test"
+path = "tests/digest_endpoint_test.rs"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"
+
+[dependencies]
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+opentelemetry = { version = "0.33.1", features = ["metrics", "trace"] }
+opentelemetry-otlp = { version = "0.33.1", features = ["grpc-tonic"], optional = true }
+opentelemetry-prometheus = "0.33.1"
+opentelemetry_sdk = "0.33.1"
+pprof = { version = "0.15.0", default-features = false, features = ["cpp", "framehop-unwinder"] }
+prometheus = "0.14"
+serde = { version = "1", features = ["derive"] }
+serde_json = { workspace = true }
+tokio = { version = "1", features = ["net", "rt"] }
+tonic = "0.14.6"
+tracing.workspace = true
+tracing-opentelemetry = { version = "0.34.0", optional = true }
+tracing-subscriber = { workspace = true, default-features = true, features = ["env-filter", "json"] }
+
+[dev-dependencies]
+prometheus = "0.14"
+tokio = { version = "1", features = ["io-util", "macros", "rt-multi-thread"] }
+
+[features]
+default = []
+# Vendor-neutral OTLP export (traces + metrics) plus the tracing->OTel span
+# bridge. Works with any OTLP receiver (OTel Collector, Datadog agent, Jaeger,
+# Tempo, ...), not just Datadog.
+otel = [
+    "dep:opentelemetry-otlp",
+    "dep:tracing-opentelemetry",
+]

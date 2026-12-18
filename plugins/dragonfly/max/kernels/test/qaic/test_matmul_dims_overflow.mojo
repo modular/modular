@@ -150,7 +150,7 @@ def _launch_generic[
     NC: Int,
     num_cores: Int,
 ) raises:
-    """Launch MATMUL_GENERIC_KIND directly (bypassing the host shape dispatch)
+    """Launches MATMUL_GENERIC_KIND directly (bypassing the host shape dispatch)
     with EXPLICIT (MC, KC, NC), so b_packed True/False run the SAME leaf and
     differ only in the B tile DMA. `has_epilogue=True` fuses a `bias[col]` add
     (the fused-projection path). The caller-packed read (b_packed=True) draws B

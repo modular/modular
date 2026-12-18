@@ -51,19 +51,27 @@ is involved.
 from std.math import ceildiv, gcd
 from std.sys import size_of
 from max.gpu.host import DeviceContext, Dim
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_get_base_vtcm_addr,
     qshim_udma_wait,
 )
 from qaic_max.sync import sync_threads
-from qaic_std.target import npu_core_idx, npu_num_cores, npu_thread_idx
-from qaic_max.target import NPU_ALL_THREADS
+from qaic_max.target import (
+    npu_core_idx,
+    npu_num_cores,
+    npu_thread_idx,
+    NPU_ALL_THREADS,
+)
 
 from .ffn_io import FFN_DMA_TID
-from .ffn_vector import FFN_NUM_LANES
+from .ffn_vector import (
+    FFN_NUM_LANES,
+    _ffn_combine_rm,
+    _ffn_combine_rm_sliced,
+)
 
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES
-from .ffn_vector import _ffn_combine_rm, _ffn_combine_rm_sliced
+from ..utils import DRAGONFLY_NUM_CORES
+from qaic_max.dma import DMAOps
 from .ffn_vtcm import FFN_OFFSET0_PAD, FFN_VTCM_BUDGET
 
 
@@ -181,7 +189,7 @@ def _ffn_combine_issue_gather[
     hidden: Int,
     plane_bytes: Int = 0,
 ) -> UInt32:
-    """Gather the partial rows of tokens `[tok0, tok0 + n)` into `dst` in
+    """Gathers the partial rows of tokens `[tok0, tok0 + n)` into `dst` in
     token-major order: slot `i` of the tile (`i = (t - tok0) * TOP_K + k`)
     receives partials row `restore[tok0 * TOP_K + i]`. The `n * TOP_K`
     indices are first DMAed to `idx` and waited (the only wait here; the
@@ -439,7 +447,7 @@ def ffn_combine_dispatch[
     num_tokens: Int,
     hidden: Int,
 ) raises:
-    """Build and enqueue `ffn_combine_kernel`.
+    """Builds and enqueues `ffn_combine_kernel`.
 
     `partials` is the expert-sorted row-major `[num_tokens * TOP_K, hidden]`
     buffer described in the module docstring, `restore_token_order` its

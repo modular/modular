@@ -257,13 +257,14 @@ def _layer_ep(
     )
 
     init = init_graph(config)
+    init_model = session.load(init.trace(*init.input_types()))
     log2phy, logcnt = (
         [Buffer.from_numpy(table).to(d) for d in devices]
         for table in _identity_placement(config)
     )
     exchange = start(
         config,
-        session.load(init.trace(*init.input_types())),
+        init_model,
         eplb=(log2phy, logcnt) if config.eplb_enabled else None,
     )
     layer_idx = [

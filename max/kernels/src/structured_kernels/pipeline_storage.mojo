@@ -115,8 +115,8 @@ from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from layout.tma_async import SharedMemBarrier
 from layout.tensor_core_async import tile_layout_k_major_typed
 
-# SMemArray for barriers (non-tile arrays), SMemPtr for barrier pointers
-from .smem_types import SMemArray, SMemPtr
+# SMemArray for barriers (non-tile arrays)
+from .smem_types import SMemArray
 
 # TileTensor-based tile arrays for input and output tiles
 from .tile_types import (
@@ -127,11 +127,8 @@ from .tile_types import (
     internal_sf_k_major,
 )
 
-# Import variadic types for SMemTileArray parameters
-
-comptime MbarPtr = SMemPtr[SharedMemBarrier]
-
 from .pipeline import ProducerConsumerPipeline
+from .pipeline_backend import MbarPtr
 
 
 # =============================================================================

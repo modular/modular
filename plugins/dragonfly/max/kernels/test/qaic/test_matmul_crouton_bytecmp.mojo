@@ -32,7 +32,7 @@ from max.gpu.host import Dim
 
 from qaic_max import DeviceContext  # extend DeviceContext
 
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMX_ALIGNMENT,
     QAicHMXDims,
     hmx_crouton_dims_from_flat,
@@ -43,9 +43,11 @@ from builtin_kernels.qaic.tile.hmx_crouton import (
     hmx_rm_matmul_lhs_to_crouton_16b,
 )
 from qaic_max.sync import sync_threads
-from qaic_std.target import npu_thread_idx
-from qaic_max.target import NPU_ALL_THREADS
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.target import (
+    npu_thread_idx,
+    NPU_ALL_THREADS,
+)
+from qaic_max.vtcm import VTCMAllocator
 
 from builtin_kernels.qaic.matmul.matmul_universal_impl import (
     NUM_HVX,

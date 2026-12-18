@@ -362,13 +362,13 @@ trait SwiGLUOutput(DevicePassable, TrivialRegisterPassable):
         """
         ...
 
-    def input_scale(self, active_expert_idx: Int) -> Float32:
-        """Read per-active-expert input scale (`tensor_sf` in ep_comm).
+    def input_scale(self, expert_id: Int) -> Float32:
+        """Read per-expert input scale (`tensor_sf` in ep_comm).
         Unused for MXFP8 (gated out by the kernel).
 
         Args:
-            active_expert_idx: Index into the per-active-expert input
-                scales array.
+            expert_id: Expert id of the group, the index into the
+                per-expert input scales array.
         """
         ...
 
@@ -448,7 +448,7 @@ struct NullSwiGLUOutput[
         pass
 
     @inline(.always)
-    def input_scale(self, active_expert_idx: Int) -> Float32:
+    def input_scale(self, expert_id: Int) -> Float32:
         return Float32(0.0)
 
     @inline(.always)
@@ -576,8 +576,8 @@ struct RealSwiGLUOutput[
         self.c_swiglu_scales_ptr.unsafe_store(linear_idx, sf)
 
     @inline(.always)
-    def input_scale(self, active_expert_idx: Int) -> Float32:
-        return self.c_input_scales_ptr[active_expert_idx]
+    def input_scale(self, expert_id: Int) -> Float32:
+        return self.c_input_scales_ptr[expert_id]
 
     @inline(.always)
     def pad_sf_zero_block(
@@ -1543,11 +1543,16 @@ struct Grouped1D1DMatmulKernel[
         var sched_expert_ids = smem.sched_expert_ids()
         var sched_expert_scales = smem.sched_expert_scales()
 
+        # Offsets do not decrease, so a skipped group that ends where the
+        # last group starts has only empty groups after it.
         var si: UInt32 = 0
+        var last_start: UInt32 = 0
         if use_group_cache:
             si = sched_group_offsets[Int(grp)]
+            last_start = sched_group_offsets[num_active_experts - 1]
         else:
             si = a_offsets[Int(grp)][0]
+            last_start = a_offsets[num_active_experts - 1][0]
 
         var found = False
         var s_m: UInt32 = 0
@@ -1570,6 +1575,8 @@ struct Grouped1D1DMatmulKernel[
             var gs = ei - si
             if eid < 0 or gs <= 0:
                 grp += 1
+                if ei == last_start:
+                    grp = max(grp, UInt32(num_active_experts - 1))
                 si = ei
                 continue
             var mb = ceildiv(gs, _cta_m)
@@ -3246,6 +3253,7 @@ struct Grouped1D1DMatmulKernel[
         m_start: UInt32,
         expert_scale: Float32,
         active_expert_idx: UInt32,
+        expert_id: Int32,
         a_scale_offsets: Self.AScaleOffsetsTile,
         swiglu_out: Self.SwiGLUOutputT,
         trace_buf: Self.TraceBufT,
@@ -3355,7 +3363,7 @@ struct Grouped1D1DMatmulKernel[
         comptime if is_mxfp8:
             tensor_sf = Float32(1.0)
         else:
-            tensor_sf = swiglu_out.input_scale(Int(active_expert_idx))
+            tensor_sf = swiglu_out.input_scale(Int(expert_id))
         # Fold recip(6.0) and recip(448.0) at comptime so the per-iter
         # SF math emits a mul, not rcp.approx, on the cooperative
         # critical path (4 epilogue warps = 1 warp/scheduler).
@@ -4581,6 +4589,7 @@ struct Grouped1D1DMatmulKernel[
                 work_ctx.m_start(),
                 work_ctx.expert_scale,
                 work_ctx.group_idx(),
+                work_ctx.expert_id(),
                 a_scale_offsets,
                 swiglu_out,
                 trace_buf,

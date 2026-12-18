@@ -40,20 +40,22 @@ from qaic_max.host.qaic import (
 )
 
 from qaic_max.sync import sync_threads
-from qaic_max.target import compile_info_npu, thread_mask
-from qaic_std.target import (
+from qaic_max.target import (
+    compile_info_npu,
+    thread_mask,
     dma_thread_id,
     hmx_thread_id,
     npu_thread_idx,
     num_hvx_threads,
 )
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_get_base_vtcm_addr,
     qshim_linear_udma_submit,
     qshim_udma_wait,
     QShimUdmaDescCommonAttrs,
+    to_aic_jit_ptr,
 )
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMXMatmulDims,
     hmx_flat_dims_yd,
     hmx_crouton_matmul_16b,
@@ -165,18 +167,18 @@ def hmx_matmul_kernel[
         var at2 = QShimUdmaDescCommonAttrs(order_and_reserved=0)
         var h1 = qshim_linear_udma_submit(
             thread_id,
-            a_ptr,
+            to_aic_jit_ptr(a_ptr),
             UInt32(lhs_bytes),
-            lhs_vtcm,
+            to_aic_jit_ptr(lhs_vtcm),
             Pointer(to=at1),
             True,
             Pointer(to=st1),
         )
         var h2 = qshim_linear_udma_submit(
             thread_id,
-            b_ptr,
+            to_aic_jit_ptr(b_ptr),
             UInt32(rhs_bytes),
-            rhs_vtcm,
+            to_aic_jit_ptr(rhs_vtcm),
             Pointer(to=at2),
             True,
             Pointer(to=st2),
@@ -232,9 +234,9 @@ def hmx_matmul_kernel[
         var at_out = QShimUdmaDescCommonAttrs(order_and_reserved=0)
         var h_out = qshim_linear_udma_submit(
             thread_id,
-            out_vtcm,
+            to_aic_jit_ptr(out_vtcm),
             UInt32(out_bytes),
-            c_ptr,
+            to_aic_jit_ptr(c_ptr),
             Pointer(to=at_out),
             True,
             Pointer(to=st_out),
@@ -251,7 +253,7 @@ def hmx_matmul_kernel[
 def alloc_dev_16b(
     ctx: DeviceContext, jit_device: QAicDevice, n_elems: Int
 ) raises -> QAicBuf:
-    """Allocate a read-write device DDR buffer holding `n_elems` 16-bit values.
+    """Allocates a read-write device DDR buffer holding `n_elems` 16-bit values.
 
     Args:
         ctx: The QAIC DeviceContext.
@@ -275,7 +277,8 @@ def alloc_dev_16b(
 def alloc_dev_fp16(
     ctx: DeviceContext, jit_device: QAicDevice, n_elems: Int
 ) raises -> QAicBuf:
-    """Allocate a read-write device DDR buffer holding `n_elems` FP16 values."""
+    """Allocates a read-write device DDR buffer holding `n_elems` FP16
+    values."""
     return alloc_dev_16b(ctx, jit_device, n_elems)
 
 
@@ -313,7 +316,7 @@ def run_hmx_matmul(
     k: Int,
     n: Int,
 ) raises:
-    """Run `C = A * B` on device, blocking until the kernel completes.
+    """Runs `C = A * B` on device, blocking until the kernel completes.
 
     `a_buf`/`b_buf` must already hold the row-major FP16 inputs (`[m, k]` and
     `[k, n]`); `c_buf` receives the row-major FP16 output (`[m, n]`). Dimensions

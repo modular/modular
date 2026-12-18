@@ -28,7 +28,7 @@ from std.testing import TestSuite, assert_true, assert_almost_equal
 
 from qaic_max import DeviceContext  # extend DeviceContext
 
-from qaic_std.algorithm_backend import (
+from qaic_max.algorithm_backend import (
     _stencil_1d_impl_npu as stencil_1d_npu,
     _stencil_2d_impl_npu as stencil_2d_npu,
 )

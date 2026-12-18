@@ -42,11 +42,13 @@ protected:
     if (device.isError()) {
       GTEST_SKIP() << "GPU not available, skipping GPU memory manager tests";
     }
-#if MODULAR_MACOS
-    // GEX-2567: Inside MetalDeviceContext::get(id), useMemoryManager = false
-    GTEST_SKIP()
-        << "MemoryManager not used in MacOS, skipping GPU memory manager tests";
-#endif
+    // Metal turns the manager on only with `metal_memory_manager`. Elsewhere
+    // it is on by default, so a disabled manager there is a failure.
+    if ((*device)->api() == Device::metalAPI &&
+        !DeviceContextInternal::memoryManager(**device).isEnabled()) {
+      GTEST_SKIP() << "Device memory manager is disabled, skipping GPU memory "
+                      "manager tests";
+    }
   }
 
   ErrorOr<DeviceRef> createTestDevice() {

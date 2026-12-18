@@ -35,10 +35,10 @@ from max.pipelines.speculative import proposers, spec_adapters
 PREFILL_ROW_PAIRS = {
     ("BeamForCausalLM_ModuleV3", "dflash2"),
     ("Gemma4ForConditionalGeneration", "mtp"),
+    ("Gemma4ForConditionalGeneration_ModuleV3", "mtp"),
     ("Gemma4UnifiedForConditionalGeneration", "mtp"),
-    ("Qwen3_5ForCausalLM", "mtp"),
+    ("Gemma4UnifiedForConditionalGeneration_ModuleV3", "mtp"),
     ("Qwen3_5ForCausalLM", "dflash2"),
-    ("Qwen3_5ForConditionalGeneration", "mtp"),
     ("Qwen3_5ForConditionalGeneration", "dflash2"),
     ("Qwen3_5ForCausalLM_ModuleV3", "mtp"),
     ("Qwen3_5ForCausalLM_ModuleV3", "dflash2"),
@@ -47,10 +47,18 @@ PREFILL_ROW_PAIRS = {
     ("DeepseekV41ForCausalLM", "dspark"),
     ("DeepseekV41ForCausalLM", "dfly"),
     ("GlmMoeDsaForCausalLM", "mtp"),
+    ("MistralLarge4ForConditionalGeneration_ModuleV3", "dspark"),
     ("NemotronHForCausalLM_ModuleV3", "dspark"),
     ("MiMoV2ForCausalLM", "dflash"),
     ("LagunaForCausalLM_ModuleV3", "dflash"),
     ("HYV4VLForConditionalGeneration_ModuleV3", "dfly"),
+    ("HYV4FlashForConditionalGeneration_ModuleV3", "dfly"),
+    ("LlamaForCausalLM", "eagle"),
+    ("KimiK25ForConditionalGeneration", "dflash"),
+    ("InklingForConditionalGeneration", "mtp"),
+    ("Inkling2ForConditionalGeneration_ModuleV3", "dspark"),
+    ("KimiK3ForConditionalGeneration_ModuleV3", "dspark"),
+    ("KimiK31ForConditionalGeneration_ModuleV3", "dspark"),
 }
 
 # The pairings whose engine replays a cached prompt row's boundary token,
@@ -71,9 +79,23 @@ def _target_config() -> Any:
         linear_head_dim=128,
         linear_lower_bound=-5.0,
         state_pool_dtype=DType.float32,
+        # Kimi K3's KDA layers.
+        model=SimpleNamespace(kda_head_dim=128, kda_gate_lower_bound=-5.0),
+        recurrent_state_dtype=DType.float32,
     )
 
 
+@pytest.fixture
+def on_gfx950(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pins the accelerator to gfx950, where Kimi K3's KDA layers commit a
+    prompt row on the chunk pipeline."""
+    monkeypatch.setattr(kimi_delta, "accelerator_api", lambda: "hip")
+    monkeypatch.setattr(
+        kimi_delta, "accelerator_architecture_name", lambda: "gfx950"
+    )
+
+
+@pytest.mark.usefixtures("on_gfx950")
 def test_the_declared_pairings_take_prefill_rows() -> None:
     for arch, method in sorted(PREFILL_ROW_PAIRS):
         assert spec_adapters.verify_takes_prefill_rows(
@@ -88,12 +110,10 @@ def test_the_declared_pairings_replay_a_successor() -> None:
         )
 
 
+@pytest.mark.usefixtures("on_gfx950")
 def test_the_engine_registry_pairs_all_declare_prefill_rows() -> None:
     """Every mixed-verify pairing the registry serves declares a prefill
     row."""
-    # The trunk adapter declares no fact at this base; MAX's layout-blind
-    # pairing flag is a separate divergence, tracked.
-    exempt = {("DeepseekV41ForCausalLM", "dspark")}
     register_all_models()
     for arch in PIPELINE_REGISTRY.all_architectures():
         if not arch.supports_spec_decode_mixed_batches:
@@ -106,8 +126,6 @@ def test_the_engine_registry_pairs_all_declare_prefill_rows() -> None:
             if method in proposers.BLOCK_METHODS
         }
         for method in methods:
-            if (arch.name, method) in exempt:
-                continue
             assert spec_adapters.verify_takes_prefill_rows(
                 arch.name, method, _target_config()
             ), (
@@ -116,6 +134,7 @@ def test_the_engine_registry_pairs_all_declare_prefill_rows() -> None:
             )
 
 
+@pytest.mark.usefixtures("on_gfx950")
 def test_every_other_pairing_leaves_prefill_rows_out() -> None:
     """No pairing outside the table declares a prefill row."""
     register_all_models()
@@ -149,6 +168,7 @@ def _registered_pairs() -> set[tuple[str, str]]:
             set(arch.checkpoint_drafts)
             | set(arch.draft_architectures)
             | set(arch.spec_decode_graph_names)
+            | set(spec_adapters.served_spec_methods(arch.name))
         ):
             if method in proposers.SEQUENTIAL_METHODS | proposers.BLOCK_METHODS:
                 pairs.add((arch.name, method))
@@ -156,15 +176,21 @@ def _registered_pairs() -> set[tuple[str, str]]:
     return pairs
 
 
-@pytest.mark.parametrize("dp", [1, 4])
-def test_the_data_parallel_degree_decides_prefill_rows(dp: int) -> None:
-    """Only the data-parallel (DEP) layout declares a prefill row."""
+@pytest.mark.parametrize("dp", [1, 4, 8])
+@pytest.mark.parametrize("method", ["dspark", "dfly"])
+def test_deepseek_v41_takes_prefill_rows_at_every_layout(
+    dp: int, method: str
+) -> None:
+    """Both of its methods commit a prompt row on the trunk verify."""
     config = SimpleNamespace(
         decode_context_parallel_degree=1, data_parallel_degree=dp
     )
-    assert spec_adapters.verify_takes_prefill_rows(
-        "DeepseekV41ForCausalLM", "dspark", config
-    ) is (dp > 1)
+    assert (
+        spec_adapters.verify_takes_prefill_rows(
+            "DeepseekV41ForCausalLM", method, config
+        )
+        is True
+    )
 
 
 @pytest.mark.parametrize("dp", [1, 4])
@@ -184,9 +210,9 @@ def test_a_glm_dcp_target_takes_prefill_rows(dcp: int, dp: int) -> None:
     [
         (8, -5.0, DType.float32, True, True),
         (4, -5.0, DType.float32, True, True),
-        (2, -5.0, DType.float32, True, False),
+        (2, -5.0, DType.float32, True, True),
         # Data parallelism: every head on one device.
-        (1, -5.0, DType.float32, True, False),
+        (1, -5.0, DType.float32, True, True),
         (8, -5.0, DType.float32, False, False),
         # The K-group verify, the only one with a mixed branch, serves the
         # bounded gate over a float32 pool only.
@@ -202,8 +228,8 @@ def test_glm_5_3_flash_takes_prefill_rows_where_the_sm100_prefill_runs(
     tcgen05: bool,
     takes: bool,
 ) -> None:
-    """Its KDA layers commit a prompt row on the SM100 prefill, which is built
-    for 8 and 16 heads a device: TP8 and TP4 of 64 heads, on tcgen05."""
+    """Its KDA layers commit a prompt row on the SM100 prefill at every head
+    count a device runs: TP8, TP4, TP2 and DP of 64 heads, on tcgen05."""
     monkeypatch.setattr(kimi_delta, "accelerator_api", lambda: "cuda")
     monkeypatch.setattr(kimi_delta, "has_blackwell_tcgen05", lambda: tcgen05)
     config = SimpleNamespace(
@@ -218,4 +244,48 @@ def test_glm_5_3_flash_takes_prefill_rows_where_the_sm100_prefill_runs(
             "Glm5NextForConditionalGeneration_ModuleV3", "mtp", config
         )
         is takes
+    )
+
+
+@pytest.mark.parametrize(
+    "arch",
+    [
+        "KimiK3ForConditionalGeneration_ModuleV3",
+        "KimiK31ForConditionalGeneration_ModuleV3",
+    ],
+)
+@pytest.mark.parametrize(
+    ("api", "gpu", "lower_bound", "pool_dtype", "takes"),
+    [
+        ("hip", "gfx950", -5.0, DType.float32, True),
+        # The chunk pipeline takes a float32 pool and the bounded gate only.
+        ("hip", "gfx950", -5.0, DType.bfloat16, False),
+        ("hip", "gfx950", None, DType.float32, False),
+        ("hip", "gfx942", -5.0, DType.float32, False),
+        ("cuda", "sm_100a", -5.0, DType.float32, False),
+    ],
+)
+def test_kimi_k3_takes_prefill_rows_where_the_gfx950_chunk_pipeline_runs(
+    monkeypatch: pytest.MonkeyPatch,
+    arch: str,
+    api: str,
+    gpu: str,
+    lower_bound: float | None,
+    pool_dtype: DType,
+    takes: bool,
+) -> None:
+    """Its KDA layers commit a prompt row on the gfx950 chunk pipeline alone;
+    elsewhere a mixed step raises, so the export declares no prompt rows."""
+    monkeypatch.setattr(kimi_delta, "accelerator_api", lambda: api)
+    monkeypatch.setattr(
+        kimi_delta, "accelerator_architecture_name", lambda: gpu
+    )
+    config = SimpleNamespace(
+        model=SimpleNamespace(
+            kda_head_dim=128, kda_gate_lower_bound=lower_bound
+        ),
+        recurrent_state_dtype=pool_dtype,
+    )
+    assert (
+        spec_adapters.verify_takes_prefill_rows(arch, "dspark", config) is takes
     )

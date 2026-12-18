@@ -216,8 +216,8 @@ static bool fillsLeafStorage(const LLVMDataLayout &dl, Type type) {
 /// scalar can, because dropConflictingLeafTypes() removes the type of a leaf
 /// that another member overlaps, so only values of `type` write its bytes. An
 /// array or a vector can if its elements can and fill their storage. LLVM can
-/// pack the elements in fewer bytes than KGEN gives them, such as
-/// `vector<8 x i1>` in one byte.
+/// pack the elements of a vector in fewer bytes than the elements use as
+/// scalars, such as `vector<8 x i1>` in one byte.
 static bool isUsableLeafType(const LLVMDataLayout &dl, Type type) {
   if (auto arrayType = dyn_cast<LLVM::LLVMArrayType>(type)) {
     return isUsableLeafType(dl, arrayType.getElementType()) &&
@@ -247,11 +247,9 @@ static void appendLeaves(const LLVMDataLayout &dl, Type type,
                  });
 }
 
-/// Bytes the union's payload must span: the widest member, measured in KGEN's
-/// data layout where it knows the type and LLVM's otherwise (MOCO-4689). A
-/// simd<N, bool> is N bytes to KGEN but converts to vector<N x i1>, which LLVM
-/// allocates in ceil(N/8). Types outside KGEN's layout interface, such as f80,
-/// are sized by LLVM alone.
+/// Returns the number of bytes the union's payload spans: the widest member,
+/// measured in KGEN's data layout where it knows the type and in LLVM's
+/// otherwise, such as for f80.
 static int64_t getPayloadSize(const LLVMDataLayout &dl, TargetInfoAttr target,
                               ArrayRef<Member> members) {
   int64_t payloadSize = 0;
@@ -455,8 +453,8 @@ static LLVM::LLVMStructType getTypedStruct(const LLVMDataLayout &dl,
     }
   }
 
-  // LLVM must not add tail padding. The next KGEN field, such as an enum tag,
-  // can start at `extent`.
+  // The LLVM struct must have the union's size, so LLVM must not add tail
+  // padding.
   if (extent % getFieldsAlign(dl, fields) != 0)
     return {};
   return LLVM::LLVMStructType::getLiteral(ctx, fields);
@@ -477,7 +475,7 @@ static Type getUntaggedType(const POPToLLVMTypeConverter &tc,
   SmallVector<Member> members;
   for (TypedAttr member : list.getValues()) {
     Type memberType = ParamType::get(member);
-    Type llvmType = tc.convertType(memberType);
+    Type llvmType = tc.convertMemoryType(memberType);
     if (!llvmType)
       return {};
     types.push_back(memberType);
@@ -711,14 +709,14 @@ POPToLLVMTypeConverter::POPToLLVMTypeConverter(TargetInfoAttr target)
     Type i8Type = IntegerType::get(&getContext(), 8);
 
     for (auto [logicalIdx, kgenType] : llvm::enumerate(*elementTypes)) {
-      Type llvmType = convertType(kgenType);
+      Type llvmType = convertMemoryType(kgenType);
       if (!llvmType)
         return {};
 
       // Get the size from KGEN type (respects @align decorator).
-      std::optional<int64_t> kgenAllocSize =
+      std::optional<int64_t> kgenFieldSize =
           getStructFieldSize(getTarget(), kgenType);
-      if (!kgenAllocSize)
+      if (!kgenFieldSize)
         return {};
 
       int64_t llvmNaturalAlign = getTypeABIAlign(llvmType);
@@ -744,10 +742,7 @@ POPToLLVMTypeConverter::POPToLLVMTypeConverter(TargetInfoAttr target)
       assert((inserted || it->second == (int64_t)llvmTypes.size()) &&
              "inconsistent field index mapping for struct type");
       llvmTypes.push_back(llvmType);
-
-      // Advance by the KGEN field size. For an untagged union, the field size
-      // does not include tail padding, so the next field can use those bytes.
-      offset = kgenOffset + *kgenAllocSize;
+      offset = kgenOffset + *kgenFieldSize;
     }
 
     auto llvmStructType =
@@ -772,8 +767,8 @@ POPToLLVMTypeConverter::POPToLLVMTypeConverter(TargetInfoAttr target)
     return llvmStructType;
   });
 
-  // An untagged union value or struct field gets the union's size, without
-  // tail padding. convertAllocationType() adds the tail padding.
+  // The value type of an untagged union has the union's size.
+  // convertAllocationType() pads it to the allocation size.
   addConversion([this](UntaggedUnionType type) -> std::optional<Type> {
     auto size = type.getTypeSize(getTarget());
     if (!size)
@@ -816,7 +811,7 @@ POPToLLVMTypeConverter::POPToLLVMTypeConverter(TargetInfoAttr target)
     SmallVector<UnionStorage::Member> members;
     members.reserve(unionType.getNumTypes());
     for (Type memberType : unionType.getTypes()) {
-      Type llvmType = convertType(memberType);
+      Type llvmType = convertMemoryType(memberType);
       if (!llvmType)
         return {};
       members.push_back({memberType, llvmType});
@@ -875,10 +870,25 @@ bool POPToLLVMTypeConverter::canBeNoUndef(Type type) const {
                       [this](Type field) { return canBeNoUndef(field); });
 }
 
+/// Return true if `type` is a bool scalar, such as `Bool`.
+static bool isScalarBool(Type type) {
+  auto simd = dyn_cast<SIMDType>(type);
+  if (!simd || !simd.isScalar())
+    return false;
+  std::optional<KGENDType> dtype = simd.getResolvedDType();
+  return dtype && dtype->isBool();
+}
+
+Type POPToLLVMTypeConverter::convertMemoryType(Type type) const {
+  if (isScalarBool(type))
+    return IntegerType::get(&getContext(), 8);
+  return convertType(type);
+}
+
 Type POPToLLVMTypeConverter::convertAllocationType(Type type) const {
-  // Only an untagged union has a value type that is smaller than its
-  // allocation. Other types use the same type in an allocation.
-  Type compact = convertType(type);
+  // Only an untagged union has a memory type that is smaller than its
+  // allocation.
+  Type compact = convertMemoryType(type);
   if (!compact || !isa<UntaggedUnionType>(type))
     return compact;
   // Return a null type if the allocation size is not known, or if it is
@@ -892,33 +902,103 @@ Type POPToLLVMTypeConverter::convertAllocationType(Type type) const {
   if (compactSize == *allocSize)
     return compact;
   // Field 0 holds the value and field 1 holds the tail padding.
-  // convertToMemoryValue() and convertFromMemoryValue() use field 0.
+  // convertToAllocationValue() and convertFromAllocationValue() use field 0.
   Type padding = LLVM::LLVMArrayType::get(IntegerType::get(&getContext(), 8),
                                           *allocSize - compactSize);
   return LLVM::LLVMStructType::getLiteral(&getContext(), {compact, padding});
 }
 
+LLVM::LLVMStructType
+POPToLLVMTypeConverter::convertFieldValuesType(StructType type) const {
+  std::optional<SmallVector<Type>> fieldTypes = type.getElementTypes();
+  if (!fieldTypes)
+    return {};
+  SmallVector<Type> llvmTypes;
+  for (Type fieldType : *fieldTypes) {
+    Type llvmType = convertType(fieldType);
+    if (!llvmType)
+      return {};
+    llvmTypes.push_back(llvmType);
+  }
+  return LLVM::LLVMStructType::getLiteral(&getContext(), llvmTypes);
+}
+
 Value POPToLLVMTypeConverter::convertToMemoryValue(OpBuilder &b, Location loc,
                                                    Value value,
-                                                   Type memoryType) const {
-  if (value.getType() == memoryType)
+                                                   Type kgenType) const {
+  assert(value.getType() == convertType(kgenType) &&
+         "value must have the value type of the KGEN type");
+  if (!isScalarBool(kgenType))
     return value;
-  Value storage = LLVM::UndefOp::create(b, loc, memoryType);
-  return LLVM::InsertValueOp::create(b, loc, storage, value, int64_t(0));
+  return LLVM::ZExtOp::create(b, loc, convertMemoryType(kgenType), value);
 }
 
 Value POPToLLVMTypeConverter::convertFromMemoryValue(OpBuilder &b, Location loc,
                                                      Value value,
-                                                     Type valueType) const {
+                                                     Type kgenType) const {
+  assert(value.getType() == convertMemoryType(kgenType) &&
+         "value must have the memory type of the KGEN type");
+  if (!isScalarBool(kgenType))
+    return value;
+  // A valid bool in memory is 0 or 1.
+  auto trunc = LLVM::TruncOp::create(b, loc, convertType(kgenType), value);
+  trunc.setOverflowFlags(LLVM::IntegerOverflowFlags::nuw);
+  return trunc;
+}
+
+LLVM::ConstantRangeAttr
+POPToLLVMTypeConverter::getMemoryRange(Type type) const {
+  if (!isScalarBool(type))
+    return {};
+  return LLVM::ConstantRangeAttr::get(&getContext(), APInt(8, 0), APInt(8, 2));
+}
+
+Value POPToLLVMTypeConverter::convertToAllocationValue(OpBuilder &b,
+                                                       Location loc,
+                                                       Value value,
+                                                       Type kgenType) const {
+  Value memoryValue = convertToMemoryValue(b, loc, value, kgenType);
+  Type allocationType = convertAllocationType(kgenType);
+  if (memoryValue.getType() == allocationType)
+    return memoryValue;
+  Value storage = LLVM::UndefOp::create(b, loc, allocationType);
+  return LLVM::InsertValueOp::create(b, loc, storage, memoryValue, int64_t(0));
+}
+
+Value POPToLLVMTypeConverter::convertFromAllocationValue(OpBuilder &b,
+                                                         Location loc,
+                                                         Value value,
+                                                         Type kgenType) const {
+  assert(value.getType() == convertAllocationType(kgenType) &&
+         "value must have the allocation type of the KGEN type");
+  if (value.getType() != convertMemoryType(kgenType))
+    value = LLVM::ExtractValueOp::create(b, loc, value, int64_t(0));
+  return convertFromMemoryValue(b, loc, value, kgenType);
+}
+
+Value POPToLLVMTypeConverter::convertFromFieldValues(OpBuilder &b, Location loc,
+                                                     Value value,
+                                                     StructType type) const {
+  assert(value.getType() == convertFieldValuesType(type) &&
+         "value must be a struct of the field values of the KGEN type");
+  Type valueType = convertType(type);
   if (value.getType() == valueType)
     return value;
-  return LLVM::ExtractValueOp::create(b, loc, value, int64_t(0));
+  Value result = LLVM::UndefOp::create(b, loc, valueType);
+  for (auto [index, fieldType] : llvm::enumerate(*type.getElementTypes())) {
+    Value field = LLVM::ExtractValueOp::create(b, loc, value,
+                                               static_cast<int64_t>(index));
+    field = convertToMemoryValue(b, loc, field, fieldType);
+    result = LLVM::InsertValueOp::create(b, loc, result, field,
+                                         getRemappedFieldIndex(type, index));
+  }
+  return result;
 }
 
 /// Return true if `type` is an untagged union, or if a struct field, an array
 /// element or a `pop.union` member of `type` contains one. A struct whose field
 /// types are not known yet does not count.
-static bool containsUntaggedUnionStorage(Type type) {
+[[maybe_unused]] static bool containsUntaggedUnionStorage(Type type) {
   if (isa<UntaggedUnionType>(type))
     return true;
   if (auto structure = dyn_cast<StructType>(type)) {
@@ -936,17 +1016,13 @@ unsigned KGEN::getAlignment(const POPToLLVMTypeConverter *tc,
                             PointerType ptrType, TypedAttr alignmentAttr) {
   if (alignmentAttr)
     return cast<IntegerAttr>(alignmentAttr).getInt();
+  // The LLVM type of the pointee can be less aligned than its KGEN type.
   Type elementType = ptrType.getElementType();
-  if (containsUntaggedUnionStorage(elementType)) {
-    auto alignment =
-        DataLayoutInterface::getTypeABIAlign(tc->getTarget(), elementType);
-    assert(alignment &&
-           "lowered untagged union storage must have known alignment");
-    return alignment.value();
-  }
-  // TODO(MOCO-5651): For a pop.union, this is the alignment of its LLVM
-  // storage struct, which can be less than the union's alignment. Use the KGEN
-  // alignment, as for untagged unions.
+  if (std::optional<int64_t> alignment =
+          DataLayoutInterface::getTypeABIAlign(tc->getTarget(), elementType))
+    return *alignment;
+  assert(!containsUntaggedUnionStorage(elementType) &&
+         "lowered untagged union storage must have known alignment");
   return tc->getTypeABIAlign(tc->convertType(elementType));
 }
 
@@ -1616,7 +1692,9 @@ collectUntaggedUnionFragments(
     auto value = convertParameterToLLVM(b, tc, imc, scope, fragment);
     if (value.isError())
       return value.takeError();
-    fragments.emplace_back(offset, *value);
+    fragments.emplace_back(
+        offset,
+        tc.convertToMemoryValue(b, b.getLoc(), *value, fragment.getType()));
     offset += *fragmentSize;
   }
   if (offset != *size)
@@ -1686,17 +1764,19 @@ ErrorOr<Value> KGEN::convertParameterToLLVM(
         LLVM::DereferenceableAttr{});
   }
 
-  // Store the value to a stack allocation of its allocation type.
+  // Store the value in its memory type to a stack allocation of its allocation
+  // type.
   if (auto store = dyn_cast<StoreToMemAttr>(attr)) {
     ErrorOr<Value> loweredValue =
         convertParameterToLLVM(b, tc, imc, scope, store.getValue());
     if (loweredValue.isError())
       return loweredValue;
-    auto value = loweredValue.get();
     Type kgenType = store.getValue().getType();
     Type allocationType = tc.convertAllocationType(kgenType);
     if (!allocationType)
       return Error("cannot lower stored constant allocation type");
+    Value value =
+        tc.convertToMemoryValue(b, b.getLoc(), loweredValue.get(), kgenType);
     unsigned align = getAlignment(&tc, cast<PointerType>(attr.getType()), {});
     Value ptr = LLVM::AllocaOp::create(
         b, tc.convertType(attr.getType()), allocationType,
@@ -1737,15 +1817,15 @@ ErrorOr<Value> KGEN::convertParameterToLLVM(
     Type type = tc.convertType(arrayAttr.getType());
     if (!type)
       return Error("cannot lower array constant with unknown type");
+    Type elementType = arrayAttr.getType().getElementType();
     Value aggregate = LLVM::UndefOp::create(b, type);
     for (auto [idx, value] : llvm::enumerate(arrayAttr.getValues())) {
       ErrorOr<Value> loweredValue =
           convertParameterToLLVM(b, tc, imc, scope, value);
       if (loweredValue.isError())
         return loweredValue;
-      auto elementType = cast<LLVM::LLVMArrayType>(type).getElementType();
-      Value element = tc.convertToMemoryValue(b, b.getLoc(), loweredValue.get(),
-                                              elementType);
+      Value element = tc.convertToAllocationValue(
+          b, b.getLoc(), loweredValue.get(), elementType);
       aggregate = LLVM::InsertValueOp::create(b, aggregate, element, idx);
     }
     return aggregate;
@@ -1765,8 +1845,9 @@ ErrorOr<Value> KGEN::convertParameterToLLVM(
         return loweredValue;
       // Use remapped field index to account for alignment padding.
       int64_t llvmIdx = tc.getRemappedFieldIndex(kgenStructType, logicalIdx);
-      aggregate = LLVM::InsertValueOp::create(b, aggregate, loweredValue.get(),
-                                              llvmIdx);
+      Value field = tc.convertToMemoryValue(b, b.getLoc(), loweredValue.get(),
+                                            value.getType());
+      aggregate = LLVM::InsertValueOp::create(b, aggregate, field, llvmIdx);
     }
     return aggregate;
   }
@@ -1900,7 +1981,8 @@ static ErrorOrSuccess collectGlobalConstantFields(
     auto value = convertParameterToLLVM(b, tc, &imc, &scope, attr);
     if (value.isError())
       return value.takeError();
-    fields.emplace_back(base, *value);
+    fields.emplace_back(
+        base, tc.convertToMemoryValue(b, b.getLoc(), *value, attr.getType()));
     return success();
   }
 

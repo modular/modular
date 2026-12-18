@@ -31,7 +31,7 @@ struct M_driver_dragonfly_qshmem_comm;
 constexpr uint32_t kDeviceBufferAlign = 256;
 
 // Dragonfly has no host-visible device VA, so every device allocation is
-// assigned a synthetic address range from a process-wide registry. Callers do
+// assigned a synthetic address range from its context's registry. Callers do
 // pointer arithmetic on these addresses, so any address inside a live
 // allocation resolves back to its buffer and offset (see
 // `M_driver_memory_wrap`).
@@ -71,7 +71,7 @@ struct M_driver_memory {
   // Unregisters the live buffers `comm` allocated and returns them, for the
   // caller to free. Their handles still free safely, but free nothing.
   static std::vector<QAicBuf *>
-  dropQshmem(M_driver_dragonfly_qshmem_comm *comm);
+  dropQshmem(M_driver_context_t ctx, M_driver_dragonfly_qshmem_comm *comm);
 
   static M_driver_status_t destroy(M_driver_context_t ctx,
                                    M_driver_memory_t mem);

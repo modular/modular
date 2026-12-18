@@ -131,6 +131,7 @@ M_DRIVER_HAL_SYMBOL(tensor_map, tensor_map_encode_im2col)
 M_DRIVER_HAL_GROUP(peer_access, 0)
 M_DRIVER_HAL_SYMBOL(peer_access, device_can_access_peer)
 M_DRIVER_HAL_SYMBOL(peer_access, context_enable_peer_access)
+M_DRIVER_HAL_SYMBOL(peer_access, device_peer_property)
 
 // M_driver_flag.h. The reset and address groups each need `completion_flag`.
 M_DRIVER_HAL_GROUP(completion_flag, 0)
@@ -140,6 +141,7 @@ M_DRIVER_HAL_SYMBOL(completion_flag, flag_signal)
 M_DRIVER_HAL_SYMBOL(completion_flag, flag_load)
 M_DRIVER_HAL_SYMBOL(completion_flag, flag_conditions)
 M_DRIVER_HAL_SYMBOL(completion_flag, queue_wait_flag)
+M_DRIVER_HAL_SYMBOL(completion_flag, queue_signal_flag)
 M_DRIVER_HAL_GROUP(completion_flag_reset, 0)
 M_DRIVER_HAL_SYMBOL(completion_flag_reset, flag_reset)
 M_DRIVER_HAL_GROUP(completion_flag_address, 0)
@@ -169,6 +171,14 @@ M_DRIVER_HAL_SYMBOL(vmm, memory_physical_release)
 M_DRIVER_HAL_SYMBOL(vmm, memory_map)
 M_DRIVER_HAL_SYMBOL(vmm, memory_unmap)
 M_DRIVER_HAL_SYMBOL(vmm, memory_set_access)
+
+// M_driver_allocation_range.h
+M_DRIVER_HAL_GROUP(allocation_range, 0)
+M_DRIVER_HAL_SYMBOL(allocation_range, memory_bytes_to_allocation_end)
+
+// M_driver_dmabuf.h
+M_DRIVER_HAL_GROUP(dmabuf_export, 0)
+M_DRIVER_HAL_SYMBOL(dmabuf_export, memory_export_dmabuf)
 
 #undef M_DRIVER_HAL_GROUP
 #undef M_DRIVER_HAL_SYMBOL

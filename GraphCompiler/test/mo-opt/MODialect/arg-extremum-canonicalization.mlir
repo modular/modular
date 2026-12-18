@@ -29,14 +29,7 @@ mo.graph @argMaxUnitAxisParametric<M>(%x: !mo.tensor<[M, 1], f32>) -> !mo.tensor
   mo.output %i : !mo.tensor<[M, 1], si64>
 }
 
-// An unknown dimension, and a longer axis, are left alone.
-// CHECK-LABEL: mo.graph @argMaxUnitAxisUnknown
-// CHECK:       mo.reduce.arg_max
-mo.graph @argMaxUnitAxisUnknown(%x: !mo.tensor<[?, 1], f32>) -> !mo.tensor<[?, 1], si64> {
-  %i = mo.reduce.arg_max(%x) [axis = 1] : (!mo.tensor<[?, 1], f32>) -> !mo.tensor<[?, 1], si64>
-  mo.output %i : !mo.tensor<[?, 1], si64>
-}
-
+// A longer axis is left alone.
 // CHECK-LABEL: mo.graph @argMaxLongAxis
 // CHECK:       mo.reduce.arg_max
 mo.graph @argMaxLongAxis(%x: !mo.tensor<[4, 2], f32>) -> !mo.tensor<[4, 1], si64> {

@@ -242,6 +242,12 @@ TEST(WrapHostMemoryTest, RejectsBadRanges) {
   EXPECT_ERR_MSG(ctx->wrapHostMemory(nullptr, hostPageSize()),
                  "pointer is null");
   EXPECT_ERR_MSG(ctx->wrapHostMemory(mapping.data(), 0), "byteSize is zero");
+  EXPECT_ERR(ctx->wrapHostMemory(mapping.data(), hostPageSize(),
+                                 static_cast<HostRegisterFlags>(UINT32_MAX)));
+  if (MODULAR_HAL_DEVICE_CONTEXT || ctx->device().api() == Device::metalAPI)
+    EXPECT_ERR_MSG(ctx->wrapHostMemory(mapping.data(), hostPageSize(),
+                                       HostRegisterFlags::IoMemory),
+                   "not supported");
 
   // Metal aliases whole pages.
   if (ctx->device().api() == Device::metalAPI) {

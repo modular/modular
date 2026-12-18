@@ -93,8 +93,8 @@ from std.memory import bitcast
 from std.utils import StaticTuple
 from std.utils.numerics import FPUtils
 
-from qaic_std.backend import _is_qaic
-from qaic_std.target import HVX_VECTOR_SIZE, npu_thread_idx
+from qaic_max.backend import _is_qaic
+from qaic_max.target import HVX_VECTOR_SIZE, npu_thread_idx
 
 from .mxfp6 import (
     E8M0_EXPONENT_BIAS,

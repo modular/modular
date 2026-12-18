@@ -21,14 +21,21 @@ group ready, so a per-device op or a graph blob never has to build one.
 
 import extensibility
 from extensibility import Input, Output, Tensor, TensorTuple, TileTensorable
+from max._driver.max_license.device_context_dispatch.backend_selection import (
+    HAL_DEVICE_CONTEXT,
+)
 from max.gpu.host import DeviceContextArray
 
+from qaic_max import NPUExecutionConfiguration
 from qaic_max.host.qshmem import qshmem_enabled
+from qaic_max.target import npu_thread_idx
 
 from ._device import DRAGONFLY
 from .allreduce import FORCE_QCCL_ALLREDUCE
 from .qccl_comms import (
     _HIER_MAX_GROUP,
+    _check_collective_group,
+    _collective_group_base,
     _collective_group_stride,
     _hier_forced,
     _hier_group_size,
@@ -36,10 +43,15 @@ from .qccl_comms import (
 )
 from .qshmem_allreduce import (
     QshmemEpConfig,
+    _AR_DATA_BUF_BYTES,
+    _AR_SIGNAL_BUF_BYTES,
+    _AR_TCM_BUF_BYTES,
     _ar_require_pow2,
     _ar_require_ranks,
     _ep_write_rank,
+    _qshmem_check_not_retired,
     _qshmem_ep_require,
+    _qshmem_ready_set,
     _qshmem_set_for_rank,
 )
 
@@ -275,4 +287,154 @@ struct DragonflyCollectivesSetup:
                 .unsafe_mut_cast[True](),
                 i,
                 dev_ctxs[i],
+            )
+
+
+comptime _REGION_WORDS = 6
+"""Words in one device's `distributed.dragonfly.qshmem.regions` output:
+DATA, SIGNAL and TCM, each an address and a size in bytes."""
+
+
+def _write_regions_kernel(
+    words: Pointer[Int64, MutUnsafeAnyOrigin],
+    data: Int64,
+    signal: Int64,
+    tcm: Int64,
+):
+    if Int(npu_thread_idx()) == 0:
+        words.unsafe_offset(0)[] = data
+        words.unsafe_offset(1)[] = Int64(_AR_DATA_BUF_BYTES)
+        words.unsafe_offset(2)[] = signal
+        words.unsafe_offset(3)[] = Int64(_AR_SIGNAL_BUF_BYTES)
+        words.unsafe_offset(4)[] = tcm
+        words.unsafe_offset(5)[] = Int64(_AR_TCM_BUF_BYTES)
+
+
+# Multi-device for the same reasons as the setup op: one placement input per
+# device keeps it out of model init, and its results must reach a graph output.
+@extensibility.register("distributed.dragonfly.qshmem.regions", DRAGONFLY)
+struct DragonflyQshmemRegions:
+    """Returns each rank's DATA, SIGNAL and TCM regions of the process-wide
+    qshmem group over every device, for a model to pass as graph inputs to an
+    op that reads them, such as `dragonfly.allreduce.sum`.
+
+    Run it after `distributed.dragonfly.collectives.setup`, with the setup's
+    `my_rank` outputs as its `placement` inputs so the data dependency orders
+    the two. It builds and resets nothing. The regions are the group's own, so
+    an op that reads them shares the group's call counters with the host
+    collectives.
+
+    The group is hidden process-global state: setup stores it in a runtime
+    global keyed by the group's size and first device, and this op and every
+    later graph's collectives find it by that key. Nothing in a graph's
+    signature says it depends on that state, so a graph that runs before
+    setup fails at run time.
+
+    TODO(DRIV-814): Own the group in the driver plugin, so its lifetime and
+    lookup are explicit.
+    TODO(GEX-4723): Supply the regions from compiler-managed collective
+    state, which replaces this op and the startup graph that runs it.
+    """
+
+    @staticmethod
+    def execute[
+        Outs: TypeList[Trait=Output & Tensor, ...],
+        Ins: TypeList[Trait=Input & Tensor, ...],
+        //,
+    ](
+        regions: TensorTuple[*Outs],
+        placement: TensorTuple[*Ins],
+        dev_ctxs: DeviceContextArray,
+    ) raises:
+        """Writes each rank's regions.
+
+        Parameters:
+            Outs: The `regions` tensor types.
+            Ins: The `placement` tensor types.
+
+        Args:
+            regions: One `int64[6]` per device, set to that rank's DATA,
+                SIGNAL and TCM address and size in bytes, in that order.
+                `regions[i]` must live on `placement[i]`'s device.
+            placement: One tensor per device, in rank order; only where it
+                lives is read.
+            dev_ctxs: The participating devices, in rank order.
+
+        Raises:
+            If the devices are not one contiguous qshmem group that
+            `distributed.dragonfly.collectives.setup` built, or a later group
+            took over its SIGNAL level.
+        """
+        comptime assert HAL_DEVICE_CONTEXT, (
+            "distributed.dragonfly.qshmem.regions: qshmem regions are named by"
+            " address only under the HAL"
+        )
+        comptime num_devices = len(Outs)
+        comptime assert len(Ins) == num_devices, (
+            "distributed.dragonfly.qshmem.regions: one placement input per"
+            " regions output"
+        )
+        comptime assert dev_ctxs.length == num_devices, (
+            "distributed.dragonfly.qshmem.regions: placement inputs must be on"
+            " distinct devices"
+        )
+        comptime assert num_devices >= 2, "a qshmem group needs two ranks"
+        comptime for i in range(num_devices):
+            comptime assert (
+                Outs[i].dtype == DType.int64
+            ), "unexpected regions dtype"
+            if Int(regions[i].shape().product()) < _REGION_WORDS:
+                raise Error(
+                    (
+                        "distributed.dragonfly.qshmem.regions: each regions"
+                        " output needs "
+                    ),
+                    _REGION_WORDS,
+                    " elements",
+                )
+
+        # A rank finds its group by the device of rank 0, which it derives
+        # assuming a contiguous run; on spaced devices that names another
+        # group.
+        _check_collective_group[num_devices](
+            dev_ctxs, "distributed.dragonfly.qshmem.regions"
+        )
+        comptime for i in range(num_devices):
+            var ctx = dev_ctxs[i]
+            if not qshmem_enabled(ctx):
+                raise Error(
+                    "distributed.dragonfly.qshmem.regions: the collectives use"
+                    " QCCL, not qshmem"
+                )
+            # Look the group up only: building one needs every rank at once,
+            # and this op visits the ranks one after another.
+            guard case .some(set) = _qshmem_ready_set(
+                UInt32(num_devices), _collective_group_base(ctx, UInt32(i))
+            ) else:
+                raise Error(
+                    (
+                        "distributed.dragonfly.qshmem.regions: no flat qshmem"
+                        " group of "
+                    ),
+                    num_devices,
+                    " contiguous devices exists. Run",
+                    " distributed.dragonfly.collectives.setup first, without",
+                    " QAIC_HIER_COLLECTIVES or FORCE_QCCL_ALLREDUCE, which",
+                    " make it build two-level groups or none",
+                )
+            _qshmem_check_not_retired(set)
+            comptime assert conforms_to(type_of(regions[i]), TileTensorable)
+            # On the device's queue, so the write is ordered with the graph.
+            var compiled = ctx.compile_function[_write_regions_kernel]()
+            ctx.enqueue_function(
+                NPUExecutionConfiguration(num_threads=1),
+                compiled,
+                regions[i]
+                .to_tile_tensor[DType.int64]()
+                .as_unsafe_any_origin()
+                .unsafe_ptr()
+                .unsafe_mut_cast[True](),
+                Int64(Int(set[].data_bufs[i])),
+                Int64(Int(set[].signal_bufs[i])),
+                Int64(Int(set[].tcm_bufs[i])),
             )

@@ -187,7 +187,7 @@ def grouped_matmul_1d2d_blockwise_fp8[
     ](ctx, a_scales)
 
     var grid_dim = (
-        B200.sm_count,
+        B200.gpu_info().sm_count,
         1,
         1,
     )

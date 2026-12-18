@@ -21,7 +21,7 @@ modular_py_library(
     testonly = True,
     srcs = [
         "eval_runner.py",
-        "lm_eval_with_finish_reasons.py",
+        "lm_eval_wrapper.py",
     ],
     data = glob([
         "tasks/**",
@@ -207,5 +207,9 @@ modular_py_test(
 modular_py_test(
     name = "test_eval_metrics",
     srcs = ["test_eval_metrics.py"],
-    deps = [":eval_runner"],
+    deps = [
+        ":eval_runner",
+        requirement("lm-eval"),
+        requirement("pillow"),
+    ],
 )

@@ -19,7 +19,7 @@ from collections import OrderedDict
 from max import tree
 from max._artifact.vision import VisionMetadata
 from max.nn import Module
-from max.nn.legacy.image_preprocess import image_preprocess_input_types
+from max.nn.image_preprocess import image_preprocess_input_types
 from max.pipelines.architectures.muse_glimmer.modules import (
     image_processor,
     muse_glimmer_vision_metadata,

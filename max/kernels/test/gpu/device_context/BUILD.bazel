@@ -5,6 +5,7 @@ package(default_visibility = ["//max:consumers"])
 
 exports_files([
     "test_buffer_copy_to_cross_device.mojo",
+    "test_completion_flag.mojo",
     "test_cuda_module.mojo",
     "test_enqueue_function_closure_encode.mojo",
     "test_hip_stream.mojo",
@@ -93,9 +94,9 @@ mojo_test(
         "//conditions:default": [":vec_add_cubin_sm80"],
     }),
     env = select({
-        "//:b200_gpu": {"CUBIN_PATH": "$(location :vec_add_cubin_sm100)"},
-        "//:h100_gpu": {"CUBIN_PATH": "$(location :vec_add_cubin_sm90)"},
-        "//conditions:default": {"CUBIN_PATH": "$(location :vec_add_cubin_sm80)"},
+        "//:b200_gpu": {"CUBIN_PATH": "$(execpath :vec_add_cubin_sm100)"},
+        "//:h100_gpu": {"CUBIN_PATH": "$(execpath :vec_add_cubin_sm90)"},
+        "//conditions:default": {"CUBIN_PATH": "$(execpath :vec_add_cubin_sm80)"},
     }),
     tags = ["gpu"],
     target_compatible_with = [

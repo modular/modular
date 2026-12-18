@@ -17,7 +17,6 @@ from qaic_max import DeviceContext  # extend DeviceContext
 from qaic_max.host._qaic_profiling import (
     qaic_start_profiling,
     qaic_stop_profiling,
-    qaic_is_profiling_active,
     QAIC_PROFILING_INFERENCE_TRACE_TYPE,
 )
 from qaic_max.host.qaic import (
@@ -35,14 +34,14 @@ from qaic_max.host.qaic import (
     QAIC_COPY_FROM_DEVICE,
 )
 
-from qaic_std.target import (
+from qaic_max.target import (
     AicJitEntryPointConfig,
     AicJitPointerArray,
     npu_get_buffer,
+    compile_info_npu,
 )
-from qaic_max.target import compile_info_npu
 
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_get_base_vtcm_addr,
     qshim_get_vtcm_size,
     qshim_linear_udma_submit,
@@ -53,9 +52,10 @@ from qaic_std.qshim import (
     #   QShim2DUdmaDescAttrs,
     QSHIM_QUERY_HMX_THREAD_ID,
     QSHIM_QUERY_NUM_CORES,
+    to_aic_jit_ptr,
 )
 
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMXMatmulDims,
     hmx_crouton_dims_from_flat,
     hmx_flat_dims_yd,
@@ -174,16 +174,16 @@ struct DMAOps:
         var status: UInt32 = _STATUS_OK
         return qshim_linear_udma_submit(
             thread_id,
-            src,
+            to_aic_jit_ptr(src),
             size,
-            dst,
+            to_aic_jit_ptr(dst),
             Pointer(to=attrs),
             require_handle,
             Pointer(to=status),
         )
 
     # a 2d submit but implemented using linear submits,
-    # This is a fallback impl for submit_2d
+    # This is a fallback impl for submit_2d_unsafe
     @staticmethod
     @inline(.always)
     def _custom_submits_2d(
@@ -227,7 +227,7 @@ struct DMAOps:
 
     # build the compact 2d descriptor and issue the native submit...
     @staticmethod
-    def submit_2d(
+    def submit_2d_unsafe(
         thread_id: UInt32,
         src: Pointer[UInt8, MutAnyOrigin],
         dst: Pointer[UInt8, MutAnyOrigin],
@@ -289,7 +289,7 @@ def nsp_2d_udma_submit(
         and src_stride <= UINT16_MAX_U32
         and height <= UINT16_MAX_U32
     ):
-        return DMAOps.submit_2d(
+        return DMAOps.submit_2d_unsafe(
             thread_id,
             src_ptr,
             dst_ptr,
@@ -356,7 +356,7 @@ def nsp_2d_udma_submit(
         var order: UInt32 = 0
         if last_iter:
             order = 1
-        dma_handle = DMAOps.submit_2d(
+        dma_handle = DMAOps.submit_2d_unsafe(
             thread_id,
             src_row,
             dst_row,
@@ -1231,12 +1231,12 @@ def main() raises:
         print("Step 3: Emitting asm and llvm ir...")
     var asm = compile_info[
         multinsp_multithreaded_matmul_hmx_hf,
-        emission_kind="asm",
+        emission_kind=.asm,
         target=default_qaic_accelerator(),
     ]()
     var llvm = compile_info[
         multinsp_multithreaded_matmul_hmx_hf,
-        emission_kind="llvm",
+        emission_kind=.llvm,
         target=default_qaic_accelerator(),
     ]()
 

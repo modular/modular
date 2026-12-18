@@ -142,9 +142,7 @@ def post_norm_residual_test[
         comptime for g in range(ngpus):
             lamport_allreduce_post_norm_residual_rmsnorm(
                 g,
-                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
-                    act[g].unsafe_ptr()
-                ),
+                TileTensor(act[g], row_major(M, K)),
                 TileTensor(residual[g], row_major(M, K)),
                 TileTensor(joined[g], row_major(M, K)),
                 rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
@@ -214,7 +212,7 @@ def wide_row_test(
     with assert_raises(contains="cols too large"):
         lamport_allreduce_post_norm_residual_rmsnorm(
             0,
-            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](act.unsafe_ptr()),
+            TileTensor(act, row_major(1, K)),
             TileTensor(residual, row_major(1, K)),
             TileTensor(joined, row_major(1, K)),
             rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](

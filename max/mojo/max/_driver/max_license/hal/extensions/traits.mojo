@@ -11,30 +11,33 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.builtin.rebind import downcast
 from std.sys.info import CompilationTarget
 from std.collections import OptionalReg
-from std.ffi import OwnedDLHandle
-from std.memory import MutOpaquePointer
 
 from ..buffer import Buffer
 from ..plugin import RawDriver
 from ..plugins import (
     ContextHandle,
-    DeviceHandle,
-    FlagHandle,
     FunctionHandle,
     HALPluginConstructable,
+    HALSymbolGroup,
+    OptionalGroup,
+    OptionalGroupSlot,
 )
 from ..status import STATUS_INVALID_ARG, STATUS_UNKNOWN_SYMBOL, HALError
-from .completion_flag import (
-    CompletionFlagAddressV1,
-    CompletionFlagResetV1,
-    CompletionFlagV1,
-    FlagConditionSet,
-)
-from .occupancy import OccupancyV1
-from .tensor_map import TensorMapV1
-from .host_register import HostRegisterV1
+from .completion_flag import FlagConditionSet
+
+
+enum GroupState(Equatable, ImplicitlyCopyable):
+    """The state of an optional group for one loaded plugin."""
+
+    case unlisted
+    """The target's extension set does not list the group."""
+    case absent
+    """The set lists the group and the plugin does not export it."""
+    case loaded
+    """The plugin exports the group."""
 
 
 trait HALExtensions(Deinitable, HALPluginConstructable, Movable):
@@ -45,90 +48,178 @@ trait HALExtensions(Deinitable, HALPluginConstructable, Movable):
     via the `comptime extensions` member on `MaxPluginHooks`, and each
     `Device` holds one behind its `extensions()` accessor.
 
-    A capability is a `Supports<Name>V<N>` trait; the vendor set holds its
-    symbols as a `RawPluginComponent` field resolved in `__init__`. Callers
-    branch on a literal `conforms_to`, which refines `Ext` so the call
-    type-checks:
+    A set lists an optional group of the symbol manifest with an
+    `OptionalGroup[G]` field. Callers branch on `has` and read the group with
+    `extension`:
 
     ```mojo
-    comptime Ext = type_of(device.extensions())
-    comptime if conforms_to(Ext, SupportsPeerAccessV1):
-        var ok = device.extensions().can_access_peer(
-            device.raw_driver()[], device.handle(), peer.handle()
+    comptime Ext = type_of(context.extensions())
+    comptime if Ext.has[RawPluginOccupancy]():
+        var blocks = extension[RawPluginOccupancy](
+            context.extensions()
+        ).max_active_blocks(
+            context.raw_driver()[], context.handle(), function, 256, 0
         )
     ```
+
+    `extension` and `try_extension` require that `has` was checked, so a
+    call outside the `comptime if` fails to compile for every target, not
+    only for a target that lacks the group.
+
+    The set's fields are all it needs: the plugin loader builds it by
+    constructing each field from the loaded library. A capability that reads a
+    property instead of binding symbols, such as `SupportsHostPointerV1`, is a
+    trait the set conforms to, and a caller tests it with `conforms_to`.
     """
 
-    pass
+    comptime FlagConditions: FlagConditionSet = FlagConditionSet(mask=0)
+    """The wait conditions this vendor's completion flags support.
 
-
-trait SupportsGraphCaptureV1(Deinitable, Movable):
-    comptime GraphCaptureTy: GraphCaptureV1
-
-    def graph_capture(ref self) -> ref[self] Self.GraphCaptureTy:
-        ...
-
-
-trait GraphCaptureV1:
-    def start_capture(mut self) raises:
-        ...
-
-    def end_capture(mut self) raises:
-        ...
-
-
-trait SupportsPeerAccessV1(Deinitable, Movable):
-    """Capability: device-to-device memory access (`M_driver_peer.h`).
-
-    Vendors set `PeerGroup` and implement only `peer_group()`, as
-    `CUDAHALExtensions` does. It is None for plugins without peer support,
-    such as `CPUPlugin.so` in a CUDA build.
+    A set that lists `RawPluginCompletionFlag` declares its own (GEQ at
+    minimum), for `comptime assert` checks. The loaded plugin reports its fixed
+    set through the group's `conditions`, which can differ for an out-of-tree
+    plugin.
     """
 
-    comptime PeerGroup: PeerAccessV1
+    @staticmethod
+    def has[G: HALSymbolGroup]() -> Bool:
+        """Reports whether this set lists the optional group `G`.
 
-    def peer_group(self) -> OptionalReg[Self.PeerGroup]:
-        """Returns the loaded peer symbols, or None when the plugin has none."""
-        ...
+        A set lists a group with an `OptionalGroup[G]` field. The answer is
+        the same for every plugin of the target, so use it in a `comptime if`
+        to compile out code for a group the target never has.
 
-    def supports_peer_access(self) -> Bool:
-        return Bool(self.peer_group())
+        Parameters:
+            G: The group to look for.
 
-    def can_access_peer[
-        device_origin: ImmOrigin, peer_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        device: Pointer[DeviceHandle.T, device_origin],
-        peer: Pointer[DeviceHandle.T, peer_origin],
-    ) raises HALError -> Bool:
-        if case .some(group) = self.peer_group():
-            return group.can_access_peer(
-                driver,
-                rebind[DeviceHandle](device),
-                rebind[DeviceHandle](peer),
-            )
-        return False
+        Returns:
+            True if the set has an `OptionalGroup[G]` field.
+        """
+        return Self._field_of[G]() >= 0
 
-    def enable_peer_access[
-        context_origin: ImmOrigin, peer_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        context: Pointer[ContextHandle.T, context_origin],
-        peer: Pointer[ContextHandle.T, peer_origin],
-    ) raises HALError:
-        if case .some(group) = self.peer_group():
-            group.enable_peer_access(
-                driver,
-                rebind[ContextHandle](context),
-                rebind[ContextHandle](peer),
-            )
-        else:
-            raise HALError(
-                STATUS_UNKNOWN_SYMBOL,
-                message="plugin does not export peer access",
-            )
+    def _try_get[G: HALSymbolGroup](self) -> OptionalReg[G]:
+        """Returns the group `G`, or None when the plugin does not export it.
+
+        Call `try_extension`, which requires the caller to check `has`.
+        """
+        comptime i = Self._field_of[G]()
+        comptime assert (
+            i >= 0
+        ), "this target's extension set does not list the group"
+        ref slot = rebind[OptionalGroup[G]](reflect[Self].field_ref[i](self))
+        return slot.get()
+
+    @staticmethod
+    def _field_of[G: HALSymbolGroup]() -> Int:
+        """Returns the index of the set's `OptionalGroup[G]` field, or -1."""
+        comptime r = reflect[Self]
+        comptime for i in range(r.field_count()):
+            comptime T = r.FieldAt[i].T
+            comptime if conforms_to(T, OptionalGroupSlot):
+                comptime if downcast[T, OptionalGroupSlot].Group == G:
+                    return i
+        return -1
+
+    def group_state(self, name: StringSpan) -> GroupState:
+        """Returns the state of the optional group called `name`.
+
+        Use `has` and `try_extension` where the group's type is known. This
+        is the run-time lookup by manifest name, for a deployment's list of
+        required groups.
+
+        Args:
+            name: The group's name in the symbol manifest.
+
+        Returns:
+            Whether this set lists the group, and whether the plugin exports
+            it.
+        """
+        for group in self._listed_groups():
+            if name == group[0]:
+                return GroupState.loaded if group[1] else GroupState.absent
+        return GroupState.unlisted
+
+    def describe_groups(self) -> String:
+        """Lists the groups of this set by manifest name, each marked absent
+        if the plugin does not export it.
+
+        Returns:
+            A line such as `peer_access, occupancy, tensor_map (absent)`, or
+            `none` for a set that lists no group.
+        """
+        var text = String()
+        for group in self._listed_groups():
+            text += ", " if text else ""
+            text += group[0]
+            if not group[1]:
+                text += " (absent)"
+        return text if text else "none"
+
+    def _listed_groups(self) -> List[Tuple[StaticString, Bool]]:
+        """Returns the manifest name of each group this set lists, in field
+        order, with whether the plugin exports it."""
+        var groups = List[Tuple[StaticString, Bool]]()
+        comptime r = reflect[Self]
+        comptime for i in range(r.field_count()):
+            comptime T = r.FieldAt[i].T
+            comptime if conforms_to(T, OptionalGroupSlot):
+                comptime G = downcast[T, OptionalGroupSlot].Group
+                ref slot = rebind[OptionalGroup[G]](r.field_ref[i](self))
+                groups.append((G.manifest_group, Bool(slot.get())))
+        return groups^
+
+
+def try_extension[
+    G: HALSymbolGroup, E: HALExtensions
+](ext: E) -> OptionalReg[G] where E.has[G]():
+    """Returns the group `G` of `ext`, or None when the plugin does not export
+    it.
+
+    The `where` clause needs evidence that `ext` lists `G`: call it inside
+    `comptime if E.has[G]():` or after `comptime assert E.has[G]()`.
+
+    Parameters:
+        G: A group the set lists.
+        E: The extension set.
+
+    Args:
+        ext: The extension set of a device or context.
+
+    Returns:
+        The loaded group, or None.
+    """
+    return ext._try_get[G]()
+
+
+def extension[
+    G: HALSymbolGroup, E: HALExtensions
+](ext: E) raises HALError -> G where E.has[G]():
+    """Returns the group `G` of `ext`.
+
+    The `where` clause needs evidence that `ext` lists `G`: call it inside
+    `comptime if E.has[G]():` or after `comptime assert E.has[G]()`.
+
+    Parameters:
+        G: A group the set lists.
+        E: The extension set.
+
+    Args:
+        ext: The extension set of a device or context.
+
+    Returns:
+        The loaded group.
+
+    Raises:
+        `STATUS_UNKNOWN_SYMBOL` if the plugin does not export the group.
+    """
+    if case .some(group) = ext._try_get[G]():
+        return group
+    raise HALError(
+        STATUS_UNKNOWN_SYMBOL,
+        message=String(
+            t"plugin does not export the '{G.manifest_group}' group"
+        ),
+    )
 
 
 trait SupportsHostPointerV1(Deinitable, Movable):
@@ -272,381 +363,7 @@ def buffer_unsafe_host_ptr[
     return buffer._context[].memory_get_host_address[origin](buffer)
 
 
-trait PeerAccessV1(TrivialRegisterPassable):
-    # Status messages are driver-scoped, hence the `RawDriver` argument.
-    def can_access_peer(
-        self, driver: RawDriver, device: DeviceHandle, peer: DeviceHandle
-    ) raises HALError -> Bool:
-        ...
-
-    def enable_peer_access(
-        self, driver: RawDriver, context: ContextHandle, peer: ContextHandle
-    ) raises HALError:
-        ...
-
-
-trait SupportsTraceCaptureV1(Deinitable, Movable):
-    """Capability: vendor GPU trace capture (`M_driver_trace_capture.h`).
-
-    The trace format is the vendor's: Metal writes a `.gputrace` document,
-    and a CUDA plugin could map the pair to `cuProfilerStart` and
-    `cuProfilerStop`.
-
-    Vendors set `TraceCaptureGroup` and implement only `trace_capture_group()`,
-    as `MetalHALExtensions` does. It is None for a plugin without the group,
-    in which case starting or stopping a capture raises `STATUS_UNKNOWN_SYMBOL`.
-    """
-
-    comptime TraceCaptureGroup: TraceCaptureV1
-
-    def trace_capture_group(self) -> OptionalReg[Self.TraceCaptureGroup]:
-        """Returns the loaded capture symbols, or None when the plugin has
-        none."""
-        ...
-
-    def supports_trace_capture(self) -> Bool:
-        return Bool(self.trace_capture_group())
-
-    def start_trace_capture[
-        context_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        context: Pointer[ContextHandle.T, context_origin],
-        var path: String,
-    ) raises HALError:
-        if case .some(group) = self.trace_capture_group():
-            group.start_capture(driver, rebind[ContextHandle](context), path^)
-        else:
-            raise HALError(
-                STATUS_UNKNOWN_SYMBOL,
-                message="plugin does not export trace capture",
-            )
-
-    def stop_trace_capture[
-        context_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        context: Pointer[ContextHandle.T, context_origin],
-    ) raises HALError:
-        if case .some(group) = self.trace_capture_group():
-            group.stop_capture(driver, rebind[ContextHandle](context))
-        else:
-            raise HALError(
-                STATUS_UNKNOWN_SYMBOL,
-                message="plugin does not export trace capture",
-            )
-
-
-trait TraceCaptureV1(TrivialRegisterPassable):
-    def start_capture(
-        self, driver: RawDriver, context: ContextHandle, var path: String
-    ) raises HALError:
-        ...
-
-    def stop_capture(
-        self, driver: RawDriver, context: ContextHandle
-    ) raises HALError:
-        ...
-
-
-trait SupportsHostRegisterV1(Deinitable, Movable):
-    """Capability: host memory registration (`M_driver_host_register.h`)."""
-
-    comptime HostRegisterGroup: HostRegisterV1
-
-    def host_register(self) -> OptionalReg[Self.HostRegisterGroup]:
-        """Returns the loaded symbols, or None when the plugin has none."""
-        ...
-
-
-trait SupportsDevicePrintV1(Deinitable, Movable):
-    """Capability: toggling kernel `print` output (`M_driver_device_print.h`).
-
-    Vendors set `DevicePrintGroup` and implement only `device_print_group()`,
-    as `MetalHALExtensions` does. It is None for a plugin without the group,
-    in which case toggling or querying print raises `STATUS_UNKNOWN_SYMBOL`.
-    """
-
-    comptime DevicePrintGroup: DevicePrintV1
-
-    def device_print_group(self) -> OptionalReg[Self.DevicePrintGroup]:
-        """Returns the loaded device-print symbols, or None when the plugin
-        has none."""
-        ...
-
-    def supports_device_print(self) -> Bool:
-        return Bool(self.device_print_group())
-
-    def set_device_print_enabled[
-        context_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        context: Pointer[ContextHandle.T, context_origin],
-        enabled: Bool,
-    ) raises HALError:
-        if case .some(group) = self.device_print_group():
-            group.set_enabled(driver, rebind[ContextHandle](context), enabled)
-        else:
-            raise HALError(
-                STATUS_UNKNOWN_SYMBOL,
-                message="plugin does not export device print",
-            )
-
-    def device_print_enabled[
-        context_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        context: Pointer[ContextHandle.T, context_origin],
-    ) raises HALError -> Bool:
-        if case .some(group) = self.device_print_group():
-            return group.is_enabled(driver, rebind[ContextHandle](context))
-        raise HALError(
-            STATUS_UNKNOWN_SYMBOL,
-            message="plugin does not export device print",
-        )
-
-
-trait DevicePrintV1(TrivialRegisterPassable):
-    def set_enabled(
-        self, driver: RawDriver, context: ContextHandle, enabled: Bool
-    ) raises HALError:
-        ...
-
-    def is_enabled(
-        self, driver: RawDriver, context: ContextHandle
-    ) raises HALError -> Bool:
-        ...
-
-
-trait SupportsCompletionFlagV1(Deinitable, Movable):
-    """Capability: host-signaled flags a queue waits on (`M_driver_flag.h`).
-
-    `FlagConditions` is the in-tree vendor's set (GEQ at minimum), for
-    `comptime assert` checks. `M_driver_flag_conditions` reports the loaded
-    plugin's fixed set, which can differ for an out-of-tree plugin.
-    `completion_flag()` is None for plugins without flags, such as
-    `CPUPlugin.so` in a CUDA build.
-    """
-
-    comptime FlagGroup: CompletionFlagV1
-    comptime FlagConditions: FlagConditionSet
-
-    def completion_flag(self) -> OptionalReg[Self.FlagGroup]:
-        """Returns the loaded flag symbols, or None when the plugin has none."""
-        ...
-
-    # These take origin-carrying handles, as peer access does, so the context
-    # that owns a flag's memory stays alive across each call.
-    def create_flag[
-        context_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        context: Pointer[ContextHandle.T, context_origin],
-    ) raises HALError -> FlagHandle:
-        return _flag_group(self).create(driver, rebind[ContextHandle](context))
-
-    def destroy_flag[
-        context_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        context: Pointer[ContextHandle.T, context_origin],
-        flag: FlagHandle,
-    ) raises HALError:
-        _flag_group(self).destroy(driver, rebind[ContextHandle](context), flag)
-
-    def flag_conditions[
-        device_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        device: Pointer[DeviceHandle.T, device_origin],
-    ) raises HALError -> FlagConditionSet:
-        return _flag_group(self).conditions(
-            driver, rebind[DeviceHandle](device)
-        )
-
-
-def _flag_group[
-    Ext: SupportsCompletionFlagV1
-](ext: Ext) raises HALError -> Ext.FlagGroup:
-    if case .some(group) = ext.completion_flag():
-        return group
-    raise HALError(
-        STATUS_UNKNOWN_SYMBOL, message="plugin does not export completion flags"
-    )
-
-
-trait SupportsCompletionFlagResetV1(SupportsCompletionFlagV1):
-    """Capability: reset a flag to 0, keeping its handle."""
-
-    comptime ResetGroup: CompletionFlagResetV1
-
-    def completion_flag_reset(self) -> OptionalReg[Self.ResetGroup]:
-        """Returns the loaded reset symbol, or None when the plugin lacks it."""
-        ...
-
-
-trait SupportsCompletionFlagAddressV1(SupportsCompletionFlagV1):
-    """Capability: a flag's device-visible 64-bit slot (CUDA, HIP)."""
-
-    comptime AddressGroup: CompletionFlagAddressV1
-
-    def completion_flag_address(self) -> OptionalReg[Self.AddressGroup]:
-        """Returns the loaded address symbol, or None if absent."""
-        ...
-
-
-trait SupportsTensorMapV1(Deinitable, Movable):
-    """Capability: Tensor Memory Accelerator descriptors (`M_driver_tma.h`).
-
-    Vendors set `TensorMapGroup` and implement only `tensor_map()`, as
-    `CUDAHALExtensions` does. It is None for plugins without a TMA engine,
-    such as `CPUPlugin.so` in a CUDA build.
-    """
-
-    comptime TensorMapGroup: TensorMapV1
-
-    def tensor_map(self) -> OptionalReg[Self.TensorMapGroup]:
-        """Returns the loaded encoders, or None when the plugin has none."""
-        ...
-
-    def encode_tensor_map_tiled[
-        context_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        context: Pointer[ContextHandle.T, context_origin],
-        tensor_map: MutOpaquePointer[_],
-        data_type: Int32,
-        rank: Int32,
-        global_device_address: UInt64,
-        global_dim: Pointer[mut=False, UInt64, _],
-        global_strides: Pointer[mut=False, UInt64, _],
-        box_dim: Pointer[mut=False, UInt32, _],
-        element_strides: Pointer[mut=False, UInt32, _],
-        interleave: Int32,
-        swizzle: Int32,
-        l2_promotion: Int32,
-        oob_fill: Int32,
-    ) raises HALError:
-        _tensor_map_group(self).encode_tiled(
-            driver,
-            rebind[ContextHandle](context),
-            tensor_map,
-            data_type,
-            rank,
-            global_device_address,
-            global_dim,
-            global_strides,
-            box_dim,
-            element_strides,
-            interleave,
-            swizzle,
-            l2_promotion,
-            oob_fill,
-        )
-
-    def encode_tensor_map_im2col[
-        context_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        context: Pointer[ContextHandle.T, context_origin],
-        tensor_map: MutOpaquePointer[_],
-        data_type: Int32,
-        rank: Int32,
-        global_device_address: UInt64,
-        global_dim: Pointer[mut=False, UInt64, _],
-        global_strides: Pointer[mut=False, UInt64, _],
-        pixel_box_lower_corner: Pointer[mut=False, Int32, _],
-        pixel_box_upper_corner: Pointer[mut=False, Int32, _],
-        channels_per_pixel: Int32,
-        pixels_per_column: Int32,
-        element_strides: Pointer[mut=False, UInt32, _],
-        interleave: Int32,
-        swizzle: Int32,
-        l2_promotion: Int32,
-        oob_fill: Int32,
-    ) raises HALError:
-        _tensor_map_group(self).encode_im2col(
-            driver,
-            rebind[ContextHandle](context),
-            tensor_map,
-            data_type,
-            rank,
-            global_device_address,
-            global_dim,
-            global_strides,
-            pixel_box_lower_corner,
-            pixel_box_upper_corner,
-            channels_per_pixel,
-            pixels_per_column,
-            element_strides,
-            interleave,
-            swizzle,
-            l2_promotion,
-            oob_fill,
-        )
-
-
-def _tensor_map_group[
-    Ext: SupportsTensorMapV1
-](ext: Ext) raises HALError -> Ext.TensorMapGroup:
-    if case .some(group) = ext.tensor_map():
-        return group
-    raise HALError(
-        STATUS_UNKNOWN_SYMBOL, message="plugin does not export tensor maps"
-    )
-
-
-trait SupportsOccupancyV1(Deinitable, Movable):
-    """Capability: per-multiprocessor occupancy queries (CUDA, HIP).
-
-    Vendors set `OccupancyGroup` and implement only `occupancy()`. It is None
-    for plugins without the query, such as `CPUPlugin.so` in a CUDA build.
-    """
-
-    comptime OccupancyGroup: OccupancyV1
-
-    def occupancy(self) -> OptionalReg[Self.OccupancyGroup]:
-        """Returns the loaded occupancy symbol, or None when the plugin has
-        none."""
-        ...
-
-    def occupancy_max_active_blocks[
-        context_origin: ImmOrigin, //
-    ](
-        self,
-        driver: RawDriver,
-        context: Pointer[ContextHandle.T, context_origin],
-        function: FunctionHandle,
-        block_size: Int32,
-        dynamic_shared_memory_bytes: UInt64,
-    ) raises HALError -> Int32:
-        if case .some(group) = self.occupancy():
-            return group.max_active_blocks(
-                driver,
-                rebind[ContextHandle](context),
-                function,
-                block_size,
-                dynamic_shared_memory_bytes,
-            )
-        raise HALError(
-            STATUS_UNKNOWN_SYMBOL,
-            message="plugin does not export occupancy queries",
-        )
-
-
 struct DefaultHALExtensions(HALExtensions):
     """`HALExtensions` implementation for targets no plugin claims."""
 
-    def __init__(
-        out self, lib: OwnedDLHandle, so_path: StringSpan
-    ) raises HALError:
-        pass
+    pass

@@ -1,0 +1,38 @@
+{
+  "notes": "MiniMax-M3.1 EP8/DP2 with DSpark K=7 on 8 B200s, prefix caching off, calibrated rather than fitted from a step log. Each attention replica is one device, and `gpus` counts the 8 B200s for per-GPU throughput; an EP step lasts as long as its slowest replica. A decode step is a K=7 verify step that commits 3.4 tokens a row; a step that carries prompt tokens verifies too, as DSpark serves it with `--enable-in-flight-batching` (mixed verify), which the M3.1 stage passes. The coefficients are the grid point that best matches the served M3.1 DP2 long-chat table at low concurrency (2 sessions: 0.71 vs 0.64 rps, TTFT 0.218 vs 0.200 s, TPOT 4.15 vs 4.19 ms); TTFT at 24 and more sessions comes out about half the served value, since the model prices no history attention. The simulated boot sees no drafter, so its steps mix as a mixed-verify boot's do, and `spec.mixed_verify` prices a mixed step as a verify step. Pool: 2.73M fp8 tokens a replica times 1.77 for NVFP4.",
+  "artifact": "../testdata/artifacts/m31-ep8dp2-b200.json",
+  "gpus": 8,
+  "kv_pool_gib": 36.621,
+  "policy": {
+    "enable_in_flight_batching": true
+  },
+  "engine": {
+    "enable_prefix_caching": false
+  },
+  "step_time": {
+    "decode": {
+      "fixed_ms": 12.5,
+      "row_ms": 0.5
+    },
+    "prefill": {
+      "fixed_ms": 25.0,
+      "row_ms": 0.5,
+      "token_ms": 0.018
+    }
+  },
+  "spec": {
+    "k": 7,
+    "accept_len": 3.4,
+    "mixed_verify": true
+  },
+  "load": {
+    "rate": 0.2,
+    "think_time": {
+      "exponential": {
+        "mean_s": 2.0
+      }
+    },
+    "duration_s": 600.0,
+    "warmup_s": 120.0
+  }
+}

@@ -30,15 +30,15 @@ import extensibility
 from extensibility import Input, Output, Tensor, TileTensorable
 from layout import ImmTileTensor
 from max.gpu.host import DeviceContext, Dim
-from qaic_max.target import NPU_ALL_THREADS
-from qaic_std.target import (
+from qaic_max.target import (
+    NPU_ALL_THREADS,
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
     num_hvx_threads,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 from std.math import ceildiv, iota
 from std.sys import masked_store
 from std.sys.intrinsics import llvm_intrinsic

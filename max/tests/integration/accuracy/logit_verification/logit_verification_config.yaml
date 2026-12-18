@@ -626,7 +626,6 @@ logit_verification_pipelines:
 
   # TODO(MODELS-1339): Re-enable once transformers v4 tokenizer crash is fixed.
   google/gemma-4-26B-A4B-it-bfloat16:
-    config_params_override: {"prefer_module_v3": false}
     pre_submit_agents: []
     pipeline: "google/gemma-4-26B-A4B-it"
     compatible_with: [gpu]
@@ -635,7 +634,6 @@ logit_verification_pipelines:
 
   # TODO(MODELS-1339): Re-enable once transformers v4 tokenizer crash is fixed.
   nvidia/Gemma-4-26B-A4B-NVFP4:
-    config_params_override: {"prefer_module_v3": false}
     pre_submit_agents: []
     pipeline: "nvidia/Gemma-4-26B-A4B-NVFP4"
     compatible_with: [gpu]
@@ -645,7 +643,6 @@ logit_verification_pipelines:
 
   # TODO(MODELS-1339): Re-enable once transformers v4 tokenizer crash is fixed.
   google/gemma-4-31B-it-bfloat16:
-    config_params_override: {"prefer_module_v3": false}
     pre_submit_agents: []
     pipeline: "google/gemma-4-31B-it"
     compatible_with: [gpu]
@@ -793,19 +790,3 @@ logit_verification_pipelines:
     ssim_threshold: 0.84
     lpips_threshold: 0.04
     timeout: 3600
-
-  # ========== Wan T2V Pipelines ==========
-
-  Wan-AI/Wan2.1-T2V-14B-Diffusers-bfloat16:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "Wan-AI/Wan2.1-T2V-14B-Diffusers"
-    compatible_with: [gpu]
-    encoding: bfloat16
-    tags: [nvidia-only, no-h100, video-generation]
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/Wan-AI_Wan2.1-T2V-14B-Diffusers_golden/1/5bf1a41a1d45d1c9707428c8b410a7db128cf43dee97de628b1a82786e71abed/Wan-AI_Wan2.1-T2V-14B-Diffusers_golden.tar.gz"
-      json_file: "torch_Wan-AI_Wan2.1-T2V-14B-Diffusers_bfloat16_golden.json"
-    ssim_threshold: 0.60
-    lpips_threshold: 0.28
-    timeout: 7200

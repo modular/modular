@@ -36,7 +36,7 @@ A custom op has three layers. All three are in `ex3_kernels/bias_gelu.mojo`, and
    ```
 
    Every launched worker runs the whole function. A worker finds its identity
-   with the helpers in `qaic_std.target`. `npu_work_range(n)`
+   with the helpers in `qaic_max.target`. `npu_work_range(n)`
    returns this worker's half-open `(start, end)` range: a contiguous chunk of
    `ceil(n / workers)` items, so the last workers can get fewer items or none.
 
@@ -120,7 +120,7 @@ Keep the math in fp16, 64 lanes at a time:
 
 - `tanh` on exactly 64 × fp16 (or 32 × fp32) maps to the device runtime's vector
   routine; see `unary_math_fn` in
-  `plugins/dragonfly/qaic_plugin/mojo/qaic_std/backend.mojo`. Any other
+  `plugins/dragonfly/qaic_plugin/mojo/qaic_max/backend.mojo`. Any other
   width takes the generic implementation. That's why the naive op, which is
   scalar, does its math in fp32.
 - Casting a 64-lane fp16 vector to fp32 and back hits a backend miscompile.

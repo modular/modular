@@ -34,7 +34,7 @@ from std.sys import exit
 
 from max.gpu.host import DeviceBuffer
 from qaic_max import DeviceContext  # extend DeviceContext
-from qaic_std.target import is_aic200
+from qaic_max.target import is_aic200
 
 from builtin_kernels.qaic.glm53.mhc import (
     mhc_mapping_shifted,

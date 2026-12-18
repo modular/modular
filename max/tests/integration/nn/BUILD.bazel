@@ -146,6 +146,7 @@ modular_py_test(
         exclude = _NN_LIGHT_GPU_TESTS + _NN_MEDIUM_GPU_TESTS + [
             "*_distributed_gpu.py",
             "test_conv_transpose_gpu.py",
+            "test_dense_mxfp8_matmul_gpu.py",
             "test_fused_qkv_mxfp8_matmul_gpu.py",
             "test_grouped_matmul_row_invariance_gpu.py",
             "test_grouped_matmul_swiglu_nvfp4_gpu.py",
@@ -174,9 +175,12 @@ modular_py_test(
     imports = ["."],
     per_test_shard_count = {
         "test_conv_gpu.py": 2,
-        "test_mx_dequant_gpu.py": 4,
     },
     precompile_mefs = True,
+    precompile_shards = {
+        "test_mx_dequant_gpu.py": 2,
+        "test_nvfp4_dequant_gpu.py": 2,
+    },
     tags = [
         "gpu",
     ],
@@ -201,6 +205,38 @@ modular_py_test(
         requirement("torch"),
         requirement("triton"),
         requirement("hypothesis"),
+    ],
+)
+
+modular_py_test(
+    name = "test_dense_mxfp8_matmul_gpu",
+    srcs = [
+        "conftest.py",
+        "test_dense_mxfp8_matmul_gpu.py",
+    ],
+    env = {
+        # The fp32 reference matmul runs on CUDA; default 10% (245 MiB) is
+        # smaller than the 288 MiB gate_up weight matrix.
+        "MODULAR_TORCH_MEMORY_PERCENT": "0.5",
+    },
+    exec_properties = {
+        "test.resources:gpu-memory": "3",
+    },
+    gpu_constraints = ["//:b200_gpu"],
+    imports = ["."],
+    precompile_mefs = True,
+    precompile_shards = 6,
+    tags = ["gpu"],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
+        "//max/tests/integration/test_common:graph_utils",
+        requirement("hypothesis"),
+        requirement("numpy"),
+        requirement("torch"),
     ],
 )
 
@@ -666,6 +702,7 @@ modular_py_test(
     },
     gpu_constraints = ["//:b200_gpu"],
     precompile_mefs = True,
+    precompile_shards = 6,
     tags = [
         "gpu",
     ],

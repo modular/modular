@@ -40,16 +40,17 @@ from max.gpu.host import DeviceContext
 from qaic_max import NPUExecutionConfiguration
 
 from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ._device import DRAGONFLY
 from .glm53.common import DMA_THREAD, NUM_COMPUTE_THREADS, split_range
-from .utils import DMAOps, DRAGONFLY_NUM_CORES
+from .utils import DRAGONFLY_NUM_CORES
+from qaic_max.dma import DMAOps
 
 comptime ROPE_TAIL_DIM: Int = 64
 """Trailing channels of a head that rotate, 32 interleaved pairs."""
@@ -244,7 +245,7 @@ def rope_tail_body[
             dst = y.unsafe_offset(t0 * heads * head_dim)
         if tid == DMA_THREAD:
             _ = DMAOps.wait(
-                DMAOps.submit_2d(
+                DMAOps.submit_2d_unsafe(
                     tid,
                     src.unsafe_bitcast[UInt8](),
                     tails_v.unsafe_bitcast[UInt8](),
@@ -274,7 +275,7 @@ def rope_tail_body[
 
         if tid == DMA_THREAD:
             _ = DMAOps.wait(
-                DMAOps.submit_2d(
+                DMAOps.submit_2d_unsafe(
                     tid,
                     tails_v.unsafe_bitcast[UInt8](),
                     dst.unsafe_bitcast[UInt8](),

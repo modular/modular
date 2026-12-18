@@ -30,15 +30,17 @@ from std.os import abort
 from std.atomic import Atomic, Ordering
 from std.collections.string.string_span import _get_kgen_string
 
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     LOG_MASK_FATAL,
     qshim_get_base_vtcm_addr,
     qshim_log,
     qshim_udma_wait,
 )
-from qaic_std.sync import _syncht
-from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.sync import (
+    _syncht,
+    sync_threads,
+)
+from qaic_max.target import (
     hmx_thread_id,
     npu_core_idx,
     npu_thread_idx,
@@ -52,7 +54,8 @@ from .rope_split_store import (
     _rms_norm_head,
     mxint8_block,
 )
-from .utils import DMAOps, HVX_BESIDE_HMX
+from .utils import HVX_BESIDE_HMX
+from qaic_max.dma import DMAOps
 
 # The head geometry the store is compiled for; the query head count `nq`
 # is each entry's parameter.

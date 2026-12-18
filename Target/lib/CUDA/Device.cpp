@@ -13,6 +13,7 @@
 //
 #include "Device.h"
 #include "HAL/M_driver_device.h"
+#include "HAL/M_driver_peer.h"
 #include "llvm/ADT/StringRef.h"
 
 #include "HAL/M_driver_device.h"
@@ -38,11 +39,6 @@ DriverResult<M_driver_device_t> M_driver_device::create(M_driver_driver &driver,
         &driver, r, "cuDeviceGet device " + llvm::Twine(deviceId)));
 
   return new M_driver_device(driver, cudaDevice);
-}
-
-M_driver_status_t M_driver_device::destroy(M_driver_device_t device) {
-  delete device;
-  return M_DRIVER_STATUS_SUCCESS;
 }
 
 M_driver_status_t M_driver_device::canAccessPeer(const M_driver_device &peer,
@@ -80,6 +76,35 @@ CUresult M_driver_device::peerAccess(CUDALoader &cuda, CUdevice from,
   }
   *out_can_access = canAccess != 0 && nativeAtomics != 0;
   return CUDA_SUCCESS;
+}
+
+M_driver_status_t M_driver_device::peerProperty(const M_driver_device &peer,
+                                                llvm::StringRef name,
+                                                int64_t *value) const {
+  if (deviceId == peer.deviceId)
+    return M_DRIVER_STATUS_INVALID_ARG;
+  CUdevice_P2PAttribute attribute;
+  if (name == M_DRIVER_PEER_PROPERTY_ACCESS)
+    attribute = CU_DEVICE_P2P_ATTRIBUTE_ACCESS_SUPPORTED;
+  else if (name == M_DRIVER_PEER_PROPERTY_NATIVE_ATOMICS)
+    attribute = CU_DEVICE_P2P_ATTRIBUTE_NATIVE_ATOMIC_SUPPORTED;
+  else
+    return M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME;
+  int result = 0;
+  if (CUresult r = driver.rawCuda.cuDeviceGetP2PAttribute(
+          &result, attribute, deviceId, peer.deviceId);
+      r != CUDA_SUCCESS)
+    return cudaErrorStatus(&driver, r, "cuDeviceGetP2PAttribute");
+  *value = result;
+  return M_DRIVER_STATUS_SUCCESS;
+}
+
+bool M_driver_device::canExportDmaBuf() {
+  int supported = 0;
+  return driver.rawCuda.cuDeviceGetAttribute(
+             &supported, CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED, deviceId) ==
+             CUDA_SUCCESS &&
+         supported != 0;
 }
 
 M_driver_status_t M_driver_device::property(llvm::StringRef name, void *value) {

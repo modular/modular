@@ -48,10 +48,9 @@ def mojo_dragonfly_binary(
         }) if legacy_only else []),
         deps = [
             "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
-            "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
             "@mojo//:std",
         ] + deps,
-        **kwargs
+        **kwargs,
     )
 
     mojo_binary(
@@ -60,12 +59,12 @@ def mojo_dragonfly_binary(
         # /tmp/qaic_device_locks/ with the qaic_device_wrapper run_under
         # script that hands out device indices under `--config=local-ai100`.
         tags = ["qaic", "no-sandbox"] + tags,
-        **common
+        **common,
     )
 
     mojo_test(
         name = srcs[0] + ".run",
         size = "enormous",
         tags = ["qaic", "no-sandbox", "manual"] + tags,
-        **common
+        **common,
     )

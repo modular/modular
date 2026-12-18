@@ -27,6 +27,11 @@ from max.nn.common_layers.moe import MoEGate
 from max.nn.common_layers.quant_linear import QuantizedMLP
 from max.nn.common_layers.quant_moe import TensorParallelMoE
 from max.nn.common_layers.quant_tensor import NVFP4Tensor, QuantAwareTensor
+from max.nn.kernels import (
+    moe_create_indices,
+    moe_expert_ffn,
+    moe_topk_router,
+)
 from max.nn.quant_config import QuantConfig
 from max.nn.sequential import ModuleList
 from max.tensor import Tensor, default_device, default_dtype, defaults
@@ -38,7 +43,8 @@ from .rms_norm import Gemma4RMSNorm
 class Gemma4Router(MoEGate):
     """Scores the experts on the normalized, learned-scaled hidden state.
 
-    Routing runs in float32, as HF's ``Gemma4TextRouter`` does.
+    Routing runs in float32, as HF's ``Gemma4TextRouter`` does, in the
+    ``moe.topk.router`` op, which a backend can replace with its own kernel.
     """
 
     def __init__(
@@ -56,13 +62,13 @@ class Gemma4Router(MoEGate):
     def forward(self, hidden_state: Tensor) -> tuple[Tensor, Tensor]:
         """Returns each token's top-k experts and their weights."""
         h = self.norm(hidden_state) * self.scale * self.hidden_dim**-0.5
-        logits = self.gate_score(h)
-        probs = F.softmax(logits.cast(DType.float32))
-        weights, idx = F.top_k(probs, k=self.num_experts_per_token, axis=-1)
-        weights = weights / F.sum(weights, axis=-1)
-        expert_scale = F.gather(self.per_expert_scale, idx, axis=0)
-        weights = weights * expert_scale.cast(DType.float32)
-        return idx, weights.cast(logits.dtype)
+        return moe_topk_router(
+            self.gate_score(h),
+            self.num_experts_per_token,
+            scoring="softmax",
+            norm_weights=True,
+            expert_scale=self.per_expert_scale,
+        )
 
 
 class Gemma4StackedExperts(ModuleList[QuantizedMLP]):
@@ -175,6 +181,52 @@ class Gemma4MoE(TensorParallelMoE):
         if self.mesh.num_devices == 1:
             return [down]
         return [*down.shard(-1, self.mesh).local_shards]
+
+    def _routed_experts(
+        self,
+        x: Tensor,
+        router_idx: Tensor,
+        router_weight: Tensor,
+        gate_up: QuantAwareTensor,
+        down: QuantAwareTensor,
+    ) -> Tensor:
+        """Routes one device's tokens through its expert weights.
+
+        The BF16 checkpoint's experts run as one ``moe.expert.ffn`` op, which
+        a backend can replace with its own kernel. Quantized experts take the
+        grouped-matmul path.
+        """
+        if not isinstance(self.experts, Gemma4StackedExperts):
+            return super()._routed_experts(
+                x, router_idx, router_weight, gate_up, down
+            )
+        assert isinstance(gate_up, Tensor) and isinstance(down, Tensor)
+        (
+            token_expert_order,
+            expert_start_indices,
+            restore_token_order,
+            expert_ids,
+            expert_usage_stats,
+        ) = moe_create_indices(F.reshape(router_idx, [-1]), self.num_experts)
+        permuted_states = F.gather(
+            x,
+            F.cast(
+                token_expert_order // self.num_experts_per_token, DType.int32
+            ),
+            axis=0,
+        )
+        expert_out = moe_expert_ffn(
+            permuted_states,
+            gate_up,
+            down,
+            expert_start_indices,
+            expert_ids,
+            expert_usage_stats,
+            activation=self.activation,
+        )
+        return self._combine_expert_outputs(
+            expert_out, restore_token_order, router_weight, x.dtype
+        )
 
     def forward(self, x: Tensor) -> Tensor:
         """Routes ``x`` and runs the experts over its pre-expert norm.

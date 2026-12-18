@@ -126,7 +126,7 @@ def build_mxfp6_grouped_b[
     num_experts: Int,
     num_cores: Int,
 ) raises -> DeviceBuffer[dtype]:
-    """Build the "mxfp6" per-expert fixed grid from host raw [E, N, K] B.
+    """Builds the "mxfp6" per-expert fixed grid from host raw [E, N, K] B.
 
     Matches `matmul.mxfp6`'s real-checkpoint format exactly (`_dma_b`'s
     b_mxfp6_fixed_grid docs): `ceildiv(N, 32)` row-tiles, each the WHOLE K

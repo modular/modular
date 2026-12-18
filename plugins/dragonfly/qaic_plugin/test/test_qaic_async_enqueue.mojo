@@ -42,7 +42,7 @@ from max.gpu.host import DeviceBuffer, DeviceContext, Dim
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.target import npu_work_range
+from qaic_max.target import npu_work_range
 
 
 comptime N_LAUNCHES: Int = 20

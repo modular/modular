@@ -204,7 +204,7 @@ def cluster_sync_acquire():
 
 @inline(.nodebug)
 def cluster_sync_release():
-    """Release the cluster sync proxy.
+    """Releases the cluster sync proxy.
 
     Only supported on NVIDIA SM90+ GPUs."""
     comptime assert (
@@ -438,7 +438,7 @@ def load_cluster_smem[
     local_ptr: Pointer[mut=True, Scalar[dtype], _, address_space=.shared],
     peer_rank: UInt32,
 ) -> SIMD[dtype, width]:
-    """Load `width` elements from peer `peer_rank`'s shared memory at `local_ptr`.
+    """Loads `width` elements from peer `peer_rank`'s shared memory at `local_ptr`.
 
     `local_ptr` is a pointer into *this* CTA's shared memory; the returned vector is
     the value of the same shared object as it exists in CTA `peer_rank`. Must be
@@ -536,7 +536,7 @@ def store_cluster_smem[
     peer_rank: UInt32,
     val: SIMD[dtype, width],
 ):
-    """Store `val` into peer `peer_rank`'s shared memory at `local_ptr`.
+    """Stores `val` into peer `peer_rank`'s shared memory at `local_ptr`.
 
     Symmetric to `load_cluster_smem`: writes the `width` elements into the same
     shared object as it exists in CTA `peer_rank`. Bracket cross-CTA writes with

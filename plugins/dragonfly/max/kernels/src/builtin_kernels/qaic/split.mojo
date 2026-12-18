@@ -44,14 +44,15 @@ from extensibility import Input, Output, Tensor, TensorTuple, TileTensorable
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.target import (
+from qaic_max.target import (
     npu_core_idx,
     npu_thread_idx,
     dma_thread_id,
 )
 
 from ._device import DRAGONFLY
-from .utils import DMAOps, DRAGONFLY_NUM_CORES
+from .utils import DRAGONFLY_NUM_CORES
+from qaic_max.dma import DMAOps
 
 # Kernel signatures are fixed-arity, so the variadic output set is marshalled as
 # a fixed pool of pointer args plus a runtime `n_active`. Each output must be its

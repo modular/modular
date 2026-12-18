@@ -122,14 +122,21 @@ std::vector<char> readBack(const M::Driver::DeviceContextRef &context,
 
 } // namespace
 
+/// Includes offsets and lengths that are not block-aligned, so the direct read
+/// has to widen each request to the enclosing blocks and the copy to the device
+/// has to take back only the tensor's slice of the bounce buffer.
 TEST(SafeTensorDeviceLoad, ReadsEveryTensorOntoTheDevice) {
   auto context = cudaContext();
   if (!context)
     GTEST_SKIP() << "no CUDA device";
 
-  ScratchCheckpoint checkpoint(
-      "safe-tensor-device-load.safetensors",
-      {{"small", kMiB}, {"medium", 4 * kMiB}, {"large", 24 * kMiB}});
+  ScratchCheckpoint checkpoint("safe-tensor-device-load.safetensors",
+                               {{"small", kMiB},
+                                {"odd", 4097},
+                                {"tiny", 13},
+                                {"medium", 4 * kMiB + 3},
+                                {"large", 24 * kMiB},
+                                {"tail", 1}});
   auto fileOr = SafeTensor::get(checkpoint.path, context);
   ASSERT_FALSE(fileOr.isError());
   SafeTensor file = fileOr.takeValue();
@@ -140,15 +147,57 @@ TEST(SafeTensorDeviceLoad, ReadsEveryTensorOntoTheDevice) {
     ASSERT_FALSE(infoOr.isError());
     M::Driver::DeviceBufferRef buffer = file.getTensorMemory(*infoOr);
     EXPECT_FALSE(buffer->isHost());
+    EXPECT_EQ(buffer->byteSize(), byteSize);
 
     std::vector<char> bytes = readBack(context, *buffer);
-    EXPECT_EQ(bytes.size(), byteSize);
+    ASSERT_EQ(bytes.size(), byteSize);
     for (size_t i = 0; i < bytes.size(); ++i) {
       EXPECT_EQ(bytes[i],
                 ScratchCheckpoint::expectedByte(infoOr->offsets.first + i))
           << name << " byte " << i;
     }
   }
+}
+
+/// Two tensors at the same file offset become two segments, but
+/// `deviceTensors` keys views by that offset, so only one segment's view is
+/// stored. The segment left without a view must still stay allocated through
+/// the copies.
+TEST(SafeTensorDeviceLoad, RetainsSegmentsWithDuplicateOffsets) {
+  auto context = cudaContext();
+  if (!context)
+    GTEST_SKIP() << "no CUDA device";
+
+  constexpr size_t kBytes = 4096;
+  const std::filesystem::path path =
+      std::filesystem::temp_directory_path() / "safe-tensor-duplicate-offset";
+  {
+    const std::string header =
+        R"({"a":{"dtype":"U8","shape":[4096],"data_offsets":[0,4096]},)"
+        R"("b":{"dtype":"U8","shape":[4096],"data_offsets":[0,4096]}})";
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    const uint64_t headerLength = header.size();
+    for (size_t i = 0; i < 8; ++i)
+      file.put(static_cast<char>((headerLength >> (8 * i)) & 0xff));
+    file.write(header.data(), header.size());
+    std::vector<char> data(kBytes);
+    for (size_t i = 0; i < kBytes; ++i)
+      data[i] = ScratchCheckpoint::expectedByte(i);
+    file.write(data.data(), data.size());
+  }
+
+  auto fileOr = SafeTensor::get(path, context);
+  ASSERT_FALSE(fileOr.isError());
+  SafeTensor file = fileOr.takeValue();
+  EXPECT_TRUE(file.isDeviceResident());
+  auto infoOr = file.getTensorInfo("a");
+  ASSERT_FALSE(infoOr.isError());
+  M::Driver::DeviceBufferRef buffer = file.getTensorMemory(*infoOr);
+  EXPECT_EQ(buffer->byteSize(), kBytes);
+  std::vector<char> bytes = readBack(context, *buffer);
+  for (size_t i = 0; i < kBytes; ++i)
+    EXPECT_EQ(bytes[i], ScratchCheckpoint::expectedByte(i)) << "byte " << i;
+  std::filesystem::remove(path);
 }
 
 TEST(SafeTensorDeviceLoad, RejectsAFileThatIsNotASafeTensor) {
@@ -188,6 +237,16 @@ TEST(SafeTensorDeviceLoad, BenchmarkRealCheckpoint) {
   auto host = cpuContext();
   const std::filesystem::path path(pathOr);
   const size_t byteSize = std::filesystem::file_size(path);
+
+  // The first device allocation in the process brings up the CUDA driver and
+  // context, and neither arm should be measured paying for that.
+  {
+    auto warmHostOr = context->createHostBuffer(1);
+    ASSERT_FALSE(warmHostOr.isError());
+    auto warmDeviceOr = context->enqueueCreateBuffer(1);
+    ASSERT_FALSE(warmDeviceOr.isError());
+    ASSERT_FALSE(context->synchronize());
+  }
 
   dropFromPageCache(path);
   {

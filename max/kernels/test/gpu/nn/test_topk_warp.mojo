@@ -51,7 +51,7 @@ comptime K3_K = 16
 def fill_row_major[
     dtype: DType
 ](
-    ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    ptr: MutPointer[Scalar[dtype], _],
     batch_size: Int,
     n: Int,
     fill: String,

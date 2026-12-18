@@ -91,7 +91,7 @@ def mojo_cabi_test(name, platforms):
             name = "{}_reference_src_{}".format(name, os),
             testonly = True,
             outs = ["{}_reference_{}.c".format(name, os)],
-            cmd = "$(location :{}_gen) > $@".format(name),
+            cmd = "$(execpath :{}_gen) > $@".format(name),
             tools = [":" + name + "_gen"],
             exec_compatible_with = ["@platforms//os:" + os],
             target_compatible_with = ["@platforms//os:" + os],

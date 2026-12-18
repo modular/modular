@@ -13,6 +13,7 @@
 
 from std.sys.info import CompilationTarget
 from .plugin import OpaquePointer, FunctionHandle, OutParam, ContextHandle
+from .extensions.traits import try_extension
 from max._plugin import MaxPluginForTarget
 from std.collections import OptionalReg
 from .buffer import Buffer, BufferView
@@ -21,22 +22,41 @@ from .execution_config.gpu_execution_config import GPUExecutionConfiguration
 from .kernel_args import UntypedKernelArgsSpan
 from .queue import Queue
 from .event import Event, EventFlags, EVENT_FLAG_NONE, Waitable
-from .extensions.completion_flag import FlagCondition
-from .extensions.traits import SupportsCompletionFlagV1
+from .extensions.completion_flag import FlagCondition, RawPluginCompletionFlag
 from .plugins import FlagHandle
 from .status import STATUS_SUCCESS, STATUS_UNKNOWN_SYMBOL, HALError
-from std.collections import OptionalReg
+from std.atomic import Atomic
+from std.ffi import _Global
 from std.memory import (
     ArcPointer,
     Pointer,
     MaybeUninit,
 )
+from std.os import abort
 from std.reflection import SourceLocation, call_location
 from max.gpu.host import (
     ExecutionConfig,
     LaunchAttribute,
 )
 from max.gpu.host._launch_args import DeviceFunctionWrapper
+
+
+def _new_stream_id_counter() -> Int64:
+    return 0
+
+
+comptime _NEXT_STREAM_ID = _Global[
+    "MODULAR_HAL_NEXT_STREAM_ID", _new_stream_id_counter
+]
+
+
+def _next_stream_id() -> Int:
+    try:
+        return Int(
+            Atomic[Int64].fetch_add(_NEXT_STREAM_ID.get_or_create_ptr(), 1)
+        )
+    except e:
+        abort(t"failed to allocate a HAL stream id: {e}")
 
 
 struct Stream[target: CompilationTarget](Deinitable, Movable):
@@ -64,6 +84,8 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
     var _queue: Queue[Self.target]
     var _chain_event: Optional[Event[EVENT_FLAG_NONE]]
     var _queue_is_stream: Bool
+    # Unlike the stream's address, the process never reuses an id.
+    var _id: Int
 
     # ===-------------------------------------------------------------------===#
     # Life cycle methods
@@ -94,6 +116,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             )
         self._queue_is_stream = is_stream.unsafe_assume_init()
         self._chain_event = None
+        self._id = _next_stream_id()
 
     # ===-------------------------------------------------------------------===#
     # Methods
@@ -338,7 +361,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         dst: BufferView,
         value: UInt8,
     ) raises HALError:
-        """Set every byte of `dst` to `value`. Runs after all previous Stream
+        """Sets every byte of `dst` to `value`. Runs after all previous Stream
         ops."""
         self._chain_wait()
         self._queue.set_memory(dst, value)
@@ -350,7 +373,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         value: UInt64,
         value_size: UInt64,
     ) raises HALError:
-        """Fill `dst` with a repeated `value_size`-byte value. Runs after all
+        """Fills `dst` with a repeated `value_size`-byte value. Runs after all
         previous Stream ops. `value_size` must be one of 1, 2, 4, or 8; a
         `value_size` of 1 is equivalent to `set_memory`."""
         self._chain_wait()
@@ -407,8 +430,10 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             flags, or the plugin's error if it refuses the wait.
         """
         _comptime_assert_known_static_target[Self.target]()
-        comptime if conforms_to(Self.HALExtensions, SupportsCompletionFlagV1):
-            if case .some(flags) = self.extensions().completion_flag():
+        comptime if Self.HALExtensions.has[RawPluginCompletionFlag]():
+            if case .some(flags) = try_extension[RawPluginCompletionFlag](
+                self.extensions()
+            ):
                 self._chain_wait()
                 flags.wait(
                     self._queue._raw[],
@@ -416,6 +441,37 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
                     flag,
                     value,
                     cond,
+                )
+                self._chain_signal()
+                return
+        raise HALError(
+            STATUS_UNKNOWN_SYMBOL,
+            message="plugin does not export completion flags",
+        )
+
+    def signal_flag(mut self, flag: FlagHandle, value: UInt64) raises HALError:
+        """Enqueues a write of `value` to `flag`. Runs after all previous
+        Stream ops, and a host load or a wait that sees `value` also sees
+        their writes.
+
+        Args:
+            flag: The flag to set, created by this stream's plugin. Only this
+                stream signals it.
+            value: The new value, not lower than an earlier one. Keep it below
+                2^63: HIP compares flag values as signed.
+
+        Raises:
+            `STATUS_UNKNOWN_SYMBOL` if the stream's plugin has no completion
+            flags, or the plugin's error if it refuses the signal.
+        """
+        _comptime_assert_known_static_target[Self.target]()
+        comptime if Self.HALExtensions.has[RawPluginCompletionFlag]():
+            if case .some(flags) = try_extension[RawPluginCompletionFlag](
+                self.extensions()
+            ):
+                self._chain_wait()
+                flags.queue_signal(
+                    self._queue._raw[], self._queue._handle, flag, value
                 )
                 self._chain_signal()
                 return

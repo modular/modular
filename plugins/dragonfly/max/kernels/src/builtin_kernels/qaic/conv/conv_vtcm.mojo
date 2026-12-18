@@ -12,8 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 """VTCM allocation for the FP16 implicit-GEMM Conv2D kernel."""
 
-from qaic_std.hmx import HMX_ALIGNMENT, HMXMatmulDims
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.hmx import HMX_ALIGNMENT, HMXMatmulDims
+from qaic_max.vtcm import VTCMAllocator
 
 
 comptime CONV_VTCM_TOTAL: Int = 8 * 1024 * 1024

@@ -13,16 +13,14 @@
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_get_thread_id,
-    QShimUdmaDescCommonAttrs,
-    qshim_linear_udma_submit,
     qshim_udma_wait,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from qaic_max._qaic_target_info import default_qaic_accelerator
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_thread_idx,
@@ -32,19 +30,19 @@ from qaic_std.target import (
 
 from layout import TileTensor, TensorLayout
 
-from max.gpu.host import DeviceContext, DeviceBuffer
+from max.gpu.host import DeviceContext
 
 from std.collections import Array
-from std.math import ceildiv, sqrt, tanh, iota
+from std.math import ceildiv, tanh
 from std.sys import size_of, simd_width_of, masked_load, masked_store, align_of
-from std.memory import bitcast
 
 import extensibility
 from extensibility import ElementwiseUnaryOp
 
 from qaic_max.sync import sync_threads
 from ._device import DRAGONFLY
-from .utils import DMAOps, DoubleBufferState
+from .utils import DoubleBufferState
+from qaic_max.dma import DMAOps
 from .softmax.exp import pred
 from .softmax.only_softmax import get_unroll_factor
 
@@ -194,7 +192,7 @@ def elemwise[
     b: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     length: Int,
 ):
-    """Apply a binary elementwise function to one VTCM tile (compute threads).
+    """Applies a binary elementwise function to one VTCM tile (compute threads).
     """
     comptime width = simd_width_of[dtype, target=default_qaic_accelerator()]()
     comptime unrolled_size = width * unroll
@@ -1512,7 +1510,7 @@ def gelu_gate_up_prod[
     K: Int,
     ctx: DeviceContext,
 ) raises:
-    """Materialize `prod = act(gate, up, gelu_scale)`, by default
+    """Materializes `prod = act(gate, up, gelu_scale)`, by default
     `gelu(gate) * (up * gelu_scale)`, from `gate_up` `[M, 2*K]` into `prod`
     `[M, K]` in one device submit."""
     comptime func = gelu_gate_up_prod_kernel[

@@ -125,11 +125,12 @@ GPU and NPU plugins and targets that carry them.
 ## MAX hooks
 
 `MaxPluginHooks` ([`_trait.mojo`](_trait.mojo)) is the same pattern for the
-`max` package: elementwise launches, barriers and `syncwarp`, async-copy
-groups, the four warp shuffles, `vote`, `match_any`, and `match_all`. Its one
-required member is `warp_size`, which `WARP_SIZE` reads. A GPU plugin must
-also lower `shuffle_idx_fn`: the other shuffles default to it, and a target
-that leaves it out rejects every shuffle at compile time.
+`max` package: elementwise launches, barriers and `syncwarp`, async-copy groups,
+programmatic dependent launch (`launch_dependent_grids_fn` and
+`wait_on_dependent_grids_fn`), the four warp shuffles, `vote`, `match_any`, and
+`match_all`. Its one required member is `warp_size`, which `WARP_SIZE` reads. A
+GPU plugin must also lower `shuffle_idx_fn`: the other shuffles default to it,
+and a target that leaves it out rejects every shuffle at compile time.
 
 The layout library adds `LayoutPluginHooks`, which picks, for each address space
 and tile layout, the `TensorEngine` that tiles use to address their storage,

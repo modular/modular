@@ -26,7 +26,7 @@ To run (requires QAIC hardware):
 
 from std.testing import TestSuite, assert_equal
 
-from std.memory import AddressSpace, stack_allocation
+from std.memory import stack_allocation
 
 from layout import TileTensor
 from layout.layout import row_major

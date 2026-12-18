@@ -439,9 +439,9 @@ trait __Union(EnumLike):
             __get_mvalue_as_litref(result)
         )
         var storage = Pointer(to=result.__get_enum_storage())
-        __get_address_as_uninit_lvalue(storage._get_kgen_pointer()) = Storage(
-            unsafe_uninitialized=()
-        )
+        __unsafe_assume_referent_lifetime[
+            __mlir_attr.`#lit.referent_lifetime_mode<initialize>`
+        ](storage._mlir_value) = Storage(unsafe_uninitialized=())
         storage[]._discriminant() = Storage._Discriminant(from_int=id)
         var slot = storage[].payload_ptr[id]()
 

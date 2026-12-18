@@ -29,13 +29,13 @@ from layout.coord import Coord, DynamicCoord
 from max.gpu.host import DeviceContext, Dim
 from qaic_max._qaic_target_info import default_qaic_accelerator
 from nn.resize import CoordinateTransformationMode, RoundMode
-from qaic_std.target import (
+from qaic_max.target import (
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
     num_hvx_threads,
+    NPU_ALL_THREADS,
 )
-from qaic_max.target import NPU_ALL_THREADS
 from std.builtin.simd_length import SIMDLength
 from std.collections import Array
 from std.sys import align_of, simd_width_of

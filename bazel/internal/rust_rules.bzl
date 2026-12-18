@@ -41,7 +41,7 @@ def rust_test_per_process(name, args = [], env = {}, exec_properties = None, siz
         name = binary,
         tags = ["manual"],
         target_compatible_with = (target_compatible_with or []) + NO_SANITIZER_COMPATIBLE_WITH,
-        **kwargs
+        **kwargs,
     )
 
     rust_test_binary_clippy(
@@ -74,6 +74,7 @@ def run_rust_test_per_process(name, binary, args = [], data = [], env = {}, exec
         args: libtest arguments, e.g. `["--ignored", "<module>::"]`.
         data: Runtime files beyond the binary's own.
         env: Environment for every test process.
+            Under HAL, `MODULAR_DRIVER_PLUGINS` defaults to the CPU plugin.
         exec_properties: Execution properties. Setting it marks a GPU test,
             which gets the same env and executor resources as other MAX GPU
             tests; without them the memory manager is sized to 0 and device
@@ -95,8 +96,15 @@ def run_rust_test_per_process(name, binary, args = [], data = [], env = {}, exec
         size = size,
         srcs = ["//bazel/internal:run_rust_test"],
         args = ["--per-process", "$(rootpath %s)" % binary] + args,
-        data = [binary] + data,
-        env = env,
+        data = [binary] + data + select({
+            "//:hal_device_context_enabled": ["//Target:CPUPlugin.so"],
+            "//conditions:default": [],
+        }),
+        # A HAL libmax creates even its CPU device from a plugin.
+        env = select({
+            "//:hal_device_context_enabled": {"MODULAR_DRIVER_PLUGINS": "CPU@$(rootpath //Target:CPUPlugin.so)"},
+            "//conditions:default": {},
+        }) | env,
         exec_properties = exec_properties,
         tags = tags,
         toolchains = toolchains,

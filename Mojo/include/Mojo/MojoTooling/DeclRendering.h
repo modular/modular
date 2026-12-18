@@ -22,6 +22,7 @@
 namespace M::KGEN::LIT {
 
 class ASTDecl;
+class DocStringAttr;
 class StructASTDecl;
 
 /// Return the source-facing declaration snippet used by tooling UIs.
@@ -33,6 +34,12 @@ std::string getStructDeclarationSnippet(
     SmallVectorImpl<std::pair<unsigned, unsigned>> *parameterOffsets = nullptr);
 std::string getDeclMarkdownDocString(ASTDecl &decl);
 std::string getDeclFullMarkdownString(ASTDecl &decl);
+
+/// Return the markdown getDeclFullMarkdownString renders for a module or
+/// package with the given name and docstring (which may be null), without
+/// needing its decl.
+std::string getModuleFullMarkdownString(bool isPackage, StringRef name,
+                                        DocStringAttr docString);
 
 } // namespace M::KGEN::LIT
 

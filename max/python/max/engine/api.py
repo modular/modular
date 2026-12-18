@@ -1044,7 +1044,10 @@ class InferenceSession:
         compile options and this MAX build. A session constructed with neither
         consults the process-wide store installed with
         :attr:`default_mef_store`, if one is installed; an explicit
-        ``precompiled_mefs``/``export_mefs`` always wins.
+        ``precompiled_mefs``/``export_mefs`` always wins. A caching store
+        (:meth:`MefStore.for_cache`) instead identifies an artifact by that
+        check's digest alone, reusing the artifact when it holds one and
+        compiling and writing it when it does not.
 
         Args:
             model: As :meth:`compile`.
@@ -1089,6 +1092,18 @@ class InferenceSession:
         digest = self._mef_digest(
             model, extensions, tile_based_fusion, k_major_matmul_weights
         )
+
+        if store.caching:
+            return store.compile_cached(
+                digest,
+                load=self.compile,
+                compile=lambda: self.compile(
+                    model,
+                    custom_extensions=custom_extensions,
+                    tile_based_fusion=tile_based_fusion,
+                    k_major_matmul_weights=k_major_matmul_weights,
+                ),
+            )
 
         if not store.exporting:
             artifact = store.claim_import(model, digest=digest)

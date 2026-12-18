@@ -23,6 +23,7 @@ from std._plugin import CurrentPlugin
 from std.math import ceil, floor
 from std.ffi import external_call
 from std.sys import CompilationTarget, is_gpu
+from std.testing._ffi import CStruct
 
 # ===-----------------------------------------------------------------------===#
 # Utilities
@@ -39,6 +40,7 @@ comptime _nsec_per_sec = _nsec_per_usec * _usec_per_msec * _msec_per_sec
 
 
 @fieldwise_init
+@__annotation(CStruct(rename="timespec"))
 struct _CTimeSpec(Defaultable, TrivialRegisterPassable, Writable):
     var tv_sec: Int  # Seconds
     var tv_nsec: Int  # Nanoseconds

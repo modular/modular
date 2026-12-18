@@ -46,7 +46,6 @@ from std.benchmark import (
     BenchMetric,
     ThroughputMeasure,
 )
-from max.gpu.host import DeviceBuffer
 from std.sys import get_defined_bool, get_defined_int
 
 from layout import Coord, TileTensor, row_major
@@ -160,7 +159,7 @@ def _verify_against_cpu_reference[
     K: Int,
     N: Int,
 ) raises -> Bool:
-    """Compare device output against the CPU reference with 5% rel tol."""
+    """Compares device output against the CPU reference with 5% rel tol."""
     var size = M * N
     var expected = List(length=size, fill=Float16(0))
     _cpu_matmul_f16[b_transposed](
@@ -222,7 +221,8 @@ def _bench_one_shape[
     verify: Bool,
     run_benchmark: Bool,
 ) raises:
-    """Allocate + populate device buffers, run/bench/verify a single (M,N,K)."""
+    """Allocates and populates device buffers, then runs/benches/verifies a
+    single (M,N,K)."""
     comptime NUM_CORES = DRAGONFLY_NUM_CORES
 
     var A_size = M * K

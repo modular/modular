@@ -8,12 +8,12 @@
   mo.output %out#0, %out#1, %out#2 : !mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>, !mo.tensor<[2, 3], f32, gpu:2>
 }
 
-// CHECK: mo.graph @all_reduce_sum_dynamic(%[[IN0:.*]]: !mo.tensor<[2, ?], f32, gpu:0>, %[[IN1:.*]]: !mo.tensor<[2, ?], f32, gpu:1>, %[[IN2:.*]]: !mo.tensor<[2, ?], f32, gpu:2>
-mo.graph @all_reduce_sum_dynamic(%in0: !mo.tensor<[2, ?], f32, gpu:0>, %in1: !mo.tensor<[2, ?], f32, gpu:1>, %in2: !mo.tensor<[2, ?], f32, gpu:2>, %sig0: !mo.buffer<[1], ui8, gpu:0>, %sig1: !mo.buffer<[1], ui8, gpu:1>, %sig2: !mo.buffer<[1], ui8, gpu:2>) -> (!mo.tensor<[2, ?], f32, gpu:0>, !mo.tensor<[2, ?], f32, gpu:1>, !mo.tensor<[2, ?], f32, gpu:2>) {
+// CHECK: mo.graph @all_reduce_sum_dynamic<N>(%[[IN0:.*]]: !mo.tensor<[2, N], f32, gpu:0>, %[[IN1:.*]]: !mo.tensor<[2, N], f32, gpu:1>, %[[IN2:.*]]: !mo.tensor<[2, N], f32, gpu:2>
+mo.graph @all_reduce_sum_dynamic<N>(%in0: !mo.tensor<[2, N], f32, gpu:0>, %in1: !mo.tensor<[2, N], f32, gpu:1>, %in2: !mo.tensor<[2, N], f32, gpu:2>, %sig0: !mo.buffer<[1], ui8, gpu:0>, %sig1: !mo.buffer<[1], ui8, gpu:1>, %sig2: !mo.buffer<[1], ui8, gpu:2>) -> (!mo.tensor<[2, N], f32, gpu:0>, !mo.tensor<[2, N], f32, gpu:1>, !mo.tensor<[2, N], f32, gpu:2>) {
   %ch = mo.chain.create()
-  // CHECK: mo.distributed.allreduce.sum(%[[IN0]], %[[IN1]], %[[IN2]], {{.*}}) : (!mo.tensor<[2, ?], f32, gpu:0>, !mo.tensor<[2, ?], f32, gpu:1>, !mo.tensor<[2, ?], f32, gpu:2>, {{.*}}) -> (!mo.tensor<[2, ?], f32, gpu:0>, !mo.tensor<[2, ?], f32, gpu:1>, !mo.tensor<[2, ?], f32, gpu:2>, !mo.chain)
-  %out:3, %outChain = mo.distributed.allreduce.sum(%in0, %in1, %in2, %sig0, %sig1, %sig2, %ch) : (!mo.tensor<[2, ?], f32, gpu:0>, !mo.tensor<[2, ?], f32, gpu:1>, !mo.tensor<[2, ?], f32, gpu:2>, !mo.buffer<[1], ui8, gpu:0>, !mo.buffer<[1], ui8, gpu:1>, !mo.buffer<[1], ui8, gpu:2>, !mo.chain) -> (!mo.tensor<[2, ?], f32, gpu:0>, !mo.tensor<[2, ?], f32, gpu:1>, !mo.tensor<[2, ?], f32, gpu:2>, !mo.chain)
-  mo.output %out#0, %out#1, %out#2 : !mo.tensor<[2, ?], f32, gpu:0>, !mo.tensor<[2, ?], f32, gpu:1>, !mo.tensor<[2, ?], f32, gpu:2>
+  // CHECK: mo.distributed.allreduce.sum(%[[IN0]], %[[IN1]], %[[IN2]], {{.*}}) : (!mo.tensor<[2, N], f32, gpu:0>, !mo.tensor<[2, N], f32, gpu:1>, !mo.tensor<[2, N], f32, gpu:2>, {{.*}}) -> (!mo.tensor<[2, N], f32, gpu:0>, !mo.tensor<[2, N], f32, gpu:1>, !mo.tensor<[2, N], f32, gpu:2>, !mo.chain)
+  %out:3, %outChain = mo.distributed.allreduce.sum(%in0, %in1, %in2, %sig0, %sig1, %sig2, %ch) : (!mo.tensor<[2, N], f32, gpu:0>, !mo.tensor<[2, N], f32, gpu:1>, !mo.tensor<[2, N], f32, gpu:2>, !mo.buffer<[1], ui8, gpu:0>, !mo.buffer<[1], ui8, gpu:1>, !mo.buffer<[1], ui8, gpu:2>, !mo.chain) -> (!mo.tensor<[2, N], f32, gpu:0>, !mo.tensor<[2, N], f32, gpu:1>, !mo.tensor<[2, N], f32, gpu:2>, !mo.chain)
+  mo.output %out#0, %out#1, %out#2 : !mo.tensor<[2, N], f32, gpu:0>, !mo.tensor<[2, N], f32, gpu:1>, !mo.tensor<[2, N], f32, gpu:2>
 }
 
 // Grouped allreduce: contiguous pairs reduce independently, so the two
@@ -56,6 +56,33 @@ mo.graph @all_reduce_folds(%in0: !mo.tensor<[2, 17], f32, gpu:0>, %sig0: !mo.buf
   mo.output %out, %outChain : !mo.tensor<[2, 17], f32, gpu:0>, !mo.chain
 }
 
+// The pure allreduce takes and returns only tensors: no signal buffers or
+// chains.
+// CHECK-LABEL: mo.graph @pure_all_reduce_sum
+// CHECK-SAME: (%[[IN0:.*]]: !mo.tensor<[2, 3], f32, gpu:0>, %[[IN1:.*]]: !mo.tensor<[2, 3], f32, gpu:1>)
+// CHECK: mo.distributed.pure.allreduce.sum(%[[IN0]], %[[IN1]]) : (!mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>) -> (!mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>)
+mo.graph @pure_all_reduce_sum(%in0: !mo.tensor<[2, 3], f32, gpu:0>, %in1: !mo.tensor<[2, 3], f32, gpu:1>) -> (!mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>) {
+  %out:2 = mo.distributed.pure.allreduce.sum(%in0, %in1) : (!mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>) -> (!mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>)
+  mo.output %out#0, %out#1 : !mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>
+}
+
+// CHECK-LABEL: mo.graph @pure_all_reduce_sum_grouped
+// CHECK: mo.distributed.pure.allreduce.sum
+// CHECK-SAME: [group_size = 2]
+mo.graph @pure_all_reduce_sum_grouped(%in0: !mo.tensor<[5, 8], f32, gpu:0>, %in1: !mo.tensor<[5, 8], f32, gpu:1>, %in2: !mo.tensor<[3, 8], f32, gpu:2>, %in3: !mo.tensor<[3, 8], f32, gpu:3>) -> (!mo.tensor<[5, 8], f32, gpu:0>, !mo.tensor<[5, 8], f32, gpu:1>, !mo.tensor<[3, 8], f32, gpu:2>, !mo.tensor<[3, 8], f32, gpu:3>) {
+  %out:4 = mo.distributed.pure.allreduce.sum(%in0, %in1, %in2, %in3) [group_size = 2] : (!mo.tensor<[5, 8], f32, gpu:0>, !mo.tensor<[5, 8], f32, gpu:1>, !mo.tensor<[3, 8], f32, gpu:2>, !mo.tensor<[3, 8], f32, gpu:3>) -> (!mo.tensor<[5, 8], f32, gpu:0>, !mo.tensor<[5, 8], f32, gpu:1>, !mo.tensor<[3, 8], f32, gpu:2>, !mo.tensor<[3, 8], f32, gpu:3>)
+  mo.output %out#0, %out#1, %out#2, %out#3 : !mo.tensor<[5, 8], f32, gpu:0>, !mo.tensor<[5, 8], f32, gpu:1>, !mo.tensor<[3, 8], f32, gpu:2>, !mo.tensor<[3, 8], f32, gpu:3>
+}
+
+// CHECK-LABEL: mo.graph @pure_all_reduce_folds
+// CHECK-SAME: (%[[IN0:.*]]: !mo.tensor<[2, 17], f32, gpu:0>)
+mo.graph @pure_all_reduce_folds(%in0: !mo.tensor<[2, 17], f32, gpu:0>) -> (!mo.tensor<[2, 17], f32, gpu:0>) {
+  // CHECK-NOT: mo.distributed.pure.allreduce.sum
+  // CHECK: mo.output %[[IN0]]
+  %out = mo.distributed.pure.allreduce.sum(%in0) : (!mo.tensor<[2, 17], f32, gpu:0>) -> (!mo.tensor<[2, 17], f32, gpu:0>)
+  mo.output %out : !mo.tensor<[2, 17], f32, gpu:0>
+}
+
 // CHECK: mo.graph @reduce_scatter_sum(%[[IN0:.*]]: !mo.tensor<[3, 6], f32, gpu:0>, %[[IN1:.*]]: !mo.tensor<[3, 6], f32, gpu:1>, %[[IN2:.*]]: !mo.tensor<[3, 6], f32, gpu:2>
 mo.graph @reduce_scatter_sum(%in0: !mo.tensor<[3, 6], f32, gpu:0>, %in1: !mo.tensor<[3, 6], f32, gpu:1>, %in2: !mo.tensor<[3, 6], f32, gpu:2>, %sig0: !mo.buffer<[1], ui8, gpu:0>, %sig1: !mo.buffer<[1], ui8, gpu:1>, %sig2: !mo.buffer<[1], ui8, gpu:2>) -> (!mo.tensor<[3, 2], f32, gpu:0>, !mo.tensor<[3, 2], f32, gpu:1>, !mo.tensor<[3, 2], f32, gpu:2>) {
   %ch = mo.chain.create()
@@ -73,12 +100,12 @@ mo.graph @reduce_scatter_sum_ragged(%in0: !mo.tensor<[3, 7], f32, gpu:0>, %in1: 
   mo.output %out#0, %out#1, %out#2 : !mo.tensor<[3, 3], f32, gpu:0>, !mo.tensor<[3, 2], f32, gpu:1>, !mo.tensor<[3, 2], f32, gpu:2>
 }
 
-// CHECK: mo.graph @reduce_scatter_sum_dynamic(%[[IN0:.*]]: !mo.tensor<[3, ?], f32, gpu:0>, %[[IN1:.*]]: !mo.tensor<[3, ?], f32, gpu:1>
-mo.graph @reduce_scatter_sum_dynamic(%in0: !mo.tensor<[3, ?], f32, gpu:0>, %in1: !mo.tensor<[3, ?], f32, gpu:1>, %sig0: !mo.buffer<[1], ui8, gpu:0>, %sig1: !mo.buffer<[1], ui8, gpu:1>) -> (!mo.tensor<[3, ?], f32, gpu:0>, !mo.tensor<[3, ?], f32, gpu:1>) {
+// CHECK: mo.graph @reduce_scatter_sum_dynamic<N>(%[[IN0:.*]]: !mo.tensor<[3, N], f32, gpu:0>, %[[IN1:.*]]: !mo.tensor<[3, N], f32, gpu:1>
+mo.graph @reduce_scatter_sum_dynamic<N>(%in0: !mo.tensor<[3, N], f32, gpu:0>, %in1: !mo.tensor<[3, N], f32, gpu:1>, %sig0: !mo.buffer<[1], ui8, gpu:0>, %sig1: !mo.buffer<[1], ui8, gpu:1>) -> (!mo.tensor<[3, N], f32, gpu:0>, !mo.tensor<[3, N], f32, gpu:1>) {
   %ch = mo.chain.create()
-  // CHECK: mo.distributed.reducescatter.sum(%[[IN0]], %[[IN1]], {{.*}}) [group_size = 2] : (!mo.tensor<[3, ?], f32, gpu:0>, !mo.tensor<[3, ?], f32, gpu:1>, {{.*}}) -> (!mo.tensor<[3, ?], f32, gpu:0>, !mo.tensor<[3, ?], f32, gpu:1>, !mo.chain)
-  %out:2, %outChain = mo.distributed.reducescatter.sum(%in0, %in1, %sig0, %sig1, %ch) [group_size = 2] : (!mo.tensor<[3, ?], f32, gpu:0>, !mo.tensor<[3, ?], f32, gpu:1>, !mo.buffer<[1], ui8, gpu:0>, !mo.buffer<[1], ui8, gpu:1>, !mo.chain) -> (!mo.tensor<[3, ?], f32, gpu:0>, !mo.tensor<[3, ?], f32, gpu:1>, !mo.chain)
-  mo.output %out#0, %out#1 : !mo.tensor<[3, ?], f32, gpu:0>, !mo.tensor<[3, ?], f32, gpu:1>
+  // CHECK: mo.distributed.reducescatter.sum(%[[IN0]], %[[IN1]], {{.*}}) [group_size = 2] : (!mo.tensor<[3, N], f32, gpu:0>, !mo.tensor<[3, N], f32, gpu:1>, {{.*}}) -> (!mo.tensor<[3, N], f32, gpu:0>, !mo.tensor<[3, N], f32, gpu:1>, !mo.chain)
+  %out:2, %outChain = mo.distributed.reducescatter.sum(%in0, %in1, %sig0, %sig1, %ch) [group_size = 2] : (!mo.tensor<[3, N], f32, gpu:0>, !mo.tensor<[3, N], f32, gpu:1>, !mo.buffer<[1], ui8, gpu:0>, !mo.buffer<[1], ui8, gpu:1>, !mo.chain) -> (!mo.tensor<[3, N], f32, gpu:0>, !mo.tensor<[3, N], f32, gpu:1>, !mo.chain)
+  mo.output %out#0, %out#1 : !mo.tensor<[3, N], f32, gpu:0>, !mo.tensor<[3, N], f32, gpu:1>
 }
 
 // Grouped ragged case: first group scatters 5 rows across 2 GPUs, second group scatters 3 rows across 2 GPUs.

@@ -21,8 +21,12 @@
 #include "Flag.h"
 #include "Function.h"
 #include "Memory.h"
+#include "Target/lib/Support/Validate.h"
 #include "llvm/ADT/SmallVector.h"
 #include <algorithm>
+
+using M::Target::checkArgs;
+using M::Target::checkFill;
 
 DriverResult<M_driver_queue_t>
 M_driver_queue::create(M_driver_context_t context) {
@@ -32,6 +36,7 @@ M_driver_queue::create(M_driver_context_t context) {
       NS::TransferPtr(context->device->mDevice->newCommandQueue());
   if (!commandQueue)
     return tl::unexpected(M_DRIVER_STATUS_OUT_OF_MEMORY);
+  context->attachResidency(commandQueue.get());
 
   NS::SharedPtr<MTL::Fence> orderFence =
       NS::TransferPtr(context->device->mDevice->newFence());
@@ -57,10 +62,12 @@ M_driver_queue::create(M_driver_context_t context) {
       /*mCommitSeq=*/0, /*mDrainedSeq=*/0, /*mMutex=*/{}, timeline};
   if (!queue)
     return tl::unexpected(M_DRIVER_STATUS_OUT_OF_MEMORY);
+  context->registerQueue(queue);
   return queue;
 }
 
 M_driver_status_t M_driver_queue::destroy(M_driver_queue_t queue) {
+  queue->context->unregisterQueue(queue);
   delete queue;
   return M_DRIVER_STATUS_SUCCESS;
 }
@@ -95,6 +102,7 @@ bool M_driver_queue::allDonatedWaitsCarried() const {
 void M_driver_queue::commitWithTimeline(MTL::CommandBuffer *cb) {
   cb->encodeSignalEvent(mTimeline.get(), ++mTimelineSeq);
   cb->commit();
+  mLastCommitted = NS::RetainPtr(cb);
   // Every caller encodes all pending waits into cb first.
   for (DonatedWait &wait : mDonatedWaits)
     wait.carried = true;
@@ -259,6 +267,7 @@ M_driver_status_t M_driver_queue::enqueueBlit(MTL::Buffer *dst,
   if (encoder == nullptr)
     return context->device->driver->status.create(
         "Failed to create blit command encoder");
+  encoder->waitForFence(mOrderingFence.get());
   encoder->copyFromBuffer(src, srcOffset, dst, dstOffset, size);
   encoder->updateFence(mOrderingFence.get());
   encoder->endEncoding();
@@ -423,6 +432,7 @@ M_driver_status_t M_driver_queue::fillMemory(M_driver_memory_t dst,
     if (encoder == nullptr)
       return context->device->driver->status.create(
           "Failed to create blit encoder for fill");
+    encoder->waitForFence(mOrderingFence.get());
     encoder->fillBuffer(dst->mBuffer, NS::Range(dstOffset, size), fillByte);
     encoder->updateFence(mOrderingFence.get());
     encoder->endEncoding();
@@ -431,6 +441,7 @@ M_driver_status_t M_driver_queue::fillMemory(M_driver_memory_t dst,
     if (encoder == nullptr)
       return context->device->driver->status.create(
           "Failed to create compute encoder for fill");
+    encoder->waitForFence(mOrderingFence.get());
     encodePatternFill(encoder, pipeline, dst->mBuffer, dstOffset, size, value,
                       valueSize);
     encoder->updateFence(mOrderingFence.get());
@@ -469,7 +480,7 @@ M_driver_queue::execute(M_driver_function_t function,
     if (argSizes[i] == 0)
       return context->device->driver->status.create(
           "Unknown argument size at index " + std::to_string(i));
-    if (argSizes[i] >= maxBufferLength)
+    if (argSizes[i] > maxBufferLength)
       return context->device->driver->status.create(
           "Failed to allocate MTL Buffer of a size " +
           std::to_string(argSizes[i]) + " bytes which is larger than allowed " +
@@ -529,6 +540,7 @@ M_driver_queue::execute(M_driver_function_t function,
   if (encoder == nullptr)
     return context->device->driver->status.create(
         "Failed to create compute command encoder");
+  encoder->waitForFence(mOrderingFence.get());
   encoder->setComputePipelineState(function->pipelineState.get());
 
   for (uint32_t i = 0; i < function->argumentCount; ++i) {
@@ -538,9 +550,9 @@ M_driver_queue::execute(M_driver_function_t function,
       encoder->setBytes(args[i], argSizes[i], i);
   }
 
-  // Set resources that might be used by the kernel
-  // FIXME: only set resources that are used by the kernel
-  context->useAllBuffers(encoder);
+  // Kernels reach buffers through raw GPU addresses, so the residency set
+  // must hold every live buffer when this command buffer is scheduled.
+  context->reapRetired();
 
   // Bind dynamic threadgroup (shared) memory if the kernel requested it.
   if (sharedMemBytes > 0)
@@ -559,7 +571,13 @@ M_driver_queue::execute(M_driver_function_t function,
   return M_DRIVER_STATUS_SUCCESS;
 }
 
-M_driver_status_t M_driver_queue::synchronize() { return drainPriorWork(); }
+M_driver_status_t M_driver_queue::synchronize() {
+  if (M_driver_status_t status = drainPriorWork();
+      status != M_DRIVER_STATUS_SUCCESS)
+    return status;
+  context->reapRetired();
+  return M_DRIVER_STATUS_SUCCESS;
+}
 
 M_driver_status_t M_driver_queue::freeAsync(M_driver_memory_t memory) {
   // A non-owning handle wraps a buffer something else frees.
@@ -583,18 +601,14 @@ M_driver_status_t M_driver_queue::freeAsync(M_driver_memory_t memory) {
   blit->waitForFence(mOrderingFence.get());
   blit->endEncoding();
 
-  // Untracking drops the context's reference, so later launches stop making
-  // the buffer resident; this one keeps it alive until the work queued ahead
-  // of the free, which may still read it, has completed.
-  MTL::Buffer *buffer = memory->mBuffer;
-  buffer->retain();
-  cmdBuffer->addCompletedHandler(^(MTL::CommandBuffer *) {
-    buffer->release();
-  });
-  M_driver_status_t status = context->free(memory);
+  // The blit waits for the work queued ahead of the free, which may still use
+  // the buffer, so the buffer stays alive and resident until it completes.
+  context->retireBuffer(memory->mBuffer->contents(),
+                        {{mRetireList, NS::RetainPtr(cmdBuffer)}});
+  delete memory;
   commitWithTimeline(cmdBuffer);
   mCommitSeq += 1;
-  return status;
+  return M_DRIVER_STATUS_SUCCESS;
 }
 
 M_driver_status_t M_driver_queue::recordEvent(M_driver_event_t event) {
@@ -712,12 +726,42 @@ M_driver_queue::waitFlag(M_driver_flag_t flag, uint64_t value,
   return M_DRIVER_STATUS_SUCCESS;
 }
 
+M_driver_status_t M_driver_queue::signalFlag(M_driver_flag_t flag,
+                                             uint64_t value) {
+  // The command buffer retains the event, so a later reset or destroy cannot
+  // free it. A reset after this call leaves the signal on the old event.
+  NS::SharedPtr<MTL::SharedEvent> event = flag->currentEvent();
+  if (value < event->signaledValue())
+    return M_DRIVER_STATUS_INVALID_ARG;
+
+  NS::SharedPtr<NS::AutoreleasePool> autoreleasePool =
+      NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+
+  std::lock_guard<std::mutex> lock(mMutex);
+
+  MTL::CommandBuffer *cmdBuffer = mCommandQueue->commandBuffer();
+  if (cmdBuffer == nullptr)
+    return context->device->driver->status.create(
+        "Failed to create command buffer for queue_signal_flag");
+
+  // Donated waits + the fence wait gather everything committed before us.
+  encodeDonatedWaits(cmdBuffer);
+  MTL::BlitCommandEncoder *blit = cmdBuffer->blitCommandEncoder();
+  if (blit == nullptr)
+    return context->device->driver->status.create(
+        "Failed to create blit encoder for queue_signal_flag");
+  blit->waitForFence(mOrderingFence.get());
+  blit->endEncoding();
+  cmdBuffer->encodeSignalEvent(event.get(), value);
+  commitWithTimeline(cmdBuffer);
+  mCommitSeq += 1;
+  return M_DRIVER_STATUS_SUCCESS;
+}
+
 M_driver_status_t M_driver_queue_create(M_driver_context_t context,
                                         M_driver_queue_t *queue) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(context, queue))
+    return status;
   auto queueOr = M_driver_queue::create(context);
   if (!queueOr)
     return queueOr.error();
@@ -725,65 +769,60 @@ M_driver_status_t M_driver_queue_create(M_driver_context_t context,
   return M_DRIVER_STATUS_SUCCESS;
 }
 
-M_driver_status_t
-M_driver_queue_destroy([[maybe_unused]] M_driver_context_t context,
-                       M_driver_queue_t queue) {
+M_driver_status_t M_driver_queue_destroy(M_driver_context_t context,
+                                         M_driver_queue_t queue) {
+  if (M_driver_status_t status = checkArgs(context, queue))
+    return status;
   return M_driver_queue::destroy(queue);
 }
 
 M_driver_status_t M_driver_queue_copy_to_device(M_driver_queue_t queue,
                                                 M_driver_memory_view_t dst,
                                                 const void *src) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
-  if (dst == nullptr)
-    return M_DRIVER_STATUS_BAD_MEMORY;
-  if (src == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(queue, dst, src))
+    return status;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
   return queue->copyToDevice(dst->memory, dst->offset, src, dst->size);
 }
 
 M_driver_status_t M_driver_queue_copy_from_device(M_driver_queue_t queue,
                                                   void *dst,
                                                   M_driver_memory_view_t src) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
-  if (src == nullptr)
-    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (M_driver_status_t status = checkArgs(queue, dst, src))
+    return status;
+  if (src->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
   return queue->copyFromDevice(dst, src->memory, src->offset, src->size);
 }
 
 M_driver_status_t M_driver_queue_copy_intra_device(M_driver_queue_t queue,
                                                    M_driver_memory_view_t dst,
                                                    M_driver_memory_view_t src) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
-  if (dst == nullptr || src == nullptr)
-    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (M_driver_status_t status = checkArgs(queue, dst, src))
+    return status;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
   return queue->copyIntraDevice(dst->memory, dst->offset, src->memory,
                                 src->offset, dst->size);
 }
 
 // Apple silicon exposes a single GPU, so there is no peer to copy from.
-M_driver_status_t
-M_driver_queue_copy_inter_device(M_driver_queue_t queue,
-                                 [[maybe_unused]] M_driver_memory_view_t dst,
-                                 [[maybe_unused]] M_driver_memory_view_t src,
-                                 M_driver_context_t src_context) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
-  if (src_context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
+M_driver_status_t M_driver_queue_copy_inter_device(
+    M_driver_queue_t queue, M_driver_memory_view_t dst,
+    M_driver_memory_view_t src, M_driver_context_t src_context) {
+  if (M_driver_status_t status = checkArgs(queue, dst, src, src_context))
+    return status;
   return M_DRIVER_STATUS_UNSUPPORTED;
 }
 
 M_driver_status_t M_driver_queue_set_memory(M_driver_queue_t queue,
                                             M_driver_memory_view_t dst,
                                             uint8_t value) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
-  if (dst == nullptr)
-    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (M_driver_status_t status = checkArgs(queue, dst))
+    return status;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
   return queue->fillMemory(dst->memory, dst->offset, dst->size, value,
                            /*valueSize=*/1);
 }
@@ -791,10 +830,12 @@ M_driver_status_t M_driver_queue_set_memory(M_driver_queue_t queue,
 M_driver_status_t M_driver_queue_fill(M_driver_queue_t queue,
                                       M_driver_memory_view_t dst,
                                       uint64_t value, uint64_t value_size) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
-  if (dst == nullptr)
-    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (M_driver_status_t status = checkArgs(queue))
+    return status;
+  if (M_driver_status_t status = checkFill(dst, value_size))
+    return status;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
   return queue->fillMemory(dst->memory, dst->offset, dst->size, value,
                            value_size);
 }
@@ -803,12 +844,8 @@ M_driver_status_t
 M_driver_queue_execute(M_driver_queue_t queue, M_driver_function_t function,
                        M_driver_queue_execute_config_t *config, void **args,
                        uint64_t *arg_sizes, uint32_t num_args) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
-  if (function == nullptr)
-    return M_DRIVER_STATUS_BAD_FUNCTION;
-  if (config == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(queue, function, config))
+    return status;
   // Launch attributes are a `CUlaunchAttribute` passthrough (clusters,
   // programmatic dependent launch, ...), none of which Metal can express.
   if (config->mode == M_DRIVER_QUEUE_EXECUTE_MODE_GPU &&
@@ -819,18 +856,16 @@ M_driver_queue_execute(M_driver_queue_t queue, M_driver_function_t function,
 
 M_driver_status_t M_driver_queue_record_event(M_driver_queue_t queue,
                                               M_driver_event_t event) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
-  if (event == nullptr)
-    return M_DRIVER_STATUS_BAD_EVENT;
+  if (M_driver_status_t status = checkArgs(queue, event))
+    return status;
   return queue->recordEvent(event);
 }
 
 M_driver_status_t M_driver_queue_wait_for_events(M_driver_queue_t queue,
                                                  M_driver_event_t *events,
                                                  uint32_t num_events) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
+  if (M_driver_status_t status = checkArgs(queue))
+    return status;
   if (events == nullptr)
     return M_DRIVER_STATUS_BAD_EVENT;
   return queue->waitForEvents(events, num_events);
@@ -839,27 +874,33 @@ M_driver_status_t M_driver_queue_wait_for_events(M_driver_queue_t queue,
 M_driver_status_t
 M_driver_queue_wait_flag(M_driver_queue_t queue, M_driver_flag_t flag,
                          uint64_t value, M_driver_flag_condition_t condition) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
+  if (M_driver_status_t status = checkArgs(queue, flag))
+    return status;
   // A condition is exactly one bit; 0 or several bits name none.
-  if (flag == nullptr || condition == 0 || (condition & (condition - 1)) != 0)
+  if (condition == 0 || (condition & (condition - 1)) != 0)
     return M_DRIVER_STATUS_INVALID_ARG;
   return queue->waitFlag(flag, value, condition);
 }
 
+M_driver_status_t M_driver_queue_signal_flag(M_driver_queue_t queue,
+                                             M_driver_flag_t flag,
+                                             uint64_t value) {
+  if (M_driver_status_t status = checkArgs(queue, flag))
+    return status;
+  return queue->signalFlag(flag, value);
+}
+
 M_driver_status_t M_driver_queue_synchronize(M_driver_queue_t queue) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
+  if (M_driver_status_t status = checkArgs(queue))
+    return status;
   return queue->synchronize();
 }
 
 M_driver_status_t M_driver_queue_property(M_driver_queue_t queue,
                                           const char *property_name,
                                           void *value) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
-  if (property_name == nullptr || value == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(queue, property_name, value))
+    return status;
   if (llvm::StringRef(property_name) == M_DRIVER_QUEUE_PROPERTY_NATIVE_HANDLE) {
     queue->mNativeHandleExported = true;
     *static_cast<uint64_t *>(value) =
@@ -871,10 +912,8 @@ M_driver_status_t M_driver_queue_property(M_driver_queue_t queue,
 
 M_driver_status_t M_driver_queue_is_stream(M_driver_queue_t queue,
                                            bool *is_stream) {
-  if (queue == nullptr)
-    return M_DRIVER_STATUS_BAD_QUEUE;
-  if (is_stream == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(queue, is_stream))
+    return status;
   *is_stream = false;
   return M_DRIVER_STATUS_SUCCESS;
 }

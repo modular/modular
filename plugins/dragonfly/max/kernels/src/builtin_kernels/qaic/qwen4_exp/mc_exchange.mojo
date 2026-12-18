@@ -15,7 +15,7 @@
 from std.math import align_up
 from std.sys import size_of
 
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     hexagon_dm_wait,
     qshim_get_base_vtcm_addr,
     qshim_get_vtcm_size,
@@ -23,7 +23,7 @@ from qaic_std.qshim import (
     qshim_sync_nsps,
     qshim_wait_on_multicast,
 )
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     dma_thread_id,
     npu_core_idx,

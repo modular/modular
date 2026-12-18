@@ -1125,7 +1125,7 @@ struct Trace[
     @staticmethod
     @inline(.always)
     def _get_detail_str(detail_fn: Some[def() -> String]) -> String:
-        """Return the detail str when tracing is enabled and an empty string otherwise.
+        """Returns the detail str when tracing is enabled and an empty string otherwise.
         """
 
         comptime if (
@@ -1138,7 +1138,7 @@ struct Trace[
 
     @inline(.always)
     def start(mut self) raises:
-        """Start recording trace event.
+        """Starts recording trace event.
 
         This begins recording of the trace event, similar to __enter__.
 
@@ -1160,7 +1160,7 @@ struct Trace[
 
     def _emit_op_log(self, op_name: StringSpan):
         """
-        Emit a log message for op tracing to stderr.
+        Emits a log message for op tracing to stderr.
         """
         var detail = self.detail
         if case .some(int_payload) = self.int_payload:

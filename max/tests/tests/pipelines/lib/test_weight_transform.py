@@ -328,6 +328,33 @@ def test_weight_naming_round_trip() -> None:
     assert restored == naming
 
 
+def _renaming(layer: int) -> WeightEntry:
+    return WeightEntry(
+        CheckpointRole.TARGET,
+        WeightTransform([WeightRenaming(rf"^layers\.{layer}\.", "layers.0.")]),
+    )
+
+
+def test_weight_naming_round_trips_a_role_named_per_stage() -> None:
+    naming = WeightNaming(
+        {"sampler": [_renaming(9)]},
+        {"decoder": [[_renaming(4)], None, [_renaming(8)]]},
+    )
+    serialized = json.loads(json.dumps(naming.__serialize__()))
+    assert [stage is None for stage in serialized["decoder"]] == [
+        False,
+        True,
+        False,
+    ]
+    assert WeightNaming.__deserialize__(serialized) == naming
+    assert naming.checkpoints() == {CheckpointRole.TARGET}
+
+
+def test_weight_naming_refuses_a_role_named_once_and_per_stage() -> None:
+    with pytest.raises(ValueError, match="named once and per stage"):
+        WeightNaming({"decoder": [_renaming(0)]}, {"decoder": [None, None]})
+
+
 @pytest.mark.parametrize(
     ("value", "error"),
     [
@@ -337,6 +364,11 @@ def test_weight_naming_round_trip() -> None:
             "unknown checkpoint",
         ),
         ({"decoder": [{"rules": []}]}, "takes fields"),
+        (
+            {"decoder": [{"checkpoint": "target", "rules": []}, None]},
+            "each stage's entries or null",
+        ),
+        ({"decoder": [[None], None]}, "an entry must be an object"),
     ],
 )
 def test_weight_naming_refuses_malformed_entries(

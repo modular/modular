@@ -14,8 +14,9 @@
 
 Covers MoE, TensorParallelMoE and ExpertParallelMoE, and the sharding rules
 of the MoE kernels in ``max.nn.kernels`` (``moe_finalize``,
-``router_gate_mixed_gemv``, ``moe_sigmoid_gemv_router``) that those layers
-and their routers run on.
+``moe_expert_ffn``, ``router_gate_mixed_gemv``, ``moe_sigmoid_gemv_router``,
+``moe_topk_router``)
+that those layers and their routers run on.
 """
 
 from __future__ import annotations
@@ -34,8 +35,10 @@ from max.nn.common_layers.moe import (
     TensorParallelMoE,
 )
 from max.nn.kernels import (
+    moe_expert_ffn,
     moe_finalize,
     moe_sigmoid_gemv_router,
+    moe_topk_router,
     router_gate_mixed_gemv,
 )
 from max.tensor import Tensor, default_device
@@ -202,6 +205,105 @@ def test_moe_finalize_keeps_down_placement(
     assert ir.count('symbol = "moe.finalize"') == (
         0 if bounded else len(devices)
     )
+
+
+def _expert_ffn_on_two_devices(
+    mock_accelerator: MagicMock,
+    *,
+    split: bool,
+    interleaved: bool = True,
+    bias: bool = False,
+    down_bias: bool = False,
+    finalize: bool = False,
+    router_weight_alone: bool = False,
+) -> Tensor:
+    """Runs ``moe_expert_ffn`` with its weights replicated or split over
+    ``moe_dim`` on two devices."""
+    devices = [mock_accelerator(0), mock_accelerator(1)]
+    mesh = DeviceMesh(tuple(devices), (len(devices),), (TP,))
+    replicated = DeviceMapping(mesh, (Replicated(),))
+
+    def placed(
+        shape: list[int], axis: int | None, dtype: DType = DType.float32
+    ) -> Tensor:
+        t = Tensor.zeros(shape, dtype=dtype, device=replicated)
+        if split and axis is not None:
+            t = t.rebind_mapping(DeviceMapping(mesh, (Sharded(axis),)))
+        return t
+
+    rows = _SEQ_LEN * _NUM_EXPERTS_PER_TOKEN
+    return moe_expert_ffn(
+        placed([rows, _HIDDEN_DIM], None),
+        placed([_NUM_EXPERTS, 2 * _MOE_DIM, _HIDDEN_DIM], 1),
+        placed([_NUM_EXPERTS, _HIDDEN_DIM, _MOE_DIM], 2),
+        placed([_NUM_EXPERTS + 1], None, dtype=DType.uint32),
+        placed([_NUM_EXPERTS], None, dtype=DType.int32),
+        placed([2], None, dtype=DType.uint32),
+        interleaved=interleaved,
+        gate_up_bias=placed([_NUM_EXPERTS, 2 * _MOE_DIM], 1) if bias else None,
+        down_bias=placed([_NUM_EXPERTS, _HIDDEN_DIM], None)
+        if down_bias
+        else None,
+        restore_token_order=placed([rows], None, dtype=DType.uint32)
+        if finalize
+        else None,
+        router_weight=placed([_SEQ_LEN, _NUM_EXPERTS_PER_TOKEN], None)
+        if finalize or router_weight_alone
+        else None,
+    )
+
+
+@pytest.mark.parametrize("finalize", [False, True])
+@pytest.mark.parametrize("bias", [False, True])
+def test_moe_expert_ffn_splits_interleaved_experts_over_moe_dim(
+    mock_accelerator: MagicMock, bias: bool, finalize: bool
+) -> None:
+    """Each device runs its slice of every expert and holds a partial sum."""
+    with F.lazy():
+        out = _expert_ffn_on_two_devices(
+            mock_accelerator, split=True, bias=bias, finalize=finalize
+        )
+        ir = str(Graph.current._mlir_op)
+
+    assert out.mapping.placements == (Partial(),)
+    rows = _SEQ_LEN if finalize else _SEQ_LEN * _NUM_EXPERTS_PER_TOKEN
+    assert list(out.shape) == [rows, _HIDDEN_DIM]
+    assert ir.count('symbol = "moe.expert.ffn') == 2
+
+
+def test_moe_expert_ffn_keeps_replicated_experts_replicated(
+    mock_accelerator: MagicMock,
+) -> None:
+    with F.lazy():
+        out = _expert_ffn_on_two_devices(
+            mock_accelerator, split=False, bias=True, down_bias=True
+        )
+    assert out.mapping.placements == (Replicated(),)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"interleaved": False}, {"bias": True, "down_bias": True}],
+    ids=["concatenated_rows", "down_bias"],
+)
+def test_moe_expert_ffn_rejects_a_split_it_cannot_run(
+    mock_accelerator: MagicMock, kwargs: dict[str, bool]
+) -> None:
+    """``[gate | up]`` rows don't split into pairs, and each device would add
+    the down bias to its partial sum."""
+    with F.lazy(), pytest.raises(ShardingError):
+        _expert_ffn_on_two_devices(mock_accelerator, split=True, **kwargs)
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_moe_expert_ffn_on_devices_asks_for_both_combine_operands(
+    mock_accelerator: MagicMock, split: bool
+) -> None:
+    """A combine operand passed alone fails with the op's own error."""
+    with F.lazy(), pytest.raises(ValueError, match="together"):
+        _expert_ffn_on_two_devices(
+            mock_accelerator, split=split, router_weight_alone=True
+        )
 
 
 @pytest.mark.parametrize("placement", [Replicated(), Sharded(0)])
@@ -374,4 +476,83 @@ def test_moe_sigmoid_gemv_router_rejects_float16_scores_for_a_bf16_gate(
             placement=Replicated(),
             weight_placement=Replicated(),
             scores_dtype=DType.float16,
+        )
+
+
+def _topk_route_on_two_devices(
+    mock_accelerator: MagicMock,
+    *,
+    placement: Placement,
+    per_expert: tuple[str, ...],
+) -> tuple[DeviceMesh, Tensor, tuple[Tensor, Tensor]]:
+    """Stages the top-k router over two devices on bf16 logits."""
+    devices = [mock_accelerator(0), mock_accelerator(1)]
+    mesh = DeviceMesh(tuple(devices), (len(devices),), (TP,))
+    replicated = DeviceMapping(mesh, (Replicated(),))
+    logits = Tensor.zeros(
+        [_SEQ_LEN, _ROUTER_EXPERTS], dtype=DType.bfloat16, device=replicated
+    )
+    logits = logits.rebind_mapping(DeviceMapping(mesh, (placement,)))
+    operands = {
+        name: Tensor.zeros(
+            [_ROUTER_EXPERTS], dtype=DType.float32, device=replicated
+        )
+        for name in per_expert
+    }
+    routing = moe_topk_router(logits, _NUM_EXPERTS_PER_TOKEN, **operands)
+    return mesh, logits, routing
+
+
+@pytest.mark.parametrize(
+    "per_expert", [(), ("expert_scale",), ("expert_bias", "expert_scale")]
+)
+@pytest.mark.parametrize("placement", [Replicated(), Sharded(0)])
+def test_moe_topk_router_takes_the_logits_placement(
+    mock_accelerator: MagicMock,
+    placement: Placement,
+    per_expert: tuple[str, ...],
+) -> None:
+    """The router ranks each row it reads, so its outputs follow the logits.
+
+    The per-expert bias and scale are replicated, so row-sharded logits keep
+    their rows: the wrapper stages no gather or reshard ahead of the router.
+    """
+    with F.lazy():
+        mesh, logits, routing = _topk_route_on_two_devices(
+            mock_accelerator, placement=placement, per_expert=per_expert
+        )
+
+    expert_ids, expert_weights = routing
+    for out, dtype in (
+        (expert_ids, DType.int32),
+        (expert_weights, DType.bfloat16),
+    ):
+        assert out.mapping.mesh == mesh
+        assert out.mapping.placements == (placement,)
+        assert out.dtype == dtype
+        assert out.shape.rank == 2
+        assert out.shape[0] == logits.shape[0]
+        assert out.shape[1] == _NUM_EXPERTS_PER_TOKEN
+
+
+def test_moe_topk_router_rejects_logits_sharded_by_expert(
+    mock_accelerator: MagicMock,
+) -> None:
+    """Logits split by expert are a placement the rule refuses.
+
+    Each device would hold the logits of its own experts only, which the
+    top-k cannot rank. No rule keeps them in place, so satisfying one gathers
+    them, and the default policy refuses that automatic move.
+    """
+    with (
+        F.lazy(),
+        pytest.raises(
+            ShardingError,
+            match=(
+                "needs a resharding; this region does not reshard automatically"
+            ),
+        ),
+    ):
+        _topk_route_on_two_devices(
+            mock_accelerator, placement=Sharded(1), per_expert=()
         )

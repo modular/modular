@@ -122,6 +122,16 @@ PIPELINES: Final[list[PipelineEntry]] = [
         mach_key="Qwen/Qwen3.5-9B",
     ),
     PipelineEntry(
+        pipeline="XiaomiMiMo/MiMo-V2.6-Pro-MOPD",
+        model_path="XiaomiMiMo/MiMo-V2.6-Pro-MOPD",
+        runner="modrunner-b200-efa-8x",
+        gpu_flag="--devices gpu:0,1,2,3,4,5,6,7",
+        instance_type="bm.gpu.b200.8",
+        timeout=210,
+        # Mach only, serving the export artifact at TP8, as for Flash.
+        mach_key="XiaomiMiMo/MiMo-V2.6-Pro-MOPD",
+    ),
+    PipelineEntry(
         pipeline="meta-models/Muse-Spark-Open-816B-A42B-NVFP4",
         model_path="meta-models/Muse-Spark-Open-816B-A42B-NVFP4",
         runner="modrunner-b200-efa-8x",

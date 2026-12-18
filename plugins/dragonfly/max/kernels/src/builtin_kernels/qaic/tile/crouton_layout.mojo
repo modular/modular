@@ -96,14 +96,15 @@ comptime _CroutonTileElements[dtype: DType]: Int = (
 
 
 def _crouton_row_tile_count[dtype: DType, rows: Int]() -> Int:
-    """Return the number of row tiles that cover the static row extent."""
+    """Returns the number of row tiles that cover the static row extent."""
     comptime tile_rows = _CroutonTileRows[dtype]
     comptime assert rows > 0, "crouton rows must be positive"
     return ceildiv(rows, tile_rows)
 
 
 def _crouton_column_tile_count[cols: Int]() -> Int:
-    """Return the number of column tiles that cover the static column extent."""
+    """Returns the number of column tiles that cover the static column
+    extent."""
     comptime assert cols > 0, "crouton columns must be positive"
     return ceildiv(cols, CROUTON_DEPTH)
 
@@ -253,7 +254,7 @@ comptime DynamicCroutonLayout[
 
 @always_inline
 def _validate_crouton_dtype[dtype: DType]():
-    """Reject element widths that cannot fill a 2 KiB Crouton tile."""
+    """Rejects element widths that cannot fill a 2 KiB Crouton tile."""
     comptime assert (
         size_of[dtype]() == 1 or size_of[dtype]() == 2
     ), "crouton layouts require one-byte or two-byte element types"
@@ -261,7 +262,7 @@ def _validate_crouton_dtype[dtype: DType]():
 
 @always_inline
 def _validate_crouton_order[order: CroutonOrder]():
-    """Reject invalid within-tile element orders."""
+    """Rejects invalid within-tile element orders."""
     comptime assert (
         order == CroutonOrder.SPATIAL_MAJOR
         or order == CroutonOrder.CHANNEL_MAJOR
@@ -270,7 +271,7 @@ def _validate_crouton_order[order: CroutonOrder]():
 
 @always_inline
 def _validate_crouton_grid_order[grid_order: CroutonGridOrder]():
-    """Reject invalid outer-grid tile orders."""
+    """Rejects invalid outer-grid tile orders."""
     comptime assert (
         grid_order == CroutonGridOrder.ROW_MAJOR
         or grid_order == CroutonGridOrder.COLUMN_MAJOR
@@ -281,7 +282,7 @@ def _validate_crouton_grid_order[grid_order: CroutonGridOrder]():
 def _validate_crouton_parameters[
     dtype: DType, order: CroutonOrder, grid_order: CroutonGridOrder
 ]():
-    """Validate all compile-time parameters used by a Crouton layout."""
+    """Validates all compile-time parameters used by a Crouton layout."""
     _validate_crouton_dtype[dtype]()
     _validate_crouton_order[order]()
     _validate_crouton_grid_order[grid_order]()
@@ -291,7 +292,7 @@ def _validate_crouton_parameters[
 def _crouton_grid_tile_strides[
     dtype: DType, grid_order: CroutonGridOrder
 ](num_row_tiles: Int, num_column_tiles: Int) -> Tuple[Int, Int]:
-    """Return row-tile and column-tile strides in elements."""
+    """Returns row-tile and column-tile strides in elements."""
     comptime tile_elements = _CroutonTileElements[dtype]
     comptime if grid_order == CroutonGridOrder.ROW_MAJOR:
         return num_column_tiles * tile_elements, tile_elements
@@ -306,7 +307,7 @@ comptime _crouton_layout_row_group[
 
 @always_inline
 def _validate_crouton_atom[dtype: DType, LayoutType: TensorLayout]():
-    """Validate the packed atom retained by a full layout or tiled view."""
+    """Validates the packed atom retained by a full layout or tiled view."""
     _validate_crouton_dtype[dtype]()
     comptime assert LayoutType.rank == 2, "crouton layouts must be rank 2"
     comptime assert (
@@ -362,7 +363,7 @@ def _validate_crouton_atom[dtype: DType, LayoutType: TensorLayout]():
 def _validate_crouton_layout[
     dtype: DType, LayoutType: TensorLayout
 ](layout: LayoutType, rows: Int, cols: Int):
-    """Validate a full Crouton grid or a Crouton-aligned tiled view."""
+    """Validates a full Crouton grid or a Crouton-aligned tiled view."""
     _validate_crouton_atom[dtype, LayoutType]()
     comptime tile_rows = _CroutonTileRows[dtype]
     comptime tile_elements = _CroutonTileElements[dtype]
@@ -437,20 +438,20 @@ def _validate_crouton_layout[
 
 @always_inline
 def crouton_tile_rows[dtype: DType]() -> Int:
-    """Return the logical row extent of one crouton tile."""
+    """Returns the logical row extent of one crouton tile."""
     _validate_crouton_dtype[dtype]()
     return _CroutonTileRows[dtype]
 
 
 @always_inline
 def crouton_tile_cols() -> Int:
-    """Return the logical depth-channel extent of one Crouton tile."""
+    """Returns the logical depth-channel extent of one Crouton tile."""
     return CROUTON_DEPTH
 
 
 @always_inline
 def crouton_tile_elements[dtype: DType]() -> Int:
-    """Return the element count in one crouton tile."""
+    """Returns the element count in one crouton tile."""
     _validate_crouton_dtype[dtype]()
     return _CroutonTileElements[dtype]
 
@@ -480,7 +481,7 @@ def assert_one_crouton[dtype: DType, LayoutType: TensorLayout]():
 def crouton_row_group[
     dtype: DType, order: CroutonOrder = CroutonOrder.SPATIAL_MAJOR
 ]() -> Int:
-    """Return the logical rows interleaved in one Crouton subtile.
+    """Returns the logical rows interleaved in one Crouton subtile.
 
     Channel-major storage has a row group of one; spatial-major storage groups
     enough rows to fill the four-byte subtile.
@@ -495,7 +496,7 @@ def crouton_atom_layout[
     dtype: DType,
     order: CroutonOrder = CroutonOrder.SPATIAL_MAJOR,
 ]() -> CroutonAtomLayout[dtype, order]:
-    """Construct the static layout for one crouton tile."""
+    """Constructs the static layout for one crouton tile."""
     _validate_crouton_dtype[dtype]()
     _validate_crouton_order[order]()
     return CroutonAtomLayout[dtype, order]()
@@ -509,7 +510,7 @@ def crouton_layout[
     order: CroutonOrder = CroutonOrder.SPATIAL_MAJOR,
     grid_order: CroutonGridOrder = CroutonGridOrder.ROW_MAJOR,
 ]() -> CroutonLayout[dtype, rows, cols, order, grid_order]:
-    """Construct a fully static Crouton matrix layout.
+    """Constructs a fully static Crouton matrix layout.
 
     The returned rank-2 layout nests the per-Crouton atom inside the outer
     row and column tile grid. The grid rounds `rows` and `cols` up to whole
@@ -525,7 +526,7 @@ def crouton_layout[
     order: CroutonOrder = CroutonOrder.SPATIAL_MAJOR,
     grid_order: CroutonGridOrder = CroutonGridOrder.ROW_MAJOR,
 ](rows: Int, cols: Int) -> DynamicCroutonLayout[dtype, order]:
-    """Construct a runtime-sized Crouton matrix layout.
+    """Constructs a runtime-sized Crouton matrix layout.
 
     The atom shape and strides remain static; only the outer tile-grid extents
     and their strides are runtime values. The grid rounds `rows` and `cols` up

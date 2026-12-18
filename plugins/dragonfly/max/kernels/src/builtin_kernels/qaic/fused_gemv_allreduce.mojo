@@ -32,20 +32,24 @@ behind `sync_hvx_threads` before the reduce writes back.
 """
 
 from std.math import ceildiv
-from std.memory import alloc
 from std.sys import size_of
 
 from qaic_max import NPUExecutionConfiguration
 from qaic_max.host.qaic import (
     qaic_launch,
     QAIC_DEV_BUF_RESIDENT_CMD_BUF,
+    QAIC_DEV_BUF_RESIDENT_KEEP,
     QAicBufferDescriptor,
     QAicJitScalarArg,
     qaic_get_jit_buffer,
 )
 
-from qaic_std.target import npu_core_idx, npu_thread_idx
-from qaic_max.target import NPU_ALL_THREADS
+from qaic_max.target import (
+    is_hvx,
+    npu_core_idx,
+    npu_thread_idx,
+    NPU_ALL_THREADS,
+)
 
 import extensibility
 from extensibility import Input, Output, Tensor, TileTensorable
@@ -54,16 +58,24 @@ from layout import TileTensor
 from max.gpu.host import DeviceContext
 
 from ._device import DRAGONFLY
+from .fused_batch_mxfp6 import (
+    batch_crouton_pack,
+    batch_crouton_unpack,
+    batch_crouton_matmul,
+    batch_crouton_gelu,
+    batch_rm_allreduce,
+)
+from .tile.batch_crouton import BATCH_CROUTON_ROWS
 from .gemv import gemv_kernel
-from .gemv_mxfp6 import gemv_mxfp6_kernel
 from .gemv_mxfp6 import (
+    gemv_mxfp6_kernel,
     MXFP6_GEMV_WIN_CHUNKS,
     gemv_mxfp6_gelu_gate_up,
     gemv_mxfp6_vtcm_bytes,
 )
-from .matmul.matmul_smem_alloc import GENERIC_VTCM_SLACK, GENERIC_VTCM_TOTAL
 from .elemwise import gelu_gate_up_prod
 from .matmul import matmul
+from .matmul.matmul_smem_alloc import GENERIC_VTCM_SLACK, GENERIC_VTCM_TOTAL
 from .matmul.adapter import (
     dispatch_gemv_mxfp6_batched_gelu_gate_up,
     gemv_mxfp6_batch_band_applies,
@@ -864,6 +876,78 @@ def ffn_mxfp6_kernel[
 
 
 @inline(.never)
+def ffn_mxfp6_batch_allreduce_kernel[
+    num_cores: Int,
+    gelu_scale: Float64,
+    with_norm: Bool,
+    with_allreduce: Bool = True,
+](
+    C: Pointer[Float16, MutUnsafeAnyOrigin],
+    GU: Pointer[Float16, MutUnsafeAnyOrigin],
+    X: Pointer[Float16, MutUnsafeAnyOrigin],
+    W_gu: Pointer[UInt8, MutUnsafeAnyOrigin],
+    W_dn: Pointer[UInt8, MutUnsafeAnyOrigin],
+    residual_out: Pointer[Float16, MutUnsafeAnyOrigin],
+    normed_out: Pointer[Float16, MutUnsafeAnyOrigin],
+    residual_in: Pointer[Float16, MutUnsafeAnyOrigin],
+    gamma1: Pointer[Float16, MutUnsafeAnyOrigin],
+    gamma2: Pointer[Float16, MutUnsafeAnyOrigin],
+    layer_scalar: Pointer[Float16, MutUnsafeAnyOrigin],
+    hidden: Int,
+    ffl: Int,
+    epsilon1: Float32,
+    epsilon2: Float32,
+    data: MutPointer[UInt8, MutUnsafeAnyOrigin],
+    tcm: MutPointer[UInt8, MutUnsafeAnyOrigin],
+    signals: MutPointer[UInt32, MutUnsafeAnyOrigin],
+    rows: Int,
+    workspace: MutPointer[Float16, MutUnsafeAnyOrigin],
+):
+    """Runs the batched FFN with Crouton projections and RM reduction."""
+    var hvx = is_hvx(npu_thread_idx())
+    var a = workspace
+    var gu = a.unsafe_offset(BATCH_CROUTON_ROWS * max(hidden, ffl))
+    var c = gu.unsafe_offset(BATCH_CROUTON_ROWS * max(2 * ffl, hidden))
+    if hvx:
+        batch_crouton_pack[num_cores](a, X, rows, hidden)
+    global_barrier[num_cores]()
+    batch_crouton_matmul[num_cores,](gu, a, W_gu, hidden, 2 * ffl)
+    global_barrier[num_cores]()
+    if hvx:
+        batch_crouton_gelu[num_cores, gelu_scale](a, gu, ffl)
+    # GU is also a public scratch output; its materialization is a side store,
+    # and the down projection consumes the Crouton product directly.
+    if hvx:
+        batch_crouton_unpack[num_cores](gu, GU, rows, 2 * ffl)
+    global_barrier[num_cores]()
+    batch_crouton_matmul[num_cores,](c, a, W_dn, ffl, hidden)
+    global_barrier[num_cores]()
+    if hvx:
+        batch_crouton_unpack[num_cores](c, C, rows, hidden)
+    comptime if with_allreduce:
+        batch_rm_allreduce[num_cores,](C, rows, hidden, data, tcm, signals)
+    else:
+        global_barrier[num_cores]()
+    comptime if with_norm:
+        rms_norm_fused_residual_scale_norm_kernel[num_cores=num_cores](
+            normed_out,
+            residual_out,
+            C,
+            residual_in,
+            gamma1,
+            gamma2,
+            layer_scalar,
+            rows,
+            hidden,
+            epsilon1,
+            epsilon2,
+            Float16(0),
+            Float16(0),
+        )
+        global_barrier[num_cores]()
+
+
+@inline(.never)
 def ffn_mxfp6_allreduce_kernel[
     num_cores: Int,
     gelu_scale: Float64,
@@ -1080,6 +1164,189 @@ def ffn_mxfp6_allreduce_rank[
     _ = eps^
 
 
+def ffn_mxfp6_batch_allreduce_rank[
+    gelu_scale: Float64,
+    with_norm: Bool,
+    num_cores: Int = DRAGONFLY_NUM_CORES,
+](
+    out_ptr: MutPointer[NoneType, MutAnyOrigin],
+    gu_ptr: MutPointer[NoneType, MutAnyOrigin],
+    x_ptr: MutPointer[NoneType, MutAnyOrigin],
+    w_gu_ptr: MutPointer[NoneType, MutAnyOrigin],
+    w_dn_ptr: MutPointer[NoneType, MutAnyOrigin],
+    residual_out: MutPointer[NoneType, MutAnyOrigin],
+    normed_out: MutPointer[NoneType, MutAnyOrigin],
+    residual_in: MutPointer[NoneType, MutAnyOrigin],
+    gamma1: MutPointer[NoneType, MutAnyOrigin],
+    gamma2: MutPointer[NoneType, MutAnyOrigin],
+    layer_scalar: MutPointer[NoneType, MutAnyOrigin],
+    hidden: Int,
+    ffl: Int,
+    w_gu_bytes: Int,
+    w_dn_bytes: Int,
+    epsilon1: Float32,
+    epsilon2: Float32,
+    rank: UInt32,
+    n_ranks: UInt32,
+    ctx: DeviceContext,
+    rows: Int,
+    workspace: MutPointer[NoneType, MutAnyOrigin],
+) raises:
+    """Enqueues one rank's batched single-launch FFN and allreduce (fp16).
+
+    Without `with_norm` the six norm operands are placeholders the kernel
+    never reads.
+    """
+    _ar_require_ranks["ffn_mxfp6_batch_allreduce_rank"](Int(n_ranks))
+    if rows <= 1 or rows > BATCH_CROUTON_ROWS:
+        raise Error(
+            "batch FFN supports multiple rows up to ",
+            BATCH_CROUTON_ROWS,
+            ", got ",
+            rows,
+        )
+    _check_mxfp6_ffn_weights(w_gu_bytes, w_dn_bytes, hidden, ffl)
+    comptime kernel = ffn_mxfp6_batch_allreduce_kernel[
+        num_cores=num_cores,
+        gelu_scale=gelu_scale,
+        with_norm=with_norm,
+    ]
+    var index = Int(rank)
+    var set = _qshmem_allreduce_state_for_rank(ctx, rank, n_ranks)
+    var data_buf = set[].data_bufs[index]
+    var tcm_buf = set[].tcm_bufs[index]
+    var signal_buf = set[].signal_bufs[index]
+    comptime elem_bytes = size_of[Float16]()
+    var payload_elements = min(rows * hidden, QSHMEM_ALLREDUCE_MAX_ELEMS)
+    _ar_sync_header_nbytes(
+        ctx,
+        data_buf,
+        Pointer(to=set[].header_nbytes[index]),
+        UInt32(payload_elements * elem_bytes),
+        already_drained=False,
+        site="ffn_batch_ar_size",
+        rank=index,
+        drains=Pointer(to=set[].drains[index]),
+    )
+    var ob = qaic_get_jit_buffer(ctx, out_ptr)
+    var gb = qaic_get_jit_buffer(ctx, gu_ptr)
+    var xb = qaic_get_jit_buffer(ctx, x_ptr)
+    var wgb = qaic_get_jit_buffer(ctx, w_gu_ptr)
+    var wdb = qaic_get_jit_buffer(ctx, w_dn_ptr)
+    var rob = qaic_get_jit_buffer(ctx, residual_out)
+    var nob = qaic_get_jit_buffer(ctx, normed_out)
+    var rib = qaic_get_jit_buffer(ctx, residual_in)
+    var g1b = qaic_get_jit_buffer(ctx, gamma1)
+    var g2b = qaic_get_jit_buffer(ctx, gamma2)
+    var lsb = qaic_get_jit_buffer(ctx, layer_scalar)
+
+    # Kernel-signature order: C, GU, X, W_gu, W_dn, 6 norm tensors, hidden,
+    # ffl, eps1, eps2, three symmetric regions, rows and workspace.
+    comptime _NARGS = 20
+    var ints: List[Int] = [hidden, ffl, rows]
+    var eps: List[Float32] = [epsilon1, epsilon2]
+    var scalars = List(length=_NARGS, fill=QAicJitScalarArg(0, 0))
+    scalars[11] = QAicJitScalarArg(
+        UInt64(Int(ints.unsafe_ptr())), UInt32(size_of[Int]())
+    )
+    scalars[12] = QAicJitScalarArg(
+        UInt64(Int(ints.unsafe_ptr().unsafe_offset(1))), UInt32(size_of[Int]())
+    )
+    scalars[13] = QAicJitScalarArg(
+        UInt64(Int(eps.unsafe_ptr())), UInt32(size_of[Float32]())
+    )
+    scalars[14] = QAicJitScalarArg(
+        UInt64(Int(eps.unsafe_ptr().unsafe_offset(1))),
+        UInt32(size_of[Float32]()),
+    )
+    scalars[18] = QAicJitScalarArg(
+        UInt64(Int(ints.unsafe_ptr().unsafe_offset(2))), UInt32(size_of[Int]())
+    )
+    var wb = qaic_get_jit_buffer(ctx, workspace)
+    var row = UInt64(rows * hidden * elem_bytes)
+    var descs = List(
+        length=_NARGS * num_cores,
+        fill=_ar_desc(
+            data_buf, UInt64(0), UInt64(0), QAIC_DEV_BUF_RESIDENT_CMD_BUF
+        ),
+    )
+    for c in range(num_cores):
+        var b = c * _NARGS
+        descs[b + 0] = _ar_desc(
+            ob[0], ob[1], row, QAIC_DEV_BUF_RESIDENT_CMD_BUF
+        )
+        descs[b + 1] = _ar_desc(
+            gb[0],
+            gb[1],
+            UInt64(rows * 2 * ffl * elem_bytes),
+            QAIC_DEV_BUF_RESIDENT_CMD_BUF,
+        )
+        descs[b + 2] = _ar_desc(
+            xb[0], xb[1], row, QAIC_DEV_BUF_RESIDENT_CMD_BUF
+        )
+        descs[b + 3] = _ar_desc(
+            wgb[0], wgb[1], UInt64(w_gu_bytes), QAIC_DEV_BUF_RESIDENT_CMD_BUF
+        )
+        descs[b + 4] = _ar_desc(
+            wdb[0], wdb[1], UInt64(w_dn_bytes), QAIC_DEV_BUF_RESIDENT_CMD_BUF
+        )
+        descs[b + 5] = _ar_desc(
+            rob[0], rob[1], row, QAIC_DEV_BUF_RESIDENT_CMD_BUF
+        )
+        descs[b + 6] = _ar_desc(
+            nob[0], nob[1], row, QAIC_DEV_BUF_RESIDENT_CMD_BUF
+        )
+        descs[b + 7] = _ar_desc(
+            rib[0], rib[1], row, QAIC_DEV_BUF_RESIDENT_CMD_BUF
+        )
+        descs[b + 8] = _ar_desc(
+            g1b[0],
+            g1b[1],
+            UInt64(hidden * elem_bytes),
+            QAIC_DEV_BUF_RESIDENT_CMD_BUF,
+        )
+        descs[b + 9] = _ar_desc(
+            g2b[0],
+            g2b[1],
+            UInt64(hidden * elem_bytes),
+            QAIC_DEV_BUF_RESIDENT_CMD_BUF,
+        )
+        descs[b + 10] = _ar_desc(
+            lsb[0], lsb[1], UInt64(elem_bytes), QAIC_DEV_BUF_RESIDENT_CMD_BUF
+        )
+        descs[b + 15] = _ar_desc(
+            data_buf, UInt64(0), _AR_DATA_BUF_BYTES, QAIC_DEV_BUF_RESIDENT_KEEP
+        )
+        descs[b + 16] = _ar_desc(
+            tcm_buf, UInt64(0), _AR_TCM_BUF_BYTES, QAIC_DEV_BUF_RESIDENT_KEEP
+        )
+        descs[b + 17] = _ar_desc(
+            signal_buf, UInt64(0), UInt64(4096), QAIC_DEV_BUF_RESIDENT_KEEP
+        )
+        descs[b + 19] = _ar_desc(
+            wb[0],
+            wb[1],
+            UInt64(
+                BATCH_CROUTON_ROWS
+                * (max(hidden, ffl) + max(2 * ffl, hidden) + hidden)
+                * 2
+            ),
+            QAIC_DEV_BUF_RESIDENT_CMD_BUF,
+        )
+    qaic_launch[kernel](
+        ctx,
+        descs.unsafe_ptr(),
+        _NARGS,
+        num_cores,
+        UInt32(NPU_ALL_THREADS),
+        scalar_args=scalars,
+    )
+    # The launch reads these lists only through their addresses; keep them
+    # alive past the launch.
+    _ = ints^
+    _ = eps^
+
+
 def _mxfp6_grid_bytes(n: Int, k: Int) -> Int:
     """Bytes of the fixed MXFP6 grid for an `[n, k]` weight."""
     return (
@@ -1122,9 +1389,7 @@ def _check_mxfp6_ffn_weights(
 
 
 def _ffn_single_launch_fits(hidden: Int, ffl: Int) -> Bool:
-    """Whether both gemvs of the single-launch FFN fit the VTCM budget the
-    generic backend sizes against. The kernels only `debug_assert` it, so a
-    shape that does not fit must take the multi-launch path."""
+    """Checks whether both decode GEMVs fit the generic VTCM budget."""
     comptime budget = GENERIC_VTCM_TOTAL - GENERIC_VTCM_SLACK
     return (
         gemv_mxfp6_vtcm_bytes[MXFP6_GEMV_WIN_CHUNKS](hidden) <= budget
@@ -1283,6 +1548,44 @@ struct Mxfp6Ffn:
             hidden,
             ffl,
         )
+        # The batch kernel's Crouton workspace holds one fixed-height tile.
+        if m > 1 and m <= BATCH_CROUTON_ROWS:
+            var workspace = ctx.enqueue_create_buffer[.float16](
+                BATCH_CROUTON_ROWS
+                * (max(hidden, ffl) + max(2 * ffl, hidden) + hidden)
+            )
+            comptime batch_func = ffn_mxfp6_batch_allreduce_kernel[
+                num_cores=DRAGONFLY_NUM_CORES,
+                gelu_scale=gelu_scale,
+                with_norm=False,
+                with_allreduce=False,
+            ]
+            ctx.enqueue_function(
+                NPUExecutionConfiguration(num_cores=DRAGONFLY_NUM_CORES),
+                ctx.compile_function[batch_func](),
+                cp,
+                gp,
+                xp,
+                wgp,
+                wdp,
+                cp,
+                cp,
+                cp,
+                cp,
+                cp,
+                cp,
+                hidden,
+                ffl,
+                Float32(0),
+                Float32(0),
+                cp.unsafe_bitcast[UInt8](),
+                cp.unsafe_bitcast[UInt8](),
+                cp.unsafe_bitcast[UInt32](),
+                m,
+                workspace.unsafe_ptr().as_unsafe_any_origin(),
+            )
+            _ = workspace^
+            return
         if m == 1 and _ffn_single_launch_fits(hidden, ffl):
             comptime func = ffn_mxfp6_kernel[
                 num_cores=DRAGONFLY_NUM_CORES, gelu_scale=gelu_scale
@@ -1323,9 +1626,9 @@ def _ffn_allreduce_execute[
     num_ranks: Int,
     ctx: DeviceContext,
 ) raises:
-    """Shared body of the two qshmem FFN ops: decode takes the single launch,
-    prefill the gate|up matmul, the existing down + collective path, and the
-    norm chain as its own launch."""
+    """Dispatches the qshmem FFN through the batch kernel for multi-row inputs
+    that fit its Crouton tile; other shapes use separate projections,
+    collective and optional norm."""
     var m = Int(x.dim[0]())
     var hidden = Int(x.dim[1]())
     var ffl = Int(gate_up.dim[1]()) // 2
@@ -1347,6 +1650,41 @@ def _ffn_allreduce_execute[
     var w_gu_bytes = Int(w_gu.dim[0]()) * Int(w_gu.dim[1]()) * 2
     var w_dn_bytes = Int(w_dn.dim[0]()) * Int(w_dn.dim[1]()) * 2
     _check_mxfp6_ffn_weights(w_gu_bytes, w_dn_bytes, hidden, ffl)
+    # The batch kernel's Crouton workspace holds one fixed-height tile.
+    if m > 1 and m <= BATCH_CROUTON_ROWS:
+        var workspace = ctx.enqueue_create_buffer[.float16](
+            BATCH_CROUTON_ROWS
+            * (max(hidden, ffl) + max(2 * ffl, hidden) + hidden)
+        )
+        ffn_mxfp6_batch_allreduce_rank[
+            gelu_scale=gelu_scale,
+            with_norm=with_norm,
+        ](
+            cp.unsafe_bitcast[NoneType](),
+            gp.unsafe_bitcast[NoneType](),
+            xp.unsafe_bitcast[NoneType](),
+            wgp.unsafe_bitcast[NoneType](),
+            wdp.unsafe_bitcast[NoneType](),
+            residual_out.unsafe_bitcast[NoneType](),
+            normed_out.unsafe_bitcast[NoneType](),
+            residual_in.unsafe_bitcast[NoneType](),
+            gamma1.unsafe_bitcast[NoneType](),
+            gamma2.unsafe_bitcast[NoneType](),
+            layer_scalar.unsafe_bitcast[NoneType](),
+            hidden,
+            ffl,
+            w_gu_bytes,
+            w_dn_bytes,
+            epsilon1,
+            epsilon2,
+            UInt32(rank_id),
+            UInt32(num_ranks),
+            ctx,
+            m,
+            workspace.unsafe_ptr().unsafe_bitcast[NoneType](),
+        )
+        _ = workspace^
+        return
     if m == 1 and _ffn_single_launch_fits(hidden, ffl):
         ffn_mxfp6_allreduce_rank[gelu_scale=gelu_scale, with_norm=with_norm](
             cp.unsafe_bitcast[NoneType](),
@@ -1394,7 +1732,8 @@ def _ffn_allreduce_execute[
 
 @extensibility.register("matmul.mxfp6_ffn_allreduce", DRAGONFLY)
 struct Mxfp6FfnAllreduce:
-    """The MXFP6 FFN and its qshmem allreduce, one launch at decode."""
+    """Runs the MXFP6 FFN and allreduce in one launch for multi-row inputs
+    that fit the Crouton tile."""
 
     @staticmethod
     def execute[
@@ -1430,7 +1769,8 @@ struct Mxfp6FfnAllreduce:
             .unsafe_ptr()
         )
         _ffn_allreduce_execute[
-            gelu_scale=1.0 / Float64(loss_scale_recip), with_norm=False
+            gelu_scale=1.0 / Float64(loss_scale_recip),
+            with_norm=False,
         ](
             output.to_tile_tensor[DType.float16](),
             gate_up.to_tile_tensor[DType.float16](),
@@ -1501,7 +1841,8 @@ struct Mxfp6FfnAllreduceNorm:
             )
         _ = b_scale
         _ffn_allreduce_execute[
-            gelu_scale=1.0 / Float64(loss_scale_recip), with_norm=True
+            gelu_scale=1.0 / Float64(loss_scale_recip),
+            with_norm=True,
         ](
             output.to_tile_tensor[DType.float16](),
             gate_up.to_tile_tensor[DType.float16](),

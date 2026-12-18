@@ -14,7 +14,7 @@
 
 from std.math import align_down, align_up, ceildiv
 
-from qaic_std.qshim import qshim_get_base_vtcm_addr, qshim_get_vtcm_size
+from qaic_max.qshim import qshim_get_base_vtcm_addr, qshim_get_vtcm_size
 
 from ..ffn_mega_moe.ffn_gemv_arm import FFN_GEMV_ARM_MAX_ROWS
 from ..gemv_mxfp6 import MXFP6_GEMV_WIN_CHUNKS, gemv_mxfp6_vtcm_bytes

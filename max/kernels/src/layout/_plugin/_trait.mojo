@@ -20,10 +20,15 @@ from std.memory import AddressSpace
 from max.gpu import block_idx
 from max.gpu.host import Dim, GridBlockLaunchConfig
 
-from ..coord import Coord
-from ..layout import TensorLayout
+from ..coord import Coord, Idx
+from ..layout import TensorLayout, row_major
 from ..owned_tensor import OwnedGPUEngine, OwnedTensorEngine
 from ..tensor_engine import DefaultEngine, TensorEngine
+from ..tile_io import (
+    GenericToLocalTileCopier,
+    LocalToGenericTileCopier,
+    TileCopier,
+)
 
 
 trait LayoutPluginHooks(Plugin):
@@ -60,7 +65,11 @@ trait LayoutPluginHooks(Plugin):
     ]() -> Tuple[Int, Int]:
         """The `(rows, cols)` of one tile, for an output of layout `OutLayout`
         whose widest tile element has `elem_bytes` bytes. The tile must divide
-        the output's extents."""
+        the output's extents.
+
+        For a rank-1 output of `N` elements, `foreach_fusion_tile` also asks
+        for the tile of the column `[N, 1]` and uses only its `rows`. It reads
+        the output as `[rows, N / rows]`, so `rows` must divide `N`."""
         return (16, 16)
 
     @staticmethod
@@ -95,6 +104,20 @@ trait LayoutPluginHooks(Plugin):
     By default, each thread of a block stages one element of the tile, so the
     shape is `(1, 1)`.
     """
+
+    comptime LoadCopier[
+        tile_shape: Tuple[Int, Int]
+    ]: TileCopier & Defaultable & Deinitable = GenericToLocalTileCopier[
+        row_major(Idx[tile_shape[0]], Idx[tile_shape[1]])
+    ]
+    """Stages a tile: copies it from device global memory into a stage tile."""
+
+    comptime StoreCopier[
+        tile_shape: Tuple[Int, Int]
+    ]: TileCopier & Defaultable & Deinitable = LocalToGenericTileCopier[
+        row_major(Idx[tile_shape[0]], Idx[tile_shape[1]])
+    ]
+    """Copies a stage tile back to its tile in device global memory."""
 
 
 struct DefaultLayoutPlugin(LayoutPluginHooks):

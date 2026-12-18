@@ -383,6 +383,23 @@ def test_find_architecture_task_returns_none_without_a_registration() -> None:
     assert lookup.find_architecture_task(None) is None
 
 
+def test_find_architecture_task_reads_the_module_v3_variant_first() -> None:
+    """A ModuleV3 preference answers without importing the bare name."""
+    lookup = ArchLookup()
+    lookup.register_lazy(
+        "Flux2Pipeline", "max.pipelines.architectures.not_installed", "arch"
+    )
+    lookup.register(
+        make_arch("Flux2Pipeline_ModuleV3", PipelineTask.PIXEL_GENERATION)
+    )
+    assert (
+        lookup.find_architecture_task("Flux2Pipeline", prefer_module_v3=True)
+        is PipelineTask.PIXEL_GENERATION
+    )
+    with pytest.raises(ModuleNotFoundError):
+        lookup.find_architecture_task("Flux2Pipeline")
+
+
 def test_find_architecture_task_names_the_extra_a_qwen3_text_model_needs() -> (
     None
 ):

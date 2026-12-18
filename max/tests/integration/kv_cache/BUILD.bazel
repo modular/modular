@@ -55,7 +55,7 @@ modular_py_test(
     srcs = glob(
         ["*_rotary_embedding.py"],
     ) + ["conftest.py"],
-    shard_count = 11,
+    shard_count = 3,
     target_compatible_with = select({
         "@platforms//os:macos": ["@platforms//:incompatible"],
         "//:asan": ["@platforms//:incompatible"],
@@ -732,7 +732,7 @@ modular_py_test(
         "//max/python/max/pipelines/architectures",
         "//max/python/max/pipelines/architectures/deepseekV2",
         "//max/python/max/pipelines/architectures/deepseekV41",
-        "//max/python/max/pipelines/architectures/gemma4",
+        "//max/python/max/pipelines/architectures/gemma4_modulev3",
         "//max/python/max/pipelines/architectures/gemma_common",
         "//max/python/max/pipelines/architectures/glm5_1_modulev3",
         "//max/python/max/pipelines/architectures/gpt_oss_modulev3",

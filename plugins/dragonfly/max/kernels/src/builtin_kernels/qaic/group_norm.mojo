@@ -48,14 +48,14 @@ from qaic_max._qaic_target_info import default_qaic_accelerator
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     dma_thread_id,
     npu_core_idx,
     npu_thread_idx,
     num_hvx_threads,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 from std.collections import Array
 from std.math import align_up, ceildiv, rsqrt
 from std.sys import (
@@ -72,12 +72,8 @@ from ._device import DRAGONFLY
 from .softmax.exp import pred
 from .softmax.only_softmax import get_unroll_factor
 from .softmax.reduce import reduce_add, reduce_tuple
-from .utils import (
-    DMAOps,
-    DoubleBufferState,
-    DRAGONFLY_NUM_CORES,
-    DRAGONFLY_VTCM_BYTES,
-)
+from .utils import DoubleBufferState, DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES
+from qaic_max.dma import DMAOps
 
 
 comptime DMA_THREAD: UInt32 = UInt32(dma_thread_id())

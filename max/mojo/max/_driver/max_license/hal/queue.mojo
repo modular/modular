@@ -353,7 +353,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         ] = Optional[ImmSpan[LaunchAttribute, ImmUntrackedOrigin]](),
     ) raises HALError:
         """
-        Enqueue an execution of the passed function as a kernel on this queue.
+        Enqueues an execution of the passed function as a kernel on this queue.
 
         Totally ordered with respect to other operations within this queue
         if backed by a stream.
@@ -385,7 +385,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         args: UntypedKernelArgsSpan,
     ) raises HALError:
         """
-        Enqueue an execution of the passed function as a kernel on this queue.
+        Enqueues an execution of the passed function as a kernel on this queue.
 
         Totally ordered with respect to other operations within this queue
         if backed by a stream.
@@ -519,7 +519,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         value: UInt8,
     ) raises HALError:
         """
-        Set every byte of `dst` to `value`. Enqueues on this queue. Sets
+        Sets every byte of `dst` to `value`. Enqueues on this queue. Sets
         `dst.byte_size` bytes.
         """
         if dst.byte_size() == 0:
@@ -533,7 +533,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         value_size: UInt64,
     ) raises HALError:
         """
-        Fill `dst` with a repeated `value_size`-byte `value`. Enqueues on this
+        Fills `dst` with a repeated `value_size`-byte `value`. Enqueues on this
         queue. Fills `dst.byte_size` bytes. `value_size` must be one of 1, 2, 4,
         or 8; a `value_size` of 1 is equivalent to `set_memory`.
         """

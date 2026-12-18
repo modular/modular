@@ -50,22 +50,24 @@ from qaic_max.host.qaic import (
     qaic_release_jit_function,
     qaic_copy_jit_buffer,
     QAicBuf,
-    QAicDevice,
     QAIC_BUFFER_TYPE_DEV_DDR,
     QAIC_DEV_BUF_IO_RW,
     QAIC_COPY_TO_DEVICE,
     QAIC_COPY_FROM_DEVICE,
 )
 
-from qaic_std.target import npu_thread_idx
-from qaic_max.target import compile_info_npu
-from qaic_std.qshim import (
+from qaic_max.target import (
+    npu_thread_idx,
+    compile_info_npu,
+)
+from qaic_max.qshim import (
     qshim_get_base_vtcm_addr,
     qshim_linear_udma_submit,
     qshim_udma_wait,
     QShimUdmaDescCommonAttrs,
+    to_aic_jit_ptr,
 )
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     hmx_flat_dims_yd,
     hmx_crouton_dims_from_flat,
     hmx_crouton_size_in_bytes,
@@ -98,7 +100,7 @@ def crouton_pad_probe_kernel(
     m_ptr: Pointer[UInt32, MutUnsafeAnyOrigin],
     k_ptr: Pointer[UInt32, MutUnsafeAnyOrigin],
 ):
-    """Pack [M,K] into a sentinel-filled crouton buffer and export both the
+    """Packs [M,K] into a sentinel-filled crouton buffer and exports both the
     reconstructed row-major result and the raw crouton bytes.
     """
     var thread_id = UInt32(npu_thread_idx())
@@ -134,9 +136,9 @@ def crouton_pad_probe_kernel(
         var at = QShimUdmaDescCommonAttrs(order_and_reserved=0)
         var h = qshim_linear_udma_submit(
             thread_id,
-            inp_ptr,
+            to_aic_jit_ptr(inp_ptr),
             UInt32(data_bytes),
-            inp_vtcm,
+            to_aic_jit_ptr(inp_vtcm),
             Pointer(to=at),
             True,
             Pointer(to=st),
@@ -174,9 +176,9 @@ def crouton_pad_probe_kernel(
         var at = QShimUdmaDescCommonAttrs(order_and_reserved=0)
         var h_rm = qshim_linear_udma_submit(
             thread_id,
-            out_vtcm,
+            to_aic_jit_ptr(out_vtcm),
             UInt32(data_bytes),
-            out_rm_ptr,
+            to_aic_jit_ptr(out_rm_ptr),
             Pointer(to=at),
             True,
             Pointer(to=st),
@@ -184,9 +186,9 @@ def crouton_pad_probe_kernel(
         _ = qshim_udma_wait(h_rm)
         var h_cr = qshim_linear_udma_submit(
             thread_id,
-            crouton_vtcm,
+            to_aic_jit_ptr(crouton_vtcm),
             UInt32(crouton_bytes),
-            out_crouton_ptr,
+            to_aic_jit_ptr(out_crouton_ptr),
             Pointer(to=at),
             True,
             Pointer(to=st),

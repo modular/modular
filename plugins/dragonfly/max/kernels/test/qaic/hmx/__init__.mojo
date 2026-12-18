@@ -20,7 +20,7 @@ from std.testing import assert_true
 from layout import Coord, ImmTileTensor, TensorLayout, TileTensor, row_major
 from linalg.matmul import matmul
 from builtin_kernels.qaic.tile import CROUTON_DEPTH
-from qaic_std.target import is_aic200
+from qaic_max.target import is_aic200
 
 
 comptime ACTIVATION_DEEP_BLOCKS = 2

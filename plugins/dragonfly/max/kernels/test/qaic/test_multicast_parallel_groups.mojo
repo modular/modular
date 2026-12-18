@@ -43,21 +43,19 @@
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.qshim import (
-    MCSP_0,
+from qaic_max.qshim import (
     qshim_get_base_vtcm_addr,
     qshim_multicast_xfer,
     qshim_sync_nsps,
     qshim_wait_on_multicast,
 )
-from qaic_std.target import (
+from qaic_max.target import (
     npu_core_idx,
     npu_thread_idx,
 )
 from qaic_max.sync import sync_threads
 
 from max.gpu.host import DeviceContext
-from std.sys import exit
 
 
 comptime NUM_NSPS = 16
@@ -87,7 +85,7 @@ def _pattern_byte(group_id: UInt32, idx: UInt32) -> UInt8:
 def multicast_probe_kernel[
     group_size: Int,
 ](result_ddr: Pointer[UInt32, MutUnsafeAnyOrigin],):
-    """Run one multicast probe round with `group_size` NSPs per group.
+    """Runs one multicast probe round with `group_size` NSPs per group.
 
     Group count = NUM_NSPS / group_size. Each group's leader is the
     lowest core in the group; the others are receivers. Each group uses

@@ -92,7 +92,7 @@ mojo_library(
         "//plugins/dragonfly/qaic_plugin/test:__subpackages__",
     ],
     deps = [
-        "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
+        "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
         "@mojo//:std",
     ],
 )

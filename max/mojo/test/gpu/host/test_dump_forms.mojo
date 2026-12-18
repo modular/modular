@@ -111,7 +111,7 @@ def test_percent_is_the_module_name_of_the_asm_compile() raises:
     ]()
     var module_name = _compile_code[
         kernel,
-        emission_kind="asm",
+        emission_kind=.asm,
         target=_AMD,
         compile_options=_AMD.default_compile_options(),
     ]().module_name

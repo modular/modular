@@ -64,12 +64,13 @@ from layout import Coord, coord_to_index_list
 from qaic_max import NPUExecutionConfiguration
 
 from qaic_max.sync import sync_threads
-from qaic_std.target import npu_core_idx, npu_thread_idx
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.target import npu_core_idx, npu_thread_idx
+from qaic_max.vtcm import VTCMAllocator
 from std.utils.index import IndexList
 
 from ..topk import _core_row_range
-from ..utils import DMAOps, DoubleBufferState, DRAGONFLY_NUM_CORES
+from ..utils import DoubleBufferState, DRAGONFLY_NUM_CORES
+from qaic_max.dma import DMAOps
 from .hvx import (
     COMPUTE_THREADS,
     DMA_THREAD,

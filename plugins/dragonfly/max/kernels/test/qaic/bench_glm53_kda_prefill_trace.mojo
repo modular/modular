@@ -24,123 +24,46 @@ Environment: `GLM53_TRACE_TOKENS` (tokens of the chunk, default 128),
 """
 
 
-from std.math import align_up, ceildiv, sqrt
+from std.math import align_up, sqrt
 from std.memory import bitcast
 from std.utils import StaticTuple
 
 from qaic_max import DeviceContext  # extend DeviceContext
 from qaic_max._qaic_target_info import default_qaic_accelerator
-from qaic_std.target import (
-    dma_thread_id,
-    is_aic100,
-    npu_core_idx,
-    npu_num_cores,
-    npu_thread_idx,
-)
-from qaic_std.vtcm import VTCMAllocator
 
-from builtin_kernels.qaic._device import DRAGONFLY
-from builtin_kernels.qaic.ffn_mega_moe.ffn_activation import get_ffn_activation
-from builtin_kernels.qaic.gemv import gemv_kernel
-from builtin_kernels.qaic.gemv_mxfp6 import _TILE_ROWS
-from builtin_kernels.qaic.gemv_mxfp8 import gemv_mxfp8_kernel
-from builtin_kernels.qaic.qshmem_allreduce import (
-    QSHMEM_ALLREDUCE_MAX_ELEMS,
-    _ar_require_pow2,
-)
-from builtin_kernels.qaic.utils import (
-    DMAOps,
-    DRAGONFLY_NUM_CORES,
-    global_barrier,
-)
-from builtin_kernels.qaic.glm53.common import DMA_THREAD
+from builtin_kernels.qaic.utils import global_barrier
 from builtin_kernels.qaic.glm53.kda_chunk import kda_chunk_body
 from builtin_kernels.qaic.glm53.kda_conv import kda_conv1d_fused_body
-from builtin_kernels.qaic.glm53.kda_decode_core import kda_decode_core_body
 from builtin_kernels.qaic.glm53.kda_gated_norm import kda_gated_norm_body
 from builtin_kernels.qaic.glm53.layer_common import (
     PREFILL_ROWS,
-    SCRATCH_ALIGN,
     F16Ptr,
     F32Ptr,
     U8Ptr,
     U32Ptr,
-    Scratch,
-    allreduce_phase,
-    core_barrier,
-    hvx_global_barrier,
     enqueue_layer,
     gemm_fp16_stage,
     max_b_scratch_bytes,
-    prefetch_code_first,
-    prefetch_code_rest,
     prefill_allreduce_phase,
     region,
     rms_norm_stage,
 )
 from builtin_kernels.qaic.glm53.layer_trace import (
-    ST_AR_A,
-    ST_AR_F,
-    ST_BAR_CORE,
-    ST_BAR_PROJ,
-    ST_BAR_GATES,
-    ST_BAR_MHC_A,
-    ST_BAR_MHC_F,
-    ST_BAR_NORM_A,
-    ST_BAR_NORM_F,
-    ST_BAR_WB_A,
-    ST_DENSE_BAR_GATE,
-    ST_DENSE_BAR_SWIGLU,
-    ST_DENSE_BAR_UP,
-    ST_DENSE_DOWN,
-    ST_DENSE_GATE,
-    ST_DENSE_SWIGLU,
-    ST_DENSE_UP,
-    ST_GEMV_PROJ,
-    ST_GEMV_GATES,
-    ST_GEMV_O,
-    ST_MHC_MAP_A,
-    ST_MHC_MAP_F,
-    ST_NORM_A,
-    ST_NORM_F,
-    ST_WB_A,
-    ST_WB_F,
     glm53_stamp,
     glm53_stamp_close,
     glm53_stamp_open,
 )
-from builtin_kernels.qaic.glm53.multi_gemv import (
-    glm53_multi_gemv,
-    glm53_multi_gemv_resident,
-    glm53_resident_copy,
-    glm53_resident_copy_fits,
-    glm53_resident_fits,
-    glm53_resident_stream,
-    layer_flag_clear,
-    layer_flag_set,
-    layer_flag_wait,
-    resident_router_w,
-    resident_wait_landed,
-)
 from builtin_kernels.qaic.glm53.mhc import (
-    HC_MULT,
-    MIX_WIDTH,
     mhc_mapping_body,
-    mhc_mapping_decode_body,
     mhc_write_back_body,
 )
 from builtin_kernels.qaic.glm53.moe_decode import (
-    glm53_moe_decode_kernel,
     glm53_moe_rows_per_pass,
-    router_expert_range,
-    _round_up,
 )
 from builtin_kernels.qaic.glm53.moe_prefill import (
     MoePrefillScratch,
     dense_ffn_body,
-    glm53_moe_prefill_body,
     glm53_moe_prefill_check,
-    glm53_moe_prefill_max_rows,
 )
 
 from std.os import getenv

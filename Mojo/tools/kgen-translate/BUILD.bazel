@@ -58,6 +58,7 @@ modular_cc_binary(
         "//AsyncRT:RuntimeGlobals",
         "//MLRT:Driver/Compilation",
         "//Mojo:KGENPassCLOptions",
+        "//Mojo:TargetTraitsShared",
         "//Support:Globals",
         "//bazel/internal:MLIR",
     ],

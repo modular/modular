@@ -63,7 +63,6 @@ _MOJO_DEPS = [
     "//max:extensibility",
     "//max:max_mojo",
     "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
-    "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
     "@mojo//:std",
 ]
 
@@ -79,7 +78,7 @@ mojo_library(
 # `custom_extensions` compiles the raw kernel sources at runtime.
 _DATA = glob(["**/*.mojo"]) + ["@gpt2-weights-fp16//:gpt2-weights-fp16"]
 
-_GPT2_ENV = {"GPT2_BIN_PATH": "$(location @gpt2-weights-fp16)"}
+_GPT2_ENV = {"GPT2_BIN_PATH": "$(rootpath @gpt2-weights-fp16)"}
 
 # Your work: one target per exercise, for example `:test_ex1_graph_basics`.
 dragonfly_py_test(

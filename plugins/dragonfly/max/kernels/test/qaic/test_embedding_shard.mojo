@@ -15,8 +15,9 @@ lookup it replaces, computed on the host: a token inside the shard gets its
 row times the scale as one fp16 product, any other token zeros. Covers the
 few-token path (a mapping per row) and the many-token one (the shard mapped
 once), tokens at the shard's first and last rows, below and past it, a
-repeated token, a shard that starts partway into its buffer, and the
-production width.
+repeated token, a token past the 32-bit range, a shard that starts partway
+into its buffer, and the production width. A shard start past the 32-bit range
+must not launch.
 
 Run with:
   ./bazelw test --config=local-ai100 --local_test_jobs=1 \\
@@ -24,15 +25,21 @@ Run with:
 """
 
 from std.memory import bitcast
-from std.testing import assert_true
+from std.sys import size_of
+from std.testing import assert_raises, assert_true
 
 from qaic_max import DeviceContext  # extend DeviceContext
+from qaic_max.target import HVX_VECTOR_SIZE
 
 from builtin_kernels.qaic.embedding_shard import scaled_embedding_shard_launch
 
 comptime LEAD_ROWS: Int = 37
 """Rows ahead of the shard in its buffer, so the shard starts at an offset no
 mapping boundary lines up with."""
+
+comptime wraps_into_shard: Int = (1 << 32) + 300
+"""A token outside every shard whose low 32 bits are the first token of the
+shard that starts at 300. A device `Int` is 32-bit."""
 
 
 def _next_rand(mut rng: UInt32) -> UInt32:
@@ -85,11 +92,9 @@ def _check(
         ctx.enqueue_copy(out_d, poison)
         scaled_embedding_shard_launch(
             ctx,
-            out_d.unsafe_ptr().as_unsafe_any_origin(),
-            tok_d.unsafe_ptr().as_unsafe_any_origin(),
-            buf_d.unsafe_ptr()
-            .unsafe_offset(LEAD_ROWS * hidden)
-            .as_unsafe_any_origin(),
+            out_d.unsafe_ptr(),
+            tok_d.unsafe_ptr(),
+            buf_d.unsafe_ptr().unsafe_offset(LEAD_ROWS * hidden),
             n,
             vocab_start,
             rows,
@@ -114,21 +119,49 @@ def _check(
     assert_true(bad == 0, String(label, ": ", bad, " elements differ"))
 
 
+def _check_rejects_start(vocab_start: Int) raises:
+    """Checks that the launch raises for a start a device `Int` cannot hold.
+    Narrowed to 32 bits, the start would name another shard."""
+    # One HVX vector of float16 is the narrowest row the launch takes, so the
+    # start is the only argument it can reject.
+    comptime hidden = HVX_VECTOR_SIZE // size_of[Float16]()
+    with DeviceContext.qaic() as ctx:
+        var table_d = ctx.enqueue_create_buffer[.float16](2 * hidden)
+        var tok_d = ctx.enqueue_create_buffer[.int64](1)
+        var out_d = ctx.enqueue_create_buffer[.float16](hidden)
+        with assert_raises(contains="vocab_start"):
+            # SAFETY: The buffers outlive the call, and the launch raises
+            # before it looks up or launches with any of the pointers.
+            scaled_embedding_shard_launch(
+                ctx,
+                out_d.unsafe_ptr(),
+                tok_d.unsafe_ptr(),
+                table_d.unsafe_ptr(),
+                1,
+                vocab_start,
+                2,
+                hidden,
+                1.0,
+            )
+
+
 def main() raises:
     var scale = Float16(53.0625)
     _check(
         1000,
         256,
         300,
-        [300, 301, 1299, 299, 1300, 0, 777, 777, 1000],
+        [300, 301, 1299, 299, 1300, 0, 777, 777, 1000, wraps_into_shard],
         scale,
         "few tokens",
     )
     var many = List[Int]()
     for i in range(40):
         many.append(250 + i * 29)
+    many.append(wraps_into_shard)
     _check(1000, 256, 300, many, scale, "many tokens")
     # The production width, one decode token, inside and outside a shard.
     _check(4096, 2816, 0, [4095], scale, "gemma4 width, inside")
     _check(4096, 2816, 4096, [17], scale, "gemma4 width, outside")
+    _check_rejects_start((1 << 32) + 300)
     print("All embedding shard tests passed.")

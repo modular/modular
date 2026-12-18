@@ -40,21 +40,23 @@ from hmx import (
 from layout import MutTileTensor
 from max.gpu.host import DeviceContext
 
-from qaic_max import NPUExecutionConfiguration
+from qaic_max import (
+    NPUExecutionConfiguration,
+    hmx as isa,
+)
 
 from builtin_kernels.qaic.tile import (
     CROUTON_DEPTH,
     CROUTON_TILE_BYTES,
     crouton_layout,
 )
-from qaic_std import hmx as isa
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMX_FLOAT_BIAS_ALIGNMENT,
     HMX_FLOAT_BIAS_WORDS,
     HMX_WEIGHT_RANGE_UNIT_BYTES,
     spatial_field,
 )
-from qaic_std.target import hmx_mask, is_hmx, npu_thread_idx
+from qaic_max.target import hmx_mask, is_hmx, npu_thread_idx
 
 
 def _activation_normal_weight_normal_kernel(

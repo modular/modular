@@ -1465,7 +1465,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         grid_dim: Dim,
         block_dim: Dim,
         var dependencies: List[Self.Node] = [],
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -1534,7 +1534,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         grid_dim: Dim,
         block_dim: Dim,
         var dependencies: List[Self.Node] = [],
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -1610,7 +1610,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         grid_dim: Dim,
         block_dim: Dim,
         var dependencies: List[Self.Node] = [],
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -1708,7 +1708,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         grid_dim: Dim,
         block_dim: Dim,
         var dependencies: List[Self.Node] = [],
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -1791,7 +1791,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         grid_dim: Dim,
         block_dim: Dim,
         var dependencies: List[Self.Node] = [],
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -2241,11 +2241,13 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
 
     @inline(.never)
     def add_output(self, var output: AnyAsyncValueRef):
-        """Add a value as an output for the resulting device graph.
+        """Adds a value as an output for the resulting device graph.
 
-        The graph records the output so its backing memory outlives the graph
-        that references it. Ownership of the async value is transferred to the
-        builder.
+        The graph keeps the output's address but not its memory: the block
+        returns to the graph memory pool for other graphs to reuse, so a
+        replay's outputs are valid only until the next replay of any graph
+        that shares the pool. Ownership of the async value is transferred to
+        the builder.
 
         Args:
             output: The async value to register as a graph output.

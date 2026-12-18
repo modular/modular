@@ -6,6 +6,13 @@ load("@with_cfg.bzl//with_cfg/private:select.bzl", "decompose_select_elements") 
 load("//bazel:config.bzl", "DEFAULT_GPU_MEMORY")
 load("//bazel/internal:test_resources.bzl", "TEST_RESOURCES")  # buildifier: disable=bzl-visibility
 
+# Passes on the driver plugins that the target's `mojo_test_environment`
+# names. The HAL DeviceContext finds its devices only through them.
+HAL_DRIVER_PLUGINS_ENV = select({
+    Label("//:hal_device_context_enabled"): {"MODULAR_DRIVER_PLUGINS": "$(MODULAR_DRIVER_PLUGINS)"},
+    "//conditions:default": {},
+})
+
 GPU_TEST_ENV = {
     "GPU_ENV_DO_NOT_USE": "$(GPU_CACHE_ENV)",
 }
@@ -304,7 +311,7 @@ def env_for_available_tools(
     added to data.
 
     Args:
-        location_specifier: The variant of $(location) that we try to emulate with the produced path
+        location_specifier: The location make variable (execpath or rootpath) that we try to emulate with the produced path
         os: Either 'unknown' for macros, or 'linux', or 'macos'
 
     Returns:

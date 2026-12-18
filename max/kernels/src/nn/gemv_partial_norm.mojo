@@ -76,7 +76,7 @@ from std.utils.numerics import get_accum_type
 from std.utils.static_tuple import StaticTuple
 
 from linalg.matmul.gpu import _matmul_gpu
-from shmem.ep_comm import DEVICE_SCOPE
+from max.gpu.sync import DEVICE_SCOPE
 from structured_kernels.trace_buf import GmemTrace, NullTrace, TraceBuf
 
 from .normalization import rms_norm_gpu

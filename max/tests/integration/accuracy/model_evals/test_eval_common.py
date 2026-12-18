@@ -13,6 +13,9 @@
 """Tests for the shared eval scaffolding."""
 
 import json
+import os
+import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,7 +32,7 @@ from openai.types.chat import ChatCompletion
 ALL_ERRORED = {"accuracy": 0.0, "correct": 0, "total": 120, "errors": 120}
 
 # A real AIME25 run whose only failures were gateway timeouts on the two
-# longest-generating problems. Well inside the budget; must still score.
+# longest-generating problems. Its score is still too low to be valid.
 GATEWAY_TIMEOUTS = {
     "accuracy": 0.9021,
     "correct": 433,
@@ -38,20 +41,81 @@ GATEWAY_TIMEOUTS = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _default_error_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Runs each test with the default retry rounds and error budget."""
+    monkeypatch.setattr(eval_common, "MAX_ERROR_RATE", 0.0)
+    monkeypatch.delenv("EVAL_RETRY_ROUNDS", raising=False)
+
+
 def test_error_budget_rejects_an_all_errored_run() -> None:
     with pytest.raises(SystemExit):
         eval_common.enforce_error_budget(ALL_ERRORED)
 
 
-def test_error_budget_allows_incidental_errors() -> None:
+def test_error_budget_rejects_one_error_by_default() -> None:
+    with pytest.raises(SystemExit):
+        eval_common.enforce_error_budget({"total": 1000, "errors": 1})
+    with pytest.raises(SystemExit):
+        eval_common.enforce_error_budget(GATEWAY_TIMEOUTS)
+
+
+def test_error_budget_allows_an_error_free_run() -> None:
+    eval_common.enforce_error_budget({"total": 1000, "errors": 0})
+
+
+def test_error_budget_of_one_turns_the_check_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(eval_common, "MAX_ERROR_RATE", 1.0)
     eval_common.enforce_error_budget(GATEWAY_TIMEOUTS)
+    eval_common.enforce_error_budget(ALL_ERRORED)
+
+
+def _import_budget(value: str | None) -> subprocess.CompletedProcess[str]:
+    """Imports eval_common in a new process and prints its MAX_ERROR_RATE."""
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    env.pop("EVAL_MAX_ERROR_RATE", None)
+    if value is not None:
+        env["EVAL_MAX_ERROR_RATE"] = value
+    return subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import eval_common; print(eval_common.MAX_ERROR_RATE)",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("value", "budget"), [(None, 0.0), ("", 0.0), ("0.25", 0.25), ("1", 1.0)]
+)
+def test_eval_max_error_rate_sets_the_budget(
+    value: str | None, budget: float
+) -> None:
+    proc = _import_budget(value)
+    assert proc.returncode == 0, proc.stderr
+    assert float(proc.stdout) == budget
+
+
+@pytest.mark.parametrize("value", ["-1", "1.5", "nan"])
+def test_an_error_rate_outside_zero_to_one_fails_at_import(value: str) -> None:
+    proc = _import_budget(value)
+    assert proc.returncode != 0
+    assert "EVAL_MAX_ERROR_RATE must be between 0 and 1" in proc.stderr
 
 
 @pytest.mark.parametrize(
     ("errors", "rejected"),
     [(9, False), (10, False), (11, True)],
 )
-def test_error_budget_boundary(errors: int, rejected: bool) -> None:
+def test_error_budget_boundary(
+    monkeypatch: pytest.MonkeyPatch, errors: int, rejected: bool
+) -> None:
+    monkeypatch.setattr(eval_common, "MAX_ERROR_RATE", 0.1)
     summary = {"total": 100, "errors": errors}
     if rejected:
         with pytest.raises(SystemExit):
@@ -70,7 +134,7 @@ def test_error_budget_reads_the_judged_eval_key() -> None:
     "summary",
     [
         {"total": 600},  # no error count reported
-        {"accuracy": 0.4},  # no total either (SciCode-style)
+        {"accuracy": 0.4},  # no total either
         {"total": 0, "errors": 0},  # nothing submitted
     ],
 )
@@ -349,17 +413,23 @@ def _run(
     out_dir: Path,
     resume: bool,
     fail: frozenset[tuple[int, int]] = frozenset(),
+    fail_first: frozenset[tuple[int, int]] = frozenset(),
+    sleeps: list[float] | None = None,
 ) -> tuple[list[dict[str, Any]], int, list[tuple[int, int]]]:
     """Runs ``run_parallel``, recording each ``(repeat, prompt)`` it asks for.
 
-    Items whose ``(repeat, prompt)`` is in ``fail`` raise.
+    Items whose ``(repeat, prompt)`` is in ``fail`` always raise; those in
+    ``fail_first`` raise the first time this call sends them. The waits
+    between retry rounds are recorded in ``sleeps`` instead of slept.
     """
     called: list[tuple[int, int]] = []
 
     def fn(item: tuple[int, int, dict[str, Any]]) -> dict[str, Any]:
         rep, idx, _ = item
         called.append((rep, idx))
-        if (rep, idx) in fail:
+        if (rep, idx) in fail or (
+            (rep, idx) in fail_first and called.count((rep, idx)) == 1
+        ):
             raise RuntimeError("timeout")
         return {"repeat_index": rep, "prompt_index": idx, "correct": True}
 
@@ -370,7 +440,14 @@ def _run(
         return {"repeat_index": rep, "prompt_index": idx, "error": str(exc)}
 
     results, errors = eval_common.run_parallel(
-        items, fn, on_error, 2, "test", out_dir=str(out_dir), resume=resume
+        items,
+        fn,
+        on_error,
+        2,
+        "test",
+        out_dir=str(out_dir),
+        resume=resume,
+        sleep=(sleeps if sleeps is not None else []).append,
     )
     return results, errors, called
 
@@ -383,6 +460,91 @@ def _lines(out_dir: Path) -> list[dict[str, Any]]:
 ITEMS = eval_common.expand_repeats(
     [(0, {"q": "a"}), (1, {"q": "b"}), (2, {"q": "c"})], 2
 )
+
+
+def _keys(rows: list[dict[str, Any]]) -> list[tuple[int, int]]:
+    return sorted((r["repeat_index"], r["prompt_index"]) for r in rows)
+
+
+ITEM_KEYS = sorted((rep, idx) for rep, idx, _ in ITEMS)
+
+
+def test_retry_round_clears_a_transient_error(tmp_path: Path) -> None:
+    sleeps: list[float] = []
+    results, errors, called = _run(
+        ITEMS,
+        tmp_path,
+        resume=False,
+        fail_first=frozenset({(1, 2), (0, 1)}),
+        sleeps=sleeps,
+    )
+
+    assert errors == 0
+    assert sleeps == [eval_common.RETRY_FIRST_WAIT_S]
+    assert called.count((1, 2)) == 2
+    attempts = {
+        (r["repeat_index"], r["prompt_index"]): r["attempts"] for r in results
+    }
+    assert attempts == {k: 2 if k in {(1, 2), (0, 1)} else 1 for k in ITEM_KEYS}
+    assert not any("error" in r for r in results)
+    # The file holds one row per item: the retry replaced the errored rows.
+    assert _keys(_lines(tmp_path)) == ITEM_KEYS
+    assert not any("error" in r for r in _lines(tmp_path))
+    summary = eval_common.exact_match_score(results, len(ITEMS), errors)
+    assert summary["errors"] == 0
+    assert summary["retried"] == 2
+
+
+def test_a_persistent_error_stays_an_error_row_and_fails_the_run(
+    tmp_path: Path,
+) -> None:
+    sleeps: list[float] = []
+    results, errors, called = _run(
+        ITEMS, tmp_path, resume=False, fail=frozenset({(1, 2)}), sleeps=sleeps
+    )
+
+    rounds = eval_common.DEFAULT_RETRY_ROUNDS
+    first = eval_common.RETRY_FIRST_WAIT_S
+    assert sleeps == [first * 2**n for n in range(rounds)]
+    assert called.count((1, 2)) == rounds + 1
+    assert errors == 1
+    (failed,) = [r for r in results if "error" in r]
+    assert (failed["repeat_index"], failed["prompt_index"]) == (1, 2)
+    assert failed["attempts"] == rounds + 1
+    assert _keys(_lines(tmp_path)) == ITEM_KEYS
+    assert sum("error" in r for r in _lines(tmp_path)) == 1
+    summary = eval_common.exact_match_score(results, len(ITEMS), errors)
+    assert summary["accuracy"] == (len(ITEMS) - 1) / len(ITEMS)
+    with pytest.raises(SystemExit):
+        eval_common.dump_score(str(tmp_path), summary)
+
+
+def test_no_retry_rounds_keeps_a_single_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("EVAL_RETRY_ROUNDS", "0")
+    sleeps: list[float] = []
+    results, errors, called = _run(
+        ITEMS,
+        tmp_path,
+        resume=False,
+        fail_first=frozenset({(1, 2)}),
+        sleeps=sleeps,
+    )
+
+    assert errors == 1
+    assert sleeps == []
+    assert sorted(called) == ITEM_KEYS
+    assert all(r["attempts"] == 1 for r in results)
+    assert _keys(_lines(tmp_path)) == ITEM_KEYS
+
+
+def test_negative_retry_rounds_are_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("EVAL_RETRY_ROUNDS", "-1")
+    with pytest.raises(ValueError, match="EVAL_RETRY_ROUNDS"):
+        _run(ITEMS, tmp_path, resume=False)
 
 
 def test_resume_skips_finished_rows_and_retries_errored_ones(
@@ -401,6 +563,75 @@ def test_resume_skips_finished_rows_and_retries_errored_ones(
     assert len(results) == len(ITEMS)
     assert not any("error" in r for r in results)
     assert len(_lines(tmp_path)) == len(ITEMS)
+    # The resumed run's try counts on from the errored run's.
+    rounds = eval_common.DEFAULT_RETRY_ROUNDS
+    by_key = {(r["repeat_index"], r["prompt_index"]): r for r in results}
+    assert by_key[1, 2]["attempts"] == rounds + 2
+    assert by_key[0, 0]["attempts"] == 1
+
+
+class _Killed(BaseException):
+    """Stands in for a kill: ``run_parallel`` catches only ``Exception``."""
+
+
+def test_a_kill_during_a_retry_round_keeps_the_attempt_count(
+    tmp_path: Path,
+) -> None:
+    sent: list[tuple[int, int]] = []
+
+    def fn(item: tuple[int, int, dict[str, Any]]) -> dict[str, Any]:
+        rep, idx, _ = item
+        sent.append((rep, idx))
+        if (rep, idx) == (1, 2):
+            if sent.count((1, 2)) == 1:
+                raise RuntimeError("timeout")
+            raise _Killed
+        return {"repeat_index": rep, "prompt_index": idx, "correct": True}
+
+    with pytest.raises(_Killed):
+        eval_common.run_parallel(
+            ITEMS,
+            fn,
+            lambda item, exc: {
+                "repeat_index": item[0],
+                "prompt_index": item[1],
+                "error": str(exc),
+            },
+            2,
+            "test",
+            out_dir=str(tmp_path),
+            sleep=lambda s: None,
+        )
+    # The errored row stays until its retry writes a row of its own.
+    assert _keys(_lines(tmp_path)) == ITEM_KEYS
+
+    results, errors, _ = _run(ITEMS, tmp_path, resume=True)
+
+    assert errors == 0
+    by_key = {(r["repeat_index"], r["prompt_index"]): r for r in results}
+    assert by_key[1, 2]["attempts"] == 2
+    assert eval_common.count_retried(results) == 1
+
+
+def test_resume_with_retries_writes_one_row_per_item(tmp_path: Path) -> None:
+    _run(ITEMS, tmp_path, resume=False, fail=frozenset({(0, 1), (1, 2)}))
+
+    sleeps: list[float] = []
+    results, errors, called = _run(
+        ITEMS,
+        tmp_path,
+        resume=True,
+        fail_first=frozenset({(1, 2)}),
+        sleeps=sleeps,
+    )
+
+    assert sorted(called) == [(0, 1), (1, 2), (1, 2)]
+    assert errors == 0
+    assert len(sleeps) == 1
+    assert _keys(results) == ITEM_KEYS
+    assert _keys(_lines(tmp_path)) == ITEM_KEYS
+    assert not any("error" in r for r in _lines(tmp_path))
+    assert eval_common.count_retried(results) == 2
 
 
 def test_every_row_records_when_its_request_was_sent(tmp_path: Path) -> None:
@@ -806,3 +1037,18 @@ def test_p90_output_tokens_skips_errored_rows() -> None:
     rows.append({"completion_tokens": 10_000, "error": "boom"})
     assert eval_common.p90_output_tokens(rows) == pytest.approx(9.1)
     assert eval_common.p90_output_tokens([]) == 0.0
+
+
+def test_items_need_no_key_without_resume() -> None:
+    def fn(item: dict[str, int]) -> dict[str, Any]:
+        return {"value": item["value"]}
+
+    def on_error(item: dict[str, int], exc: Exception) -> dict[str, Any]:
+        return {"error": str(exc)}
+
+    results, errors = eval_common.run_parallel(
+        [{"value": 1}, {"value": 2}], fn, on_error, 2, "test"
+    )
+    assert errors == 0
+    assert sorted(r["value"] for r in results) == [1, 2]
+    assert [r["attempts"] for r in results] == [1, 1]

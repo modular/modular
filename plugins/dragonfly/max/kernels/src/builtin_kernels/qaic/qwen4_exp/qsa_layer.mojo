@@ -26,9 +26,9 @@ from extensibility import (
 from std.sys.defines import get_defined_bool
 from std.utils import StaticTuple
 
-from max.gpu.host import DeviceBuffer, DeviceContext
-from qaic_std.sync import _syncht, participates
-from qaic_std.target import (
+from max.gpu.host import DeviceContext
+from qaic_max.sync import _syncht, participates
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_thread_idx,
@@ -50,7 +50,6 @@ from ..attention.qsa.compress_keys import qsa_compress_keys_pool_npu
 from .._device import DRAGONFLY
 from ..glm53.layer_common import (
     F16Ptr,
-    F32Ptr,
     I32Ptr,
     U8Ptr,
     U32Ptr,
@@ -104,12 +103,16 @@ from ..glm53.layer_trace import (
     glm53_stamp_open,
 )
 from ..qshmem_allreduce import _ar_require_pow2
-from ..rope_split_store import rope_split_store_paged_ragged_rows_device
+from ..rope_split_store import (
+    rope_split_store_paged_ragged_rows_device,
+    mxint8_block,
+)
 from ..matmul.matmul_multi import (
     MultiSegs,
     matmul_hmx_multi_stage,
 )
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES, global_barrier
+from ..utils import DRAGONFLY_NUM_CORES, global_barrier
+from qaic_max.dma import DMAOps
 from .ar_2stage import (
     qwen4_exp_allreduce_2stage,
     qwen4_exp_ar_balanced,
@@ -213,7 +216,6 @@ from .qsa_stages import (
     qsa_store_index_key_stage,
 )
 from ..glm53.indexer import I8Ptr
-from ..rope_split_store import mxint8_block
 
 comptime _LAYER_CORES: Int = DRAGONFLY_NUM_CORES
 comptime _NPTR: Int = 44

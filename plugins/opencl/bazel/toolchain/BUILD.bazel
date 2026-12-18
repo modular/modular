@@ -5,7 +5,7 @@ package(default_visibility = ["//plugins/opencl:__subpackages__"])
 
 mojo_toolchain(
     name = "opencl_toolchain_impl",
-    compiler_plugin = "//plugins/opencl/KGEN:mojo-compiler-plugin",
+    compiler_plugin = "//plugins/opencl/Mojo:mojo-compiler-plugin",
     # The value is the `name@` prefix; it must equal `GPUInfo.api`.
     driver_plugins = {
         "//plugins/opencl/Target:OpenCLDriverPlugin": "opencl",

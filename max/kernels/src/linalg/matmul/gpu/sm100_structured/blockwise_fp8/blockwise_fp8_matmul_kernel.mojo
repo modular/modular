@@ -1091,7 +1091,7 @@ struct BlackwellBlockwiseFP8MatmulKernel[
             # their activations after it. The MMA and epilogue warps only
             # consume what this warp loads, so they need no wait.
             # Moka component (`-D AHEAD=1`):
-            # Kernels/test/gpu/Moka/kernels/matmul/blockwise_fp8_swap_csk_plan.mojo
+            # Kernels/moka/kernels/moka_matmul/blockwise_fp8_swap_csk_plan.mojo
             comptime weights_ahead = (
                 Self.swap_ab and Self.pdl_level > PDLLevel.OFF
             )

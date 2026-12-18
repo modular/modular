@@ -67,16 +67,16 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.qshim import INVALID_UDMA_HANDLE
-from qaic_std.sync import sync_hvx_threads
-from qaic_std.target import (
+from qaic_max.qshim import INVALID_UDMA_HANDLE
+from qaic_max.sync import sync_hvx_threads
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
+    NPU_NUM_THREADS,
 )
-from qaic_max.target import NPU_NUM_THREADS
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from .._device import DRAGONFLY
 from ..ffn_mega_moe.ffn_activation import ffn_clamped_silu, get_ffn_activation
@@ -96,12 +96,12 @@ from ..gemv_mxfp6 import _CHUNK_K, _TILE_ROWS
 from ..grouped_matmul_ragged.grouped_gemv_mxfp6 import _MAX_TILES_PER_WORKER
 from ..matmul.matmul_smem_alloc import GENERIC_VTCM_SLACK
 from ..utils import (
-    DMAOps,
     DRAGONFLY_NUM_CORES,
     DRAGONFLY_VTCM_BYTES,
     _prefetch_code_box,
     global_barrier,
 )
+from qaic_max.dma import DMAOps
 from .common import NUM_COMPUTE_THREADS, split_range
 from .layer_trace import (
     ST_BAR_MOE_PHASE1,
@@ -395,7 +395,7 @@ def _router_phase[
         comptime if resident:
             resident_wait_landed()
         else:
-            h_w = DMAOps.submit_2d(
+            h_w = DMAOps.submit_2d_unsafe(
                 UInt32(0),
                 router_w.unsafe_offset(e0 * hidden).unsafe_bitcast[UInt8](),
                 w16.unsafe_bitcast[UInt8](),
@@ -406,7 +406,7 @@ def _router_phase[
                 True,
                 0,
             )
-        var h_x = DMAOps.submit_2d(
+        var h_x = DMAOps.submit_2d_unsafe(
             UInt32(0),
             x.unsafe_bitcast[UInt8](),
             x16.unsafe_bitcast[UInt8](),
@@ -444,7 +444,7 @@ def _router_phase[
 
     if tid == 0:
         _ = DMAOps.wait(
-            DMAOps.submit_2d(
+            DMAOps.submit_2d_unsafe(
                 UInt32(0),
                 logits.unsafe_bitcast[UInt8](),
                 scores.unsafe_offset(e0).unsafe_bitcast[UInt8](),
@@ -512,7 +512,7 @@ def _router_phase_pipelined[
 
     var h_x = INVALID_UDMA_HANDLE
     if tid == 0:
-        h_x = DMAOps.submit_2d(
+        h_x = DMAOps.submit_2d_unsafe(
             UInt32(0),
             x.unsafe_bitcast[UInt8](),
             x16.unsafe_bitcast[UInt8](),
@@ -563,7 +563,7 @@ def _router_phase_pipelined[
 
     if tid == 0:
         _ = DMAOps.wait(
-            DMAOps.submit_2d(
+            DMAOps.submit_2d_unsafe(
                 UInt32(0),
                 logits.unsafe_bitcast[UInt8](),
                 scores.unsafe_offset(e0).unsafe_bitcast[UInt8](),
@@ -901,7 +901,7 @@ def _combine_phase[
     var w_v = vtcm.alloc(_vtcm(total * 2)).unsafe_bitcast[Float16]()
     var r_v = vtcm.alloc(_vtcm(total * 4)).unsafe_bitcast[UInt32]()
     if tid == 0:
-        var h_p = DMAOps.submit_2d(
+        var h_p = DMAOps.submit_2d_unsafe(
             UInt32(0),
             partials.unsafe_offset(col0).unsafe_bitcast[UInt8](),
             p_v.unsafe_bitcast[UInt8](),
@@ -912,7 +912,7 @@ def _combine_phase[
             True,
             0,
         )
-        var h_s = DMAOps.submit_2d(
+        var h_s = DMAOps.submit_2d_unsafe(
             UInt32(0),
             shared.unsafe_offset(col0).unsafe_bitcast[UInt8](),
             s_v.unsafe_bitcast[UInt8](),
@@ -962,7 +962,7 @@ def _combine_phase[
     sync_hvx_threads(UInt32(tid))
     if tid == 0:
         _ = DMAOps.wait(
-            DMAOps.submit_2d(
+            DMAOps.submit_2d_unsafe(
                 UInt32(0),
                 o_v.unsafe_bitcast[UInt8](),
                 output.unsafe_offset(col0).unsafe_bitcast[UInt8](),

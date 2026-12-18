@@ -19,7 +19,6 @@ from std.math import ceildiv
 import extensibility
 from extensibility import (
     Input,
-    MutableInput,
     Output,
     Tensor,
     TileTensorable,
@@ -29,13 +28,14 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.target import npu_core_idx, npu_thread_idx
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.target import npu_core_idx, npu_thread_idx
+from qaic_max.vtcm import VTCMAllocator
 
 from .._device import DRAGONFLY
 from ..glm53.layer_common import F16Ptr, U8Ptr
 from ..mxfp6 import MXFP6_BLOCK_SIZE, MXFP6_NUM_BYTES_PER_CHUNK
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES
+from ..utils import DRAGONFLY_NUM_CORES
+from qaic_max.dma import DMAOps
 from .hc_site import (
     HC_DECODE_MAX_ROWS,
     DRAGONFLY_HC_READ_FUSED,

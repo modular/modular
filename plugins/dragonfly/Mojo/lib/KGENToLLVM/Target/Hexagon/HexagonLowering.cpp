@@ -22,7 +22,6 @@
 
 #include "HexagonLowering.h"
 
-#include "Mojo/Compiler/Compiler.h"
 #include "Mojo/ToolCommon/DragonflyPasses.h"
 #include "Mojo/ToolCommon/HexagonTarget.h"
 
@@ -62,9 +61,10 @@ public:
 };
 
 } // namespace
-} // namespace M::KGEN
 
-const M::KGEN::TargetLowering *M_KGEN_getTargetLowering() {
-  static const M::KGEN::HexagonLowering instance;
-  return &instance;
+const TargetLowering &getHexagonLowering() {
+  static const HexagonLowering lowering;
+  return lowering;
 }
+
+} // namespace M::KGEN

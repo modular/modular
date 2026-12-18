@@ -19,7 +19,8 @@ alone and its fold land it, and the prompt row where a prefill of its real
 tokens does. Each row runs the same arithmetic in both arms -- the ring a
 K-group verify writes the same bits as, and the SM100 prefill on the same bf16
 operands -- so pools and readouts must match exactly. The layer runs at
-GLM-5.3-Flash's TP8 geometry, eight heads, which that prefill is built for.
+two of GLM-5.3-Flash's geometries: 8 heads a device, where the prompt row
+takes the split prefill, and 32, where it takes the fused kernel.
 
 Token and batch counts are symbolic, as in the served graph, so one verify
 graph serves both verify arms and picks the mixed route at run time. Both
@@ -32,6 +33,7 @@ from __future__ import annotations
 import functools
 
 import numpy as np
+import pytest
 from kda_layer_fixtures import (
     HIDDEN,
     POOL_ROWS,
@@ -51,6 +53,7 @@ from max.pipelines.architectures.glm5_next.layers.kda import (
     KdaStateAccess,
     KdaVerify,
     KimiDeltaAttention,
+    carries_prompt_row,
     verify_width_operand,
 )
 from max.pipelines.architectures.glm5_next.layers.kda_replay import (
@@ -65,7 +68,9 @@ from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.compilation import CompiledCallable
 from max.tensor.sharding import DeviceMapping, DeviceMesh
 
-HEADS = 8
+# 64 runs the same dispatch as 32. `_compile`'s cache keeps every case's graphs
+# resident, so the BUILD memory request covers all of them together.
+HEAD_COUNTS = (8, 32)
 NUM_DRAFTS = 5
 WINDOW = NUM_DRAFTS + 1
 PROMPT_TOKENS = 40
@@ -77,8 +82,8 @@ RING_ROWS = (3, 1, 0)
 ACCEPTED = (2, 0, NUM_DRAFTS)
 
 
-def _ring_shape() -> tuple[int, ...]:
-    return (POOL_ROWS, *ring_row_shape(HEADS, ring_len_for_window(WINDOW)))
+def _ring_shape(heads: int) -> tuple[int, ...]:
+    return (POOL_ROWS, *ring_row_shape(heads, ring_len_for_window(WINDOW)))
 
 
 class _Step(Module[..., Tensor]):
@@ -113,6 +118,11 @@ class _Step(Module[..., Tensor]):
             ring_rows=dist(ring_rows),
             verify_width=verify_width,
             captures=[captures],
+            carries_prompt_row=[
+                carries_prompt_row(
+                    verify_width.shape[0], x.shape[0], offsets.shape[0] - 1
+                )
+            ],
         )
         out = self.layer(dist(x), state, dist(offsets))
         self.layer.verify = None
@@ -140,10 +150,10 @@ class _Step(Module[..., Tensor]):
 
 
 @functools.cache
-def _compile(verify: bool) -> CompiledCallable[..., Tensor]:
+def _compile(verify: bool, heads: int) -> CompiledCallable[..., Tensor]:
     gpu = DeviceRef.GPU()
     table = TensorType(DType.uint32, [1, "batch_size"], device=gpu)
-    pools = layer_pools(HEADS)
+    pools = layer_pools(heads)
     types: list[TensorType | BufferType] = [
         TensorType(DType.float32, ["total_tokens", HIDDEN], device=gpu),
         TensorType(DType.uint32, ["input_row_offsets_len"], device=gpu),
@@ -153,12 +163,12 @@ def _compile(verify: bool) -> CompiledCallable[..., Tensor]:
         table,
         BufferType(DType.float32, pools["conv"].shape, device=gpu),
         BufferType(DType.float32, pools["recurrent"].shape, device=gpu),
-        BufferType(DType.float32, _ring_shape(), device=gpu),
+        BufferType(DType.float32, _ring_shape(heads), device=gpu),
     ]
     mesh = DeviceMesh((Accelerator(),), (1,), ("tp",))
     with F.lazy(), default_dtype(DType.float32), default_device(mesh):
-        module = _Step(KimiDeltaAttention(layer_config(HEADS)), verify)
-    return module.compile(*types, weights=layer_weights(HEADS))
+        module = _Step(KimiDeltaAttention(layer_config(heads)), verify)
+    return module.compile(*types, weights=layer_weights(heads))
 
 
 def _run(
@@ -167,6 +177,7 @@ def _run(
     members: list[int],
     pools: dict[str, Buffer],
     verify: bool,
+    heads: int,
 ) -> np.ndarray:
     """Runs one step over the given rows on ``pools`` in place."""
     device = Accelerator()
@@ -177,7 +188,7 @@ def _run(
     def table(rows: tuple[int, ...]) -> Buffer:
         return put(np.array([[rows[b] for b in members]], dtype=np.uint32))
 
-    out = _compile(verify)(
+    out = _compile(verify, heads)(
         put(x),
         put(row_offsets(lengths)),
         put(np.array([ACCEPTED[b] for b in members], dtype=np.int64)),
@@ -191,9 +202,12 @@ def _run(
     return np.asarray(out.to(CPU()).driver_tensor.to_numpy())
 
 
-def test_a_mixed_verify_lands_each_row_where_its_own_step_does() -> None:
-    _compile(verify=True)
-    _compile(verify=False)
+@pytest.mark.parametrize("heads", HEAD_COUNTS)
+def test_a_mixed_verify_lands_each_row_where_its_own_step_does(
+    heads: int,
+) -> None:
+    _compile(True, heads)
+    _compile(False, heads)
     lengths = [WINDOW, PROMPT_TOKENS + NUM_DRAFTS, WINDOW]
     starts = row_offsets(lengths)
     rng = np.random.default_rng(31)
@@ -201,23 +215,23 @@ def test_a_mixed_verify_lands_each_row_where_its_own_step_does() -> None:
     device = Accelerator()
 
     def fresh() -> dict[str, Buffer]:
-        pools = layer_pools(HEADS)
+        pools = layer_pools(heads)
         return {
             "conv": Buffer.from_numpy(pools["conv"]).to(device),
             "recurrent": Buffer.from_numpy(pools["recurrent"]).to(device),
             "ring": Buffer.from_numpy(
-                np.zeros(_ring_shape(), dtype=np.float32)
+                np.zeros(_ring_shape(heads), dtype=np.float32)
             ).to(device),
         }
 
     mixed_pools, apart_pools = fresh(), fresh()
-    mixed = _run(x, lengths, [0, 1, 2], mixed_pools, verify=True)
+    mixed = _run(x, lengths, [0, 1, 2], mixed_pools, True, heads)
     decode_x = np.concatenate(
         [x[starts[0] : starts[1]], x[starts[2] : starts[3]]]
     )
-    decode = _run(decode_x, [WINDOW, WINDOW], [0, 2], apart_pools, True)
+    decode = _run(decode_x, [WINDOW, WINDOW], [0, 2], apart_pools, True, heads)
     prompt_x = x[starts[1] : starts[1] + PROMPT_TOKENS]
-    prompt = _run(prompt_x, [PROMPT_TOKENS], [1], apart_pools, verify=False)
+    prompt = _run(prompt_x, [PROMPT_TOKENS], [1], apart_pools, False, heads)
 
     for leaf in ("conv", "recurrent"):
         np.testing.assert_array_equal(
@@ -236,4 +250,9 @@ def test_a_mixed_verify_lands_each_row_where_its_own_step_does() -> None:
         mixed[starts[1] : starts[1] + PROMPT_TOKENS],
         prompt,
         err_msg="the prompt row's readouts",
+    )
+    np.testing.assert_array_equal(
+        mixed[starts[1] + PROMPT_TOKENS : starts[2]],
+        np.zeros((NUM_DRAFTS, HIDDEN), dtype=np.float32),
+        err_msg="the prompt row's draft readouts",
     )

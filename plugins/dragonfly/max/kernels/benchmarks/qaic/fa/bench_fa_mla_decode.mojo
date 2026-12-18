@@ -24,7 +24,7 @@
 # V are the same bytes) as GB/s and as a fraction of the pure-DMA streaming
 # ceiling measured for this access pattern.
 
-from max.gpu.host import DeviceBuffer, Dim
+from max.gpu.host import Dim
 from std.math import ceildiv, sqrt as std_sqrt
 from std.time import perf_counter_ns
 

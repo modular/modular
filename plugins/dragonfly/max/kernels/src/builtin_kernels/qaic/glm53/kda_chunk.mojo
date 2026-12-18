@@ -71,24 +71,20 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.hmx import HMX_ALIGNMENT, hmx_matmul_bias_init_16b
+from qaic_max.hmx import HMX_ALIGNMENT, hmx_matmul_bias_init_16b
 from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.target import (
     hmx_thread_id,
     npu_core_idx,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from .._device import DRAGONFLY
 from ..attention.msa_indexer_ops import hmx_mm
 from ..softmax.exp import exp_approx_fp32, rcp_approx_fp32
-from ..utils import (
-    DMAOps,
-    DRAGONFLY_NUM_CORES,
-    DRAGONFLY_VTCM_BYTES,
-    HVX_BESIDE_HMX,
-)
+from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
+from qaic_max.dma import DMAOps
 from .common import largest_power_of_two_within, rsqrt_f32
 from .kda_recurrence import GATE_LOWER_BOUND, L2NORM_EPS
 from .mhc import _widen_f16

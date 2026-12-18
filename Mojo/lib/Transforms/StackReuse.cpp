@@ -11,6 +11,7 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 
+#include "Mojo/HLCFDialect/HLCFOps.h"
 #include "Mojo/KGENDialect/KGENOps.h"
 #include "Mojo/POPDialect/POPOps.h"
 #include "Mojo/POPDialect/POPTypes.h"
@@ -278,25 +279,84 @@ runAnalysis(Region &top, PassInfo &pass,
   return allocs;
 }
 
-/// Given a stack allocation and a set of stack allocations that contain the
-/// same value (including itself), return the stack allocation that most
-/// dominates the current one, which may be itself.
+/// Returns true if a region of `op` might run more than once each time `op`
+/// runs.
+static bool mightRepeat(Operation *op) {
+  return !isa<HLCF::IfOp, HLCF::SwitchOp, HLCF::MatchOp, HLCF::ComptimeIfOp>(
+      op);
+}
+
+/// Returns true if `alloc`, or a view of it, is stored to inside `op`.
+static bool isStoredInside(StackAllocationOp alloc, Operation *op) {
+  SmallVector<Value> worklist = {alloc.getResult()};
+  while (!worklist.empty()) {
+    Value ptr = worklist.pop_back_val();
+    for (Operation *user : ptr.getUsers()) {
+      if (isa<StoreOp>(user) && op->isProperAncestor(user))
+        return true;
+      if (isa<ArrayGEPOp, StructGEPOp, OffsetOp, PointerBitcastOp>(user))
+        worklist.push_back(user->getResult(0));
+    }
+  }
+  return false;
+}
+
+/// Returns true if `end`, a lifetime end of `alloc`, might execute after
+/// `alloc` takes the value that `use` reads and before `use`. `alloc` dominates
+/// `use`.
+static bool mightExecuteBefore(Operation *end, Operation *use,
+                               StackAllocationOp alloc) {
+  Block *allocBlock = alloc->getBlock();
+  for (Operation *useAncestor = use; useAncestor;
+       useAncestor = useAncestor->getParentOp()) {
+    Block *block = useAncestor->getBlock();
+    Operation *endAncestor = block->findAncestorOpInBlock(*end);
+    if (!endAncestor) {
+      if (block == allocBlock)
+        return true;
+      continue;
+    }
+    // `end` and `use` are in different regions of one op; assume either order.
+    if (endAncestor == useAncestor || endAncestor->isBeforeInBlock(useAncestor))
+      return true;
+    // `end` comes after `use` in the block, so it executes first only if an op
+    // between the block and `alloc` runs the block again. If `alloc` is stored
+    // to inside that op, it takes a new value in each iteration. `use` then
+    // reads a value that `alloc` got in the same iteration, while it was live.
+    for (; block != allocBlock; block = block->getParentOp()->getBlock()) {
+      Operation *parent = block->getParentOp();
+      if (mightRepeat(parent) && !isStoredInside(alloc, parent))
+        return true;
+    }
+    return false;
+  }
+  return true;
+}
+
+/// Returns true if a lifetime end of `alloc` might execute before `use`.
+static bool lifetimeMightEndBefore(StackAllocationOp alloc, Operation *use) {
+  // The verifier requires lifetime markers to use the allocation directly.
+  if (!alloc.getMarkedLifetimes())
+    return false;
+  return any_of(alloc->getUsers(), [&](Operation *user) {
+    return isa<StackAllocLifetimeEndOp>(user) &&
+           mightExecuteBefore(user, use, alloc);
+  });
+}
+
+/// Given a stack allocation, a load from it, and the set of stack allocations
+/// that contain the same value at the load (including itself), return the
+/// stack allocation that most dominates the current one and is still live at
+/// the load, which may be itself.
 static StackAllocationOp
 mostDominatingAlloc(mlir::DominanceInfo &domInfo, StackAllocationOp alloc,
-                    const DenseSet<StackAllocationOp> &others) {
+                    LoadOp load, const DenseSet<StackAllocationOp> &others) {
   VerboseCompilerTimeTraceScope traceScope("mostDominatingAlloc");
   for (StackAllocationOp other : others) {
-    if (domInfo.properlyDominates(&*other, alloc)) {
-      auto lifetimeEnd = find_if(other->getUsers(), [&](Operation *user) {
-        return isa<StackAllocLifetimeEndOp>(user);
-      });
-      // if the scope of the 'other' allocation ends before 'alloc' scope
-      // starts, then 'other' is assumed to be non-dominating.
-      if (lifetimeEnd != other->user_end() &&
-          domInfo.properlyDominates(*lifetimeEnd, alloc))
-        continue;
+    // The load is redirected to `other`, so `other` must still be live there.
+    if (domInfo.properlyDominates(&*other, alloc) &&
+        !lifetimeMightEndBefore(other, load))
       alloc = other;
-    }
   }
   return alloc;
 }
@@ -351,7 +411,7 @@ static void scanRegion(
       // cannot be elided.
       PotentialValue value = pvIt->second;
       StackAllocationOp maybeReuse =
-          mostDominatingAlloc(domInfo, alloc, rmap.at(value));
+          mostDominatingAlloc(domInfo, alloc, load, rmap.at(value));
       // Alloc could previously be removed from the set
       if (maybeReuse == alloc || !canElide.contains(alloc))
         canElide.erase(alloc);
@@ -457,7 +517,7 @@ static void processRegion(
 
       // We can definitely elide the load this time around.
       StackAllocationOp reuse =
-          mostDominatingAlloc(domInfo, alloc, rmap.at(value));
+          mostDominatingAlloc(domInfo, alloc, load, rmap.at(value));
       assert(reuse != alloc && "was supposed to be elidable");
 
       // Elide the load. Generate the accesses up until this point. We can't
@@ -741,7 +801,7 @@ static void runStackReuseOnRegion(Region &funcBody, PassInfo &pass) {
     // `canElide` now contains the set of stack allocations that *could* be
     // elided map to the stack allocations that would be used to elide it. This
     // forms a kind of DAG where only the roots can actually be elided. Because
-    // the most dominated stack allocations are used, removing a stack
+    // the most dominating live stack allocations are used, removing a stack
     // allocation will not cause more to be removable -- the max depth of the
     // DAG is 2 and we don't need to iterate.
     DenseSet<Operation *> cantElide;

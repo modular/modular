@@ -979,10 +979,16 @@ bool CallEmitter::isSafeToUseValueDestForDirectResult(
         return false;
     }
 
-    // We also cannot assign to values that must be live-out from the function
-    // on an error return.  This includes (for example) by-ref arguments.
-    if (trackable.endInitState == OriginTrackable::ExitInitState::EndsInit)
-      return false;
+    // A throwing call must not destroy a value that the caller expects to
+    // remain live. A raw-pointer destination marked start_uninit has no
+    // previous value to preserve.
+    if (trackable.endInitState == OriginTrackable::ExitInitState::EndsInit) {
+      auto refFromPtr = underlyingDest.getDefiningOp<RefFromPointerOp>();
+      auto assume = underlyingDest.getDefiningOp<RefAssumeReferentLifetimeOp>();
+      if ((!refFromPtr || !refFromPtr.getStartUninit()) &&
+          (!assume || assume.getMode() != ReferentLifetimeMode::Initialize))
+        return false;
+    }
 
     // If the type is movable, then always use a temporary result.  The reason
     // is that we need to support things like:

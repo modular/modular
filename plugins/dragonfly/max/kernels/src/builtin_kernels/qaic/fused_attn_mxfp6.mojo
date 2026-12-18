@@ -12,10 +12,10 @@
 # ===----------------------------------------------------------------------=== #
 """Decode attention block over MXFP6 projections with fused launch groups.
 
-The production decode path fuses the QKV projection with per-head norm, RoPE,
-and paged KV store. Paged decode attention keeps its proven standalone launch,
-followed by the output projection. Decode only (`M == 1`); the regular GEMM and
-prefill attention path still serves multi-token inputs.
+The rank-parallel path composes projections, per-head norm, RoPE, paged KV
+store, attention and the collective. Multi-row batches that fit one Crouton
+tile use HMX projections. Other shapes use the existing decode or prefill
+attention paths.
 
 This buys launch count, not arithmetic: every dispatch carries a submission
 and a device-side teardown that does not overlap kernel execution, whereas the
@@ -56,22 +56,40 @@ import extensibility
 from extensibility import Input, MutableInput, Output, Tensor, TileTensorable
 
 from max.gpu.host import DeviceContext
+from .fused_batch_mxfp6 import (
+    batch_crouton_pack,
+    batch_crouton_unpack,
+    batch_crouton_matmul,
+    batch_crouton_clear,
+    batch_rm_allreduce,
+)
+from .tile.batch_crouton import (
+    BATCH_CROUTON_ROWS,
+    batch_crouton_load_row,
+    batch_crouton_store_row,
+)
+
 from std.math import ceildiv
-from std.memory import alloc
 from std.sys import size_of
 
 from qaic_max import NPUExecutionConfiguration
 from qaic_max.host.qaic import (
     qaic_launch,
     QAIC_DEV_BUF_RESIDENT_CMD_BUF,
+    QAIC_DEV_BUF_RESIDENT_KEEP,
     QAicBufferDescriptor,
     QAicJitScalarArg,
     qaic_get_jit_buffer,
 )
 
-from qaic_std.qshim import INVALID_UDMA_HANDLE
-from qaic_std.target import npu_core_idx, npu_thread_idx, num_hvx_threads
-from qaic_max.target import NPU_ALL_THREADS
+from qaic_max.qshim import INVALID_UDMA_HANDLE
+from qaic_max.target import (
+    is_hvx,
+    npu_core_idx,
+    npu_thread_idx,
+    num_hvx_threads,
+    NPU_ALL_THREADS,
+)
 
 from ._device import DRAGONFLY
 from .fused_gemv_allreduce import _allreduce_1stage_rank, _allreduce_2stage_rank
@@ -113,6 +131,7 @@ from .mxfp6 import (
 from .rms_norm import (
     rms_norm_fused_residual_scale_norm,
     rms_norm_fused_residual_scale_norm_kernel,
+    rms_norm_impl,
 )
 from .rope_split_store import (
     VW,
@@ -154,6 +173,40 @@ def _grid_bytes(out_dim: Int, in_dim: Int) -> Int:
 
 
 @inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def _load_crouton_head[
+    dtype: DType, //
+](
+    src: ImmPointer[Scalar[dtype], _],
+    dst: MutPointer[Scalar[dtype], _],
+    row: Int,
+    col: Int,
+    size: Int,
+):
+    for offset in range(0, size, 64):
+        dst.unsafe_store[width=64](
+            offset, batch_crouton_load_row(src, row, col + offset)
+        )
+
+
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def _store_crouton_head[
+    dtype: DType, //
+](
+    dst: MutPointer[Scalar[dtype], _],
+    src: ImmPointer[Scalar[dtype], _],
+    row: Int,
+    col: Int,
+    size: Int,
+):
+    for offset in range(0, size, 64):
+        batch_crouton_store_row(
+            dst, row, col + offset, src.unsafe_load[width=64](offset)
+        )
+
+
+@inline(.never)
 def rope_norm_split_store_decode_kernel[
     dtype: DType,
     freq_dtype: DType,
@@ -165,6 +218,7 @@ def rope_norm_split_store_decode_kernel[
     cache_is_int8: Bool = False,
     store_k: Bool = True,
     store_v: Bool = True,
+    crouton_io: Bool = False,
 ](
     q_out: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     qkv: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
@@ -258,6 +312,9 @@ def rope_norm_split_store_decode_kernel[
     var nrm = Array[Scalar[dtype], _MAX_HEAD_DIM](uninitialized=True)
     var sp = nrm.unsafe_ptr().as_unsafe_any_origin()
 
+    var head_scratch = Array[Scalar[dtype], _MAX_HEAD_DIM](uninitialized=True)
+    var hp = head_scratch.unsafe_ptr().as_unsafe_any_origin()
+
     var kv_items = total_seq_len * num_kv_heads
     var q_only_heads = num_q_heads - num_kv_heads
     var first = nsp_id + num_cores * thread_id
@@ -287,10 +344,21 @@ def rope_norm_split_store_decode_kernel[
         # Q region: norm (q_gamma) -> RoPE -> q_out (every work-item).
         var q_src = token * combined_dim + head * head_size
         var q_dst = token * q_dim + head * head_size
-        _rms_norm_head(qkv, q_src, q_gamma, True, head_size, eps, sp)
-        _rope_one_head[interleaved=interleaved, W=VW](
-            sp, 0, q_out, q_dst, freqs, freq_row, head_size, head_size
-        )
+        var q_input = qkv
+        comptime if crouton_io:
+            _load_crouton_head(qkv, hp, token, head * head_size, head_size)
+            q_input = hp
+            q_src = 0
+        _rms_norm_head(q_input, q_src, q_gamma, True, head_size, eps, sp)
+        comptime if crouton_io:
+            _rope_one_head[interleaved=interleaved, W=VW](
+                sp, 0, hp, 0, freqs, freq_row, head_size, head_size
+            )
+            _store_crouton_head(q_out, hp, token, head * head_size, head_size)
+        else:
+            _rope_one_head[interleaved=interleaved, W=VW](
+                sp, 0, q_out, q_dst, freqs, freq_row, head_size, head_size
+            )
 
         # KV region: the first num_kv_heads work-items also norm+store K and V.
         if head < num_kv_heads:
@@ -303,6 +371,13 @@ def rope_norm_split_store_decode_kernel[
             )
 
             var k_src = token * combined_dim + k_col0 + head * head_size
+            var k_input = qkv
+            comptime if crouton_io:
+                _load_crouton_head(
+                    qkv, hp, token, k_col0 + head * head_size, head_size
+                )
+                k_input = hp
+                k_src = 0
             var k_dst = k_kv_off + row_off
             var v_dst = v_kv_off + row_off
 
@@ -349,23 +424,34 @@ def rope_norm_split_store_decode_kernel[
                 # V reuses the K projection (`qkv` is `[q|k]`, no V region), so
                 # K and V normalize the SAME head; `inv_rms` is gamma-independent
                 # and is computed once, exactly as the registered op does.
-                var inv = _rms_inv(qkv, k_src, head_size, eps)
+                var inv = _rms_inv(k_input, k_src, head_size, eps)
                 comptime if store_v:
-                    _apply_rms(qkv, k_src, inv, k_gamma, False, head_size, sp)
+                    _apply_rms(
+                        k_input, k_src, inv, k_gamma, False, head_size, sp
+                    )
                     _store_v(v_dst, v_scale_off)
                 comptime if store_k:
-                    _apply_rms(qkv, k_src, inv, k_gamma, True, head_size, sp)
+                    _apply_rms(
+                        k_input, k_src, inv, k_gamma, True, head_size, sp
+                    )
                     _rope_store_k(k_dst, k_scale_off)
             else:
                 comptime if store_k:
                     _rms_norm_head(
-                        qkv, k_src, k_gamma, True, head_size, eps, sp
+                        k_input, k_src, k_gamma, True, head_size, eps, sp
                     )
                     _rope_store_k(k_dst, k_scale_off)
                 comptime if store_v:
                     var v_src = token * combined_dim + v_col0 + head * head_size
+                    var v_input = qkv
+                    comptime if crouton_io:
+                        _load_crouton_head(
+                            qkv, hp, token, v_col0 + head * head_size, head_size
+                        )
+                        v_input = hp
+                        v_src = 0
                     _rms_norm_head(
-                        qkv, v_src, k_gamma, False, head_size, eps, sp
+                        v_input, v_src, k_gamma, False, head_size, eps, sp
                     )
                     _store_v(v_dst, v_scale_off)
 
@@ -387,6 +473,7 @@ def _fa_decode_paged_step[
     local_window: Int,
     cache_is_int8: Bool = False,
     mx_block: Int = mxint8_block[head_dim](),
+    crouton_io: Bool = False,
 ](
     q: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     kv_blocks: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
@@ -425,6 +512,7 @@ def _fa_decode_paged_step[
             load_thread_id=FA_DECODE_LOAD_THREAD_ID,
             kv_is_mxint8=True,
             mx_block=mx_block,
+            crouton_io=crouton_io,
         ](
             q,
             kv_blocks.unsafe_bitcast[UInt8](),
@@ -454,6 +542,7 @@ def _fa_decode_paged_step[
             local_window=local_window,
             num_hvx_threads=FA_DECODE_NUM_HVX,
             load_thread_id=FA_DECODE_LOAD_THREAD_ID,
+            crouton_io=crouton_io,
         ](
             q,
             kv_blocks,
@@ -793,6 +882,175 @@ def fused_attn_mxfp6_decode_allreduce_kernel[
         )
 
     global_barrier[num_cores]()
+
+
+@inline(.never)
+def fused_attn_mxfp6_batch_kernel[
+    num_cores: Int,
+    n_heads: Int,
+    head_dim: Int,
+    n_kv_heads: Int,
+    page_size: Int,
+    local_window: Int,
+    interleaved: Bool,
+    k_eq_v: Bool,
+    cache_is_int8: Bool = False,
+    mx_block: Int = mxint8_block[head_dim](),
+    win_chunks: Int = MXFP6_GEMV_WIN_CHUNKS,
+    with_norm: Bool = False,
+    with_pre_norm: Bool = False,
+](
+    output: Pointer[Float16, MutUnsafeAnyOrigin],
+    normed: Pointer[Float16, MutUnsafeAnyOrigin],
+    pre_norm_input: Pointer[Float16, MutUnsafeAnyOrigin],
+    pre_norm_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
+    qkv_w: Pointer[UInt8, MutUnsafeAnyOrigin],
+    o_w: Pointer[UInt8, MutUnsafeAnyOrigin],
+    freqs: Pointer[Float16, MutUnsafeAnyOrigin],
+    row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
+    cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
+    kv_blocks: Pointer[Float16, MutUnsafeAnyOrigin],
+    lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
+    q_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
+    k_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
+    kv_scales: Pointer[Float16, MutUnsafeAnyOrigin],
+    qkv: Pointer[Float16, MutUnsafeAnyOrigin],
+    xq: Pointer[Float16, MutUnsafeAnyOrigin],
+    heads_out: Pointer[Float16, MutUnsafeAnyOrigin],
+    residual_out: Pointer[Float16, MutUnsafeAnyOrigin],
+    ffn_in: Pointer[Float16, MutUnsafeAnyOrigin],
+    residual_in: Pointer[Float16, MutUnsafeAnyOrigin],
+    gamma1: Pointer[Float16, MutUnsafeAnyOrigin],
+    gamma2: Pointer[Float16, MutUnsafeAnyOrigin],
+    layer_scalar: Pointer[Float16, MutUnsafeAnyOrigin],
+    e: Int,
+    batch_size: Int,
+    num_layers: Int,
+    max_pages_per_seq: Int,
+    layer_idx: Int,
+    qk_norm_eps: Float32,
+    scale: Float16,
+    epsilon1: Float32,
+    epsilon2: Float32,
+    epsilon_in: Float32,
+    data: MutPointer[UInt8, MutUnsafeAnyOrigin],
+    tcm: MutPointer[UInt8, MutUnsafeAnyOrigin],
+    signals: MutPointer[UInt32, MutUnsafeAnyOrigin],
+    rows: Int,
+    workspace: MutPointer[Float16, MutUnsafeAnyOrigin],
+):
+    """Composes Crouton attention with row-major reduction and post-norm."""
+    comptime q_dim = n_heads * head_dim
+    comptime kv_dim = n_kv_heads * head_dim
+    comptime combined = q_dim + kv_dim if k_eq_v else q_dim + 2 * kv_dim
+    var hvx = is_hvx(npu_thread_idx())
+    var thread_id = UInt32(npu_thread_idx())
+    var a = workspace
+    var b = a.unsafe_offset(BATCH_CROUTON_ROWS * max(e, q_dim))
+    var c = b.unsafe_offset(BATCH_CROUTON_ROWS * max(e, combined))
+    comptime if with_pre_norm:
+        rms_norm_impl[num_cores=num_cores, multiply_before_cast=True](
+            pre_norm_input,
+            normed,
+            pre_norm_gamma,
+            rows,
+            e,
+            epsilon_in,
+            Float16(0),
+        )
+        global_barrier[num_cores]()
+    if hvx:
+        batch_crouton_pack[num_cores](a, normed, rows, e)
+    global_barrier[num_cores]()
+    batch_crouton_matmul[num_cores,](b, a, qkv_w, e, combined)
+    global_barrier[num_cores]()
+    if hvx:
+        batch_crouton_unpack[num_cores](b, qkv, rows, combined)
+    if hvx:
+        batch_crouton_clear[num_cores](a, q_dim)
+    rope_norm_split_store_decode_kernel[
+        num_cores=num_cores,
+        interleaved=interleaved,
+        k_eq_v=k_eq_v,
+        mx_block=mx_block,
+        cache_is_int8=cache_is_int8,
+        crouton_io=True,
+    ](
+        c,
+        b,
+        freqs,
+        row_offsets,
+        cache_lengths,
+        kv_blocks,
+        lookup_table,
+        q_gamma,
+        k_gamma,
+        kv_scales,
+        rows,
+        batch_size,
+        q_dim,
+        combined,
+        head_dim,
+        n_kv_heads,
+        num_layers,
+        page_size,
+        max_pages_per_seq,
+        layer_idx,
+        qk_norm_eps,
+    )
+    global_barrier[num_cores]()
+    _fa_decode_paged_step[
+        num_cores=num_cores,
+        n_heads=n_heads,
+        head_dim=head_dim,
+        n_kv_heads=n_kv_heads,
+        page_size=page_size,
+        local_window=local_window,
+        cache_is_int8=cache_is_int8,
+        mx_block=mx_block,
+        crouton_io=True,
+    ](
+        c,
+        kv_blocks,
+        a,
+        row_offsets,
+        cache_lengths,
+        lookup_table,
+        kv_scales,
+        max_pages_per_seq,
+        num_layers,
+        UInt32(layer_idx),
+        batch_size,
+        scale,
+    )
+    global_barrier[num_cores]()
+    if hvx:
+        batch_crouton_unpack[num_cores](c, xq, rows, q_dim)
+    if hvx:
+        batch_crouton_unpack[num_cores](a, heads_out, rows, q_dim)
+    global_barrier[num_cores]()
+    batch_crouton_matmul[num_cores,](c, a, o_w, q_dim, e)
+    global_barrier[num_cores]()
+    if hvx:
+        batch_crouton_unpack[num_cores](c, output, rows, e)
+    batch_rm_allreduce[num_cores,](output, rows, e, data, tcm, signals)
+    comptime if with_norm:
+        rms_norm_fused_residual_scale_norm_kernel[num_cores=num_cores](
+            ffn_in,
+            residual_out,
+            output,
+            residual_in,
+            gamma1,
+            gamma2,
+            layer_scalar,
+            rows,
+            e,
+            epsilon1,
+            epsilon2,
+            Float16(0),
+            Float16(0),
+        )
+        global_barrier[num_cores]()
 
 
 @inline(.never)
@@ -1138,9 +1396,9 @@ def _attn_mxfp6_decode_unfused[
 ) raises:
     """Runs the attention block over caller-provided intermediates.
 
-    `total_seq_len == 1` takes the single fused launch. Everything else --
-    prefill and batched decode, which the fused launch's GEMV cannot serve
-    because it is an M=1 kernel -- takes the GEMM + RoPE/store + attention +
+    Multi-row rank-parallel shapes that fit one Crouton tile use
+    `fused_attn_mxfp6_batch_kernel`. Other single-row shapes use the fused
+    GEMV decode; remaining shapes use the GEMM + RoPE/store + attention +
     GEMM chain below.
 
     `qkv`, `xq` and `heads` are the three intermediates, declared as op outputs
@@ -1310,6 +1568,7 @@ def _attn_mxfp6_decode_fused[
     mx_block: Int = mxint8_block[head_dim](),
     win_chunks: Int = MXFP6_GEMV_WIN_CHUNKS,
     with_norm: Bool = False,
+    with_pre_norm: Bool = False,
 ](
     output: Pointer[Float16, MutUnsafeAnyOrigin],
     qkv: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -1344,6 +1603,9 @@ def _attn_mxfp6_decode_fused[
     layer_scalar: Pointer[Float16, MutUnsafeAnyOrigin],
     epsilon1: Float32,
     epsilon2: Float32,
+    pre_norm_input: Pointer[Float16, MutUnsafeAnyOrigin],
+    pre_norm_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
+    epsilon_in: Float32,
     ctx: DeviceContext,
 ) raises:
     """One launch: the attention block and its allreduce, decode only.
@@ -1499,6 +1761,200 @@ def _attn_mxfp6_decode_fused[
     _ = sc^
 
 
+def _attn_mxfp6_batch_fused[
+    num_cores: Int,
+    n_heads: Int,
+    head_dim: Int,
+    n_kv_heads: Int,
+    page_size: Int,
+    local_window: Int,
+    interleaved: Bool,
+    k_eq_v: Bool,
+    cache_is_int8: Bool,
+    mx_block: Int = mxint8_block[head_dim](),
+    win_chunks: Int = MXFP6_GEMV_WIN_CHUNKS,
+    with_norm: Bool = False,
+    with_pre_norm: Bool = False,
+](
+    output: Pointer[Float16, MutUnsafeAnyOrigin],
+    qkv: Pointer[Float16, MutUnsafeAnyOrigin],
+    xq: Pointer[Float16, MutUnsafeAnyOrigin],
+    heads: Pointer[Float16, MutUnsafeAnyOrigin],
+    normed: Pointer[Float16, MutUnsafeAnyOrigin],
+    qkv_w: Pointer[UInt8, MutUnsafeAnyOrigin],
+    o_w: Pointer[UInt8, MutUnsafeAnyOrigin],
+    freqs: Pointer[Float16, MutUnsafeAnyOrigin],
+    row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
+    cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
+    kv_blocks: Pointer[Float16, MutUnsafeAnyOrigin],
+    lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
+    q_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
+    k_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
+    kv_scales: Pointer[Float16, MutUnsafeAnyOrigin],
+    total_seq_len: Int,
+    e: Int,
+    batch_size: Int,
+    num_layers: Int,
+    max_pages_per_seq: Int,
+    layer_idx: Int,
+    qk_norm_eps: Float32,
+    scale: Float16,
+    rank: UInt32,
+    n_ranks: UInt32,
+    residual_out: Pointer[Float16, MutUnsafeAnyOrigin],
+    ffn_in: Pointer[Float16, MutUnsafeAnyOrigin],
+    residual_in: Pointer[Float16, MutUnsafeAnyOrigin],
+    gamma1: Pointer[Float16, MutUnsafeAnyOrigin],
+    gamma2: Pointer[Float16, MutUnsafeAnyOrigin],
+    layer_scalar: Pointer[Float16, MutUnsafeAnyOrigin],
+    epsilon1: Float32,
+    epsilon2: Float32,
+    pre_norm_input: Pointer[Float16, MutUnsafeAnyOrigin],
+    pre_norm_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
+    epsilon_in: Float32,
+    ctx: DeviceContext,
+) raises:
+    """Enqueues the multi-row Crouton composition."""
+    _ar_require_ranks["attn_mxfp6_batch"](Int(n_ranks))
+    comptime kernel = fused_attn_mxfp6_batch_kernel[
+        num_cores=num_cores,
+        n_heads=n_heads,
+        head_dim=head_dim,
+        n_kv_heads=n_kv_heads,
+        page_size=page_size,
+        local_window=local_window,
+        interleaved=interleaved,
+        k_eq_v=k_eq_v,
+        cache_is_int8=cache_is_int8,
+        mx_block=mx_block,
+        win_chunks=win_chunks,
+        with_norm=with_norm,
+        with_pre_norm=with_pre_norm,
+    ]
+    comptime q_dim = n_heads * head_dim
+    comptime combined = q_dim + (1 if k_eq_v else 2) * n_kv_heads * head_dim
+    var workspace = ctx.enqueue_create_buffer[.float16](
+        BATCH_CROUTON_ROWS * (2 * max(e, q_dim) + max(e, combined))
+    )
+    var index = Int(rank)
+    var set = _qshmem_allreduce_state_for_rank(ctx, rank, n_ranks)
+    var data_buf = set[].data_bufs[index]
+    var tcm_buf = set[].tcm_bufs[index]
+    var signal_buf = set[].signal_bufs[index]
+    var payload_elements = min(total_seq_len * e, QSHMEM_ALLREDUCE_MAX_ELEMS)
+    _ar_sync_header_nbytes(
+        ctx,
+        data_buf,
+        Pointer(to=set[].header_nbytes[index]),
+        UInt32(payload_elements * size_of[Float16]()),
+        already_drained=False,
+        site="fused_attn_batch_ar_size",
+        rank=index,
+        drains=Pointer(to=set[].drains[index]),
+    )
+    # Norm slots remain valid placeholders when with_norm is false. The
+    # final two slots hold the row count and the padded activation workspace.
+    comptime _NPTR = 23
+    comptime _NSCALAR = 10
+    comptime _NARGS = _NPTR + _NSCALAR + 5
+    var ints: List[Int] = [
+        e,
+        batch_size,
+        num_layers,
+        max_pages_per_seq,
+        layer_idx,
+        total_seq_len,
+    ]
+    var eps: List[Float32] = [qk_norm_eps, epsilon1, epsilon2, epsilon_in]
+    var sc: List[Float16] = [scale]
+    var scalars = List(length=_NARGS, fill=QAicJitScalarArg(0, 0))
+    for i in range(5):
+        scalars[_NPTR + i] = QAicJitScalarArg(
+            UInt64(Int(ints.unsafe_ptr().unsafe_offset(i))),
+            UInt32(size_of[Int]()),
+        )
+    scalars[_NPTR + 5] = QAicJitScalarArg(
+        UInt64(Int(eps.unsafe_ptr())), UInt32(size_of[Float32]())
+    )
+    scalars[_NPTR + 6] = QAicJitScalarArg(
+        UInt64(Int(sc.unsafe_ptr())), UInt32(size_of[Float16]())
+    )
+    for i in range(2):
+        scalars[_NPTR + 7 + i] = QAicJitScalarArg(
+            UInt64(Int(eps.unsafe_ptr().unsafe_offset(1 + i))),
+            UInt32(size_of[Float32]()),
+        )
+    scalars[_NPTR + 9] = QAicJitScalarArg(
+        UInt64(Int(eps.unsafe_ptr().unsafe_offset(3))),
+        UInt32(size_of[Float32]()),
+    )
+    scalars[_NPTR + _NSCALAR + 3] = QAicJitScalarArg(
+        UInt64(Int(ints.unsafe_ptr().unsafe_offset(5))), UInt32(size_of[Int]())
+    )
+
+    var one = List(
+        length=_NARGS,
+        fill=_ar_desc(
+            data_buf, UInt64(0), UInt64(0), QAIC_DEV_BUF_RESIDENT_CMD_BUF
+        ),
+    )
+    one[0] = _tensor_desc(ctx, output)
+    one[1] = _tensor_desc(ctx, normed)
+    one[2] = _tensor_desc(ctx, pre_norm_input)
+    one[3] = _tensor_desc(ctx, pre_norm_gamma)
+    one[4] = _tensor_desc(ctx, qkv_w)
+    one[5] = _tensor_desc(ctx, o_w)
+    one[6] = _tensor_desc(ctx, freqs)
+    one[7] = _tensor_desc(ctx, row_offsets)
+    one[8] = _tensor_desc(ctx, cache_lengths)
+    one[9] = _tensor_desc(ctx, kv_blocks)
+    one[10] = _tensor_desc(ctx, lookup_table)
+    one[11] = _tensor_desc(ctx, q_gamma)
+    one[12] = _tensor_desc(ctx, k_gamma)
+    one[13] = _tensor_desc(ctx, kv_scales)
+    one[14] = _tensor_desc(ctx, qkv)
+    one[15] = _tensor_desc(ctx, xq)
+    one[16] = _tensor_desc(ctx, heads)
+    one[17] = _tensor_desc(ctx, residual_out)
+    one[18] = _tensor_desc(ctx, ffn_in)
+    one[19] = _tensor_desc(ctx, residual_in)
+    one[20] = _tensor_desc(ctx, gamma1)
+    one[21] = _tensor_desc(ctx, gamma2)
+    one[22] = _tensor_desc(ctx, layer_scalar)
+    one[_NPTR + _NSCALAR + 0] = _ar_desc(
+        data_buf, UInt64(0), _AR_DATA_BUF_BYTES, QAIC_DEV_BUF_RESIDENT_KEEP
+    )
+    one[_NPTR + _NSCALAR + 1] = _ar_desc(
+        tcm_buf, UInt64(0), _AR_TCM_BUF_BYTES, QAIC_DEV_BUF_RESIDENT_KEEP
+    )
+    one[_NPTR + _NSCALAR + 2] = _ar_desc(
+        signal_buf, UInt64(0), UInt64(4096), QAIC_DEV_BUF_RESIDENT_KEEP
+    )
+    one[_NPTR + _NSCALAR + 4] = _tensor_desc(
+        ctx, workspace.unsafe_ptr().as_unsafe_any_origin()
+    )
+    var descs = List(
+        length=_NARGS * num_cores,
+        fill_with=lambda (i: Int) {imm one} -> QAicBufferDescriptor: one[
+            i % _NARGS
+        ],
+    )
+    qaic_launch[kernel](
+        ctx,
+        descs.unsafe_ptr(),
+        _NARGS,
+        num_cores,
+        UInt32(NPU_ALL_THREADS),
+        scalar_args=scalars,
+    )
+    _ = workspace^
+    # The launch reads these lists only through their addresses; keep them
+    # alive past the launch.
+    _ = ints^
+    _ = eps^
+    _ = sc^
+
+
 def attn_mxfp6_decode[
     num_cores: Int,
     n_heads: Int,
@@ -1541,12 +1997,74 @@ def attn_mxfp6_decode[
 ) raises:
     """Runs the attention block, allreducing the result when `n_ranks > 1`.
 
-    Decode with ranks takes the single fused launch; every other shape runs
-    the unfused chain and then the collective, routed by payload the way
-    `_execute` routes the fused FFN's M>1 tail.
+    Multi-row batches that fit one Crouton tile with ranks use one HMX/Crouton
+    launch. Unsupported shapes use the fused single-row decode or separate
+    stages.
     """
     if n_ranks > 1:
         _ar_require_ranks["attn_mxfp6_decode"](Int(n_ranks))
+        # The fused kernel's workspace holds one fixed-height Crouton tile.
+        if (
+            n_ranks > 1
+            and batch_size > 1
+            and batch_size <= BATCH_CROUTON_ROWS
+            and batch_size == total_seq_len
+            and max_pages_per_seq <= 1024
+            and e % 64 == 0
+            and head_dim % 64 == 0
+        ):
+            _attn_mxfp6_batch_fused[
+                num_cores=num_cores,
+                n_heads=n_heads,
+                head_dim=head_dim,
+                n_kv_heads=n_kv_heads,
+                page_size=page_size,
+                local_window=local_window,
+                interleaved=interleaved,
+                k_eq_v=k_eq_v,
+                cache_is_int8=cache_is_int8,
+                mx_block=mx_block,
+                win_chunks=win_chunks,
+            ](
+                output,
+                qkv,
+                xq,
+                heads,
+                normed,
+                qkv_w,
+                o_w,
+                freqs,
+                row_offsets,
+                cache_lengths,
+                kv_blocks,
+                lookup_table,
+                q_gamma,
+                k_gamma,
+                kv_scales,
+                total_seq_len,
+                e,
+                batch_size,
+                num_layers,
+                max_pages_per_seq,
+                layer_idx,
+                qk_norm_eps,
+                scale,
+                rank,
+                n_ranks,
+                output,
+                output,
+                output,
+                output,
+                output,
+                output,
+                Float32(0),
+                Float32(0),
+                normed,
+                q_gamma,
+                Float32(0),
+                ctx,
+            )
+            return
         if total_seq_len == 1:
             _attn_mxfp6_decode_fused[
                 num_cores=num_cores,
@@ -1593,6 +2111,9 @@ def attn_mxfp6_decode[
                 output,
                 output,
                 Float32(0),
+                Float32(0),
+                normed,
+                q_gamma,
                 Float32(0),
                 ctx,
             )
@@ -1710,9 +2231,75 @@ def attn_mxfp6_decode_norm[
     rank: UInt32,
     n_ranks: UInt32,
 ) raises:
-    """`attn_mxfp6_decode` followed by the post-attention norm chain; decode
-    with ranks folds the chain into the fused launch, every other shape runs
-    it as its own launch after the collective."""
+    """Folds the norm chain into rank-parallel attention for multi-row inputs
+    that fit one Crouton tile.
+
+    Unsupported shapes run the norm chain after the separate
+    projection/attention launches and collective.
+    """
+    # The fused kernel's workspace holds one fixed-height Crouton tile.
+    if (
+        n_ranks > 1
+        and batch_size > 1
+        and batch_size <= BATCH_CROUTON_ROWS
+        and batch_size == total_seq_len
+        and max_pages_per_seq <= 1024
+        and e % 64 == 0
+        and head_dim % 64 == 0
+    ):
+        _attn_mxfp6_batch_fused[
+            num_cores=num_cores,
+            n_heads=n_heads,
+            head_dim=head_dim,
+            n_kv_heads=n_kv_heads,
+            page_size=page_size,
+            local_window=local_window,
+            interleaved=interleaved,
+            k_eq_v=k_eq_v,
+            cache_is_int8=cache_is_int8,
+            mx_block=mx_block,
+            win_chunks=win_chunks,
+            with_norm=True,
+        ](
+            output,
+            qkv,
+            xq,
+            heads,
+            normed,
+            qkv_w,
+            o_w,
+            freqs,
+            row_offsets,
+            cache_lengths,
+            kv_blocks,
+            lookup_table,
+            q_gamma,
+            k_gamma,
+            kv_scales,
+            total_seq_len,
+            e,
+            batch_size,
+            num_layers,
+            max_pages_per_seq,
+            layer_idx,
+            qk_norm_eps,
+            scale,
+            rank,
+            n_ranks,
+            residual_out,
+            ffn_in,
+            residual_in,
+            gamma1,
+            gamma2,
+            layer_scalar,
+            epsilon1,
+            epsilon2,
+            normed,
+            q_gamma,
+            Float32(0),
+            ctx,
+        )
+        return
     if n_ranks > 1 and total_seq_len == 1:
         _ar_require_ranks["attn_mxfp6_decode_norm"](Int(n_ranks))
         _attn_mxfp6_decode_fused[
@@ -1762,6 +2349,9 @@ def attn_mxfp6_decode_norm[
             layer_scalar,
             epsilon1,
             epsilon2,
+            normed,
+            q_gamma,
+            Float32(0),
             ctx,
         )
         return

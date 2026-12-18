@@ -110,7 +110,7 @@ lit_tests(
         "@mojo//:std_srcs",
     ],
     env = {
-        "MODULAR_MOJO_IMPORT_SRCS": "$(locations @mojo//:std_srcs)",
+        "MODULAR_MOJO_IMPORT_SRCS": "$(execpaths @mojo//:std_srcs)",
     },
     mojo_deps = [
         "@mojo//:std",

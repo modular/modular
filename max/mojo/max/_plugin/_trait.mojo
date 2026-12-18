@@ -19,12 +19,6 @@ from std.builtin.rebind import downcast
 from std.reflection import SourceLocation
 from std.utils.coord import Coord
 from std._gpu import lane_id
-from std._gpu.host.info import (
-    no_gpu,
-    TargetAccelerator,
-    TargetAcceleratorCollection,
-    TargetAcceleratorType,
-)
 from std._plugin.selector import Plugin
 from std.sys.info import CompilationTarget, _accelerator_arch
 
@@ -41,11 +35,12 @@ from max.gpu.host import (
 )
 
 from max.gpu.host._launch_args import DeviceFunctionWrapper, _IdentityWrapper
-from max.gpu.host.info import get_gpu_info
+from max.gpu.host.info import default_accelerator
 from max.gpu.memory.memory import (
     _AsyncCopyGroupPluginHookFnType,
     _AsyncCopyWaitGroupPluginHookFnType,
 )
+from max.gpu.primitives.grid_controls import _GridDependencyPluginHookFnType
 from max.gpu.primitives.warp import _FULL_MASK
 from max.gpu.sync.sync import (
     _BarrierPluginHookFnType,
@@ -228,7 +223,7 @@ trait MaxPluginHooks:
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim],
+        cluster_dim: Optional[Dim],
         shared_mem_bytes: OptionalReg[Int],
         var attributes: List[LaunchAttribute],
         var constant_memory: List[ConstantMemoryMapping],
@@ -375,6 +370,32 @@ trait MaxPluginHooks:
 
     Args:
         mask: The lanes taking part; a target without lane masks ignores it.
+    """
+
+    # ===-------------------------------------------------------------------===#
+    # Device: Programmatic Dependent Launch Hooks
+    # ===-------------------------------------------------------------------===#
+
+    comptime launch_dependent_grids_fn: OptionalReg[
+        _GridDependencyPluginHookFnType
+    ] = None
+    """Lowers `launch_dependent_grids()`, which lets the grids launched
+    behind this one with programmatic dependent launch (PDL) start.
+
+    A target without PDL leaves this and `wait_on_dependent_grids_fn`
+    `None`. Both calls then compile to nothing, and `pdl_launch_config()`
+    launches without the PDL attribute. A target sets both or neither: with
+    one of them `None`, the target is taken to have no PDL. A target that
+    sets them accepts a `GridBlockAttributeLaunchConfig` that carries the
+    PDL launch attribute.
+    """
+
+    comptime wait_on_dependent_grids_fn: OptionalReg[
+        _GridDependencyPluginHookFnType
+    ] = None
+    """Lowers `wait_on_dependent_grids()`, which blocks until the grids this
+    one was launched behind have completed and their memory is visible; see
+    `launch_dependent_grids_fn`.
     """
 
     # ===-------------------------------------------------------------------===#
@@ -735,33 +756,4 @@ def _accelerator_warp_size() -> Int:
     comptime if _accelerator_arch() == "":
         return 0
     else:
-        return get_gpu_info().warp_size
-
-
-struct DefaultTargets(TargetAcceleratorCollection):
-    """Holds the placeholder target that stands for "no accelerator".
-
-    `default_accelerator()` still has to resolve when no
-    `--target-accelerator` is given, so this collection maps the empty
-    architecture to `no_gpu`. It stays first in `TARGETS`.
-    """
-
-    comptime vendor_name: String = "<none>"
-
-    # TODO(MSTDL-3241): Refactor to avoid needing this dummy value.
-    comptime RAW_TARGETS = TypeList.Of[
-        Trait=TargetAcceleratorType,
-        TargetAccelerator[
-            no_gpu, CompilationTarget._unknown()
-        ]._with_cli_values[[""]],
-    ]().values
-
-    @staticmethod
-    def normalize_target_arch(target_arch0: StaticString) -> String:
-        return String(target_arch0)
-
-    @staticmethod
-    def supported_archs_message() -> String:
-        # The placeholder isn't a supported architecture, so the
-        # unsupported-arch error doesn't list it.
-        return ""
+        return default_accelerator().gpu_info().warp_size

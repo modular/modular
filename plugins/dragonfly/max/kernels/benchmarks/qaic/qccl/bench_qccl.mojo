@@ -77,7 +77,6 @@ from qaic_max import DeviceContext  # extend DeviceContext
 from qaic_max.host.qccl import (
     QAicQcclComm,
     QAicQcclUniqueId,
-    QAicSemaphore,
     QAicSemaphoreSignal,
     QAicSemaphoreSignalList,
     QAicSemaphoreWaitList,

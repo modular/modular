@@ -62,8 +62,10 @@ from qaic_max.host.qaic import (
     qaic_release_jit_function,
 )
 
-from qaic_std.target import npu_thread_idx
-from qaic_max.target import compile_info_npu
+from qaic_max.target import (
+    npu_thread_idx,
+    compile_info_npu,
+)
 
 
 comptime VTCM_BYTES: Int = 8 * 1024 * 1024  # full VTCM; required for a TCM alloc
@@ -92,7 +94,7 @@ def zero_then_bump(tcm: Pointer[UInt32, MutUnsafeAnyOrigin]):
 
 
 def bump_only(tcm: Pointer[UInt32, MutUnsafeAnyOrigin]):
-    """Do the useful work only, trusting the persisted scratch."""
+    """Does the useful work only, trusting the persisted scratch."""
     if npu_thread_idx() == 0:
         tcm[0] = tcm[0] + 1
 

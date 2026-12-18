@@ -21,6 +21,7 @@ from nn.attention.mha_mask import (
     ChunkedMask,
     MHAMask,
     NullMask,
+    SlidingWindowBandMask,
     SlidingWindowCausalMask,
     SlidingWindowNonCausalMask,
 )
@@ -53,6 +54,14 @@ def test_sliding_window_noncausal() raises:
     var mask = SlidingWindowNonCausalMask[4].make(TensorTuple())
     assert_true(_visible(mask, 7, 9))
     assert_false(_visible(mask, 7, 3))
+
+
+def test_sliding_window_band() raises:
+    var mask = SlidingWindowBandMask[4].make(TensorTuple())
+    assert_true(_visible(mask, 7, 4))
+    assert_true(_visible(mask, 7, 10))
+    assert_false(_visible(mask, 7, 3))
+    assert_false(_visible(mask, 7, 11))
 
 
 def test_chunked() raises:

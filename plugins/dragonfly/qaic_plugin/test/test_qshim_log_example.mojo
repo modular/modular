@@ -34,12 +34,12 @@ from max.gpu.host import DeviceContext, DeviceFunction
 from qaic_max import NPUExecutionConfiguration
 from qaic_max.host.qaic import _compile_function_npu_raw
 
-from qaic_std.target import (
+from qaic_max.target import (
     AicJitEntryPointConfig,
     AicJitPointerArray,
     npu_get_buffer,
 )
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     LOG_MASK_ERROR,
     LOG_MASK_WARN,
     LOG_MASK_INFO,

@@ -12,10 +12,15 @@
 # ===----------------------------------------------------------------------=== #
 # test_struct_declarations.mojo
 # Tests for struct-declarations.mdx code examples.
-# Skip: nested struct error, field without type error, dynamic
+#
+# Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3)
+# Last updated: 2026-12-15 (DOCS-3197: 1.3 accuracy pass)
+#
+# Skip (compile errors, confirmed on the build above): nested struct error,
+#        field without type error, dynamic
 #        trait field error, fieldwise_init synthesis failure
 #        (Alpha/Color), Incomplete(Sized) missing method,
-#        Box without Deinitable abandoned error,
+#        Box without Deinitable (error at the field),
 #        Unsound(Copyable) with SomeMoveOnlyType, default
 #        method conflicts (struct S(A & B) constructed to fail),
 #        missing self error, __init__ without out self error,
@@ -24,8 +29,9 @@
 #        NotWritable example (constructed to fail), conditional
 #        conformance struct snippets (hypothetical trait names
 #        like GPUComputable/FloatMath/Printable, no def main()).
-from std.testing import assert_equal
+from std.testing import assert_equal, assert_false, assert_true
 from std.math import sqrt
+from std.memory import OwnedPointer
 
 
 # --- Point with distance ---
@@ -122,28 +128,6 @@ def test_parameterized_pair() raises:
     var p = Pair_1[Int](first=1, second=2)
     assert_equal(p.first, 1)
     assert_equal(p.second, 2)
-
-
-# --- Defaulted parameters ---
-
-
-struct SplatList[
-    T: ImplicitlyCopyable & Deinitable,
-    *,
-    fill: T,
-    length: Int = 5,
-]:
-    var items: List[Self.T]
-
-    def __init__(out self):
-        self.items = List[Self.T](length=Self.length, fill=Self.fill)
-
-
-def test_defaulted_parameters() raises:
-    var l = SplatList[Int, fill=42]()
-    assert_equal(len(l.items), 5)
-    assert_equal(l.items[0], 42)
-    assert_equal(l.items[4], 42)
 
 
 # --- Trait conformance ---
@@ -265,6 +249,51 @@ def test_comptime_members() raises:
     ]()
 
 
+# --- Implicit conformances ---
+
+
+struct Plain:
+    var n: Int
+
+    def __init__(out self, n: Int):
+        self.n = n
+
+
+def test_implicit_conformances() raises:
+    # Every struct is AnyType, Deinitable, and Movable without declaring it.
+    assert_true(conforms_to(Plain, Movable))
+    assert_true(conforms_to(Plain, Deinitable))
+    # Copyable isn't implicit.
+    assert_false(conforms_to(Plain, Copyable))
+
+
+# --- Recursive references ---
+
+
+struct Node(Movable):
+    var value: Int
+    var next: Optional[OwnedPointer[Node]]
+
+    def __init__(out self, value: Int):
+        self.value = value
+        self.next = None
+
+
+@fieldwise_init
+struct Tree(Copyable):
+    var value: Int
+    var children: List[Tree]
+
+
+def test_recursive_through_heap_types() raises:
+    var head = Node(1)
+    head.next = OwnedPointer(Node(2))
+    assert_equal(head.next.value()[].value, 2)
+    var root = Tree(1, [Tree(2, []), Tree(3, [])])
+    assert_equal(len(root.children), 2)
+    assert_equal(root.children[1].value, 3)
+
+
 def main() raises:
     test_point_distance()
     test_validation_error()
@@ -272,10 +301,11 @@ def main() raises:
     test_field_type_parameter()
     test_color_fieldwise()
     test_parameterized_pair()
-    test_defaulted_parameters()
     test_trait_conformance()
     test_conformance_where()
     test_mixed_trait_list()
     test_box_implicit_destructible()
     test_point_float()
     test_comptime_members()
+    test_implicit_conformances()
+    test_recursive_through_heap_types()

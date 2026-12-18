@@ -67,6 +67,7 @@ from max.benchmark.benchmark_shared.datasets.chat_judge import (
 )
 from max.benchmark.benchmark_shared.datasets.image_augmentation import (
     augment_samples_with_images,
+    check_image_reuse,
 )
 from max.benchmark.benchmark_shared.datasets.registry import (
     ResolvedDataset,
@@ -141,6 +142,7 @@ from max.benchmark.benchmark_shared.serving_result_output import (
     print_workload_stats,
 )
 from max.benchmark.benchmark_shared.single_turn import (
+    prime_image_pool,
     prime_shared_contexts,
     run_single_test_prompt,
     run_single_turn_benchmark,
@@ -493,6 +495,18 @@ async def _benchmark_with_client(
             run_prefix=run_prefix,
             run_prefix_len=run_prefix_len,
             max_concurrency=args.warmup_concurrency,
+            disable_tqdm=args.disable_tqdm,
+        )
+
+    if args.image_reuse_fraction > 0:
+        await prime_image_pool(
+            model_id=session.model_id,
+            api_url=session.api_url,
+            samples=session.samples,
+            request_driver=test_request_driver,
+            sampling=args.sampling,
+            max_concurrency=args.warmup_concurrency,
+            run_prefix=run_prefix,
             disable_tqdm=args.disable_tqdm,
         )
 
@@ -1266,6 +1280,8 @@ def _sample_for_seed(
                 tokenizer.model_max_length if tokenizer is not None else None
             ),
             run_prefix_len=_run_prefix_len(args, benchmark_task, tokenizer),
+            reuse_fraction=args.image_reuse_fraction,
+            reuse_pool_size=args.image_reuse_pool_size,
             seeds=seeds,
         )
 
@@ -1832,6 +1848,9 @@ def main_with_parsed_args(
         raise ValueError("--model is required when running benchmark")
 
     _load_workload_yaml(args)
+    check_image_reuse(
+        fraction=args.image_fraction, reuse_fraction=args.image_reuse_fraction
+    )
     resolve_seed(args)
 
     if args.engine_state_json is not None and not _single_load_point(args):

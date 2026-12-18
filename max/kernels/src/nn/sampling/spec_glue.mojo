@@ -18,12 +18,54 @@ token for the accept test -- where a chain of whole-tensor graph ops pays a
 launch floor per member. Every value is an integer or an elementwise float
 with no reordering, so each folded form is bit-identical to the chain it
 replaces: only the number of dispatches changes.
+
+The module also exports `rejection_residual`, an inline device function, not
+a kernel. The fused Gumbel argmax in `nn/topk.mojo` calls it to draw the token
+that replaces a rejected draft. Any other sampler that draws after a rejection
+calls it too, so every draw uses the same residual.
 """
 
 from max.algorithm.functional import elementwise
 from layout import TileTensor
 from max.gpu.host import DeviceContext
 from std.utils.coord import Coord
+
+
+@inline(.always)
+def rejection_residual[
+    width: Int
+](
+    target: SIMD[.float32, width],
+    proposal: SIMD[.float32, width],
+    first_token: Int,
+    fallback: Int,
+) -> SIMD[.float32, width]:
+    """Returns the nonnegative mass left after subtracting a draft proposal.
+
+    A nonnegative fallback replaces the proposal with a point mass at the
+    rejected token. The verifier and any subsequent draw must agree on it.
+
+    Parameters:
+        width: Vocabulary lanes per call.
+
+    Args:
+        target: The target probabilities of `width` consecutive tokens.
+        proposal: The proposal probabilities of the same tokens.
+        first_token: The vocabulary index of lane 0.
+        fallback: The rejected token whose point mass replaces `proposal`,
+            or a negative value to subtract `proposal` itself.
+
+    Returns:
+        Per lane, `max(target - q, 0)`, where `q` is the proposal or the
+        point mass.
+    """
+    var q = proposal
+    if fallback >= 0:
+        comptime for lane in range(width):
+            q[lane] = Float32(1) if fallback == first_token + lane else Float32(
+                0
+            )
+    return max(target - q, Float32(0))
 
 
 def first_rejected_index(

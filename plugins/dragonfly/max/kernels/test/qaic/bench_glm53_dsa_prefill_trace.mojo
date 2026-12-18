@@ -25,7 +25,6 @@ and `GLM53_TRACE_CACHE_LEN` (tokens cached before the chunk, default 0).
 """
 
 
-from std.bit import log2_floor
 from std.math import align_up, ceildiv
 from std.os import getenv
 from std.time import perf_counter_ns
@@ -33,39 +32,19 @@ from std.utils import StaticTuple
 
 from qaic_max import DeviceContext  # extend DeviceContext
 from qaic_max._qaic_target_info import default_qaic_accelerator
-from qaic_std.sync import sync_hvx_threads
-from qaic_std.target import (
-    npu_core_idx,
+from qaic_max.target import (
     npu_num_cores,
-    npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
 
-from builtin_kernels.qaic._device import DRAGONFLY
 from builtin_kernels.qaic.attention.mha_ragged_paged import (
     _FA_PAGED_MAX_LUT_PAGES_PER_SEQ,
     sparse_decode_cores_per_unit,
 )
-from builtin_kernels.qaic.gemv import gemv_kernel
-from builtin_kernels.qaic.gemv_mxfp6 import _TILE_ROWS
-from builtin_kernels.qaic.gemv_mxfp8 import gemv_mxfp8_kernel
-from builtin_kernels.qaic.layer_norm import _layer_norm
-from builtin_kernels.qaic.qshmem_allreduce import (
-    QSHMEM_ALLREDUCE_MAX_ELEMS,
-    _ar_require_pow2,
-)
 from builtin_kernels.qaic.matmul.device_adapter import matmul_hmx_batched_body
-from builtin_kernels.qaic.utils import (
-    DMAOps,
-    DRAGONFLY_NUM_CORES,
-    global_barrier,
-)
+from builtin_kernels.qaic.utils import global_barrier
 from builtin_kernels.qaic.glm53.absorb import (
-    absorb_o_body,
-    absorb_q_body,
     check_absorb_dims,
 )
-from builtin_kernels.qaic.glm53.common import NUM_COMPUTE_THREADS, split_range
 from builtin_kernels.qaic.glm53.dsa_prefill import (
     dsa_pool_store_body,
     dsa_select_expand_body,
@@ -74,54 +53,17 @@ from builtin_kernels.qaic.glm53.dsa_prefill import (
     index_k_norm_body,
 )
 from builtin_kernels.qaic.glm53.dsa_decode_core import (
-    DsaDecodeArgs,
-    _ATTN_RING,
     _max_unit_cores,
-    dsa_decode_core_body,
-    dsa_merge_scratch_words,
 )
 from builtin_kernels.qaic.glm53.indexer import (
     glm53_index_mnp,
     glm53_index_scorer_body,
     glm53_scorer_units,
     GLM53_INDEX_PAGE,
-    GLM53_INDEX_POOL_TOPK,
     GLM53_INDEX_SEL_MAXC,
-    GLM53_INDEX_DIM,
-    GLM53_INDEX_HEADS,
-    GLM53_INDEX_KPOOL,
-    GLM53_INDEX_SELECTION_WIDTH,
     TokenPositions,
 )
 from builtin_kernels.qaic.glm53.layer_trace import (
-    ST_AR_A,
-    ST_AR_F,
-    ST_BAR_MHC_A,
-    ST_BAR_MHC_F,
-    ST_BAR_WB_A,
-    ST_DSA_ABSORB_O,
-    ST_DSA_ABSORB_Q,
-    ST_DSA_BAR_ABSORB_O,
-    ST_DSA_BAR_ABSORB_Q,
-    ST_DSA_BAR_CORE,
-    ST_DSA_BAR_INDEXER,
-    ST_DSA_BAR_PROJ,
-    ST_DSA_BAR_Q,
-    ST_DSA_CORE,
-    ST_DSA_GEMV_GATE,
-    ST_DSA_GEMV_INDEX_Q,
-    ST_DSA_GEMV_K,
-    ST_DSA_GEMV_LATENT,
-    ST_DSA_GEMV_O,
-    ST_DSA_GEMV_Q,
-    ST_DSA_GEMV_QA,
-    ST_DSA_HEAD_LOGITS,
-    ST_DSA_INDEXER_SMALL,
-    ST_DSA_NORM_QA,
-    ST_MHC_MAP_A,
-    ST_MHC_MAP_F,
-    ST_WB_A,
-    ST_WB_F,
     GLM53_LAYER_STAMP,
     GLM53_TRACE_BYTES,
     glm53_stamp,
@@ -130,51 +72,35 @@ from builtin_kernels.qaic.glm53.layer_trace import (
 )
 from builtin_kernels.qaic.glm53.layer_common import (
     PREFILL_ROWS,
-    SCRATCH_ALIGN,
     F16Ptr,
     F32Ptr,
     I32Ptr,
     U8Ptr,
     U32Ptr,
-    Scratch,
-    allreduce_phase,
-    core_barrier,
     enqueue_layer,
     gemm_fp16_stage,
     gemm_mxfp8_stage,
     max_b_scratch_bytes,
-    prefetch_code_first,
-    prefetch_code_rest,
     prefill_allreduce_phase,
     region,
     rms_norm_stage,
 )
 from builtin_kernels.qaic.glm53.mhc import (
-    HC_MULT,
     mhc_mapping_body,
-    mhc_mapping_decode_body,
     mhc_write_back_body,
 )
 from builtin_kernels.qaic.glm53.mla import (
-    GLM53_MLA_LATENT_DIM,
     GLM53_MLA_PAGE,
     GLM53_MLA_SELECTION_WIDTH,
-    mla_sparse_body,
     mla_store_latent_body,
 )
 from builtin_kernels.qaic.glm53.moe_decode import (
-    glm53_moe_decode_kernel,
     glm53_moe_rows_per_pass,
-    _round_up,
-    _widen_f16,
-    _F16_LANES,
 )
 from builtin_kernels.qaic.glm53.moe_prefill import (
     MoePrefillScratch,
-    glm53_moe_prefill_body,
     glm53_moe_prefill_check,
 )
-from builtin_kernels.qaic.glm53.router_matmul import _router_tile
 
 from std.python import Python, PythonObject
 from builtin_kernels.qaic.qccl_comms import _launch_per_device
@@ -201,7 +127,6 @@ from builtin_kernels.qaic.glm53.dsa_layer import (
     _FA_PAGED_MAX_LUT_PAGES_PER_SEQ,
     _SINGLE_BATCH_LIVE_BLOCKS,
     _max_unit_cores,
-    _PREFILL_ATTN_RING,
 )
 
 

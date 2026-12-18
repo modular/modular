@@ -220,7 +220,7 @@ row in [troubleshooting](troubleshooting.md#symptoms).
 ## Step 3: compiler plugin
 
 The template's compiler plugin is
-`KGEN/lib/Compiler/TemplateCompilerPlugin.cpp`, a stub that prints
+`Mojo/lib/Compiler/TemplateCompilerPlugin.cpp`, a stub that prints
 `Plugin enabled` on load.
 
 ### Change
@@ -255,12 +255,12 @@ of the `_plugin` README.
 > **Not yet documented**: a reference compiler plugin that emits device code.
 > Without one, `mojo` can't emit device code, and steps 4 and 6 can check
 > only what they select. Ask the Mojo compiler team before you design one.
-> One in-tree backend emits device code: `plugins/opencl/KGEN/`, which
+> One in-tree backend emits device code: `plugins/opencl/Mojo/`, which
 > emits SPIR-V. Read it as one example, not as the pattern.
 
 ### Verify
 
-- `./bazelw test //plugins/<name>/KGEN/test:plugin_enabled.mojo.test` passes.
+- `./bazelw test //plugins/<name>/Mojo/test:plugin_enabled.mojo.test` passes.
 - The output contains `Plugin enabled`, which the stub prints when the
   compiler loads it. Keep printing it, or change the test's `CHECK` line.
 
@@ -316,7 +316,7 @@ The template keeps the target and its hooks in
    in `opaque_plugin`. The template's triple is fictional; use the one your
    compiler plugin targets. Give the target an `arch` that no other target
    uses: a real processor name such as `sm_80` reports 0 devices, because
-   `DeviceContext` looks up `GPUInfo` by arch (`get_gpu_info`). Arch names are
+   the target is found by its arch (`get_gpu_target`). Arch names are
    global: every collection's `normalize_target_arch` sees every arch string,
    and exactly one entry must match. Avoid a name that contains `sm` or starts
    with `mi`, which existing collections claim, and make an alias name the same
@@ -655,9 +655,7 @@ matches it, so a missing or duplicate entry fails (`_LookupTargetAccelerator` in
 driver reads them from your MAX hooks.
 
 The plugin's copy replaces the base file; it does not extend it. Keep every
-base entry, add yours, and update the copy when the base file changes. Keep
-`DefaultTargets` first in `TARGETS`, as the base file does: code that lists
-targets skips its empty sentinel entry only at position zero.
+base entry, add yours, and update the copy when the base file changes.
 
 ## Hardware tests
 

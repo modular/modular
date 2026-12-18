@@ -17,14 +17,13 @@ host-side helpers (CPU reference matmul, verification) used across all
 HMX matmul test variants.
 """
 
-from std.sys import exit
 
-from layout import Coord, Idx, TileTensor, row_major
+from layout import Coord, TileTensor, row_major
 from std.builtin.dtype import DType
 from linalg.matmul import matmul
 
-from qaic_std.target import npu_thread_idx
-from qaic_std.qshim import (
+from qaic_max.target import npu_thread_idx
+from qaic_max.qshim import (
     qshim_query,
     QSHIM_QUERY_HMX_THREAD_ID,
 )
@@ -37,7 +36,7 @@ from qaic_std.qshim import (
 
 @inline(.always)
 def vtcm_align(off: Int, alignment: Int) -> Int:
-    """Round `off` up to the next multiple of `alignment`.
+    """Rounds `off` up to the next multiple of `alignment`.
 
     Args:
         off: The offset to align.
@@ -51,7 +50,7 @@ def vtcm_align(off: Int, alignment: Int) -> Int:
 
 @inline(.always)
 def npu_is_hmx_thread() -> Bool:
-    """Return True if the calling thread is the HMX/DMA thread.
+    """Returns True if the calling thread is the HMX/DMA thread.
 
     Queries the HMX thread ID via qshim and compares to the caller's
     thread index.
@@ -85,7 +84,7 @@ def cpu_matmul_f16(
     N: Int,
     naive: Bool = False,
 ) raises:
-    """Compute C = A * B (f16 inputs, fp32 accumulation, f16 output).
+    """Computes C = A * B (f16 inputs, fp32 accumulation, f16 output).
 
     Args:
         A: LHS matrix [M, K] in row-major order.
@@ -150,7 +149,7 @@ struct MatmulVerifyResult:
     """Mean absolute error across all elements."""
 
     def passed(self) -> Bool:
-        """Return True if no errors were found.
+        """Returns True if no errors were found.
 
         Returns:
             True if `errors` is 0, False otherwise.

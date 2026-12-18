@@ -70,7 +70,12 @@ from max.pipelines.architectures.deepseekV41.interface import (
 from max.pipelines.architectures.deepseekV41.layers.engram_hash import (
     EngramLayout,
 )
+from max.pipelines.architectures.deepseekV41.layers.moe import (
+    SHARED_FFN_STREAM_ID,
+)
 from max.pipelines.architectures.deepseekV41.model_config import (
+    ENGRAM_SIDE_STREAM_ENV,
+    SHARED_FFN_SIDE_STREAM_ENV,
     DeepseekV41Config,
 )
 from max.pipelines.lib import KVCacheConfig
@@ -484,10 +489,8 @@ def test_dp4_ep4_engram_side_stream_overlaps_lookup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``MAX_DSV41_ENGRAM_SIDE_STREAM=1`` stages one side-stream lookup + join."""
-    from max.pipelines.architectures.deepseekV41.model_config import (
-        ENGRAM_SIDE_STREAM_ENV,
-    )
-
+    # The shared FFN's own side stream would add an ``mo.sequence`` of its own.
+    monkeypatch.delenv(SHARED_FFN_SIDE_STREAM_ENV, raising=False)
     monkeypatch.delenv(ENGRAM_SIDE_STREAM_ENV, raising=False)
     plain = _stage_dp4_ep4(engram_layer_ids=(1, 2))
     monkeypatch.setenv(ENGRAM_SIDE_STREAM_ENV, "1")
@@ -509,3 +512,44 @@ def test_dp4_ep4_engram_side_stream_overlaps_lookup(
     )
     assert plain_gathers == 2 * _DP
     assert ovl_gathers == _DP
+
+
+# A side-stream region prints its stream id: ``mo.sequence[2] (...)``.
+_SEQUENCE_STREAM = re.compile(r"mo\.sequence\[(\d+)\]")
+
+
+def _sequences_by_stream(text: str) -> Counter[int]:
+    return Counter(int(s) for s in _SEQUENCE_STREAM.findall(text))
+
+
+def test_dp4_ep4_shared_ffn_side_stream_is_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The EP block forks the shared FFN onto its side stream only when asked.
+
+    Unset, the shared FFN runs inline and nothing forks. With
+    ``MAX_DSV41_SHARED_FFN_SIDE_STREAM=1`` it forks on every device, and it
+    stages alongside the engram side stream: each keeps its own stream, and
+    neither displaces the other.
+    """
+
+    monkeypatch.delenv(SHARED_FFN_SIDE_STREAM_ENV, raising=False)
+    monkeypatch.delenv(ENGRAM_SIDE_STREAM_ENV, raising=False)
+    # Engram overlaps its lookup only when its first layer is past layer 0.
+    default = _stage_dp4_ep4(engram_layer_ids=(1, 2))
+    monkeypatch.setenv(SHARED_FFN_SIDE_STREAM_ENV, "1")
+    forked = _stage_dp4_ep4(engram_layer_ids=(1, 2))
+    monkeypatch.setenv(ENGRAM_SIDE_STREAM_ENV, "1")
+    both = _stage_dp4_ep4(engram_layer_ids=(1, 2))
+
+    assert "mo.sequence" not in default
+    forks = _sequences_by_stream(forked)
+    assert set(forks) == {SHARED_FFN_STREAM_ID}, forks
+    assert forks[SHARED_FFN_STREAM_ID] % _DP == 0
+
+    both_forks = _sequences_by_stream(both)
+    engram_streams = set(both_forks) - {SHARED_FFN_STREAM_ID}
+    assert len(engram_streams) == 1, both_forks
+    assert both_forks[SHARED_FFN_STREAM_ID] == forks[SHARED_FFN_STREAM_ID]
+    assert both_forks[engram_streams.pop()] == _DP
+    assert Counter(_CUSTOM_OP.findall(both))["engram.join"] == _DP

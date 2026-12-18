@@ -116,7 +116,7 @@ mo.graph @all_reduce_rms_norm_quantize_dynamic_scaled_fp8<total_seq_len>(
 // CHECK: mo.parallel
 // CHECK:   mo.bundled.expand
 // CHECK:   mo.composite.bundled.allreduce_add_rms_norm_quant_fp8
-// CHECK-SAME: {epsilon = #M.dense_array<9.99999997E-7> : tensor<f32>, weight_offset = #M.dense_array<0.000000e+00> : tensor<f32>}
+// CHECK-SAME: {epsilon = #M.dense_array<9.99999997E-7> : tensor<f32>, weight_offset = #M.dense_array<0.000000e+00> : tensor<f32>, multiply_before_cast = true}
 // CHECK:   mo.yield
 // CHECK-NOT: mo.bundled.allreduce.sum
 // CHECK-NOT: mo.composite.reduce.rms_norm

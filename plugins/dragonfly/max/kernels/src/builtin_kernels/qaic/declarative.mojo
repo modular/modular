@@ -57,14 +57,21 @@ from extensibility import (
     workspace_to_tile_tensor,
 )
 from max.gpu.host import Dim, GridBlockExecutionConfig
+from std.math import align_up
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.target import npu_core_idx
-from qaic_max.target import NPU_ALL_THREADS
+from qaic_max.target import (
+    npu_core_idx,
+    NPU_ALL_THREADS,
+)
 
 from ._device import DRAGONFLY
 from .attention._mha_per_tile import FA_NUM_CORES
+from .attention.mha_ragged_no_cache import (
+    flash_attention_ragged_device,
+    ragged_no_cache_workspace_bytes,
+)
 from .attention.mha_ragged_paged import (
     _FA_PAGED_MAX_BATCH,
     _FA_PAGED_MAX_LUT_PAGES_PER_SEQ,
@@ -82,6 +89,7 @@ from .fused_attn_mxfp6 import rope_norm_split_store_decode_kernel
 from .gather import gather_slices
 from .layer_norm import layer_norm_gated_residual_impl, layer_norm_impl
 from .matmul.adapter import matmul_device, matmul_device_workspace_size
+from .resize import _MAX_OUT_ELEMENTS
 from .rms_norm import (
     rms_norm_fused_residual_add_kernel,
     rms_norm_fused_residual_scale_norm_kernel,
@@ -1683,6 +1691,177 @@ struct MhaRaggedPagedDeclarativeOp:
         )
 
 
+@extensibility.register("attention.mha.ragged.no_cache.declarative", DRAGONFLY)
+struct MhaRaggedNoCacheDeclarativeOp:
+    """Computes unmasked attention within each sequence of a ragged batch, as
+    `attention.mha.ragged.no_cache` does with the null mask, with no KV cache.
+
+    It has a name of its own, which a model calls in place of
+    `attention.mha.ragged.no_cache`, and it takes only the operands its body
+    reads. The built-in op also takes `q_max_seq_len`, which lives on the
+    host, and a mask, which a vision tower doesn't use.
+
+    For a head dimension that is not a multiple of 32, the body pads Q, K and
+    V in the workspace, so a call allocates nothing.
+    """
+
+    @staticmethod
+    def execute_configuration(
+        output: Some[Tensor],
+        q: Some[Tensor],
+        k: Some[Tensor],
+        v: Some[Tensor],
+        input_row_offsets: Some[Tensor],
+        scale: Float32,
+    ) raises -> LaunchConfig:
+        """Returns a launch on every thread of every core: the body splits
+        each image's heads among the cores, and every core reaches its
+        barriers.
+
+        Raises:
+            If the operands don't have the shapes of ragged attention, or the
+            padded queries hold more elements than the device indexes.
+        """
+        var rows = _dim[0](q)
+        var heads = _dim[1](q)
+        var kv_heads = _dim[1](k)
+        var head_dim = _dim[2](q)
+        if (
+            _dim[0](k) != rows
+            or _dim[0](v) != rows
+            or _dim[1](v) != kv_heads
+            or _dim[2](k) != head_dim
+            or _dim[2](v) != head_dim
+            or _dim[0](output) != rows
+            or _dim[1](output) != heads
+            or _dim[2](output) != head_dim
+        ):
+            raise Error(
+                "attention.mha.ragged.no_cache.declarative: q and output must"
+                " be [rows, heads, head_dim], and k and v [rows, kv_heads,"
+                " head_dim]"
+            )
+        if kv_heads == 0 or heads % kv_heads != 0:
+            raise Error(
+                "attention.mha.ragged.no_cache.declarative: kv heads must"
+                " divide the query heads"
+            )
+        if _dim[0](input_row_offsets) < 1:
+            raise Error(
+                "attention.mha.ragged.no_cache.declarative: input_row_offsets"
+                " needs one entry for each sequence, and one more"
+            )
+        var padded_elements = rows * heads * align_up(head_dim, 32)
+        if padded_elements > _MAX_OUT_ELEMENTS:
+            raise Error(
+                (
+                    "attention.mha.ragged.no_cache.declarative: the padded"
+                    " queries hold "
+                ),
+                padded_elements,
+                " elements, more than ",
+                _MAX_OUT_ELEMENTS,
+            )
+        return LaunchConfig(num_cores=FA_NUM_CORES)
+
+    @staticmethod
+    def workspace_size(
+        q: Some[Tensor],
+        k: Some[Tensor],
+        v: Some[Tensor],
+        input_row_offsets: Some[Tensor],
+    ) -> Int:
+        """Returns the bytes of the padded Q, K, V and output, or 1 when the
+        head dimension needs no padding."""
+        return ragged_no_cache_workspace_bytes(
+            _dim[0](q), _dim[1](q), _dim[1](k), _dim[2](q)
+        )
+
+    @staticmethod
+    def execute_device(
+        output: Some[Output & TileTensorable],
+        q: Some[Input & TileTensorable],
+        k: Some[Input & TileTensorable],
+        v: Some[Input & TileTensorable],
+        input_row_offsets: Some[Input & TileTensorable],
+        scale: Float32,
+        workspace: Some[Workspace],
+    ):
+        comptime assert (
+            type_of(output).dtype == .float16
+            and type_of(q).dtype == .float16
+            and type_of(k).dtype == .float16
+            and type_of(v).dtype == .float16
+        ), "attention.mha.ragged.no_cache.declarative: fp16 only"
+        comptime assert (
+            type_of(output).rank == 3
+            and type_of(q).rank == 3
+            and type_of(k).rank == 3
+            and type_of(v).rank == 3
+            and type_of(input_row_offsets).rank == 1
+        ), "attention.mha.ragged.no_cache.declarative: operand rank mismatch"
+        comptime assert (
+            type_of(input_row_offsets).dtype == .uint32
+        ), "attention.mha.ragged.no_cache.declarative: uint32 row offsets only"
+        comptime H = type_of(q).LayoutType.static_shape[1]
+        comptime D = type_of(q).LayoutType.static_shape[2]
+        comptime Hkv = type_of(k).LayoutType.static_shape[1]
+        comptime assert H > 0 and D > 0 and Hkv > 0, (
+            "attention.mha.ragged.no_cache.declarative: the head counts and"
+            " head size must be static"
+        )
+        comptime assert FA_NUM_CORES == DRAGONFLY_NUM_CORES, (
+            "attention.mha.ragged.no_cache.declarative: the body's barriers"
+            " need every core of the device"
+        )
+        comptime T = Pointer[Float16, MutUnsafeAnyOrigin]
+        # `rebind` only names the concrete pointer types. The body reads
+        # every operand as packed rows, as the built-in op does.
+        # TODO(HWB-505): Drop the mutable casts of the inputs and the unsafe
+        # origins once `flash_attention_ragged_device` takes untracked-origin
+        # pointers, immutable for its inputs.
+        flash_attention_ragged_device[
+            num_cores=FA_NUM_CORES,
+            n_heads=H,
+            head_dim=D,
+            n_kv_heads=Hkv,
+        ](
+            rebind[T](
+                q.to_tile_tensor()
+                .unsafe_ptr()
+                .unsafe_mut_cast[True]()
+                .as_unsafe_any_origin()
+            ),
+            rebind[T](
+                k.to_tile_tensor()
+                .unsafe_ptr()
+                .unsafe_mut_cast[True]()
+                .as_unsafe_any_origin()
+            ),
+            rebind[T](
+                v.to_tile_tensor()
+                .unsafe_ptr()
+                .unsafe_mut_cast[True]()
+                .as_unsafe_any_origin()
+            ),
+            rebind[T](
+                output.to_tile_tensor().unsafe_ptr().as_unsafe_any_origin()
+            ),
+            rebind[Pointer[UInt32, MutUnsafeAnyOrigin]](
+                input_row_offsets.to_tile_tensor()
+                .unsafe_ptr()
+                .unsafe_mut_cast[True]()
+                .as_unsafe_any_origin()
+            ),
+            _dim[0](q),
+            _dim[0](input_row_offsets) - 1,
+            scale.cast[DType.float16](),
+            workspace_to_tile_tensor[DType.uint8](workspace, workspace.size())
+            .unsafe_ptr()
+            .as_unsafe_any_origin(),
+        )
+
+
 @extensibility.register("attention.mha.ragged.paged.mxint8", DRAGONFLY)
 struct MhaRaggedPagedMxint8Op:
     """Computes causal, or sliding-window, attention of fp16 ragged queries
@@ -1849,7 +2028,7 @@ struct MhaRaggedPagedMxint8Op:
 @always_inline
 def _rope_norm_split_store[
     interleaved: Bool,
-    eps_recip: Int,
+    epsilon: Float32,
     k_eq_v: Bool,
     cache_is_int8: Bool,
     mx_block: Int,
@@ -1968,7 +2147,7 @@ def _rope_norm_split_store[
         _dim[3](kv_blocks),
         _dim[1](kv_lookup_table),
         Int(layer_idx),
-        Float32(1) / Float32(eps_recip),
+        epsilon,
     )
 
 
@@ -2007,7 +2186,7 @@ struct RopeSplitStoreWithQkNormDeclarativeOp:
     @staticmethod
     def execute_device[
         interleaved: Bool,
-        eps_recip: Int,
+        epsilon: Float32,
         k_eq_v: Bool,
     ](
         output: Some[Output & TileTensorable],
@@ -2026,7 +2205,7 @@ struct RopeSplitStoreWithQkNormDeclarativeOp:
         ), "rope_split_store.ragged.paged.with_qk_norm.declarative: fp16 cache"
         _rope_norm_split_store[
             interleaved=interleaved,
-            eps_recip=eps_recip,
+            epsilon=epsilon,
             k_eq_v=k_eq_v,
             cache_is_int8=False,
             # Sizes an int8 cache's per-block scales; an fp16 cache has none.
@@ -2083,7 +2262,7 @@ struct RopeSplitStoreWithQkNormMxint8DeclarativeOp:
     @staticmethod
     def execute_device[
         interleaved: Bool,
-        eps_recip: Int,
+        epsilon: Float32,
         k_eq_v: Bool,
     ](
         output: Some[Output & TileTensorable],
@@ -2119,7 +2298,7 @@ struct RopeSplitStoreWithQkNormMxint8DeclarativeOp:
         )
         _rope_norm_split_store[
             interleaved=interleaved,
-            eps_recip=eps_recip,
+            epsilon=epsilon,
             k_eq_v=k_eq_v,
             cache_is_int8=True,
             mx_block=mxint8_block[

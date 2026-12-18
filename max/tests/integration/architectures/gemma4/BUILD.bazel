@@ -70,6 +70,7 @@ modular_py_test(
     srcs = glob(
         ["**/test_*.py"],
         exclude = [
+            "test_assistant_attention.py",
             "test_attention.py",
             "test_batch_vision_inputs.py",
             "test_config_init.py",
@@ -117,6 +118,16 @@ modular_py_test(
     deps = [
         "//max/python/max/pipelines/architectures/gemma4",
         "//max/python/max/pipelines/lib",
+    ],
+)
+
+modular_py_test(
+    name = "test_assistant_attention",
+    srcs = ["test_assistant_attention.py"],
+    deps = [
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/architectures/gemma4_assistant",
     ],
 )
 
@@ -215,6 +226,7 @@ modular_py_test(
     },
     gpu_constraints = ["//:has_gpu"],
     precompile_mefs = True,
+    precompile_shards = 2,
     tags = ["gpu"],
     target_compatible_with = select({
         "@platforms//os:macos": ["@platforms//:incompatible"],

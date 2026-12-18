@@ -28,7 +28,7 @@ Benefits of this pattern:
 
 from max.gpu.host import DeviceContext
 
-from qaic_std.target import (
+from qaic_max.target import (
     npu_work_range,
 )
 from qaic_max import NPUExecutionConfiguration

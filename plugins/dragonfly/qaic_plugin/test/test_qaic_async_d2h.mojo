@@ -22,7 +22,7 @@ would see the wrong value.
 from common import print_test_header
 
 from std.os import getenv
-from std.testing import assert_equal, assert_true
+from std.testing import assert_true
 from std.time import perf_counter_ns
 
 from max.gpu.host import DeviceContext

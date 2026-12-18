@@ -20,6 +20,9 @@ module attributes {M.target_info = #M.target<triple = "air64-unknown-unknown", a
     // CHECK: %[[SUCC:.*]] = llvm.mlir.constant(0 : i32)
     // CHECK: %[[FAIL:.*]] = llvm.mlir.constant(0 : i32)
     // CHECK: llvm.call @air.atomic.global.cmpxchg.weak.i32(%{{.*}}, %{{.*}}, %{{.*}}, %[[SUCC]], %[[FAIL]], %{{.*}}, %{{.*}})
+    // CHECK: %[[OK:.*]] = llvm.icmp "eq"
+    // CHECK: %[[FLAG:.*]] = llvm.zext %[[OK]] : i1 to i8
+    // CHECK: llvm.insertvalue %[[FLAG]], %{{.*}}[1] : !llvm.struct<(i32, i8)>
     %0 = pop.atomic.cmpxchg weak %ptr, %cmp, %val monotonic unordered :
                       !kgen.pointer<scalar<ui32>>
     hlcf.return

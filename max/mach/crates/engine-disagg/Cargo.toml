@@ -1,0 +1,69 @@
+[package]
+name = "engine-disagg"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+publish = false
+description = "Prefill/decode disaggregation: the KV handle, the transfer connector, and its transports."
+autotests = false
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[dependencies]
+# `block_hash::AHASH_ID`: the page-hash scheme folded into the compatibility
+# digest, so engines that key pages differently never pair.
+block-hash = { path = "../block-hash" }
+engine-core = { path = "../engine-core" }
+# The `KvTransferConnector` seam this crate implements.
+engine-kv = { path = "../engine-kv" }
+# The process's shared NIXL fabric, which `NixlTransport` reads VRAM through.
+# Links native libnixl, so only with the `nixl` feature.
+dkv-fabric = { path = "../../../../dkv/dkv-fabric", optional = true }
+# `cuMemGetAddressRange`: where the CUDA allocations inside the KV memory begin,
+# so each registers as its own NIXL region. Same features as dkv-fabric.
+cudarc = { version = "0.19", default-features = false, optional = true, features = [
+    "driver",
+    "cuda-13010",
+    "fallback-dynamic-loading",
+] }
+# The handle is a prost message, encoded and decoded only here.
+# `max.disagg.*` export-lease and read instruments.
+engine-telemetry = { path = "../engine-telemetry" }
+prost = "0.14.3"
+sha2 = "0.10"
+tracing.workspace = true
+uuid = { version = "1", features = ["v4"] }
+# xxh3-64 token digest: a handle names the exact tokens its KV was computed for.
+xxhash-rust = { version = "0.8.15", features = ["xxh3"] }
+
+[dev-dependencies]
+# The unified cache over a FakeBridge (UnifiedKvCache::for_test) for the leaf-view export tests.
+engine-kv = { path = "../engine-kv", features = ["test-util"] }
+dkv-fabric = { path = "../../../../dkv/dkv-fabric", features = ["test-util"] }
+engine-core = { path = "../engine-core", features = ["test-util"] }
+# `test-util` gives the tests `Scheduler::for_test`.
+engine-sched = { path = "../engine-sched", features = ["test-util"] }
+smallvec = "1.13"
+# The scheduler's import-control replies.
+tokio = { version = "1", features = ["sync"] }
+
+[features]
+default = []
+nixl = ["dep:dkv-fabric", "dep:cudarc"]
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"
+
+[build-dependencies]
+engine-build-helper = { path = "../engine-build-helper" }

@@ -43,7 +43,9 @@ typedef M_driver_status_t (*M_driver_device_count_func_ptr_t)(
  * @param[in] device_id The ID of the device to retrieve. Must be in the range
  * [0, `count`-1] where `count` is the value previously returned by
  * M_driver_device_count().
- * @param[out] device The device.
+ * @param[out] device The device. The driver owns it: the handle stays valid
+ * until M_driver_destroy, and every call with the same `device_id` returns the
+ * same handle. There is no call to destroy a device.
  * @return Standard Status Protocol or M_DRIVER_STATUS_BAD_DEVICE if device_id
            is out of range or if the device_id is within range but the device
            cannot be accessed for any reason.

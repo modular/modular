@@ -22,6 +22,7 @@
 #include "Signatures.h"
 
 #include "Mojo/Interpreter/InterpreterAttrs.h"
+#include "Mojo/KGENDialect/KGENParameters.h"
 #include "Mojo/KGENDialect/KGENTypes.h"
 #include "Mojo/LITDialect/LITOps.h"
 #include "Mojo/LITDialect/LITUtils.h"
@@ -498,6 +499,7 @@ struct LambdaUValue::LambdaWrapper
   std::optional<CaptureConvention> captureAllByConvention;
 
   FnTypeGeneratorType partialSig;
+  FnTypeGeneratorType tentativeSig;
 };
 
 LambdaUValue::LambdaUValue() = default;
@@ -512,63 +514,91 @@ LambdaUValue &LambdaUValue::operator=(const LambdaUValue &existing) {
   return *this;
 }
 
-LambdaUValue
-LambdaUValue::create(SMLoc loc, FnTypeGeneratorType partialSignature,
-                     ArrayRef<ParsedArgument> params,
-                     ArrayRef<ParsedArgument> args,
-                     const ParsedArgument *resultArg, const ExprNode *bodyExpr,
-                     ArrayRef<Capture> captures, bool hasExplicitCaptureList,
-                     std::optional<CaptureConvention> captureAllByConvention) {
-  assert(params.size() <= partialSignature.getInputParamTypes().size() &&
-         args.size() <= partialSignature.getArguments().size() &&
-         "more user parameters or arguments than the signature has");
-  auto *wrapper = new LambdaWrapper();
-  wrapper->loc = loc;
-  wrapper->args = args;
-  wrapper->params = params;
-  assert(resultArg);
-  wrapper->resultArg = resultArg;
-  wrapper->bodyExpr = bodyExpr;
-  wrapper->captures = captures;
-  wrapper->hasExplicitCaptureList = hasExplicitCaptureList;
-  wrapper->captureAllByConvention = captureAllByConvention;
-  wrapper->partialSig = partialSignature;
-  return LambdaUValue(takeRCRef(wrapper));
+/// Type checks the body of a lambda whose parameters and arguments are all
+/// typed, to find its elided result type and, when no effects are written, the
+/// error type that it raises. The body is checked in the scope of
+/// `tcSignature`, and the types refer to its parameters and implicit origins by
+/// index, as `partialSig` does. Returns std::nullopt after reporting an error.
+static std::optional<std::pair<ASTType, ASTType>>
+inferBodyTypes(IREmitter &emitter, FnTypeGeneratorType partialSig,
+               const TypeCheckedFnSignature &tcSignature,
+               const ExprNode *bodyExpr) {
+  SharedState &shared = emitter.shared;
+  bool inferRaises = partialSig.getFnEffects().isUnresolved();
+  SMLoc bodyLoc = bodyExpr->getLoc();
+  std::optional<std::pair<ASTType, ASTType>> bodyTypes;
+  IREmitter(tcSignature.paramList.declScope, EC_TypeOf)
+      .emitExpressionWithoutEvaluatingIt(
+          bodyExpr, EC_TypeOf,
+          [&](CValue result, IREmitter &bodyEmitter, Block &bodyBlock) {
+            // Loading a DLValue calls its getter, which can raise.
+            DLValue dlValue = result.getIfDLValue();
+            if (inferRaises && dlValue) {
+              ExprDest loadDest(EC_TypeOf);
+              result = dlValue->emitLoad(loadDest, bodyEmitter);
+              if (!result)
+                return;
+            }
+
+            ASTType errorType;
+            RaiseContext &raises = *bodyEmitter.getRaiseContext();
+            if (inferRaises && raises.getNumErrorSlots() != 0) {
+              errorType = raises.findUnifiedErrorType(bodyEmitter);
+              if (!errorType) {
+                auto diag = bodyEmitter.emitError(bodyLoc);
+                diag << "error types raised in the lambda body must have a "
+                        "common type: ";
+                llvm::interleaveComma(raises.getPendingErrorTypes(), diag);
+                return;
+              }
+            }
+
+            ASTType resultType = result.getRValueType();
+            if (auto nm = resultType.getNonmaterializableTarget(shared))
+              resultType = nm;
+
+            // The signature cannot name an origin that the body declares.
+            auto capturesBodyOrigin = [&](ASTType type, StringRef kind) {
+              VarDeclOp decl =
+                  bodyEmitter.findOriginDeclaredIn(type, bodyBlock);
+              if (!decl)
+                return false;
+              auto diag = bodyEmitter.emitError(bodyLoc);
+              diag << "inferred " << kind << " type " << type
+                   << " must not capture the origin of a value created in "
+                      "the lambda body";
+              diag.attachNote(decl.getLoc()) << "value created here";
+              return true;
+            };
+            if (capturesBodyOrigin(resultType, "return") ||
+                (errorType && capturesBodyOrigin(errorType, "error")))
+              return;
+
+            bodyTypes = {resultType, errorType};
+          });
+
+  if (!bodyTypes)
+    return std::nullopt;
+
+  // The body names the parameters and implicit origins that the scope of
+  // `tcSignature` declares, but the signature refers to them by index.
+  IndexRefRemapper paramRemapper(tcSignature.paramList.paramDeclAttrs);
+  return std::make_pair(paramRemapper.replace(bodyTypes->first.mlirType),
+                        paramRemapper.replace(bodyTypes->second.mlirType));
 }
 
-SMLoc LambdaUValue::getLoc() const { return storage->loc; }
-FnTypeGeneratorType LambdaUValue::getPartialSignature() const {
-  return storage->partialSig;
-}
-ArrayRef<ParsedArgument> LambdaUValue::getParams() const {
-  return storage->params;
-}
-ArrayRef<ParsedArgument> LambdaUValue::getArgs() const { return storage->args; }
-const ParsedArgument &LambdaUValue::getResultArg() const {
-  return *storage->resultArg;
-}
-const ExprNode *LambdaUValue::getBodyExpr() const { return storage->bodyExpr; }
-ArrayRef<LambdaUValue::Capture> LambdaUValue::getCaptures() const {
-  return storage->captures;
-}
-bool LambdaUValue::hasExplicitCaptureList() const {
-  return storage->hasExplicitCaptureList;
-}
-std::optional<CaptureConvention>
-LambdaUValue::getCaptureAllByConvention() const {
-  return storage->captureAllByConvention;
-}
-
-FnTypeGeneratorType LambdaUValue::finalizeWithoutCtxSig(IREmitter &emitter,
-                                                        Type resultType) const {
-  if (!hasFullyTypedArgParamList())
-    return nullptr;
-
-  FnTypeGeneratorType partialSig = getPartialSignature();
-  // If there is no provided result type, then the signature should have
-  // specified it.
-  if (!resultType)
-    resultType = partialSig.getUserResultType();
+/// Builds the signature that a lambda takes without a contextual type, by
+/// filling each unresolved entry of `partialSig` with its default and with the
+/// given result type. A lambda with no written effects raises `bodyErrorType`,
+/// or does not raise when that is null. Returns null if `resultType` is
+/// unresolved.
+///
+/// NOTE: This function assumes that all parameter and argument types are fully
+/// specified in the lambda expression.
+static FnTypeGeneratorType tryBuildTentativeSig(IREmitter &emitter, SMLoc loc,
+                                                FnTypeGeneratorType partialSig,
+                                                Type resultType,
+                                                ASTType bodyErrorType) {
   if (isa<UnresolvedType>(resultType))
     return nullptr;
 
@@ -621,18 +651,20 @@ FnTypeGeneratorType LambdaUValue::finalizeWithoutCtxSig(IREmitter &emitter,
     newPogs.push_back(pog);
   };
 
-  // Default to no effect.
-  FnEffects effects =
-      partialEffects.isUnresolved() ? FnEffects() : partialEffects;
+  // A lambda with no written effects raises `bodyErrorType` when there is one.
+  FnEffects effects = partialEffects;
+  ASTType thrownType = partialBody.getUserThrownType();
+  if (partialEffects.isUnresolved()) {
+    effects = FnEffects().setThrows(bool(bodyErrorType));
+    thrownType = bodyErrorType;
+  }
 
-  ASTType thrownType;
   if (effects.isThrows()) {
     // If the effect is set to be thrown, but the type is unspecified, default
     // the error type to `std.Error`.
-    thrownType = partialBody.getUserThrownType();
-    if (isa<UnresolvedType>(thrownType))
+    if (!thrownType || isa<UnresolvedType>(thrownType))
       thrownType =
-          shared.lookupBuiltinType("Error", emitter.getDeclScope(), getLoc());
+          shared.lookupBuiltinType("Error", emitter.getDeclScope(), loc);
     // TODO: make this an error.
     assert(thrownType && "failed to resolve std.Error type?");
     addSlot(thrownType, ArgConvention::ByRefError, argPogs[numUserArgs]);
@@ -640,7 +672,7 @@ FnTypeGeneratorType LambdaUValue::finalizeWithoutCtxSig(IREmitter &emitter,
 
   Type abiResultType = resultType;
   if (effects.isThrows() || effects.isAsync() ||
-      !ASTType(resultType).isRegisterPassable(storage->loc, shared)) {
+      !ASTType(resultType).isRegisterPassable(loc, shared)) {
     assert(hasResultSlot && "a partial signature always has a result slot");
     addSlot(resultType, ArgConvention::ByRefResult, argPogs.back());
     if (effects.isThrows())
@@ -658,6 +690,80 @@ FnTypeGeneratorType LambdaUValue::finalizeWithoutCtxSig(IREmitter &emitter,
       effects, newMetadata, argListAttrs.cloneWith(newPogs));
   FnTypeGeneratorType signature = partialSig.getWithBody(newBody);
   return signature;
+}
+
+LambdaUValue LambdaUValue::create(
+    IREmitter &emitter, SMLoc loc, const TypeCheckedFnSignature &tcSignature,
+    ArrayRef<ParsedArgument> params, ArrayRef<ParsedArgument> args,
+    const ParsedArgument *resultArg, const ExprNode *bodyExpr,
+    ArrayRef<Capture> captures, bool hasExplicitCaptureList,
+    std::optional<CaptureConvention> captureAllByConvention) {
+  FnTypeGeneratorType partialSignature = tcSignature.getFnTypeGeneratorType();
+  if (!partialSignature)
+    return {};
+  for (const ParsedArgument &arg : tcSignature.argList.parsedArgs)
+    if (arg.isErroneous)
+      return {};
+  partialSignature = partialSignature.replaceImplicitOriginsWithIndexes(
+      tcSignature.implicitOriginDecls);
+
+  auto *wrapper = new LambdaWrapper();
+  wrapper->loc = loc;
+  wrapper->args = args;
+  wrapper->params = params;
+  assert(resultArg);
+  wrapper->resultArg = resultArg;
+  wrapper->bodyExpr = bodyExpr;
+  wrapper->captures = captures;
+  wrapper->hasExplicitCaptureList = hasExplicitCaptureList;
+  wrapper->captureAllByConvention = captureAllByConvention;
+  wrapper->partialSig = partialSignature;
+  LambdaUValue lambda(takeRCRef(wrapper));
+  if (!lambda.hasFullyTypedArgParamList())
+    return lambda;
+
+  // A written result type completes the signature.
+  Type resultType = partialSignature.getUserResultType();
+  Type thrownType;
+  if (isa<UnresolvedType>(resultType)) {
+    std::optional<std::pair<ASTType, ASTType>> bodyTypes =
+        inferBodyTypes(emitter, partialSignature, tcSignature, bodyExpr);
+    if (!bodyTypes)
+      return {};
+    resultType = bodyTypes->first;
+    thrownType = bodyTypes->second;
+  }
+  wrapper->tentativeSig = tryBuildTentativeSig(emitter, loc, partialSignature,
+                                               resultType, thrownType);
+  assert(wrapper->tentativeSig &&
+         "a resolved result type gives a tentative signature");
+  return lambda;
+}
+
+SMLoc LambdaUValue::getLoc() const { return storage->loc; }
+FnTypeGeneratorType LambdaUValue::getPartialSignature() const {
+  return storage->partialSig;
+}
+FnTypeGeneratorType LambdaUValue::getTentativeSignature() const {
+  return storage->tentativeSig;
+}
+ArrayRef<ParsedArgument> LambdaUValue::getParams() const {
+  return storage->params;
+}
+ArrayRef<ParsedArgument> LambdaUValue::getArgs() const { return storage->args; }
+const ParsedArgument &LambdaUValue::getResultArg() const {
+  return *storage->resultArg;
+}
+const ExprNode *LambdaUValue::getBodyExpr() const { return storage->bodyExpr; }
+ArrayRef<LambdaUValue::Capture> LambdaUValue::getCaptures() const {
+  return storage->captures;
+}
+bool LambdaUValue::hasExplicitCaptureList() const {
+  return storage->hasExplicitCaptureList;
+}
+std::optional<CaptureConvention>
+LambdaUValue::getCaptureAllByConvention() const {
+  return storage->captureAllByConvention;
 }
 
 //===----------------------------------------------------------------------===//
@@ -804,9 +910,10 @@ CValue InitializerUValue::emitAsCValue(IREmitter &emitter, ExprDest &dest) {
     return emitter.emitConstructorCall(expectedType, std::move(operands));
   }
 
-  // For a list or set literal, we need to unify the elements into a common
-  // element type.
-  auto unifyOperands = [&](ArrayRef<OperandValue> operands) -> CallOperands {
+  // Keep the destination with the caller for error recovery until the literal
+  // can be emitted as a constructor call.
+  auto unifyOperands =
+      [&](ArrayRef<OperandValue> operands) -> FailureOr<CallOperands> {
     assert(!operands.empty() && "empty operands cannot be unified");
 
     // Emit all the values as CValues without a contextual type.
@@ -814,8 +921,7 @@ CValue InitializerUValue::emitAsCValue(IREmitter &emitter, ExprDest &dest) {
     for (const auto &operand : operands) {
       auto value = emitter.emitCValue(operand, EC_CollectionLiteral);
       if (!value)
-        return CallOperands(CallSyntax::kTypeCall, operand.expr,
-                            std::move(dest));
+        return failure();
       elements.push_back(value);
     }
 
@@ -826,7 +932,7 @@ CValue InitializerUValue::emitAsCValue(IREmitter &emitter, ExprDest &dest) {
       if (failed(emitter.coerceTypesToEachOther(lhsExpr->getLoc(), elements[0],
                                                 lhsExpr, elements[i],
                                                 get()[i].expr, {})))
-        return CallOperands(CallSyntax::kTypeCall, lhsExpr, std::move(dest));
+        return failure();
     }
 
     // If that succeeded, then the final result type of the first element is
@@ -834,7 +940,8 @@ CValue InitializerUValue::emitAsCValue(IREmitter &emitter, ExprDest &dest) {
     // elements. Form the constructor's operand list with a consistent element
     // type which will be used for the constructor call, allowing it to infer
     // the element type.
-    CallOperands result(CallSyntax::kTypeCall, get().callExpr, std::move(dest));
+    CallOperands result(CallSyntax::kTypeCall, get().callExpr,
+                        dest.getContext());
     for (auto [i, elt] : llvm::enumerate(elements)) {
       auto *expr = get()[i].expr;
 
@@ -842,8 +949,7 @@ CValue InitializerUValue::emitAsCValue(IREmitter &emitter, ExprDest &dest) {
       if (failed(emitter.coerceTypesToEachOther(lhsExpr->getLoc(), elements[0],
                                                 lhsExpr, elements[i],
                                                 get()[i].expr, {})))
-        return CallOperands(CallSyntax::kTypeCall, expr,
-                            std::move(result.dest));
+        return failure();
       result.add({elt, expr});
     }
     return result;
@@ -867,16 +973,17 @@ CValue InitializerUValue::emitAsCValue(IREmitter &emitter, ExprDest &dest) {
     }
 
     auto operands = unifyOperands(get().values);
-    if (operands.values.empty())
+    if (failed(operands))
       return {};
 
     // Add the __list_literal__ kwarg.
-    addNoneLiteralMarker(operands, "__list_literal__", emitter);
+    addNoneLiteralMarker(*operands, "__list_literal__", emitter);
     auto arrayType = emitter.shared.getStandardCollectionType(
         get().callExpr->getLoc(), "Array");
     if (!arrayType)
       return {};
-    return emitter.emitConstructorCall(arrayType, std::move(operands));
+    operands->dest = std::move(dest);
+    return emitter.emitConstructorCall(arrayType, std::move(*operands));
   }
   case Syntax::kDictLiteral: {
     // Let the nested list literals try to infer their own common element
@@ -909,17 +1016,18 @@ CValue InitializerUValue::emitAsCValue(IREmitter &emitter, ExprDest &dest) {
 
     // Otherwise, all values, just pass them into Set constructor.
     auto operands = unifyOperands(get().values);
-    if (operands.values.empty())
+    if (failed(operands))
       return {};
 
     // Add the __set_literal__ kwarg.
-    addNoneLiteralMarker(operands, "__set_literal__", emitter);
+    addNoneLiteralMarker(*operands, "__set_literal__", emitter);
 
     auto setType = emitter.shared.getStandardCollectionType(
         get().callExpr->getLoc(), "Set");
     if (!setType)
       return {};
-    return emitter.emitConstructorCall(setType, std::move(operands));
+    operands->dest = std::move(dest);
+    return emitter.emitConstructorCall(setType, std::move(*operands));
   }
   }
   return {};

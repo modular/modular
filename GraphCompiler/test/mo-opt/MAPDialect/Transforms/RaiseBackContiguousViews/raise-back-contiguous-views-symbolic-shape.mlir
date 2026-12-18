@@ -1,17 +1,16 @@
 // RUN: mo-opt %s --mogg-import-packages --mo-to-map --map-raise-back-contiguous-views | FileCheck %s
 
-// A slice with symbolic shapes raises to mogg.slice when its bounds are
-// constants or parameter expressions and it cuts the first dim whose extent
-// isn't 1, keeping every later dim whole. The start of that dim becomes a
-// scalar read at runtime.
+// A slice with symbolic shapes that a kernel reads raises to mogg.slice when
+// its bounds are constants or parameter expressions and it cuts the first dim
+// whose extent isn't 1, keeping every later dim whole. The slice keeps its
+// bounds tensors, which the kernel reads at runtime.
 
 // CHECK-LABEL: mo.graph @symbolicStartLeadingDim
 // CHECK-NOT:     map.iter.elementwise
-// CHECK:         [[START_VALUE:%.*]] = mosh.param.to_value{{.*}}<A>
-// CHECK:         [[START:%.*]] = mo.index.to_tensor([[START_VALUE]]) -> !mo.tensor<[], si64>
-// CHECK:         [[STOP_VALUE:%.*]] = mosh.param.to_value{{.*}}<add(A, B)>
-// CHECK:         [[STOP:%.*]] = mo.index.to_tensor([[STOP_VALUE]]) -> !mo.tensor<[], si64>
-// CHECK:         mogg.slice(%arg0, [[START]], [[STOP]]) : (!mo.tensor<[N, C], f32>, !mo.tensor<[], si64>, !mo.tensor<[], si64>) -> !mo.tensor<[B, C], f32>
+// CHECK:         [[STARTS:%.*]] = mo.shape.to_tensor
+// CHECK:         [[STOPS:%.*]] = mo.shape.to_tensor
+// CHECK:         [[STEPS:%.*]] = mo.constant
+// CHECK:         mogg.slice(%arg0, [[STARTS]], [[STOPS]], [[STEPS]]) : (!mo.tensor<[N, C], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[B, C], f32>
 mo.graph @symbolicStartLeadingDim<N, C, A, B>(
     %input: !mo.tensor<[N, C], f32>,
     %sizes: !mo.tensor<[A, B], si64>
@@ -24,7 +23,8 @@ mo.graph @symbolicStartLeadingDim<N, C, A, B>(
   %res = mo.slice(%input, %start, %stop, %step) : (
     !mo.tensor<[N, C], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>
   ) -> !mo.tensor<[B, C], f32>
-  mo.output %res : !mo.tensor<[B, C], f32>
+  %neg = mo.negative(%res) : !mo.tensor<[B, C], f32>
+  mo.output %neg : !mo.tensor<[B, C], f32>
 }
 
 // The trailing dims of a split piece keep their input's full extent through
@@ -33,7 +33,7 @@ mo.graph @symbolicStartLeadingDim<N, C, A, B>(
 
 // CHECK-LABEL: mo.graph @symbolicSplitPiece
 // CHECK-NOT:     map.iter.elementwise
-// CHECK:         mogg.slice(%arg0, %{{.*}}, %{{.*}}) : (!mo.tensor<[N, C, K], f32>, !mo.tensor<[], si64>, !mo.tensor<[], si64>) -> !mo.tensor<[B, D, E], f32>
+// CHECK:         mogg.slice(%arg0, %{{.*}}, %{{.*}}, %{{.*}}) : (!mo.tensor<[N, C, K], f32>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>) -> !mo.tensor<[B, D, E], f32>
 mo.graph @symbolicSplitPiece<N, C, K, A, B, D, E>(
     %input: !mo.tensor<[N, C, K], f32>,
     %sizes: !mo.tensor<[A, B, D, E], si64>
@@ -46,14 +46,15 @@ mo.graph @symbolicSplitPiece<N, C, K, A, B, D, E>(
   %res = mo.slice(%input, %start, %stop, %step) : (
     !mo.tensor<[N, C, K], f32>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>
   ) -> !mo.tensor<[B, D, E], f32>
-  mo.output %res : !mo.tensor<[B, D, E], f32>
+  %neg = mo.negative(%res) : !mo.tensor<[B, D, E], f32>
+  mo.output %neg : !mo.tensor<[B, D, E], f32>
 }
 
 // Leading dims of extent 1 are skipped when locating the sliced dim.
 
 // CHECK-LABEL: mo.graph @symbolicStartSkipLeadingOnes
 // CHECK-NOT:     map.iter.elementwise
-// CHECK:         mogg.slice(%arg0, %{{.*}}, %{{.*}}) : (!mo.tensor<[1, N], f32>, !mo.tensor<[], si64>, !mo.tensor<[], si64>) -> !mo.tensor<[1, B], f32>
+// CHECK:         mogg.slice(%arg0, %{{.*}}, %{{.*}}, %{{.*}}) : (!mo.tensor<[1, N], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[1, B], f32>
 mo.graph @symbolicStartSkipLeadingOnes<N, A, B>(
     %input: !mo.tensor<[1, N], f32>,
     %sizes: !mo.tensor<[A, B], si64>
@@ -66,7 +67,8 @@ mo.graph @symbolicStartSkipLeadingOnes<N, A, B>(
   %res = mo.slice(%input, %start, %stop, %step) : (
     !mo.tensor<[1, N], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>
   ) -> !mo.tensor<[1, B], f32>
-  mo.output %res : !mo.tensor<[1, B], f32>
+  %neg = mo.negative(%res) : !mo.tensor<[1, B], f32>
+  mo.output %neg : !mo.tensor<[1, B], f32>
 }
 
 // Cutting the inner dim leaves rows that aren't contiguous in the input.
@@ -112,7 +114,7 @@ mo.graph @runtimeStartNotRaised<N, C, A, B>(
 
 // CHECK-LABEL: mo.graph @constantBoundsSymbolicShape
 // CHECK-NOT:     map.iter.elementwise
-// CHECK:         mogg.slice(%arg0, %{{.*}}, %{{.*}}) : (!mo.tensor<[N, C], f32>, !mo.tensor<[], si64>, !mo.tensor<[], si64>) -> !mo.tensor<[2, C], f32>
+// CHECK:         mogg.slice(%arg0, %{{.*}}, %{{.*}}, %{{.*}}) : (!mo.tensor<[N, C], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[2, C], f32>
 mo.graph @constantBoundsSymbolicShape<N, C>(
     %input: !mo.tensor<[N, C], f32>
 ) -> !mo.tensor<[2, C], f32> {
@@ -122,14 +124,15 @@ mo.graph @constantBoundsSymbolicShape<N, C>(
   %res = mo.slice(%input, %start, %stop, %step) : (
     !mo.tensor<[N, C], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>
   ) -> !mo.tensor<[2, C], f32>
-  mo.output %res : !mo.tensor<[2, C], f32>
+  %neg = mo.negative(%res) : !mo.tensor<[2, C], f32>
+  mo.output %neg : !mo.tensor<[2, C], f32>
 }
 
 // A stop past the end of the cut dim reads to its end.
 
 // CHECK-LABEL: mo.graph @symbolicStartToEnd
 // CHECK-NOT:     map.iter.elementwise
-// CHECK:         mogg.slice(%arg0, %{{.*}}, %{{.*}}) : (!mo.tensor<[N, C], f32>, !mo.tensor<[], si64>, !mo.tensor<[], si64>) -> !mo.tensor<[B, C], f32>
+// CHECK:         mogg.slice(%arg0, %{{.*}}, %{{.*}}, %{{.*}}) : (!mo.tensor<[N, C], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[B, C], f32>
 mo.graph @symbolicStartToEnd<N, C, A, B>(
     %input: !mo.tensor<[N, C], f32>,
     %sizes: !mo.tensor<[A, B], si64>
@@ -141,7 +144,8 @@ mo.graph @symbolicStartToEnd<N, C, A, B>(
   %res = mo.slice(%input, %start, %stop, %step) : (
     !mo.tensor<[N, C], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>
   ) -> !mo.tensor<[B, C], f32>
-  mo.output %res : !mo.tensor<[B, C], f32>
+  %neg = mo.negative(%res) : !mo.tensor<[B, C], f32>
+  mo.output %neg : !mo.tensor<[B, C], f32>
 }
 
 // A later dim cut short leaves rows that aren't contiguous in the input.
@@ -164,13 +168,13 @@ mo.graph @laterDimCutShortNotRaised<N, C, A, B, D>(
   mo.output %res : !mo.tensor<[B, D], f32>
 }
 
-// x[-1:] on a symbolic first dim: when N is 1 at runtime the view would cut C
-// and count the start back from C's end, so the slice stays a kernel.
+// x[-1:] on a symbolic first dim raises too: the kernel reads the start at
+// runtime and counts it back from N's end, even when N is 1.
 
-// CHECK-LABEL: mo.graph @negativeStartSymbolicDimNotRaised
-// CHECK-NOT:     mogg.slice
-// CHECK:         map.iter.elementwise<[1, C]>
-mo.graph @negativeStartSymbolicDimNotRaised<N, C>(
+// CHECK-LABEL: mo.graph @negativeStartSymbolicDim
+// CHECK-NOT:     map.iter.elementwise
+// CHECK:         mogg.slice(%arg0, %{{.*}}, %{{.*}}, %{{.*}}) : (!mo.tensor<[N, C], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[1, C], f32>
+mo.graph @negativeStartSymbolicDim<N, C>(
     %input: !mo.tensor<[N, C], f32>
 ) -> !mo.tensor<[1, C], f32> {
   %start = mo.constant <#M.dense_array<-1, 0> : tensor<2xsi64>> : !mo.tensor<[2], si64>
@@ -179,5 +183,24 @@ mo.graph @negativeStartSymbolicDimNotRaised<N, C>(
   %res = mo.slice(%input, %start, %stop, %step) : (
     !mo.tensor<[N, C], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>
   ) -> !mo.tensor<[1, C], f32>
-  mo.output %res : !mo.tensor<[1, C], f32>
+  %neg = mo.negative(%res) : !mo.tensor<[1, C], f32>
+  mo.output %neg : !mo.tensor<[1, C], f32>
+}
+
+// So does a reversed whole dim on symbolic shapes.
+
+// CHECK-LABEL: mo.graph @symbolicReversedWholeDimNotRaised
+// CHECK-NOT:     mogg.slice
+// CHECK:         map.iter.elementwise<[2, C]>
+mo.graph @symbolicReversedWholeDimNotRaised<N, C>(
+    %input: !mo.tensor<[N, C], f32>
+) -> !mo.tensor<[2, C], f32> {
+  %start = mo.constant <#M.dense_array<0, -1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %stop = mo.constant <#M.dense_array<2, -9223372036854775807> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %step = mo.constant <#M.dense_array<1, -1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %res = mo.slice(%input, %start, %stop, %step) : (
+    !mo.tensor<[N, C], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>
+  ) -> !mo.tensor<[2, C], f32>
+  %neg = mo.negative(%res) : !mo.tensor<[2, C], f32>
+  mo.output %neg : !mo.tensor<[2, C], f32>
 }

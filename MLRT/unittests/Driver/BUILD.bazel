@@ -25,11 +25,11 @@ GRAPH_CAPTURE_HSACO_DATA = [
         name = "graph_capture_vec_add_{}_hsaco".format(arch),
         srcs = ["graph_capture_vec_add.amdgpu.ll"],
         outs = ["graph_capture_vec_add_{}.hsaco".format(arch)],
-        cmd = "$(location @llvm-project//llvm:llc) " +
+        cmd = "$(execpath @llvm-project//llvm:llc) " +
               "-mtriple=amdgcn-amd-amdhsa " +
               "-mcpu={} ".format(arch) +
               "-filetype=obj $< -o $@.o && " +
-              "$(location @llvm-project//lld:ld.lld) -shared $@.o -o $@ && " +
+              "$(execpath @llvm-project//lld:ld.lld) -shared $@.o -o $@ && " +
               "rm -f $@.o",
         tools = [
             "@llvm-project//lld:ld.lld",
@@ -84,12 +84,22 @@ modular_cc_test(
         # alignment); pin VMM off so the NVIDIA default-on does not reroute it
         # through the single-arena VMM path (which ignores chunk_percent).
         "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_VMM": "False",
-    },
-    gpu_constraints = select({
-        "//:apple_gpu": ["@platforms//:incompatible"],
-        "//conditions:default": [],
+    } | select({
+        # Metal keeps the manager off unless asked. Size it explicitly: on
+        # unified memory the default takes most of the host's free memory.
+        "//:apple_gpu": {
+            "MODULAR_DEVICE_CONTEXT_METAL_MEMORY_MANAGER": "True",
+            "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE": "1073741824",
+        },
+        "//conditions:default": {},
     }),
     tags = ["gpu"],
+    # Tests the legacy device's memory manager, which the HAL device context
+    # does not have.
+    target_compatible_with = select({
+        "//:hal_device_context_enabled": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
@@ -1287,6 +1297,28 @@ modular_cc_test(
     ],
 )
 
+# The legacy Metal driver's checks that launch no kernels, which
+# MetalDeviceContextTest's GEX-3391 exclusion would otherwise keep out of CI.
+modular_cc_test(
+    name = "MetalChunkAllocTest",
+    size = "small",
+    srcs = ["MetalChunkAllocTest.cpp"],
+    gpu_constraints = ["//:apple_gpu"],
+    tags = ["gpu"],
+    target_compatible_with = select({
+        "//:asan": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }) + select({
+        "//:hal_device_context_enabled": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":TestUtils",
+        "//MLRT:Driver/DeviceContextImpl",
+        "@metal-cpp//:metal-cpp",
+    ],
+)
+
 modular_cc_test(
     name = "MetalDeviceContextTest",
     size = "medium",
@@ -1455,6 +1487,30 @@ modular_cc_test(
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
         "@llvm-project//llvm:Support",
+    ],
+)
+
+modular_cc_test(
+    name = "DeviceGraphOutputTest",
+    size = "small",
+    srcs = ["DeviceGraphOutputTest.cpp"],
+    gpu_constraints = select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": ["//:has_gpu"],
+    }),
+    tags = ["gpu"],
+    target_compatible_with = select({
+        # Legacy-only target, skipped in the HAL lane; see HostMemoryInfoTest.
+        "//:hal_device_context_enabled": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":TestUtils",
+        "//AsyncRT:Runtime",
+        "//MLRT:Core/Tensor",
+        "//MLRT:Driver/AsyncRTMojoBindings",
+        "//MLRT:Driver/DeviceContextImplCpp",
+        "//Support:Base",
     ],
 )
 

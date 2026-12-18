@@ -48,23 +48,15 @@ from state_space.rms_norm_fused_residual import (
 from extensibility import (
     Fused,
     Input,
-    InputTensor,
     LoadAccess,
     Loadable,
     Output,
-    OutputTensor,
     Storable,
     StoreAccess,
     Tensor,
     TileTensorable,
     UnsafeFusedView,
     unsafe_fused_view,
-)
-from extensibility import (
-    _FusedInputTensor as FusedInputTensor,
-)
-from extensibility import (
-    _FusedOutputTensor as FusedOutputTensor,
 )
 from std.logger import Logger
 from std.sys import align_of
@@ -539,7 +531,18 @@ struct ReduceGroupNorm:
         )
 
 
-@extensibility.register("mo.composite.rms_norm_residual_add")
+# Names the GPU APIs rather than using `ACCELERATOR`, which also matches
+# accelerators that have no kernel for this op.
+comptime _CPU_OR_GPU = (
+    extensibility.CPU
+    | extensibility.CUDA
+    | extensibility.HIP
+    | extensibility.METAL
+)
+"""Holds for CPUs and GPUs, the only devices `RMSNormResidualAdd` handles."""
+
+
+@extensibility.register("mo.composite.rms_norm_residual_add", _CPU_OR_GPU)
 struct RMSNormResidualAdd:
     """Fused single-norm residual-add + RMSNorm.
 

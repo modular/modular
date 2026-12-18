@@ -206,6 +206,9 @@ modular_py_test(
         "//max/python/max/_interpreter_ops",
         "//max/tests/integration/xarch_warm:eager_warm_plugin",
     ],
+    per_test_shard_count = {
+        "test_dp_mtp_contracts.py": 4,
+    },
     per_test_tags = {
         "test_dp_mtp_contracts_sweep.py": ["postsubmit"],
     },

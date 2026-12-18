@@ -48,9 +48,11 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.sync import _syncht
-from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.sync import (
+    _syncht,
+    sync_threads,
+)
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     dma_thread_id,
     is_aic200,
@@ -59,9 +61,10 @@ from qaic_std.target import (
     npu_thread_idx,
     num_hvx_threads,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES
+from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES
+from qaic_max.dma import DMAOps
 
 comptime ENGRAM_HC_MULT: Int = 4
 """Residual stream copies (`hc_mult`)."""

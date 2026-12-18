@@ -32,7 +32,7 @@ Header: events (dropped ones counted), entry clock, end clock, `core | tid
 from std.collections import Array
 from std.sys import inlined_assembly
 from std.sys.defines import get_defined_bool, get_defined_int
-from qaic_std.qshim import qshim_sync_nsps, qshim_udma_wait
+from qaic_max.qshim import qshim_sync_nsps, qshim_udma_wait
 from qaic_max.sync import sync_threads
 
 from ..utils import read_cycle_counter

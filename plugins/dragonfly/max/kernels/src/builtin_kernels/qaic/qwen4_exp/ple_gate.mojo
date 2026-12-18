@@ -29,14 +29,14 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.sync import _syncht
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.sync import _syncht
+from qaic_max.vtcm import VTCMAllocator
 from nn.activations import sigmoid, silu
 
 from ..glm53.common import NUM_COMPUTE_THREADS
@@ -66,7 +66,8 @@ from ..ple.gather import (
 )
 from ..reduce import RowReduce
 from ..rms_norm import RMSNorm2Pass
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES, global_barrier
+from ..utils import DRAGONFLY_NUM_CORES, global_barrier
+from qaic_max.dma import DMAOps
 from .hc_site import _gemv_mxfp6_rows, _gemv_rows, gemm_mxfp6_stage
 
 comptime _PLE_CORES: Int = DRAGONFLY_NUM_CORES

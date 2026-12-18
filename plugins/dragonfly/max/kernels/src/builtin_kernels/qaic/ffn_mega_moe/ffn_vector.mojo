@@ -24,11 +24,15 @@ reused from `matmul_prefill_2d.mojo` unchanged.
 
 from std.math import ceildiv, iota
 from std.memory import bitcast
+from std.os import abort
 from std.sys import masked_store, size_of
 from std.sys.intrinsics import llvm_intrinsic
-from qaic_std.target import HVX_VECTOR_SIZE, hmx_thread_id, num_hvx_threads
-from qaic_max.target import thread_mask
-from ..matmul.epilogue import matmul_no_epilogue
+from qaic_max.target import (
+    HVX_VECTOR_SIZE,
+    hmx_thread_id,
+    num_hvx_threads,
+    thread_mask,
+)
 from .ffn_io import FFN_DMA_TID
 
 from .ffn_activation import ffn_act_type, ffn_gelu_tanh
@@ -110,6 +114,8 @@ def _ffn_activation_gu_crouton[
     NUM_LANES: Int,
     loss_scale_recip: Int,
     act: ffn_act_type = ffn_gelu_tanh,
+    GATE_UP_BIAS: Bool = False,
+    BIAS_INTERLEAVED: Bool = False,
 ](
     ggu: Pointer[UInt8, MutUnsafeAnyOrigin],
     dst: Pointer[UInt8, MutUnsafeAnyOrigin],
@@ -119,6 +125,9 @@ def _ffn_activation_gu_crouton[
     out_w: Int,
     out_stride: Int,
     lane: UInt32,
+    gu_bias: Optional[Pointer[Scalar[dtype], MutUnsafeAnyOrigin]] = None,
+    col0: Int = 0,
+    moe_dim: Int = 0,
 ):
     """Crouton-to-crouton `act(gate, up, scale)` for one column
     slice of the activation output.
@@ -133,6 +142,12 @@ def _ffn_activation_gu_crouton[
     A crouton block's internal (spatial, channel) permutation is identical
     between gate, up and output, so each 2048-byte block is 16 flat 64-wide
     vector lanes with no unshuffle. Sharded by contiguous row block.
+
+    With `GATE_UP_BIAS`, `gu_bias` is the expert's `[2 * moe_dim]` gate/up
+    bias (`[gate | up]`, or pairs with `BIAS_INTERLEAVED`) and `col0` the
+    slice's first column; each column's bias is added to gate and up before
+    `act`. Columns at or past `moe_dim` get no bias, so their output stays
+    zero.
     """
     comptime assert dtype == .float16, "`act` is an fp16 function"
     comptime CR_BLOCK_W: Int = 1024
@@ -152,6 +167,66 @@ def _ffn_activation_gu_crouton[
         Scalar[dtype](1.0 / Float64(loss_scale_recip))
     )
     var zero_v = SIMD[dtype, VEC_W](0)
+    comptime if GATE_UP_BIAS:
+        comptime assert (
+            loss_scale_recip == 1
+        ), "a gate/up bias needs unscaled gate and up"
+        guard case .some(bias) = gu_bias else:
+            abort()
+        # A vector holds two rows of 32 columns, halfword-interleaved, so
+        # element `i` is column `i // 2`. One bias vector per column block
+        # serves every row block.
+        for kb in range(real_blocks):
+            var gate_b = zero_v
+            var up_b = zero_v
+            for i in range(32):
+                var col = col0 + kb * 32 + i
+                if col < moe_dim:
+                    var g: Scalar[dtype]
+                    var u: Scalar[dtype]
+                    comptime if BIAS_INTERLEAVED:
+                        g = bias[unsafe_offset=2 * col]
+                        u = bias[unsafe_offset=2 * col + 1]
+                    else:
+                        g = bias[unsafe_offset=col]
+                        u = bias[unsafe_offset=moe_dim + col]
+                    gate_b[2 * i] = g
+                    gate_b[2 * i + 1] = g
+                    up_b[2 * i] = u
+                    up_b[2 * i + 1] = u
+            for yb in range(yb_start, yb_end):
+                var gate_base = yb * gu_blocks * CR_BLOCK_W + kb * CR_BLOCK_W
+                var up_base = gate_base + leg_blocks * CR_BLOCK_W
+                var out_base = yb * stride_blocks * CR_BLOCK_W + kb * CR_BLOCK_W
+                for v in range(0, CR_BLOCK_W, VEC_W):
+                    var gv = (
+                        ggu_ptr.unsafe_offset(gate_base)
+                        .unsafe_offset(v)
+                        .unsafe_load[width=VEC_W, alignment=128]()
+                    )
+                    var uv = (
+                        ggu_ptr.unsafe_offset(up_base)
+                        .unsafe_offset(v)
+                        .unsafe_load[width=VEC_W, alignment=128]()
+                    )
+                    (
+                        out_ptr.unsafe_offset(out_base).unsafe_offset(v)
+                    ).unsafe_store[alignment=128](
+                        act[VEC_W](
+                            (gv + gate_b).cast[.float16](),
+                            (uv + up_b).cast[.float16](),
+                            scale_v.cast[.float16](),
+                        ).cast[dtype]()
+                    )
+        for yb in range(yb_start, yb_end):
+            var dst_row = yb * stride_blocks * CR_BLOCK_W
+            for kb in range(real_blocks, out_blocks):
+                var out_base = dst_row + kb * CR_BLOCK_W
+                for v in range(0, CR_BLOCK_W, VEC_W):
+                    out_ptr.unsafe_offset(out_base).unsafe_offset(
+                        v
+                    ).unsafe_store[alignment=128](zero_v)
+        return
     for yb in range(yb_start, yb_end):
         var src_row = yb * gu_blocks * CR_BLOCK_W
         var dst_row = yb * stride_blocks * CR_BLOCK_W
@@ -192,7 +267,7 @@ def _ffn_zero_fill_run[
     dtype: DType,
     NUM_LANES: Int,
 ](ptr: MutPointer[Scalar[dtype], _], count: Int, lane: UInt32):
-    """Zero `count` contiguous elements at `ptr`, `NUM_LANES`-way.
+    """Zeros `count` contiguous elements at `ptr`, `NUM_LANES`-way.
 
     The run's 128-byte-aligned body is zeroed with whole HVX vector stores,
     strided over the lanes; the head up to the first aligned address and the
@@ -229,7 +304,7 @@ def _ffn_zero_fill_gu_gap[
     leg: Int,
     lane: UInt32,
 ):
-    """Zero the two N-axis row gaps of the per-leg-padded combined gate+up
+    """Zeros the two N-axis row gaps of the per-leg-padded combined gate+up
     raw tile -- `[moe_dim, leg)` (gate's own pad) and `[leg + moe_dim,
     2 * leg)` (up's), `leg = round32(moe_dim)`. Unlike the K-tail zero-fill
     (a COLUMN range across every row), these rows
@@ -270,7 +345,7 @@ def _ffn_zero_fill_bd_pad[
     moe_dim: Int,
     lane: UInt32,
 ):
-    """Zero Bd's raw `(nc_curr, ncg)` row-major down-weight tile's
+    """Zeros Bd's raw `(nc_curr, ncg)` row-major down-weight tile's
     `[moe_dim, ncg)` K-pad columns, `NUM_LANES`-way row-strided.
 
     The shared `_prefill_zero_fill_b` (matmul_prefill_2d.mojo) only
@@ -994,7 +1069,7 @@ def _ffn_fold_range[
     range_elems: Int,
     lane: UInt32,
 ):
-    """Fold one HMX strip's landing pad into the ffn accumulator
+    """Folds one HMX strip's landing pad into the ffn accumulator
     (fp16 add) over a caller-chosen contiguous row range.
 
     `acc`/`pad` are already offset to the strip's byte range
@@ -1043,7 +1118,7 @@ def _ffn_zero_fill_a[
     kc_valid: Int,
     lane: UInt32,
 ):
-    """Zero `A_raw`'s `[kc_valid, kc)` K-pad lanes so the HMX dot product's
+    """Zeros `A_raw`'s `[kc_valid, kc)` K-pad lanes so the HMX dot product's
     K-pad contribution is exactly 0 (K is the reduction dim, unlike M/N whose
     pad rows/cols are simply discarded at the store). Mirrors
     `run_matmul_generic_batch`'s A-pad zero-fill
@@ -1075,7 +1150,7 @@ def _ffn_zero_fill_rows[
     kc_valid: Int,
     lane: UInt32,
 ):
-    """Zero exactly `[kc_valid, kc)` of every `lane`-strided row of a
+    """Zeros exactly `[kc_valid, kc)` of every `lane`-strided row of a
     row-major (rows, kc) tile. `kc` is always an HMX-tile (32) multiple
     (`KC % 32 == 0`, asserted elsewhere), but `kc_valid` (`K_real - k*KC`)
     is NOT — this kernel takes an arbitrary `K_real`, and only the
@@ -1122,7 +1197,7 @@ def _ffn_zero_fill_b[
     kc_valid: Int,
     lane: UInt32,
 ):
-    """Zero `B_raw`'s `[kc_valid, kc)` K-pad lanes (b_transposed row-major
+    """Zeros `B_raw`'s `[kc_valid, kc)` K-pad lanes (b_transposed row-major
     (nc_curr, kc) tile, row stride kc) — same layout, `NUM_LANES`-way lane-
     strided parallelization, and reason as `_ffn_zero_fill_a`.
 

@@ -35,7 +35,10 @@ from max.pipelines.speculative.block_driver import (
     DraftSampler,
 )
 from max.pipelines.speculative.driver import SequentialBatch
-from max.pipelines.speculative.spec_adapters.target_adapter import TargetAdapter
+from max.pipelines.speculative.spec_adapters.target_adapter import (
+    TargetAdapter,
+    always_takes_prefill_rows,
+)
 from max.pipelines.speculative.spec_target import Verified
 from max.pipelines.speculative.unified_graph_ops import broadcast_per_device
 
@@ -228,4 +231,5 @@ ADAPTER = TargetAdapter(
     primary_kv=PRIMARY_KV,
     verify=verify,
     block_proposer=block_proposer,
+    verify_takes_prefill_rows=always_takes_prefill_rows,
 )

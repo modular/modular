@@ -19,7 +19,7 @@ from std.sys.defines import get_defined_bool
 from std.utils import StaticTuple
 
 from qaic_max._qaic_target_info import default_qaic_accelerator
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMX_ALIGNMENT,
     HMXMatmulDims,
     hmx_crouton_dims_from_flat,
@@ -27,17 +27,20 @@ from qaic_std.hmx import (
     hmx_flat_dims_yd,
     hmx_matmul_bias_init_16b,
 )
-from qaic_std.qshim import qshim_udma_wait
-from qaic_std.sync import _syncht, sync_hvx_threads
-from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.qshim import qshim_udma_wait
+from qaic_max.sync import (
+    _syncht,
+    sync_hvx_threads,
+    sync_threads,
+)
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     hmx_thread_id,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ..ffn_mega_moe.ffn_activation import ffn_silu, get_ffn_activation
 from ..ffn_mega_moe.ffn_combine import ffn_combine_plan_dims
@@ -77,13 +80,13 @@ from ..matmul.matmul_universal_impl import (
     NUM_CROUTON_HVX,
     _croutonize_a_tile_generic,
     _decompress_mxfp6_b_tile_generic,
-    _dma_2d_safe,
     _dma_a_tile_generic,
     _dma_b,
 )
 from ..tile.hmx_crouton import hmx_matmul_crouton_to_rm_16b
 from ..topk import _topk_row
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES, fmac_sf_hf
+from ..utils import DRAGONFLY_NUM_CORES, fmac_sf_hf
+from qaic_max.dma import DMAOps
 from ..softmax.reduce import reduce_add
 from .moe_layer import _softmax_top_k, _vtcm, _zero_f16
 from .hc_site import mx8_grid_bytes
@@ -1085,14 +1088,15 @@ def _qwen_routed_pipelined[
                     if scatter_live:
                         _ = qshim_udma_wait(h_scatter)
                         scatter_live = False
-                    h_new = _dma_2d_safe(
+                    h_new = DMAOps.submit_2d(
                         tid,
                         pend_src,
                         pend_dst,
                         UInt32(pend_m),
                         UInt32(pend_w * 2),
-                        UInt32(pend_w * 2),
                         UInt32(hidden * 2),
+                        UInt32(pend_w * 2),
+                        0,
                     )
                 var a_op = (
                     ad_cr if is_down else a_cr.unsafe_offset(st.pc * a_bytes)
@@ -1288,14 +1292,15 @@ def _qwen_routed_pipelined[
                 _ = qshim_udma_wait(h_scatter)
                 scatter_live = False
             _ = qshim_udma_wait(
-                _dma_2d_safe(
+                DMAOps.submit_2d(
                     tid,
                     pend_src,
                     pend_dst,
                     UInt32(pend_m),
                     UInt32(pend_w * 2),
-                    UInt32(pend_w * 2),
                     UInt32(hidden * 2),
+                    UInt32(pend_w * 2),
+                    0,
                 )
             )
             if pend_last:

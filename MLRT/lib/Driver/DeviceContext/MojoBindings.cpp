@@ -18,6 +18,8 @@
 #include "AsyncRT/Runtime/AnyAsyncValueRef.h"
 #include "AsyncRT/Runtime/AsyncValue.h"
 #include "AsyncRT/Runtime/CPUDevice.h"
+#include "MLRT/Core/Tensor/Tensor.h"
+#include "MLRT/Core/Tensor/TensorBufferRef.h"
 #include "MLRT/Driver/DeviceContext/BinaryID.h"
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
 
@@ -205,17 +207,26 @@ AsyncRT_DeviceContext_createHostBuffer(DeviceBuffer **result, void **devicePtr,
   return errMsg;
 }
 
-MODULAR_EXPORT const char *
-AsyncRT_DeviceContext_wrapHostMemory(DeviceBuffer **result, void **devicePtr,
-                                     DeviceContext *ctx, void *hostPtr,
-                                     size_t len, size_t elemSize) {
+MODULAR_EXPORT const char *AsyncRT_DeviceContext_wrapHostMemory_v2(
+    DeviceBuffer **result, void **devicePtr, DeviceContext *ctx, void *hostPtr,
+    size_t len, size_t elemSize, uint32_t flags) {
   M_PROFILE_SPAN("AsyncRT_DeviceContext_wrapHostMemory", M_PROFILE_COLOR_GRAY);
-  const char *errMsg =
-      checkRef(result, ctx->wrapHostMemory(hostPtr, len * elemSize));
+  const char *errMsg = checkRef(
+      result, ctx->wrapHostMemory(hostPtr, len * elemSize,
+                                  static_cast<HostRegisterFlags>(flags)));
   if (errMsg == nullptr) {
     *devicePtr = (*result)->ptr();
   }
   return errMsg;
+}
+
+// Previously compiled Mojo callers pass no registration mode.
+MODULAR_EXPORT const char *
+AsyncRT_DeviceContext_wrapHostMemory(DeviceBuffer **result, void **devicePtr,
+                                     DeviceContext *ctx, void *hostPtr,
+                                     size_t len, size_t elemSize) {
+  return AsyncRT_DeviceContext_wrapHostMemory_v2(
+      result, devicePtr, ctx, hostPtr, len, elemSize, /*flags=*/0);
 }
 
 // TODO: Remove the V1 compatibility.
@@ -1225,12 +1236,51 @@ AsyncRT_DeviceGraphBuilder_addEmpty(DeviceGraphBuilder *builder,
   return nullptr;
 }
 
+// Rebuilds a tensor output over a non-owning alias of its device buffer, so
+// the graph keeps the output's address without holding its pool block. Any
+// other value is returned unchanged.
+static AnyAsyncValueRef borrowOutput(AnyAsyncValueRef output) {
+  if (!output.isValueAvailable())
+    return output;
+  bool isTensor = output.isType<MLRT::Tensor>();
+  if (!isTensor && !output.isType<MLRT::TensorBufferRef>())
+    return output;
+  MLRT::TensorBufferRef &ref = isTensor
+                                   ? output.get<MLRT::Tensor>().getBufferRef()
+                                   : output.get<MLRT::TensorBufferRef>();
+  AnyAsyncValueRef storage = ref.getMemStorageHandle();
+  if (!storage.isValueAvailable() || !storage.isType<DeviceBufferRef>())
+    return output;
+
+  const DeviceBufferRef &owner = storage.get<DeviceBufferRef>();
+  DeviceContext &ctx = owner->context();
+  DeviceBufferRef alias =
+      owner->isHost() ? ctx.createHostBufferOwning(
+                            owner->ptr(), owner->byteSize(), /*owning=*/false)
+                      : ctx.createBufferOwning(owner->ptr(), owner->byteSize(),
+                                               /*owning=*/false);
+  CPUDevice &cpuDevice = *CPUDevice::getCurrentCPUDeviceOrNull();
+  MLRT::TensorBufferRef aliasRef = MLRT::TensorBufferRef::create(
+      ref.getBuffer(), ref.getSize(),
+      AnyAsyncValueRef::createReady<DeviceBufferRef>(cpuDevice,
+                                                     std::move(alias)));
+  if (!isTensor)
+    return AnyAsyncValueRef::createReady<MLRT::TensorBufferRef>(
+        cpuDevice, std::move(aliasRef));
+  TensorSpec spec = output.get<MLRT::Tensor>().getSpec();
+  return AnyAsyncValueRef::createReady<MLRT::Tensor>(
+      cpuDevice, std::move(aliasRef), std::move(spec));
+}
+
+// A device graph's outputs alias memory the graph does not own: replay writes
+// the same addresses, but the blocks return to the graph memory pool once the
+// recording releases them, so other graphs that share the pool can reuse them.
 MODULAR_EXPORT void
 AsyncRT_DeviceGraphBuilder_addOutput(DeviceGraphBuilder *builder,
                                      AsyncRT::AsyncValue *output) {
   M_PROFILE_SPAN("AsyncRT_DeviceGraphBuilder_addOutput", M_PROFILE_COLOR_GRAY);
   // Adopt the reference the Mojo `AnyAsyncValueRef` surrendered net-zero.
-  builder->addOutput(AnyAsyncValueRef::take(output));
+  builder->addOutput(borrowOutput(AnyAsyncValueRef::take(output)));
 }
 
 // Returns the number of outputs registered on the device graph. Cannot fail.

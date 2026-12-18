@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Muse Spark's attention prologue and epilogue norms as graph ops.
+"""Muse Spark's attention prologue norm as graph ops.
 
 `kv_cache.qk_rms_norm_rope_split_store.ragged.paged`: of the `[q | k | v | ...]`
 projection, a weightless per-head qk-norm, a Q pre-scale, RoPE and the KV
@@ -20,11 +20,8 @@ store in one launch:
     k = rope(rms_norm(k))               -> key cache
     v                                   -> value cache
 
-`norm.head_rms_norm_sigmoid_gate`: `rms_norm(x) * sigmoid(gate)` per head,
-with the gate the projection's last columns.
-
-Both run `nn.head_rms_norm_rope` (the prologue below SM-count tokens runs a
-`rowwise` kernel) and match the unfused ops bit for bit.
+It runs `nn.head_rms_norm_rope` (below SM-count tokens, a `rowwise` kernel)
+and matches the unfused ops bit for bit.
 """
 
 from std.math import rsqrt
@@ -52,11 +49,9 @@ from nn._ragged_utils import get_batch_and_token_idx_from_row_offsets
 from nn.fused_qk_rope import rope_value
 from nn.head_rms_norm_rope import (
     HEAD_DIM,
-    GateArgs,
     In,
     Out,
     QkArgs,
-    head_norm_gate,
     qk_norm_rope_store,
 )
 from nn.kv_cache import generic_get_paged_cache
@@ -241,66 +236,6 @@ struct QKRMSNormRopeSplitStore:
                 Int64(k_cache._stride()),
                 epsilon,
                 q_scale.cast[dtype]().cast[DType.float32](),
-            ),
-            ctx,
-        )
-
-
-@extensibility.register("norm.head_rms_norm_sigmoid_gate")
-struct HeadRMSNormSigmoidGate:
-    """Registers the `norm.head_rms_norm_sigmoid_gate` graph op."""
-
-    @staticmethod
-    def execute[
-        n_heads: Int,
-    ](
-        output: Some[Output & Tensor],
-        x: Some[Input & Tensor],
-        qkvg: Some[Input & Tensor],
-        epsilon: Float32,
-        ctx: DeviceContext,
-    ) raises:
-        """Writes `rms_norm(x) * sigmoid(gate)` per 64-channel head, with the
-        gate the last `n_heads * 64` columns of `qkvg`.
-
-        Parameters:
-            n_heads: Heads in `x` (this device's).
-
-        Args:
-            output: `[tokens, n_heads * 64]`.
-            x: The attention output `[tokens, n_heads * 64]`.
-            qkvg: The `[q | k | v | gate]` projection.
-            epsilon: The norm's epsilon.
-            ctx: Device context.
-
-        Raises:
-            Error: If the launch fails.
-        """
-        comptime assert (
-            ctx.target.is_gpu()
-        ), "norm.head_rms_norm_sigmoid_gate is GPU only"
-        comptime width = n_heads * HEAD_DIM
-        comptime assert conforms_to(type_of(qkvg), TileTensorable)
-        comptime assert type_of(output).rank == 2
-        comptime assert type_of(x).rank == 2
-        comptime assert type_of(qkvg).rank == 2
-        comptime dtype = type_of(output).dtype
-        comptime assert type_of(x).dtype == dtype
-        comptime assert type_of(qkvg).dtype == dtype
-        comptime qkvg_width = type_of(qkvg)._shape_types[1].static_value
-        comptime assert qkvg_width >= width, "qkvg has no gate"
-        comptime assert dtype == DType.bfloat16
-        var qkvg_tt = qkvg.to_tile_tensor[dtype]()
-        head_norm_gate[n_heads](
-            GateArgs(
-                _in[dtype, DType.bfloat16](x),
-                _in[dtype, DType.bfloat16](qkvg).unsafe_offset(
-                    qkvg_width - width
-                ),
-                _out[dtype](output),
-                Int64(Int(qkvg_tt.layout.stride_coord()[0])),
-                Int64(x.shape()[0].value()),
-                epsilon,
             ),
             ctx,
         )

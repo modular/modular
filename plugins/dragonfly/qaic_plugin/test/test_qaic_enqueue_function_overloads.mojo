@@ -16,11 +16,8 @@ To run (requires QAIC hardware):
     mojo test_qaic_enqueue_function_overloads.mojo
 """
 
-from std.compile import compile_info
-from std.testing import TestSuite, assert_equal, assert_raises
+from std.testing import TestSuite, assert_equal
 from max.gpu.host import DeviceContext, DeviceBuffer, Dim
-from qaic_max._qaic_target_info import default_qaic_accelerator
-from max.gpu.host import DeviceExternalFunction
 
 from qaic_max import NPUExecutionConfiguration
 from qaic_max.host.qaic import (
@@ -28,9 +25,7 @@ from qaic_max.host.qaic import (
     qaic_split,
 )
 
-from qaic_std.target import (
-    AicJitEntryPointConfig,
-    AicJitPointerArray,
+from qaic_max.target import (
     npu_work_range,
 )
 
@@ -66,7 +61,7 @@ def double_kernel(
 def _make_sequential_dev_buf(
     ctx: DeviceContext, n: Int
 ) raises -> DeviceBuffer[.float32]:
-    """Allocate a device buffer initialised to [1, 2, ..., n]."""
+    """Allocates a device buffer initialised to [1, 2, ..., n]."""
     var host = List(
         length=n, fill_with=lambda (i: Int) -> Float32: Float32(i + 1)
     )
@@ -81,7 +76,7 @@ def _make_sequential_dev_buf(
 def _read_back(
     ctx: DeviceContext, dev: DeviceBuffer[.float32], n: Int
 ) raises -> List[Float32]:
-    """Copy device buffer to a host list."""
+    """Copies device buffer to a host list."""
     var host = List(length=n, fill=Float32(0))
     ctx.enqueue_copy(host, dev)
     ctx.synchronize()

@@ -35,7 +35,6 @@ from std.testing import TestSuite, assert_true, assert_almost_equal
 
 from qaic_max import DeviceContext  # extend DeviceContext
 
-from qaic_std.target import npu_work_range
 
 from qaic_test_utils import (
     alloc_sequential,

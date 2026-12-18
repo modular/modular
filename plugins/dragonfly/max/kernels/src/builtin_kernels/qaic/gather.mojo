@@ -15,7 +15,7 @@
 from extensibility import Loadable, Storable, Tensor
 from layout.coord import Coord, DynamicCoord
 from qaic_max._qaic_target_info import default_qaic_accelerator
-from qaic_std.target import (
+from qaic_max.target import (
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,

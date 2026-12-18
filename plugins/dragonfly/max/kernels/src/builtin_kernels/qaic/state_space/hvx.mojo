@@ -18,9 +18,9 @@ from std.sys import simd_width_of
 from std.sys.intrinsics import llvm_intrinsic
 
 from qaic_max._qaic_target_info import default_qaic_accelerator
-from qaic_std.target import dma_thread_id, num_hvx_threads
+from qaic_max.target import dma_thread_id, num_hvx_threads
 
-from ..utils import DMAOps
+from qaic_max.dma import DMAOps
 
 
 comptime F32_LANES: Int = simd_width_of[

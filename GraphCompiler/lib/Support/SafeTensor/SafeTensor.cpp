@@ -17,6 +17,7 @@
 #include "Support/Preprocessor.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/FileSystem.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Support/Process.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -25,8 +26,6 @@
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
-#include <memory>
-#include <mutex>
 #include <thread>
 #include <unistd.h>
 
@@ -465,33 +464,50 @@ SafeTensor::getTensorMemory(const TensorInfo &info) const {
 
 namespace {
 
-// One bounce buffer and the copy that last read from it. The read fills the
-// slot, the copy drains it, and the slot is reused once that copy completed.
-// Eight slots is enough copy depth for a device queue without pinning a
-// large working set.
-constexpr size_t kMaxBounceSlots = 8;
-constexpr size_t kMaxBounceChunkBytes = 8ULL << 20;
+// One bounce buffer and the copy that last read from it. Each reader owns one
+// slot: the read fills the slot, the copy drains it, and the next read waits
+// for that copy before overwriting the slot.
+constexpr size_t kMaxBounceSlots = 4;
+constexpr size_t kMaxBounceChunkBytes = 32ULL << 20;
+/// Device memory is allocated per contiguous segment of the checkpoint, capped
+/// here so a large shard becomes a sequence of ordinary allocations instead of
+/// one request no allocator serves. A tensor larger than the cap gets a
+/// segment of its own.
+constexpr size_t kMaxDeviceSegmentBytes = 128ULL << 20;
+/// The block alignment an O_DIRECT read needs for its offset and length.
+constexpr size_t kDirectAlign = 4096;
 
 struct BounceSlot {
   M::Driver::DeviceBufferRef buffer;
   M::Driver::DeviceEventRef copy;
-  std::mutex mutex;
+  /// The error this slot's reader stopped on, empty when it finished.
+  std::string failure;
 };
 
-/// One read request: `byteSize` bytes at `fileOffset`, into `slabOffset`.
+/// One read request: `byteSize` bytes at `fileOffset`, copied into `dst`.
 struct DeviceJob {
   size_t fileOffset;
-  size_t slabOffset;
+  char *dst;
   size_t byteSize;
 };
 
-/// A range of the checkpoint whose tensors are adjacent in the file, so one
-/// request can span the tensor boundaries inside it.
-struct DeviceRun {
-  size_t fileOffset;
-  size_t slabOffset;
-  size_t byteSize;
-};
+/// Opens `path` for reading, bypassing the page cache where the platform
+/// offers direct reads and the filesystem accepts them. The flag reports
+/// which path the handle took: a filesystem with no direct path (tmpfs, for
+/// one) refuses O_DIRECT at open, and the read keeps the page-cache path it
+/// always had.
+ErrorOr<std::pair<llvm::sys::fs::file_t, bool>>
+openForRead(const std::string &path) {
+#if MODULAR_LINUX
+  if (const int fd = ::open(path.c_str(), O_RDONLY | O_DIRECT); fd >= 0)
+    return std::make_pair(static_cast<llvm::sys::fs::file_t>(fd), true);
+#endif
+  auto fileOr = llvm::sys::fs::openNativeFileForRead(Twine(path));
+  if (!fileOr)
+    return Error(Twine("cannot open ") + path + ": " +
+                 toString(fileOr.takeError()));
+  return std::make_pair(*fileOr, false);
+}
 
 } // namespace
 
@@ -499,144 +515,163 @@ ErrorOrSuccess SafeTensor::loadTensorsOntoDevice() {
   if (tensorInfo.empty())
     return success();
 
-  // One slab holds the checkpoint in file order, so a run of adjacent tensors
-  // shares a copy and is one request, not one per tensor.
-  SmallVector<std::pair<size_t, const TensorInfo *>> ordered;
+  const std::string pathString = filePath.string();
+  uint64_t fileSize = 0;
+  if (std::error_code ec =
+          llvm::sys::fs::file_size(Twine(pathString), fileSize))
+    return Error(Twine("cannot size ") + pathString + ": " + ec.message());
+
+  // Tensors in file order, so adjacent ones share a segment and a copy.
+  SmallVector<const TensorInfo *> ordered;
   ordered.reserve(tensorInfo.size());
-  size_t slabBytes = 0;
-  for (const auto &[_name, info] : tensorInfo) {
-    ordered.emplace_back(info.offsets.first, &info);
-    slabBytes += info.getSizeInBytes();
-  }
-  std::sort(
-      ordered.begin(), ordered.end(),
-      [](const auto &lhs, const auto &rhs) { return lhs.first < rhs.first; });
+  for (const auto &[_name, info] : tensorInfo)
+    ordered.push_back(&info);
+  std::sort(ordered.begin(), ordered.end(),
+            [](const TensorInfo *lhs, const TensorInfo *rhs) {
+              return lhs->offsets.first < rhs->offsets.first;
+            });
 
-  auto slabOr = device->enqueueCreateBuffer(slabBytes);
-  if (slabOr.isError())
-    return slabOr.takeError();
-  M::Driver::DeviceBufferRef slab = slabOr.takeValue();
-
-  size_t slabCursor = 0;
-  SmallVector<DeviceRun> runs;
   const size_t dataRegionStart = kHeaderBinarySize + headerLength;
-  for (const auto &[fileOffset, info] : ordered) {
-    auto viewOr = slab->createSubBuffer(slabCursor, info->getSizeInBytes());
-    if (viewOr.isError())
-      return viewOr.takeError();
-    deviceTensors.try_emplace(fileOffset, viewOr.takeValue());
-
-    const size_t absoluteOffset = dataRegionStart + fileOffset;
-    if (!runs.empty() &&
-        runs.back().fileOffset + runs.back().byteSize == absoluteOffset)
-      runs.back().byteSize += info->getSizeInBytes();
-    else
-      runs.push_back({absoluteOffset, slabCursor, info->getSizeInBytes()});
-    slabCursor += info->getSizeInBytes();
+  struct SegmentPlan {
+    size_t fileOffset;
+    size_t byteSize;
+    size_t firstTensor;
+    size_t endTensor;
+  };
+  SmallVector<SegmentPlan> plans;
+  size_t largestSegment = 0;
+  for (const auto &[index, info] : llvm::enumerate(ordered)) {
+    const size_t tensorBytes = info->getSizeInBytes();
+    const size_t absoluteOffset = dataRegionStart + info->offsets.first;
+    if (plans.empty() ||
+        plans.back().fileOffset + plans.back().byteSize != absoluteOffset ||
+        plans.back().byteSize + tensorBytes > kMaxDeviceSegmentBytes)
+      plans.push_back({absoluteOffset, 0, index, index});
+    plans.back().endTensor = index + 1;
+    plans.back().byteSize += tensorBytes;
+    largestSegment = std::max(largestSegment, plans.back().byteSize);
   }
 
-  // A slot is sized by the largest request, so a checkpoint of small tensors
-  // pins small bounce buffers rather than the chunk cap.
-  size_t largestRun = 0;
-  for (const auto &run : runs)
-    largestRun = std::max(largestRun, run.byteSize);
-  const size_t chunkBytes = std::min(kMaxBounceChunkBytes, largestRun);
+  // Each slot holds one request, so a segment is cut into about one request
+  // per slot and a checkpoint of small tensors pins small bounce buffers
+  // rather than the chunk cap.
+  const size_t chunkBytes = std::clamp<size_t>(
+      largestSegment / kMaxBounceSlots, kDirectAlign, kMaxBounceChunkBytes);
 
   SmallVector<DeviceJob> jobs;
-  for (const auto &run : runs) {
-    if (run.byteSize == 0)
-      continue;
-    for (size_t done = 0; done < run.byteSize; done += chunkBytes)
-      jobs.push_back({run.fileOffset + done, run.slabOffset + done,
-                      std::min(chunkBytes, run.byteSize - done)});
-  }
-  // Heap slots: the per-slot mutex makes `BounceSlot` non-copyable.
-  const size_t slotCount = std::min(kMaxBounceSlots, jobs.size());
-  SmallVector<std::unique_ptr<BounceSlot>> slots;
-  slots.reserve(slotCount);
-  for (size_t i = 0; i < slotCount; ++i) {
-    auto bufferOr = device->createHostBuffer(chunkBytes);
+  // Jobs hold raw pointers into each segment, and deviceTensors may drop a
+  // view whose start offset repeats, so keep the allocations themselves alive
+  // until the copies have completed.
+  SmallVector<M::Driver::DeviceBufferRef> segments;
+  segments.reserve(plans.size());
+  for (const SegmentPlan &plan : plans) {
+    // A segment of only empty tensors still needs a parent for its views.
+    auto bufferOr =
+        device->enqueueCreateBuffer(std::max<size_t>(plan.byteSize, 1));
     if (bufferOr.isError())
       return bufferOr.takeError();
-    slots.push_back(std::make_unique<BounceSlot>());
-    slots.back()->buffer = bufferOr.takeValue();
+    segments.push_back(bufferOr.takeValue());
+    M::Driver::DeviceBufferRef &segment = segments.back();
+    size_t offset = 0;
+    for (size_t i = plan.firstTensor; i < plan.endTensor; ++i) {
+      const TensorInfo *info = ordered[i];
+      const size_t tensorBytes = info->getSizeInBytes();
+      auto viewOr = segment->createSubBuffer(offset, tensorBytes);
+      if (viewOr.isError())
+        return viewOr.takeError();
+      deviceTensors.try_emplace(info->offsets.first, viewOr.takeValue());
+      offset += tensorBytes;
+    }
+    char *base = static_cast<char *>(segment->ptr());
+    for (size_t done = 0; done < plan.byteSize; done += chunkBytes)
+      jobs.push_back({plan.fileOffset + done, base + done,
+                      std::min(chunkBytes, plan.byteSize - done)});
+  }
+  if (jobs.empty())
+    return success();
+
+  const size_t slotCount = std::min(kMaxBounceSlots, jobs.size());
+  SmallVector<BounceSlot> slots(slotCount);
+  // The slack holds the unaligned head and tail a direct read has to widen to,
+  // plus enough to align the base of a host buffer the backend did not.
+  const size_t slotBytes = chunkBytes + 3 * kDirectAlign;
+  for (BounceSlot &slot : slots) {
+    auto bufferOr = device->createHostBuffer(slotBytes);
+    if (bufferOr.isError())
+      return bufferOr.takeError();
+    slot.buffer = bufferOr.takeValue();
   }
 
-  std::atomic<size_t> nextJob{0};
-  std::string failure;
-  std::mutex failureMutex;
-  const size_t readers = slotCount;
+  auto openedOr = openForRead(pathString);
+  if (openedOr.isError())
+    return openedOr.takeError();
+  auto [fileDescriptor, direct] = openedOr.takeValue();
 
-  auto readJobs = [&]() {
-    auto fileOr =
-        llvm::sys::fs::openNativeFileForRead(Twine(filePath.string()));
-    if (!fileOr) {
-      std::lock_guard<std::mutex> guard(failureMutex);
-      failure = "cannot open " + filePath.string() + ": " +
-                toString(fileOr.takeError());
-      return;
-    }
-    llvm::sys::fs::file_t fileDescriptor = *fileOr;
-    while (true) {
-      const size_t index = nextJob.fetch_add(1);
-      if (index >= jobs.size() || !failure.empty())
-        break;
+  std::atomic<bool> failed{false};
+
+  auto readJobs = [&](size_t worker) {
+    BounceSlot &slot = slots[worker];
+    char *const base = reinterpret_cast<char *>(llvm::alignTo(
+        reinterpret_cast<uintptr_t>(slot.buffer->ptr()), kDirectAlign));
+    auto fail = [&](std::string message) {
+      slot.failure = std::move(message);
+      failed.store(true);
+    };
+    for (size_t index = worker; index < jobs.size() && !failed.load();
+         index += slotCount) {
       const DeviceJob &job = jobs[index];
-      BounceSlot &slot = *slots[index % slotCount];
-      // One reader per slot: the copy that last used it has to complete
-      // before its bytes are overwritten.
-      std::lock_guard<std::mutex> guard(slot.mutex);
-      std::string slotFailure;
       if (slot.copy) {
-        auto synced = slot.copy->synchronize();
-        if (synced)
-          slotFailure = synced.takeError().get();
-      }
-      if (slotFailure.empty()) {
-        auto read = llvm::sys::fs::readNativeFileSlice(
-            fileDescriptor,
-            llvm::MutableArrayRef<char>(static_cast<char *>(slot.buffer->ptr()),
-                                        job.byteSize),
-            job.fileOffset);
-        if (!read || *read != job.byteSize)
-          slotFailure = "short read of " + filePath.string();
-      }
-      if (slotFailure.empty()) {
-        auto dstOr = slab->createSubBuffer(job.slabOffset, job.byteSize);
-        if (dstOr.isError())
-          slotFailure = dstOr.takeError().get();
-        else {
-          auto copied = device->enqueueCopyToDevice(*dstOr.takeValue(),
-                                                    slot.buffer->ptr());
-          if (copied)
-            slotFailure = copied.takeError().get();
-          else {
-            auto eventOr = device->enqueueEvent();
-            if (eventOr.isError())
-              slotFailure = eventOr.takeError().get();
-            else
-              slot.copy = eventOr.takeValue();
-          }
+        if (auto synced = slot.copy->synchronize(); synced) {
+          fail(synced.takeError().get());
+          break;
         }
       }
-      if (!slotFailure.empty()) {
-        std::lock_guard<std::mutex> failureGuard(failureMutex);
-        failure = slotFailure;
+      size_t readOffset = job.fileOffset;
+      size_t readLength = job.byteSize;
+      if (direct) {
+        // O_DIRECT needs aligned offset and length: widen the request to the
+        // enclosing blocks and hand the copy the tensor's slice of the slot.
+        readOffset = llvm::alignDown(job.fileOffset, kDirectAlign);
+        const size_t alignedEnd =
+            llvm::alignTo(job.fileOffset + job.byteSize, kDirectAlign);
+        readLength = alignedEnd - readOffset;
       }
+      const size_t expectedRead =
+          std::min<size_t>(readLength, fileSize - readOffset);
+      const char *source = base + (job.fileOffset - readOffset);
+      auto read = llvm::sys::fs::readNativeFileSlice(
+          fileDescriptor, llvm::MutableArrayRef<char>(base, readLength),
+          readOffset);
+      if (!read || *read != expectedRead) {
+        fail("short read of " + pathString);
+        break;
+      }
+      auto copied = device->enqueueCopyToDevice(job.dst, source, job.byteSize);
+      if (copied) {
+        fail(copied.takeError().get());
+        break;
+      }
+      auto eventOr = device->enqueueEvent();
+      if (eventOr.isError()) {
+        fail(eventOr.takeError().get());
+        break;
+      }
+      slot.copy = eventOr.takeValue();
     }
-    llvm::sys::fs::closeFile(fileDescriptor);
   };
 
   SmallVector<std::thread> workers;
-  workers.reserve(readers);
-  for (size_t i = 0; i < readers; ++i)
-    workers.emplace_back(readJobs);
+  workers.reserve(slotCount);
+  for (size_t i = 0; i < slotCount; ++i)
+    workers.emplace_back(readJobs, i);
   for (auto &worker : workers)
     worker.join();
+  llvm::sys::fs::closeFile(fileDescriptor);
 
   auto synced = device->synchronize();
-  if (!failure.empty())
-    return Error(failure);
+  for (const BounceSlot &slot : slots)
+    if (!slot.failure.empty())
+      return Error(slot.failure);
   if (synced)
     return synced.takeError();
   return success();

@@ -37,8 +37,11 @@ from qaic_max.host.qaic import (
     QAicJitScalarArg,
     qaic_launch,
 )
-from qaic_max.target import NPU_ALL_THREADS
-from qaic_std.target import npu_core_idx, npu_thread_idx
+from qaic_max.target import (
+    NPU_ALL_THREADS,
+    npu_core_idx,
+    npu_thread_idx,
+)
 from std.sys import size_of
 
 from extensibility import (

@@ -33,7 +33,7 @@ from max.gpu.host import (
     _DeviceContextPtr,
     _DeviceFunctionPtr,
 )
-from qaic_std._qaic_dynload import _get_qaic_function
+from qaic_max._qaic_dynload import _get_qaic_function
 from max._driver.max_license.device_context_dispatch.device_context import (
     use_legacy_backend,
 )
@@ -43,6 +43,7 @@ from max._driver.max_license.device_context_dispatch.device_function import (
 from qaic_max.hal.execution_config import (
     ExecutionConfigForTarget,
 )
+from max._driver.max_license.hal.extensions.traits import extension
 from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
 from qaic_max.hal.launch import (
     QAicBuf,
@@ -55,25 +56,22 @@ from qaic_max.hal.extensions import (
     DragonflyArgKind,
     DragonflyDevice,
     DragonflyLaunch,
-    SupportsDragonflyDeviceV1,
 )
 from max._driver.max_license.device_context_dispatch.backend_selection import (
     HAL_DEVICE_CONTEXT,
 )
 
-from qaic_std.target import (
+from qaic_max.target import (
     AicJitEntryPointConfig,
     AicJitPointerArray,
     _NpuWrappedKernelType,
     _is_npu_target,
+    compile_info_npu,
 )
-from qaic_max.target import compile_info_npu
 from qaic_sdk.host.qaic_api_jit import (
     QAIC_DEV_BUF_ADDR_MODE_HSV32,
-    QAIC_DEV_BUF_ADDR_MODE_HSV39,
     QAIC_DEV_BUF_AUTO_MAP,
     QAIC_DEV_BUF_DEFERRED_MAP,
-    QAIC_DEV_BUF_RESIDENT_CMD,
     QAIC_DEV_BUF_RESIDENT_CMD_BUF,
     QAIC_DEV_BUF_RESIDENT_KEEP,
     QAicJitScalarArg,
@@ -81,9 +79,6 @@ from qaic_sdk.host.qaic_api_jit import (
 from qaic_sdk.host.qaic_runtime_types import (
     QAIC_BUFFER_TYPE_DEV_DDR,
     QAIC_BUFFER_TYPE_DEV_TCM,
-    QAIC_BUFFER_TYPE_HOST,
-    QAIC_BUFFER_TYPE_MAPPED,
-    QAIC_COPY_BIDIRECTIONAL,
     QAIC_COPY_FROM_DEVICE,
     QAIC_COPY_TO_DEVICE,
     QAIC_DEV_ATTR_DDR_MAX_BW_KBPS,
@@ -95,10 +90,7 @@ from qaic_sdk.host.qaic_runtime_types import (
     QAIC_DEV_ATTR_THREAD_BITMAP,
     QAIC_DEV_ATTR_TOTAL_DDR_KB,
     QAIC_DEV_ATTR_UDMA_MAX_BW_KBPS,
-    QAIC_DEV_BUF_IO_NONE,
-    QAIC_DEV_BUF_IO_READ,
     QAIC_DEV_BUF_IO_RW,
-    QAIC_DEV_BUF_IO_WRITE,
     QAicCommandBuffer,
     QAicComputeUnitBitMap,
     QAicContext,
@@ -124,7 +116,7 @@ def _require_legacy_device_context():
 
 @inline(.always)
 def qaic_context(ctx: DeviceContext) raises -> QAicContext:
-    """Get the underlying QAIC context from an abstract DeviceContext.
+    """Gets the underlying QAIC context from an abstract DeviceContext.
 
     Args:
         ctx: The DeviceContext to get the QAIC context from.
@@ -153,7 +145,7 @@ def qaic_context(ctx: DeviceContext) raises -> QAicContext:
 
 @inline(.always)
 def qaic_get_jit_device(ctx: DeviceContext) raises -> QAicDevice:
-    """Get the internal JIT device from a QAIC DeviceContext.
+    """Gets the internal JIT device from a QAIC DeviceContext.
 
     This function initializes the JIT device if not already created.
     The internal JIT device is used by `qaic_load_jit_function` and
@@ -208,7 +200,7 @@ def qaic_create_jit_device(
     sys_timeout_ms: UInt32,
     var device_name: String,
 ) raises -> QAicDevice:
-    """Create a QAIC JIT device for kernel execution.
+    """Creates a QAIC JIT device for kernel execution.
 
     Args:
         qaic_ctx: The QAicContext handle (from `qaic_context()`).
@@ -252,7 +244,7 @@ def qaic_create_jit_device(
 
 @inline(.always)
 def qaic_release_jit_device(device: QAicDevice) raises:
-    """Release a QAIC JIT device.
+    """Releases a QAIC JIT device.
 
     Args:
         device: The JIT device to release.
@@ -310,10 +302,8 @@ def _dragonfly_device[
 ](ctx: DeviceContext[target]) raises -> DragonflyDevice:
     var hal = ctx.unwrap_hal()
     comptime Ext = type_of(hal._context[].extensions())
-    comptime if conforms_to(Ext, SupportsDragonflyDeviceV1):
-        return rebind[DragonflyDevice](
-            hal._context[].extensions().dragonfly_device()
-        )
+    comptime if Ext.has[DragonflyDevice]():
+        return extension[DragonflyDevice](hal._context[].extensions())
     else:
         raise Error("QAIC JIT device attributes need the dragonfly HAL plugin")
 
@@ -344,7 +334,7 @@ def qaic_get_jit_device_attribute(
 
 @inline(.always)
 def qaic_create_jit_stream(device: QAicDevice) raises -> QAicStream:
-    """Create a QAIC JIT stream for command submission.
+    """Creates a QAIC JIT stream for command submission.
 
     Args:
         device: The JIT device to create the stream on.
@@ -373,7 +363,7 @@ def qaic_create_jit_stream(device: QAicDevice) raises -> QAicStream:
 
 @inline(.always)
 def qaic_release_jit_stream(stream: QAicStream) raises:
-    """Release a QAIC JIT stream.
+    """Releases a QAIC JIT stream.
 
     Args:
         stream: The JIT stream to release.
@@ -395,7 +385,7 @@ def qaic_release_jit_stream(stream: QAicStream) raises:
 def qaic_get_jit_buffer(
     ctx: DeviceContext, ptr: Pointer[NoneType, MutUnsafeAnyOrigin]
 ) raises -> Tuple[QAicBuf, UInt64, UInt64]:
-    """Get a JIT buffer from a fake device pointer.
+    """Gets a JIT buffer from a fake device pointer.
     Returns the JIT buffer and the offset at which the pointer was in the buffer.
 
     Under DC-compat the buffer is the device address of the root allocation
@@ -456,10 +446,18 @@ def qaic_async_host_copies() raises -> Bool:
 def qaic_split(
     buf: DeviceBuffer, numCores: Int
 ) raises -> List[QAicBufferDescriptor]:
-    """Split a buffer on multiple cores.
+    """Splits a buffer into one equal-sized chunk per core.
 
-    Create a descriptor list to split a buffer into `numCores` even chunks and
-    map each chunk to a core.
+    Args:
+        buf: The buffer to split.
+        numCores: The number of cores, which is also the number of chunks.
+
+    Returns:
+        One descriptor per core: descriptor `i` covers chunk `i` of `buf`.
+
+    Raises:
+        If the buffer's size is not a multiple of `numCores`, or if `buf` has
+        no underlying JIT buffer.
     """
     var l = List[QAicBufferDescriptor](capacity=numCores)
 
@@ -507,7 +505,7 @@ def qaic_allocate_jit_buffer(
     align: UInt32,
     compute_unit_bitmap: UInt64,
 ) raises -> QAicBuf:
-    """Allocate a QAIC JIT buffer.
+    """Allocates a QAIC JIT buffer.
 
     Args:
         ctx: The DeviceContext.
@@ -555,7 +553,7 @@ def qaic_allocate_jit_buffer(
 
 @inline(.always)
 def qaic_release_jit_buffer(ctx: DeviceContext, buffer: QAicBuf) raises:
-    """Release a QAIC JIT buffer.
+    """Releases a QAIC JIT buffer.
 
     Args:
         ctx: The DeviceContext.
@@ -580,7 +578,7 @@ def qaic_release_jit_buffer(ctx: DeviceContext, buffer: QAicBuf) raises:
 def qaic_create_jit_command_buffer(
     device: QAicDevice, compute_unit_bitmap: UInt64
 ) raises -> QAicCommandBuffer:
-    """Create a QAIC JIT command buffer for recording commands.
+    """Creates a QAIC JIT command buffer for recording commands.
 
     Args:
         device: The JIT device to create the command buffer on.
@@ -612,7 +610,7 @@ def qaic_create_jit_command_buffer(
 
 @inline(.always)
 def qaic_release_jit_command_buffer(cmd_buffer: QAicCommandBuffer) raises:
-    """Release a QAIC JIT command buffer.
+    """Releases a QAIC JIT command buffer.
 
     Args:
         cmd_buffer: The command buffer to release.
@@ -632,7 +630,7 @@ def qaic_release_jit_command_buffer(cmd_buffer: QAicCommandBuffer) raises:
 
 @inline(.always)
 def qaic_begin_jit_command_buffer(cmd_buffer: QAicCommandBuffer) raises:
-    """Begin recording commands into a QAIC JIT command buffer.
+    """Begins recording commands into a QAIC JIT command buffer.
 
     Args:
         cmd_buffer: The command buffer to begin recording.
@@ -652,7 +650,7 @@ def qaic_begin_jit_command_buffer(cmd_buffer: QAicCommandBuffer) raises:
 
 @inline(.always)
 def qaic_end_jit_command_buffer(cmd_buffer: QAicCommandBuffer) raises:
-    """End recording commands into a QAIC JIT command buffer.
+    """Ends recording commands into a QAIC JIT command buffer.
 
     Args:
         cmd_buffer: The command buffer to end recording.
@@ -680,7 +678,7 @@ def qaic_push_jit_buffer_descriptor(
     map_rule: UInt32 = QAIC_DEV_BUF_AUTO_MAP,
     addr_mode: UInt32 = QAIC_DEV_BUF_ADDR_MODE_HSV32,
 ) raises -> QAicDescriptorIndex:
-    """Push a buffer descriptor into a recording command buffer.
+    """Pushes a buffer descriptor into a recording command buffer.
 
     Returns the descriptor index used later when dispatching the recorded
     command buffer.
@@ -712,7 +710,7 @@ def qaic_push_jit_local_storage(
     data: Pointer[UInt8, MutUnsafeAnyOrigin],
     size: UInt32,
 ) raises -> QAicDescriptorIndex:
-    """Push an inline local-storage blob into a recording command buffer."""
+    """Pushes an inline local-storage blob into a recording command buffer."""
     var result: QAicDescriptorIndex = 0
     _checked(
         _get_qaic_function[
@@ -741,7 +739,7 @@ def qaic_dispatch_jit_command_buffer(
     arg_count: UInt32,
     thread_mask: QAicThreadBitmap = 0,
 ) raises:
-    """Dispatch a previously recorded command buffer using a loaded JIT function.
+    """Dispatches a previously recorded command buffer using a loaded JIT function.
 
     The kernel executable and function name are derived from `func`, so Mojo
     tests can reuse the same handle returned by `qaic_load_jit_function`.
@@ -772,7 +770,7 @@ def qaic_submit_and_wait_jit_command_buffers(
     cmd_buffers: Pointer[QAicCommandBuffer, MutUnsafeAnyOrigin],
     num_cmd_buffers: UInt32,
 ) raises:
-    """Submit one or more recorded command buffers and block for completion.
+    """Submits one or more recorded command buffers and blocks for completion.
 
     This helper creates and waits on an internal completion semaphore so tests
     can focus on command-buffer semantics without manual semaphore plumbing.
@@ -801,7 +799,7 @@ def qaic_load_jit_function(
     elf_size: UInt64,
     var user_name: String = "",
 ) raises -> QAicJitFunction:
-    """Load a JIT function from an ELF binary (compiled from Mojo).
+    """Loads a JIT function from an ELF binary (compiled from Mojo).
 
     This function loads a Hexagon ELF shared object (compiled using
     `compile_info[..., target=default_qaic_accelerator()]`) into the QAIC device
@@ -822,11 +820,9 @@ def qaic_load_jit_function(
 
     Example:
         ```mojo
-        from std.compile import compile_info
-        from qaic_max._qaic_target_info import default_qaic_accelerator
 
         # Compile kernel to ELF
-        var elf = compile_info[my_kernel, emission_kind="object", target=default_qaic_accelerator()]()
+        var elf = compile_info[my_kernel, emission_kind=.object, target=default_qaic_accelerator()]()
 
         # Load into device
         var func = qaic_load_jit_function(
@@ -875,7 +871,7 @@ def qaic_execute_jit_function(
     num_cores: UInt32,
     thread_mask: UInt32,
 ) raises:
-    """Execute a JIT function with the given buffer arguments.
+    """Executes a JIT function with the given buffer arguments.
 
     This function executes a Mojo-compiled kernel on the QAIC device
     using the JIT command buffer dispatch mechanism.
@@ -943,7 +939,7 @@ def qaic_execute_jit_function(
     num_cores: UInt32,
     thread_mask: UInt32,
 ) raises:
-    """Execute a JIT function with explicit per-core buffer descriptors.
+    """Executes a JIT function with explicit per-core buffer descriptors.
 
     Each NSP core receives its own buffer view (offset + length) into a shared
     DDR allocation.
@@ -1135,7 +1131,7 @@ def qaic_enqueue_jit_function_async(
 
 @inline(.always)
 def qaic_release_jit_function(func: QAicJitFunction) raises:
-    """Release a JIT function.
+    """Releases a JIT function.
 
     Args:
         func: The JIT function handle to release.
@@ -1162,7 +1158,7 @@ def qaic_copy_jit_buffer(
     direction: UInt32,
     offset: UInt64 = 0,
 ) raises:
-    """Copy data to/from a QAIC JIT buffer.
+    """Copies data to/from a QAIC JIT buffer.
 
     This function copies data between host memory and a device buffer.
     Use QAIC_COPY_TO_DEVICE to copy host data to the device buffer,
@@ -1230,7 +1226,7 @@ def qaic_map_jit_buffer(
     direction: UInt32,
     offset: UInt64 = 0,
 ) raises -> QAicBuf:
-    """Map a DDR buffer for host access.
+    """Maps a DDR buffer for host access.
 
     Creates a mapped buffer from a DDR device buffer. The mapped buffer
     can be used with `qaic_get_jit_buffer_host_info` to get a host-accessible
@@ -1275,7 +1271,7 @@ def qaic_map_jit_buffer(
 def qaic_get_jit_buffer_host_info(
     buffer: QAicBuf,
 ) raises -> Tuple[Pointer[UInt8, MutUnsafeAnyOrigin], UInt64]:
-    """Get host pointer and size from a mapped or host buffer.
+    """Gets host pointer and size from a mapped or host buffer.
 
     Returns the host-accessible memory address and size for a mapped
     buffer (created via `qaic_map_jit_buffer`) or a HOST type buffer.
@@ -1313,7 +1309,7 @@ def qaic_get_jit_buffer_host_info(
 def qaic_sync_jit_buffer(
     mapped_buffer: QAicBuf,
 ) raises:
-    """Synchronize a mapped buffer to/from device.
+    """Synchronizes a mapped buffer to/from device.
 
     This function flushes any pending memory transfers for a mapped buffer.
     Call this after writing to a mapped buffer (to sync data TO the device)
@@ -1353,7 +1349,7 @@ def qaic_enqueue_function(
     num_cores: UInt32,
     thread_mask: UInt32,
 ) raises:
-    """Execute a compiled QAIC function with explicit core/thread control.
+    """Executes a compiled QAIC function with explicit core/thread control.
 
     This is the QAIC equivalent of `ctx.enqueue_function()` but with
     QAIC-specific execution parameters instead of grid/block dimensions.

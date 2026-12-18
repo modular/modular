@@ -25,6 +25,7 @@ from max.nn.legacy import graph_groups
 from max.nn.legacy.graph_groups import (
     BatchContext,
     BlockDiffusionGraphInputs,
+    CollectiveRegions,
     ConvStates,
     DecoderGraphInputs,
     DecoderGraphScratch,
@@ -51,6 +52,7 @@ from max.nn.legacy.graph_groups import (
     VisionRows,
     VisionSegments,
     VisionSelfIndex,
+    Watermark,
 )
 from max.nn.legacy.transformer import logits_outputs
 from max.nn.outputs import ReturnHiddenStates
@@ -76,6 +78,7 @@ def _examples() -> list[GraphGroup[Any, Any]]:
         DecoderGraphScratch(buffers=(buf, buf)),
         StaticBuffers(table_weight=buf, table_scale=buf),
         EPPayload(atomic_counters=(t,), send_buf_ptrs=(buf,)),
+        CollectiveRegions(data=(buf, buf), signal=(buf, buf), tcm=(buf, buf)),
         logits,
         HiddenStates(last=(a, b)),
         StageBoundary(values=(a, b)),
@@ -97,6 +100,7 @@ def _examples() -> list[GraphGroup[Any, Any]]:
             pinned_bitmask=t, wait_payload=buf, device_bitmask_scratch=buf
         ),
         SpecDecodeOutputs(num_accepted=a, next_tokens=b, next_draft_tokens=a),
+        Watermark(keys=(t,), state=(buf,), rows=(t,), preset=(t,)),
     ]
 
 

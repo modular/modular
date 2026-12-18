@@ -1,6 +1,7 @@
 [
   "batch_context",
   "block_diffusion_inputs",
+  "collective_regions",
   "conv_states",
   "decoder_inputs",
   "decoder_outputs",
@@ -25,5 +26,6 @@
   "vision_row_index",
   "vision_rows",
   "vision_segments",
-  "vision_self_index"
+  "vision_self_index",
+  "watermark"
 ]

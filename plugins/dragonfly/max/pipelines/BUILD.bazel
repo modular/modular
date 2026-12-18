@@ -11,7 +11,7 @@ modular_py_library(
 
 # The MAX `pipelines` CLI (`generate` / `serve` / ...) wired for the QAIC
 # backend: the graph compiler resolves `--custom-extensions` QAIC kernels
-# against the QAIC mojo packages (`qaic_std`) instead of only the bundled base
+# against the QAIC mojo packages (`qaic_max`) instead of only the bundled base
 # packages.
 #
 #   ./bazelw run --config=local-ai100 \

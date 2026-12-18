@@ -1522,42 +1522,84 @@ LogicalResult MutableStoreSliceOp::verify() {
 // AllReduceSumOp
 //===----------------------------------------------------------------------===//
 
-LogicalResult AllReduceSumOp::verify() {
-  auto inputs = getInputs();
+// Shared by AllReduceSumOp and PureAllReduceSumOp.
+static LogicalResult verifyAllReduceInputs(auto op) {
+  auto inputs = op.getInputs();
   if (inputs.empty())
-    return emitError("allreduce requires at least one input");
+    return op.emitError("allreduce requires at least one input");
 
   // Zero (the attribute default) means all devices form one group.
   int64_t ngpus = inputs.size();
-  int64_t groupSize = getGroupSizeAttr().getInt();
+  int64_t groupSize = op.getGroupSizeAttr().getInt();
   if (groupSize < 0)
-    return emitError("group_size must be non-negative");
+    return op.emitError("group_size must be non-negative");
   if (groupSize == 0)
     groupSize = ngpus;
   if (ngpus % groupSize != 0)
-    return emitError(llvm::formatv(
+    return op.emitError(llvm::formatv(
         "group_size must evenly divide the number of inputs ({0}), but got {1}",
         ngpus, groupSize));
 
   // Groups may differ in shape (e.g. per-DP-replica row counts). Inputs
   // differ in device (one per GPU), so AllTypesMatch can't be used.
-  // Output-input type matching and signal buffer count are TableGen traits.
-  auto firstInputType = getInputTensor(0).getType();
+  // Output-input type matching (and, on AllReduceSumOp, the signal buffer
+  // count) are TableGen traits.
+  auto firstInputType = op.getInputTensor(0).getType();
   for (size_t i = 1; i < inputs.size(); ++i) {
-    auto inputType = getInputTensor(i).getType();
+    auto inputType = op.getInputTensor(i).getType();
     if (inputType.getElementType() != firstInputType.getElementType())
-      return emitError("all inputs must have the same element type");
+      return op.emitError("all inputs must have the same element type");
   }
   for (int64_t groupStart = 0; groupStart < ngpus; groupStart += groupSize) {
-    auto groupInputType = getInputTensor(groupStart).getType();
+    auto groupInputType = op.getInputTensor(groupStart).getType();
     for (int64_t i = groupStart + 1, e = groupStart + groupSize; i < e; ++i) {
-      auto inputType = getInputTensor(i).getType();
+      auto inputType = op.getInputTensor(i).getType();
       if (inputType.getShape() != groupInputType.getShape())
-        return emitError(
+        return op.emitError(
             "all inputs in each allreduce group must have the same shape");
     }
   }
 
+  return success();
+}
+
+LogicalResult AllReduceSumOp::verify() { return verifyAllReduceInputs(*this); }
+
+//===----------------------------------------------------------------------===//
+// PureAllReduceSumOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult PureAllReduceSumOp::verify() {
+  return verifyAllReduceInputs(*this);
+}
+
+//===----------------------------------------------------------------------===//
+// SignalBuffersCreateOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult SignalBuffersCreateOp::verify() {
+  auto buffers = getBuffers();
+  if (buffers.empty())
+    return emitOpError("must create at least one signal buffer");
+
+  llvm::SmallDenseSet<DeviceRefAttr> devices;
+  for (Value buffer : buffers) {
+    TensorType type = castFromTensorLike(buffer.getType());
+    std::optional<int64_t> size = type.getNumElements();
+    if (type.getDtype() != DType::ui8 || type.getRank() != 1 || !size)
+      return emitOpError("signal buffers must be static rank-1 ui8 buffers");
+    // Initialization writes the Lamport region at a fixed offset.
+    if (*size != kNumBytes)
+      return emitOpError() << "signal buffers must be " << kNumBytes
+                           << " bytes, but got " << *size;
+
+    DeviceRefAttr device = type.getDeviceRef();
+    if (!device)
+      return emitOpError("signal buffers must be on a known device");
+    if (!devices.insert(device).second)
+      return emitOpError() << "creates more than one signal buffer on "
+                           << device;
+  }
   return success();
 }
 
@@ -2461,6 +2503,26 @@ LogicalResult DistributedBroadcastOp::verify() {
           "all outputs must have the same element type as the input");
   }
 
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// BundledAllReduceAddRMSNormQuantFP8Op
+//===----------------------------------------------------------------------===//
+
+LogicalResult Composite::BundledAllReduceAddRMSNormQuantFP8Op::verify() {
+  auto outputType = cast<TensorType>(getOutput().getType());
+  if (failed(verifyPeerRank(getOperation(), getPeerRank(), getSignalBuffers(),
+                            outputType.getDeviceRef())))
+    return failure();
+  if (std::optional<int64_t> peerRank = getPeerRank()) {
+    auto peerType = cast<TensorType>(getInputs()[*peerRank].getType());
+    if (outputType.getShape() != peerType.getShape())
+      return emitOpError(llvm::formatv(
+          "the output must have the same shape as input {0}, this device's "
+          "own input",
+          *peerRank));
+  }
   return success();
 }
 

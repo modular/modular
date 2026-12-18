@@ -928,7 +928,7 @@ class StructuredOutputHelper:
         context_batch: list[TextGenerationContextType],
         accepted_draft_tokens: npt.NDArray[np.int64],
         num_accepted: npt.NDArray[np.int64],
-        bonus_tokens: npt.NDArray[np.int64],
+        bonus_tokens: npt.NDArray[np.int32],
         next_draft_tokens: npt.NDArray[np.int64],
         bitmask_out: npt.NDArray[np.int32],
         output_context_batch: list[TextGenerationContextType] | None = None,

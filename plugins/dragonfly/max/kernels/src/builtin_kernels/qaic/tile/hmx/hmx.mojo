@@ -14,9 +14,9 @@
 
 from layout import ImmTileTensor, MutTileTensor, row_major
 from layout.layout import TensorLayout
-from qaic_std import hmx as isa
-from qaic_std.hmx import HMX_FLOAT_BIAS_ALIGNMENT, HMX_FLOAT_BIAS_WORDS
-from qaic_std.target import is_aic200
+from qaic_max import hmx as isa
+from qaic_max.hmx import HMX_FLOAT_BIAS_ALIGNMENT, HMX_FLOAT_BIAS_WORDS
+from qaic_max.target import is_aic200
 
 from ..crouton_layout import (
     CROUTON_DEPTH,

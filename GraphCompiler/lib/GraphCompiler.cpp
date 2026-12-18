@@ -312,6 +312,17 @@ void M::MO::buildMoPipeline(mlir::OpPassManager &pm,
 
   pm.addPass(MO::createElideRedundantMutableOps());
 
+  // A decomposed composite must compute as its kernel does. The rest of the
+  // graph already had its fast-math runs, so this one keeps to exact folds.
+  pm.addPass(MO::createDecomposeComposites());
+  SymbolicOptimizationOptions decomposedSymbolicOptimizationOpts =
+      symbolicOptimizationOpts;
+  decomposedSymbolicOptimizationOpts.symbolicFfastMath = false;
+  pm.addPass(
+      MO::createSymbolicOptimization(decomposedSymbolicOptimizationOpts));
+  pm.addNestedPass<GraphOp>(mlir::createCanonicalizerPass());
+  pm.addNestedPass<GraphOp>(mlir::createCSEPass());
+
   pm.addPass(MO::createHoistParameterExpressions());
   pm.addNestedPass<GraphOp>(mlir::createCanonicalizerPass());
   pm.addPass(MO::createRemoveUnusedOps());
@@ -332,13 +343,13 @@ void M::MO::buildMapPipeline(mlir::OpPassManager &pm) {
       MAP::createReductionCommonSubexpressionElimination());
 
   // An unfused reshape or contiguous slice would otherwise run as a copy
-  // kernel. Raise both back to views, which MGP lowers without a copy, before
-  // outlining commits to MAP.
+  // kernel. Raise both back to views before outlining commits to MAP.
   pm.addNestedPass<GraphOp>(MAP::createRaiseBackContiguousViews());
 
   pm.addPass(MAP::createOutlineStructuredKernelBodies());
   // Every kernel is a `map.iter.opaque` now, so a raised view can fuse into any
-  // kernel that reads it, not just one with a prologue.
+  // kernel that reads it, not just one with a prologue. Every `mogg.slice`
+  // fuses here: only kernels read one.
   pm.addNestedPass<GraphOp>(MAP::createFuseContiguousViews());
   // Uniques `map.iter.opaque` inputs and captures, and drops the inputs and
   // views nothing reads, so the lowered kernel's parameter list is minimal.
@@ -562,11 +573,9 @@ static void gcPipelineImpl(mlir::OpPassManager &pm,
   buildStage([&](auto &p) { buildMoPipeline(p, moOpts); }, "mo-pre-map");
 
   // Stable-tensor marking must see MO ops, so it runs as the last MO-level
-  // pass before the dialect is lowered away. Composites decompose just before
-  // it, once the patterns that fuse them have run.
+  // pass before the dialect is lowered away.
   buildStage(
       [&](auto &p) {
-        p.addPass(MO::createDecomposeComposites());
         p.addPass(MO::createMarkStableTensorsPass());
         p.addPass(MO::createMOToMAP());
       },

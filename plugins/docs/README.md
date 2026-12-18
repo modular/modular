@@ -45,7 +45,7 @@ each term to its names in the code.
 | Layout hooks                 | `LayoutPluginHooks`                                                       | `max/kernels/src/layout/_plugin/_trait.mojo`                |
 | Driver hooks                 | The driver members of `MaxPluginHooks`, such as `enqueue` and `ArgPacker` | `max/mojo/max/_plugin/_trait.mojo`                          |
 | Target                       | `TargetAcceleratorCollection`, `GPUInfo`, `#kgen.target`                  | `targets.mojo` in a plugin                                  |
-| Compiler plugin              | Codegen backend plugin, the `M_KGEN_*` entry points                       | `KGEN/` in a plugin                                         |
+| Compiler plugin              | Codegen backend plugin, the `M_KGEN_*` entry points                       | `Mojo/` in a plugin                                         |
 | MAX driver                   | HAL: the Mojo `hal/` package and the `M_driver_*` C interface             | `max/mojo/max/_driver/max_license/hal/`, `SDK/include/HAL/` |
 | `DeviceContext` compat layer | DCC, `HAL_DEVICE_CONTEXT`, `use_legacy_backend()`                         | `max/mojo/max/_driver/max_license/device_context_dispatch/` |
 | Driver plugin                | A shared library that exports the `M_driver_*` functions                  | `Target/lib/` in a plugin and in the monorepo               |

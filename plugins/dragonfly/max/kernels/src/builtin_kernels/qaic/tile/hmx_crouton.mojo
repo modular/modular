@@ -33,8 +33,8 @@ from std.utils.coord import ComptimeInt, Coord
 
 from layout import TensorLayout, TileTensor, col_major, row_major
 from layout.layout import Layout
-from qaic_std.hmx import QAicHMXDims, hmx_crouton_dims_from_flat
-from qaic_std.target import num_hvx_threads
+from qaic_max.hmx import QAicHMXDims, hmx_crouton_dims_from_flat
+from qaic_max.target import num_hvx_threads
 
 from .crouton_convert import from_crouton, to_crouton
 from .crouton_layout import (

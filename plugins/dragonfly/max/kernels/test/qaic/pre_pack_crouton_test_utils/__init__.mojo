@@ -22,20 +22,21 @@ when the legacy BLIS backend they used to live beside was removed.
 
 from std.math import ceildiv, align_up
 from std.memory import AddressSpace
-from qaic_std.target import (
+from qaic_max.target import (
     hmx_thread_id,
     npu_core_idx,
     npu_thread_idx,
 )
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     QShim2DUdmaDescAttrs,
     QShimUdmaDescCommonAttrs,
     qshim_2d_udma_submit,
     qshim_get_base_vtcm_addr,
     qshim_linear_udma_submit,
     qshim_udma_wait,
+    to_aic_jit_ptr,
 )
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     QAicHMXDims,
     hmx_sync_hvx_and_dma_threads,
     hmx_sync_hvx_and_hmx_threads,
@@ -84,8 +85,8 @@ def _hmx_dma_submit_2d(
     var status: UInt32 = 0
     return qshim_2d_udma_submit(
         tid,
-        src,
-        dst,
+        to_aic_jit_ptr(src),
+        to_aic_jit_ptr(dst),
         Pointer(to=attrs),
         True,
         Pointer(to=status),
@@ -133,9 +134,9 @@ def _hmx_dma_submit_2d_safe(
             _ = qshim_udma_wait(h)
         h = qshim_linear_udma_submit(
             tid,
-            src.unsafe_offset(Int(src_stride_bytes) * r),
+            to_aic_jit_ptr(src.unsafe_offset(Int(src_stride_bytes) * r)),
             width_bytes,
-            dst.unsafe_offset(Int(dst_stride_bytes) * r),
+            to_aic_jit_ptr(dst.unsafe_offset(Int(dst_stride_bytes) * r)),
             Pointer(to=attrs),
             True,
             Pointer(to=status),
@@ -250,9 +251,9 @@ def pre_pack_crouton_b_npu_kernel[
             var status: UInt32 = 0
             var h = qshim_linear_udma_submit(
                 thread_id,
-                Bc_crouton_stage,
+                to_aic_jit_ptr(Bc_crouton_stage),
                 valid_bytes,
-                dst_addr,
+                to_aic_jit_ptr(dst_addr),
                 Pointer(to=attrs),
                 True,
                 Pointer(to=status),
@@ -381,9 +382,9 @@ def pre_pack_crouton_b_transposed_npu_kernel[
             var status: UInt32 = 0
             var h = qshim_linear_udma_submit(
                 thread_id,
-                Bc_crouton_stage,
+                to_aic_jit_ptr(Bc_crouton_stage),
                 valid_bytes,
-                dst_addr,
+                to_aic_jit_ptr(dst_addr),
                 Pointer(to=attrs),
                 True,
                 Pointer(to=status),

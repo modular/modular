@@ -79,7 +79,7 @@ comptime POISON_HUGE = 0x7F7F
 comptime POISON_LARGE = 0x5F80
 comptime POISON_ZERO = 0x0000
 
-comptime SMEM_FILL_BYTES = B200.shared_memory_per_multiprocessor - 1024
+comptime SMEM_FILL_BYTES = B200.gpu_info().shared_memory_per_multiprocessor - 1024
 
 
 def padded_lut_cols(cols: Int) -> Int:

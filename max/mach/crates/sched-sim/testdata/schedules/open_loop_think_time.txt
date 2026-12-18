@@ -1,0 +1,98 @@
+# open_loop_think_time
+# gemma-4-31B-it dp1: 3 sessions of 3 turns (1,000, 1,400 and 1,800 in, 20 out), each turn 0.1 s after the last reply
+
+## closed loop, trace delays
+
+   step    t_ms  dur_ms  kind        pf/dec  in_tok hit_tok out_tok queued  run done
+      1     0.0   148.2  prefill        3/0    3000       0       3      0    3    0
+   2-19   148.2    12.2  decode x18     0/3       3       0       3      0    3    0
+     20   367.5    12.2  decode         0/3       3       0       3      0    3    3
+     21   479.7    80.6  prefill        3/0    1512    2688       3      0    3    0
+  22-39   560.3    12.2  decode x18     0/3       3       0       3      0    3    0
+     40   779.9    12.2  decode         0/3       3       0       3      0    3    3
+     41   892.1    83.5  prefill        3/0    1560    3840       3      0    3    0
+  42-59   975.5    12.2  decode x18     0/3       3       0       3      0    3    0
+     60  1195.4    12.2  decode         0/3       3       0       3      0    3    3
+
+## rate 4/s, exponential think time, mean 0.5 s
+
+   step    t_ms  dur_ms  kind        pf/dec  in_tok hit_tok out_tok queued  run done
+      1   118.5    54.7  prefill        1/0    1000       0       1      0    1    0
+      2   173.3    54.7  prefill        1/0    1000       0       1      0    2    0
+    3-8   228.0    12.0  decode x6      0/2       2       0       2      0    2    0
+      9   299.8    54.7  prefill        1/0    1000       0       1      0    3    0
+  10-21   354.5    12.2  decode x12     0/3       3       0       3      0    3    0
+     22   500.7    12.2  decode         0/3       3       0       3      0    3    2
+  23-27   512.9    11.7  decode x5      0/1       1       0       1      0    1    0
+     28   571.6    11.7  decode         0/1       1       0       1      0    1    1
+     29   815.4    32.2  prefill        1/0     504     896       1      0    1    0
+  30-47   847.6    11.8  decode x18     0/1       1       0       1      0    1    0
+     48  1059.1    11.8  decode         0/1       1       0       1      0    1    1
+     49  1347.4    33.2  prefill        1/0     520    1280       1      0    1    0
+     50  1380.5    32.2  prefill        1/0     504     896       1      0    2    0
+  51-68  1412.7    12.0  decode x18     0/2       2       0       2      0    2    0
+     69  1628.3    12.0  decode         0/2       2       0       2      0    2    2
+     70  1753.9    32.2  prefill        1/0     504     896       1      0    1    0
+  71-88  1786.1    11.8  decode x18     0/1       1       0       1      0    1    0
+     89  1997.6    11.8  decode         0/1       1       0       1      0    1    1
+     90  2045.8    33.2  prefill        1/0     520    1280       1      0    1    0
+ 91-108  2078.9    11.8  decode x18     0/1       1       0       1      0    1    0
+    109  2290.5    11.8  decode         0/1       1       0       1      0    1    1
+    110  2777.6    33.2  prefill        1/0     520    1280       1      0    1    0
+111-128  2810.7    11.8  decode x18     0/1       1       0       1      0    1    0
+    129  3022.3    11.8  decode         0/1       1       0       1      0    1    1
+
+## rate 4/s, log-normal think time, median 0.5 s, sigma 1
+
+   step    t_ms  dur_ms  kind        pf/dec  in_tok hit_tok out_tok queued  run done
+      1   118.5    54.7  prefill        1/0    1000       0       1      0    1    0
+      2   173.3    54.7  prefill        1/0    1000       0       1      0    2    0
+    3-8   228.0    12.0  decode x6      0/2       2       0       2      0    2    0
+      9   299.8    54.7  prefill        1/0    1000       0       1      0    3    0
+  10-21   354.5    12.2  decode x12     0/3       3       0       3      0    3    0
+     22   500.7    12.2  decode         0/3       3       0       3      0    3    2
+  23-27   512.9    11.7  decode x5      0/1       1       0       1      0    1    0
+     28   571.6    11.7  decode         0/1       1       0       1      0    1    1
+     29   623.1    32.2  prefill        1/0     504     896       1      0    1    0
+  30-47   655.3    11.8  decode x18     0/1       1       0       1      0    1    0
+     48   866.8    11.8  decode         0/1       1       0       1      0    1    1
+     49  1743.8    33.2  prefill        1/0     520    1280       1      0    1    0
+  50-59  1777.0    11.8  decode x10     0/1       1       0       1      0    1    0
+     60  1894.5    32.2  prefill        1/0     504     896       1      0    2    0
+  61-68  1926.7    12.0  decode x8      0/2       2       0       2      0    2    0
+     69  2022.6    12.0  decode         0/2       2       0       2      0    2    1
+  70-78  2034.5    11.8  decode x9      0/1       1       0       1      0    1    0
+     79  2140.3    11.8  decode         0/1       1       0       1      0    1    1
+     80  3372.3    33.2  prefill        1/0     520    1280       1      0    1    0
+  81-98  3405.5    11.8  decode x18     0/1       1       0       1      0    1    0
+     99  3617.1    11.8  decode         0/1       1       0       1      0    1    1
+    100  3628.8    32.2  prefill        1/0     504     896       1      0    1    0
+101-118  3661.0    11.8  decode x18     0/1       1       0       1      0    1    0
+    119  3872.5    11.8  decode         0/1       1       0       1      0    1    1
+    120  5644.9    33.2  prefill        1/0     520    1280       1      0    1    0
+121-138  5678.1    11.8  decode x18     0/1       1       0       1      0    1    0
+    139  5889.7    11.8  decode         0/1       1       0       1      0    1    1
+
+## totals
+
+steps pf_steps  in_tok hit_tok out_tok  queue_mean queue_max  ttft_mean ttft_max  tpot_mean  e2e_mean e2e_max  end_ms  flags
+   60        3    6243    6528     180           0         0        104      148       12.2       336     380    1210  closed loop, trace delays
+  129        9    6243    6528     180        4.97      34.0       45.0     88.7       13.1       293     394    3030  rate 4/s, exponential think time, mean 0.5 s
+  139        9    6243    6528     180        5.35      34.0       45.4     88.7       13.0       293     394    5900  rate 4/s, log-normal think time, median 0.5 s, sigma 1
+
+step: the step's number, or a range of consecutive steps that ran the same rows (xN in kind).
+t_ms: when the (first) step started. dur_ms: how long it ran (the mean over a folded range).
+kind: prefill, decode, or mixed (prompt and decode rows in one step). pf/dec: prompt rows /
+decode rows. in_tok: tokens computed, the prompt tokens and one a decode row. hit_tok: prompt
+tokens the prefix cache held for requests scheduled for the first time. out_tok: output tokens
+delivered. queued: requests waiting for their first step. run: requests running. done: requests
+finished.
+bs/replica, in_toks/replica, stall_ms/replica (DP only): each replica's rows, in_tok, and time
+stalled, idle on the slowest replica to end the step, replica 0 first.
+totals: pf_steps are steps with prompt tokens; queue (arrival to first step), ttft, tpot and e2e
+(arrival to last token) in ms over the requests; end_ms is when the last step finished. pf_stall_ms, dec_stall_ms (DP only):
+replica stalls summed over steps with prompt tokens and over decode-only steps; pf_stall%,
+dec_stall%: those over the same steps' replica time (step time times replicas). A `!` line
+reports KV preemptions. peer copies: the batches of prefix pages copied from a peer replica, one
+per destination device a step, the MiB they moved, and the mean time from a batch's submit to
+its completion.

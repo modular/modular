@@ -223,6 +223,7 @@ modular_py_test(
     ],
     # The interpreter imports these ops lazily.
     ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    shard_count = 4,
     deps = [
         ":block_proposal_fixtures",
         ":fixture",
@@ -380,6 +381,7 @@ _FUSED_GRAPH_DEPS = [
     "//max/python/max/graph",
     "//max/python/max/mlir",
     "//max/python/max/nn",
+    "//max/python/max/pipelines/architectures",
     "//max/python/max/pipelines/architectures/dspine_modulev3",
     "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
     "//max/python/max/pipelines/lib",
@@ -429,6 +431,7 @@ modular_py_test(
     # The interpreter imports these ops lazily.
     ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
     precompile_mefs = True,
+    precompile_shards = 2,
     tags = ["gpu"],
     deps = _FUSED_GRAPH_DEPS,
 )

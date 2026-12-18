@@ -18,6 +18,7 @@ from std.sys._assembly import inlined_assembly
 from std.sys.info import CompilationTarget
 
 from max.gpu.globals import WARP_SIZE
+from max.gpu.primitives.grid_controls import _GridDependencyPluginHookFnType
 from max.gpu.memory.memory import (
     _AsyncCopyGroupPluginHookFnType,
     _AsyncCopyWaitGroupPluginHookFnType,
@@ -77,6 +78,28 @@ def _async_copy_wait_all():
     llvm_intrinsic["llvm.nvvm.cp.async.wait.all", NoneType]()
 
 
+@inline(.always)
+def _launch_dependent_grids():
+    comptime kind_attr = __mlir_attr.`#nvvm.grid_dep_action<launch_dependents>`
+    __mlir_op.`nvvm.griddepcontrol`[kind=kind_attr, _type=None]()
+
+
+@inline(.never)
+def _wait_on_dependent_grids():
+    """Issues `griddepcontrol.wait` from a function `ptxas` does not inline.
+
+    `ptxas` treats `ld.global.nc` data as invariant, so it schedules those
+    loads (`LDG.E.CONSTANT`) above an inlined `griddepcontrol.wait`
+    (`ACQBULK`), where they read what the predecessor grid has not written yet.
+    A CTA barrier or a fence after the wait does not reliably stop that.
+    `ptxas` does not move them above a call, so the loads on a path through
+    this call stay below the wait. That is observed `ptxas` behaviour, not a
+    documented guarantee; `test_pdl_wait_sass.mojo` checks it in the SASS.
+    """
+    comptime kind_attr = __mlir_attr.`#nvvm.grid_dep_action<wait>`
+    __mlir_op.`nvvm.griddepcontrol`[kind=kind_attr, _type=None]()
+
+
 # TODO (#24457): support shuffles with width != 32
 comptime _WIDTH_MASK = WARP_SIZE - 1
 
@@ -115,6 +138,16 @@ struct CudaMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
 
     comptime barrier_fn: OptionalReg[_BarrierPluginHookFnType] = _barrier
     comptime syncwarp_fn: OptionalReg[_SyncwarpPluginHookFnType] = _syncwarp
+    comptime launch_dependent_grids_fn: OptionalReg[
+        _GridDependencyPluginHookFnType
+    ] = (
+        _launch_dependent_grids if _supports_pdl[Self.hooks_target]() else None
+    )
+    comptime wait_on_dependent_grids_fn: OptionalReg[
+        _GridDependencyPluginHookFnType
+    ] = (
+        _wait_on_dependent_grids if _supports_pdl[Self.hooks_target]() else None
+    )
     comptime async_copy_commit_group_fn: OptionalReg[
         _AsyncCopyGroupPluginHookFnType
     ] = _async_copy_commit_group
@@ -294,8 +327,8 @@ struct CudaMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
 def _supports_cluster_launch[target: CompilationTarget]() -> Bool:
     """Returns whether a target can launch thread block clusters.
 
-    True on sm_90, sm_100, sm_101, sm_103 and sm_110, with or without the `a`
-    suffix.
+    True on sm_90, sm_100, sm_101, sm_103, sm_107 and sm_110, with or without
+    the `a` suffix.
 
     sm_120 and sm_121 can launch clusters but have no multicast, which cluster
     kernels rely on, so they are left out.
@@ -311,3 +344,17 @@ def _supports_cluster_launch[target: CompilationTarget]() -> Bool:
         or target._has_blackwell_tcgen05()
         or target._is_sm_110x()
     )
+
+
+def _supports_pdl[target: CompilationTarget]() -> Bool:
+    """Returns whether a target supports programmatic dependent launch (PDL).
+
+    True on sm_90 and newer.
+
+    Parameters:
+        target: The compilation target to check.
+
+    Returns:
+        True if `target` supports PDL.
+    """
+    return target._is_sm_9x_or_newer()

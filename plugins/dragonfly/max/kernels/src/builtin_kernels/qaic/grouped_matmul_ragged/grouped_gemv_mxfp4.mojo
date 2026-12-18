@@ -50,11 +50,11 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_get_vtcm_size,
 )
-from qaic_std.vtcm import VTCMAllocator
-from qaic_std.target import (
+from qaic_max.vtcm import VTCMAllocator
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     is_aic200,
     npu_core_idx,
@@ -91,15 +91,14 @@ from ..mxfp6 import (
     swizzle_fp16_scales,
     wide_chunk_scales,
 )
-from qaic_std.sync import sync_hvx_threads
+from qaic_max.sync import sync_hvx_threads
 from ..utils import (
-    DMAOps,
     DRAGONFLY_VTCM_BYTES,
-    UINT16_MAX_U32,
     extract_word,
     fmac_sf_hf,
     splat_word_hf,
 )
+from qaic_max.dma import DMAOps, UINT16_MAX_U32
 from .grouped_gemv_mxfp6 import GROUPED_GEMV_SMALL_ROWS_MAX
 
 # Chunk stride of this grid (2176 bytes: 2048 packed-E2M1 + 128 scale), the

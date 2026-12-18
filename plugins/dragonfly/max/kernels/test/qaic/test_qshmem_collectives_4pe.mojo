@@ -47,7 +47,6 @@ claims all four devices for the duration.
 """
 
 from std.ffi import c_int, external_call
-from std.memory import alloc
 from std.sys.defines import get_defined_int
 from std.testing import assert_equal
 

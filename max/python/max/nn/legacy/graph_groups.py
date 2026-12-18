@@ -28,12 +28,13 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 from max.graph import BufferType, TensorType, TensorValue
-from max.nn._graph_group import EPPayload, GraphGroup
+from max.nn._graph_group import CollectiveRegions, EPPayload, GraphGroup
 from typing_extensions import TypeVar
 
 __all__ = [
     "BatchContext",
     "BlockDiffusionGraphInputs",
+    "CollectiveRegions",
     "ConvStates",
     "DecoderGraphInputs",
     "DecoderGraphScratch",
@@ -61,6 +62,7 @@ __all__ = [
     "VisionRows",
     "VisionSegments",
     "VisionSelfIndex",
+    "Watermark",
     "group_fields",
     "vision_outputs",
 ]
@@ -77,7 +79,7 @@ _SignalsT = TypeVar("_SignalsT", default=tuple[BufferType, ...])
 _ScratchT = TypeVar("_ScratchT", default=tuple[BufferType, ...])
 _ContextT = TypeVar("_ContextT", default=tuple[TensorType, ...])
 _SpecT = TypeVar("_SpecT", default=TensorType | tuple[TensorType, ...])
-_BitmaskT = TypeVar("_BitmaskT", default=TensorType | BufferType)
+_InputLeafT = TypeVar("_InputLeafT", default=TensorType | BufferType)
 
 
 class RaggedBatch(GraphGroup[str, TensorType | tuple[TensorType, ...]]):
@@ -468,7 +470,7 @@ class SpecDecode(GraphGroup[str, _SpecT]):
     kind = "spec_decode"
 
 
-class TokenBitmask(GraphGroup[str, _BitmaskT]):
+class TokenBitmask(GraphGroup[str, _InputLeafT]):
     """The structured-output token bitmask and the handshake it arrives by.
 
     The host writes each row's allowed tokens to ``pinned_bitmask`` and sets
@@ -479,13 +481,32 @@ class TokenBitmask(GraphGroup[str, _BitmaskT]):
     kind = "token_bitmask"
 
 
+class Watermark(GraphGroup[str, tuple[_InputLeafT, ...]]):
+    """A text watermark's inputs, which a serving engine feeds every step.
+
+    Each field holds one entry per data-parallel replica, on the replica's
+    first device, over the replica's rows; a graph without data parallelism
+    holds one, over every row.
+
+    The profile declares its own field names, shapes and dtypes, and the
+    export records which profile it is. A request's state goes from step to
+    step as the draft distributions do: the graph returns it as
+    ``next_watermark_state``, and the engine feeds each request's row back on
+    the request's next step. On a restart the engine restores the state from
+    the committed tokens instead.
+    """
+
+    kind = "watermark"
+
+
 class SpecDecodeOutputs(GraphGroup[str, _TensorT | tuple[_TensorT, ...]]):
     """A speculative-decoding step's verdicts and the next step's drafts.
 
     How many drafts each row accepted, the token that follows them, the next
     step's drafts, any distributions the draft sampled those from, and under
     a per-row verify the next step's draft scores (`next_draft_scores`) and
-    each row's verified draft count (`verify_lengths`).
+    each row's verified draft count (`verify_lengths`). A watermarked graph
+    also returns each replica's watermark state (`next_watermark_state`).
     """
 
     kind = "spec_decode_outputs"

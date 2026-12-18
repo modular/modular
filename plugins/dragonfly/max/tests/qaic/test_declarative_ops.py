@@ -433,7 +433,6 @@ def test_declarative_matmul_static_m(static_m: bool) -> None:
             TensorType(DType.float16, [m_dim, k], dev_ref),
             TensorType(DType.float16, [n, k], dev_ref),
         ],
-        custom_extensions=[_DECLARATIVE_KERNELS],
     ) as graph:
         a, b = graph.inputs
         graph.output(
@@ -529,7 +528,7 @@ def test_declarative_workspace_buffer_graph_blob(
     assert "CopyThroughWorkspace.workspace_size" in emitted
     assert emitted.count("CopyThroughWorkspace.execute_device") == 2
     assert emitted.count("mogg_launch_declarative[") == 1
-    assert ".barrier()" in emitted
+    assert "_graph_blob_barrier()" in emitted
 
     (out,) = model.execute(Buffer.from_numpy(x_np).to(model.input_devices[0]))
     # Each kernel asks for two bytes for each element.

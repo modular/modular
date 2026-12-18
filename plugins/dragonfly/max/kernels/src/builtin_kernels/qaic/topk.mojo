@@ -11,13 +11,12 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-import extensibility
 from extensibility import Input, Output, Tensor, TileTensorable
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.vtcm import VTCMAllocator
-from qaic_std.target import (
+from qaic_max.vtcm import VTCMAllocator
+from qaic_max.target import (
     npu_core_idx,
     npu_thread_idx,
     dma_thread_id,
@@ -29,11 +28,11 @@ from std.math import iota, max, min
 from std.sys import align_of, masked_load, size_of, simd_width_of
 from std.utils.numerics import min_or_neg_inf
 
-from ._device import DRAGONFLY
 from .softmax.exp import pred
 from .softmax.reduce import reduce_max
 from qaic_max.sync import sync_threads
-from .utils import DMAOps, DRAGONFLY_NUM_CORES
+from .utils import DRAGONFLY_NUM_CORES
+from qaic_max.dma import DMAOps
 
 comptime DMA_THREAD: UInt32 = UInt32(dma_thread_id())
 comptime NUM_COMPUTE_THREADS: Int = num_hvx_threads()

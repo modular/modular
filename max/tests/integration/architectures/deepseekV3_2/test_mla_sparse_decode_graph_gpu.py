@@ -836,16 +836,7 @@ def _bf16_sparse_decode_fixture(
         1024,  # split-K against a 4096 cache: the combine kernel applies it
     ],
 )
-@pytest.mark.parametrize(
-    "sink",
-    [
-        -np.inf,
-        -1.0e38,  # what GLM-5.x / DSv3.2 passed before omitting the sink
-    ],
-)
-def test_mla_decode_graph_sparse_omitted_operands_match(
-    topk: int, sink: float
-) -> None:
+def test_mla_decode_graph_sparse_omitted_operands_match(topk: int) -> None:
     """Omitted ``topk_lengths`` / ``sink`` match their no-op explicit values.
 
     ``None`` makes the op build the kernels specialized on the operand's
@@ -864,13 +855,15 @@ def test_mla_decode_graph_sparse_omitted_operands_match(
         )
     ).to(device)
     full_topk = Buffer.from_numpy(np.array([topk], dtype=np.int32)).to(device)
-    no_sink = Buffer.from_numpy(
-        np.full(_SPARSE_NUM_HEADS, sink, dtype=np.float32)
-    ).to(device)
 
     want = fx.run(omitted, indices)
-    got = fx.run(explicit, indices, full_topk, no_sink)
-    assert np.array_equal(got, want)
+    # -1e38 is what GLM-5.x / DSv3.2 passed before omitting the sink.
+    for sink in (-np.inf, -1.0e38):
+        no_sink = Buffer.from_numpy(
+            np.full(_SPARSE_NUM_HEADS, sink, dtype=np.float32)
+        ).to(device)
+        got = fx.run(explicit, indices, full_topk, no_sink)
+        assert np.array_equal(got, want)
 
 
 @pytest.mark.skipif(
@@ -1554,6 +1547,18 @@ def _nope_inputs_harness() -> _NopeInputsHarness:
     return _NopeInputsHarness(padded, nope, run)
 
 
+_NOPE_SHAPES: list[tuple[list[int], list[int]]] = [
+    # One row.
+    ([1], [300]),
+    # A prime row count in one request.
+    ([7], [129]),
+    # Ragged requests, one of them with an empty cache.
+    ([3, 1, 5, 2], [0, 37, 260, 1000]),
+    # The largest decode batch: 32 requests of 6 rows (an MTP 5 verify).
+    ([6] * 32, [64 * i + 11 for i in range(32)]),
+]
+
+
 @pytest.mark.skipif(
     accelerator_api() == "hip",
     reason="Sparse MLA decode graph is only wired for NVIDIA GPUs.",
@@ -1562,22 +1567,7 @@ def _nope_inputs_harness() -> _NopeInputsHarness:
     not is_b100_b200(),
     reason="Sparse MLA decode kernel is SM100-class (B100/B200); skip elsewhere.",
 )
-@pytest.mark.parametrize(
-    "seq_lens, cache_lens",
-    [
-        # One row.
-        ([1], [300]),
-        # A prime row count in one request.
-        ([7], [129]),
-        # Ragged requests, one of them with an empty cache.
-        ([3, 1, 5, 2], [0, 37, 260, 1000]),
-        # The largest decode batch: 32 requests of 6 rows (an MTP 5 verify).
-        ([6] * 32, [64 * i + 11 for i in range(32)]),
-    ],
-)
-def test_mla_decode_graph_sparse_bf16_nope_inputs_match_padded(
-    seq_lens: list[int], cache_lens: list[int]
-) -> None:
+def test_mla_decode_graph_sparse_bf16_nope_inputs_match_padded() -> None:
     """``nope_inputs`` matches zero-padded inputs bit for bit.
 
     A model without rope whose latent cache keeps the kernels' rope geometry
@@ -1587,12 +1577,16 @@ def test_mla_decode_graph_sparse_bf16_nope_inputs_match_padded(
     keeps the sign its rope coefficients give it), must be the same bits.
     """
     h = _nope_inputs_harness()
-    want_out, want_cache = h.run(h.padded, seq_lens, cache_lens)
-    got_out, got_cache = h.run(h.nope, seq_lens, cache_lens)
-    # The stored rope columns hold negative zeros, so the sign check can fail.
-    assert (want_cache == np.int16(-0x8000)).any()
-    assert np.array_equal(got_out, want_out)
-    assert np.array_equal(got_cache, want_cache)
+    for seq_lens, cache_lens in _NOPE_SHAPES:
+        label = f"seq_lens={seq_lens}, cache_lens={cache_lens}"
+        want_out, want_cache = h.run(h.padded, seq_lens, cache_lens)
+        got_out, got_cache = h.run(h.nope, seq_lens, cache_lens)
+        # The stored rope columns hold negative zeros, so the sign check can fail.
+        assert (want_cache == np.int16(-0x8000)).any(), (
+            f"{label}: expected negative zeros in stored rope columns"
+        )
+        assert np.array_equal(got_out, want_out), f"{label}: output mismatch"
+        assert np.array_equal(got_cache, want_cache), f"{label}: cache mismatch"
 
 
 _GFX950_SPARSE_WIDTH = 320
@@ -1600,15 +1594,24 @@ _GFX950_SPARSE_WIDTH = 320
 
 @dataclasses.dataclass
 class _Gfx950SparseHarness:
-    """BF16 sparse MLA decode and a dense reference over one shared cache."""
+    """BF16 sparse MLA decode and an optional dense reference over one cache."""
 
     sparse: Model
-    dense: Model
+    dense: Model | None
+    run: Callable[..., np.ndarray]
+
+
+@dataclasses.dataclass
+class _Gfx950SparseBase:
+    """Shared sparse model, session, weights, and dense builder for gfx950."""
+
+    sparse: Model
+    load_dense: Callable[[], Model]
     run: Callable[..., np.ndarray]
 
 
 @functools.cache
-def _gfx950_sparse_harness() -> _Gfx950SparseHarness:
+def _gfx950_sparse_base() -> _Gfx950SparseBase:
     num_heads = 16
     hidden_size = 1024
     q_lora_rank = 256
@@ -1754,7 +1757,10 @@ def _gfx950_sparse_harness() -> _Gfx950SparseHarness:
     session = InferenceSession(devices=[Accelerator()])
     weights = random_weights(make_layers()[1])
     sparse = session.load(construct_sparse(), weights_registry=weights)
-    dense = session.load(construct_dense(), weights_registry=weights)
+
+    @functools.cache
+    def load_dense() -> Model:
+        return session.load(construct_dense(), weights_registry=weights)
 
     def run(
         model: Model,
@@ -1797,7 +1803,16 @@ def _gfx950_sparse_harness() -> _Gfx950SparseHarness:
         out = model.execute(*inputs)[0]
         return from_dlpack(out).cpu().float().numpy()
 
-    return _Gfx950SparseHarness(sparse, dense, run)
+    return _Gfx950SparseBase(sparse, load_dense, run)
+
+
+def _gfx950_sparse_harness(
+    *, include_dense: bool = True
+) -> _Gfx950SparseHarness:
+    base = _gfx950_sparse_base()
+    return _Gfx950SparseHarness(
+        base.sparse, base.load_dense() if include_dense else None, base.run
+    )
 
 
 def _scattered_rows(
@@ -1812,22 +1827,19 @@ def _scattered_rows(
     return rows
 
 
+_GFX950_DENSE_SHAPES: list[tuple[int, int]] = [
+    (200, 1),
+    # A few keys per row, so one extra masked-in slot is visible.
+    (2, 3),
+    # Several hundred query tokens in one launch, each with its own row.
+    (8, 290),
+]
+
+
 @pytest.mark.skipif(
     not is_gfx950(), reason="Exercises the gfx950 BF16 sparse MLA arm."
 )
-@pytest.mark.parametrize(
-    "cache_len, seq_len",
-    [
-        (200, 1),
-        # A few keys per row, so one extra masked-in slot is visible.
-        (2, 3),
-        # Several hundred query tokens in one launch, each with its own row.
-        (8, 290),
-    ],
-)
-def test_mla_decode_graph_sparse_bf16_gfx950_matches_dense(
-    cache_len: int, seq_len: int
-) -> None:
+def test_mla_decode_graph_sparse_bf16_gfx950_matches_dense() -> None:
     """Selecting every visible key matches dense causal attention.
 
     Each token selects all the keys it can see, in shuffled order and spread
@@ -1836,29 +1848,36 @@ def test_mla_decode_graph_sparse_bf16_gfx950_matches_dense(
     the remap, the compaction and the per-chunk offsets must all be right for
     it to match the dense op. Keeping only half the keys must not.
     """
-    h = _gfx950_sparse_harness()
-    rng = np.random.default_rng(seq_len)
-    visible = [cache_len + t + 1 for t in range(seq_len)]
-    lengths = np.full(seq_len, _GFX950_SPARSE_WIDTH, dtype=np.int32)
+    h = _gfx950_sparse_harness(include_dense=True)
+    assert h.dense is not None
+    for cache_len, seq_len in _GFX950_DENSE_SHAPES:
+        label = f"cache_len={cache_len}, seq_len={seq_len}"
+        rng = np.random.default_rng(seq_len)
+        visible = [cache_len + t + 1 for t in range(seq_len)]
+        lengths = np.full(seq_len, _GFX950_SPARSE_WIDTH, dtype=np.int32)
 
-    want = h.run(h.dense, cache_len, seq_len)
-    got = h.run(
-        h.sparse,
-        cache_len,
-        seq_len,
-        _scattered_rows(rng, visible),
-        lengths,
-    )
-    np.testing.assert_allclose(got, want, rtol=2e-2, atol=2e-3)
+        want = h.run(h.dense, cache_len, seq_len)
+        got = h.run(
+            h.sparse,
+            cache_len,
+            seq_len,
+            _scattered_rows(rng, visible),
+            lengths,
+        )
+        np.testing.assert_allclose(
+            got, want, rtol=2e-2, atol=2e-3, err_msg=label
+        )
 
-    half = h.run(
-        h.sparse,
-        cache_len,
-        seq_len,
-        _scattered_rows(rng, visible, keep=0.5),
-        lengths,
-    )
-    assert not np.allclose(half, want, rtol=2e-2, atol=2e-3)
+        half = h.run(
+            h.sparse,
+            cache_len,
+            seq_len,
+            _scattered_rows(rng, visible, keep=0.5),
+            lengths,
+        )
+        assert not np.allclose(half, want, rtol=2e-2, atol=2e-3), (
+            f"{label}: keeping half the keys unexpectedly matched dense"
+        )
 
 
 @pytest.mark.skipif(
@@ -1870,7 +1889,7 @@ def test_mla_decode_graph_sparse_bf16_gfx950_topk_lengths_bound() -> None:
     A row whose every slot is valid, read with a shorter ``topk_lengths``,
     must match the same row with those slots cleared to ``-1``.
     """
-    h = _gfx950_sparse_harness()
+    h = _gfx950_sparse_harness(include_dense=False)
     cache_len = 1000
     topk = 250
     rng = np.random.default_rng(0)
@@ -1894,8 +1913,8 @@ def test_mla_decode_graph_sparse_bf16_gfx950_topk_lengths_bound() -> None:
 
 _POISON_ENV = "MODULAR_DEBUG_DEVICE_ALLOCATOR"
 _POISONED_CHILD_TIMEOUT_S = 600
-# The child's cases: three `matches_dense` shapes and `topk_lengths_bound`.
-_POISONED_CHILD_CASES = 4
+# The child's cases: `matches_dense` (3 shapes) and `topk_lengths_bound`.
+_POISONED_CHILD_CASES = 2
 
 
 @pytest.mark.compile_on_gpu(
@@ -1951,8 +1970,8 @@ def test_mla_decode_graph_sparse_bf16_gfx950_poisoned_scratch() -> None:
     )
 
 
-# The child's cases: every `nope_inputs_match_padded` shape.
-_NOPE_POISONED_CHILD_CASES = 4
+# The child's case: `nope_inputs_match_padded` (4 shapes in one test).
+_NOPE_POISONED_CHILD_CASES = 1
 
 
 @pytest.mark.compile_on_gpu(

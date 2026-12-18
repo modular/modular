@@ -20,7 +20,8 @@ shows up here rather than in production.
 On CPU it runs with no network on the committed tiny llama fixture. The GPU
 target serves a Hugging Face checkpoint from the executor's cache instead,
 because the Mach engine loads safetensors only. The few tests that need the
-Python engine serve the GGUF fixture on GPU too, which keeps them off Mach.
+Python engine serve a config that ``max serve`` sends there, such as
+``--enable-structured-output`` on a checkpoint with no FormatSpec document.
 """
 
 from __future__ import annotations
@@ -137,13 +138,9 @@ class Server:
                 self.process.wait(timeout=10)
 
 
-def _model_args(python_engine: bool = False) -> list[str]:
-    """The model both servers load.
-
-    *python_engine* picks the GGUF fixture, which keeps cascade on the Python
-    engine, since the Mach engine loads safetensors only.
-    """
-    if MODEL is not None and not python_engine:
+def _model_args() -> list[str]:
+    """The model both servers load."""
+    if MODEL is not None:
         assert MODEL_REVISION, "CASCADE_MODEL needs CASCADE_MODEL_REVISION"
         return [
             "--model",
@@ -168,7 +165,6 @@ def _serve(
     port: int,
     extra_args: list[str] | None = None,
     env: dict[str, str] | None = None,
-    python_engine: bool = False,
 ) -> Server:
     args = [
         sys.executable,
@@ -177,7 +173,7 @@ def _serve(
         "serve",
         # With no flag, max serve serves on cascade.
         *([] if cascade else ["--legacy"]),
-        *_model_args(python_engine),
+        *_model_args(),
         "--devices",
         DEVICES,
         "--quantization-encoding",
@@ -196,7 +192,6 @@ def _serve(
             if DEVICE_MEMORY_UTILIZATION
             else []
         ),
-        *(["--enable-structured-output"] if STRUCTURED_OUTPUT else []),
         *(extra_args or []),
     ]
     metrics_port = _free_port()
@@ -341,6 +336,9 @@ ALLOWED_DIFFS: dict[str, str] = {
     "responses_stream": "cascade extension: streamed images",
     # Cascade's own frontend names the field a malformed-body 400 is about.
     "chat_bad_request": "cascade extension: the 400 names its request field",
+    "chat_response_format_refused": (
+        "cascade extension: the 400 names its request field"
+    ),
 }
 
 
@@ -520,30 +518,27 @@ def _cases(model: str) -> list[tuple[str, str, dict[str, Any], dict[str, str]]]:
             {},
         ),
     ]
-    if not STRUCTURED_OUTPUT:
-        # The refusal only exists when the servers started without
-        # --enable-structured-output.
-        cases.insert(
-            2,
-            (
-                "chat_response_format_refused",
-                "/v1/chat/completions",
-                {
-                    "model": model,
-                    "messages": [{"role": "user", "content": "JSON please"}],
-                    "max_tokens": 8,
-                    "temperature": 0,
-                    "response_format": {
-                        "type": "json_schema",
-                        "json_schema": {
-                            "name": "answer",
-                            "schema": {"type": "object"},
-                        },
+    cases.insert(
+        2,
+        (
+            "chat_response_format_refused",
+            "/v1/chat/completions",
+            {
+                "model": model,
+                "messages": [{"role": "user", "content": "JSON please"}],
+                "max_tokens": 8,
+                "temperature": 0,
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "answer",
+                        "schema": {"type": "object"},
                     },
                 },
-                {},
-            ),
-        )
+            },
+            {},
+        ),
+    )
     return cases
 
 
@@ -592,7 +587,7 @@ def test_request_surface(
     reason=(
         "Neither engine supports --enable-structured-output on CPU. Run with "
         "CASCADE_DEVICES=gpu CASCADE_STRUCTURED_OUTPUT=1 on a GPU box; the "
-        "CPU refusal is covered by chat_response_format_refused."
+        "refusal is covered by chat_response_format_refused."
     ),
 )
 @_boots_its_own_servers
@@ -602,9 +597,8 @@ def test_response_format_parity() -> None:
     Runs the servers one after the other: on a single GPU, two model workers
     cannot both fit, so the shared fixture would starve the second one.
 
-    Cascade serves on the Python engine here: the Mach worker refuses
-    ``response_format`` for a model whose artifact has no FormatSpec, which
-    Llama's has not.
+    Llama names no FormatSpec, so ``max serve`` picks the Python engine for
+    cascade, and the Mach worker never refuses ``response_format``.
     """
     body = {
         "messages": [{"role": "user", "content": "Give me JSON with a key a"}],
@@ -624,7 +618,11 @@ def test_response_format_parity() -> None:
     }
 
     def digest(cascade: bool) -> object:
-        server = _serve(cascade, _free_port(), python_engine=True)
+        server = _serve(
+            cascade,
+            _free_port(),
+            extra_args=["--enable-structured-output"],
+        )
         try:
             server.wait_ready()
             status, text = _post(
@@ -641,6 +639,74 @@ def test_response_format_parity() -> None:
             server.stop()
 
     diffs = _diff("response_format", digest(False), digest(True))
+    assert not diffs, "\n".join(diffs)
+
+
+@_boots_its_own_servers
+def test_tool_call_parity() -> None:
+    """Tool calls with the Llama tool parser match the standard server.
+
+    The Llama parser builds no grammar, so the model's call is parsed from
+    unconstrained text, and ``max serve`` keeps Mach on a GPU. Without a
+    grammar, the standard server serves a required ``tool_choice`` as
+    ``auto``. The Mach worker refuses it instead, because it cannot enforce
+    it.
+    """
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "get_weather",
+                "description": "Weather for a city",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"city": {"type": "string"}},
+                    "required": ["city"],
+                },
+            },
+        }
+    ]
+    body = {
+        "messages": [
+            {"role": "user", "content": "Call get_weather for Paris."}
+        ],
+        "tools": tools,
+        "max_tokens": 64,
+        "temperature": 0,
+    }
+
+    def digests(cascade: bool) -> dict[str, tuple[int, object]]:
+        server = _serve(
+            cascade, _free_port(), extra_args=["--tool-parser", "llama"]
+        )
+        try:
+            server.wait_ready()
+            model = _served_model(server)
+            results: dict[str, tuple[int, object]] = {}
+            for choice in ("auto", "required"):
+                status, text = _post(
+                    server,
+                    "/v1/chat/completions",
+                    {**body, "model": model, "tool_choice": choice},
+                    {},
+                )
+                results[choice] = (status, _strip_volatile(json.loads(text)))
+            return results
+        finally:
+            server.stop()
+
+    legacy, cascade = digests(False), digests(True)
+    assert legacy["auto"][0] == 200, legacy["auto"]
+    diffs = _diff("tool_call_auto", legacy["auto"], cascade["auto"])
+    if DEVICES == "cpu":
+        diffs += _diff(
+            "tool_call_required", legacy["required"], cascade["required"]
+        )
+    else:
+        status, response = cascade["required"]
+        assert status == 400, cascade["required"]
+        assert isinstance(response, dict)
+        assert response["error"]["param"] == "tool_choice", response
     assert not diffs, "\n".join(diffs)
 
 
@@ -915,12 +981,17 @@ def test_cascade_exits_when_the_model_worker_dies() -> None:
         server.stop()
 
 
+def _engine_pick(server: Server) -> str:
+    """Returns the server's one startup line that names its engine."""
+    picks = [line for line in server.log.splitlines() if "Engine: " in line]
+    assert len(picks) == 1, server.log
+    return picks[0]
+
+
 def _assert_picked_the_engine(server: Server) -> None:
     """Text generation takes Mach where the Mach worker serves the config (it
     needs a GPU) and the MAX model worker otherwise."""
-    picks = [line for line in server.log.splitlines() if "Engine: " in line]
-    assert len(picks) == 1, server.log
-    (pick,) = picks
+    pick = _engine_pick(server)
     if DEVICES != "cpu":
         assert "Mach on cascade" in pick, pick
     else:
@@ -937,8 +1008,12 @@ def test_max_serve_picks_the_engine_without_a_flag(
 
 @_boots_its_own_servers
 def test_the_graph_api_llama_picks_the_engine_too() -> None:
-    """The graph-API Llama architecture serves on cascade the same way, and
-    answers a request."""
+    """The graph-API Llama architecture serves on the Python engine on
+    cascade, and answers a request.
+
+    It names no checkpoint weights for its decoder graph, which the Mach
+    engine loads by name.
+    """
     server = _serve(
         True,
         _free_port(),
@@ -946,7 +1021,10 @@ def test_the_graph_api_llama_picks_the_engine_too() -> None:
     )
     try:
         server.wait_ready()
-        _assert_picked_the_engine(server)
+        pick = _engine_pick(server)
+        assert "Python engine on cascade" in pick, pick
+        if DEVICES != "cpu":
+            assert "names no checkpoint weights" in pick, pick
         status, text = _post(
             server,
             "/v1/chat/completions",

@@ -39,25 +39,25 @@ from std.atomic import Atomic
 from std.math import align_up, ceildiv
 from std.utils import StaticTuple
 
-from qaic_std.qshim import INVALID_UDMA_HANDLE, qshim_get_base_vtcm_addr
-from qaic_std.sync import _relax, _syncht, sync_hvx_threads
-from qaic_std.target import (
+from qaic_max.qshim import INVALID_UDMA_HANDLE, qshim_get_base_vtcm_addr
+from qaic_max.sync import _relax, _syncht, sync_hvx_threads
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     is_aic100,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ..softmax.reduce import reduce_add
 from ..utils import (
-    DMAOps,
     DRAGONFLY_NUM_CORES,
     DRAGONFLY_VTCM_BYTES,
     fmac_sf_hf,
     read_cycle_counter,
 )
+from qaic_max.dma import DMAOps
 from .common import NUM_COMPUTE_THREADS
 from .layer_common import F16Ptr
 from .layer_trace import _STATE_OFFSET

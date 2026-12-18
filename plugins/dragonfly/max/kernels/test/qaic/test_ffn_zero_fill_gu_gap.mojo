@@ -24,21 +24,22 @@ shorter than one vector and empty gaps, so a store that misses a halfword of a
 gap, or writes one halfword outside it, fails.
 """
 
-from std.math import align_up
 from std.testing import TestSuite
 
 from max.gpu.host import Dim
 from qaic_max import DeviceContext  # extend DeviceContext
-from qaic_std.qshim import qshim_get_base_vtcm_addr
+from qaic_max.qshim import qshim_get_base_vtcm_addr
 from qaic_max.sync import sync_threads
-from qaic_std.target import npu_thread_idx
-from qaic_max.target import NPU_ALL_THREADS
+from qaic_max.target import (
+    npu_thread_idx,
+    NPU_ALL_THREADS,
+)
 
 from builtin_kernels.qaic.ffn_mega_moe.ffn_vector import (
     FFN_NUM_LANES,
     _ffn_zero_fill_gu_gap,
 )
-from builtin_kernels.qaic.utils import DMAOps
+from qaic_max.dma import DMAOps
 
 comptime LANES: Int = FFN_NUM_LANES
 comptime POISON: UInt16 = 0x5A5A

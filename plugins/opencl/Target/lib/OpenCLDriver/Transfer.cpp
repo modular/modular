@@ -29,6 +29,11 @@ static const UsmApi *usmApi(const TransferQueue &queue) {
 /// memory silently, so this is checked rather than left to the runtime.
 static M_driver_status_t viewAddress(M_driver_memory_view_t view,
                                      uint64_t bytes, void **address) {
+  // An empty view may have the null handle of a zero-byte allocation.
+  if (bytes == 0) {
+    *address = nullptr;
+    return M_DRIVER_STATUS_SUCCESS;
+  }
   const M_driver_memory &memory = *view->memory;
   if (view->offset > memory.size || bytes > memory.size - view->offset)
     return M_DRIVER_STATUS_INVALID_ARG;

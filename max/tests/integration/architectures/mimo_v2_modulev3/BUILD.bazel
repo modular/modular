@@ -87,6 +87,7 @@ modular_py_test(
     srcs = ["test_verify_per_row.py"],
     # The head's eager graph imports the MO interpreter's ops lazily.
     ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    shard_count = 4,
     target_compatible_with = select({
         "@platforms//os:macos": ["@platforms//:incompatible"],
         "//conditions:default": [],
@@ -218,8 +219,12 @@ modular_py_test(
     name = "mimo_local_routing_full_width_ir",
     size = "enormous",
     srcs = ["test_local_routing_full_width_ir.py"],
-    # The checks read the IR dump a compile writes, which a cache hit skips.
-    env = {"MODULAR_MAX_ENABLE_MODEL_IR_CACHE": "false"},
+    data = ["//bazel/internal:mojo_compiler_nvptx_plugin"],
+    env = {
+        # The checks read the IR dump a compile writes, which a cache hit skips.
+        "MODULAR_MAX_ENABLE_MODEL_IR_CACHE": "false",
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //bazel/internal:mojo_compiler_nvptx_plugin)",
+    },
     ignore_extra_deps = [
         "//max/python/max/_interpreter_ops",
     ],

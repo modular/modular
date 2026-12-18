@@ -37,6 +37,9 @@ create a project.
    curl -fsSL https://pixi.sh/install.sh | sh
    ```
 
+   MAX requires `pixi` 0.68 or later. To update an existing installation, run
+   `pixi self-update`.
+
 2. Create a project:
 
    ```sh
@@ -233,7 +236,8 @@ max benchmark \
 
 When the benchmark finishes, MAX prints the results in your terminal.
 
-To save the results as a JSON file, pass a path to `--result-filename`:
+To save the results as a JSON file, pass an existing path to
+`--result-filename`:
 
 ```bash
 max benchmark \
@@ -259,8 +263,7 @@ the benchmark input length using the option for your dataset
 MAX offers so much more than serving text generation models:
 
 - Try out other inference tasks like
-  [image generation](/serve/image-generation/),
-  [video generation](/serve/video-generation/), and
+  [image generation](/serve/image-generation/) and
   [audio generation](/serve/audio-generation/).
 - Serve other models from the list of [supported models](/models/) or a
   [custom model](/develop/serve-custom-model-architectures/).

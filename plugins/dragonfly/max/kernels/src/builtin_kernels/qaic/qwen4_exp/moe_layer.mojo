@@ -56,7 +56,6 @@ phase 1 selects by `router_mxfp6`, `shared_mxfp6` and `shared_mx8`.
 import extensibility
 from extensibility import (
     Input,
-    MutableInput,
     Output,
     Tensor,
     TileTensorable,
@@ -68,14 +67,14 @@ from std.utils import StaticTuple
 
 from max.gpu.host import DeviceContext
 from qaic_max._qaic_target_info import default_qaic_accelerator
-from qaic_std.sync import _syncht, sync_hvx_threads
-from qaic_std.target import (
+from qaic_max.sync import _syncht, sync_hvx_threads
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ..ffn_mega_moe.ffn_activation import ffn_silu, get_ffn_activation
 from ..ffn_mega_moe.ffn_gemv_arm import (
@@ -123,18 +122,20 @@ from ..grouped_matmul_ragged.grouped_gemv_mxfp6 import (
 )
 from ..mxfp6 import MXFP6_NUM_BYTES_PER_CHUNK
 from ..qshmem_allreduce import QSHMEM_ALLREDUCE_MAX_ELEMS, _ar_require_pow2
-from qaic_std.qshim import qshim_get_base_vtcm_addr, qshim_get_vtcm_size
-from .vtcm_map import TABLES_SLOT, TABLES_SLOT_BYTES, resident_slot
-from ..softmax.reduce import reduce_add
-from ..topk import _topk_row
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES, fmac_sf_hf, global_barrier
+from qaic_max.qshim import qshim_get_base_vtcm_addr, qshim_get_vtcm_size
 from .vtcm_map import (
+    TABLES_SLOT,
+    TABLES_SLOT_BYTES,
+    resident_slot,
     assert_below_resident,
     RESIDENT_BASE,
     ROUTER_SLOT,
     ROUTER_SLOT_BYTES,
-    resident_slot,
 )
+from ..softmax.reduce import reduce_add
+from ..topk import _topk_row
+from ..utils import DRAGONFLY_NUM_CORES, fmac_sf_hf, global_barrier
+from qaic_max.dma import DMAOps
 from .hc_site import (
     LOOP_MXFP8_WIN_CHUNKS,
     MX8_CHUNK_BYTES,
@@ -636,7 +637,7 @@ def _route_phase_gemv_vtcm_w[
     var rows_per_thread = ceildiv(rows_per_nsp, NUM_COMPUTE_THREADS)
 
     if thread_id == 0:
-        var ha = DMAOps.submit_2d(
+        var ha = DMAOps.submit_2d_unsafe(
             0,
             router_in.unsafe_bitcast[UInt8](),
             a_vtcm,
@@ -1029,7 +1030,7 @@ def _shared_down_phase[
     if tid == 0:
         _zero_f16(gate, rows * k_padded)
         _zero_f16(up, rows * k_padded)
-        var h_g = DMAOps.submit_2d(
+        var h_g = DMAOps.submit_2d_unsafe(
             UInt32(0),
             sh_gate.unsafe_bitcast[UInt8](),
             gate.unsafe_bitcast[UInt8](),
@@ -1040,7 +1041,7 @@ def _shared_down_phase[
             True,
             0,
         )
-        var h_u = DMAOps.submit_2d(
+        var h_u = DMAOps.submit_2d_unsafe(
             UInt32(0),
             sh_up.unsafe_bitcast[UInt8](),
             up.unsafe_bitcast[UInt8](),
@@ -1070,7 +1071,7 @@ def _shared_down_phase[
             scale[m] = s.cast[DType.float16]()
     if cols > 0:
         _zero_f16(w, cols * k_padded)
-        var h_w = DMAOps.submit_2d(
+        var h_w = DMAOps.submit_2d_unsafe(
             UInt32(tid),
             w_down.unsafe_offset(col0 * shared_dim).unsafe_bitcast[UInt8](),
             w.unsafe_bitcast[UInt8](),
@@ -1081,7 +1082,7 @@ def _shared_down_phase[
             True,
             0,
         )
-        var h_r = DMAOps.submit_2d(
+        var h_r = DMAOps.submit_2d_unsafe(
             UInt32(tid),
             routed.unsafe_offset(col0).unsafe_bitcast[UInt8](),
             r_v.unsafe_bitcast[UInt8](),
@@ -1099,7 +1100,7 @@ def _shared_down_phase[
         return
     _shared_down_rows(o_v, r_v, act, w, scale, rows, cols, k_padded)
     _ = DMAOps.wait(
-        DMAOps.submit_2d(
+        DMAOps.submit_2d_unsafe(
             UInt32(tid),
             o_v.unsafe_bitcast[UInt8](),
             output.unsafe_offset(col0).unsafe_bitcast[UInt8](),
@@ -1225,7 +1226,7 @@ def _gemv_phase_balanced[
 
     if tid == 0:
         _ = DMAOps.wait(
-            DMAOps.submit_2d(
+            DMAOps.submit_2d_unsafe(
                 UInt32(0),
                 x.unsafe_bitcast[UInt8](),
                 a_vtcm,
@@ -1347,7 +1348,7 @@ def _shared_act_phase(
     assert_below_resident(vtcm.used())
     _zero_f16(gate, count)
     _zero_f16(up, count)
-    var h_g = DMAOps.submit_2d(
+    var h_g = DMAOps.submit_2d_unsafe(
         UInt32(thread),
         sh_gate.unsafe_bitcast[UInt8](),
         gate.unsafe_bitcast[UInt8](),
@@ -1358,7 +1359,7 @@ def _shared_act_phase(
         True,
         0,
     )
-    var h_u = DMAOps.submit_2d(
+    var h_u = DMAOps.submit_2d_unsafe(
         UInt32(thread),
         sh_up.unsafe_bitcast[UInt8](),
         up.unsafe_bitcast[UInt8](),
@@ -1373,7 +1374,7 @@ def _shared_act_phase(
     _ = DMAOps.wait(h_u)
     _silu_product_rows(act, gate, up, count)
     _ = DMAOps.wait(
-        DMAOps.submit_2d(
+        DMAOps.submit_2d_unsafe(
             UInt32(thread),
             act.unsafe_bitcast[UInt8](),
             sh_act.unsafe_bitcast[UInt8](),
@@ -1425,7 +1426,7 @@ def _shared_epilogue_phase[
     var d_v = mine.unsafe_offset(tile).unsafe_bitcast[Float16]()
     var o_v = mine.unsafe_offset(2 * tile).unsafe_bitcast[Float16]()
     var scale = mine.unsafe_offset(3 * tile).unsafe_bitcast[Float16]()
-    var h_r = DMAOps.submit_2d(
+    var h_r = DMAOps.submit_2d_unsafe(
         UInt32(tid),
         routed.unsafe_offset(col0).unsafe_bitcast[UInt8](),
         r_v.unsafe_bitcast[UInt8](),
@@ -1436,7 +1437,7 @@ def _shared_epilogue_phase[
         True,
         0,
     )
-    var h_d = DMAOps.submit_2d(
+    var h_d = DMAOps.submit_2d_unsafe(
         UInt32(tid),
         sh_down.unsafe_offset(col0).unsafe_bitcast[UInt8](),
         d_v.unsafe_bitcast[UInt8](),
@@ -1472,7 +1473,7 @@ def _shared_epilogue_phase[
                 Float32(r_v[m * cols + j]) + Float32(shared)
             ).cast[DType.float16]()
     _ = DMAOps.wait(
-        DMAOps.submit_2d(
+        DMAOps.submit_2d_unsafe(
             UInt32(tid),
             o_v.unsafe_bitcast[UInt8](),
             output.unsafe_offset(col0).unsafe_bitcast[UInt8](),
@@ -1589,7 +1590,7 @@ def _qwen_combine_phase[
         w_v = vtcm.alloc(_vtcm(total * 2)).unsafe_bitcast[Float16]()
         r_v = vtcm.alloc(_vtcm(total * 4)).unsafe_bitcast[UInt32]()
     if tid == 0:
-        var h_p = DMAOps.submit_2d(
+        var h_p = DMAOps.submit_2d_unsafe(
             UInt32(0),
             partials.unsafe_offset(col0).unsafe_bitcast[UInt8](),
             p_v.unsafe_bitcast[UInt8](),
@@ -1618,7 +1619,7 @@ def _qwen_combine_phase[
             _ = DMAOps.wait(h_w)
             _ = DMAOps.wait(h_r)
         comptime if fuse_shared:
-            var h_d = DMAOps.submit_2d(
+            var h_d = DMAOps.submit_2d_unsafe(
                 UInt32(0),
                 sh_down.unsafe_offset(col0).unsafe_bitcast[UInt8](),
                 d_v.unsafe_bitcast[UInt8](),
@@ -1672,7 +1673,7 @@ def _qwen_combine_phase[
     sync_hvx_threads(UInt32(tid))
     if tid == 0:
         _ = DMAOps.wait(
-            DMAOps.submit_2d(
+            DMAOps.submit_2d_unsafe(
                 UInt32(0),
                 o_v.unsafe_bitcast[UInt8](),
                 routed.unsafe_offset(col0).unsafe_bitcast[UInt8](),

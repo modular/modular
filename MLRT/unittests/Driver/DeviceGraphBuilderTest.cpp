@@ -224,6 +224,18 @@ TEST(DeviceGraphBuilderTest, RecordedCopyDeviceToDeviceWithWrappedBuffers) {
     EXPECT_FLOAT_EQ(hostOut[i], hostIn[i]) << "at index " << i;
 }
 
+TEST(DeviceGraphBuilderTest, RejectsHostRegistrationDuringRecording) {
+  ASSIGN_NO_ERR(DeviceContextRef, ctx,
+                DeviceContext::create(Device::gpuAPI, /*id=*/0));
+  ASSIGN_NO_ERR(DeviceGraphBuilderRef, builder, ctx->createGraphBuilder());
+  ASSIGN_NO_ERR(DeviceGraphNode, root, builder->addEmpty(/*dependencies=*/{}));
+  ASSIGN_NO_ERR(DeviceContextRef, recCtx, builder->recordingContext(root));
+  char byte;
+  for (auto flags : {HostRegisterFlags::None, HostRegisterFlags::IoMemory})
+    EXPECT_ERR_MSG(recCtx->wrapHostMemory(&byte, sizeof(byte), flags),
+                   "during device graph recording");
+}
+
 TEST(DeviceGraphBuilderTest, AddSetMemory) {
   ASSIGN_NO_ERR(DeviceContextRef, ctx,
                 DeviceContext::create(Device::gpuAPI, /*id=*/0));

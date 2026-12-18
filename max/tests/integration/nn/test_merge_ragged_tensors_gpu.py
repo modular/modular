@@ -63,7 +63,9 @@ def torch_merge_ragged_tensors(
     return torch_merged_tensor, torch_merged_row_offsets
 
 
-def _merge_graph(device_ref: DeviceRef, row_dims: list[int]) -> Graph:
+def _merge_graph(
+    device_ref: DeviceRef, row_dims: list[int], padded_b: bool = False
+) -> Graph:
     a_input_type = TensorType(
         DType.int32,
         ["a_seq_len", *row_dims],
@@ -100,13 +102,26 @@ def _merge_graph(device_ref: DeviceRef, row_dims: list[int]) -> Graph:
             a_row_offsets.tensor,
             b_tensor.tensor,
             b_row_offsets.tensor,
+            padded_b=padded_b,
         )
 
         graph.output(merged_tensor, merged_row_offsets)
     return graph
 
 
-def _check_merge(compiled: Model, device: Device, row_dims: list[int]) -> None:
+def _check_merge(
+    compiled: Model,
+    device: Device,
+    row_dims: list[int],
+    a_pad_rows: int = 0,
+    b_pad_rows: int = 0,
+) -> None:
+    """Merges random ragged inputs and compares with the torch reference.
+
+    `a_pad_rows` and `b_pad_rows` append rows past each input's last offset,
+    as a padded bucket does. The merged offsets cover only the ragged rows,
+    and the padding rows copy past them without overwriting any of them.
+    """
     a_batch_sizes = torch.randint(1, 20, (BATCH_SIZE,))
     # a_row_offsets = torch.cumsum(a_batch_sizes, dim=0), with the first element being 0
     a_offsets = torch.zeros(BATCH_SIZE + 1, dtype=torch.uint32, device="cpu")
@@ -114,7 +129,7 @@ def _check_merge(compiled: Model, device: Device, row_dims: list[int]) -> None:
     a_input = torch.randint(
         0,
         100000,
-        (int(torch.sum(a_batch_sizes).item()), *row_dims),
+        (int(torch.sum(a_batch_sizes).item()) + a_pad_rows, *row_dims),
         dtype=torch.int32,
         device="cpu",
     )
@@ -125,7 +140,7 @@ def _check_merge(compiled: Model, device: Device, row_dims: list[int]) -> None:
     b_input = torch.randint(
         0,
         100000,
-        (int(torch.sum(b_batch_sizes).item()), *row_dims),
+        (int(torch.sum(b_batch_sizes).item()) + b_pad_rows, *row_dims),
         dtype=torch.int32,
         device="cpu",
     )
@@ -144,18 +159,35 @@ def _check_merge(compiled: Model, device: Device, row_dims: list[int]) -> None:
         a_input, a_batch_sizes, a_offsets, b_input, b_batch_sizes, b_offsets
     )
 
-    assert torch.all(max_merged_tensor == torch_merged_tensor)
+    total_rows = int(torch_merged_row_offsets[-1].item())
+    assert torch.all(max_merged_tensor[:total_rows] == torch_merged_tensor)
     assert torch.all(max_merged_row_offsets == torch_merged_row_offsets)
 
+    a_live = int(a_offsets[-1].item())
+    b_live = int(b_offsets[-1].item())
+    b_rows = b_live + b_pad_rows
+    # `b`'s padding follows the last batch, and `a`'s follows all of `b`.
+    assert torch.all(
+        max_merged_tensor[total_rows : a_live + b_rows] == b_input[b_live:]
+    )
+    assert torch.all(max_merged_tensor[a_live + b_rows :] == a_input[a_live:])
 
-def _check_merge_on_gpu_and_cpu(row_dims: list[int]) -> None:
+
+def _check_merge_on_gpu_and_cpu(
+    row_dims: list[int],
+    a_pad_rows: int = 0,
+    b_pad_rows: int = 0,
+    padded_b: bool = False,
+) -> None:
     devices = [(Accelerator(0), DeviceRef.GPU()), (CPU(0), DeviceRef.CPU())]
     models = [
-        InferenceSession(devices=[device]).load(_merge_graph(ref, row_dims))
+        InferenceSession(devices=[device]).load(
+            _merge_graph(ref, row_dims, padded_b)
+        )
         for device, ref in devices
     ]
     for (device, _), model in zip(devices, models, strict=True):
-        _check_merge(model, device, row_dims)
+        _check_merge(model, device, row_dims, a_pad_rows, b_pad_rows)
 
 
 def test_merge_ragged_tensors_1d() -> None:
@@ -164,6 +196,17 @@ def test_merge_ragged_tensors_1d() -> None:
 
 def test_merge_ragged_tensors_2d() -> None:
     _check_merge_on_gpu_and_cpu([HIDDEN_DIM])
+
+
+def test_merge_ragged_tensors_padded_a() -> None:
+    # Enough padding that the CPU merge runs on several threads too.
+    _check_merge_on_gpu_and_cpu([HIDDEN_DIM], a_pad_rows=1024)
+
+
+def test_merge_ragged_tensors_padded_a_and_b() -> None:
+    _check_merge_on_gpu_and_cpu(
+        [HIDDEN_DIM], a_pad_rows=1024, b_pad_rows=3, padded_b=True
+    )
 
 
 # ---------------------------------------------------------------------------

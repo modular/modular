@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Launched correctness test for TileTensor DMA copies."""
 
-from std.memory import AddressSpace, alloc
+from std.memory import AddressSpace
 from std.testing import TestSuite, assert_equal
 
 from layout import Idx, TileTensor, stack_allocation
@@ -22,7 +22,7 @@ from max.gpu.host import DeviceContext
 from qaic_max import NPUExecutionConfiguration
 
 from builtin_kernels.qaic.dma import copy_async, wait
-from qaic_std.target import (
+from qaic_max.target import (
     dma_thread_id,
     npu_thread_idx,
 )
@@ -51,7 +51,7 @@ def tile_dma_copy_kernel(
     roundtrip_dst: Pointer[UInt8, MutUnsafeAnyOrigin],
     direct_dst: Pointer[UInt8, MutUnsafeAnyOrigin],
 ):
-    """Copy a split rank-3 tensor directly and through VTCM."""
+    """Copies a split rank-3 tensor directly and through VTCM."""
     var scratch = stack_allocation[.uint8, address_space=AddressSpace.shared](
         DMA_LAYOUT
     )

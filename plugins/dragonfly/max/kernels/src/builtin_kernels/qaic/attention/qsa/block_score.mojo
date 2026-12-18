@@ -21,7 +21,7 @@ from qaic_max._qaic_target_info import default_qaic_accelerator
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMX_ALIGNMENT,
     HMX_CROUTON_TILE_D,
     HMX_CROUTON_TILE_Y,
@@ -38,13 +38,13 @@ from ...tile.hmx_crouton import (
     hmx_matmul_crouton_to_rm_16b,
     hmx_rm_matmul_lhs_to_crouton_16b,
 )
-from qaic_std.sync import (
+from qaic_max.sync import (
     _syncht,
     sync_hvx_and_dma_threads,
     sync_hvx_and_hmx_threads,
+    sync_threads,
 )
-from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     dma_thread_id,
     hmx_thread_id,
@@ -55,14 +55,15 @@ from qaic_std.target import (
     npu_thread_idx,
     num_hvx_threads,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from std.collections import Array
 from std.math import ceildiv, max, min
 from std.sys import simd_width_of, size_of
 from std.utils.numerics import min_or_neg_inf
 
-from ...utils import DMAOps, DRAGONFLY_NUM_CORES, HVX_BESIDE_HMX, fmac_sf_hf
+from ...utils import DRAGONFLY_NUM_CORES, HVX_BESIDE_HMX, fmac_sf_hf
+from qaic_max.dma import DMAOps
 
 
 comptime QSA_SCORE_VECTOR_WIDTH: Int = simd_width_of[

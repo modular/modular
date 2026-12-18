@@ -67,14 +67,14 @@ from builtin_kernels.qaic.tile import (
 from builtin_kernels.qaic.tile import copy_async as tile_copy_async
 from builtin_kernels.qaic.tile import wait as tile_wait
 from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.target import (
     dma_thread_id,
     hvx_and_hmx_mask,
     is_hvx,
     npu_thread_idx,
     num_hvx_threads,
+    NPU_NUM_THREADS,
 )
-from qaic_max.target import NPU_NUM_THREADS
 
 comptime DTYPE = get_defined_dtype["dtype", .float16]()
 comptime ROWS = get_defined_int["rows", 128]()

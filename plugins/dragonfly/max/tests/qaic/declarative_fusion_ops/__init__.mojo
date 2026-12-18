@@ -30,7 +30,7 @@ from extensibility import (
 )
 from layout import Coord
 from builtin_kernels.qaic.declarative import LaunchConfig
-from qaic_std.target import npu_core_idx, npu_thread_idx
+from qaic_max.target import npu_core_idx, npu_thread_idx
 
 
 def _config() -> LaunchConfig:

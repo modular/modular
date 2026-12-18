@@ -35,6 +35,7 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <atomic>
+#include <cstdio>
 #include <functional>
 #include <initializer_list>
 #include <memory>
@@ -312,6 +313,40 @@ ErrorOr<int> Device::getAttribute(Attribute attr) const {
           &value, mojoCtx_, static_cast<int32_t>(attr)))
     return takeError(err);
   return static_cast<int>(value);
+}
+
+ErrorOr<std::string> Device::getPciBusId() const {
+  if (isVirtual())
+    return virtualDeviceError("getPciBusId");
+  if (api_ != cudaAPI && api_ != hipAPI)
+    return Error(llvm::Twine("PCI bus address not available for ") + api_ +
+                 " devices");
+
+  // CUDA codes kept out of `Device::Attribute`, which mirrors the legacy enum.
+  constexpr int32_t kPciDomainId = 50;
+  constexpr int32_t kPciBusId = 33;
+  constexpr int32_t kPciDeviceId = 34;
+  int32_t domain = 0;
+  int32_t bus = 0;
+  int32_t slot = 0;
+  for (auto [code, out] :
+       {std::pair{kPciDomainId, &domain}, std::pair{kPciBusId, &bus},
+        std::pair{kPciDeviceId, &slot}})
+    if (const char *err =
+            MojoHAL_DeviceContext_getAttribute(out, mojoCtx_, code))
+      return takeError(err);
+
+  // Callers compare the string exactly, so keep each legacy backend's form.
+  char busId[32];
+  if (api_ == cudaAPI)
+    snprintf(busId, sizeof(busId), "%08X:%02X:%02X.0",
+             static_cast<unsigned>(domain), static_cast<unsigned>(bus),
+             static_cast<unsigned>(slot));
+  else
+    snprintf(busId, sizeof(busId), "%04x:%02x:%02x.0",
+             static_cast<unsigned>(domain), static_cast<unsigned>(bus),
+             static_cast<unsigned>(slot));
+  return std::string(busId);
 }
 
 ErrorOr<Device::AllocationRange> Device::allocationRange(void *) const {
@@ -681,12 +716,15 @@ DeviceContext::createHostBufferOwning(void *ptr, size_t byteSize, bool owning) {
       DeviceContextRef::copy(this)));
 }
 
-ErrorOr<DeviceBufferRef> DeviceContext::wrapHostMemory(void *ptr,
-                                                       size_t byteSize) {
+ErrorOr<DeviceBufferRef>
+DeviceContext::wrapHostMemory(void *ptr, size_t byteSize,
+                              HostRegisterFlags flags) {
   if (ptr == nullptr)
     return Error("wrapHostMemory: pointer is null");
   if (byteSize == 0)
     return Error("wrapHostMemory: byteSize is zero");
+  if (flags != HostRegisterFlags::None)
+    return Error("wrapHostMemory: registration flags are not supported by HAL");
   if (device_->isVirtual())
     return virtualDeviceError("host memory registration");
   MojoHALBufferBox *buf = nullptr;
@@ -700,6 +738,42 @@ ErrorOr<DeviceBufferRef> DeviceContext::wrapHostMemory(void *ptr,
                                    DeviceContextRef::copy(this));
   wrapped->hostPtr_ = ptr;
   return DeviceBufferRef::take(wrapped);
+}
+
+ErrorOr<std::optional<size_t>>
+DeviceContext::bytesToAllocationEnd(const DeviceBuffer &buffer, size_t offset) {
+  // A CPU context is boxed as the accelerator's Mojo context, so never ask the
+  // plugin on its behalf.
+  if (device_->isVirtual() || device_->api() == Device::cpuAPI)
+    return std::nullopt;
+  if (offset >= buffer.byteSize())
+    return Error("bytesToAllocationEnd: the offset is past the buffer's end");
+  // Only a device box holds a plugin allocation the query can name.
+  if (buffer.isHost() || buffer.kind_ != DeviceBuffer::BoxKind::Device)
+    return Error("bytesToAllocationEnd: the buffer must be device memory");
+  uint64_t bytes = 0;
+  if (const char *err = MojoHAL_DeviceContext_bytesToAllocationEnd(
+          &bytes, mojoCtx_, buffer.mojoBox_, offset))
+    return takeError(err);
+  if (bytes == 0)
+    return std::nullopt;
+  return static_cast<size_t>(bytes);
+}
+
+ErrorOr<std::optional<int>>
+DeviceContext::exportDmaBuf(const DeviceBuffer &buffer) {
+  if (device_->isVirtual())
+    return std::nullopt;
+  // Only a device box holds a plugin allocation the export can name.
+  if (buffer.isHost() || buffer.kind_ != DeviceBuffer::BoxKind::Device)
+    return Error("exportDmaBuf: the buffer must be device memory");
+  int32_t fd = -1;
+  if (const char *err =
+          MojoHAL_DeviceContext_exportDmaBuf(&fd, mojoCtx_, buffer.mojoBox_))
+    return takeError(err);
+  if (fd < 0)
+    return std::nullopt;
+  return fd;
 }
 
 ErrorOr<DeviceBufferRef>

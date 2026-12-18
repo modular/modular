@@ -47,10 +47,14 @@ from max._artifact.engine_config import (
     EngineSamplingConfig,
     EngineSpeculativeConfig,
     EngineStepLimits,
+    EngineWatermarkConfig,
 )
 from max._artifact.format_spec import FormatSpec
 from max._artifact.kv_cache import (
     CacheDispatch,
+    CheckpointEmptyAtPageBoundary,
+    CheckpointNone,
+    CheckpointWritten,
     ContextParallel,
     KVCacheLayout,
     KVPoolLeaf,
@@ -871,6 +875,7 @@ def test_engine_config_round_trip(tmp_path: Path) -> None:
                 "enable_variable_logits": False,
                 "enable_penalties": False,
                 "enable_min_tokens": False,
+                "label_scores": False,
             },
             "speculative": {
                 "speculative_method": "mtp",
@@ -1235,9 +1240,14 @@ def test_block_spec_facts_round_trip(tmp_path: Path) -> None:
         mixed_verify_width=None,
         verify_takes_prefill_rows=False,
     )
-    config = dataclasses.replace(ENGINE_CONFIG, speculative=speculative)
+    config = dataclasses.replace(
+        ENGINE_CONFIG,
+        speculative=speculative,
+        watermark=EngineWatermarkConfig(profile="synthid_dual_key"),
+    )
     dest = serialize(ModelArtifact(engine_config=config), tmp_path / "a")
     section = json.loads((dest / "artifact.json").read_text())["engine_config"]
+    assert section["watermark"] == {"profile": "synthid_dual_key"}
     assert section["speculative"]["proposer"] == "block"
     assert section["speculative"]["draft_query_len"] == 15
     # A schedule that skips the drafter verifies 0 drafts.
@@ -1256,6 +1266,7 @@ def test_a_plain_pipeline_records_no_speculative_facts(tmp_path: Path) -> None:
     dest = serialize(ModelArtifact(engine_config=config), tmp_path / "a")
     section = json.loads((dest / "artifact.json").read_text())["engine_config"]
     assert section["speculative"] is None
+    assert "watermark" not in section
     assert section["capture"] == {
         "prefill_max_tokens": 0,
         "host_inputs": {},
@@ -1515,6 +1526,23 @@ KV_CACHE = KVCacheLayout(
                     row_shape=(4, 8),
                     dtype=DType.float32,
                     scratch=False,
+                    checkpoint=CheckpointWritten(granularity=32),
+                ),
+                StateRegion(
+                    leaf_id="tail",
+                    num_layers=2,
+                    row_shape=(4, 8),
+                    dtype=DType.float32,
+                    scratch=False,
+                    checkpoint=CheckpointEmptyAtPageBoundary(),
+                ),
+                StateRegion(
+                    leaf_id="ring",
+                    num_layers=2,
+                    row_shape=(4, 8),
+                    dtype=DType.float32,
+                    scratch=True,
+                    checkpoint=CheckpointNone(),
                 ),
             ),
             leaves=(
@@ -1525,7 +1553,22 @@ KV_CACHE = KVCacheLayout(
                     bytes_per_page=256,
                     stride_alignment=None,
                 ),
+                KVPoolLeaf(
+                    leaf_id="tail",
+                    group="recurrent",
+                    window_size=None,
+                    bytes_per_page=256,
+                    stride_alignment=None,
+                ),
+                KVPoolLeaf(
+                    leaf_id="ring",
+                    group="scratch",
+                    window_size=None,
+                    bytes_per_page=256,
+                    stride_alignment=None,
+                ),
             ),
+            checkpoint_slots=2,
         ),
         MSAIndexKVCache(
             **_attention_fields("indexer", "full_group"),
@@ -1587,10 +1630,31 @@ def test_kv_cache_round_trip(tmp_path: Path) -> None:
         "kv_dtype": 1,
         "flags": 2,
     }
+    # Each region's checkpoint mode, and the slots of the written ones, as
+    # the engine's boot reads them.
+    assert caches[3]["checkpoint_slots"] == 2
+    assert [region["checkpoint"] for region in caches[3]["regions"]] == [
+        {"written": {"granularity": 32}},
+        "empty_at_page_boundary",
+        "none",
+    ]
     assert deserialize(dest).kv_cache == KV_CACHE
     # A whole decoder's slots all hold layers, so it records no count.
     assert all("held_layers" not in cache for cache in caches)
     assert "held_layers" not in caches[3]["regions"][0]
+
+
+def test_kv_cache_refuses_an_unknown_region_checkpoint() -> None:
+    layout = json.loads(json.dumps(KV_CACHE.__serialize__()))
+    checkpoints: list[ArtifactType] = [
+        "sometimes",
+        {"written": {}},
+        {"cut": {}},
+    ]
+    for checkpoint in checkpoints:
+        layout["caches"][3]["regions"][0]["checkpoint"] = checkpoint
+        with pytest.raises(ArtifactError, match="caches"):
+            KVCacheLayout.__deserialize__(layout)
 
 
 def test_a_stage_records_the_layers_its_slots_hold(tmp_path: Path) -> None:
@@ -1737,7 +1801,7 @@ def test_a_leaf_that_shares_its_pages_omits_request_private(
     [
         (
             ARTIFACT_VERSION - 1,
-            "changed significantly since.*capture limits drop max_batch_size.*Regenerate"
+            "changed significantly since.*share its MEF.*Regenerate"
             " the artifact with `max export` from this version of MAX",
         ),
         (ARTIFACT_VERSION + 1, "cannot read. Upgrade MAX"),
@@ -1909,6 +1973,24 @@ def test_sampling_defaults_without_min_new_tokens_load_as_zero() -> None:
         }
     )
     assert defaults.min_new_tokens == 0
+    assert defaults.top_k_synthesized is None
+
+
+@pytest.mark.parametrize("synthesized", [False, True])
+def test_sampling_defaults_top_k_synthesized_round_trip(
+    tmp_path: Path, synthesized: bool
+) -> None:
+    defaults = SamplingDefaults(
+        temperature=0.0,
+        top_k=1,
+        top_p=1.0,
+        repetition_penalty=1.0,
+        top_k_synthesized=synthesized,
+    )
+    dest = serialize(ModelArtifact(sampling_defaults=defaults), tmp_path / "a")
+    sections = json.loads((dest / "artifact.json").read_text())
+    assert sections["sampling_defaults"]["top_k_synthesized"] is synthesized
+    assert deserialize(dest).sampling_defaults == defaults
 
 
 @pytest.mark.parametrize(
@@ -1947,6 +2029,13 @@ def test_sampling_defaults_without_min_new_tokens_load_as_zero() -> None:
             "top_p": 1.0,
             "repetition_penalty": 1.0,
             "min_new_tokens": -1,
+        },
+        {
+            "temperature": 0.0,
+            "top_k": 1,
+            "top_p": 1.0,
+            "repetition_penalty": 1.0,
+            "top_k_synthesized": 1,
         },
     ],
 )

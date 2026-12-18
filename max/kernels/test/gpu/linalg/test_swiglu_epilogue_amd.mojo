@@ -590,7 +590,7 @@ def main() raises:
     seed(0)
     with DeviceContext() as ctx:
         comptime assert (
-            ctx.default_device_info == MI355X
+            ctx.default_device_info == MI355X.gpu_info()
         ), "the preb fused-SwiGLU epilogue is MI355X-only"
         print("fused SwiGLU + MXFP8 epilogue")
         # WN=64: one warp owns a 32-column E8M0 block (butterfly only).

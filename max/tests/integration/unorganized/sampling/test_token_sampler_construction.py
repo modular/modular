@@ -20,7 +20,7 @@ off.
 """
 
 from max.dtype import DType
-from max.graph import DeviceRef
+from max.graph import DeviceRef, TensorType
 from max.pipelines.sampling import SamplingConfig, token_sampler
 from max.pipelines.sampling.sampling import _sampling_input_types
 
@@ -99,3 +99,15 @@ def test_token_sampler_default_override_falls_back_to_flag() -> None:
     graph_on = token_sampler(cfg_on, device=DeviceRef.CPU())
     graph_off = token_sampler(cfg_off, device=DeviceRef.CPU())
     assert len(graph_on.inputs) == len(graph_off.inputs) + 1
+
+
+def test_token_sampler_returns_int32_tokens_and_int64_history() -> None:
+    """The sampled tokens leave the graph as int32; the running token history
+    the caller feeds back stays int64."""
+    config = SamplingConfig(in_dtype=DType.float32, out_dtype=DType.float32)
+    graph = token_sampler(config, device=DeviceRef.CPU())
+    tokens, all_tokens = graph.output_types[:2]
+    assert isinstance(tokens, TensorType)
+    assert isinstance(all_tokens, TensorType)
+    assert tokens.dtype == DType.int32
+    assert all_tokens.dtype == DType.int64

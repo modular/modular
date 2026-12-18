@@ -173,7 +173,7 @@ def test_tile_tensor_off_gpu_access_is_element_aligned() raises:
     loads plus shift/or, which also defeats post-increment addressing. Every
     element-typed allocation already satisfies element alignment.
     """
-    var ir = String(compile_info[host_scalar_kernel, emission_kind="llvm"]())
+    var ir = String(compile_info[host_scalar_kernel, emission_kind=.llvm]())
     assert_true(
         "load half" in ir,
         "expected a scalar fp16 load in the host IR",
@@ -196,7 +196,7 @@ def test_tile_tensor_off_gpu_alignment_is_still_overridable() raises:
     would have no way to say so.
     """
     var ir = String(
-        compile_info[host_scalar_byte_aligned_kernel, emission_kind="llvm"]()
+        compile_info[host_scalar_byte_aligned_kernel, emission_kind=.llvm]()
     )
     assert_true(
         "align 1" in ir,

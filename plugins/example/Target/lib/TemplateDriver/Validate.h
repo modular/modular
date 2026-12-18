@@ -24,7 +24,10 @@
 
 static inline M_driver_status_t checkMemoryView(M_driver_memory_view_t view) {
   if (view == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  // An empty view may have the null handle of a zero-byte allocation.
+  if (view->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
   if (view->memory == nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
   return M_DRIVER_STATUS_SUCCESS;
@@ -34,10 +37,10 @@ static inline M_driver_status_t checkMemoryView(M_driver_memory_view_t view) {
 /// `value_size` is 1, 2, 4 or 8, and divides `dst->size`.
 static inline M_driver_status_t checkFill(M_driver_memory_view_t dst,
                                           uint64_t valueSize) {
-  if (M_driver_status_t status = checkMemoryView(dst))
-    return status;
   if (valueSize != 1 && valueSize != 2 && valueSize != 4 && valueSize != 8)
     return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkMemoryView(dst))
+    return status;
   if (dst->size % valueSize != 0)
     return M_DRIVER_STATUS_INVALID_ARG;
   return M_DRIVER_STATUS_SUCCESS;

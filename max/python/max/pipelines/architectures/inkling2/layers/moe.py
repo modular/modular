@@ -20,7 +20,11 @@ from max.driver import CPU
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn import Module
-from max.nn._graph_ops import grouped_quantize_nvfp4_row_scaled
+from max.nn._graph_ops import (
+    _is_sm10x_gpu,
+    grouped_quantize_nvfp4_row_scaled,
+    moe_sigmoid_gemv_router_supports,
+)
 from max.nn._graph_ops.state_space import has_blackwell_tcgen05
 from max.nn.activation import GatedActivation
 from max.nn.kernels import (
@@ -72,12 +76,14 @@ class Inkling2Gate(Module[[Tensor], tuple[Tensor, Tensor]]):
         route_scale: float,
         device: DeviceRef,
     ) -> None:
+        self.hidden_size = hidden_size
+        self.num_experts = num_experts
         self.top_k = top_k
         self.route_scale = route_scale
         self.weight = Tensor.zeros([num_experts, hidden_size])
         self.bias = Tensor.zeros([num_experts], dtype=DType.float32)
         # The fused kernel accumulates the gate GEMV in float32, as the
-        # reference does. A matmul would run float32 as TF32 on GPU.
+        # reference does.
         self.fused = (
             device.is_gpu()
             and num_experts % _ROUTER_WARP == 0
@@ -86,20 +92,36 @@ class Inkling2Gate(Module[[Tensor], tuple[Tensor, Tensor]]):
 
     def forward(self, x: Tensor) -> tuple[Tensor, Tensor]:
         """Returns ``[tokens, top_k]`` float32 weights and int32 expert ids."""
-        weight = self.weight.cast(DType.float32)
         if self.fused:
-            # The kernel widens the bfloat16 rows to the gate's float32 as it
-            # loads them, which is exact, so widening them first would only
-            # cost a launch per layer.
+            # A bfloat16 gate takes the op's tensor-core GEMV; measured on
+            # B200 only.
+            gate = self.weight.cast(DType.float32)
+            if (
+                _is_sm10x_gpu()
+                and x.dtype == DType.bfloat16
+                and self.weight.dtype == DType.bfloat16
+                and moe_sigmoid_gemv_router_supports(
+                    self.num_experts,
+                    self.top_k,
+                    self.hidden_size,
+                    hidden_dtype=DType.bfloat16,
+                    weight_dtype=DType.bfloat16,
+                    scores_dtype=DType.float32,
+                    tensor_cores=True,
+                )
+            ):
+                gate = self.weight
             indices, weights = moe_sigmoid_gemv_router(
                 x,
-                weight,
+                gate,
                 self.bias,
                 n_experts_per_tok=self.top_k,
                 norm_weights=True,
                 routed_scaling_factor=self.route_scale,
+                scores_dtype=DType.float32,
             )
             return weights, indices.cast(DType.int32)
+        weight = self.weight.cast(DType.float32)
         # Serves expert counts that are not a multiple of 32, as in the
         # minimized fixture, with an exact float32 product: a float32 matmul
         # would round its operands to TF32 on GPU.

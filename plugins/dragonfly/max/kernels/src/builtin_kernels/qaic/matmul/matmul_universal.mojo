@@ -23,14 +23,12 @@ handled by per-tile bounds clamping in the k-loop.
 from extensibility import Storable
 from layout.coord import Coord
 from std.math import ceildiv
-from std.memory import AddressSpace
 from ..pipeline import sync_threads_nsp_group
 from qaic_max.sync import sync_threads
 from .matmul_smem_alloc import (
     MatmulGenericVtcm,
     generic_batch_size,
 )
-from .epilogue import NoMatmulEpilogue
 from .matmul_universal_impl import (
     NUM_HVX,
     _prepack_b_into_scratch,

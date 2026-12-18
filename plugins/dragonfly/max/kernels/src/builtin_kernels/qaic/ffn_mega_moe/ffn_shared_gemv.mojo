@@ -45,14 +45,14 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.sync import sync_hvx_threads
-from qaic_std.target import (
+from qaic_max.sync import sync_hvx_threads
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ..gemv_mxfp6 import (
     MXFP6_GEMV_WIN_CHUNKS,
@@ -69,7 +69,8 @@ from ..gemv_mxfp6 import (
 )
 from ..matmul import matmul
 from ..matmul.matmul_smem_alloc import GENERIC_VTCM_SLACK, GENERIC_VTCM_TOTAL
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES, UINT16_MAX_U32, global_barrier
+from ..utils import DRAGONFLY_NUM_CORES, global_barrier
+from qaic_max.dma import DMAOps, UINT16_MAX_U32
 from .ffn_activation import ffn_act_type, ffn_gelu_tanh
 from .ffn_gemv_arm import FFN_GEMV_ARM_MAX_ROWS, _gemv_arm_act_row
 
@@ -168,7 +169,7 @@ def _shared_gemv_rows[
     var acc_thread_base = acc_base.unsafe_offset(thread_id * M * _ACC_BYTES)
 
     if thread_id == 0:
-        var ha = DMAOps.submit_2d(
+        var ha = DMAOps.submit_2d_unsafe(
             UInt32(0),
             A.unsafe_bitcast[UInt8](),
             a_vtcm,
@@ -300,7 +301,7 @@ def _shared_down_rows[
     var acc_thread_base = acc_base.unsafe_offset(thread_id * M * _ACC_BYTES)
 
     if thread_id == 0:
-        var h_gu = DMAOps.submit_2d(
+        var h_gu = DMAOps.submit_2d_unsafe(
             UInt32(0),
             gu_scratch.unsafe_bitcast[UInt8](),
             gu_vtcm,

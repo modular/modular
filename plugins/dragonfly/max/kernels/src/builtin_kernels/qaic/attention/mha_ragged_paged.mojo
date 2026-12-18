@@ -36,20 +36,20 @@ QAIC ignores them.
 """
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMX_ALIGNMENT,
     HMXMatmulDims,
     hmx_flat_dims_yd,
     hmx_matmul_bias_init_16b,
 )
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_multicast_xfer,
     qshim_sync_nsps,
     qshim_udma_wait,
     qshim_wait_on_multicast,
 )
-from qaic_std.vtcm import VTCMAllocator
-from qaic_std.target import (
+from qaic_max.vtcm import VTCMAllocator
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     hmx_thread_id,
     npu_core_idx,
@@ -78,16 +78,11 @@ from layout import TensorLayout, TileTensor
 from .._device import DRAGONFLY
 from ..rope_split_store import mxint8_block
 from ..pipeline import QaicPipelineSync, sync_threads_in_mask_all_nsps
-from qaic_std.sync import create_syncpoint
-from qaic_max.sync import sync_threads
+from qaic_max.sync import create_syncpoint
 from ..softmax.only_softmax import OnlineState
 from ..sparse_gather import leading_valid_rows, two_cache_rows
-from ..utils import (
-    pointer_tile,
-    DMAOps,
-    read_cycle_counter,
-    require_packed_pages,
-)
+from ..utils import pointer_tile, read_cycle_counter, require_packed_pages
+from qaic_max.dma import DMAOps
 
 from .online_softmax import FA_O_ACC_DTYPE, FA_STATE_DTYPE, head_sink
 from ._mha_per_tile import (
@@ -115,7 +110,6 @@ from ._mha_per_tile_split_barrier import (
     FA_NUM_HVX,
     FA_NUM_SFM_HVX,
     FA_NUM_HVX_TEAMS,
-    FA_NUM_HVX_TOTAL,
     FA_THREAD_MASK_SB,
     _fa_bar_sb,
     _fa_per_tile_body as _fa_per_tile_body_sb,
@@ -1382,7 +1376,7 @@ def flash_attention_ragged_paged[
 
     # DMA q_offsets, cache_lengths, kv_lookup_table into VTCM once per NSP.
     if is_dma:
-        var hq = DMAOps.submit_2d(
+        var hq = DMAOps.submit_2d_unsafe(
             thread_id,
             q_offsets.unsafe_bitcast[UInt8](),
             qoffs_raw,
@@ -1397,7 +1391,7 @@ def flash_attention_ragged_paged[
         # offsets and the row lists, so the lists cost no extra round trip.
         comptime if selected_block_count == 0:
             _ = qshim_udma_wait(hq)
-        var hcl = DMAOps.submit_2d(
+        var hcl = DMAOps.submit_2d_unsafe(
             thread_id,
             cache_lengths.unsafe_bitcast[UInt8](),
             clens_raw,
@@ -1415,7 +1409,7 @@ def flash_attention_ragged_paged[
         # stride so indexing in VTCM is `b * max_pages_per_seq + page_idx`.
         var hlut = UInt32(0)
         comptime if not selected_tokens_physical:
-            hlut = DMAOps.submit_2d(
+            hlut = DMAOps.submit_2d_unsafe(
                 thread_id,
                 kv_lookup_table.unsafe_bitcast[UInt8](),
                 lut_raw,
@@ -1448,7 +1442,7 @@ def flash_attention_ragged_paged[
             comptime if not selected_tokens_physical:
                 _ = qshim_udma_wait(hlut)
         comptime if scales_lut:
-            var hslut = DMAOps.submit_2d(
+            var hslut = DMAOps.submit_2d_unsafe(
                 thread_id,
                 selected_blocks.unsafe_bitcast[UInt8](),
                 scale_lut_vtcm.unsafe_bitcast[UInt8](),

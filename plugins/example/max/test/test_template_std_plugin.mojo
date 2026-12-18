@@ -19,18 +19,18 @@ from max._plugin.template_accel import (
     TemplateStdPlugin,
     TemplateStdPluginHooks,
 )
-from max._plugin.template_accel.targets import _templateisa_target
+from max._plugin.template_accel.targets import TEMPLATE_ISA
 
 
 def test_templateisa_names_template_std_plugin() raises:
     assert_equal(
-        stdlib_plugin[_templateisa_target._mlir_value](),
+        stdlib_plugin[TEMPLATE_ISA._mlir_value](),
         StringLiteral[TemplateStdPlugin.name]().as_string_slice(),
     )
 
 
 def test_templateisa_selects_template_std_plugin_hooks() raises:
-    comptime target = _templateisa_target
+    comptime target = TEMPLATE_ISA
     comptime assert target.stdlib_plugin == TemplateStdPluginHooks[target]
 
 

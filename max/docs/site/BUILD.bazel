@@ -76,9 +76,9 @@ genrule(
     cmd = """
   set -eu
   mkdir -p docsite
-  tar -xf $(location :docsite) -C docsite
+  tar -xf $(execpath :docsite) -C docsite
   chmod -R +w docsite
-  $(location //max/docs/site/scripts:post-process-docs) docsite
+  $(execpath //max/docs/site/scripts:post-process-docs) docsite
   ( cd docsite && tar -cf ../$@ . )
   """,
     tags = ["manual"],
@@ -89,7 +89,7 @@ genrule(
 genrule(
     name = "docsite_releases_nightly_gen",
     outs = ["nightly.md"],
-    cmd = "$(location //max/docs/site/scripts:write-nightly-release) $@",
+    cmd = "$(execpath //max/docs/site/scripts:write-nightly-release) $@",
     tags = ["manual"],
     tools = ["//max/docs/site/scripts:write-nightly-release"],
 )
@@ -105,7 +105,7 @@ pkg_files(
 
 pkg_files(
     name = "docsite_releases_pack",
-    srcs = glob(["releases/**"]),
+    srcs = [f for f in glob(["releases/**"]) if not f.split("/")[-1].split(".")[0].isupper()],
     strip_prefix = strip_prefix.from_pkg("releases"),
     tags = ["manual"],
 )
@@ -136,18 +136,22 @@ pkg_tar(
 
 pkg_files(
     name = "site-content",
-    srcs = glob(
-        ["**"],
-        exclude = [
-            "BUILD.bazel",
-            "README.INTERNAL.md",
-            "README.md",
-            "*.py",
-            "code/**",
-            "releases/**",
-            "scripts/**",
-        ],
-    ),
+    # ALL_CAPS file names (AGENTS.md, README.md, CLAUDE.md, BUILD.bazel) are
+    # repo metadata, not site pages, so they never ship in the docs.
+    srcs = [
+        f
+        for f in glob(
+            ["**"],
+            exclude = [
+                "*.py",
+                "code/**",
+                "nightly-changelog.md",
+                "releases/**",
+                "scripts/**",
+            ],
+        )
+        if not f.split("/")[-1].split(".")[0].isupper()
+    ],
     strip_prefix = strip_prefix.from_pkg(""),
     tags = ["manual"],
 )

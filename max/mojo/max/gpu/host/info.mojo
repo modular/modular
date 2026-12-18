@@ -26,7 +26,6 @@ from std.sys.info import _TargetType, _accelerator_arch, _current_target
 from std._gpu.host.info import (
     AcceleratorArchitectureFamily,
     GPUInfo,
-    no_gpu,
     TargetAccelerator,
     is_accelerator,
     is_cpu,
@@ -65,6 +64,7 @@ from max._plugin.cuda.targets import (
     RTX4090,
     RTX4090m,
     RTX5090,
+    Rubin,
     TeslaP100,
 )
 
@@ -116,14 +116,7 @@ from std._gpu.host.info import (
     _LookupTargetAccelerator,
 )
 
-from max._plugin.cuda.targets import (
-    _a100_target,
-    _h100_target,
-    _is_sm10x_gpu,
-    _is_sm12x_gpu,
-)
-from max._plugin.hip.targets import _mi300x_target, _mi355x_target
-from max._plugin.metal.targets import _metal_m1_target, _metal_m2_target
+from max._plugin.cuda.targets import _is_sm10x_gpu, _is_sm12x_gpu
 
 from max._plugin._overlay import TARGETS
 
@@ -219,9 +212,8 @@ def try_default_accelerator_succeeds() -> Bool:
 
     The default accelerator is looked up in the built-in target table. A plugin
     target that is not in the table is not found, and `default_accelerator()`
-    fails to compile for it. A build with no accelerator finds the table's
-    placeholder entry, which is not an accelerator. Guard its use with this
-    function to take another path instead:
+    fails to compile for it. A build with no accelerator finds no entry
+    either. Guard its use with this function to take another path instead:
 
     ```mojo
     comptime if try_default_accelerator_succeeds():
@@ -232,37 +224,35 @@ def try_default_accelerator_succeeds() -> Bool:
     ```
 
     Returns:
-        True if the table has exactly one entry for the default accelerator,
-        and that entry is an accelerator.
+        True if the table has exactly one entry for the default accelerator.
     """
     comptime lookup = _LookupTargetAccelerator[_, TARGETS].ByTargetArch[
         _accelerator_arch()
     ]
-    comptime if lookup.results.length == 1:
-        # The match is not an accelerator only for the empty "no accelerator"
-        # placeholder entry, which a build with no accelerator finds.
-        return CompilationTarget[
-            _mlir_value=lookup.results[0].mlir_target
-        ]().is_accelerator()
-    else:
-        return False
+    return lookup.results.length == 1
 
 
-def get_gpu_info[target_arch: StaticString = _accelerator_arch()]() -> GPUInfo:
-    """Gets `GPUInfo` for a specific target architecture.
+def default_accelerator_or_unknown() -> (
+    CompilationTarget[
+        _mlir_value=(
+            default_accelerator()
+            ._mlir_value if try_default_accelerator_succeeds() else CompilationTarget._unknown()
+            ._mlir_value
+        )
+    ]
+):
+    """Gets the default accelerator's target, or the unknown target.
 
-    Maps target architecture strings to corresponding `GPUInfo` instances.
-
-    Parameters:
-        target_arch: Target architecture name (e.g., "sm_80", "gfx942").
-          Defaults to the current accelerator architecture.
+    A build whose default accelerator is not in the built-in target table, such
+    as a build with no accelerator or one for a plugin target, has no
+    `default_accelerator()`. This returns the unknown target for it instead, so
+    code that reads only a context's runtime properties still compiles.
 
     Returns:
-        `GPUInfo` instance for the specified target architecture.
+        The target of `default_accelerator()` if
+        `try_default_accelerator_succeeds()`, and the unknown target otherwise.
     """
-    comptime result = TargetAccelerator.FromArch[target_arch, TARGETS]
-
-    return materialize[result.gpu_info]()
+    return {}
 
 
 # ===----------------------------------------------------------------------=== #

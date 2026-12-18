@@ -86,7 +86,6 @@ from .m31_moe_segment import (
 from .matmul import matmul
 from .minimax_m3_router import (
     NUM_EXPERTS,
-    ROUTE_GEMV_MAX_ROWS,
     ROUTED_SCALING_FACTOR,
     TOP_K,
 )

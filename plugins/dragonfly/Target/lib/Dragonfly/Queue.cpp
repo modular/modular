@@ -55,25 +55,28 @@ uint32_t inlineSize(uint64_t size) {
   return size == 0 ? sizeof(kEmptyInlineWord) : static_cast<uint32_t>(size);
 }
 
-QAicBufferDescriptor_t mappedDescriptor(QAicBuf *buf, uint64_t offset,
-                                        uint64_t length) {
+QAicBufferDescriptor_t mappedDescriptor(
+    QAicBuf *buf, uint64_t offset, uint64_t length,
+    QAicDevBufferAddrMode addrMode = QAIC_DEV_BUF_ADDR_MODE_HSV32) {
   return {
       .buffer = buf,
       .offset = offset,
       .length = length,
       .residency = QAIC_DEV_BUF_RESIDENT_CMD_BUF,
       .mapRule = QAIC_DEV_BUF_AUTO_MAP,
-      .addrMode = QAIC_DEV_BUF_ADDR_MODE_HSV32,
+      .addrMode = addrMode,
   };
 }
 
 // Sums one core's distinct auto-mapped extents; inline and placeholder slots
-// have zero length.
+// have zero length. An HSV39 mapping is outside the 32-bit window, so it
+// doesn't count.
 bool fitsMappingBudget(const QAicBufferDescriptor_t *descs, uint32_t count) {
   uint64_t mapped = 0;
   for (uint32_t i = 0; i < count; ++i) {
     const QAicBufferDescriptor_t &desc = descs[i];
-    if (desc.mapRule != QAIC_DEV_BUF_AUTO_MAP || desc.length == 0)
+    if (desc.mapRule != QAIC_DEV_BUF_AUTO_MAP || desc.length == 0 ||
+        desc.addrMode == QAIC_DEV_BUF_ADDR_MODE_HSV39)
       continue;
     bool seen = std::any_of(descs, descs + i, [&](const auto &prev) {
       return prev.mapRule == QAIC_DEV_BUF_AUTO_MAP &&
@@ -115,7 +118,8 @@ M_driver_status_t buildArgDescriptors(
         return M_DRIVER_STATUS_INVALID_ARG;
       break;
     case M_DRIVER_DRAGONFLY_ARG_KIND_BUFFER:
-    case M_DRIVER_DRAGONFLY_ARG_KIND_BUFFER_READ_ONLY: {
+    case M_DRIVER_DRAGONFLY_ARG_KIND_BUFFER_READ_ONLY:
+    case M_DRIVER_DRAGONFLY_ARG_KIND_DMA_BUFFER: {
       if (argSizes[arg] != sizeof(uint64_t))
         return M_DRIVER_STATUS_INVALID_ARG;
       uint64_t address = 0;
@@ -130,12 +134,17 @@ M_driver_status_t buildArgDescriptors(
       if (!resolved)
         return resolved.error();
       placeholderBuf = placeholderBuf ? placeholderBuf : resolved->buf;
+      QAicDevBufferAddrMode addrMode =
+          argKind(launch, arg) == M_DRIVER_DRAGONFLY_ARG_KIND_DMA_BUFFER &&
+                  ctx->device.supportsHsv39
+              ? QAIC_DEV_BUF_ADDR_MODE_HSV39
+              : QAIC_DEV_BUF_ADDR_MODE_HSV32;
       for (uint32_t i = 0; i < numEnabledCores; ++i) {
         if (resolved->length == 0)
           isPlaceholder[i * numArgs + arg] = true;
         else
           descs[i * numArgs + arg] = mappedDescriptor(
-              resolved->buf, resolved->offset, resolved->length);
+              resolved->buf, resolved->offset, resolved->length, addrMode);
       }
       break;
     }

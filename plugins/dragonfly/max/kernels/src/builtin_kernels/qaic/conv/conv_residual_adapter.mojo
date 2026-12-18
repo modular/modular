@@ -13,13 +13,13 @@
 """Device-side entry for fused FP16 Conv2D and residual addition."""
 
 from max.gpu.host import DeviceContext, Dim
-from qaic_std.target import (
+from qaic_max.target import (
     hmx_thread_id,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
+    NPU_ALL_THREADS,
 )
-from qaic_max.target import NPU_ALL_THREADS
 
 from ..utils import DRAGONFLY_NUM_CORES
 from .conv_indices import Conv2DIndexMapper

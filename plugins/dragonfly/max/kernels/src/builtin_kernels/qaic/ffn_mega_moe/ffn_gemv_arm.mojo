@@ -66,14 +66,14 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.sync import sync_hvx_threads
-from qaic_std.target import (
+from qaic_max.sync import sync_hvx_threads
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from .ffn_activation import ffn_act_type, ffn_gelu_tanh
 from ..gemv_mxfp6 import (
@@ -104,7 +104,8 @@ from ..grouped_matmul_ragged.grouped_gemv_mxfp6 import (
     grouped_gemv_mxfp6_vtcm_bytes,
 )
 from ..matmul.matmul_smem_alloc import GENERIC_VTCM_SLACK, GENERIC_VTCM_TOTAL
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES, UINT16_MAX_U32, global_barrier
+from ..utils import DRAGONFLY_NUM_CORES, global_barrier
+from qaic_max.dma import DMAOps, UINT16_MAX_U32
 from ..glm53.layer_trace import ST_QE_SLOTMAP, glm53_stamp
 
 comptime _WIN_CHUNKS: Int = MXFP6_GEMV_WIN_CHUNKS
@@ -425,7 +426,7 @@ def _gemv_arm_down_combine[
             True,
             0,
         )
-        var h_gu = DMAOps.submit_2d(
+        var h_gu = DMAOps.submit_2d_unsafe(
             UInt32(0),
             gu_scratch.unsafe_bitcast[UInt8](),
             gu_vtcm,

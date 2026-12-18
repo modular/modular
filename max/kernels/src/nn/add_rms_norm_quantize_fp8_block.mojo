@@ -29,7 +29,7 @@ the normalized row, the FP8 bytes and the scales equal the unfused add, norm
 and quantize bit for bit.
 
 The kernel is the port of the Moka component
-`Kernels/test/gpu/Moka/kernels/normq/add_normq_plan.mojo` (with
+`Kernels/moka/kernels/moka_normq/add_normq_plan.mojo` (with
 `TRANSPOSED_SCALES=1`, the default `PIECES=3` and `STORE_NORMED=1`), and
 matches it bit for bit.
 """

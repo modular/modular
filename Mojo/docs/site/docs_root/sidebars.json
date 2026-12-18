@@ -100,7 +100,6 @@
       "className": "sidebar-heading",
       "collapsed": false,
       "items": [
-        "docs/manual/functions/functions",
         "docs/manual/functions/closures",
         "docs/manual/functions/lambda"
       ]
@@ -202,7 +201,8 @@
         "docs/reference/decorators/implicit",
         "docs/reference/decorators/inline",
         "docs/reference/decorators/no-inline",
-        "docs/reference/decorators/staticmethod"
+        "docs/reference/decorators/staticmethod",
+        "docs/reference/decorators/unavailable"
       ]
     }
   ],

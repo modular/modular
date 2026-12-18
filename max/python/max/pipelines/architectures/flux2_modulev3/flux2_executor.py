@@ -70,6 +70,9 @@ class FLUXModule(Module[..., Tensor]):
        :meth:`prepare_inputs` and :meth:`from_outputs` for each batch.
     """
 
+    default_num_inference_steps: int = 28
+    """Default number of denoising steps when the user does not specify one."""
+
     # Fallback VAE scale factor when not derivable from the manifest.
     _DEFAULT_VAE_SCALE_FACTOR: int = 8
 

@@ -18,7 +18,6 @@ from std.traits import (
     is_trivially_deinitable,
     is_trivially_movable,
 )
-from std.sys import size_of
 
 from test_utils import (
     CopyCounter,
@@ -29,14 +28,12 @@ from test_utils import (
     MoveOnly,
     ExplicitDelOnly,
     NonMovable,
-    Observable,
     PinnedExplicitDelOnly,
     check_write_to,
 )
 from std.testing import TestSuite, assert_equal, assert_false, assert_true
 
 from std.utils import Variant
-from std.utils._nicheable import UnsafeNicheable
 
 comptime TEST_VARIANT_POISON = _Global[
     "TEST_VARIANT_POISON", _initialize_poison
@@ -342,78 +339,6 @@ def test_variant_write_repr_to() raises:
     check_write_to(
         v, expected="Variant[SIMD[DType.int, 1], String]('hello')", is_repr=True
     )
-
-
-@fieldwise_init
-struct EmptyAndTrivial[Tag: Int = 0](TrivialRegisterPassable):
-    pass
-
-
-def test_variant_niche_optimization_size() raises:
-    comptime NicheableType = Observable[opt_into_unsafe_niche=True]
-
-    # Fits the optional-niche criteria
-    assert_equal(
-        size_of[Variant[NicheableType, EmptyAndTrivial[]]](),
-        size_of[NicheableType](),
-    )
-    assert_equal(
-        size_of[Variant[EmptyAndTrivial[], NicheableType]](),
-        size_of[NicheableType](),
-    )
-
-    # Int does _not_ implement `UnsafeNicheable`
-    assert_true(size_of[Variant[Int, EmptyAndTrivial[]]]() > size_of[Int]())
-    assert_true(size_of[Variant[EmptyAndTrivial[], Int]]() > size_of[Int]())
-
-    # More than 1 "empty type" does not opt into the niche optimization
-    assert_true(
-        size_of[
-            Variant[NicheableType, EmptyAndTrivial[0], EmptyAndTrivial[1]]
-        ]()
-        > size_of[NicheableType]()
-    )
-
-
-def test_niched_variant_correctly_handles_lifecycle() raises:
-    var copies = 0
-    var moves = 0
-    var dels = 0
-    comptime NicheableType = Observable[
-        CopyOrigin=origin_of(copies),
-        MoveOrigin=origin_of(moves),
-        DelOrigin=origin_of(dels),
-        opt_into_unsafe_niche=True,
-    ]
-    comptime VariantType = Variant[NicheableType, EmptyAndTrivial[]]
-
-    var empty = VariantType(EmptyAndTrivial())
-    _ = empty^
-    assert_equal(copies, 0)
-    assert_equal(moves, 0)
-    assert_equal(dels, 0)
-
-    var observe = VariantType(
-        NicheableType(
-            copies=Pointer(to=copies),
-            moves=Pointer(to=moves),
-            dels=Pointer(to=dels),
-        )
-    )
-    assert_equal(copies, 0)
-    assert_equal(moves, 1)
-    assert_equal(dels, 0)
-
-    var copy_observe = observe.copy()
-    assert_equal(copies, 1)
-    assert_equal(moves, 2)
-    assert_equal(dels, 0)
-
-    _ = copy_observe^
-    _ = observe^
-    assert_equal(copies, 1)
-    assert_equal(moves, 2)
-    assert_equal(dels, 2)
 
 
 def test_variant_eq() raises:

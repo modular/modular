@@ -52,6 +52,10 @@ from typing import TYPE_CHECKING, Any
 
 from max import tree
 from max.graph import BufferValue, TensorValue
+from max.nn._graph_ops.state_space.kimi_delta import (
+    amd_kda_chunk_eligible,
+    kda_gate_mode,
+)
 from max.nn.kv_cache import (
     KVCacheInputsPerDevice,
     MLAKVCacheParams,
@@ -60,12 +64,15 @@ from max.nn.kv_cache import (
 )
 from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.speculative.block_driver import BlockBatch
-from max.pipelines.speculative.spec_adapters.target_adapter import TargetAdapter
+from max.pipelines.speculative.spec_adapters.target_adapter import (
+    TargetAdapter,
+)
 from max.pipelines.speculative.spec_target import Verified
 from max.tensor import Tensor
 
 from ..kimi_k3 import KimiK3Decoder
 from ..model import KimiK3Model
+from ..model_config import KimiK3Config
 from ..spec_state import KimiK3RecurrentState
 from ..state_cache import (
     ATTN_CACHE_KEY,
@@ -322,12 +329,32 @@ def block_proposer(
     return k3_dspark_block_proposer(verify, draft, draft_config, speculative)
 
 
+def _takes_prefill_rows(target_config: KimiK3Config) -> bool:
+    """Returns whether the verify commits a prompt row that rides it.
+
+    The KDA layers commit a prompt row's state on the gfx950 chunk pipeline
+    alone, which takes the bounded gate over a float32 pool; elsewhere a
+    mixed step raises, so the export declares no prompt rows.
+    """
+    model = target_config.model
+    return amd_kda_chunk_eligible(
+        model.kda_head_dim,
+        kda_gate_mode(model.kda_gate_lower_bound),
+        target_config.recurrent_state_dtype,
+    )
+
+
 ADAPTER = TargetAdapter(
     primary_kv=ATTN_CACHE_KEY,
     verify=verify,
     block_proposer=block_proposer,
     # The DSpark pairing serves text only.
     takes_vision_inputs=lambda _config: False,
+    # The KDA verify ops commit a prompt row's conv window and recurrent state
+    # at its last real token while recording decode rows into the verify ring,
+    # where `_takes_prefill_rows` holds.
+    verify_takes_prefill_rows=_takes_prefill_rows,
+    verify_commits_long_rows=True,
     # The pairing this fold was written for: K3's accept graph answers its
     # per-step index glue in one launch. Every other target keeps the chain.
     fold_index_glue=True,

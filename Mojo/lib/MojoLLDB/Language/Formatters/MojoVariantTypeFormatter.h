@@ -29,8 +29,8 @@ bool mojoVariantSummaryProvider(lldb_private::ValueObject &valobj,
                                 lldb_private::TypeSummaryOptions options);
 
 // Declared here (rather than a separate MojoOptionalTypeFormatter.h) because
-// the implementation shares file-local helpers in MojoVariantTypeFormatter.cpp
-// (parseVariantInfo, appendPayloadIfPresent) that are not externally visible.
+// the implementation shares a file-local helper in MojoVariantTypeFormatter.cpp
+// (appendPayloadIfPresent) that is not externally visible.
 bool mojoOptionalSummaryProvider(lldb_private::ValueObject &valobj,
                                  lldb_private::Stream &stream,
                                  lldb_private::TypeSummaryOptions options);

@@ -45,11 +45,11 @@ from std.sys import argv
 from std.sys.info import size_of
 from std.time import perf_counter
 
-from max.gpu.host import DeviceBuffer, Dim
+from max.gpu.host import Dim
 
 from qaic_max import DeviceContext  # extend DeviceContext
 
-from qaic_std.target import (
+from qaic_max.target import (
     npu_work_range,
     npu_work_range_2d,
 )
@@ -118,7 +118,7 @@ def process_trail_map_kernel(
     processed_trail_map: Pointer[Float32, MutUnsafeAnyOrigin],
     delta_time_ptr: Pointer[Float32, MutUnsafeAnyOrigin],
 ):
-    """Process trail map: 3x3 blur + evaporation.
+    """Processes trail map: 3x3 blur + evaporation.
 
     NPU equivalent of the GPU process_trail_map kernel. Uses the same
     blur and evaporation logic, just with NPU-style work distribution.

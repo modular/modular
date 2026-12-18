@@ -26,11 +26,11 @@ from max._artifact.vision import (
 from max.driver import CPU
 from max.dtype import DType
 from max.nn import Module
-from max.nn.legacy.graph_groups import VisionRows
-from max.nn.legacy.image_preprocess import (
+from max.nn.image_preprocess import (
     composite_on_white,
     image_preprocess_input_types,
 )
+from max.nn.legacy.graph_groups import VisionRows
 from max.pipelines.lib import PipelineConfig
 from max.pipelines.lib.graph_specs import GraphSpec
 from max.tensor import Tensor
@@ -38,8 +38,6 @@ from transformers import AutoTokenizer
 
 from .arch_config import InklingArchConfig
 from .processor import load_processor_config
-
-_composite_on_white = F.functional(composite_on_white)
 
 
 def _resize_axis(pixels: Tensor, size: Tensor, axis: int) -> Tensor:
@@ -99,7 +97,7 @@ class InklingImagePreprocess(Module[..., OrderedDict[str, object]]):
     def forward(self, image: Tensor, size: Tensor) -> OrderedDict[str, object]:
         """Returns one image's named vision inputs, matching the image processor."""
         cpu = CPU()
-        pixels = _composite_on_white(image)[0]
+        pixels = composite_on_white(image)[0]
         source = F.shape_to_tensor(pixels.shape[:2])
         long_edge = F.max(source[0], source[1]).cast(DType.float64)
         scale = F.min(long_edge * 2.0, F.max(long_edge, 2048.0)) / long_edge

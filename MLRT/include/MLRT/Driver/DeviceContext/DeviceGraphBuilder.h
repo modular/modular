@@ -288,8 +288,8 @@ public:
 
 protected:
   /// Hands the recorded outputs to a subclass `instantiate()` so it can
-  /// transfer their ownership to the instantiated `DeviceGraph`, whose stable
-  /// backing memory must outlive the graph. Consumes the builder's outputs.
+  /// transfer them to the instantiated `DeviceGraph`. Consumes the builder's
+  /// outputs.
   llvm::SmallVector<AsyncRT::AnyAsyncValueRef> takeOutputs() {
     return std::move(outputs);
   }
@@ -305,9 +305,7 @@ protected:
   DeviceGraphMemoryPoolRef takeMemoryPool() { return std::move(memoryPool); }
 
 private:
-  /// A device graph can produce zero or more outputs whose backing memory needs
-  /// to be tracked so that it can be referenced when executing the device
-  /// graph.
+  /// The graph's outputs, in graph-signature result order.
   llvm::SmallVector<AsyncRT::AnyAsyncValueRef> outputs;
 
   /// The graph's stable input locations, in graph-signature order. Held by
@@ -454,8 +452,8 @@ protected:
   ErrorOr<Device::MemInfo> getDeviceMemoryInfo() const override;
   ErrorOrSuccess memAlloc(void **ptr, size_t byteSize,
                           Device::AllocMode mode) override;
-  ErrorOrSuccess memWrap(void **devPtr, void *hostPtr,
-                         size_t byteSize) override;
+  ErrorOrSuccess memWrap(void **devPtr, void *hostPtr, size_t byteSize,
+                         HostRegisterFlags flags) override;
   ErrorOrSuccess memFree(void *ptr, Device::FreeKind kind) override;
   ErrorOrSuccess memCopyDtoD(DeviceBuffer &dst, DeviceBuffer &src,
                              size_t srcByteOffset, size_t srcByteSize,

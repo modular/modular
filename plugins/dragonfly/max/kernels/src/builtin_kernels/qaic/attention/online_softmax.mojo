@@ -11,8 +11,8 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from qaic_std.backend import _is_qaic
-from qaic_std.target import HVX_VECTOR_SIZE
+from qaic_max.backend import _is_qaic
+from qaic_max.target import HVX_VECTOR_SIZE
 from std.math import max
 from std.memory import bitcast
 from std.sys import size_of

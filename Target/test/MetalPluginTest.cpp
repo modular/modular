@@ -135,7 +135,7 @@ TEST_F(DriverPluginQueueTest, ReportsNativeHandle) {
   }
 }
 
-// Allocating a buffer at or above the device's maxBufferLength must be
+// Allocating a buffer above the device's maxBufferLength must be
 // rejected with a descriptive error rather than an opaque out-of-memory
 // result. Before the maxBufferLength guard was ported from the device context,
 // an oversized request fell through to newBuffer(), which returns null and
@@ -496,6 +496,8 @@ TEST_F(DriverPluginTest, OptionalGroups) {
   EXPECT_FALSE(completion_flag_address_group.present());
   EXPECT_TRUE(device_print_group.present());
   EXPECT_FALSE(vmm_group.present());
+  EXPECT_FALSE(allocation_range_group.present());
+  EXPECT_FALSE(dmabuf_export_group.present());
 }
 
 // Requesting more dynamic threadgroup (shared) memory than the device supports
@@ -1371,6 +1373,43 @@ TEST_F(DriverMetalPluginEventTest, FreeAsyncWaitsForPriorWork) {
   }
 }
 
+// A queue signal behind a long kernel lands only after the kernel's stores,
+// and once the host loads the value it sees every store without a sync.
+TEST_F(DriverMetalPluginEventTest, QueueSignalPublishesKernelWrites) {
+  for (size_t i = 0; i < contexts.size(); i++) {
+    M_driver_context_t context = contexts[i];
+    M_driver_queue_t queue = queues[i];
+
+    M_driver_memory_t out, iters;
+    volatile uint32_t *outHost, *itersHost;
+    allocWords(context, &out, &outHost);
+    allocWords(context, &iters, &itersHost);
+    fillIters(itersHost, kLongIters);
+
+    M_driver_flag_t timeline = nullptr;
+    ASSERT_SUCCESS(flag_create(context, &timeline));
+    auto destroyFlag = llvm::scope_exit([&] {
+      EXPECT_SUCCESS(queue_synchronize(queue));
+      EXPECT_SUCCESS(flag_destroy(context, timeline));
+    });
+
+    launchStore(queue, functions[i], out, iters, /*marker=*/7);
+    ASSERT_SUCCESS(queue_signal_flag(queue, timeline, 1));
+
+    uint64_t value = 1;
+    ASSERT_SUCCESS(flag_load(timeline, &value));
+    EXPECT_EQ(value, 0u) << "the signal landed while the kernel ran";
+
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    do {
+      ASSERT_SUCCESS(flag_load(timeline, &value));
+    } while (value < 1 && std::chrono::steady_clock::now() < deadline);
+    ASSERT_EQ(value, 1u) << "the signal did not land";
+    for (uint32_t lane = 0; lane < kLength; ++lane)
+      ASSERT_EQ(outHost[lane], 7u) << "lane " << lane;
+  }
+}
+
 // There is never a second Apple GPU to copy from.
 TEST_F(DriverPluginQueueTest, PeerCopyIsUnsupported) {
   M_driver_memory_t memory = nullptr;
@@ -1529,6 +1568,32 @@ TEST_F(DriverMetalPluginFlagTest, FlagSignalLowerRejected) {
   EXPECT_SUCCESS(destroyFlag(contexts[0], flag));
 }
 
+// An `MTLSharedEvent` cannot decrease, so a queue signal below the value the
+// flag already holds is rejected when it is enqueued.
+TEST_F(DriverMetalPluginFlagTest, QueueSignalLowerRejected) {
+  M_driver_flag_t flag = nullptr;
+  ASSERT_SUCCESS(create(contexts[0], &flag));
+  ASSERT_SUCCESS(queue_signal_flag(queues[0], flag, 5));
+  ASSERT_SUCCESS(queue_synchronize(queues[0]));
+  EXPECT_EQ(queue_signal_flag(queues[0], flag, 4), M_DRIVER_STATUS_INVALID_ARG);
+  uint64_t value = 0;
+  ASSERT_SUCCESS(load(flag, &value));
+  EXPECT_EQ(value, 5u);
+  EXPECT_SUCCESS(destroyFlag(contexts[0], flag));
+}
+
+// The command buffer holds its own reference to the event, so a flag can go
+// before a queue signal of it runs.
+TEST_F(DriverMetalPluginFlagTest, FlagDestroyWithQueuedSignal) {
+  for (int i = 0; i < 100; ++i) {
+    M_driver_flag_t flag = nullptr;
+    ASSERT_SUCCESS(create(contexts[0], &flag));
+    ASSERT_SUCCESS(queue_signal_flag(queues[0], flag, 1));
+    ASSERT_SUCCESS(destroyFlag(contexts[0], flag));
+  }
+  ASSERT_SUCCESS(queue_synchronize(queues[0]));
+}
+
 // The queue holds its own reference to the event, so a flag can go before the
 // wait on it drains.
 TEST_F(DriverMetalPluginFlagTest, FlagDestroyWithQueuedWait) {
@@ -1587,6 +1652,22 @@ TEST_F(DriverPluginContextTest, WrapResolvesGPUAndHostAddresses) {
                                  &wrappedAddress));
   EXPECT_EQ(wrappedAddress, address + 16);
   EXPECT_SUCCESS(memory_free_sync(owner, wrapped));
+}
+
+TEST_F(DriverPluginContextTest, WrapRejectsFreedGPUAddress) {
+  constexpr uint64_t kSize = 256;
+  M_driver_context_t owner = contexts[0];
+  M_driver_memory_t freed = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(owner, kSize, &freed));
+  uint64_t address = 0;
+  ASSERT_SUCCESS(
+      memory_property(freed, M_DRIVER_MEMORY_PROPERTY_ADDRESS, &address));
+  ASSERT_SUCCESS(memory_free_sync(owner, freed));
+
+  M_driver_memory_t wrapped = nullptr;
+  EXPECT_NE(
+      memory_wrap(owner, address + 16, kSize - 16, /*owning=*/false, &wrapped),
+      M_DRIVER_STATUS_SUCCESS);
 }
 
 static std::string printMsl = R"MSL(

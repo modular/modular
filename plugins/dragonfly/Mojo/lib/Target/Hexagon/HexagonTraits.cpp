@@ -20,7 +20,8 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "Mojo/Compiler/Compiler.h"
+#include "HexagonTraits.h"
+
 #include "Mojo/ToolCommon/HexagonTarget.h"
 
 #include "Target/TargetTraits.h"
@@ -50,9 +51,10 @@ struct HexagonTraits final : TargetTraits {
 };
 
 } // namespace
-} // namespace M::KGEN
 
-const M::KGEN::TargetTraits *M_KGEN_getTargetTraits() {
-  static const M::KGEN::HexagonTraits instance;
-  return &instance;
+const TargetTraits &getHexagonTraits() {
+  static const HexagonTraits traits;
+  return traits;
 }
+
+} // namespace M::KGEN

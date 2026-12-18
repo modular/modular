@@ -19,11 +19,14 @@ from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.hmx import HMX_ALIGNMENT, hmx_matmul_bias_init_16b
+from qaic_max.hmx import HMX_ALIGNMENT, hmx_matmul_bias_init_16b
 from qaic_max.sync import sync_threads
-from qaic_std.target import npu_core_idx, npu_thread_idx
-from qaic_max.target import NPU_NUM_THREADS
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.target import (
+    npu_core_idx,
+    npu_thread_idx,
+    NPU_NUM_THREADS,
+)
+from qaic_max.vtcm import VTCMAllocator
 from std.math import iota
 
 from ..glm53.common import rsqrt_f32
@@ -52,7 +55,6 @@ from ..glm53.kda_chunk import (
     _OFF_BETA,
     _OFF_G,
     _OFF_KD,
-    _OFF_KEROW,
     _OFF_KI,
     _OFF_KN,
     _OFF_P,
@@ -72,7 +74,8 @@ from ..glm53.kda_chunk import (
 from ..glm53.layer_trace import _read_utimer
 from ..glm53.mhc import _widen_f16
 from ..softmax.exp import exp_approx_fp32, rcp_approx_fp32
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES, read_cycle_counter
+from ..utils import DRAGONFLY_NUM_CORES, read_cycle_counter
+from qaic_max.dma import DMAOps
 from ..attention.msa_indexer_ops import hmx_mm
 from .recurrence import RECURRENCE_EPS
 

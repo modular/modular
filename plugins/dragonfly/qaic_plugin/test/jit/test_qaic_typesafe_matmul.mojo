@@ -47,12 +47,6 @@ from qaic_max.host.qaic import (
     QAIC_COPY_FROM_DEVICE,
 )
 
-from qaic_std.target import (
-    make_npu_wrapper,
-    npu_get_buffer,
-    AicJitEntryPointConfig,
-    AicJitPointerArray,
-)
 from qaic_max.target import compile_info_npu
 
 
@@ -105,7 +99,7 @@ def scale_kernel(
     size: Pointer[UInt32, MutUnsafeAnyOrigin],
     scale: Pointer[Float32, MutUnsafeAnyOrigin],
 ):
-    """Scale each element: output[i] = input[i] * scale."""
+    """Scales each element: output[i] = input[i] * scale."""
     var n = Int(size[])
     var s = scale[]
     for i in range(n):

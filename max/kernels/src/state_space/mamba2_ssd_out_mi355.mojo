@@ -36,7 +36,7 @@ below) goes to Y^T += X^T P^T from the registers, X^T read transposed
 (`ds_read_tr16_b64`) in the same order. Y leaves through a per-wave LDS
 tile as whole 256-byte rows.
 
-This is the Moka component `Kernels/test/gpu/Moka/amd/moka_amd/kernels/
+This is the Moka component `Kernels/moka/backends/amd/moka_amd/kernels/
 ssd_varlen.mojo` (`ssd_out_amd_plan`), statement for statement, with no
 Moka in it: its rings are LDS counters, as the component binds them.
 """

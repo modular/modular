@@ -142,8 +142,10 @@ structure. They need to be concise and follow a set pattern:
 
 - Begins with a capital letter or a backticked term.
 - Doesn't repeat the name of the symbol being documented.
-- Starts with a subjectless present-tense verb phrase. Never open with
-  "This method," "This function," or "This struct."
+- Starts with a subjectless present-tense verb phrase, except for types and
+  traits, which may open with a noun phrase (see
+  [Types and traits](#types-and-traits)). Never open with "This method,"
+  "This function," or "This struct."
 - Ends with a period.
 
 ### Docstring body
@@ -726,7 +728,9 @@ and invariants belong.
 
 **Formatting**:
 
-- Summary: present-tense verb phrase, no subject. Don't repeat the type name.
+- Summary: a noun phrase that says what the type or trait is, such as "A
+  dynamically-allocated and resizable list." A present-tense verb phrase with
+  no subject also works when it reads better. Don't repeat the type name.
 - `Parameters:` section for compile-time parameters. Each entry:
   `T: The type of the referenced value.`
   Inline caveats when the constraint is non-obvious:

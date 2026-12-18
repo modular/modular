@@ -52,58 +52,26 @@ void writePattern(uint8_t *out, uint64_t size, uint64_t pattern,
     out[i] = static_cast<uint8_t>((pattern >> (8 * (i % patternSize))) & 0xFF);
 }
 
-// Device addresses start above any user-space host pointer (up to 56 bits
-// with 5-level paging), so one never equals a host pointer such as a pinned
-// buffer's. 0, the null page (`unsafe_dangling()`) and addresses truncated to
-// 32 bits never resolve.
-constexpr uint64_t kAddressBase = 1ULL << 56;
-
-struct Allocation {
-  M_driver_context *ctx;
-  QAicBuf *buf;
-  uint64_t byteSize;
-  // Handle that frees `buf` on destroy; null once released by unwrap.
-  M_driver_memory *owner;
-  // Where this range starts in `buf`; non-zero only for a view.
-  uint64_t bufOffset;
-  // A view's root allocation, or 0 for a root.
-  uint64_t rootBase;
-  // The qshmem communicator that allocated `buf`, or null. Such a buffer is
-  // freed outright rather than pooled, since its communicator can't finalize
-  // while it's allocated.
-  M_driver_dragonfly_qshmem_comm *qshmem = nullptr;
-};
-
-// A view of part of an allocation: its buffer, offset in it, and size.
-using ViewKey = std::tuple<QAicBuf *, uint64_t, uint64_t>;
-
-// Keyed on each allocation's base address. Addresses are bumped and never
-// reused, so a stale address fails to resolve instead of aliasing a newer
-// allocation, and a one-past-the-end address never lands in the next one.
-struct AddressRegistry {
-  // Every device thread of the process resolves launch arguments through
-  // here, so lookups share the lock and only changes take it exclusively.
+// Pinned allocations' sizes, keyed on their host address. Any context may wrap
+// pinned memory, so these are process-wide.
+struct PinnedRegistry {
   std::shared_mutex mu;
-  std::map<uint64_t, Allocation> allocations;
-  // The address of each view of a live root, so wrapping the same view again
-  // reuses it. Like an offset into the root, a view's address stays valid
-  // until the root is freed: callers hold it as a raw pointer past the view
-  // handle, e.g. a pool view a later launch reads.
-  std::map<ViewKey, uint64_t> views;
-  uint64_t nextAddress = kAddressBase;
-  // Pinned allocations' sizes, keyed on their host address. A wrap of pinned
-  // memory uses that host address.
   std::map<uint64_t, uint64_t> pinned;
 };
 
-AddressRegistry &registry() {
-  static AddressRegistry r;
+PinnedRegistry &pinnedRegistry() {
+  static PinnedRegistry r;
   return r;
 }
 
-// Caller holds `registry().mu`, shared or exclusive.
-std::map<uint64_t, Allocation>::iterator findLocked(uint64_t address) {
-  auto &allocations = registry().allocations;
+DeviceAddressRegistry &registry(M_driver_context_t ctx) {
+  return ctx->addresses;
+}
+
+// Caller holds `reg.mu`, shared or exclusive.
+std::map<uint64_t, Allocation>::iterator findLocked(DeviceAddressRegistry &reg,
+                                                    uint64_t address) {
+  auto &allocations = reg.allocations;
   auto it = allocations.upper_bound(address);
   if (it == allocations.begin())
     return allocations.end();
@@ -113,19 +81,19 @@ std::map<uint64_t, Allocation>::iterator findLocked(uint64_t address) {
   return it;
 }
 
-// Drops the views of `buf`. Caller holds `registry().mu`.
-void eraseViewsLocked(QAicBuf *buf) {
-  auto &views = registry().views;
+// Drops the views of `buf`. Caller holds `reg.mu`.
+void eraseViewsLocked(DeviceAddressRegistry &reg, QAicBuf *buf) {
+  auto &views = reg.views;
   auto view = views.lower_bound(ViewKey{buf, 0, 0});
   while (view != views.end() && std::get<0>(view->first) == buf) {
-    registry().allocations.erase(view->second);
+    reg.allocations.erase(view->second);
     view = views.erase(view);
   }
 }
 
-// Caller holds `registry().mu`.
-DriverResult<uint64_t> registerLocked(const Allocation &allocation) {
-  AddressRegistry &reg = registry();
+// Caller holds `reg.mu`.
+DriverResult<uint64_t> registerLocked(DeviceAddressRegistry &reg,
+                                      const Allocation &allocation) {
   uint64_t base = reg.nextAddress;
   uint64_t end = 0;
   if (__builtin_add_overflow(base, allocation.byteSize, &end) ||
@@ -220,9 +188,10 @@ M_driver_memory::allocSync(M_driver_context_t ctx, uint64_t size) {
 
   DriverResult<uint64_t> address;
   {
-    std::lock_guard<std::shared_mutex> lock(registry().mu);
-    address = registerLocked({ctx, buf, size, mem, /*bufOffset=*/0,
-                              /*rootBase=*/0});
+    DeviceAddressRegistry &reg = registry(ctx);
+    std::lock_guard<std::shared_mutex> lock(reg.mu);
+    address = registerLocked(reg, {buf, size, mem, /*bufOffset=*/0,
+                                   /*rootBase=*/0});
   }
   if (!address) {
     delete mem;
@@ -240,12 +209,13 @@ M_driver_memory::adoptQshmem(M_driver_dragonfly_qshmem_comm *comm,
   auto *mem = new (std::nothrow) M_driver_memory(ctx, buf, size);
   if (!mem)
     return tl::unexpected(M_DRIVER_STATUS_OUT_OF_MEMORY);
-  Allocation allocation{ctx, buf, size, mem, /*bufOffset=*/0, /*rootBase=*/0};
+  Allocation allocation{buf, size, mem, /*bufOffset=*/0, /*rootBase=*/0};
   allocation.qshmem = comm;
   DriverResult<uint64_t> address;
   {
-    std::lock_guard<std::shared_mutex> lock(registry().mu);
-    address = registerLocked(allocation);
+    DeviceAddressRegistry &reg = registry(ctx);
+    std::lock_guard<std::shared_mutex> lock(reg.mu);
+    address = registerLocked(reg, allocation);
   }
   if (!address) {
     delete mem;
@@ -256,10 +226,12 @@ M_driver_memory::adoptQshmem(M_driver_dragonfly_qshmem_comm *comm,
 }
 
 std::vector<QAicBuf *>
-M_driver_memory::dropQshmem(M_driver_dragonfly_qshmem_comm *comm) {
+M_driver_memory::dropQshmem(M_driver_context_t ctx,
+                            M_driver_dragonfly_qshmem_comm *comm) {
   std::vector<QAicBuf *> bufs;
-  std::lock_guard<std::shared_mutex> lock(registry().mu);
-  auto &allocations = registry().allocations;
+  DeviceAddressRegistry &reg = registry(ctx);
+  std::lock_guard<std::shared_mutex> lock(reg.mu);
+  auto &allocations = reg.allocations;
   for (auto it = allocations.begin(); it != allocations.end();) {
     if (it->second.qshmem != comm) {
       ++it;
@@ -269,7 +241,7 @@ M_driver_memory::dropQshmem(M_driver_dragonfly_qshmem_comm *comm) {
     it = allocations.erase(it);
   }
   for (QAicBuf *buf : bufs)
-    eraseViewsLocked(buf);
+    eraseViewsLocked(reg, buf);
   return bufs;
 }
 
@@ -290,8 +262,9 @@ M_driver_memory::allocPinned(M_driver_context_t ctx, uint64_t size) {
   }
   mem->hostPtr = ptr;
   mem->ownsHost = true;
-  std::lock_guard<std::shared_mutex> lock(registry().mu);
-  registry().pinned[reinterpret_cast<uint64_t>(ptr)] = size;
+  PinnedRegistry &pins = pinnedRegistry();
+  std::lock_guard<std::shared_mutex> lock(pins.mu);
+  pins.pinned[reinterpret_cast<uint64_t>(ptr)] = size;
   return mem;
 }
 
@@ -310,11 +283,12 @@ M_driver_status_t M_driver_memory::destroy(M_driver_context_t ctx,
   // a launch that writes the buffer lands the copies first, and the owner's
   // free lands the rest. Waiting here would make every host copy that wraps
   // its device address for the call wait for the whole queue.
+  DeviceAddressRegistry &reg = registry(ctx);
   bool ownsBuffer = false;
   if (mem->buf != nullptr) {
-    std::shared_lock<std::shared_mutex> lock(registry().mu);
-    auto it = registry().allocations.find(mem->address);
-    ownsBuffer = it != registry().allocations.end() && it->second.owner == mem;
+    std::shared_lock<std::shared_mutex> lock(reg.mu);
+    auto it = reg.allocations.find(mem->address);
+    ownsBuffer = it != reg.allocations.end() && it->second.owner == mem;
   }
   if (mem->byteSize != 0 && ownsBuffer) {
     if (M_driver_queue *queue = ctx->liveQueue())
@@ -325,8 +299,9 @@ M_driver_status_t M_driver_memory::destroy(M_driver_context_t ctx,
 
   if (mem->ownsHost) {
     {
-      std::lock_guard<std::shared_mutex> lock(registry().mu);
-      registry().pinned.erase(reinterpret_cast<uint64_t>(mem->hostPtr));
+      PinnedRegistry &pins = pinnedRegistry();
+      std::lock_guard<std::shared_mutex> lock(pins.mu);
+      pins.pinned.erase(reinterpret_cast<uint64_t>(mem->hostPtr));
     }
     std::free(mem->hostPtr);
   }
@@ -337,8 +312,8 @@ M_driver_status_t M_driver_memory::destroy(M_driver_context_t ctx,
   // Only the owner changes the registry; a view or a non-owning wrap, which
   // launches create and free per argument, never takes the lock exclusively.
   if (mem->buf != nullptr && ownsBuffer) {
-    std::lock_guard<std::shared_mutex> lock(registry().mu);
-    auto &allocations = registry().allocations;
+    std::lock_guard<std::shared_mutex> lock(reg.mu);
+    auto &allocations = reg.allocations;
     auto it = allocations.find(mem->address);
     if (it != allocations.end() && it->second.owner == mem) {
       owned = it->second.buf;
@@ -347,7 +322,7 @@ M_driver_status_t M_driver_memory::destroy(M_driver_context_t ctx,
       allocations.erase(it);
       // Drop the root's views too, so a pooled buffer that's reused never
       // resolves through a stale view.
-      eraseViewsLocked(owned);
+      eraseViewsLocked(reg, owned);
     }
   }
   if (owned != nullptr && ownedQshmem != nullptr)
@@ -367,36 +342,41 @@ DriverResult<M_driver_memory_t> M_driver_memory::wrap(M_driver_context_t ctx,
   if (address == 0)
     return tl::unexpected(M_DRIVER_STATUS_INVALID_ARG);
 
+  // Any context may wrap pinned memory to stage host copies through it.
+  // Pinned memory keeps its host address, which is below every device
+  // address.
+  if (address < kAddressBase) {
+    PinnedRegistry &pins = pinnedRegistry();
+    std::shared_lock<std::shared_mutex> lock(pins.mu);
+    auto pin = pins.pinned.upper_bound(address);
+    if (pin != pins.pinned.begin() &&
+        address - std::prev(pin)->first < std::prev(pin)->second) {
+      --pin;
+      if (owning || size > pin->second - (address - pin->first))
+        return tl::unexpected(M_DRIVER_STATUS_INVALID_ARG);
+      auto *mem =
+          new (std::nothrow) M_driver_memory(ctx, /*buffer=*/nullptr, size);
+      if (!mem)
+        return tl::unexpected(M_DRIVER_STATUS_OUT_OF_MEMORY);
+      mem->hostPtr = reinterpret_cast<void *>(address);
+      mem->address = address;
+      return mem;
+    }
+  }
+
   // An empty non-owning wrap, which only queries an address, registers no
   // view and takes no ownership, so it only reads the registry.
   bool readsOnly = !owning && size == 0;
-  std::shared_lock<std::shared_mutex> sharedLock(registry().mu,
-                                                 std::defer_lock);
-  std::unique_lock<std::shared_mutex> exclusiveLock(registry().mu,
-                                                    std::defer_lock);
+  DeviceAddressRegistry &reg = registry(ctx);
+  std::shared_lock<std::shared_mutex> sharedLock(reg.mu, std::defer_lock);
+  std::unique_lock<std::shared_mutex> exclusiveLock(reg.mu, std::defer_lock);
   if (readsOnly)
     sharedLock.lock();
   else
     exclusiveLock.lock();
-  // Any context may wrap pinned memory to stage host copies through it.
-  auto &pinned = registry().pinned;
-  auto pin = pinned.upper_bound(address);
-  if (pin != pinned.begin() &&
-      address - std::prev(pin)->first < std::prev(pin)->second) {
-    --pin;
-    if (owning || size > pin->second - (address - pin->first))
-      return tl::unexpected(M_DRIVER_STATUS_INVALID_ARG);
-    auto *mem =
-        new (std::nothrow) M_driver_memory(ctx, /*buffer=*/nullptr, size);
-    if (!mem)
-      return tl::unexpected(M_DRIVER_STATUS_OUT_OF_MEMORY);
-    mem->hostPtr = reinterpret_cast<void *>(address);
-    mem->address = address;
-    return mem;
-  }
 
-  auto it = findLocked(address);
-  if (it == registry().allocations.end()) {
+  auto it = findLocked(reg, address);
+  if (it == reg.allocations.end()) {
     // An empty non-owning view needs no backing buffer, e.g. over the
     // `unsafe_dangling()` address or one past the end of an allocation.
     if (owning || size != 0)
@@ -410,8 +390,6 @@ DriverResult<M_driver_memory_t> M_driver_memory::wrap(M_driver_context_t ctx,
 
   Allocation &allocation = it->second;
   uint64_t offset = address - it->first;
-  if (allocation.ctx != ctx)
-    return tl::unexpected(M_DRIVER_STATUS_BAD_MEMORY);
   if (size > allocation.byteSize - offset)
     return tl::unexpected(M_DRIVER_STATUS_INVALID_ARG);
   // The owner frees the whole buffer, so only a wrap of its base may own it.
@@ -432,12 +410,12 @@ DriverResult<M_driver_memory_t> M_driver_memory::wrap(M_driver_context_t ctx,
     uint64_t rootBase =
         allocation.rootBase != 0 ? allocation.rootBase : it->first;
     ViewKey key{buf, bufOffset, size};
-    auto &views = registry().views;
+    auto &views = reg.views;
     if (auto view = views.find(key); view != views.end()) {
       mem->address = view->second;
     } else {
       DriverResult<uint64_t> viewAddress = registerLocked(
-          {ctx, buf, size, /*owner=*/nullptr, bufOffset, rootBase});
+          reg, {buf, size, /*owner=*/nullptr, bufOffset, rootBase});
       if (!viewAddress) {
         delete mem;
         return tl::unexpected(viewAddress.error());
@@ -463,8 +441,9 @@ M_driver_status_t M_driver_memory::unwrap(M_driver_context_t ctx,
   if (mem->hostPtr != nullptr)
     return mem->ownsHost ? M_DRIVER_STATUS_INVALID_ARG
                          : M_DRIVER_STATUS_SUCCESS;
-  std::lock_guard<std::shared_mutex> lock(registry().mu);
-  auto &allocations = registry().allocations;
+  DeviceAddressRegistry &reg = registry(mem->ctx);
+  std::lock_guard<std::shared_mutex> lock(reg.mu);
+  auto &allocations = reg.allocations;
   auto it = allocations.find(mem->address);
   if (it != allocations.end() && it->second.owner == mem)
     it->second.owner = nullptr;
@@ -473,15 +452,16 @@ M_driver_status_t M_driver_memory::unwrap(M_driver_context_t ctx,
 
 DriverResult<M_driver_memory::Resolved>
 M_driver_memory::resolve(M_driver_context_t ctx, uint64_t address) {
-  std::shared_lock<std::shared_mutex> lock(registry().mu);
-  auto &allocations = registry().allocations;
+  DeviceAddressRegistry &reg = registry(ctx);
+  std::shared_lock<std::shared_mutex> lock(reg.mu);
+  auto &allocations = reg.allocations;
   auto it = allocations.upper_bound(address);
   if (it == allocations.begin())
     return tl::unexpected(M_DRIVER_STATUS_BAD_MEMORY);
   --it;
   const Allocation &allocation = it->second;
   uint64_t offset = address - it->first;
-  if (offset > allocation.byteSize || allocation.ctx != ctx)
+  if (offset > allocation.byteSize)
     return tl::unexpected(M_DRIVER_STATUS_BAD_MEMORY);
   return Resolved{allocation.buf, allocation.bufOffset + offset,
                   allocation.byteSize - offset,
@@ -490,8 +470,9 @@ M_driver_memory::resolve(M_driver_context_t ctx, uint64_t address) {
 
 bool M_driver_memory::isPinnedHostRange(const void *ptr, uint64_t size) {
   const auto address = reinterpret_cast<uint64_t>(ptr);
-  std::shared_lock<std::shared_mutex> lock(registry().mu);
-  auto &pinned = registry().pinned;
+  PinnedRegistry &pins = pinnedRegistry();
+  std::shared_lock<std::shared_mutex> lock(pins.mu);
+  auto &pinned = pins.pinned;
   auto pin = pinned.upper_bound(address);
   if (pin == pinned.begin())
     return false;
@@ -532,12 +513,14 @@ M_driver_status_t M_driver_memory::copyFromHost(M_driver_memory_t mem,
 M_driver_status_t M_driver_memory::stagedFill(M_driver_memory_view_t dst,
                                               uint64_t pattern,
                                               uint64_t patternSize) {
-  if (dst == nullptr || dst->memory == nullptr)
+  if (dst == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (dst->memory == nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
   if (!viewInBounds(dst))
     return M_DRIVER_STATUS_INVALID_ARG;
-  if (dst->size == 0)
-    return M_DRIVER_STATUS_SUCCESS;
   if (dst->memory->hostPtr != nullptr) {
     writePattern(hostBytes(dst), dst->size, pattern, patternSize);
     return M_DRIVER_STATUS_SUCCESS;
@@ -561,16 +544,17 @@ M_driver_status_t M_driver_memory::stagedFill(M_driver_memory_view_t dst,
 
 M_driver_status_t M_driver_memory::stagedCopy(M_driver_memory_view_t dst,
                                               M_driver_memory_view_t src) {
-  if (dst == nullptr || src == nullptr || dst->memory == nullptr ||
-      src->memory == nullptr)
+  if (dst == nullptr || src == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  if (dst->size == 0)
+    return M_DRIVER_STATUS_SUCCESS;
+  if (dst->memory == nullptr || src->memory == nullptr)
     return M_DRIVER_STATUS_BAD_MEMORY;
   if (dst->size != src->size)
     return M_DRIVER_STATUS_INVALID_ARG;
   if (!viewInBounds(dst) || !viewInBounds(src))
     return M_DRIVER_STATUS_INVALID_ARG;
   uint64_t size = dst->size;
-  if (size == 0)
-    return M_DRIVER_STATUS_SUCCESS;
 
   M_driver_memory_t dstMem = dst->memory;
   M_driver_memory_t srcMem = src->memory;

@@ -55,14 +55,14 @@ from qaic_max.host.qaic import (
     qaic_split,
 )
 
-from qaic_std.target import (
+from qaic_max.target import (
     AicJitEntryPointConfig,
     AicJitPointerArray,
     npu_get_buffer,
     npu_core_idx,
+    compile_info_npu,
 )
-from qaic_max.target import compile_info_npu
-from qaic_std.qshim import qshim_mmap, qshim_unmap
+from qaic_max.qshim import qshim_mmap, qshim_unmap
 
 comptime FILL_VALUE: UInt8 = 42
 comptime GIG_SIZE: Int = 1024 * 1024 * 1024

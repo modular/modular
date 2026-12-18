@@ -12,13 +12,9 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.math import exp as std_exp
-from std.math.math import exp_approx_f32
 from std.math import iota as std_iota
-from std.bit import count_leading_zeros
 from std.memory import bitcast
-from std.utils import StaticTuple
 from std.utils.numerics import FPUtils
-from std.math.polynomial import polynomial_evaluate
 
 from qaic_sdk.device.hexagon_activations import exp_approx_fp16
 

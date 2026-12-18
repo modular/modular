@@ -12,12 +12,12 @@
 # ===----------------------------------------------------------------------=== #
 """Tiled execution for FP16 implicit-GEMM Conv2D."""
 
-from qaic_std.hmx import QAicHMXDims
+from qaic_max.hmx import QAicHMXDims
 from qaic_max.sync import sync_threads
 from std.math import ceildiv
 
 from ..matmul.matmul_universal_impl import _croutonize_b_tile_generic
-from ..utils import DMAOps
+from qaic_max.dma import DMAOps
 from .conv_compute import (
     accumulate_product_tile,
     compute_product_tile,

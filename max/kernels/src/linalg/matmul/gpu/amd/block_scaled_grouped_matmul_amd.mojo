@@ -1393,7 +1393,7 @@ def block_scaled_grouped_matmul_amd_preb[
     # TODO: drop once we generalize the persistent grid + cu_count derivation
     # across other AMD CDNA parts.
     comptime assert (
-        ctx.default_device_info == MI355X
+        ctx.default_device_info == MI355X.gpu_info()
     ), "preb path currently only supports MI355X"
 
     comptime _K_GRANULE = 256 if LB == 32 else 512

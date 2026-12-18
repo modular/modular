@@ -68,17 +68,17 @@ LLVM configuration. Until then, this pattern is the supported workaround.
 `plugins/opencl` links LLVM's SPIR-V backend this way. Read these
 files:
 
-- `plugins/opencl/KGEN/BUILD.bazel`: the plugin target
+- `plugins/opencl/Mojo/BUILD.bazel`: the plugin target
   `mojo-compiler-plugin` with its `dynamic_deps`, the private `spirv_backend`
   library, and `spirv-llc`, a separate tool process that also links the
   backend.
 - `optional_targets` in `oss/modular/bazel/public-patches/llvm.MODULE.bazel`,
   and the guard tests in `bazel/internal/llvm_spirv/BUILD.bazel`
   (`spirv_not_in_default_closures_test`).
-- `plugins/opencl/KGEN/lib/Target/OpenCL/SPIRVTargets.h`: the four
+- `plugins/opencl/Mojo/lib/Target/OpenCL/SPIRVTargets.h`: the four
   initializer declarations and `registerSPIRVTargets`.
 - `ensureSPIRVInitialized` in
-  `plugins/opencl/KGEN/lib/Target/OpenCL/SPIRVInit.cpp`, the gate in
+  `plugins/opencl/Mojo/lib/Target/OpenCL/SPIRVInit.cpp`, the gate in
   `InitGate.h`, and the static constructor `PluginAnnouncer` in
   `OpenCLTraits.cpp`, all in the same directory.
 - `plugins/opencl/CHANGES.md`: the one extra LLVM export,
@@ -100,13 +100,13 @@ Add these tests before the first kernel. They need no device.
    - After `dlclose`, the target is still registered and still emits.
 
    See `RegistersSPIRVOnceAndSurvivesClose` in
-   `plugins/opencl/KGEN/test/PluginLifecycleTest.cpp`.
+   `plugins/opencl/Mojo/test/PluginLifecycleTest.cpp`.
 2. A unit test of the gate: a failed pin is permanent and never registers, and a
    successful pin registers once
-   (`plugins/opencl/KGEN/test/InitGateTest.cpp`).
+   (`plugins/opencl/Mojo/test/InitGateTest.cpp`).
 3. A lit test through the real host tool: with the plugin, the target is
    available; without it, the target is absent
-   (`plugins/opencl/KGEN/test/registration.ll`).
+   (`plugins/opencl/Mojo/test/registration.ll`).
 4. A closure test on the host side that fails if a default product links the
    backend libraries.
 

@@ -17,9 +17,9 @@
 
 namespace M::KGEN {
 
-const NVPTXTraits &NVPTXTraits::get() {
-  static const NVPTXTraits instance;
-  return instance;
+const NVPTXTraits &getNVPTXTraits() {
+  static const NVPTXTraits traits;
+  return traits;
 }
 
 std::optional<unsigned>
@@ -42,6 +42,8 @@ static constexpr TargetTraits::AcceleratorArch kNVPTXAcceleratorArchs[] = {
     {"sm_100a", "Blackwell datacenter with extensions"},
     {"sm_103", "Blackwell datacenter (B300)"},
     {"sm_103a", "Blackwell datacenter with extensions"},
+    {"sm_107", "Rubin datacenter"},
+    {"sm_107a", "Rubin datacenter with extensions"},
     {"sm_110", "Blackwell embedded (Jetson Thor)"},
     {"sm_110a", "Blackwell embedded with extensions"},
     {"sm_120", "Blackwell consumer (RTX 5090)"},

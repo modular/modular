@@ -211,8 +211,8 @@ def tile_io_sram_to_dram_kernel[
 def _assert_buffers_equal[
     dtype: DType, simd_size: Int
 ](
-    actual_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    expected_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    actual_ptr: ImmPointer[Scalar[dtype], _],
+    expected_ptr: ImmPointer[Scalar[dtype], _],
     num_elements: Int,
     label: String,
 ) raises:

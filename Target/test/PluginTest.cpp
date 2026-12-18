@@ -174,6 +174,15 @@ TEST_F(DriverPluginTest, DeviceContext) {
   }
 }
 
+TEST_F(DriverPluginDeviceTest, DeviceGetReturnsOneHandlePerId) {
+  // The driver owns its device handles, so asking again must not make another.
+  for (size_t i = 0; i < devices.size(); i++) {
+    M_driver_device_t again = nullptr;
+    ASSERT_SUCCESS(device_get(driver, static_cast<int64_t>(i), &again));
+    EXPECT_EQ(again, devices[i]);
+  }
+}
+
 TEST_F(DriverPluginDeviceTest, PropertyArch) {
   for (M_driver_device_t device : devices) {
     char arch[M_DRIVER_DEVICE_PROPERTY_MAX_LEN] = {};
@@ -795,6 +804,102 @@ TEST_F(DriverPluginContextTest, ContextFillSync) {
   }
 }
 
+// An op on a zero-byte view must not touch its memory or offset: the view of a
+// zero-byte allocation has null memory. The size check must not hide the
+// other checks: a fill still rejects a bad `value_size`, a non-empty view still
+// needs memory, and a null view is still an error.
+TEST_F(DriverPluginContextTest, ZeroSizeViewSyncOpsAreNoOps) {
+  constexpr size_t bufSize = 64;
+  for (M_driver_context_t context : contexts) {
+    M_driver_memory_t memory = nullptr;
+    ASSERT_SUCCESS(memory_alloc_sync(context, bufSize, &memory));
+    auto defer = llvm::scope_exit(
+        [&]() { EXPECT_SUCCESS(memory_free_sync(context, memory)); });
+
+    uint8_t host[8] = {};
+    for (M_driver_memory_view view :
+         {M_driver_memory_view{nullptr, /*offset=*/0, /*size=*/0},
+          M_driver_memory_view{memory, /*offset=*/bufSize / 2, /*size=*/0}}) {
+      EXPECT_SUCCESS(copy_to_device_sync(context, &view, host));
+      EXPECT_SUCCESS(copy_from_device_sync(context, host, &view));
+      EXPECT_SUCCESS(copy_intra_device_sync(context, &view, &view));
+      EXPECT_SUCCESS(set_memory_sync(context, &view, uint8_t(1)));
+      EXPECT_SUCCESS(fill_sync(context, &view, uint32_t(1), sizeof(uint32_t)));
+      EXPECT_EQ(M_DRIVER_STATUS_INVALID_ARG,
+                fill_sync(context, &view, uint64_t(0), /*value_size=*/3));
+    }
+
+    M_driver_memory_view noMemory{nullptr, /*offset=*/0, sizeof(host)};
+    EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY,
+              copy_to_device_sync(context, &noMemory, host));
+    EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY,
+              copy_from_device_sync(context, host, &noMemory));
+    EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY,
+              copy_intra_device_sync(context, &noMemory, &noMemory));
+    EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY,
+              set_memory_sync(context, &noMemory, uint8_t(1)));
+    EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY,
+              fill_sync(context, &noMemory, uint32_t(1), sizeof(uint32_t)));
+
+    // Plugins differ on the status for a null view, but none accepts it.
+    EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
+              copy_to_device_sync(context, nullptr, host));
+    EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
+              copy_from_device_sync(context, host, nullptr));
+    EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
+              set_memory_sync(context, nullptr, uint8_t(1)));
+    EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
+              fill_sync(context, nullptr, uint32_t(1), sizeof(uint32_t)));
+  }
+}
+
+// The queue counterpart of `ZeroSizeViewSyncOpsAreNoOps`.
+TEST_F(DriverPluginQueueTest, ZeroSizeViewQueueOpsAreNoOps) {
+  constexpr size_t bufSize = 64;
+  for (size_t i = 0; i < contexts.size(); i++) {
+    M_driver_queue_t queue = queues[i];
+    M_driver_memory_t memory = nullptr;
+    ASSERT_SUCCESS(memory_alloc_sync(contexts[i], bufSize, &memory));
+    auto defer = llvm::scope_exit(
+        [&]() { EXPECT_SUCCESS(memory_free_sync(contexts[i], memory)); });
+
+    uint8_t host[8] = {};
+    for (M_driver_memory_view view :
+         {M_driver_memory_view{nullptr, /*offset=*/0, /*size=*/0},
+          M_driver_memory_view{memory, /*offset=*/bufSize / 2, /*size=*/0}}) {
+      EXPECT_SUCCESS(queue_copy_to_device(queue, &view, host));
+      EXPECT_SUCCESS(queue_copy_from_device(queue, host, &view));
+      EXPECT_SUCCESS(queue_copy_intra_device(queue, &view, &view));
+      EXPECT_SUCCESS(queue_set_memory(queue, &view, uint8_t(1)));
+      EXPECT_SUCCESS(queue_fill(queue, &view, uint32_t(1), sizeof(uint32_t)));
+      EXPECT_EQ(M_DRIVER_STATUS_INVALID_ARG,
+                queue_fill(queue, &view, uint64_t(0), /*value_size=*/3));
+    }
+    EXPECT_SUCCESS(queue_synchronize(queue));
+
+    M_driver_memory_view noMemory{nullptr, /*offset=*/0, sizeof(host)};
+    EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY,
+              queue_copy_to_device(queue, &noMemory, host));
+    EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY,
+              queue_copy_from_device(queue, host, &noMemory));
+    EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY,
+              queue_copy_intra_device(queue, &noMemory, &noMemory));
+    EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY,
+              queue_set_memory(queue, &noMemory, uint8_t(1)));
+    EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY,
+              queue_fill(queue, &noMemory, uint32_t(1), sizeof(uint32_t)));
+
+    EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
+              queue_copy_to_device(queue, nullptr, host));
+    EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
+              queue_copy_from_device(queue, host, nullptr));
+    EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
+              queue_set_memory(queue, nullptr, uint8_t(1)));
+    EXPECT_NE(M_DRIVER_STATUS_SUCCESS,
+              queue_fill(queue, nullptr, uint32_t(1), sizeof(uint32_t)));
+  }
+}
+
 TEST_F(DriverPluginQueueTest, CopyInterDevice) {
   if (contexts.size() < 2 || queues.size() < 2)
     GTEST_SKIP() << "peer copy requires at least two devices";
@@ -824,6 +929,10 @@ TEST_F(DriverPluginQueueTest, CopyInterDevice) {
   M_driver_memory_view dstView{dstDev, /*offset=*/0, bufSize};
   EXPECT_SUCCESS(
       queue_copy_inter_device(queues[1], &dstView, &srcView, contexts[0]));
+
+  M_driver_memory_view emptyView{nullptr, /*offset=*/0, /*size=*/0};
+  EXPECT_SUCCESS(
+      queue_copy_inter_device(queues[1], &emptyView, &emptyView, contexts[0]));
 
   // Read device 1 back on the same queue (ordered after the peer copy) and
   // verify the payload arrived intact.
@@ -860,6 +969,10 @@ TEST_F(DriverPluginContextTest, ContextCopyInterDeviceSync) {
   M_driver_memory_view dstView{dstDev, /*offset=*/0, bufSize};
   EXPECT_SUCCESS(
       copy_inter_device_sync(contexts[1], &dstView, &srcView, contexts[0]));
+
+  M_driver_memory_view emptyView{nullptr, /*offset=*/0, /*size=*/0};
+  EXPECT_SUCCESS(
+      copy_inter_device_sync(contexts[1], &emptyView, &emptyView, contexts[0]));
 
   EXPECT_SUCCESS(copy_from_device_sync(contexts[1], outHost.data(), &dstView));
 
@@ -950,6 +1063,51 @@ TEST_F(DriverPluginContextTest, HostReachableAgreesWithHostAddress) {
         llvm::scope_exit([&] { memory_free_sync(context, device); });
     check(device, std::nullopt);
   }
+}
+
+TEST_F(DriverPluginContextTest, BytesToAllocationEndCountsFromTheOffset) {
+  if (!allocation_range_group.present())
+    GTEST_SKIP() << "plugin does not export the allocation_range group";
+  constexpr uint64_t size = 3 * 4096;
+  for (M_driver_context_t context : contexts) {
+    M_driver_memory_t memory = nullptr;
+    ASSERT_SUCCESS(memory_alloc_sync(context, size, &memory));
+    auto cleanup = llvm::scope_exit([&] { memory_free_sync(context, memory); });
+
+    uint64_t atStart = 0;
+    ASSERT_SUCCESS(
+        memory_bytes_to_allocation_end(context, memory, 0, &atStart));
+    EXPECT_GE(atStart, size);
+    for (uint64_t offset : {size / 2 + 7, size - 1}) {
+      uint64_t bytes = 0;
+      ASSERT_SUCCESS(
+          memory_bytes_to_allocation_end(context, memory, offset, &bytes));
+      EXPECT_EQ(bytes, atStart - offset) << "offset " << offset;
+    }
+  }
+}
+
+TEST_F(DriverPluginContextTest, BytesToAllocationEndBadArgs) {
+  if (!allocation_range_group.present())
+    GTEST_SKIP() << "plugin does not export the allocation_range group";
+  M_driver_context_t context = contexts[0];
+  M_driver_memory_t memory = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(context, 64, &memory));
+  auto cleanup = llvm::scope_exit([&] { memory_free_sync(context, memory); });
+  M_driver_memory_t pinned = nullptr;
+  ASSERT_SUCCESS(memory_alloc_pinned(context, 64, &pinned));
+  auto freePinned =
+      llvm::scope_exit([&] { memory_free_pinned(context, pinned); });
+
+  uint64_t bytes = 0;
+  EXPECT_EQ(memory_bytes_to_allocation_end(nullptr, memory, 0, &bytes),
+            M_DRIVER_STATUS_BAD_CONTEXT);
+  EXPECT_EQ(memory_bytes_to_allocation_end(context, nullptr, 0, &bytes),
+            M_DRIVER_STATUS_BAD_MEMORY);
+  EXPECT_EQ(memory_bytes_to_allocation_end(context, memory, 0, nullptr),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(memory_bytes_to_allocation_end(context, pinned, 0, &bytes),
+            M_DRIVER_STATUS_INVALID_ARG);
 }
 
 // Code loading. Every plugin loads code, so its conformance run names a kernel
@@ -1078,10 +1236,39 @@ TEST_F(DriverPluginBundleTest, FunctionNullArgs) {
     EXPECT_EQ(function, nullptr);
     M_driver_runtime_bundle_t bundle = nullptr;
     ASSERT_SUCCESS(loadBundle(context, &bundle));
+    EXPECT_EQ(function_load(context, bundle, nullptr, kernel->function.size(),
+                            &function),
+              M_DRIVER_STATUS_INVALID_ARG);
+    EXPECT_EQ(function, nullptr);
     EXPECT_EQ(loadFunction(context, bundle, nullptr),
               M_DRIVER_STATUS_INVALID_ARG);
     EXPECT_EQ(function_unload(context, nullptr), M_DRIVER_STATUS_BAD_FUNCTION);
     EXPECT_SUCCESS(bundle_unload(context, bundle));
+  }
+}
+
+// The `queue_execute` argument checks that need a loaded function, so that
+// each case passes only one invalid argument.
+TEST_F(DriverPluginBundleTest, ExecuteNullArgs) {
+  for (M_driver_context_t context : contexts) {
+    M_driver_runtime_bundle_t bundle = nullptr;
+    ASSERT_SUCCESS(loadBundle(context, &bundle));
+    auto unloadBundle = llvm::scope_exit(
+        [&] { EXPECT_SUCCESS(bundle_unload(context, bundle)); });
+    M_driver_function_t function = nullptr;
+    ASSERT_SUCCESS(loadFunction(context, bundle, &function));
+    auto unloadFunction = llvm::scope_exit(
+        [&] { EXPECT_SUCCESS(function_unload(context, function)); });
+    M_driver_queue_t queue = nullptr;
+    ASSERT_SUCCESS(queue_create(context, &queue));
+    auto destroyQueue = llvm::scope_exit(
+        [&] { EXPECT_SUCCESS(queue_destroy(context, queue)); });
+
+    M_driver_queue_execute_config_t config{};
+    EXPECT_EQ(queue_execute(nullptr, function, &config, nullptr, nullptr, 0),
+              M_DRIVER_STATUS_BAD_QUEUE);
+    EXPECT_EQ(queue_execute(queue, function, nullptr, nullptr, nullptr, 0),
+              M_DRIVER_STATUS_INVALID_ARG);
   }
 }
 
@@ -1322,6 +1509,63 @@ TEST_F(DriverPluginContextTest, PeerAccessNullArgs) {
             M_DRIVER_STATUS_BAD_CONTEXT);
 }
 
+TEST_F(DriverPluginDeviceTest, PeerPropertyArgumentChecks) {
+  if (!peer_access_group.present())
+    GTEST_SKIP() << "plugin does not export peer access";
+  int64_t value = -1;
+  EXPECT_EQ(device_peer_property(nullptr, devices[0],
+                                 M_DRIVER_PEER_PROPERTY_ACCESS, &value),
+            M_DRIVER_STATUS_BAD_DEVICE);
+  EXPECT_EQ(device_peer_property(devices[0], nullptr,
+                                 M_DRIVER_PEER_PROPERTY_ACCESS, &value),
+            M_DRIVER_STATUS_BAD_DEVICE);
+  EXPECT_EQ(device_peer_property(devices[0], devices[0], nullptr, &value),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(device_peer_property(devices[0], devices[0],
+                                 M_DRIVER_PEER_PROPERTY_ACCESS, nullptr),
+            M_DRIVER_STATUS_INVALID_ARG);
+  for (const char *name :
+       {M_DRIVER_PEER_PROPERTY_ACCESS, M_DRIVER_PEER_PROPERTY_NATIVE_ATOMICS})
+    EXPECT_EQ(device_peer_property(devices[0], devices[0], name, &value),
+              M_DRIVER_STATUS_INVALID_ARG)
+        << name;
+  EXPECT_EQ(value, -1);
+
+  if (devices.size() < 2)
+    return;
+  EXPECT_EQ(
+      device_peer_property(devices[0], devices[1], "no_such_property", &value),
+      M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME);
+  EXPECT_EQ(value, -1);
+}
+
+TEST_F(DriverPluginDeviceTest, PeerPropertyReportsEachPair) {
+  if (!peer_access_group.present())
+    GTEST_SKIP() << "plugin does not export peer access";
+  if (devices.size() < 2)
+    GTEST_SKIP() << "peer properties require at least two devices";
+
+  for (auto [from, to] : {std::pair{0, 1}, std::pair{1, 0}}) {
+    int64_t access = -1, atomics = -1;
+    ASSERT_SUCCESS(device_peer_property(
+        devices[from], devices[to], M_DRIVER_PEER_PROPERTY_ACCESS, &access));
+    ASSERT_SUCCESS(device_peer_property(devices[from], devices[to],
+                                        M_DRIVER_PEER_PROPERTY_NATIVE_ATOMICS,
+                                        &atomics));
+    std::cout << "peer " << from << "->" << to << ": access=" << access
+              << " native_atomics=" << atomics << "\n";
+    EXPECT_TRUE(access == 0 || access == 1) << access;
+    EXPECT_TRUE(atomics == 0 || atomics == 1) << atomics;
+
+    // Every plugin's `can_access_peer` needs at least load/store access.
+    bool canAccess = false;
+    ASSERT_SUCCESS(
+        device_can_access_peer(devices[from], devices[to], &canAccess));
+    if (canAccess)
+      EXPECT_EQ(access, 1);
+  }
+}
+
 namespace {
 struct HostRegisterSymbols {
   M_driver_memory_host_register_func_ptr_t host_register;
@@ -1347,6 +1591,25 @@ struct AlignedHostRange {
   void *data = nullptr;
 };
 } // namespace
+
+TEST_F(DriverPluginContextTest, BytesToAllocationEndRefusesRegisteredHost) {
+  if (!allocation_range_group.present())
+    GTEST_SKIP() << "plugin does not export the allocation_range group";
+  auto [host_register, host_unregister] = lookupHostRegister(soHandle);
+  if (host_register == nullptr)
+    GTEST_SKIP() << "plugin does not export host registration";
+  M_driver_context_t context = contexts[0];
+  AlignedHostRange range;
+  ASSERT_NE(range.data, nullptr);
+  M_driver_memory_t registered = nullptr;
+  ASSERT_SUCCESS(
+      host_register(context, range.data, kHostRegisterBytes, &registered));
+  auto cleanup =
+      llvm::scope_exit([&] { host_unregister(context, registered); });
+  uint64_t bytes = 0;
+  EXPECT_EQ(memory_bytes_to_allocation_end(context, registered, 0, &bytes),
+            M_DRIVER_STATUS_INVALID_ARG);
+}
 
 TEST_F(DriverPluginContextTest, HostRegisterRefusesOverlap) {
   auto [host_register, host_unregister] = lookupHostRegister(soHandle);
@@ -1439,14 +1702,17 @@ struct FlagApi {
   M_driver_flag_load_func_ptr_t load;
   M_driver_flag_conditions_func_ptr_t conditions;
   M_driver_queue_wait_flag_func_ptr_t wait;
+  M_driver_queue_signal_flag_func_ptr_t queueSignal;
   M_driver_flag_reset_func_ptr_t reset;
   M_driver_flag_device_address_func_ptr_t device_address;
 
   bool hasCore() const {
-    return create && destroy && signal && load && conditions && wait;
+    return create && destroy && signal && load && conditions && wait &&
+           queueSignal;
   }
   bool hasAnyCore() const {
-    return create || destroy || signal || load || conditions || wait;
+    return create || destroy || signal || load || conditions || wait ||
+           queueSignal;
   }
   bool hasReset() const { return reset != nullptr; }
   bool hasAddress() const { return device_address != nullptr; }
@@ -1463,6 +1729,8 @@ FlagApi loadFlagApi(void *soHandle) {
                                                  "M_driver_flag_conditions"),
       (M_driver_queue_wait_flag_func_ptr_t)dlsym(soHandle,
                                                  "M_driver_queue_wait_flag"),
+      (M_driver_queue_signal_flag_func_ptr_t)dlsym(
+          soHandle, "M_driver_queue_signal_flag"),
       (M_driver_flag_reset_func_ptr_t)dlsym(soHandle, "M_driver_flag_reset"),
       (M_driver_flag_device_address_func_ptr_t)dlsym(
           soHandle, "M_driver_flag_device_address")};
@@ -1514,6 +1782,107 @@ struct DriverPluginFlagTest : DriverPluginQueueTest {
     ASSERT_TRUE(completesWithin(contexts[0], gated))
         << "the signal did not release the wait";
     ASSERT_SUCCESS(queue_synchronize(queues[0]));
+  }
+
+  // Whether `flag` reaches at least `value` within `timeout`. Polls so that a
+  // signal that never lands fails the case instead of hanging the suite.
+  bool loadReachesWithin(
+      M_driver_flag_t flag, uint64_t value,
+      std::chrono::milliseconds timeout = std::chrono::seconds(10)) {
+    auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (true) {
+      uint64_t current = 0;
+      if (M_driver_status_t loadStatus = flags.load(flag, &current)) {
+        EXPECT_SUCCESS(loadStatus);
+        return false;
+      }
+      if (current >= value)
+        return true;
+      if (std::chrono::steady_clock::now() >= deadline)
+        return false;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+
+  // Holds `signaler`, a queue of `signalerContext`, at a host-signaled gate,
+  // queues a signal of `timeline` to 1 behind it, and expects `waiter`, a
+  // queue of `waiterContext`, to run work behind its wait on `timeline` only
+  // once the gate opens. `contexts[0]` owns `timeline`.
+  void expectQueueSignalReleasesQueueWait(M_driver_context_t signalerContext,
+                                          M_driver_queue_t signaler,
+                                          M_driver_context_t waiterContext,
+                                          M_driver_queue_t waiter) {
+    M_driver_flag_t gate = nullptr, timeline = nullptr;
+    ASSERT_SUCCESS(flags.create(signalerContext, &gate));
+    ASSERT_SUCCESS(flags.create(contexts[0], &timeline));
+    auto destroyFlags = llvm::scope_exit([&] {
+      EXPECT_SUCCESS(flags.destroy(contexts[0], timeline));
+      EXPECT_SUCCESS(flags.destroy(signalerContext, gate));
+    });
+    M_driver_event_t reached = nullptr, gated = nullptr;
+    ASSERT_SUCCESS(
+        event_create(waiterContext, M_DRIVER_EVENT_FLAG_CPU_VISIBLE, &reached));
+    ASSERT_SUCCESS(
+        event_create(waiterContext, M_DRIVER_EVENT_FLAG_CPU_VISIBLE, &gated));
+    auto destroyEvents = llvm::scope_exit([&] {
+      EXPECT_SUCCESS(event_destroy(waiterContext, gated));
+      EXPECT_SUCCESS(event_destroy(waiterContext, reached));
+    });
+
+    ASSERT_SUCCESS(flags.wait(signaler, gate, 1, M_DRIVER_FLAG_CONDITION_GEQ));
+    // On an early ASSERT, open the gate and drain the signal before the flags
+    // go, so the test fails instead of hangs.
+    auto release = llvm::scope_exit([&] {
+      (void)flags.signal(gate, 1);
+      (void)queue_synchronize(signaler);
+    });
+    M_driver_status_t signalStatus = flags.queueSignal(signaler, timeline, 1);
+    if (signalStatus == M_DRIVER_STATUS_UNSUPPORTED &&
+        signalerContext != contexts[0])
+      GTEST_SKIP() << "plugin does not support signals from another context";
+    ASSERT_SUCCESS(signalStatus);
+
+    ASSERT_SUCCESS(queue_record_event(waiter, reached));
+    M_driver_status_t waitStatus =
+        flags.wait(waiter, timeline, 1, M_DRIVER_FLAG_CONDITION_GEQ);
+    if (waitStatus == M_DRIVER_STATUS_UNSUPPORTED &&
+        waiterContext != contexts[0])
+      GTEST_SKIP() << "plugin does not support waits from another context";
+    ASSERT_SUCCESS(waitStatus);
+    ASSERT_SUCCESS(queue_record_event(waiter, gated));
+
+    ASSERT_TRUE(completesWithin(waiterContext, reached))
+        << "the waiting queue did not reach the wait";
+    EXPECT_TRUE(stillPendingAfter(waiterContext, gated));
+    uint64_t value = 1;
+    ASSERT_SUCCESS(flags.load(timeline, &value));
+    EXPECT_EQ(value, 0u) << "the queue signaled before its earlier work";
+
+    ASSERT_SUCCESS(flags.signal(gate, 1));
+    ASSERT_TRUE(completesWithin(waiterContext, gated))
+        << "the queue signal did not release the other queue's wait";
+    ASSERT_SUCCESS(queue_synchronize(waiter));
+    ASSERT_SUCCESS(queue_synchronize(signaler));
+  }
+
+  // A queue of another context: on the second device when there is one, and
+  // otherwise on a second context of the first device. When `ownsContext` is
+  // set, the caller destroys the queue and the context.
+  void otherContextQueue(M_driver_context_t *other, M_driver_queue_t *queue,
+                         bool *ownsContext) {
+    *ownsContext = contexts.size() < 2;
+    if (!*ownsContext) {
+      *other = contexts[1];
+      *queue = queues[1];
+      return;
+    }
+    ASSERT_SUCCESS(context_create(devices[0], other));
+    M_driver_status_t queueStatus = queue_create(*other, queue);
+    if (queueStatus != M_DRIVER_STATUS_SUCCESS) {
+      EXPECT_SUCCESS(context_destroy(*other));
+      *other = nullptr;
+      ASSERT_SUCCESS(queueStatus);
+    }
   }
 
   FlagApi flags;
@@ -1688,6 +2057,101 @@ TEST_F(DriverPluginFlagTest, SetMemoryAndFillDoNotBlockOnPendingWait) {
   EXPECT_SUCCESS(flags.destroy(contexts[0], flag));
 }
 
+// A queue signal waits for the work enqueued before it: here a wait on a
+// host-signaled gate.
+TEST_F(DriverPluginFlagTest, QueueSignalWaitsForEarlierWork) {
+  M_driver_flag_t gate = nullptr, timeline = nullptr;
+  ASSERT_SUCCESS(flags.create(contexts[0], &gate));
+  ASSERT_SUCCESS(flags.create(contexts[0], &timeline));
+  M_driver_event_t reached = nullptr;
+  ASSERT_SUCCESS(
+      event_create(contexts[0], M_DRIVER_EVENT_FLAG_CPU_VISIBLE, &reached));
+  auto cleanup = llvm::scope_exit([&] {
+    EXPECT_SUCCESS(event_destroy(contexts[0], reached));
+    EXPECT_SUCCESS(flags.destroy(contexts[0], timeline));
+    EXPECT_SUCCESS(flags.destroy(contexts[0], gate));
+  });
+
+  ASSERT_SUCCESS(queue_record_event(queues[0], reached));
+  ASSERT_SUCCESS(flags.wait(queues[0], gate, 1, M_DRIVER_FLAG_CONDITION_GEQ));
+  auto release = llvm::scope_exit([&] {
+    (void)flags.signal(gate, 1);
+    (void)queue_synchronize(queues[0]);
+  });
+  ASSERT_SUCCESS(flags.queueSignal(queues[0], timeline, 1));
+  ASSERT_TRUE(completesWithin(contexts[0], reached))
+      << "the queue did not reach the wait";
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  uint64_t value = 1;
+  ASSERT_SUCCESS(flags.load(timeline, &value));
+  EXPECT_EQ(value, 0u) << "the queue signaled before its earlier work";
+
+  ASSERT_SUCCESS(flags.signal(gate, 1));
+  EXPECT_TRUE(loadReachesWithin(timeline, 1))
+      << "the queue signal did not land";
+  ASSERT_SUCCESS(queue_synchronize(queues[0]));
+  ASSERT_SUCCESS(flags.load(timeline, &value));
+  EXPECT_EQ(value, 1u);
+}
+
+// One flag per queue works as a timeline: each signal raises it.
+TEST_F(DriverPluginFlagTest, QueueSignalAdvancesTimeline) {
+  M_driver_flag_t timeline = nullptr;
+  ASSERT_SUCCESS(flags.create(contexts[0], &timeline));
+  for (uint64_t step = 1; step <= 3; ++step)
+    ASSERT_SUCCESS(flags.queueSignal(queues[0], timeline, step));
+  ASSERT_SUCCESS(queue_synchronize(queues[0]));
+  uint64_t value = 0;
+  ASSERT_SUCCESS(flags.load(timeline, &value));
+  EXPECT_EQ(value, 3u);
+  // A satisfied wait passes on a flag that a queue signaled.
+  ASSERT_SUCCESS(
+      flags.wait(queues[0], timeline, 3, M_DRIVER_FLAG_CONDITION_GEQ));
+  ASSERT_SUCCESS(queue_synchronize(queues[0]));
+  EXPECT_SUCCESS(flags.destroy(contexts[0], timeline));
+}
+
+TEST_F(DriverPluginFlagTest, QueueSignalReleasesWaitInSameContext) {
+  if (maxQueuesPerContext(devices[0]) < 2)
+    GTEST_SKIP() << "plugin allows one queue per context";
+  M_driver_queue_t waiter = nullptr;
+  ASSERT_SUCCESS(queue_create(contexts[0], &waiter));
+  auto destroyQueue = llvm::scope_exit(
+      [&] { EXPECT_SUCCESS(queue_destroy(contexts[0], waiter)); });
+  expectQueueSignalReleasesQueueWait(contexts[0], queues[0], contexts[0],
+                                     waiter);
+}
+
+// The flag's own context signals and another context waits.
+TEST_F(DriverPluginFlagTest, QueueSignalReleasesWaitInOtherContext) {
+  M_driver_context_t other = nullptr;
+  M_driver_queue_t waiter = nullptr;
+  bool ownsContext = false;
+  ASSERT_NO_FATAL_FAILURE(otherContextQueue(&other, &waiter, &ownsContext));
+  auto cleanup = llvm::scope_exit([&] {
+    if (!ownsContext)
+      return;
+    EXPECT_SUCCESS(queue_destroy(other, waiter));
+    EXPECT_SUCCESS(context_destroy(other));
+  });
+  expectQueueSignalReleasesQueueWait(contexts[0], queues[0], other, waiter);
+}
+
+// Another context signals the flag and the flag's own context waits.
+TEST_F(DriverPluginFlagTest, QueueSignalFromOtherContextReleasesWait) {
+  M_driver_context_t other = nullptr;
+  M_driver_queue_t signaler = nullptr;
+  bool ownsContext = false;
+  ASSERT_NO_FATAL_FAILURE(otherContextQueue(&other, &signaler, &ownsContext));
+  auto cleanup = llvm::scope_exit([&] {
+    if (!ownsContext)
+      return;
+    EXPECT_SUCCESS(queue_destroy(other, signaler));
+    EXPECT_SUCCESS(context_destroy(other));
+  });
+  expectQueueSignalReleasesQueueWait(other, signaler, contexts[0], queues[0]);
+}
+
 TEST_F(DriverPluginFlagTest, FlagNullArgs) {
   M_driver_flag_t flag = nullptr;
   EXPECT_EQ(flags.create(contexts[0], nullptr), M_DRIVER_STATUS_INVALID_ARG);
@@ -1704,6 +2168,9 @@ TEST_F(DriverPluginFlagTest, FlagNullArgs) {
   EXPECT_EQ(flags.wait(nullptr, flag, 1, M_DRIVER_FLAG_CONDITION_GEQ),
             M_DRIVER_STATUS_BAD_QUEUE);
   EXPECT_EQ(flags.wait(queues[0], nullptr, 1, M_DRIVER_FLAG_CONDITION_GEQ),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(flags.queueSignal(nullptr, flag, 1), M_DRIVER_STATUS_BAD_QUEUE);
+  EXPECT_EQ(flags.queueSignal(queues[0], nullptr, 1),
             M_DRIVER_STATUS_INVALID_ARG);
   if (flags.hasReset())
     EXPECT_EQ(flags.reset(nullptr), M_DRIVER_STATUS_INVALID_ARG);
@@ -1939,5 +2406,123 @@ TEST_F(DriverPluginVmmTest, NullArgs) {
   EXPECT_EQ(memory_unmap(nullptr, nullptr, 0, granularity),
             M_DRIVER_STATUS_BAD_CONTEXT);
   EXPECT_EQ(memory_set_access(contexts[0], nullptr, 0, granularity),
+            M_DRIVER_STATUS_INVALID_ARG);
+}
+
+TEST_F(DriverPluginVmmTest, BytesToAllocationEndStopsAtTheMapping) {
+  if (!allocation_range_group.present())
+    GTEST_SKIP() << "plugin does not export the allocation_range group";
+  M_driver_memory_t range = reserve(2 * granularity);
+  ASSERT_NE(range, nullptr);
+  for (uint64_t offset : {uint64_t{0}, granularity}) {
+    M_driver_physical_t physical = create();
+    ASSERT_NE(physical, nullptr);
+    ASSERT_SUCCESS(mapAndGrant(range, offset, physical));
+  }
+
+  uint64_t bytes = 0;
+  ASSERT_SUCCESS(memory_bytes_to_allocation_end(contexts[0], range, 0, &bytes));
+  EXPECT_EQ(bytes, granularity);
+  ASSERT_SUCCESS(memory_bytes_to_allocation_end(contexts[0], range,
+                                                granularity + 64, &bytes));
+  EXPECT_EQ(bytes, granularity - 64);
+  EXPECT_EQ(memory_bytes_to_allocation_end(contexts[0], range, 2 * granularity,
+                                           &bytes),
+            M_DRIVER_STATUS_INVALID_ARG);
+}
+
+TEST_F(DriverPluginDmaBufTest, ExportsAWholeAllocation) {
+  constexpr uint64_t size = 2 << 20;
+  M_driver_memory_t memory = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], size, &memory));
+  auto cleanup = llvm::scope_exit(
+      [&] { EXPECT_SUCCESS(memory_free_sync(contexts[0], memory)); });
+  int fd = -1;
+  ASSERT_SUCCESS(exportSpan(memory, 0, size, &fd));
+  expectDmaBufAndClose(fd, size);
+}
+
+TEST_F(DriverPluginDmaBufTest, ExportsAMappedSpanAcrossGranules) {
+  uint64_t granularity = 0;
+  M_driver_status_t queried =
+      vmm_group.present() ? memory_vmm_granularity(contexts[0], &granularity)
+                          : M_DRIVER_STATUS_UNSUPPORTED;
+  if (queried == M_DRIVER_STATUS_UNSUPPORTED)
+    GTEST_SKIP() << "plugin cannot map memory";
+  ASSERT_SUCCESS(queried);
+  M_driver_memory_t range = nullptr;
+  ASSERT_SUCCESS(memory_reserve(contexts[0], 2 * granularity, &range));
+  M_driver_physical_t granules[2] = {};
+  auto cleanup = llvm::scope_exit([&] {
+    for (uint64_t i = 0; i < 2; ++i) {
+      if (granules[i] == nullptr)
+        continue;
+      EXPECT_SUCCESS(
+          memory_unmap(contexts[0], range, i * granularity, granularity));
+      EXPECT_SUCCESS(memory_physical_release(contexts[0], granules[i]));
+    }
+    EXPECT_SUCCESS(memory_free_sync(contexts[0], range));
+  });
+  for (uint64_t i = 0; i < 2; ++i) {
+    ASSERT_SUCCESS(
+        memory_physical_create(contexts[0], granularity, &granules[i]));
+    ASSERT_SUCCESS(memory_map(contexts[0], range, i * granularity, granularity,
+                              granules[i]));
+  }
+  ASSERT_SUCCESS(memory_set_access(contexts[0], range, 0, 2 * granularity));
+
+  int fd = -1;
+  ASSERT_SUCCESS(exportSpan(range, granularity / 2, granularity, &fd));
+  expectDmaBufAndClose(fd, granularity);
+}
+
+TEST_F(DriverPluginDmaBufTest, RefusesSpansItCannotExport) {
+  M_driver_memory_t memory = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], 2 * page, &memory));
+  M_driver_memory_t pinned = nullptr;
+  ASSERT_SUCCESS(memory_alloc_pinned(contexts[0], page, &pinned));
+  auto cleanup = llvm::scope_exit([&] {
+    EXPECT_SUCCESS(memory_free_sync(contexts[0], memory));
+    EXPECT_SUCCESS(memory_free_pinned(contexts[0], pinned));
+  });
+  int fd = 7;
+  EXPECT_EQ(exportSpan(memory, 0, 0, &fd), M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(fd, -1);
+  EXPECT_EQ(exportSpan(memory, 256, page, &fd), M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(exportSpan(memory, 0, page + 256, &fd),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(exportSpan(memory, UINT64_MAX / page * page, page, &fd),
+            M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(exportSpan(pinned, 0, page, &fd), M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(fd, -1);
+
+  auto [host_register, host_unregister] = lookupHostRegister(soHandle);
+  if (host_register == nullptr)
+    return;
+  AlignedHostRange range;
+  ASSERT_NE(range.data, nullptr);
+  M_driver_memory_t registered = nullptr;
+  ASSERT_SUCCESS(
+      host_register(contexts[0], range.data, kHostRegisterBytes, &registered));
+  EXPECT_EQ(exportSpan(registered, 0, page, &fd), M_DRIVER_STATUS_INVALID_ARG);
+  EXPECT_EQ(fd, -1);
+  EXPECT_SUCCESS(host_unregister(contexts[0], registered));
+}
+
+TEST_F(DriverPluginDmaBufTest, NullArgs) {
+  M_driver_memory_t memory = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], page, &memory));
+  auto cleanup = llvm::scope_exit(
+      [&] { EXPECT_SUCCESS(memory_free_sync(contexts[0], memory)); });
+  M_driver_memory_view span{memory, 0, page};
+  M_driver_memory_view noMemory{nullptr, 0, page};
+  int fd = -1;
+  EXPECT_EQ(memory_export_dmabuf(nullptr, &span, &fd),
+            M_DRIVER_STATUS_BAD_CONTEXT);
+  EXPECT_EQ(memory_export_dmabuf(contexts[0], nullptr, &fd),
+            M_DRIVER_STATUS_BAD_MEMORY);
+  EXPECT_EQ(memory_export_dmabuf(contexts[0], &noMemory, &fd),
+            M_DRIVER_STATUS_BAD_MEMORY);
+  EXPECT_EQ(memory_export_dmabuf(contexts[0], &span, nullptr),
             M_DRIVER_STATUS_INVALID_ARG);
 }

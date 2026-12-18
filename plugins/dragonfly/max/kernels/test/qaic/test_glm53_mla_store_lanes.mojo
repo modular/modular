@@ -34,11 +34,11 @@ from max.gpu.host import DeviceContext
 from qaic_max import NPUExecutionConfiguration
 
 from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.target import (
     is_aic200,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from builtin_kernels.qaic.glm53.common import (
     DMA_THREAD,
@@ -49,7 +49,7 @@ from builtin_kernels.qaic.glm53.mla import (
     _normalize_latent_rows,
     _normalize_rows,
 )
-from builtin_kernels.qaic.utils import DMAOps
+from qaic_max.dma import DMAOps
 
 comptime _DIM = 512
 comptime _ROWS = 128

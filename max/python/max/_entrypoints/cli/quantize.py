@@ -40,6 +40,7 @@ from max.nn.common_layers.quant_tensor import (
     NVFP4TensorQuantizer,
     QTensor,
 )
+from max.nn.quant_config import MXFP4_BLOCK_SIZE, NVFP4_BLOCK_SIZE
 from max.pipelines import PIPELINE_REGISTRY
 from max.pipelines.lib import (
     PipelineArgs,
@@ -72,6 +73,7 @@ from max.pipelines.weights.fp4_quantization import (
     FP4Format,
     nvfp4_quantization_config,
 )
+from max.pipelines.weights.hf_utils import fetch_repo_file
 from max.tensor import Tensor, compilation
 from max.tensor.support import _session
 
@@ -120,30 +122,60 @@ def quantized_host_tensors(
     ]
 
 
-def checkpoint_quantization_config(
-    fmt: str, ignored: Sequence[str]
-) -> dict[str, object]:
-    """The ``quantization_config`` block ``fmt``'s loader already reads.
+#: Each format's ``quantized_layers`` entry: its modelopt algorithm name and
+#: the inputs one weight scale covers. Both MX formats scale 32 inputs.
+_MODULE_QUANT: dict[str, dict[str, object]] = {
+    "nvfp4": {"quant_algo": "NVFP4", "group_size": NVFP4_BLOCK_SIZE},
+    "mxfp8": {"quant_algo": "MXFP8", "group_size": MXFP4_BLOCK_SIZE},
+    "mxfp4": {"quant_algo": "MXFP4", "group_size": MXFP4_BLOCK_SIZE},
+}
 
-    MXFP8 is modelopt: encoding detection reads ``quantization.quant_algo``,
-    and the layer parser reads ``ignore`` from that same nested section.
-    MXFP4's parser keys only on ``quant_method`` and quantizes every MLP,
-    leaving attention in bf16.
+
+def checkpoint_quantization_config(
+    fmt: str, ignored: Sequence[str], quantized: Iterable[str] = ()
+) -> dict[str, object]:
+    """The ``quantization_config`` block written for a ``fmt`` checkpoint.
+
+    Every format records which modules are quantized in two ways. ``ignore``
+    holds globs for the modules copied unchanged, which the generic parser
+    reads. ``quantized_layers`` maps each quantized module to its algorithm
+    and group size, as a modelopt ``MIXED_PRECISION`` export does, for the
+    architectures that read the format of each module. Both describe the same
+    set of modules.
+
+    NVFP4 and MXFP8 are flat modelopt configs with one ``quant_algo``, the
+    shape of a modelopt ``config.json``. MXFP4 keeps ``quant_method``
+    ``mxfp4``: every MXFP4 loader dispatches on it.
+
+    Args:
+        fmt: The format name, one of :func:`quant_formats`.
+        ignored: Globs for the modules left at the source dtype.
+        quantized: Checkpoint names of the quantized modules, without the
+            ``.weight`` suffix.
     """
+    entry = _MODULE_QUANT.get(fmt)
+    if entry is None:
+        raise ValueError(
+            f"unknown quantization format {fmt!r}; this command can "
+            f"produce {', '.join(quant_formats())}"
+        )
+    config: dict[str, object]
     if fmt == "nvfp4":
-        return nvfp4_quantization_config(FP4Format.NVFP4, ignored)
-    if fmt == "mxfp8":
-        patterns = list(ignored)
-        return {
+        config = nvfp4_quantization_config(FP4Format.NVFP4, ignored)
+        config["group_size"] = entry["group_size"]
+    elif fmt == "mxfp8":
+        config = {
             "quant_method": "modelopt",
-            "quantization": {"quant_algo": "MXFP8", "ignore": patterns},
+            "quant_algo": "MXFP8",
+            "group_size": entry["group_size"],
+            "ignore": list(ignored),
         }
-    if fmt == "mxfp4":
-        return {"quant_method": "mxfp4"}
-    raise ValueError(
-        f"unknown quantization format {fmt!r}; this command can "
-        f"produce {', '.join(quant_formats())}"
-    )
+    else:
+        config = {"quant_method": "mxfp4", "ignore": list(ignored)}
+    config["quantized_layers"] = {
+        module: dict(entry) for module in sorted(quantized)
+    }
+    return config
 
 
 #: Architecture prefixes each quantization format's GPU kernel supports.
@@ -326,6 +358,29 @@ def _source_files(model: Any) -> dict[str, str]:
         return {}
     weight_map = json.loads(index_path.read_text()).get("weight_map", {})
     return weight_map if isinstance(weight_map, dict) else {}
+
+
+def _write_checkpoint_metadata(
+    model: Any, dest: Path, quantization_config: Mapping[str, object]
+) -> None:
+    """Writes ``config.json`` and the tokenizer files beside the shards.
+
+    The files come from the model repo, which is where the pipeline read its
+    config. The directory that holds the weight shards does not always hold
+    them: the weights can come from another repo or subfolder, and a Hub
+    cache snapshot holds only the files a process downloaded.
+    """
+    model_config = model.pipeline_config.model
+    config_path = fetch_repo_file(
+        model_config.huggingface_model_repo, "config.json"
+    )
+    src = (
+        config_path.parent
+        if config_path is not None
+        else Path(model_config.resolved_weight_paths()[0]).parent
+    )
+    write_quantization_config(src, dest, quantization_config)
+    copy_auxiliary_files(src, dest)
 
 
 def _release_cached_weight(model: Any, checkpoint_name: str) -> None:
@@ -512,12 +567,13 @@ def export_quantized_checkpoint(
         del ready
     writer.close()
 
-    write_quantization_config(
-        src,
+    _write_checkpoint_metadata(
+        model,
         dest,
-        checkpoint_quantization_config(quantization_format, sorted(ignore)),
+        checkpoint_quantization_config(
+            quantization_format, sorted(ignore), quantized_stems
+        ),
     )
-    copy_auxiliary_files(src, dest)
     logger.info("Exported %d quantized weights to %s", exported, dest)
 
 

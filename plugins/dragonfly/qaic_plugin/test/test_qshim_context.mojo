@@ -32,12 +32,12 @@ from max.gpu.host import DeviceFunction, Dim
 from qaic_max import DeviceContext  # extend DeviceContext
 from qaic_max.host.qaic import _compile_function_npu_raw
 
-from qaic_std.target import (
+from qaic_max.target import (
     AicJitEntryPointConfig,
     AicJitPointerArray,
     npu_get_buffer,
 )
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_get_thread_id,
     qshim_get_core_id,
     qshim_get_num_threads,

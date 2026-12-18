@@ -15,8 +15,12 @@
 from std.math import ceildiv
 from std.sys import size_of
 from max.gpu.host import DeviceContext, Dim
-from qaic_std.target import hmx_thread_id, npu_core_idx, npu_thread_idx
-from qaic_max.target import NPU_ALL_THREADS
+from qaic_max.target import (
+    hmx_thread_id,
+    npu_core_idx,
+    npu_thread_idx,
+    NPU_ALL_THREADS,
+)
 
 from ..matmul.epilogue import EpilogueStore
 from ..matmul.matmul_hmx import get_matmul_params_generic
@@ -103,7 +107,7 @@ def compute_worktile_output[
     epilogue: FuncType,
     row_offset: Int,
 ):
-    """Compute C[M, N] = A[M, K] @ B[N, K]^T for one scheduler work tile.
+    """Computes C[M, N] = A[M, K] @ B[N, K]^T for one scheduler work tile.
 
     B layout is selected by b_form:
     - "packed"     : K-tile-major crouton [num_k][num_n][KC×NC] — zero packing overhead.
@@ -286,7 +290,7 @@ def grouped_matmul_ragged_dispatch[
     N: Int,
     epilogue: FuncType,
 ) raises:
-    """Build and enqueue the persistent grouped matmul kernel closure.
+    """Builds and enqueues the persistent grouped matmul kernel closure.
 
     b_form selects the B layout:
     - "packed"     : B is K-tile-major crouton; per-expert stride = K * ceildiv(N, _NC) * _NC.

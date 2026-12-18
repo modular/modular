@@ -34,7 +34,7 @@ from max.gpu.host import DeviceContext, Dim
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.target import npu_work_range
+from qaic_max.target import npu_work_range
 
 from qaic_test_utils import alloc_constant, verify_buffer_almost_equal
 

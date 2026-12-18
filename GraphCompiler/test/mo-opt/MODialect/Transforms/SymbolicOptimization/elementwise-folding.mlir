@@ -78,6 +78,93 @@ mo.graph @mul_with_cst_one(%input: !mo.tensor<[1, 2, 3], f64>) -> !mo.tensor<[1,
 // CHECK-LABEL: @mul_with_cst_one
 // CHECK-NEXT: mo.output
 
+// x * bcast(cast(1)) -> x: every dtype holds 1 exactly, so a cast keeps it.
+mo.graph @mul_with_cast_one(%input: !mo.tensor<[2, 64], f32>) -> !mo.tensor<[2, 64], f32> {
+  %one = mo.constant <#M.dense_array<1.0, 1.0> : tensor<2xbf16>> : !mo.tensor<[2, 1], bf16>
+  %one_f32 = mo.cast(%one) : (!mo.tensor<[2, 1], bf16>) -> !mo.tensor<[2, 1], f32>
+  %bcast_one = mo.static.broadcast_to(%one_f32) : !mo.tensor<[2, 1], f32> -> !mo.tensor<[2, 64], f32>
+  %0 = mo.mul(%input, %bcast_one) : !mo.tensor<[2, 64], f32>
+  mo.output %0 : !mo.tensor<[2, 64], f32>
+}
+// CHECK-LABEL: @mul_with_cast_one
+// CHECK-NEXT: mo.output %arg0
+
+// x * bcast(cast(bcast(1))) -> x, through any chain of casts and broadcasts.
+mo.graph @mul_with_cast_bcast_one(%input: !mo.tensor<[2, 64], f32>) -> !mo.tensor<[2, 64], f32> {
+  %one = mo.constant <#M.dense_array<1.0> : tensor<bf16>> : !mo.tensor<[], bf16>
+  %bcast = mo.static.broadcast_to(%one) : !mo.tensor<[], bf16> -> !mo.tensor<[64], bf16>
+  %one_f32 = mo.cast(%bcast) : (!mo.tensor<[64], bf16>) -> !mo.tensor<[64], f32>
+  %bcast_one = mo.static.broadcast_to(%one_f32) : !mo.tensor<[64], f32> -> !mo.tensor<[2, 64], f32>
+  %0 = mo.mul(%input, %bcast_one) : !mo.tensor<[2, 64], f32>
+  mo.output %0 : !mo.tensor<[2, 64], f32>
+}
+// CHECK-LABEL: @mul_with_cast_bcast_one
+// CHECK-NEXT: mo.output %arg0
+
+// x * cast(3) stays: only 0 and 1 are seen through a cast.
+mo.graph @mul_with_cast_three(%input: !mo.tensor<[2], f32>) -> !mo.tensor<[2], f32> {
+  %three = mo.constant <#M.dense_array<3.0, 3.0> : tensor<2xbf16>> : !mo.tensor<[2], bf16>
+  %three_f32 = mo.cast(%three) : (!mo.tensor<[2], bf16>) -> !mo.tensor<[2], f32>
+  %0 = mo.mul(%input, %three_f32) : !mo.tensor<[2], f32>
+  mo.output %0 : !mo.tensor<[2], f32>
+}
+// CHECK-LABEL: @mul_with_cast_three
+// CHECK:       mo.mul
+
+// x + cast(cast(0)) stays when the casts pass through f8e8m0fnu, which has no
+// zero.
+mo.graph @add_with_zero_through_e8m0(%input: !mo.tensor<[2], f32>) -> !mo.tensor<[2], f32> {
+  %zero = mo.constant <#M.dense_array<0.0, 0.0> : tensor<2xf32>> : !mo.tensor<[2], f32>
+  %scale = mo.cast(%zero) : (!mo.tensor<[2], f32>) -> !mo.tensor<[2], f8e8m0fnu>
+  %zero_f32 = mo.cast(%scale) : (!mo.tensor<[2], f8e8m0fnu>) -> !mo.tensor<[2], f32>
+  %0 = mo.add(%input, %zero_f32) : !mo.tensor<[2], f32>
+  mo.output %0 : !mo.tensor<[2], f32>
+}
+// CHECK-LABEL: @add_with_zero_through_e8m0
+// CHECK:       mo.add
+
+// x * cast(cast(1)) -> x through f8e8m0fnu, which holds 1: only 0 is refused.
+mo.graph @mul_with_one_through_e8m0(%input: !mo.tensor<[2], f32>) -> !mo.tensor<[2], f32> {
+  %one = mo.constant <#M.dense_array<1.0, 1.0> : tensor<2xf32>> : !mo.tensor<[2], f32>
+  %scale = mo.cast(%one) : (!mo.tensor<[2], f32>) -> !mo.tensor<[2], f8e8m0fnu>
+  %one_f32 = mo.cast(%scale) : (!mo.tensor<[2], f8e8m0fnu>) -> !mo.tensor<[2], f32>
+  %0 = mo.mul(%input, %one_f32) : !mo.tensor<[2], f32>
+  mo.output %0 : !mo.tensor<[2], f32>
+}
+// CHECK-LABEL: @mul_with_one_through_e8m0
+// CHECK-NEXT: mo.output %arg0
+
+// x + cast(0) -> x
+mo.graph @add_with_cast_zero(%input: !mo.tensor<[2], f32>) -> !mo.tensor<[2], f32> {
+  %zero = mo.constant <#M.dense_array<0.0, 0.0> : tensor<2xbf16>> : !mo.tensor<[2], bf16>
+  %zero_f32 = mo.cast(%zero) : (!mo.tensor<[2], bf16>) -> !mo.tensor<[2], f32>
+  %0 = mo.add(%input, %zero_f32) : !mo.tensor<[2], f32>
+  mo.output %0 : !mo.tensor<[2], f32>
+}
+// CHECK-LABEL: @add_with_cast_zero
+// CHECK-NEXT: mo.output %arg0
+
+// x - bcast(cast(0)) -> x
+mo.graph @sub_with_bcast_cast_zero(%input: !mo.tensor<[2, 64], f32>) -> !mo.tensor<[2, 64], f32> {
+  %zero = mo.constant <#M.dense_array<0.0> : tensor<bf16>> : !mo.tensor<[], bf16>
+  %zero_f32 = mo.cast(%zero) : (!mo.tensor<[], bf16>) -> !mo.tensor<[], f32>
+  %bcast_zero = mo.static.broadcast_to(%zero_f32) : !mo.tensor<[], f32> -> !mo.tensor<[2, 64], f32>
+  %0 = mo.sub(%input, %bcast_zero) : !mo.tensor<[2, 64], f32>
+  mo.output %0 : !mo.tensor<[2, 64], f32>
+}
+// CHECK-LABEL: @sub_with_bcast_cast_zero
+// CHECK-NEXT: mo.output %arg0
+
+// x / cast(1) -> x
+mo.graph @div_by_cast_one(%input: !mo.tensor<[2], f32>) -> !mo.tensor<[2], f32> {
+  %one = mo.constant <#M.dense_array<1.0, 1.0> : tensor<2xbf16>> : !mo.tensor<[2], bf16>
+  %one_f32 = mo.cast(%one) : (!mo.tensor<[2], bf16>) -> !mo.tensor<[2], f32>
+  %0 = mo.div(%input, %one_f32) : !mo.tensor<[2], f32>
+  mo.output %0 : !mo.tensor<[2], f32>
+}
+// CHECK-LABEL: @div_by_cast_one
+// CHECK-NEXT: mo.output %arg0
+
 // x * 0 -> bcast(0)
 mo.graph @mul_with_cst_zero(%input: !mo.tensor<[1, 2, 3], f64>) -> !mo.tensor<[1, 2, 3], f64> {
   %zero = mo.constant <#M.dense_array<0.0, 0.0, 0.0, 0.0, 0.0, 0.0> : tensor<6xf64>> : !mo.tensor<[1, 2, 3], f64>

@@ -382,6 +382,38 @@ def test_bench_with_input_unified() raises:
     assert_equal(len(bench.info_vec), 1)
 
 
+def test_bench_with_input_string() raises:
+    """Tests Bench.bench_with_input with raising and non-raising bodies that
+    take a `String` input."""
+    var bench = Bench(BenchConfig(max_iters=2, max_runtime_secs=0.01))
+    var total_length = 0
+
+    @inline(.always)
+    def noop():
+        pass
+
+    @inline(.always)
+    def measure(mut b: Bencher, input: String) {mut total_length}:
+        total_length += input.byte_length()
+        b.iter(noop)
+
+    @inline(.always)
+    def measure_raising(
+        mut b: Bencher, input: String
+    ) raises {mut total_length}:
+        if input.byte_length() == 0:
+            raise Error("empty input")
+        total_length += input.byte_length()
+        b.iter(noop)
+
+    bench.bench_with_input(measure, BenchId("string_input"), String("abc"))
+    bench.bench_with_input(
+        measure_raising, BenchId("string_input_raising"), String("abc")
+    )
+    assert_true(total_length > 0)
+    assert_equal(len(bench.info_vec), 2)
+
+
 def test_bench_function_no_arg_unified() raises:
     """Tests Bench.bench_function with a no-arg unified closure."""
     var bench = Bench(BenchConfig(max_iters=2, max_runtime_secs=0.01))

@@ -620,7 +620,7 @@ Checked at `e078c631c97`. `OC/` is `Mojo/lib/Compiler/ObjectCompiler/`,
   convergence.
 - `plugins/opencl/max/mojo/max/_plugin/opencl/targets.mojo`: the
   comment above the targets, and the `triple` and `data_layout` of
-  `_bmg_g21_target`.
+  `INTEL_ARC_B580`.
 - `HexagonBackend` and `M_KGEN_getTargetBackend` in
   `plugins/dragonfly/Mojo/lib/Compiler/ObjectCompiler/Target/Hexagon/`
   `HexagonBackend.cpp`: plugin backend and entry point.

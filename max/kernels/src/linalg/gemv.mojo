@@ -1856,7 +1856,7 @@ comptime _SM100_ROUTER_GATE_PREFETCH_ALL_K = get_defined_bool[
 whole weight slice above the PDL wait (see `prefetch_all_k`): one 16 B
 fragment per weight row per 1024 of K, 48 registers at `[128, 6144]`. The wide
 shapes keep the one-tile peel; they are not measured with it. The Moka
-component is `Kernels/test/gpu/Moka/kernels/moe/router_gate_plan.mojo`."""
+component is `Kernels/moka/kernels/moka_moe/router_gate_plan.mojo`."""
 comptime _SM100_ROUTER_GATE_BANDS = (
     (1, 1, 256, 1),
     (4, 1, 256, 1),
@@ -5877,7 +5877,7 @@ def _gemm_mma_cpasync_impl[
         DType.float32,
     ), "c_type must be bfloat16 or float32"
     comptime assert (
-        ctx.default_device_info.compute == B200.compute
+        ctx.default_device_info.compute == B200.gpu_info().compute
     ), "This kernel is only supported on SM100"
 
     comptime tile_m = 16
@@ -6004,7 +6004,7 @@ def _gemm_mma_cpasync_impl[
             )
 
 
-comptime _MMA_CPASYNC_SMEM_BYTES = B200.shared_memory_per_multiprocessor - 1024
+comptime _MMA_CPASYNC_SMEM_BYTES = B200.gpu_info().shared_memory_per_multiprocessor - 1024
 
 
 @inline(.always)

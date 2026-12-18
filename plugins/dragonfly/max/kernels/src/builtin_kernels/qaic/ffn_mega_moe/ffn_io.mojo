@@ -13,16 +13,17 @@
 # Dragonfly Fused FFN MoE Mega Kernel IO
 
 from std.math import ceildiv
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     QShim2DUdmaDescAttrs,
     QShimUdmaDescCommonAttrs,
     qshim_2d_udma_submit,
     qshim_linear_udma_submit,
     qshim_udma_wait,
+    to_aic_jit_ptr,
 )
 
 from qaic_max.sync import sync_threads
-from qaic_std.target import dma_thread_id
+from qaic_max.target import dma_thread_id
 
 from .ffn_vector import (
     FFN_CHUNK_ROWS,
@@ -31,9 +32,8 @@ from .ffn_vector import (
     _ffn_crouton_to_rm_hvx,
 )
 from ..matmul.epilogue import matmul_no_epilogue
-from ..utils import DMAOps
+from qaic_max.dma import DMAOps
 from ..matmul.matmul_universal_impl import (
-    _dma_2d_safe,
     _dma_a_tile_generic,
     _dma_b,
 )
@@ -77,16 +77,16 @@ def _ffn_issue_store_deferred(
     N_real: Int,
     want_handle: Bool,
 ) -> UInt32:
-    """Submit (never wait) the C store of `rows_real` real rows of `pad`.
+    """Submits (never waits) the C store of `rows_real` real rows of `pad`.
 
     2D-fits-16-bit fast path (one `qshim_2d_udma_submit`, `require_handle=
     want_handle`) when height/width/both strides fit `QShim2DUdmaDescAttrs`'s
-    16-bit fields, mirroring `_dma_2d_safe`'s overflow check; else a per-row
+    16-bit fields, mirroring `DMAOps.submit_2d`'s overflow check; else a per-row
     1D fallback (`qshim_linear_udma_submit`), `require_handle=False` for
     every row except the last, which gets `want_handle` (so a caller that
     wants a waitable handle gets exactly one, on the last row).
 
-    Unlike `_dma_2d_safe`, this NEVER waits internally — not even on the 1D
+    Unlike `DMAOps.submit_2d`, this NEVER waits internally — not even on the 1D
     fallback's non-last rows. Deferred-wait store pipelining (Step B/C) needs
     a handle it can wait on its own schedule; a windowed wait ring here would
     defeat that, and the NSP driver accepts an unbounded number of
@@ -119,8 +119,8 @@ def _ffn_issue_store_deferred(
         var status: UInt32 = 0
         var h = qshim_2d_udma_submit(
             thread_id,
-            pad,
-            dst,
+            to_aic_jit_ptr(pad),
+            to_aic_jit_ptr(dst),
             Pointer(to=attrs),
             want_handle,
             Pointer(to=status),
@@ -142,9 +142,9 @@ def _ffn_issue_store_deferred(
         var status: UInt32 = 0
         h = qshim_linear_udma_submit(
             thread_id,
-            pad.unsafe_offset(r * Int(src_stride_bytes)),
+            to_aic_jit_ptr(pad.unsafe_offset(r * Int(src_stride_bytes))),
             width_bytes,
-            dst.unsafe_offset(r * Int(dst_stride_bytes)),
+            to_aic_jit_ptr(dst.unsafe_offset(r * Int(dst_stride_bytes))),
             Pointer(to=common_attrs),
             want_handle and last,
             Pointer(to=status),
@@ -199,7 +199,7 @@ def _ffn_issue_a(
     KC1: Int,
     hidden: Int,
 ) -> UInt32:
-    """Issue (never wait) row block `blk` of A's k-tile `k`, `ARB` rows."""
+    """Issues (never waits) row block `blk` of A's k-tile `k`, `ARB` rows."""
     var rows = _clamp(mc_real - blk * ARB, 0, ARB)
     if rows <= 0:
         return 0
@@ -298,6 +298,7 @@ def _ffn_issue_bgu[
     B_MXFP6: Bool = False,
     B_MXFP4: Bool = False,
     B_MXFP8: Bool = False,
+    INTERLEAVED: Bool = False,
 ](
     thread_id: UInt32,
     Wgu: ImmPointer[UInt8, _],
@@ -312,16 +313,47 @@ def _ffn_issue_bgu[
     mut h_g: UInt32,
     mut h_u: UInt32,
 ):
-    """Issue (never wait) the gate and up tiles of n1-pass `n1`, k-tile `k`.
+    """Issues (never waits) the gate and up tiles of n1-pass `n1`, k-tile `k`.
 
     Both land in one zone, gate at `+0` and up one tile further in. The up
     leg is the same tile of a base shifted past the gate rows, so a narrow
     `NC1` indexes it with the same `n1` the gate uses.
+
+    With `INTERLEAVED`, gate row `j` is the expert's row `2j` and up row `j`
+    is row `2j + 1`. Each leg then reads every other row, and both still land
+    as the `[gate | up]` zone the rest of the body expects.
     """
     var n_real = leg if B_MXFP6 else moe_dim
     if n1 * NC1 >= n_real:
         h_g = 0
         h_u = 0
+        return
+    comptime if INTERLEAVED:
+        comptime assert not B_MXFP6, "interleaved gate/up rows are fp16 only"
+        var row0 = n1 * NC1
+        var height = min(NC1, moe_dim - row0)
+        var kc_valid = max(min(KC1, hidden - k * KC1), 0)
+        var gate_src = Wgu.unsafe_offset((2 * row0 * hidden + k * KC1) * 2)
+        h_g = DMAOps.submit_2d(
+            thread_id,
+            gate_src,
+            dst,
+            UInt32(height),
+            UInt32(kc_valid * 2),
+            UInt32(KC1 * 2),
+            UInt32(2 * hidden * 2),
+            0,
+        )
+        h_u = DMAOps.submit_2d(
+            thread_id,
+            gate_src.unsafe_offset(hidden * 2),
+            dst.unsafe_offset(NC1 * KC1 * 2),
+            UInt32(height),
+            UInt32(kc_valid * 2),
+            UInt32(KC1 * 2),
+            UInt32(2 * hidden * 2),
+            0,
+        )
         return
     var up_src_off: Int
     var up_dst_off: Int
@@ -383,7 +415,7 @@ def _ffn_issue_bd[
     NC2: Int,
     NCg: Int,
 ) -> UInt32:
-    """Issue (never wait) stage-3 weight tile `n3`: rows `[n3*NC2, +NC2)` of
+    """Issues (never waits) stage-3 weight tile `n3`: rows `[n3*NC2, +NC2)` of
     the expert's `[hidden, moe_dim]` down weight, clamped to `hidden`, packed
     at row stride `NCg`. DMA thread only.
     """
@@ -504,25 +536,27 @@ def _ffn_issue_bd_slice[
         var chunks = _clamp(chunks_per_row - chunk_lo, 0, window)
         var row_tile_lo = n3 * NC2 // 32
         var row_tiles = min(NC2 // 32, ceildiv(hidden, 32) - row_tile_lo)
-        return _dma_2d_safe(
+        return DMAOps.submit_2d(
             thread_id,
             Wd.unsafe_offset(row_tile_lo * tile_bytes + chunk_lo * CHUNK_BYTES),
             dst,
             UInt32(row_tiles),
             UInt32(chunks * CHUNK_BYTES),
-            UInt32(tile_bytes),
             UInt32(window * CHUNK_BYTES),
+            UInt32(tile_bytes),
+            0,
         )
     else:
         var row0 = n3 * NC2
-        return _dma_2d_safe(
+        return DMAOps.submit_2d(
             thread_id,
             Wd.unsafe_offset((row0 * moe_dim + col_start) * 2),
             dst,
             UInt32(min(NC2, hidden - row0)),
             UInt32(cols * 2),
-            UInt32(moe_dim * 2),
             UInt32(kpad * 2),
+            UInt32(moe_dim * 2),
+            0,
         )
 
 

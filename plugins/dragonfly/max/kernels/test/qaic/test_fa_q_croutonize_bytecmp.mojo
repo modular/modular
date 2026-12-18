@@ -44,7 +44,7 @@
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.hmx import (
+from qaic_max.hmx import (
     HMX_ALIGNMENT,
     hmx_crouton_dims_from_flat,
     hmx_flat_dims_yd,
@@ -52,20 +52,20 @@ from qaic_std.hmx import (
 from builtin_kernels.qaic.tile.hmx_crouton import (
     hmx_rm_matmul_lhs_to_crouton_16b,
 )
-from qaic_std.qshim import (
+from qaic_max.qshim import (
     qshim_get_base_vtcm_addr,
     qshim_udma_wait,
 )
-from qaic_std.target import (
+from qaic_max.target import (
     hmx_thread_id,
     npu_thread_idx,
     num_hvx_threads,
 )
 from max.gpu.host import DeviceContext
-from std.memory import AddressSpace, bitcast
+from std.memory import bitcast
 from std.sys import exit, size_of
 
-from builtin_kernels.qaic.utils import DMAOps
+from qaic_max.dma import DMAOps
 from qaic_max.sync import sync_threads
 from builtin_kernels.qaic.attention._mha_per_tile_split_barrier import (
     BM,
@@ -108,8 +108,8 @@ def q_bytecmp_kernel[
     out_ref: Pointer[Float16, MutUnsafeAnyOrigin],
     out_maw: Pointer[Float16, MutUnsafeAnyOrigin],
 ):
-    """Build the Q crouton two ways (legacy zero-pad + generic full-tile pack
-    vs M-aware pack with poisoned dead rows) and DMA both out for a host
+    """Builds the Q crouton two ways (legacy zero-pad + generic full-tile pack
+    vs M-aware pack with poisoned dead rows) and DMAs both out for a host
     byte-compare."""
     comptime Q_BYTES = BM * D * size_of[Float16]()
 
@@ -131,7 +131,7 @@ def q_bytecmp_kernel[
 
     # DMA the full BM-row random Q tile into VTCM (T4/DMA thread).
     if is_dma:
-        var hq = DMAOps.submit_2d(
+        var hq = DMAOps.submit_2d_unsafe(
             thread_id,
             q_ddr.unsafe_bitcast[UInt8](),
             Qrm,
@@ -188,7 +188,7 @@ def q_bytecmp_kernel[
 
     # ---- DMA both croutons out (BM rows of D*2 bytes).
     if is_dma:
-        var a = DMAOps.submit_2d(
+        var a = DMAOps.submit_2d_unsafe(
             thread_id,
             Qcr_ref,
             out_ref.unsafe_bitcast[UInt8](),
@@ -200,7 +200,7 @@ def q_bytecmp_kernel[
             0,
         )
         _ = qshim_udma_wait(a)
-        var b = DMAOps.submit_2d(
+        var b = DMAOps.submit_2d_unsafe(
             thread_id,
             Qcr_maw,
             out_maw.unsafe_bitcast[UInt8](),
@@ -222,7 +222,7 @@ def _first_real_mismatch[
     maw: Pointer[Float16, MutUnsafeAnyOrigin],
     q_rows: Int,
 ) -> Int:
-    """Return the first fp16-element index inside a REAL pair (p <
+    """Returns the first fp16-element index inside a REAL pair (p <
     n_real_pairs, any dtile) where the two croutons differ bit-for-bit, or
     -1 if all real pairs are identical."""
     var rp = refp.unsafe_bitcast[UInt16]()
@@ -240,7 +240,7 @@ def _first_real_mismatch[
 def _first_dead_touched[
     D: Int
 ](maw: Pointer[Float16, MutUnsafeAnyOrigin], q_rows: Int,) -> Int:
-    """Return the first fp16-element index inside a DEAD pair (p >=
+    """Returns the first fp16-element index inside a DEAD pair (p >=
     n_real_pairs) that no longer holds the 0xA5A5 poison (i.e. the skip
     version wrote where it must not), or -1 if the dead region is intact."""
     var mp = maw.unsafe_bitcast[UInt16]()

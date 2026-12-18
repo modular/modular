@@ -25,7 +25,7 @@ after a meet, each group's column becomes the warps' exclusive bases; after
 another, one warp scans the group totals into the starts; after the last,
 each warp places its slots at start + base + its rank among the lanes with
 the same group. The schedule and the arithmetic are the Moka component's
-(`Kernels/test/gpu/Moka/kernels/moe/moe_indices_packed_plan.mojo`), whose
+(`Kernels/moka/kernels/moka_moe/moe_indices_packed_plan.mojo`), whose
 ops call the helpers below.
 """
 

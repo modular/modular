@@ -55,8 +55,10 @@ from qaic_max.host.qaic import (
     qaic_release_jit_function,
 )
 
-from qaic_std.target import npu_thread_idx
-from qaic_max.target import compile_info_npu
+from qaic_max.target import (
+    npu_thread_idx,
+    compile_info_npu,
+)
 
 
 comptime N: Int = 1024  # uint32 elements touched by the kernels (4 KiB)
@@ -74,7 +76,7 @@ comptime PAT: UInt32 = 0xC0DE0000
 
 
 def write_ramp(tcm: Pointer[UInt32, MutUnsafeAnyOrigin]):
-    """Write a known ramp into VTCM."""
+    """Writes a known ramp into VTCM."""
     if npu_thread_idx() == 0:
         for i in range(N):
             tcm.unsafe_offset(i)[] = PAT + UInt32(i)
@@ -84,7 +86,7 @@ def copy_out(
     tcm: Pointer[UInt32, MutUnsafeAnyOrigin],
     dst: Pointer[UInt32, MutUnsafeAnyOrigin],
 ):
-    """Copy VTCM (arg 0) into a DDR buffer (arg 1). Does not touch VTCM first.
+    """Copies VTCM (arg 0) into a DDR buffer (arg 1). Does not touch VTCM first.
     """
     if npu_thread_idx() == 0:
         for i in range(N):
@@ -152,7 +154,7 @@ def load_increment(ctx: DeviceContext) raises -> QAicJitFunction:
 
 
 def alloc_tcm(ctx: DeviceContext, dev: QAicDevice) raises -> QAicBuf:
-    """Allocate a full-VTCM, single-NSP DEV_TCM buffer."""
+    """Allocates a full-VTCM, single-NSP DEV_TCM buffer."""
     return qaic_allocate_jit_buffer(
         ctx,
         dev,

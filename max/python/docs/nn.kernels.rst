@@ -116,6 +116,7 @@ Mixture of experts
    mixed_gemv_epilogue
    moe_create_indices
    moe_create_indices_packed
+   moe_expert_ffn
    moe_finalize
    moe_router_group_limited
    moe_sigmoid_gemv_group_limited_router_packed

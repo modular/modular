@@ -38,16 +38,16 @@ from qaic_max._qaic_target_info import default_qaic_accelerator
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.qshim import INVALID_UDMA_HANDLE
-from qaic_std.sync import sync_hvx_threads
-from qaic_std.target import (
+from qaic_max.qshim import INVALID_UDMA_HANDLE
+from qaic_max.sync import sync_hvx_threads
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     is_aic100,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ..gemv_mxfp6 import (
     MXFP6_GEMV_WIN_CHUNKS,
@@ -72,19 +72,14 @@ from ..mxfp4 import MXFP4_NUM_BYTES_PER_CHUNK
 from ..mxfp8 import MXFP8_NUM_BYTES_PER_CHUNK
 from ..matmul.matmul_smem_alloc import GENERIC_VTCM_SLACK, GENERIC_VTCM_TOTAL
 from ..gemma4_moe_route import (
-    _counting_sort,
     _counting_sort_distinct,
     _route_softmax_row,
     _route_topk_sum,
     route_front_vtcm_bytes,
 )
 from ..topk import _topk_row
-from ..utils import (
-    DMAOps,
-    DRAGONFLY_NUM_CORES,
-    DRAGONFLY_VTCM_BYTES,
-    global_barrier,
-)
+from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES, global_barrier
+from qaic_max.dma import DMAOps
 from .ffn_activation import ffn_act_type, ffn_gelu_tanh
 from .ffn_gemv_arm import (
     FFN_GEMV_ARM_MAX_ROWS,
@@ -202,7 +197,7 @@ def _store_tile_rows(
             0, rows_v.cast[.float16]()
         )
     _ = DMAOps.wait(
-        DMAOps.submit_2d(
+        DMAOps.submit_2d_unsafe(
             UInt32(thread_id),
             acc_base,
             dst.unsafe_bitcast[UInt8](),
@@ -254,7 +249,7 @@ def _submit_stage_store(
 ) -> UInt32:
     """Starts the transfer of `cols` columns of `rows` staging rows to DDR rows
     `row_stride` elements apart from `dst`; the caller waits it."""
-    return DMAOps.submit_2d(
+    return DMAOps.submit_2d_unsafe(
         UInt32(thread_id),
         stage,
         dst.unsafe_bitcast[UInt8](),
@@ -1276,7 +1271,7 @@ def _layer_phase1[
                     True,
                     0,
                 )
-            var h_x = DMAOps.submit_2d(
+            var h_x = DMAOps.submit_2d_unsafe(
                 UInt32(0),
                 X.unsafe_bitcast[UInt8](),
                 a_vtcm,
@@ -1318,7 +1313,7 @@ def _layer_phase1[
                     0,
                 )
             else:
-                h_a = DMAOps.submit_2d(
+                h_a = DMAOps.submit_2d_unsafe(
                     UInt32(thread_id),
                     A.unsafe_bitcast[UInt8](),
                     a_vtcm.unsafe_offset(num_tokens * a_row_bytes),
@@ -1383,7 +1378,7 @@ def _layer_phase1[
                     True,
                     0,
                 )
-            var h_x = DMAOps.submit_2d(
+            var h_x = DMAOps.submit_2d_unsafe(
                 UInt32(0),
                 X.unsafe_bitcast[UInt8](),
                 a_vtcm,
@@ -1405,7 +1400,7 @@ def _layer_phase1[
                     0,
                 )
             else:
-                h_a = DMAOps.submit_2d(
+                h_a = DMAOps.submit_2d_unsafe(
                     UInt32(0),
                     A.unsafe_bitcast[UInt8](),
                     a_vtcm.unsafe_offset(num_tokens * a_row_bytes),
@@ -1817,7 +1812,7 @@ def _layer_phase2[
             True,
             0,
         )
-        var h_gs = DMAOps.submit_2d(
+        var h_gs = DMAOps.submit_2d_unsafe(
             UInt32(0),
             gu_s.unsafe_bitcast[UInt8](),
             gu_s_vtcm,
@@ -1828,7 +1823,7 @@ def _layer_phase2[
             True,
             0,
         )
-        var h_ge = DMAOps.submit_2d(
+        var h_ge = DMAOps.submit_2d_unsafe(
             UInt32(0),
             gu_e.unsafe_bitcast[UInt8](),
             gu_e_vtcm,
@@ -2616,7 +2611,7 @@ def _layer_phase2_experts[
                     0,
                 )
         elif thread_id == 1:
-            h_stage = DMAOps.submit_2d(
+            h_stage = DMAOps.submit_2d_unsafe(
                 UInt32(1),
                 gu_s.unsafe_bitcast[UInt8](),
                 gu_s_vtcm,
@@ -2628,7 +2623,7 @@ def _layer_phase2_experts[
                 0,
             )
         elif thread_id == 2:
-            h_stage = DMAOps.submit_2d(
+            h_stage = DMAOps.submit_2d_unsafe(
                 UInt32(2),
                 gu_e.unsafe_bitcast[UInt8](),
                 gu_e_vtcm,
@@ -2682,7 +2677,7 @@ def _layer_phase2_experts[
                 _ = DMAOps.wait(h_eid)
         elif thread_id == 1:
             _ = DMAOps.wait(
-                DMAOps.submit_2d(
+                DMAOps.submit_2d_unsafe(
                     UInt32(1),
                     gu_s.unsafe_bitcast[UInt8](),
                     gu_s_vtcm,
@@ -2696,7 +2691,7 @@ def _layer_phase2_experts[
             )
         elif thread_id == 2:
             _ = DMAOps.wait(
-                DMAOps.submit_2d(
+                DMAOps.submit_2d_unsafe(
                     UInt32(2),
                     gu_e.unsafe_bitcast[UInt8](),
                     gu_e_vtcm,

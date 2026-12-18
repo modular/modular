@@ -110,10 +110,9 @@ KL(p_smooth || q_smooth) = sum(
 
 ## Run a logit comparison script
 
-The script's example model is a Qwen3 text model, which ships in the
-`max[contrib]` package: run
-`pip install "max[contrib]"` so MAX registers that architecture, or use any
-built-in architecture instead.
+Set `MODEL_PATH` to your checkpoint and `CUSTOM_ARCHITECTURES` to your custom
+architecture package (or leave `CUSTOM_ARCHITECTURES = []` to run against a
+built-in architecture).
 
 This script computes every metric this page reports from your custom model. It
 runs the same prompts through your MAX model and a reference implementation,

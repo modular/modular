@@ -7,18 +7,17 @@ description: >-
   an import.
 ---
 
-<!-- VERIFIED: prelude/__init__.mojo (auto-import set; the compiler imports
-     std.prelude per MojoParser/SharedState.cpp). builtin/bool.mojo (1-bit
-     backing), builtin/type_aliases.mojo (Never), builtin/none.mojo
-     (NoneType is a struct), builtin/builtin_slice.mojo (Slice fields),
-     collections/string/string_span.mojo (StaticString, StringSpan),
-     memory/span.mojo (non-owning view), collections/optional.mojo
-     (__bool__ is presence, or_else(), .some/.none cases),
-     collections/array.mojo, utils/variant.mojo (isa), os/os.mojo
-     (abort -> Never). Set and Variant are NOT in the prelude.
-     Compiler verified: 2026-11-09, repo build at 8b35b569
-       (Optional and Variant sections only)
-     Last updated: 2026-11-09 (Optional uses pattern matching) -->
+{/* Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3)
+     Last updated: 2026-12-15 (DOCS-3192: 1.3 accuracy pass)
+     VERIFIED: Mojo/stdlib/std/prelude/__init__.mojo (auto-import set),
+     Mojo/stdlib/std/builtin/bool.mojo, type_aliases.mojo (Never),
+     none.mojo, builtin_slice.mojo (Slice fields, slice literals),
+     Mojo/stdlib/std/collections/list.mojo (slice overloads),
+     Mojo/stdlib/std/collections/string/string.mojo (inline form) and
+     string_span.mojo, Mojo/stdlib/std/memory/pointer.mojo,
+     Mojo/stdlib/std/collections/optional.mojo, and compiler probes of each
+     claim; Mojo/docs/site/code/reference/types/tests.mojo.
+     Set and Variant are not in the prelude. */}
 
 Mojo is statically typed. Every value has a type that is known at compile
 time. This page catalogs built-in types that are available in every
@@ -27,9 +26,10 @@ program without an import.
 ## Built-in types and the prelude
 
 Built-in types come from the standard library *prelude*, which the compiler
-imports into every program. The prelude consists of the `builtin` package
-(`Int`, `Bool`, `Error`, and core traits) plus selected types from
-`collections`, `memory`, and `math`.
+imports into every program. The prelude is a selected set of names from
+the standard library: core types such as `Int`, `Bool`, `String`, and
+`Error`, the core traits, the common collections, and functions such as
+`print`, `len`, and `range`.
 
 Although they feel like part of the language itself, built-in types are
 ordinary structs defined in the standard library, just like a type you
@@ -68,7 +68,7 @@ caller to guarantee validity.
 
 | Type                                                                     | What it is                                   |
 |--------------------------------------------------------------------------|----------------------------------------------|
-| [`String`](/docs/std/collections/string/string/String/)                  | Owned, mutable, heap-allocated UTF-8 string. |
+| [`String`](/docs/std/collections/string/string/String/)                  | Owned, mutable UTF-8 string.                 |
 | [`StringSpan`](/docs/std/collections/string/string_span/StringSpan/)     | Non-owning view into existing UTF-8 data.    |
 | [`StaticString`](/docs/std/collections/string/string_span/#staticstring) | A `StringSpan` over static, read-only data.  |
 | [`StringLiteral`](/docs/std/builtin/string_literal/StringLiteral/)       | Compile-time string constant from source.    |
@@ -199,7 +199,8 @@ use `Optional[Pointer]` to model a pointer that may be absent.
 
 <!-- markdownlint-enable MD013 -->
 
-`OpaquePointer` and the `MutX` and `ImmX` forms are aliases of `Pointer`.
+`MutPointer`, `ImmPointer`, and `OpaquePointer` (with its `Mut` and `Imm`
+forms) are aliases of `Pointer`. Import the opaque forms from `std.memory`.
 
 For an overview of pointer types, see
 [Intro to pointers](/docs/manual/pointers/). For memory allocation and pointer
@@ -214,7 +215,7 @@ categories but are still fundamental to the language:
 
 | Type                                              | What it is                                                |
 |---------------------------------------------------|-----------------------------------------------------------|
-| [`Bool`](/docs/std/builtin/bool/Bool/)            | Boolean value, `True` or `False`. Backed by a 1-bit type. |
+| [`Bool`](/docs/std/builtin/bool/Bool/)            | Boolean value, `True` or `False`.                         |
 | [`Error`](/docs/std/builtin/error/Error/)         | A runtime error raised by a `raises` function.            |
 | [`Never`](/docs/std/builtin/type_aliases/#never)  | The type of an expression that never produces a value.    |
 | [`NoneType`](/docs/std/builtin/none/NoneType/)    | The type whose only value is `None`.                      |
@@ -224,9 +225,9 @@ categories but are still fundamental to the language:
 
 ### Bool
 
-A `Bool` struct is backed by a 1-bit value, not a `SIMD` alias. Its
-literals are `True` and `False`. Any type that conforms to `Boolable`
-provides a `Bool` representation that can act as a condition:
+`Bool` is a struct, not a `SIMD` alias. Its literals are `True` and
+`False`. Any type with a `__bool__()` method, such as a type that conforms
+to `Boolable`, can act as a condition:
 
 ```mojo
 var flag = True
@@ -276,12 +277,13 @@ def explicit_greet(name: String) -> None:
 ### Slice
 
 A `Slice` holds `start`, `end`, and `step`, each an `Optional[Int]`.
-It's the descriptor that subscript syntax with colons produces; it
-carries no data of its own.
+It's the general descriptor that subscript syntax with colons produces
+for a `__getitem__()` that takes a `Slice`; it carries no data of its own.
+Standard collections such as `List` take more specific slice types.
 
-What subscripting returns depends on the type being indexed. A
-contiguous `List` slice yields a `Span` view; a strided slice yields a
-new `List`.
+What subscripting returns depends on the type being indexed. A `List`
+slice without a step yields a `Span` view; a slice with any step, even
+`1`, yields a new `List`.
 
 ```mojo
 var items: List[Int] = [0, 1, 2, 3, 4, 5]

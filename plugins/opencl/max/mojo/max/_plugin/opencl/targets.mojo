@@ -58,14 +58,22 @@ from std._gpu.host.info import (
     TargetAccelerator,
     TargetAcceleratorCollection,
     TargetAcceleratorType,
+    TargetInfo,
     _kb,
 )
 
 from . import OpenCLMaxPlugin
 from .std_plugin import OpenCLPlugin
 
-comptime OPENCL_PLUGINS = TypeList.Of[OpenCLPlugin, OpenCLMaxPlugin]().values
+comptime OPENCL_PLUGINS = TypeList.Of[
+    Trait=AnyType, OpenCLPlugin, OpenCLMaxPlugin
+]().values
 """The `opaque_plugin` payload of every OpenCL target."""
+
+comptime _opencl_plugins_with[info: GPUInfo] = TypeList._Concat[
+    OPENCL_PLUGINS, TypeList.Of[TargetInfo[info]]().values
+]().values
+"""The `opaque_plugin` payload of a target that carries `info`."""
 
 
 struct OpenCLTargetCollection(TargetAcceleratorCollection):
@@ -77,9 +85,9 @@ struct OpenCLTargetCollection(TargetAcceleratorCollection):
     # fmt: off
     comptime RAW_TARGETS = TypeList.Of[
         Trait=TargetAcceleratorType,
-        INTEL_ARC_B580._with_cli_values[["bmg-g21", "b580", "arc-b580"]],
-        POCL_CPU      ._with_cli_values[["pocl-cpu"                    ]],
-        INTEL_CPU     ._with_cli_values[["intel-cpu"                   ]],
+        TargetAccelerator[INTEL_ARC_B580, ["bmg-g21", "b580", "arc-b580"]],
+        TargetAccelerator[POCL_CPU,       ["pocl-cpu"]],
+        TargetAccelerator[INTEL_CPU,      ["intel-cpu"]],
     ]().values
     # fmt: on
 
@@ -116,44 +124,38 @@ comptime BmgG21Family = AcceleratorArchitectureFamily(
 """Architecture family of the Intel Arc B580."""
 
 
-comptime _bmg_g21_target = CompilationTarget[
+comptime INTEL_ARC_B580 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<`,
         `triple = "spirv64-unknown-unknown", `,
         `arch = "bmg-g21", `,
         `stdlib_plugin = "opencl", `,
-        `opaque_plugin = `,
-        OPENCL_PLUGINS,
-        `, `,
         `features = "", `,
         `data_layout = "e-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-n8:16:32:64-G1", `,
         `index_bit_width = 64, `,
         `simd_bit_width = 64, `,
-        `accelerator_arch = "opencl"`,
+        `accelerator_arch = "opencl",`,
+        `opaque_plugin = `,
+        _opencl_plugins_with[
+            GPUInfo.from_family(
+                family=BmgG21Family,
+                name="Intel Arc B580",
+                # See constraints 1 and 2 in the module docstring.
+                api="opencl",
+                # See constraint 3 in the module docstring.
+                arch_name="bmg-g21",
+                # CL_DEVICE_IP_VERSION_INTEL 0x05004000, decoded as
+                # major.minor.revision with the cl_version packing.
+                compute=20.4,
+                version="20.4.0",
+                # CL_DEVICE_MAX_COMPUTE_UNITS.
+                sm_count=160,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
 """Target configuration for the Intel Arc B580."""
-
-
-comptime INTEL_ARC_B580 = TargetAccelerator[
-    GPUInfo.from_family(
-        family=BmgG21Family,
-        name="Intel Arc B580",
-        # See constraints 1 and 2 in the module docstring.
-        api="opencl",
-        # See constraint 3 in the module docstring.
-        arch_name="bmg-g21",
-        # CL_DEVICE_IP_VERSION_INTEL 0x05004000, decoded as
-        # major.minor.revision with the cl_version packing.
-        compute=20.4,
-        version="20.4.0",
-        # CL_DEVICE_MAX_COMPUTE_UNITS.
-        sm_count=160,
-    ),
-    _bmg_g21_target,
-]()
-"""Intel Arc B580 configuration."""
 
 
 # ===-----------------------------------------------------------------------===#
@@ -180,44 +182,38 @@ comptime PoclCpuFamily = AcceleratorArchitectureFamily(
 """Architecture family of the PoCL CPU device."""
 
 
-comptime _pocl_cpu_target = CompilationTarget[
+comptime POCL_CPU = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<`,
         `triple = "spirv64-unknown-unknown", `,
         `arch = "pocl-cpu", `,
         `stdlib_plugin = "opencl", `,
-        `opaque_plugin = `,
-        OPENCL_PLUGINS,
-        `, `,
         `features = "", `,
         `data_layout = "e-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-n8:16:32:64-G1", `,
         `index_bit_width = 64, `,
         `simd_bit_width = 64, `,
-        `accelerator_arch = "opencl"`,
+        `accelerator_arch = "opencl",`,
+        `opaque_plugin = `,
+        _opencl_plugins_with[
+            GPUInfo.from_family(
+                family=PoclCpuFamily,
+                name="PoCL CPU",
+                # See constraints 1 and 2 in the module docstring.
+                api="opencl",
+                # See constraint 3 in the module docstring.
+                arch_name="pocl-cpu",
+                # A CPU device has no IP version; CL_DEVICE_VERSION ("OpenCL 3.0
+                # PoCL ...") gives the OpenCL version it implements.
+                compute=3.0,
+                version="opencl_3.0",
+                # CL_DEVICE_MAX_COMPUTE_UNITS.
+                sm_count=14,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
 """Target configuration for the PoCL CPU device."""
-
-
-comptime POCL_CPU = TargetAccelerator[
-    GPUInfo.from_family(
-        family=PoclCpuFamily,
-        name="PoCL CPU",
-        # See constraints 1 and 2 in the module docstring.
-        api="opencl",
-        # See constraint 3 in the module docstring.
-        arch_name="pocl-cpu",
-        # A CPU device has no IP version; CL_DEVICE_VERSION ("OpenCL 3.0
-        # PoCL ...") gives the OpenCL version it implements.
-        compute=3.0,
-        version="opencl_3.0",
-        # CL_DEVICE_MAX_COMPUTE_UNITS.
-        sm_count=14,
-    ),
-    _pocl_cpu_target,
-]()
-"""PoCL CPU device configuration."""
 
 
 # ===-----------------------------------------------------------------------===#
@@ -248,41 +244,35 @@ comptime IntelCpuFamily = AcceleratorArchitectureFamily(
 """Architecture family of the Intel oneAPI OpenCL CPU device."""
 
 
-comptime _intel_cpu_target = CompilationTarget[
+comptime INTEL_CPU = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<`,
         `triple = "spirv64-unknown-unknown", `,
         `arch = "intel-cpu", `,
         `stdlib_plugin = "opencl", `,
-        `opaque_plugin = `,
-        OPENCL_PLUGINS,
-        `, `,
         `features = "", `,
         `data_layout = "e-i64:64-v16:16-v24:32-v32:32-v48:64-v96:128-v192:256-v256:256-v512:512-v1024:1024-n8:16:32:64-G1", `,
         `index_bit_width = 64, `,
         `simd_bit_width = 64, `,
-        `accelerator_arch = "opencl"`,
+        `accelerator_arch = "opencl",`,
+        `opaque_plugin = `,
+        _opencl_plugins_with[
+            GPUInfo.from_family(
+                family=IntelCpuFamily,
+                name="Intel OpenCL CPU",
+                # See constraints 1 and 2 in the module docstring.
+                api="opencl",
+                # See constraint 3 in the module docstring.
+                arch_name="intel-cpu",
+                # A CPU device has no IP version; CL_DEVICE_VERSION ("OpenCL 3.1
+                # (Build 0)") gives the OpenCL version it implements.
+                compute=3.1,
+                version="opencl_3.1",
+                # CL_DEVICE_MAX_COMPUTE_UNITS.
+                sm_count=32,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
 """Target configuration for the Intel oneAPI OpenCL CPU device."""
-
-
-comptime INTEL_CPU = TargetAccelerator[
-    GPUInfo.from_family(
-        family=IntelCpuFamily,
-        name="Intel OpenCL CPU",
-        # See constraints 1 and 2 in the module docstring.
-        api="opencl",
-        # See constraint 3 in the module docstring.
-        arch_name="intel-cpu",
-        # A CPU device has no IP version; CL_DEVICE_VERSION ("OpenCL 3.1
-        # (Build 0)") gives the OpenCL version it implements.
-        compute=3.1,
-        version="opencl_3.1",
-        # CL_DEVICE_MAX_COMPUTE_UNITS.
-        sm_count=32,
-    ),
-    _intel_cpu_target,
-]()
-"""Intel oneAPI OpenCL CPU device configuration."""

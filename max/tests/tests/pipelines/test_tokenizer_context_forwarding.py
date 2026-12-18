@@ -181,7 +181,7 @@ def test_discovery_finds_the_known_tokenizers() -> None:
     # tokenizer dropping out of discovery is a failure rather than a silent
     # loss of coverage; extend it when an architecture is added.
     assert {
-        "gemma4",
+        "gemma4_modulev3",
         "idefics3_modulev3",
         "kimik2_5",
         "kimik2_5_modulev3",

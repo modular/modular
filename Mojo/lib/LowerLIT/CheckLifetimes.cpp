@@ -1276,10 +1276,11 @@ struct ValueSet {
   /// Return the function/closure we're analyzing.
   FnOp getFunc() const { return func; }
 
-  /// Diagnose an operation that exceeds this function's explicit access
-  /// contract.
-  void checkFunctionAccess(TypedAttr origin, Operation &op, bool isMutable,
-                           std::optional<size_t> argumentIndex = std::nullopt);
+  /// Diagnose an access forbidden by the function contract or an active scope:
+  /// This can be due to the accesses() feature on a function or a
+  /// lit.access.scope region that reduces access permissions in a code region.
+  void checkAccess(TypedAttr origin, Operation &op, bool isMutable,
+                   std::optional<size_t> argumentIndex = std::nullopt);
 
   /// Diagnose a mutation that overlaps an active read-only origin.
   void checkReadOnlyAccess(TypedAttr origin, Operation &op);
@@ -1433,6 +1434,9 @@ private:
   SmallPtrSet<Operation *, 8> accessContractDiagnosedOps;
   SmallPtrSet<Operation *, 8> readOnlyAccessDiagnosedOps;
 
+  void checkFunctionAccess(TypedAttr origin, Operation &op, bool isMutable,
+                           std::optional<size_t> argumentIndex);
+
   /// Add a value to the set that we are tracking.  This includes:
   ///  * the MLIR representation for the value itself
   ///  * whether the value is a by-ref to the underlying logical value
@@ -1567,6 +1571,16 @@ std::optional<size_t> ValueSet::getArgumentStorageIndex(Value value,
   if (!argument || argument.getOwner() != &func.getBodyRegion().front())
     return std::nullopt;
   return argument.getArgNumber();
+}
+
+/// Diagnose an access forbidden by the function contract or an active scope:
+/// This can be due to the accesses() feature on a function or a
+/// lit.access.scope region that reduces access permissions in a code region.
+void ValueSet::checkAccess(TypedAttr origin, Operation &op, bool isMutable,
+                           std::optional<size_t> argumentIndex) {
+  checkFunctionAccess(origin, op, isMutable, argumentIndex);
+  if (isMutable)
+    checkReadOnlyAccess(origin, op);
 }
 
 /// Diagnose a read or mutation excluded by an explicit access set.
@@ -2956,11 +2970,9 @@ void UninitializedValueScan::checkDirectAccess(Value value, Operation &op,
   if (value.getDefiningOp() == &op)
     return;
 
-  valueSet.checkFunctionAccess(
+  valueSet.checkAccess(
       refType.getOrigin(), op, isMutable,
       valueSet.getArgumentStorageIndex(value, /*isDeref=*/true));
-  if (isMutable)
-    valueSet.checkReadOnlyAccess(refType.getOrigin(), op);
 }
 
 /// Check a semantic use of a value, including its access permissions.
@@ -3218,9 +3230,7 @@ void UninitializedValueScan::checkOriginAccesses(TypedAttr origin,
   if (operand && !interiorOrigins.empty())
     checkInteriorOriginUsage(operand, op);
 
-  valueSet.checkFunctionAccess(origin, op, isMutable);
-  if (isMutable)
-    valueSet.checkReadOnlyAccess(origin, op);
+  valueSet.checkAccess(origin, op, isMutable);
 }
 
 /// This function is called when an operation uses a #lit.any.origin origin.
@@ -3486,13 +3496,14 @@ void UninitializedValueScan::scanBlock(Block &block) {
       // Perform some general sanity checking of the OriginTrackable
       // implementation.
 
-      // Since this is an op result, the live in/out behavior must match each
-      // other: if this weren't true, then control flow paths that didn't cross
-      // the op could never be satisfied.
+      // On paths that skip the op, the synthetic entry state must satisfy its
+      // normal return requirement.
       bool endsUninit = false;
       if (trackable) {
         assert((trackable.endInitState == OriginTrackable::EndsInit ||
-                trackable.endInitState == OriginTrackable::EndsUninit) &&
+                trackable.endInitState == OriginTrackable::EndsUninit ||
+                (isa<RefAssumeReferentLifetimeOp>(op) &&
+                 trackable.endInitState == OriginTrackable::InitOnNormal)) &&
                "invalid end init state for an op result");
         endsUninit = trackable.endInitState == OriginTrackable::EndsUninit;
         assert(trackable.startsUninit == endsUninit &&
@@ -4366,13 +4377,9 @@ void DestructorInserter::emitDestructorCall(Value value, ValueRef valueRef,
   if (isOwnedRegisterArgument(signature.getArgConvention(0))) {
     Value argument = value;
     if (isa<RefType>(value.getType())) {
+      // Register-passable values are trivially movable. A consuming load
+      // transfers ownership without passing the source address to the dtor.
       auto source = getMutableRefForPossiblyImmutValue(value, builder);
-      if (!cast<RefType>(source.getType()).isDefaultAddrSpace()) {
-        emitErrorIfNotDiagnosed(
-            valueSet.getValueInfo(valueRef.valueId), builder.getLoc(),
-            "cannot destroy value in non-default address space");
-        return;
-      }
       argument = LoadConsumeOp::create(builder, source);
     }
     if (argument.getType() != signature.getArgument(0))
@@ -4994,8 +5001,8 @@ DestructorInserter::elideCopyInitMem(LIT::CallOp copyInitCall,
   if (VarDeclOp tmpDecl =
           copyInitCall.getOperand(1).getDefiningOp<VarDeclOp>()) {
     if (canEntirelyElideMemoryTemporary(copyInitCall, tmpDecl)) {
-      // The temporary's declaration still defines the origin used by the
-      // rebound reference, even though its storage is no longer needed.
+      // The old reference type used its own origin.  We need to declare coerce
+      // back to it with a rebind.
       auto refCasted =
           RebindOp::create(builder, tmpDecl.getType(), copyInitSrc);
 
@@ -6469,6 +6476,16 @@ void DestructorInsertion::destroyValuesAtEntryIfNeeded(
     // whole value so we know the MLIR value.
     ValueRef fullValueRef = valueSet.getFullValueRef(nextValueInfo);
 
+    // A transactional pointee can appear live on a path that skipped the
+    // operation entirely. Its synthetic entry state is not a real value.
+    const ValueInfo &info = valueInfos[nextValueInfo];
+    if (info.endInitState == OriginTrackable::InitOnNormal &&
+        info.value.getDefiningOp<RefAssumeReferentLifetimeOp>() &&
+        !valueSet.domInfo.properlyDominates(info.value, &block.front())) {
+      nextToDestroy = entriesToDestroy.find_next(fullValueRef.endBit - 1);
+      continue;
+    }
+
     // Emit destructor calls for the entire value or the correct subfields that
     // need to be destroyed.
     (void)scheduleNeededDtors(fullValueRef, dtorInserter);
@@ -6569,8 +6586,9 @@ LogicalResult CheckLifetimes::processFunction(FnOp func,
   // lifetime markers, and eliding temporaries.
   DestructorInsertion(valueSet).scanFunction();
 
-  // Diagnose unused variables without erasing their declarations: origins
-  // can still refer to them even when their SSA results are unused.
+  // Now that we've transformed the function, look for any vardecls that only
+  // have lifetime markers.  They can be removed, because all their uses got
+  // forwarded or rewritten.
   for (ValueInfo &info : valueSet.getValueInfos()) {
     if (!info.value) // Already removed value.
       continue;
@@ -6584,6 +6602,33 @@ LogicalResult CheckLifetimes::processFunction(FnOp func,
           << (varDecl.getKind() != VarDeclKind::Ref ? "variable '" : "ref '")
           << varDecl.getName().str() << "' was never used, remove it?";
     }
+
+    // Check to see if there are any uses other than lifetime markers.
+    bool hasInterestingUse = false;
+    for (Operation *user : varDecl->getUsers()) {
+      if (isa<VarLifetimeStartOp, VarLifetimeEndOp, RebindOp, RefImmutOp,
+              RefUpcastOp>(user) &&
+          user->use_empty())
+        continue;
+
+      hasInterestingUse = true;
+      break;
+    }
+    if (hasInterestingUse)
+      continue;
+
+    // Okay, nothing interesting happening here, we are going to remove it, but
+    // we need to still define the origin for the vardecl (it may be used by a
+    // lit.access.scope or other IR construct), so declare it with a param decl.
+    auto builder = OpBuilder(varDecl);
+    auto param = cast<ParamDeclRefAttr>(varDecl.getType().getOrigin());
+    auto varOrigin = AnyOriginAttr::get(param.getType());
+    ParamDeclareOp::create(builder, varDecl.getLoc(), ParamDeclAttr::get(param),
+                           varOrigin);
+    // Remove any lifetime markers and remove the vardecl as well.
+    while (!varDecl->use_empty())
+      varDecl->user_begin()->erase();
+    varDecl->erase();
   }
 
   return failure(hadErrors || valueSet.hadAnyErrors());

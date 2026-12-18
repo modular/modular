@@ -80,18 +80,20 @@ from max.gpu.host import DeviceContext, Dim
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.hmx import hmx_matmul_bias_init_16b
-from qaic_std.qshim import qshim_get_base_vtcm_addr
-from qaic_std.sync import _syncht
-from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.hmx import hmx_matmul_bias_init_16b
+from qaic_max.qshim import qshim_get_base_vtcm_addr
+from qaic_max.sync import (
+    _syncht,
+    sync_threads,
+)
+from qaic_max.target import (
     hmx_thread_id,
     is_aic200,
     npu_core_idx,
     npu_thread_idx,
     num_hvx_threads,
+    NPU_ALL_THREADS,
 )
-from qaic_max.target import NPU_ALL_THREADS
 
 from .._device import DRAGONFLY
 from ..attention.fa_decode_hvx_ragged_paged_quantised import (
@@ -126,12 +128,8 @@ from ..attention.msa_indexer_ops import (
     select_row,
 )
 from ..rope_split_store import VW, _quant_store_i8_mxblock, _rope_one_head
-from ..utils import (
-    DMAOps,
-    DRAGONFLY_NUM_CORES,
-    DRAGONFLY_VTCM_BYTES,
-    HVX_BESIDE_HMX,
-)
+from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES, HVX_BESIDE_HMX
+from qaic_max.dma import DMAOps
 from ..softmax.exp import exp_approx_fp32
 from .mla import GLM53_MLA_PAGE
 

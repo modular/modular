@@ -193,10 +193,7 @@ def call_eval(
     include_path = str(Path(__file__).parent.resolve() / "tasks")
     with TemporaryDirectory() as tempdir:
         eval_cmd = [
-            str(
-                Path(__file__).parent.resolve()
-                / "lm_eval_with_finish_reasons.py"
-            ),
+            str(Path(__file__).parent.resolve() / "lm_eval_wrapper.py"),
             f"--tasks={task}",
             "--model=local-chat-completions",
             "--log_samples",
@@ -360,6 +357,8 @@ class EvalSummary:
     spec_decode_acceptance_length: float | None = None
     num_truncated: int | None = None
     num_responses: int | None = None
+    eval_time_p90: float | None = None
+    eval_time_p100: float | None = None
 
 
 def build_eval_summary(
@@ -409,6 +408,8 @@ def build_eval_summary(
                 ),
                 num_truncated=result.get("num_truncated"),
                 num_responses=result.get("num_responses"),
+                eval_time_p90=result.get("eval_time_p90"),
+                eval_time_p100=result.get("eval_time_p100"),
             )
         )
 

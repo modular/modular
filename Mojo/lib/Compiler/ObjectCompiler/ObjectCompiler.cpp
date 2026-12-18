@@ -46,6 +46,7 @@
 #include "mlir/Target/LLVMIR/Export.h"
 #include "mlir/Target/LLVMIR/ModuleTranslation.h"
 
+#include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Analysis/AliasAnalysis.h"
 #include "llvm/Analysis/LazyCallGraph.h"
@@ -541,55 +542,71 @@ static LogicalResult optimizeLLVMModule(llvm::Module &module,
   return success();
 }
 
+/// Compiles the module that `produceModule` returns to an object file. It calls
+/// `produceModule` inside the compilation task.
+static AsyncRT::AnyAsyncValueRef launchCompilation(
+    llvm::unique_function<LLVMModuleAndContext()> produceModule,
+    mlir::Location loc, llvm::TargetMachine &targetMachine, std::mutex &tmMutex,
+    CompilationOptions &options, AsyncRT::CPUDevice &cpuDevice,
+    RCRef<Cache::TransformCache> transformCache, bool isParLLC, bool isJIT,
+    std::optional<size_t> moduleIdx, std::optional<int64_t> idx,
+    unsigned numFunctions, const TargetBackend &backend) {
+  auto result = AsyncRT::AsyncValueRef<MCInfo>::allocate(cpuDevice);
+
+  cpuDevice.getWorkQueue()->addTask([produceModule = std::move(produceModule),
+                                     loc, &cpuDevice, isJIT, isParLLC, &options,
+                                     cache = std::move(transformCache),
+                                     moduleIdx, idx, result = result.copy(),
+                                     numFunctions, &targetMachine, &backend,
+                                     &tmMutex]() mutable {
+    AsyncRT::AnyAsyncValueRef output = compileOptimizedLLVMModuleToObject(
+        produceModule(), loc, targetMachine, tmMutex, cpuDevice, isJIT,
+        isParLLC, options, cache, moduleIdx, idx, numFunctions, backend);
+    andThenSyncMoving(
+        output, [result = std::move(result)](
+                    MutableArrayRef<AnyAsyncValueRef> outputs) mutable {
+          for (auto &out : outputs) {
+            if (out.isError())
+              return std::move(result).setToError(out.takeDiagnostic());
+          }
+          std::move(result).emplace(std::move(outputs.front().get<MCInfo>()));
+        });
+  });
+  return result;
+}
+
 /// Compile the given LLVM module to object files and return the async values
 /// that contains the compiled object file.
 /// isParLLC is true: split module into per function for parallel llc lowering
 ///                   and return multiple object files.
 /// isParLLC is false: compile module without splitting into one object file.
+///
+/// With isParLLC, `heldParts` takes the parts that define a function in
+/// `holdFns`, for the caller to compile later (see `splitPerFunction`).
 static SmallVector<AsyncRT::AnyAsyncValueRef> compileOptimizedLLVMToObjects(
     LLVMModuleAndContext module, mlir::Location loc,
     llvm::TargetMachine &targetMachine, std::mutex &tmMutex,
     CompilationOptions &options, AsyncRT::CPUDevice &cpuDevice,
     RCRef<Cache::TransformCache> transformCache, bool isParLLC, bool isJIT,
     std::optional<size_t> moduleIdx, SymbolAndMCInfo &symbolAndMirInfo,
-    unsigned numFunctionBase, const TargetBackend &backend) {
+    unsigned numFunctionBase, const TargetBackend &backend,
+    const llvm::StringSet<> *holdFns = nullptr,
+    LLVMHeldParts *heldParts = nullptr) {
   CompilerTimeTraceScope traceScope("compile-optimized-llvm-to-object",
                                     module->getName());
 
-  // Perform module materialization in another task.
-  auto launchCompilation = [&](llvm::unique_function<LLVMModuleAndContext()>
-                                   produceModule,
-                               std::optional<int64_t> idx,
-                               unsigned numFunctions, bool isParLLC) {
-    auto result = AsyncRT::AsyncValueRef<MCInfo>::allocate(cpuDevice);
-
-    cpuDevice.getWorkQueue()->addTask([produceModule = std::move(produceModule),
-                                       loc, &cpuDevice, isJIT, isParLLC,
-                                       &options, cache = transformCache.copy(),
-                                       moduleIdx, idx, result = result.copy(),
-                                       numFunctions, &targetMachine, &backend,
-                                       &tmMutex]() mutable {
-      AsyncRT::AnyAsyncValueRef output = compileOptimizedLLVMModuleToObject(
-          produceModule(), loc, targetMachine, tmMutex, cpuDevice, isJIT,
-          isParLLC, options, cache, moduleIdx, idx, numFunctions, backend);
-      andThenSyncMoving(
-          output, [result = std::move(result)](
-                      MutableArrayRef<AnyAsyncValueRef> outputs) mutable {
-            for (auto &out : outputs) {
-              if (out.isError())
-                return std::move(result).setToError(out.takeDiagnostic());
-            }
-            std::move(result).emplace(std::move(outputs.front().get<MCInfo>()));
-          });
-    });
-    return result;
+  auto launch = [&](llvm::unique_function<LLVMModuleAndContext()> produceModule,
+                    std::optional<int64_t> idx, unsigned numFunctions) {
+    return launchCompilation(std::move(produceModule), loc, targetMachine,
+                             tmMutex, options, cpuDevice, transformCache.copy(),
+                             isParLLC, isJIT, moduleIdx, idx, numFunctions,
+                             backend);
   };
 
   SmallVector<AsyncRT::AnyAsyncValueRef> cacheResults;
   if (!isParLLC) {
-    cacheResults.push_back(launchCompilation(forwardModule(std::move(module)),
-                                             std::nullopt, numFunctionBase,
-                                             isParLLC));
+    cacheResults.push_back(launch(forwardModule(std::move(module)),
+                                  std::nullopt, numFunctionBase));
   } else {
     if (failed(writeTempModule(options.saveTempsPrefix, ".pre-llc-split",
                                *module))) {
@@ -604,11 +621,11 @@ static SmallVector<AsyncRT::AnyAsyncValueRef> compileOptimizedLLVMToObjects(
         std::move(module),
         [&](llvm::unique_function<LLVMModuleAndContext()> produceModule,
             std::optional<int64_t> idx, unsigned numFunctions) {
-          cacheResults.push_back(launchCompilation(
-              std::move(produceModule), idx, numFunctions, isParLLC));
+          cacheResults.push_back(
+              launch(std::move(produceModule), idx, numFunctions));
         },
         symbolAndMirInfo.symbolLinkageTypes, moduleIdx ? *moduleIdx : 0,
-        numFunctionBase);
+        numFunctionBase, holdFns, heldParts);
   }
   return cacheResults;
 }
@@ -903,21 +920,31 @@ ObjectCompiler::emitArchiveParallelCompilation(
   } else {
     (void)writeTempModule(options.saveTempsPrefix, ".pre-split", *llvmModule);
 
+    bool sliceParLLC = strategy != SplitStrategy::PerFunction && parLLC;
+    std::shared_ptr<SharedFunctionOwners> owners;
+    auto recordSharedFunctions =
+        [&](size_t numSlices, llvm::StringMap<SmallVector<unsigned>> holders) {
+          if (sliceParLLC) {
+            owners = std::make_shared<SharedFunctionOwners>(
+                cpuDevice, numSlices, std::move(holders));
+          }
+        };
     auto handleSplit =
         [&](llvm::unique_function<LLVMModuleAndContext()> produceModule,
             std::optional<int64_t> idx, unsigned numFunctionsBase) {
           cacheResults.push_back(lowerLLVMModuleToObjects(
-              std::move(produceModule), opLoc, targetMachine,
-              strategy != SplitStrategy::PerFunction && parLLC, idx,
-              numFunctionsBase));
+              std::move(produceModule), opLoc, targetMachine, sliceParLLC, idx,
+              numFunctionsBase, idx ? owners : nullptr));
         };
-    if (strategy == SplitStrategy::PerFunction)
+    if (strategy == SplitStrategy::PerFunction) {
       splitPerFunction(std::move(llvmModule), handleSplit, symbolLinkageTypes);
-    else
+    } else {
       // A kernel module must stay self-contained to be loadable.
       splitPerExported(std::move(llvmModule), handleSplit, symbolLinkageTypes,
                        /*outlineSharedSubtrees=*/!backend.isOffload(),
-                       cpuDevice.getWorkQueue()->getParallelismLevel());
+                       cpuDevice.getWorkQueue()->getParallelismLevel(),
+                       recordSharedFunctions);
+    }
   }
   return cacheResults;
 }
@@ -1017,6 +1044,11 @@ ObjectCompiler::emitArchiveSlices(
 
   SmallVector<AsyncRT::AnyAsyncValueRef> results;
   size_t numSlices = splitter->getNumSlices();
+  std::shared_ptr<SharedFunctionOwners> owners;
+  if (parLLC && numSlices > 1) {
+    owners = std::make_shared<SharedFunctionOwners>(
+        cpuDevice, numSlices, splitter->getSharedFunctions());
+  }
   unsigned numSymbols = 0;
   for (size_t idx = 0; idx != numSlices; ++idx) {
     // `KGEN::splitPerExported` drops module inline asm from the modules it
@@ -1042,7 +1074,7 @@ ObjectCompiler::emitArchiveSlices(
       moduleIdx = idx;
     results.push_back(lowerLLVMModuleToObjects(std::move(produceModule), opLoc,
                                                targetMachine, parLLC, moduleIdx,
-                                               numSymbols));
+                                               numSymbols, owners));
     numSymbols += splitter->getNumSymbols(idx);
   }
   return results;
@@ -1317,9 +1349,6 @@ ErrorOr<BufferRef> ObjectCompiler::emitArchive(OwningOpRef<ModuleOp> module,
 
             // Print assembly for saveTemps if needed.
             if (saveTempsModule) {
-              // Clear seenCodeGenFns since we are going to do the whole codegen
-              // step all over again for printing saveTemps.
-              seenCodeGenFns.clear();
               ErrorOrSuccess saveTempsResult = emitArchiveSaveTemps(
                   cast<ModuleOp>(saveTempsModule), moduleName);
               saveTempsModule->erase();
@@ -1369,64 +1398,98 @@ AsyncRT::AsyncValueRef<SymbolAndMCInfo>
 ObjectCompiler::lowerLLVMModuleToObjects(
     llvm::unique_function<LLVMModuleAndContext()> produceModule, Location loc,
     llvm::TargetMachine &targetMachine, bool parLLC,
-    std::optional<size_t> moduleIdx, unsigned numFunctionsBase) {
+    std::optional<size_t> moduleIdx, unsigned numFunctionsBase,
+    std::shared_ptr<SharedFunctionOwners> owners) {
+  assert((!owners || (parLLC && moduleIdx)) &&
+         "owners apply to the slices of a split with parallel codegen");
 
   auto result = AsyncRT::AsyncValueRef<SymbolAndMCInfo>::allocate(cpuDevice);
 
-  cpuDevice.getWorkQueue()->addTask(
-      [this, result = result.copy(), produceModule = std::move(produceModule),
-       loc, moduleIdx, parLLC, numFunctionsBase, &targetMachine]() mutable {
-        CompilerTimeTraceScope traceScope("optimizeLLVMTask");
+  cpuDevice.getWorkQueue()->addTask([this, result = result.copy(),
+                                     produceModule = std::move(produceModule),
+                                     loc, moduleIdx, parLLC, numFunctionsBase,
+                                     &targetMachine,
+                                     owners = std::move(owners)]() mutable {
+    CompilerTimeTraceScope traceScope("optimizeLLVMTask");
 
-        // Materialize the module first.
-        LLVMModuleAndContext module = produceModule();
-        if (!module.hasModule())
-          return std::move(result).setToError(AsyncRT::getMLIRDiagnostic(
-              "failed to translate a module slice to LLVM IR", loc));
+    // Lower-numbered slices wait for this slice's `record`, so record no
+    // functions when an error ends this task early.
+    auto recordOnFailure = llvm::scope_exit([&] {
+      if (owners)
+        owners->record(*moduleIdx, {});
+    });
 
-        auto tmOr = createTargetMachine(this->options, isJIT);
-        if (failed(tmOr)) {
-          return std::move(result).setToError(
-              AsyncRT::getMLIRDiagnostic(tmOr.takeError(), loc));
-        }
-        llvm::TargetMachine &tm = **tmOr;
+    // Materialize the module first.
+    LLVMModuleAndContext module = produceModule();
+    if (!module.hasModule())
+      return std::move(result).setToError(AsyncRT::getMLIRDiagnostic(
+          "failed to translate a module slice to LLVM IR", loc));
 
-        // Optimize the llvm Module.
-        if (failed(optimizeLLVMModule(*module, tm, options, cpuDevice,
-                                      moduleIdx))) {
-          return std::move(result).setToError(
-              AsyncRT::getMLIRDiagnostic("failed to optimize LLVM IR.", loc));
-        }
+    auto tmOr = createTargetMachine(this->options, isJIT);
+    if (failed(tmOr)) {
+      return std::move(result).setToError(
+          AsyncRT::getMLIRDiagnostic(tmOr.takeError(), loc));
+    }
+    llvm::TargetMachine &tm = **tmOr;
 
-        {
-          // Deduplicate functions between splits.
-          // A mutex is needed here to make access to seenCodeGenFns
-          // thread-safe.
-          std::lock_guard<std::mutex> lock(dedupMutex);
-          for (auto &fn : module->functions()) {
-            if (fn.isDeclaration())
-              continue;
-            if (!seenCodeGenFns.insert(fn.getName()).second)
-              module.duplicatedFns.insert(fn.getName());
-          }
-        }
+    // Optimize the llvm Module.
+    if (failed(
+            optimizeLLVMModule(*module, tm, options, cpuDevice, moduleIdx))) {
+      return std::move(result).setToError(
+          AsyncRT::getMLIRDiagnostic("failed to optimize LLVM IR.", loc));
+    }
 
-        SymbolAndMCInfo symbolAndMirInfo;
-        SmallVector<AnyAsyncValueRef> buffers = compileOptimizedLLVMToObjects(
-            std::move(module), loc, targetMachine, tmMutex, this->options,
-            cpuDevice, transformCache, parLLC, isJIT, moduleIdx,
-            symbolAndMirInfo, numFunctionsBase, backend);
+    llvm::StringSet<> undecided;
+    if (owners) {
+      SmallVector<StringRef> definedFns = getDefinedFunctions(*module);
+      owners->record(*moduleIdx, definedFns);
+      recordOnFailure.release();
+      undecided = owners->getSharedWithHigherSlices(*moduleIdx, definedFns);
+    }
 
-        andThenAsyncMoving(
-            buffers, [result = std::move(result),
-                      symbolAndMirInfo = std::move(symbolAndMirInfo)](
-                         MutableArrayRef<AnyAsyncValueRef> values) mutable {
-              for (AnyAsyncValueRef &result : values)
-                symbolAndMirInfo.mcInfos.emplace_back(
-                    std::make_unique<MCInfo>(std::move(result.get<MCInfo>())));
-              std::move(result).emplace(std::move(symbolAndMirInfo));
-            });
-      });
+    SymbolAndMCInfo symbolAndMirInfo;
+    LLVMHeldParts heldParts;
+    SmallVector<AnyAsyncValueRef> buffers = compileOptimizedLLVMToObjects(
+        std::move(module), loc, targetMachine, tmMutex, this->options,
+        cpuDevice, transformCache, parLLC, isJIT, moduleIdx, symbolAndMirInfo,
+        numFunctionsBase, backend, undecided.empty() ? nullptr : &undecided,
+        undecided.empty() ? nullptr : &heldParts);
+
+    auto finish = [result = std::move(result),
+                   symbolAndMirInfo = std::move(symbolAndMirInfo)](
+                      MutableArrayRef<AnyAsyncValueRef> values) mutable {
+      for (AnyAsyncValueRef &result : values) {
+        symbolAndMirInfo.mcInfos.emplace_back(
+            std::make_unique<MCInfo>(std::move(result.get<MCInfo>())));
+      }
+      std::move(result).emplace(std::move(symbolAndMirInfo));
+    };
+    if (!heldParts) {
+      andThenAsyncMoving(buffers, std::move(finish));
+      return;
+    }
+
+    // A held part waits for the higher-numbered slices that define its
+    // shared functions, and drops the functions that one of them still
+    // defines.
+    owners->afterHigherSlicesRecord(
+        *moduleIdx, std::move(undecided),
+        [this, heldParts = std::move(heldParts), buffers = std::move(buffers),
+         finish = std::move(finish), loc, moduleIdx,
+         &targetMachine](const llvm::StringSet<> &dropFns) mutable {
+          heldParts(
+              dropFns,
+              [&](llvm::unique_function<LLVMModuleAndContext()> produceModule,
+                  std::optional<int64_t> idx, unsigned numFunctions) {
+                buffers.push_back(launchCompilation(
+                    std::move(produceModule), loc, targetMachine, tmMutex,
+                    options, cpuDevice, transformCache.copy(),
+                    /*isParLLC=*/true, isJIT, moduleIdx, idx, numFunctions,
+                    backend));
+              });
+          andThenAsyncMoving(buffers, std::move(finish));
+        });
+  });
 
   return result;
 }

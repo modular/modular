@@ -30,8 +30,7 @@ the real and imaginary part of pair ``i``, and ``freqs`` row ``p`` holds
 """
 
 from std.math import rsqrt
-from std.sys import inlined_assembly
-from std.sys.info import is_nvidia_gpu, simd_width_of
+from std.sys.info import simd_width_of
 
 from max.gpu import WARP_SIZE, block_idx, thread_idx
 from max.gpu.host import DeviceContext, get_gpu_target
@@ -43,28 +42,6 @@ from layout import TileTensor
 from nn._ragged_utils import get_batch_from_row_offsets
 from nn.attention.dsv4_quant import FP8_GROUP, fake_quantize
 from nn.rope import _rope
-
-
-@inline(.always)
-def _square_rn[width: Int](x: SIMD[.float32, width]) -> type_of(x):
-    """``x * x`` rounded on its own, never contracted into a following add.
-
-    The graph's weightless normalize materializes ``x32 * x32`` before its
-    mean reduction, so each square is rounded before it is summed; a plain
-    multiply here would be fused with the running sum into an FMA.
-    """
-    comptime if is_nvidia_gpu():
-        var r = type_of(x)(0)
-        comptime for i in range(width):
-            r[i] = inlined_assembly[
-                "mul.rn.f32 $0, $1, $1;",
-                Float32,
-                constraints="=f,f",
-                has_side_effect=False,
-            ](x[i])
-        return r
-    else:
-        return x * x
 
 
 def dsv4_qkv_prep_ragged_paged[
@@ -92,10 +69,9 @@ def dsv4_qkv_prep_ragged_paged[
     summed exactly as the graph's warp-tier rowwise kernels sum it: lane
     ``l`` owns the ``width``-wide chunks at ``l * width + k * WARP_SIZE *
     width``, folds them lane-wise in ``k`` order, collapses its vector with
-    ``reduce_add`` and the warp combines with ``warp.sum``. The query uses
-    ``mo.reduce.mean``'s float32 width over materialized squares; the latent
-    uses ``mo.reduce.rms_norm``'s width with the square folded into the sum
-    and that op's epsilon added in float32.
+    ``reduce_add`` and the warp combines with ``warp.sum``. Both fold the
+    square into the sum; the latent adds ``mo.reduce.rms_norm``'s epsilon in
+    float32.
 
     Parameters:
         cache_t: The sliding-window leaf's key cache type (inferred); one
@@ -130,16 +106,15 @@ def dsv4_qkv_prep_ragged_paged[
     # `rowwise.pick_simd_width`'s choice for the graph's two reductions: the
     # widest natural width of the dtypes involved, which the per-thread
     # budget never caps for a single float32 accumulator.
-    comptime q_width = simd_width_of[DType.float32, target=get_gpu_target()]()
-    comptime kv_width = max(
-        q_width, simd_width_of[act_type, target=get_gpu_target()]()
+    comptime width = max(
+        simd_width_of[DType.float32, target=get_gpu_target()](),
+        simd_width_of[act_type, target=get_gpu_target()](),
     )
-    comptime assert head_dim % (WARP_SIZE * q_width) == 0
-    comptime assert head_dim % (WARP_SIZE * kv_width) == 0
+    comptime assert head_dim % (WARP_SIZE * width) == 0
     # The rows fit the warp tier (at most 8 chunks a lane), whose summation
     # order the kernel reproduces.
-    comptime assert head_dim <= WARP_SIZE * q_width * 8
-    comptime assert FP8_GROUP % kv_width == 0 and rope_dim % kv_width == 0
+    comptime assert head_dim <= WARP_SIZE * width * 8
+    comptime assert FP8_GROUP % width == 0 and rope_dim % width == 0
 
     var num_rows = Int(q.dim[0]())
     var num_heads = Int(q.dim[1]())
@@ -185,15 +160,15 @@ def dsv4_qkv_prep_ragged_paged[
         )
 
         if row < q_rows:
-            comptime span = WARP_SIZE * q_width
+            comptime span = WARP_SIZE * width
             comptime chunks = head_dim // span
-            var x = Array[SIMD[.float32, q_width], chunks](fill=0)
-            var acc = SIMD[.float32, q_width](0)
+            var x = Array[SIMD[.float32, width], chunks](fill=0)
+            var acc = SIMD[.float32, width](0)
             comptime for k in range(chunks):
-                x[k] = q.load[width=q_width](
-                    (t, h, lane * q_width + k * span)
+                x[k] = q.load[width=width](
+                    (t, h, lane * width + k * span)
                 ).cast[.float32]()
-                acc += _square_rn(x[k])
+                acc += x[k] * x[k]
             var total = warp.sum(acc.reduce_add())
             # ``mean`` scales by the float64 reciprocal of the row length.
             var scale = rsqrt(
@@ -201,32 +176,32 @@ def dsv4_qkv_prep_ragged_paged[
                 + epsilon
             )
             comptime for k in range(chunks):
-                var col = lane * q_width + k * span
+                var col = lane * width + k * span
                 var y = (x[k] * scale).cast[act_type]().cast[.float32]()
                 if col >= head_w:
                     y = (
-                        _rope(y, freqs.load[width=q_width]((pos, col - head_w)))
+                        _rope(y, freqs.load[width=width]((pos, col - head_w)))
                         .cast[act_type]()
                         .cast[.float32]()
                     )
                 q_output.store((t, h, col), y.cast[act_type]())
         else:
-            comptime span = WARP_SIZE * kv_width
+            comptime span = WARP_SIZE * width
             comptime chunks = head_dim // span
-            var x = Array[SIMD[.float32, kv_width], chunks](fill=0)
-            var acc = SIMD[.float32, kv_width](0)
+            var x = Array[SIMD[.float32, width], chunks](fill=0)
+            var acc = SIMD[.float32, width](0)
             comptime for k in range(chunks):
-                x[k] = kv.load[width=kv_width](
-                    (t, kv_col + lane * kv_width + k * span)
+                x[k] = kv.load[width=width](
+                    (t, kv_col + lane * width + k * span)
                 ).cast[.float32]()
                 acc += x[k] * x[k]
             var total = warp.sum(acc.reduce_add())
             var inv_rms = rsqrt(total / Float32(head_dim) + epsilon)
             comptime for k in range(chunks):
-                var col = lane * kv_width + k * span
+                var col = lane * width + k * span
                 # ``RMSNorm`` casts its float32 weight to the input dtype first.
                 var gamma = (
-                    kv_gamma.load[width=kv_width]((col,))
+                    kv_gamma.load[width=width]((col,))
                     .cast[act_type]()
                     .cast[.float32]()
                 )
@@ -235,9 +210,7 @@ def dsv4_qkv_prep_ragged_paged[
                 )
                 if col >= head_w:
                     y = (
-                        _rope(
-                            y, freqs.load[width=kv_width]((pos, col - head_w))
-                        )
+                        _rope(y, freqs.load[width=width]((pos, col - head_w)))
                         .cast[act_type]()
                         .cast[.float32]()
                     )

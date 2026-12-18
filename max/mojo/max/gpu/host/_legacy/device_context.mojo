@@ -57,7 +57,7 @@ from std.builtin.device_passable import (
     DeviceTypeEncoder,
 )
 from std.atomic import Atomic
-from std.compile.compile import CompiledFunctionInfo
+from std.compile.compile import CompiledFunctionInfo, EmissionKind
 from std.reflection import reflect, reflect_fn
 from std.memory import (
     ImmOpaquePointer,
@@ -83,7 +83,7 @@ from std.utils.static_tuple import StaticTuple
 from ..info import _encoder_target_for
 from max._plugin import MaxPluginForTarget
 
-from ..info import get_gpu_info, default_accelerator
+from ..info import default_accelerator
 
 from ..compile import _compile_code, _cross_compilation
 from .._dump import _dump_forms, _KernelDumps
@@ -118,6 +118,7 @@ from max.gpu.host._driver_common import (
     _string_from_owned_charptr,
     _DumpPath,
     _checked,
+    HostRegisterFlags,
     StreamPriorityRange,
 )
 
@@ -2444,9 +2445,9 @@ struct LegacyDeviceFunction[
     # ===-------------------------------------------------------------------===#
 
     # emit asm if cross compiling for nvidia gpus.
-    comptime _emission_kind = "asm" if (
+    comptime _emission_kind: EmissionKind = .asm if (
         _cross_compilation() and Self.target.is_nvidia_gpu()
-    ) else "object"
+    ) else .object
 
     comptime _wrapped_func = Self.Wrapper.wrap[Self.func]
 
@@ -2642,11 +2643,11 @@ struct LegacyDeviceFunction[
 
                     def ptx() {imm} -> StaticString:
                         # Cross-compiling already holds the PTX.
-                        comptime if Self._emission_kind == "asm":
+                        comptime if Self._emission_kind == .asm:
                             return self._func_impl.asm
                         return _compile_code[
                             Self._wrapped_func,
-                            emission_kind="asm",
+                            emission_kind=.asm,
                             target=Self.target,
                             compile_options=Self.compile_options,
                             link_options=Self.link_options,
@@ -2676,7 +2677,7 @@ struct LegacyDeviceFunction[
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -2753,13 +2754,14 @@ struct LegacyDeviceFunction[
         host_args: Tuple[*HostArgs] = (),
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
         location: Optional[SourceLocation] = None,
     ) raises:
-        """Encode `DevicePassable` args, then pass `host_args` by host layout.
+        """Encodes `DevicePassable` args, then passes `host_args` by host
+        layout.
 
         Use when the named kernel's trailing parameter is a capturing
         closure compiled as the host callable. Encoding that closure would
@@ -3075,7 +3077,7 @@ struct LegacyDeviceExternalFunction[
         Raises:
             If function loading fails or if an unsupported attribute is provided.
         """
-        if info.emission_kind != "object":
+        if info.emission_kind != .object:
             raise Error(
                 "the function is not compiled to object code",
             )
@@ -3167,7 +3169,7 @@ struct LegacyDeviceExternalFunction[
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -3358,7 +3360,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         target: The accelerator targeted by this device context.
 
     The device context can be used as a
-    [context manager](https://mojolang.org/docs/manual/errors/#use-a-context-manager).
+    [context manager](https://mojolang.org/docs/manual/errors/context-managers/).
     For example:
 
     ```mojo
@@ -3488,14 +3490,15 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
 
     @doc_hidden
     def __init__(out self, ctx_ptr: _DeviceContextPtr[mut=True]):
-        """Create a Mojo DeviceContext from a pointer to an existing C++ object.
+        """Creates a Mojo DeviceContext from a pointer to an existing C++
+        object.
         """
         self._handle = ctx_ptr
         self._owning = False
 
     @doc_hidden
     def __init__(out self, handle: OpaquePointer[UntrackedOrigin[mut=True]]):
-        """Create a non-owning Mojo `DeviceContext` from a raw, type-erased
+        """Creates a non-owning Mojo `DeviceContext` from a raw, type-erased
         pointer to an existing C++ `DeviceContext`.
 
         Used at the Python/C ABI boundary (for example,
@@ -3845,6 +3848,8 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         self,
         host_ptr: Pointer[Scalar[dtype], origin],
         size: Int,
+        *,
+        flags: HostRegisterFlags = HostRegisterFlags.NONE,
     ) raises -> LegacyDeviceBuffer[dtype]:
         """Makes a range of the caller's host memory accessible to this device.
 
@@ -3855,7 +3860,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         Address the range through the returned buffer, not through `host_ptr`:
         only on CUDA are the two the same address.
 
-        On CUDA and HIP the wrap page-locks (pins) the range
+        On CUDA and HIP the default wrap page-locks (pins) ordinary RAM
         (`cuMemHostRegister` / `hipHostRegister`), which is what makes
         transfers DMA-capable: they run on the copy engine and can overlap
         compute, instead of being staged through a driver-owned pinned buffer.
@@ -3865,9 +3870,10 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         and kernel that touches the range, or its pages can be freed under
         in-flight DMA.
 
-        Dropping the buffer queues the release rather than performing it, so
-        call `synchronize()` on every context that copied the range before
-        unmapping it.
+        I/O memory supports kernel loads and stores only. Copies through
+        these mappings are undefined and the driver does not check for them.
+        Dropping the last buffer view queues the release. Synchronize this
+        context and any other context that used the range before unmapping it.
 
         Parameters:
             origin: The origin of `host_ptr`, inferred at the call site.
@@ -3876,6 +3882,8 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         Args:
             host_ptr: Base of the caller's host range.
             size: The number of elements of `dtype` in the range.
+            flags: Use `HostRegisterFlags.IO_MEMORY` for a peer device's PCIe
+                BAR on CUDA or HIP with platform support for peer mappings.
 
         Returns:
             A `DeviceBuffer` addressing the wrapped range.
@@ -3900,10 +3908,9 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         var cpp_handle: _DeviceBufferPtr[mut=True] = {}
         var device_ptr: Optional[LegacyDeviceBuffer[dtype]._DevicePtr] = {}
 
-        # const char *AsyncRT_DeviceContext_wrapHostMemory(const DeviceBuffer **result, void **device_ptr, const DeviceContext *ctx, void *host_ptr, size_t len, size_t elem_size)
         _checked(
             external_call[
-                "AsyncRT_DeviceContext_wrapHostMemory",
+                "AsyncRT_DeviceContext_wrapHostMemory_v2",
                 _CString[],
             ](
                 Pointer(to=cpp_handle),
@@ -3912,6 +3919,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
                 host_ptr,
                 c_size_t(size),
                 c_size_t(elem_size),
+                flags._value,
             ),
             location=call_location(),
         )
@@ -5533,7 +5541,8 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
 
     @staticmethod
     def enable_all_peer_access() raises:
-        """Enable peer-to-peer memory access between all available accelerators.
+        """Enables peer-to-peer memory access between all available
+        accelerators.
 
         This function detects all available accelerators in the system and enables
         peer-to-peer (P2P) memory access between every pair of devices.
@@ -5574,7 +5583,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
     @staticmethod
     @inline(.always)
     def all_peer_access_enabled() raises -> Bool:
-        """Check whether peer-to-peer memory access is enabled between all GPU pairs.
+        """Checks whether peer-to-peer memory access is enabled between all GPU pairs.
 
         This function queries whether P2P access has been successfully enabled
         between all pairs of GPUs in the system. It returns True only if every

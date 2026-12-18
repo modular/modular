@@ -27,7 +27,7 @@ survives the softmax mask in P*V because 0 * NaN is NaN.
 from std.sys import size_of
 
 from algorithm.bisect import bisect_left
-from .utils import DMAOps
+from qaic_max.dma import DMAOps
 
 
 comptime GATHER_ALT_ROW_FLAG: Int = 1 << 30

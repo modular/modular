@@ -81,6 +81,12 @@ _SPARSE_HELPER_CONSUMERS = [
     "test_fa_sparse_decode_dispatch.mojo",
 ]
 
+# Tests that import the stock `nn` kernels.
+_NN_CONSUMERS = [
+    "test_group_norm.mojo",
+    "test_sampler_penalties.mojo",
+]
+
 _KERNEL_TEST_DEPS = [
     "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
     "//max:layout",
@@ -92,7 +98,9 @@ _KERNEL_TEST_DEPS = [
 # + manual so they don't fire under `//...`, and they occupy all the devices
 # they use for the duration of the run.
 _QSHMEM4_TESTS = [
+    "test_dragonfly_allreduce_sum_4pe.mojo",
     "test_fused_attn_mxfp6_allreduce.mojo",
+    "test_fused_batch_mxfp6_ffn.mojo",
     "test_fused_gemv_allreduce.mojo",
     "test_fused_norm_fold.mojo",
     "test_qshmem_allgather_hier_4pe.mojo",
@@ -393,7 +401,7 @@ mojo_library(
             ] if src in _QSHMEM4_TESTS else ["manual"] if src in _MANUAL_TESTS + _TIMING_BENCHES else ["postsubmit"] if src in _SLOW_TESTS else []
         ),
         deps = _KERNEL_TEST_DEPS + (
-            ["//max/kernels/src/nn"] if src == "test_group_norm.mojo" else []
+            ["//max/kernels/src/nn"] if src in _NN_CONSUMERS else []
         ) + (
             ["//max:builtin_primitives"] if src == "test_graph_blob_launch_config.mojo" else []
         ) + (
@@ -710,7 +718,7 @@ test_suite(
         copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _TEST_COPTS.get(src, []),
         legacy_only = src == "test_qshmem_qccl_mixed.mojo",
         deps = _KERNEL_TEST_DEPS + (
-            ["//max/kernels/src/nn"] if src == "test_group_norm.mojo" else []
+            ["//max/kernels/src/nn"] if src in _NN_CONSUMERS else []
         ) + (
             ["//max:builtin_primitives"] if src == "test_graph_blob_launch_config.mojo" else []
         ) + (
@@ -738,6 +746,21 @@ test_suite(
     )
     for src in _KERNEL_TEST_SRCS
 ]
+
+mojo_dragonfly_test(
+    name = "test_gemma4_dense_attention_batch2.mojo.test",
+    srcs = ["test_fused_attn_mxfp6_allreduce.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        "-D",
+        "BATCH2_ONLY=True",
+    ],
+    qaic_device_count = 4,
+    tags = [
+        "exclusive",
+        "manual",
+    ],
+    deps = _KERNEL_TEST_DEPS + [":qshmem_test_utils"],
+)
 
 [
     mojo_dragonfly_compile_test(

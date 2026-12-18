@@ -265,7 +265,8 @@ ErrorOrSuccess RecordingDeviceContext::memAlloc(void **ptr, size_t byteSize,
 }
 
 ErrorOrSuccess RecordingDeviceContext::memWrap(void **devPtr, void *hostPtr,
-                                               size_t byteSize) {
+                                               size_t byteSize,
+                                               HostRegisterFlags flags) {
   // Registering would succeed; it is the unregister that has no event to be
   // ordered against here, so the handle's one guarantee would not hold.
   return Error("wrapHostMemory cannot be used during device graph recording: "

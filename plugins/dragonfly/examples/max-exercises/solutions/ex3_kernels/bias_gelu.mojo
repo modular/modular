@@ -17,8 +17,11 @@ import extensibility
 from extensibility import Input, Output, Tensor, TileTensorable
 from max.gpu.host import DeviceContext, Dim
 from qaic_max._qaic_target_info import default_qaic_accelerator
-from qaic_std.target import hvx_mask, npu_work_range
-from qaic_max.target import NPU_NUM_CORES
+from qaic_max.target import (
+    hvx_mask,
+    npu_work_range,
+    NPU_NUM_CORES,
+)
 from std.math import tanh
 from std.sys import simd_width_of
 

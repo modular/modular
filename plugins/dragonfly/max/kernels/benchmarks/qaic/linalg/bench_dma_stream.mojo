@@ -32,13 +32,10 @@ from max.gpu.host import DeviceBuffer, DeviceContext
 from qaic_max import NPUExecutionConfiguration
 
 from builtin_kernels.qaic.rms_norm import NUM_COMPUTE_THREADS
-from builtin_kernels.qaic.utils import (
-    DMAOps,
-    DRAGONFLY_NUM_CORES,
-    global_barrier,
-)
-from qaic_std.target import npu_core_idx, npu_thread_idx
-from qaic_std.vtcm import VTCMAllocator
+from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES, global_barrier
+from qaic_max.dma import DMAOps
+from qaic_max.target import npu_core_idx, npu_thread_idx
+from qaic_max.vtcm import VTCMAllocator
 from utimer import UTIMER_HZ, read_utimer
 
 comptime BUF_BYTES: Int = 64 << 20

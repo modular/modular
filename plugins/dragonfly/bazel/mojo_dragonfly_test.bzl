@@ -19,7 +19,7 @@ def mojo_dragonfly_test(
     Args:
         name: Name of the test target.
         srcs: Mojo sources of the test.
-        deps: Deps added to the dragonfly `std`, `qaic_std` and `qaic_max`.
+        deps: Deps added to the dragonfly `std` and `qaic_max` libraries.
         tags: Tags added to `qaic` and `no-sandbox`.
         enable_assertions: Whether the test is built with assertions.
         qaic_device_count: Devices the test needs; above 1, it sets
@@ -59,10 +59,9 @@ def mojo_dragonfly_test(
         }) if legacy_only else []),
         deps = [
             "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
-            "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
             "@mojo//:std",
         ] + deps,
-        **kwargs
+        **kwargs,
     )
 
 def mojo_dragonfly_compile_test(
@@ -79,10 +78,8 @@ def mojo_dragonfly_compile_test(
     `--config=local-ai100`, aic200 under `--config=local-ai200`.
     `legacy_only` skips the binary under the HAL `DeviceContext`.
     """
-    env = {
-        "MODULAR_COMPILER_PLUGINS": "./$(rootpath //plugins/dragonfly/Mojo:mojo-compiler-plugin)",
-    }
-    env.update(kwargs.pop("env", {}))
+
+    kwargs.pop("env", None)
 
     mojo_binary(
         name = name,
@@ -99,16 +96,15 @@ def mojo_dragonfly_compile_test(
         }) if legacy_only else []),
         deps = [
             "//plugins/dragonfly/qaic_plugin/mojo/qaic_max",
-            "//plugins/dragonfly/qaic_plugin/mojo/qaic_std",
             "@mojo//:std",
         ] + deps,
-        **kwargs
+        **kwargs,
     )
 
 # `qaic_arch` string build setting (`--//:qaic_arch=aic200`). The dragonfly copts
 # toolchain select()s the `--target-accelerator` of Mojo programs and tests on
 # it, and the plugin test kernels their Hexagon version. Mojo libraries such as
-# `qaic_std` don't read it, so the release wheels are the same for every arch.
+# `qaic_max` don't read it, so the release wheels are the same for every arch.
 _QaicArchInfo = provider(
     doc = "Holds the value of the qaic_arch build setting.",
     fields = ["value"],

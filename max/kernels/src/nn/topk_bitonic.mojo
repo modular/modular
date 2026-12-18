@@ -25,7 +25,7 @@ from std.sys._assembly import inlined_assembly
 from std.bit import count_leading_zeros, log2_floor
 
 from std.atomic import Atomic, Ordering
-from shmem.ep_comm import BLOCK_SCOPE
+from max.gpu.sync import BLOCK_SCOPE
 from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,
     WARP_SIZE,

@@ -311,6 +311,11 @@ def BindDeviceFnFromHostTypesAttr : DialectAttribute<(attr
   ConcreteType<"KGEN::AnyFnPtrType">:$type
 )>;
 
+def FnArgTypesAttr : DialectAttribute<(attr
+  TypedAttr:$func,
+  ConcreteType<"KGEN::ParamListType">:$type
+)>;
+
 def LITDialectAttributes : DialectAttributes<"lit"> {
   let elems = [
     DenseResourceElementsArrayAttr,
@@ -346,6 +351,7 @@ def LITDialectAttributes : DialectAttributes<"lit"> {
     ImportPathAttr,
     WrappedOriginElementAttr,
     BindDeviceFnFromHostTypesAttr,
+    FnArgTypesAttr,
   ];
 }
 

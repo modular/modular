@@ -36,7 +36,7 @@ from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import DeviceRef, TensorType
 from max.nn import Module
-from max.nn.legacy.image_preprocess import image_preprocess_input_types
+from max.nn.image_preprocess import image_preprocess_input_types
 from max.pipelines.architectures.deepseekV41.image_processor import (
     DeepseekV41ImageProcessor,
 )

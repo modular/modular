@@ -120,6 +120,28 @@ struct MemoryMovableCopyable(ImplicitlyCopyable):
         pass
 
 
+struct SharedToken(RegisterPassable):
+    var id: Int
+
+    def __deinit__(deinit self):
+        pass
+
+
+# MOCO-5754 - Discarding an owned RP value from a non-default addrspace
+# doesn't move it out first
+# CHECK-LABEL: lit.fn @"discard_shared_token
+def discard_shared_token(
+    p: Pointer[mut=True, SharedToken, MutUntrackedOrigin, address_space=.shared]
+):
+    # CHECK: [[SRC:%[^ ]+]] = lit.ref.assume_referent_lifetime {{.*}} <take_ownership>
+    # CHECK-NEXT: lit.ownership.use [[SRC]]
+    # CHECK-NEXT: [[VALUE:%[^ ]+]] = lit.load.consume [[SRC]]
+    # CHECK-NEXT: lit.call {{.*}}@SharedToken::@"__deinit__{{.*}}([[VALUE]])
+    _ = __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+    ](p._mlir_value)
+
+
 # CHECK-LABEL: lit.fn @"result_mem1
 def result_mem1(var a: MemoryUniqueMovable) -> MemoryUniqueMovable:
     # CHECK-NEXT: lit.ownership.use %a
@@ -274,7 +296,7 @@ def optimizeCopyElision():
     # CHECK-NEXT: lifetime.start [[ANON]]
     # CHECK-NEXT: lit.call {{.*}}__init__{{.*}}copy"
     # CHECK-NEXT: [[IMMREF:%.*]] = lit.ref.immut %x
-    # CHECK-NEXT: lit.var.decl "__call_result_tmp__"
+    # CHECK-NEXT: kgen.param.declare
     # CHECK-NEXT: [[PTR:%.*]] = kgen.rebind %x
     # CHECK-NEXT: lit.call {{.*}}takeTwo{{.*}}([[ANON]], [[PTR]])
     # CHECK-NEXT: lifetime.end %x
@@ -291,7 +313,7 @@ def consume(var value: MemExample):
 # CHECK-LABEL: lit.fn @"copyElisionArgument
 def copyElisionArgument(var value: MemExample):
     # CHECK-NEXT: %0 = lit.ref.immut %value
-    # CHECK-NEXT: lit.var.decl "__call_result_tmp__"
+    # CHECK-NEXT: kgen.param.declare
     # CHECK-NEXT: %1 = kgen.rebind %value
     # CHECK-NEXT: call {{.*}}consume{{.*}}(%1)
     # CHECK-NEXT: %none =
@@ -310,7 +332,7 @@ def optimizeCopyToMove():
     # CHECK-NEXT: lit.call {{.*}}noop{{.*}}([[IMMREF]])
     m1.noop()
 
-    # CHECK-NEXT: lit.var.decl "m2"
+    # CHECK-NEXT: kgen.param.declare *"m2`
     # CHECK-NEXT: [[IMMREF:%.*]] = lit.ref.immut %m1
     # CHECK-NEXT: [[M2:%.*]] = kgen.rebind %m1
     var m2 = m1
@@ -318,7 +340,7 @@ def optimizeCopyToMove():
     # CHECK-NEXT: lit.call {{.*}}noop{{.*}}([[IMMREF]])
     m2.noop()
 
-    # CHECK-NEXT: lit.var.decl "m3"
+    # CHECK-NEXT: kgen.param.declare *"m3`
     # CHECK-NEXT: [[IMMREF:%.*]] = lit.ref.immut [[M2]]
     # CHECK-NEXT: [[M3:%.*]] = kgen.rebind [[M2]]
     var m3 = m2
@@ -370,13 +392,14 @@ def optimize_copies() -> MemExample:
     # CHECK: lit.call {{.*}}__init__{{.*}}(%x
     var x = MemExample()
 
-    # Copy elision forwards storage but keeps the declarations for the rebinds'
-    # origins.
-    # CHECK: lit.var.decl "y"
-    # CHECK: kgen.rebind {{.*}} to !lit.ref<{{.*}}mut *"y`2">
+    # Optimized away, so the vardecl is gone, but the lifetime still gets
+    # declared.
+    # CHECK-NOT: lit.var.decl
+    # CHECK: kgen.param.declare *"y`2":
     var y = x
-    # CHECK: lit.var.decl "z"
-    # CHECK: kgen.rebind {{.*}} to !lit.ref<{{.*}}mut *"z`3">
+    # CHECK-NOT: lit.var.decl
+    # CHECK: kgen.param.declare *"z`3":
+    # CHECK-NOT: lit.var.decl
     var z = y
     # CHECK: lit.call {{.*}}__init__{{.*}}move"
     return z

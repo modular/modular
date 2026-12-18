@@ -45,7 +45,7 @@ from std.sys import align_of, masked_load, masked_store, size_of
 from std.utils.coord import Coord
 
 from layout import TensorLayout, TileTensor
-from qaic_std.target import HVX_VECTOR_SIZE
+from qaic_max.target import HVX_VECTOR_SIZE
 
 from .crouton_packing import (
     crouton_pack,
@@ -130,7 +130,7 @@ struct _Grid[dtype: DType](TrivialRegisterPassable):
 
     @inline(.always)
     def __init__(out self, rows: Int, cols: Int):
-        """Count the row groups and blocks of a `rows` x `cols` matrix.
+        """Counts the row groups and blocks of a `rows` x `cols` matrix.
 
         Args:
             rows: Rows of the matrix, without padding.
@@ -161,7 +161,7 @@ struct _Grid[dtype: DType](TrivialRegisterPassable):
         cols: Int,
         croutons: TileTensor[crouton_dtype, layout, ...],
     ):
-        """Count a matrix's row groups and blocks and read its Crouton steps.
+        """Counts a matrix's row groups and blocks and reads its Crouton steps.
 
         Every Crouton grid is linear in each direction, so runs step their
         pointers by these amounts instead of computing each address through
@@ -206,7 +206,7 @@ def _validate_conversion[
     thread_id: Int,
     num_threads: Int,
 ):
-    """Validate rank, scalar elements, and threading."""
+    """Validates rank, scalar elements, and threading."""
     comptime assert dst_layout.rank == 2, "destination must be rank 2"
     comptime assert src_layout.rank == 2, "source must be rank 2"
     comptime assert (
@@ -226,7 +226,7 @@ def _validate_conversion[
 def _validate_padded_extent[
     crouton_dtype: DType
 ](crouton_rows: Int, crouton_cols: Int, rows: Int, cols: Int):
-    """Check that the Crouton extent is the matrix rounded up to tiles."""
+    """Checks that the Crouton extent is the matrix rounded up to tiles."""
     comptime tile_rows = crouton_tile_rows[crouton_dtype]()
     assert rows > 0 and cols > 0, "matrix must be non-empty"
     assert crouton_rows == align_up(
@@ -249,7 +249,7 @@ def _copy_matrix_by_logical_coordinates[
     thread_id: Int,
     num_threads: Int,
 ):
-    """Copy every logical element through arbitrary source and destination layouts.
+    """Copies every logical element through arbitrary source and destination layouts.
 
     Copies the overlap of both extents, so a padded Crouton operand
     contributes or receives only the matrix region.
@@ -274,7 +274,8 @@ def _copy_padded_by_logical_coordinates[
     thread_id: Int,
     num_threads: Int,
 ):
-    """Fill every Crouton element through arbitrary layouts, zeroing padding."""
+    """Fills every Crouton element through arbitrary layouts, zeroing
+    padding."""
     var rows = Int(src.dim[0]())
     var cols = Int(src.dim[1]())
     var crouton_cols = Int(dst.dim[1]())
@@ -295,7 +296,7 @@ def _copy_padded_by_logical_coordinates[
 
 @inline(.always)
 def _vector_alignment[dtype: DType, aligned: Bool]() -> Int:
-    """Return the alignment that vector accesses can assume.
+    """Returns the alignment that vector accesses can assume.
 
     An aligned HVX access takes one slot, where an unaligned one takes both
     memory slots and the permute resource.
@@ -305,7 +306,8 @@ def _vector_alignment[dtype: DType, aligned: Bool]() -> Int:
 
 @inline(.always)
 def _is_vector_aligned[dtype: DType](address: Int, row_stride: Int) -> Bool:
-    """Return whether every row of a matrix starts on an HVX vector boundary."""
+    """Returns whether every row of a matrix starts on an HVX vector
+    boundary."""
     return (address | row_stride * size_of[dtype]()) % HVX_VECTOR_SIZE == 0
 
 
@@ -313,7 +315,7 @@ def _is_vector_aligned[dtype: DType](address: Int, row_stride: Int) -> Bool:
 def _column_mask[
     dtype: DType, width: Int
 ](valid_cols: Int) -> SIMD[DType.bool, width]:
-    """Select the first `valid_cols` lanes of a row vector.
+    """Selects the first `valid_cols` lanes of a row vector.
 
     The lane index uses the element width so that the compare is a single
     full-width HVX vector. The count is clamped to `width` first, which
@@ -340,7 +342,7 @@ def _load_matrix_row[
     row: Int,
     mask: SIMD[DType.bool, width],
 ) -> SIMD[dtype, width]:
-    """Load one row of a block, with zeros right of the matrix.
+    """Loads one row of a block, with zeros right of the matrix.
 
     A masked load reads the whole vector but takes only the selected lanes,
     so the row needs the full vector to be mapped.
@@ -370,7 +372,7 @@ def _store_matrix_row[
     mask: SIMD[DType.bool, width],
     value: SIMD[matrix_dtype, width],
 ):
-    """Store the matrix part of one row of a block.
+    """Stores the matrix part of one row of a block.
 
     The byte-enable store writes only the selected lanes, so it never
     touches a column right of the matrix.
@@ -398,7 +400,7 @@ def _load_matrix_group[
     row_group: Int,
     block: Int,
 ) -> Array[SIMD[dtype, _VectorWidth[dtype]], _RowsPerGroup[dtype]]:
-    """Load one row group of one block as `dtype` rows.
+    """Loads one row group of one block as `dtype` rows.
 
     Only the first `valid_rows` rows are read; the rows below them are
     outside the matrix and pack as zero.
@@ -433,7 +435,7 @@ def _store_matrix_group[
     block: Int,
     rows: Array[SIMD[dtype, _VectorWidth[dtype]], _RowsPerGroup[dtype]],
 ):
-    """Store the first `valid_rows` rows of one row group of one block."""
+    """Stores the first `valid_rows` rows of one row group of one block."""
     comptime width = _VectorWidth[dtype]
     var group = matrix.tile[_RowsPerGroup[dtype], width](
         Coord(row_group, block)
@@ -463,7 +465,7 @@ def _load_crouton_group[
     row_group: Int,
     block: Int,
 ) -> Array[SIMD[dtype, _VectorWidth[dtype]], _RowsPerGroup[dtype]]:
-    """Load vector `i` of a row group from the `i`-th Crouton of a block.
+    """Loads vector `i` of a row group from the `i`-th Crouton of a block.
 
     The column-masked variant rereads the last Crouton in place of one past
     the right edge of the grid. Those lanes map to columns outside the
@@ -506,7 +508,7 @@ def _store_crouton_group[
     block: Int,
     tiles: Array[SIMD[dtype, _VectorWidth[dtype]], _RowsPerGroup[dtype]],
 ):
-    """Store vector `i` of a row group into the `i`-th Crouton of a block.
+    """Stores vector `i` of a row group into the `i`-th Crouton of a block.
 
     The column-masked variant skips Croutons past the right edge of the grid.
     """
@@ -535,7 +537,7 @@ def _zero_crouton_group[
     grid: _Grid[dtype],
     row_group: Int,
 ):
-    """Zero-fill one row group of every Crouton in a row of the grid."""
+    """Zero-fills one row group of every Crouton in a row of the grid."""
     comptime width = _VectorWidth[dtype]
     comptime groups = _GroupsPerTile[dtype]
     var row_tile = row_group // groups
@@ -559,7 +561,7 @@ def _spatial_pack[
 ](rows: Array[SIMD[dtype, width], group_rows]) -> Array[
     SIMD[dtype, width], group_rows
 ]:
-    """Interleave the rows of a block into one vector per Crouton it spans.
+    """Interleaves the rows of a block into one vector per Crouton it spans.
 
     A spatial-major Crouton stores the rows of a row group interleaved
     element by element.
@@ -583,7 +585,7 @@ def _spatial_unpack[
 ](tiles: Array[SIMD[dtype, width], group_rows]) -> Array[
     SIMD[dtype, width], group_rows
 ]:
-    """Invert `_spatial_pack`."""
+    """Inverts `_spatial_pack`."""
     comptime assert group_rows == 2 or group_rows == 4
     var rows = Array[SIMD[dtype, width], group_rows](uninitialized=True)
     comptime if group_rows == 2:
@@ -608,7 +610,7 @@ def _channel_pack[
 ](rows: Array[SIMD[dtype, width], group_rows]) -> Array[
     SIMD[dtype, width], group_rows
 ]:
-    """Transpose the rows of a block into one vector per Crouton it spans.
+    """Transposes the rows of a block into one vector per Crouton it spans.
 
     A channel-major Crouton stores the 32-channel segments of a row group
     one row after another, so the permute is a transpose of segments.
@@ -634,7 +636,7 @@ def _channel_unpack[
 ](tiles: Array[SIMD[dtype, width], group_rows]) -> Array[
     SIMD[dtype, width], group_rows
 ]:
-    """Invert `_channel_pack`; a transpose of segments is its own inverse."""
+    """Inverts `_channel_pack`; a transpose of segments is its own inverse."""
     return _channel_pack(tiles)
 
 
@@ -645,7 +647,7 @@ def _channel_unpack[
 
 @inline(.always)
 def _thread_groups(groups: Int, thread_id: Int, num_threads: Int) -> Int:
-    """Return how many of `groups` row groups a thread takes in turn.
+    """Returns how many of `groups` row groups a thread takes in turn.
 
     A division is a library call that spills HVX registers. For a few row
     groups a counting loop is cheaper, and the conversion that follows is
@@ -665,7 +667,7 @@ def _thread_groups(groups: Int, thread_id: Int, num_threads: Int) -> Int:
 def _runs_along_rows[
     dtype: DType
 ](grid: _Grid[dtype], thread_id: Int, num_threads: Int) -> Bool:
-    """Return whether a thread's runs go along its row groups.
+    """Returns whether a thread's runs go along its row groups.
 
     Runs go along a row, except when a row has fewer than `_MIN_ROW_RUN`
     full blocks and the thread has more row groups than full blocks; then
@@ -690,7 +692,7 @@ def _pack_block[
 ](rows: Array[SIMD[dtype, width], group_rows]) -> Array[
     SIMD[dtype, width], group_rows
 ]:
-    """Permute the rows of a block into the Croutons of `order`."""
+    """Permutes the rows of a block into the Croutons of `order`."""
     comptime if order == CroutonOrder.SPATIAL_MAJOR:
         return _spatial_pack(rows)
     else:
@@ -705,7 +707,7 @@ def _crouton_offset[
     row_group: Int,
     block: Int,
 ) -> Int:
-    """Return the element offset of a row group's vector in a block's first
+    """Returns the element offset of a row group's vector in a block's first
     Crouton."""
     comptime groups = _GroupsPerTile[dtype]
     var crouton = croutons.tile[crouton_tile_rows[dtype](), CROUTON_DEPTH](
@@ -724,7 +726,7 @@ def _matrix_offset[
     row_group: Int,
     block: Int,
 ) -> Int:
-    """Return the element offset of a row group's first row in a block."""
+    """Returns the element offset of a row group's first row in a block."""
     return (
         row_group * _RowsPerGroup[dtype] * Int(matrix.dynamic_stride(0))
         + block * _VectorWidth[dtype]
@@ -748,7 +750,7 @@ def _pack_row_run_from[
     matrix_start: Int,
     count: Int,
 ):
-    """Pack a row run, with a compile-time Crouton step for a unit step."""
+    """Packs a row run, with a compile-time Crouton step for a unit step."""
     comptime tile_elements = crouton_tile_elements[dtype]()
     if grid.tile_step == tile_elements:
         _pack_row_run[order, alignment, valid_rows, tile_elements](
@@ -777,7 +779,7 @@ def _unpack_row_run_from[
     matrix_start: Int,
     count: Int,
 ):
-    """Unpack a row run, with a compile-time Crouton step for a unit step."""
+    """Unpacks a row run, with a compile-time Crouton step for a unit step."""
     comptime tile_elements = crouton_tile_elements[dtype]()
     if grid.tile_step == tile_elements:
         _unpack_row_run[order, alignment, valid_rows, tile_elements](
@@ -809,7 +811,7 @@ def _pack_run[
     group_stride: Int,
     count: Int,
 ):
-    """Pack `count` blocks, starting at `row_group` of block `block`.
+    """Packs `count` blocks, starting at `row_group` of block `block`.
 
     The run steps one block along the row or `group_stride` row groups down
     the block. Each step permutes the current block, loads the next one and
@@ -873,7 +875,7 @@ def _pack_row_run[
     count: Int,
     tile_step: Int,
 ):
-    """Pack `count` full blocks along a row group, pipelined as `_pack_run`.
+    """Packs `count` full blocks along a row group, pipelined as `_pack_run`.
 
     Each matrix row and each Crouton of the block has its own pointer, and
     the offsets are 32-bit, the target's address width, so no address waits
@@ -944,7 +946,7 @@ def _pack_row_group[
     grid: _Grid[dtype],
     row_group: Int,
 ):
-    """Pack one row group across the full width of the matrix."""
+    """Packs one row group across the full width of the matrix."""
     if grid.full_blocks > 0:
         _pack_run[order, alignment, True, valid_rows, False](
             dst, src, grid, row_group, 0, 0, grid.full_blocks
@@ -970,7 +972,7 @@ def _pack_column_blocks[
     thread_id: Int,
     num_threads: Int,
 ):
-    """Pack a thread's full row groups one column block at a time."""
+    """Packs a thread's full row groups one column block at a time."""
     comptime group_rows = _RowsPerGroup[dtype]
     var count = _thread_groups(grid.full_groups, thread_id, num_threads)
     for block in range(grid.full_blocks):
@@ -996,7 +998,7 @@ def _pack_partial_group[
     src: TileTensor[mut=False, src_dtype, src_layout, ...],
     grid: _Grid[dtype],
 ):
-    """Pack the row group that crosses the bottom edge of the matrix.
+    """Packs the row group that crosses the bottom edge of the matrix.
 
     Each possible row count has its own variant, so the loop carries no
     per-row checks, and the rows below the matrix pack as zero.
@@ -1019,7 +1021,7 @@ def _zero_padding[
     thread_id: Int,
     num_threads: Int,
 ):
-    """Zero-fill a thread's share of the row groups below the matrix."""
+    """Zero-fills a thread's share of the row groups below the matrix."""
     if grid.matrix_groups < grid.padded_groups:
         var row_group = grid.matrix_groups + thread_id
         while row_group < grid.padded_groups:
@@ -1044,7 +1046,7 @@ def _pack_full_row_groups[
     thread_id: Int,
     num_threads: Int,
 ):
-    """Pack a thread's full row groups, each along its row.
+    """Packs a thread's full row groups, each along its row.
 
     The thread takes row groups `thread_id`, `thread_id + num_threads`, and
     so on. Their Crouton and matrix offsets advance by additions, so a row
@@ -1095,7 +1097,7 @@ def _pack_croutons[
     thread_id: Int,
     num_threads: Int,
 ):
-    """Pack a row-major matrix into Croutons with HVX vectors.
+    """Packs a row-major matrix into Croutons with HVX vectors.
 
     The threads take whole row groups in turn, so no two threads write the
     same vector, and the split takes no division by the thread count. Only
@@ -1130,7 +1132,7 @@ def _pack_vectorized[
     thread_id: Int,
     num_threads: Int,
 ):
-    """Pack with the variant that matches the alignment of both sides.
+    """Packs with the variant that matches the alignment of both sides.
 
     Aligned rows with unaligned Croutons take the fully unaligned variant,
     which keeps three variants instead of four.
@@ -1162,7 +1164,7 @@ def _unpack_block[
 ](tiles: Array[SIMD[dtype, width], group_rows]) -> Array[
     SIMD[dtype, width], group_rows
 ]:
-    """Permute the Crouton vectors of a block of `order` into rows."""
+    """Permutes the Crouton vectors of a block of `order` into rows."""
     comptime if order == CroutonOrder.SPATIAL_MAJOR:
         return _spatial_unpack(tiles)
     else:
@@ -1189,7 +1191,7 @@ def _unpack_run[
     group_stride: Int,
     count: Int,
 ):
-    """Unpack `count` blocks, stepping and pipelining as in `_pack_run`.
+    """Unpacks `count` blocks, stepping and pipelining as in `_pack_run`.
 
     Only rows and columns inside the matrix are stored; the Crouton padding
     is never written to `dst`.
@@ -1251,7 +1253,7 @@ def _unpack_row_run[
     count: Int,
     tile_step: Int,
 ):
-    """Unpack `count` full blocks along a row group, pipelined as `_pack_run`.
+    """Unpacks `count` full blocks along a row group, pipelined as `_pack_run`.
 
     The pointers advance as in `_pack_row_run`.
     """
@@ -1312,7 +1314,7 @@ def _unpack_row_group[
     grid: _Grid[dtype],
     row_group: Int,
 ):
-    """Unpack one row group across the full width of the matrix."""
+    """Unpacks one row group across the full width of the matrix."""
     if grid.full_blocks > 0:
         _unpack_run[order, alignment, True, valid_rows, False](
             dst, src, grid, row_group, 0, 0, grid.full_blocks
@@ -1338,7 +1340,7 @@ def _unpack_column_blocks[
     thread_id: Int,
     num_threads: Int,
 ):
-    """Unpack a thread's full row groups one column block at a time."""
+    """Unpacks a thread's full row groups one column block at a time."""
     comptime group_rows = _RowsPerGroup[dtype]
     var count = _thread_groups(grid.full_groups, thread_id, num_threads)
     for block in range(grid.full_blocks):
@@ -1364,7 +1366,7 @@ def _unpack_partial_group[
     src: TileTensor[mut=False, dtype, src_layout, ...],
     grid: _Grid[dtype],
 ):
-    """Unpack the row group that crosses the bottom edge of the matrix.
+    """Unpacks the row group that crosses the bottom edge of the matrix.
 
     Each possible row count has its own variant, so the loop carries no
     per-row checks, and the rows below the matrix are not stored.
@@ -1393,7 +1395,7 @@ def _unpack_full_row_groups[
     thread_id: Int,
     num_threads: Int,
 ):
-    """Unpack a thread's full row groups, each along its row.
+    """Unpacks a thread's full row groups, each along its row.
 
     The thread takes row groups `thread_id`, `thread_id + num_threads`, and
     so on. Their Crouton and matrix offsets advance by additions, so a row
@@ -1444,7 +1446,7 @@ def _unpack_croutons[
     thread_id: Int,
     num_threads: Int,
 ):
-    """Unpack Croutons into a row-major matrix with HVX vectors.
+    """Unpacks Croutons into a row-major matrix with HVX vectors.
 
     The work is split as in `_pack_croutons`. Row groups below the matrix
     hold only padding and are skipped.
@@ -1475,7 +1477,7 @@ def _unpack_vectorized[
     thread_id: Int,
     num_threads: Int,
 ):
-    """Unpack with the variant that matches the alignment of both sides.
+    """Unpacks with the variant that matches the alignment of both sides.
 
     The variants are the same three as in `_pack_vectorized`.
     """
@@ -1497,7 +1499,7 @@ def _unpack_vectorized[
 
 @inline(.always)
 def _crouton_order[layout: TensorLayout]() -> CroutonOrder:
-    """Return the element order of a Crouton layout."""
+    """Returns the element order of a Crouton layout."""
     return (
         CroutonOrder.CHANNEL_MAJOR if _crouton_layout_row_group[layout]
         == 1 else CroutonOrder.SPATIAL_MAJOR
@@ -1517,7 +1519,7 @@ comptime _WORDS = HVX_VECTOR_SIZE // 4
 
 @inline(.always)
 def _transpose_words(mut words: Array[_Word, _WORDS]):
-    """Transpose a square matrix of 4-byte words held one row per vector.
+    """Transposes a square matrix of 4-byte words held one row per vector.
 
     Each stage swaps `span`-word blocks between rows `span` apart, so after
     the stages for every power-of-two span, row `i` holds column `i`.
@@ -1554,7 +1556,7 @@ def _pack_transposed_block[
     row_pair: Int,
     column_tile: Int,
 ):
-    """Pack the two Croutons of rows `64 * row_pair` in one Crouton column.
+    """Packs the two Croutons of rows `64 * row_pair` in one Crouton column.
 
     Source row `c` of the block is matrix column `32 * column_tile + c`, and
     its two adjacent 4-byte elements are a row pair of one Crouton column, so
@@ -1627,7 +1629,7 @@ def _pack_transposed_croutons[
     thread_id: Int,
     num_threads: Int,
 ):
-    """Pack a matrix stored column by column into Croutons.
+    """Packs a matrix stored column by column into Croutons.
 
     The threads take the blocks in turn, row pairs first, so each block is
     written by one thread and the split takes no division.
@@ -1669,7 +1671,7 @@ def _pack_transposed[
     thread_id: Int,
     num_threads: Int,
 ):
-    """Pack with the variant that matches the alignment of both sides.
+    """Packs with the variant that matches the alignment of both sides.
 
     The caller checks that `src_dtype` is `dtype`.
     """
@@ -1707,7 +1709,7 @@ def to_crouton[
     thread_id: Int = 0,
     num_threads: Int = 1,
 ):
-    """Convert a logical matrix into the crouton layout carried by `dst`.
+    """Converts a logical matrix into the crouton layout carried by `dst`.
 
     `dst` covers `src` rounded up to whole Croutons, and the padding is
     zero-filled. A source with unit column stride and the same element width
@@ -1763,7 +1765,7 @@ def from_crouton[
     thread_id: Int = 0,
     num_threads: Int = 1,
 ):
-    """Convert from the crouton layout carried by `src` into `dst`.
+    """Converts from the crouton layout carried by `src` into `dst`.
 
     `src` covers `dst` rounded up to whole Croutons; only the `dst` region is
     written and the padding is ignored. A destination with unit column

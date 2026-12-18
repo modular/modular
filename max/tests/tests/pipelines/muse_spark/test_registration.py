@@ -215,7 +215,6 @@ def test_partial_proposals_export_the_trained_query_width() -> None:
     config.model.data_parallel_degree = 1
     config.artifact_export = True
     config.runtime = PipelineRuntimeConfig.model_construct(
-        enable_spec_decode_mixed_batches=False,
         ep_size=1,
         max_batch_input_tokens=2048,
     )
@@ -250,6 +249,7 @@ def test_partial_proposals_export_the_trained_query_width() -> None:
         verify_commits_long_rows=False,
         successor_replay=False,
         export_synthetic_acceptance_length=None,
+        watermark_profile=None,
     )
     model.arch_config_as.return_value.input_spec = driver.input_spec
     pipeline = NonCallableMock(
@@ -281,6 +281,7 @@ def test_partial_proposals_export_the_trained_query_width() -> None:
     )
     expected = json.loads(fixture.read_text())
     assert engine.__serialize__()["speculative"] == expected
+    assert engine.watermark is None
     legacy_cache = pipeline_kv_cache(
         replace(leaf, num_q_heads=None, attention_mask_window=None)
     )

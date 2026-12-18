@@ -44,7 +44,10 @@ from max.pipelines.speculative.driver import (
     TensorAdapter,
 )
 from max.pipelines.speculative.ragged_token_merger import shape_to_scalar
-from max.pipelines.speculative.spec_adapters.target_adapter import TargetAdapter
+from max.pipelines.speculative.spec_adapters.target_adapter import (
+    TargetAdapter,
+    always_takes_prefill_rows,
+)
 from max.pipelines.speculative.spec_target import Verified
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh
@@ -283,4 +286,6 @@ ADAPTER = TargetAdapter(
     primary_kv=PRIMARY_KV,
     verify=verify,
     sequential_proposer=sequential_proposer,
+    verify_commits_long_rows=True,
+    verify_takes_prefill_rows=always_takes_prefill_rows,
 )

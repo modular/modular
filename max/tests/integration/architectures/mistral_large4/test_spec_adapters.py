@@ -226,14 +226,12 @@ def test_forward_block_takes_the_first_half_as_anchors_and_the_second_as_rows(
     ]
 
 
-def test_the_head_leaves_the_block_as_int64_drafts() -> None:
-    """The head exports int64 tokens, whatever dtype the chain drafted in.
+def test_the_head_leaves_the_block_as_int32_drafts() -> None:
+    """The head returns the block as the chain drafted it, in int32.
 
     The chain's own tokens are int32 -- the Markov gather indexes with the
-    token it drafted -- but the engine's draft-token slot, and the overlap
-    feed that stages it, read int64. The head is where a block leaves the
-    drafter, so it is the one place the exported dtype is chosen: a narrower
-    exit fails the engine's boot rather than being widened at runtime.
+    token it drafted -- and draft tokens leave the graph as int32, so the head
+    adds no cast of its own.
     """
     # One rank's graph value: the whole block, flattened request-major.
     drafts = np.arange(BATCH * DEPTH, dtype=np.int32)
@@ -251,7 +249,7 @@ def test_the_head_leaves_the_block_as_int64_drafts() -> None:
             cast(Any, None),
         )
 
-    assert head_tokens.dtype == DType.int64
+    assert head_tokens.dtype == DType.int32
     assert list(head_tokens.shape) == [BATCH, DEPTH]
     np.testing.assert_array_equal(
         head_tokens.to_numpy(), drafts.reshape(BATCH, DEPTH)
@@ -277,3 +275,94 @@ def test_forward_block_refuses_a_packed_block_of_the_wrong_length() -> None:
             [],
             cast(Any, []),
         )
+
+
+def test_mixed_prefill_and_decode_positions_in_materialize_and_block(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pins proposer context and anchor position arithmetic for ragged rows.
+
+    Mocks pre-iteration cache lengths [10, 20] and post-commit cache lengths
+    [15, 23] (representing a 5-token prefill chunk with 3 dummy drafts and a
+    decode row with 3 drafts accepting 2) and checks that materialize writes
+    positions 10..17 and 20..23 while forward_block anchors at cache_lengths - 1
+    ([14, 22]).
+    """
+    written_positions: list[Tensor] = []
+    block_anchor_positions: list[Tensor] = []
+
+    def write_context(
+        taps: Tensor, positions: Tensor, row_offsets: Tensor, kv: object
+    ) -> None:
+        del taps, row_offsets, kv
+        written_positions.append(positions)
+
+    def forward_block_paged(
+        block_input: Tensor,
+        anchor_ids: Tensor,
+        anchor_positions: Tensor,
+        kv: object,
+        head: object,
+    ) -> tuple[Tensor, Tensor]:
+        del block_input, anchor_ids, kv, head
+        block_anchor_positions.append(anchor_positions)
+        return _tensor(np.zeros((BATCH, HIDDEN), np.float32)), _tensor(
+            np.zeros((BATCH, DEPTH), np.int32)
+        )
+
+    with ensure_context():
+        proposer = DSparkMistralLarge4Proposer(
+            cast(
+                Any,
+                SimpleNamespace(
+                    write_context=write_context,
+                    forward_block_paged=forward_block_paged,
+                ),
+            ),
+            cast(
+                Any,
+                SimpleNamespace(
+                    config=SimpleNamespace(mesh=_MESH),
+                    language_model=SimpleNamespace(lm_head=None),
+                ),
+            ),
+            block_size=DEPTH,
+        )
+        # materialize sees pre-iteration cache lengths [10, 20];
+        # forward_block sees post-commit cache lengths [15, 23].
+        leaf_lengths = iter(
+            [
+                _tensor(np.array([10, 20], np.uint32)),
+                _tensor(np.array([15, 23], np.uint32)),
+            ]
+        )
+        monkeypatch.setattr(
+            proposer,
+            "_leaf",
+            lambda caches: SimpleNamespace(cache_lengths=next(leaf_lengths)),
+        )
+        proposer.materialize(
+            cast(
+                Any,
+                SimpleNamespace(
+                    merged_tokens=_tensor(np.arange(12, dtype=np.int64)),
+                    merged_offsets=_tensor(np.array([0, 8, 12], np.uint32)),
+                ),
+            ),
+            [_tensor(np.zeros((12, HIDDEN), np.float32))],
+            cast(Any, []),
+        )
+        proposer.forward_block(
+            cast(Any, SimpleNamespace(n_devs=1)),
+            [
+                _tensor(np.array(ANCHORS, np.int32)),
+                _tensor(np.zeros((BATCH * DEPTH, HIDDEN), np.float32)),
+            ],
+            [],
+            cast(Any, []),
+        )
+
+    (ctx_pos,) = written_positions
+    assert ctx_pos.to_numpy().tolist() == [*range(10, 18), *range(20, 24)]
+    (anchor_pos,) = block_anchor_positions
+    assert anchor_pos.to_numpy().tolist() == [14, 22]

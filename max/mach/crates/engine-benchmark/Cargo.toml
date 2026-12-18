@@ -1,0 +1,56 @@
+[package]
+name = "engine-benchmark"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+publish = false
+description = "Benchmark harness binary (ports tools/offline-benchmark/BenchmarkEngine.cpp). Part of DISTINF-30."
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"
+
+[features]
+default = []
+# Compiles the dKV tier the boot brings up for `--dkv-endpoint`. Off by
+# default: pulls in NIXL.
+dkv = ["engine-driver/dkv", "engine-cli/dkv"]
+
+[dependencies]
+engine-core = { path = "../engine-core" }
+engine-telemetry = { path = "../engine-telemetry" }
+engine-driver = { path = "../engine-driver" }
+# `--buckets` lands the KV it seeds through the cache's transfer seam.
+engine-kv = { path = "../engine-kv" }
+engine-cli = { path = "../engine-cli" }
+engine-rt = { path = "../engine-rt" }
+engine-sched = { path = "../engine-sched" }
+formatspec = { workspace = true }
+clap = { version = "4", features = ["derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rand = "0.8"
+rand_distr = "0.4"
+tracing.workspace = true
+tracing-subscriber = { workspace = true, default-features = true, features = ["env-filter", "json"] }
+# The artifact boot (`engine-cli::boot_engine`) is async and needs a
+# multi-threaded runtime; the rest of the harness stays sync.
+tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
+
+[dev-dependencies]
+# The tests' `#[tokio::test]` needs the macros feature.
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread"] }
+# The engine's own frame decoder, so the grammar the harness builds is checked
+# against what admits it rather than against a second reading of the format.
+formatspec-engine = { workspace = true }
+
+[build-dependencies]
+engine-build-helper = { path = "../engine-build-helper" }

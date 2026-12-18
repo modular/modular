@@ -34,21 +34,21 @@ from max.gpu.host import DeviceContext
 
 from qaic_max.host.qaic import QAicJitScalarArg
 
-from qaic_std.qshmem_device import (
+from qaic_max.qshmem_device import (
     QSHMEM_CMP_GE,
     QSHMEM_SIGNAL_SET,
     qshmem_my_pe,
     qshmem_n_pes,
 )
 from qaic_max.sync import sync_hvx_threads_across_nsps, sync_threads
-from qaic_std.target import (
+from qaic_max.target import (
     is_aic200,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
+    NPU_NUM_THREADS,
 )
-from qaic_max.target import NPU_NUM_THREADS
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ..ffn_mega_moe.ffn_activation import ffn_clamped_silu, get_ffn_activation
 from ..ffn_mega_moe.gemma4_moe_layer import _enqueue_layer_kernel
@@ -83,7 +83,8 @@ from ..elemwise import elemwise_kernel
 from ..gemv import gemv_batched_kernel, gemv_kernel
 from ..gemv_mxfp8 import gemv_mxfp8_batched_kernel, gemv_mxfp8_kernel
 from ..rms_norm import residual_add_rms_norm_kernel, rms_norm_impl
-from ..utils import DMAOps, _prefetch_code_box, global_barrier
+from ..utils import _prefetch_code_box, global_barrier
+from qaic_max.dma import DMAOps
 from .layer_trace import glm53_stamp
 
 comptime F16Ptr = Pointer[Float16, MutUnsafeAnyOrigin]
@@ -501,7 +502,7 @@ def _prefill_ar_copy(src: F16Ptr, dst: F16Ptr, count: Int) -> UInt32:
             dst.unsafe_bitcast[UInt8](),
             0,
         )
-    return DMAOps.submit_2d(
+    return DMAOps.submit_2d_unsafe(
         UInt32(0),
         src.unsafe_bitcast[UInt8](),
         dst.unsafe_bitcast[UInt8](),

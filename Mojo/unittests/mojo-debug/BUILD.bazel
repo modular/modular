@@ -55,3 +55,14 @@ modular_cc_test(
         "//Support:Globals.static",
     ],
 )
+
+# Runs lldb's Python tests, which Bazel skips when
+# --@llvm-project//lldb:enable_python=false. The plugin test fails if liblldb
+# doesn't export a symbol the plugin uses.
+test_suite(
+    name = "lldb_python",
+    tests = [
+        "@llvm-project//lldb:python_plugin_test",
+        "@llvm-project//lldb/unittests:PythonRuntimeSearchTests",
+    ],
+)

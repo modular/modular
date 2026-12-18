@@ -432,7 +432,7 @@ library must have docstrings (code comments that describe the API behavior).
 The LSP warns about missing or malformed docstrings, and you can generate a
 docstring based on the signature using an LSP Quick Fix:
 
-<img src="./images/doc-lint-quick-fix.png" width=350 />
+![](./images/doc-lint-quick-fix.png)
 
 To validate docstrings from the command line, see
 [API docstring validation](#api-docstring-validation). For the full set of

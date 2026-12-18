@@ -17,7 +17,7 @@ from std.sys import size_of
 
 from layout import TileTensor
 
-from .utils import DMAOps
+from qaic_max.dma import DMAOps
 
 
 @fieldwise_init
@@ -37,7 +37,7 @@ def _coalesce_axes[
     dst_tensor: TileTensor[_, origin=MutAnyOrigin, ...],
     src_tensor: TileTensor[_, origin=MutAnyOrigin, ...],
 ) -> _CoalescedAxes[Rank]:
-    """Fuse adjacent axes that are contiguous in both tensors."""
+    """Fuses adjacent axes that are contiguous in both tensors."""
     var dim = Array[Int, Rank](uninitialized=True)
     var src_stride = Array[Int, Rank](uninitialized=True)
     var dst_stride = Array[Int, Rank](uninitialized=True)
@@ -153,7 +153,7 @@ def copy(
     thread_id: UInt32,
     order: UInt32 = 0,
 ) -> UInt32:
-    """Copy an identically shaped and typed TileTensor via UDMA.
+    """Copies an identically shaped and typed TileTensor via UDMA.
 
     The supported directions are DDR to DDR, DDR to VTCM, and VTCM to DDR.
     The innermost dimension must be contiguous; outer dimensions may be padded
@@ -224,7 +224,7 @@ def copy_async(
     src_tensor: TileTensor[_, origin=MutAnyOrigin, ...],
     thread_id: UInt32,
 ) -> UInt32:
-    """Submit a copy that may overlap DMA work already in flight.
+    """Submits a copy that may overlap DMA work already in flight.
 
     The returned handle covers every descriptor generated for this logical
     copy. Call `wait` before consuming the destination.
@@ -238,7 +238,7 @@ def copy_sync(
     src_tensor: TileTensor[_, origin=MutAnyOrigin, ...],
     thread_id: UInt32,
 ) -> UInt32:
-    """Submit a copy ordered after all DMA work already in flight.
+    """Submits a copy ordered after all DMA work already in flight.
 
     The returned handle covers every descriptor generated for this logical
     copy. Call `wait` before consuming the destination.
@@ -248,5 +248,5 @@ def copy_sync(
 
 @inline(.always)
 def wait(handle: UInt32) -> UInt32:
-    """Wait for a handle returned by `copy`, `copy_async`, or `copy_sync`."""
+    """Waits for a handle returned by `copy`, `copy_async`, or `copy_sync`."""
     return DMAOps.wait(handle)

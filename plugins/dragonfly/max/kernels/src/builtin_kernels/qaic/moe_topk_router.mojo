@@ -42,23 +42,24 @@ from std.sys import simd_width_of, size_of
 from std.utils.numerics import FPUtils, inf, min_or_neg_inf, nan
 
 import extensibility
-from extensibility import Input, Output, Tensor, TileTensorable
+from extensibility import Input, Output, TileTensorable
 from qaic_max._qaic_target_info import default_qaic_accelerator
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
     num_hvx_threads,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ._device import DRAGONFLY
 from .declarative import LaunchConfig, _dim, _num_cores
 from .softmax.exp import exp_approx_fp32_accurate, rcp_approx_fp32
 from .softmax.reduce import reduce_add, reduce_max
 from .topk import _core_row_range, _topk_row
-from .utils import DMAOps, DRAGONFLY_NUM_CORES, monotone_key
+from .utils import DRAGONFLY_NUM_CORES, monotone_key
+from qaic_max.dma import DMAOps
 
 comptime _VF: Int = simd_width_of[
     DType.float32, target=default_qaic_accelerator()

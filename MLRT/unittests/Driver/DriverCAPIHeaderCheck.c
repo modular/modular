@@ -69,9 +69,6 @@ int M_DriverCAPIHeaderIsConsumableFromC(void) {
       M_DriverDeviceSynchronize;
   M_DriverStatus (*device_memory_info)(const M_DriverDevice *, uint64_t *,
                                        uint64_t *) = M_DriverDeviceMemoryInfo;
-  M_DriverStatus (*device_allocation_range)(const M_DriverDevice *,
-                                            const void *, void **, uint64_t *) =
-      M_DriverDeviceAllocationRange;
   M_DriverStatus (*device_allocator_memory_info)(const M_DriverDevice *,
                                                  uint64_t *, uint64_t *) =
       M_DriverDeviceAllocatorMemoryInfo;
@@ -178,6 +175,9 @@ int M_DriverCAPIHeaderIsConsumableFromC(void) {
       M_DriverBufferByteSize;
   M_DriverStatus (*buffer_is_host)(const M_DriverBuffer *, bool *) =
       M_DriverBufferIsHost;
+  M_DriverStatus (*buffer_bytes_to_allocation_end)(const M_DriverBuffer *,
+                                                   uint64_t, uint64_t *) =
+      M_DriverBufferBytesToAllocationEnd;
 
   // Host memory registration.
   M_DriverStatus (*memory_register)(const M_DriverDevice *, void *, uint64_t,
@@ -243,7 +243,6 @@ int M_DriverCAPIHeaderIsConsumableFromC(void) {
          device_pci_bus_id != NULL && device_uuid != NULL &&
          device_can_access != NULL && device_enable_peer_access != NULL &&
          device_synchronize != NULL && device_memory_info != NULL &&
-         device_allocation_range != NULL &&
          device_allocator_memory_info != NULL && device_get_attribute != NULL &&
          device_allocator_stats != NULL &&
          device_allocator_request_sizes != NULL &&
@@ -269,14 +268,14 @@ int M_DriverCAPIHeaderIsConsumableFromC(void) {
          buffer_allocate != NULL && buffer_from_pointer != NULL &&
          buffer_destroy != NULL && buffer_pointer != NULL &&
          buffer_byte_size != NULL && buffer_is_host != NULL &&
-         memory_register != NULL && mapping_destroy != NULL &&
-         mapping_destroy_sync != NULL && mapping_pointer != NULL &&
-         mapping_byte_size != NULL && host_region_create != NULL &&
-         host_region_destroy != NULL && host_region_chunk_count != NULL &&
-         host_region_chunk_address != NULL && host_region_chunk_bytes != NULL &&
-         copy_host_to_buffer != NULL && copy_buffer_to_host != NULL &&
-         copy_buffer_to_buffer != NULL && copy_buffer_peer != NULL &&
-         copy_buffer_peer_unordered != NULL && copy_buffer_batch != NULL &&
-         copy_host_to_buffer_batch != NULL &&
+         buffer_bytes_to_allocation_end != NULL && memory_register != NULL &&
+         mapping_destroy != NULL && mapping_destroy_sync != NULL &&
+         mapping_pointer != NULL && mapping_byte_size != NULL &&
+         host_region_create != NULL && host_region_destroy != NULL &&
+         host_region_chunk_count != NULL && host_region_chunk_address != NULL &&
+         host_region_chunk_bytes != NULL && copy_host_to_buffer != NULL &&
+         copy_buffer_to_host != NULL && copy_buffer_to_buffer != NULL &&
+         copy_buffer_peer != NULL && copy_buffer_peer_unordered != NULL &&
+         copy_buffer_batch != NULL && copy_host_to_buffer_batch != NULL &&
          copy_buffer_to_host_batch != NULL && fill_buffer != NULL;
 }

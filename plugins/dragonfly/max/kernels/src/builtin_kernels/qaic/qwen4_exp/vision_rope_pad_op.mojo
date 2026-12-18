@@ -25,19 +25,19 @@ from std.math import align_up
 
 from max.gpu.host import DeviceContext
 from qaic_max import NPUExecutionConfiguration
-from qaic_std.target import (
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_num_cores,
     npu_thread_idx,
 )
-from qaic_max.target import NPU_ALL_THREADS
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from .._device import DRAGONFLY
 from ..glm53.common import NUM_COMPUTE_THREADS
 from ..glm53.layer_common import F16Ptr
-from ..utils import DMAOps, DRAGONFLY_NUM_CORES
+from ..utils import DRAGONFLY_NUM_CORES
+from qaic_max.dma import DMAOps
 
 comptime _CORES: Int = DRAGONFLY_NUM_CORES
 comptime _VEC_W: Int = 64
@@ -72,7 +72,7 @@ def _scatter_heads(
 ):
     """One row's `heads` contiguous `head_dim` runs of `src` to `dst`'s
     `pad_w`-strided heads, and zeros into each head's pad."""
-    var data = DMAOps.submit_2d(
+    var data = DMAOps.submit_2d_unsafe(
         tid,
         src.unsafe_bitcast[UInt8](),
         dst.unsafe_bitcast[UInt8](),
@@ -84,7 +84,7 @@ def _scatter_heads(
         0,
     )
     if pad_w > head_dim:
-        var pad = DMAOps.submit_2d(
+        var pad = DMAOps.submit_2d_unsafe(
             tid,
             zeros.unsafe_bitcast[UInt8](),
             dst.unsafe_offset(head_dim).unsafe_bitcast[UInt8](),

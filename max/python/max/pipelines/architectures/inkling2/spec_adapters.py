@@ -59,6 +59,7 @@ from max.pipelines.speculative.driver import SequentialBatch
 from max.pipelines.speculative.ragged_token_merger import shape_to_scalar
 from max.pipelines.speculative.spec_adapters.target_adapter import (
     TargetAdapter,
+    always_takes_prefill_rows,
 )
 from max.pipelines.speculative.spec_target import Verified
 from max.tensor import Tensor
@@ -108,8 +109,15 @@ def _sample_next(sampler: DraftSampler) -> Callable[[Tensor, int], Tensor]:
     """
 
     def sample(step_logits: Tensor, position: int) -> Tensor:
-        picked = sampler.sample_next(TensorValue(step_logits), position)
-        return Tensor.from_graph_value(picked)
+        if not step_logits.is_distributed:
+            picked = sampler.sample_next(TensorValue(step_logits), position)
+            return Tensor.from_graph_value(picked)
+        # Every device holds the same logits. The sampler draws once, on the
+        # first device, where the step's other per-row inputs live, and the
+        # pick is replicated so every device drafts the same token.
+        first = step_logits.local_shards[0]
+        picked = sampler.sample_next(TensorValue(first), position)
+        return _replicate(Tensor.from_graph_value(picked), step_logits.mesh)
 
     return sample
 
@@ -338,6 +346,8 @@ ADAPTER = TargetAdapter(
     primary_kv=GLOBAL_ATTENTION,
     verify=verify,
     block_proposer=block_proposer,
+    verify_commits_long_rows=True,
+    verify_takes_prefill_rows=always_takes_prefill_rows,
     # The fused graph takes no in-thinking input.
     relaxed_thinking_acceptance=False,
 )

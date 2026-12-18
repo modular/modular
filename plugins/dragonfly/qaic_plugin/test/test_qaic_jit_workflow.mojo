@@ -25,7 +25,7 @@ Or via bazel on a QAIC machine:
 """
 
 from std.testing import TestSuite
-from common import print_separator, print_test_header
+from common import print_test_header
 
 from std.compile import compile_info
 from std.sys.info import _accelerator_arch
@@ -62,12 +62,12 @@ from qaic_max.host.qaic import (
     QAicDevice,
 )
 
-from qaic_std.target import npu_work_range
-
-from qaic_std.target import (
+from qaic_max.target import (
+    npu_work_range,
     AicJitEntryPointConfig,
     AicJitPointerArray,
 )
+
 
 # Buffer allocation constants
 comptime HVX_ALIGN: UInt32 = 128  # HVX alignment requirement
@@ -188,7 +188,7 @@ def scalar_multiply_kernel(
 
 
 def is_elf_binary(data: String) -> Bool:
-    """Check if data starts with ELF magic bytes (0x7F 'E' 'L' 'F')."""
+    """Checks if data starts with ELF magic bytes (0x7F 'E' 'L' 'F')."""
     if data.byte_length() < 4:
         return False
     return (
@@ -200,7 +200,7 @@ def is_elf_binary(data: String) -> Bool:
 
 
 def print_elf_info(data: String):
-    """Print basic info about ELF binary."""
+    """Prints basic info about ELF binary."""
     if not is_elf_binary(data):
         print("  Not an ELF binary")
         return
@@ -270,7 +270,7 @@ def run_compile_produces_elf() raises:
     print("Compiling vector_add_kernel with default_qaic_accelerator...")
     var elf = compile_info[
         vector_add_kernel,
-        emission_kind="object",
+        emission_kind=.object,
         target=default_qaic_accelerator(),
     ]()
 
@@ -292,7 +292,7 @@ def run_load_function_elf_detection() raises:
     print("Compiling and loading function...")
     var elf = compile_info[
         vector_add_kernel,
-        emission_kind="object",
+        emission_kind=.object,
         target=default_qaic_accelerator(),
     ]()
     var jit_func = qaic_load_jit_function(
@@ -371,7 +371,7 @@ def run_full_execution_workflow() raises:
     print("\n[Step 1] Compiling vector_add_kernel...")
     var elf = compile_info[
         vector_add_kernel,
-        emission_kind="object",
+        emission_kind=.object,
         target=default_qaic_accelerator(),
     ]()
     var jit_func = qaic_load_jit_function(
@@ -533,7 +533,7 @@ def run_scalar_multiply() raises:
     print("\n[Step 1] Compiling scalar_multiply_kernel...")
     var elf = compile_info[
         scalar_multiply_kernel,
-        emission_kind="object",
+        emission_kind=.object,
         target=default_qaic_accelerator(),
     ]()
     var jit_func = qaic_load_jit_function(

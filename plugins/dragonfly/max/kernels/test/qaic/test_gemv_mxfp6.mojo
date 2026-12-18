@@ -45,7 +45,7 @@ from builtin_kernels.qaic.matmul.adapter import (
     matmul,
 )
 from builtin_kernels.qaic.mxfp6 import pack_mxfp6_elements
-from qaic_std.qshim import INVALID_UDMA_HANDLE
+from qaic_max.qshim import INVALID_UDMA_HANDLE
 
 comptime NUM_CORES: Int = 16
 comptime TILE_ROWS: Int = 32

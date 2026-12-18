@@ -241,6 +241,10 @@ public:
   bool hostMemoryManagerSupported() const override {
     return device_.api() != Device::metalAPI;
   }
+  size_t maxChunkSize() const override {
+    ErrorOr<size_t> max = device_.maxSingleAllocationSize();
+    return max.isError() ? 0 : *max;
+  }
 
   int64_t configAsInt(StringRef key, int64_t defaultValue,
                       bool *isDefault) const override {

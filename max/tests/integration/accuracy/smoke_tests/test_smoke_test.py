@@ -203,6 +203,52 @@ def test_container_args_per_vendor(monkeypatch: MonkeyPatch) -> None:
         assert any(a.endswith("/root/.cache/huggingface/hub:ro") for a in cmd)
 
 
+def test_container_mounts_the_hub_cache_the_runner_names(
+    monkeypatch: MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
+    cmd, _ = smoke_test.get_server_cmd(
+        "vllm",
+        "meta-llama/Llama-3.2-1B-Instruct",
+        serve_image="vllm/vllm-openai-cpu:v0.35.0",
+        gpu_spec=("N/A", 0),
+    )
+    assert f"{tmp_path / 'hub'}:/root/.cache/huggingface/hub:ro" in cmd
+
+
+def test_a_host_without_gpus_serves_on_the_cpu(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
+    model = "meta-llama/Llama-3.2-1B-Instruct"
+    gpu_spec = ("N/A", 0)
+
+    max_cmd, _ = smoke_test.get_server_cmd("max", model, gpu_spec=gpu_spec)
+    assert max_cmd[max_cmd.index("--devices") + 1] == "cpu"
+    # MAX picks its own batch size on the host.
+    assert "--max-batch-size" not in max_cmd
+
+    for framework, image in (
+        ("vllm", "vllm/vllm-openai-cpu:v0.35.0"),
+        ("sglang", "lmsysorg/sglang:v1.0.0-xeon"),
+    ):
+        cmd, _ = smoke_test.get_server_cmd(
+            framework, model, serve_image=image, gpu_spec=gpu_spec
+        )
+        assert "nvidia.com/gpu=all" not in cmd, framework
+        assert "/dev/kfd" not in cmd, framework
+        assert "--ipc=host" not in cmd, framework
+        assert cmd[cmd.index("--shm-size") + 1] == "8g", framework
+    sglang_cmd, _ = smoke_test.get_server_cmd(
+        "sglang",
+        model,
+        serve_image="lmsysorg/sglang:v1.0.0-xeon",
+        gpu_spec=gpu_spec,
+    )
+    assert sglang_cmd[sglang_cmd.index("--device") + 1] == "cpu"
+
+
 def test_vllm_uses_tp_for_recipe_default_data_parallel_degree(
     monkeypatch: MonkeyPatch,
 ) -> None:

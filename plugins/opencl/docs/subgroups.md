@@ -103,7 +103,7 @@ it. Each of those is valid for an ordinary call.
 
 The generic `external_call` lowering marks neither the call nor the
 declaration, and `InferFunctionAttrs` marks only the Mojo callers. So
-`KGEN/lib/KGENToLLVM/Target/OpenCL/OpenCLLowering.cpp` keeps a set of
+`Mojo/lib/KGENToLLVM/Target/OpenCL/OpenCLLowering.cpp` keeps a set of
 collective builtins, `kConvergentBuiltins`, and lowers each call to one of them
 as convergent. The set holds the work-group barrier `_Z7barrierj` and
 `_Z19sub_group_broadcastjj`. Add every new collective builtin to that set.

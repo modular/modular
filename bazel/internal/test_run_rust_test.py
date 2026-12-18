@@ -27,7 +27,9 @@ TARGET = "//fixture:test"
 MARKUP = 'a < b && "c" > d'
 
 
-def run(tmp_path: Path, *args: str) -> tuple[int, ET.Element]:
+def run(
+    tmp_path: Path, *args: str, prefix: str = "", exclude_prefix: str = ""
+) -> tuple[int, ET.Element]:
     xml = tmp_path / "test.xml"
     result = subprocess.run(
         ["bash", RUNNER, *args],
@@ -36,6 +38,8 @@ def run(tmp_path: Path, *args: str) -> tuple[int, ET.Element]:
             "TEST_TARGET": TARGET,
             "TEST_TMPDIR": str(tmp_path),
             "XML_OUTPUT_FILE": str(xml),
+            "RUST_TEST_PER_PROCESS_PREFIX": prefix,
+            "RUST_TEST_PER_PROCESS_EXCLUDE_PREFIX": exclude_prefix,
         },
         capture_output=True,
     )
@@ -101,6 +105,30 @@ def test_per_process(tmp_path: Path) -> None:
     assert MARKUP in (cases["fails_with_markup"] or "")
     assert "raw  bytes" in (cases["aborts_after_invalid_utf8"] or "")
     assert suite_counts(root) == ("3", "2")
+
+
+def test_per_process_intersects_prefix_and_user_filter(tmp_path: Path) -> None:
+    # Both "passes" and "fails_with_markup" contain "s".
+    code, root = run(tmp_path, "--per-process", FIXTURE, "s", prefix="pass")
+    assert code == 0
+    assert failures_by_name(root) == {"passes": None}
+
+    code, root = run(
+        tmp_path, "--per-process", FIXTURE, "markup", prefix="pass"
+    )
+    assert code == 0
+    assert suite_counts(root) == ("0", "0")
+
+
+def test_per_process_keeps_exact_names_isolated(tmp_path: Path) -> None:
+    args = ("--per-process", FIXTURE, "passes", "fails_with_markup")
+    code, root = run(tmp_path, *args, prefix="pass")
+    assert code == 0
+    assert failures_by_name(root) == {"passes": None}
+
+    code, root = run(tmp_path, *args, "--exact", exclude_prefix="fails")
+    assert code == 0
+    assert failures_by_name(root) == {"passes": None}
 
 
 def test_per_process_listing_failure(tmp_path: Path) -> None:

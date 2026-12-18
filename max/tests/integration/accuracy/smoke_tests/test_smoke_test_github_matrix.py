@@ -126,3 +126,29 @@ def test_mach_models_run_only_on_mach() -> None:
     assert mach_only <= scheduled("mach-ci")
     for framework in ("max-ci", "vllm", "sglang"):
         assert not mach_only & scheduled(framework), framework
+
+
+def test_cpu_models_run_on_the_cpu_runner_alone() -> None:
+    """A CPU row runs on the CPU runner for every framework, and no GPU flag
+    schedules it."""
+
+    def scheduled(framework: str, *flags: str) -> list[dict[str, str]]:
+        result = CliRunner().invoke(
+            smoke_test_github_matrix.main,
+            ["--framework", framework, "--tier", "nightly", *flags],
+        )
+        assert result.exit_code == 0
+        return json.loads(result.output)["include"]
+
+    cpu_models = {
+        m
+        for m, tags in smoke_test_github_matrix.MODELS.items()
+        if "CPU" in tags and "NIGHTLY" in tags
+    }
+    assert cpu_models
+    for framework in ("max-ci", "mach-ci", "vllm", "sglang"):
+        jobs = scheduled(framework, "--run-on-cpu")
+        assert {job["model"] for job in jobs} == cpu_models, framework
+        assert {job["runs_on"] for job in jobs} == {"modrunner-m7i-xlarge"}
+        gpu_jobs = scheduled(framework, "--run-on-b200")
+        assert not cpu_models & {job["model"] for job in gpu_jobs}, framework

@@ -338,7 +338,7 @@ def main() raises:
         ).into_managed()
         var expert_scales_host = expert_scales_host_alloc.unsafe_ptr()
         var input_scales_host_alloc = alloc[Float32](
-            {length = num_active_experts}
+            {length = num_experts}
         ).into_managed()
         var input_scales_host = input_scales_host_alloc.unsafe_ptr()
 
@@ -354,7 +354,7 @@ def main() raises:
             expert_ids_host[i] = Int32(expert_ids_input[i])
         for i in range(num_experts):
             expert_scales_host[i] = 1.0 + Float32(i + 1) / Float32(num_experts)
-        for i in range(num_active_experts):
+        for i in range(num_experts):
             input_scales_host[i] = 1.0 + Float32(i + 1) * 0.01
 
         var a_offsets_dev = ctx.enqueue_create_buffer[.uint32](
@@ -367,9 +367,7 @@ def main() raises:
             num_active_experts
         )
         var expert_scales_dev = ctx.enqueue_create_buffer[.float32](num_experts)
-        var input_scales_dev = ctx.enqueue_create_buffer[.float32](
-            num_active_experts
-        )
+        var input_scales_dev = ctx.enqueue_create_buffer[.float32](num_experts)
 
         ctx.enqueue_copy(a_offsets_dev, a_offsets_host)
         ctx.enqueue_copy(a_scale_offsets_dev, a_scale_offsets_host)
@@ -423,7 +421,7 @@ def main() raises:
         ).as_unsafe_any_origin()
         var input_scales_tt = TileTensor(
             input_scales_dev,
-            row_major(_ri(num_active_experts)),
+            row_major(Idx[num_experts]),
         ).as_unsafe_any_origin()
 
         var c_bf16_tt = TileTensor(
@@ -682,6 +680,7 @@ def main() raises:
                 var a_offsets_immut = a_offsets_tt.as_imm()
                 var a_scale_offsets_immut = a_scale_offsets_tt.as_imm()
                 var input_scales_immut = input_scales_tt.as_imm()
+                var expert_ids_immut = expert_ids_tt.as_imm()
 
                 comptime swiglu_kernel = fused_silu_nvfp4_interleaved_kernel[
                     fp4_dtype,
@@ -693,6 +692,7 @@ def main() raises:
                     a_offsets_immut.LayoutType,
                     a_scale_offsets_immut.LayoutType,
                     input_scales_immut.LayoutType,
+                    expert_ids_immut.LayoutType,
                     hw_info.max_thread_block_size,
                     hw_info.sm_count,
                     OutputEngine=o_tt.Engine,
@@ -701,6 +701,7 @@ def main() raises:
                     RowOffsetsEngine=a_offsets_immut.Engine,
                     ScalesOffsetsEngine=a_scale_offsets_immut.Engine,
                     InputScalesEngine=input_scales_immut.Engine,
+                    ExpertIdsEngine=expert_ids_immut.Engine,
                 ]
                 if not matmul_only:
                     if disable_pdl:
@@ -711,6 +712,7 @@ def main() raises:
                             a_offsets_immut,
                             a_scale_offsets_immut,
                             input_scales_immut,
+                            expert_ids_immut,
                             grid_dim=hw_info.sm_count,
                             block_dim=hw_info.max_thread_block_size,
                         )
@@ -722,6 +724,7 @@ def main() raises:
                             a_offsets_immut,
                             a_scale_offsets_immut,
                             input_scales_immut,
+                            expert_ids_immut,
                             grid_dim=hw_info.sm_count,
                             block_dim=hw_info.max_thread_block_size,
                             attributes=pdl_launch_attributes(PDLLevel.ON),

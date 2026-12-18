@@ -1,0 +1,20 @@
+---
+description: Mach documentation style and maintenance rules
+globs:
+  - "max/mach/**/*.md"
+  - "max/mach/**/*.rs"
+  - "max/mach/**/*.py"
+related_docs:
+  - "max/mach/AGENTS.md"
+  - "docs/internal/MarkdownStyleGuide.md"
+  - "max/mach/docs/architecture.md"
+alwaysApply: false
+---
+
+# Mach documentation rules
+
+`max/mach/AGENTS.md` is the source of truth for working under `max/mach/` — build and
+test commands, the constraints CI enforces, the crate map, and the topic-doc
+index. Read its **Documentation** section before editing Mach code or docs; it
+carries the doc style rules and the checklist for which `max/mach/docs/` page a
+code change obliges you to update.

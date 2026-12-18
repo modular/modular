@@ -68,6 +68,8 @@ from qaic_max.host.qaic import (
     qaic_get_jit_device,
 )
 
+from qaic_max.target import npu_thread_idx
+
 comptime AR_HOST_PROBE: Bool = False
 """Print the host-side cost of every collective call, for either backend.
 
@@ -94,6 +96,7 @@ only which allreduce runs, so any TPOT difference it moves is the collective's
 and any it does not is elsewhere. Findings in HWB-534."""
 
 from ._device import DRAGONFLY
+from .declarative import LaunchConfig
 from .hal_collectives import hal_allreduce_sum
 from .qccl_comms import (
     _QCCL_MAX_RANKS,
@@ -106,12 +109,19 @@ from .qccl_comms import (
 )
 from .qshmem_allreduce import (
     QSHMEM_ALLREDUCE_2STAGE_MAX_ELEMS,
+    QSHMEM_ALLREDUCE_MAX_BYTES,
     QSHMEM_ALLREDUCE_MAX_ELEMS,
+    _AR_DATA_BUF_BYTES,
+    _AR_NUM_COMPUTE_THREADS,
+    _AR_SIGNAL_BUF_BYTES,
+    _AR_SIGNAL_LEVEL_WORDS,
+    _AR_TCM_BUF_BYTES,
     _ar2_chunk_elems,
     qshmem_2stage_slice,
     qshmem_allgather_2stage,
     qshmem_allreduce_1stage,
     qshmem_allreduce_2stage,
+    qshmem_allreduce_put_body,
     qshmem_reduce_scatter_2stage,
 )
 from .utils import memcopy
@@ -225,6 +235,183 @@ struct DistributedAllReduceSum:
         )
 
         allreduce_sum[dtype](in_ptrs, out_ptrs, counts, dev_ctxs_input)
+
+
+comptime DEVICE_ALLREDUCE_MAX_BYTES = Int(QSHMEM_ALLREDUCE_MAX_BYTES) // 2
+"""The largest payload `dragonfly.allreduce.sum` takes: half a DATA slot, since
+consecutive calls alternate between the slot's halves."""
+
+comptime _ALLREDUCE_SIGNAL_LEVEL = 0
+"""The SIGNAL half of a contiguous group (`_qshmem_signal_level(1)`), the one
+`dragonfly.allreduce.sum` uses."""
+
+
+def device_allreduce_check[
+    dtype: DType
+](count: Int, data_bytes: Int, signal_bytes: Int, tcm_bytes: Int) raises:
+    """Checks one `dragonfly.allreduce.sum` launch's payload and regions.
+
+    Args:
+        count: Elements in the payload.
+        data_bytes: Size of the DATA region passed in.
+        signal_bytes: Size of the SIGNAL region passed in.
+        tcm_bytes: Size of the TCM region passed in.
+
+    Raises:
+        If the payload is empty or over `DEVICE_ALLREDUCE_MAX_BYTES`, or a
+        region is smaller than the qshmem group's.
+    """
+    comptime name = "dragonfly.allreduce.sum"
+    if count <= 0:
+        raise Error(t"{name}: the payload is empty")
+    var nbytes = count * size_of[dtype]()
+    if nbytes > DEVICE_ALLREDUCE_MAX_BYTES:
+        raise Error(
+            t"{name}: a {nbytes}-byte payload is over the one-stage"
+            t" limit of {DEVICE_ALLREDUCE_MAX_BYTES} bytes"
+        )
+    if (
+        data_bytes < Int(_AR_DATA_BUF_BYTES)
+        or signal_bytes < Int(_AR_SIGNAL_BUF_BYTES)
+        or tcm_bytes < Int(_AR_TCM_BUF_BYTES)
+    ):
+        raise Error(
+            t"{name}: the DATA, SIGNAL and TCM regions must be the qshmem"
+            t" group's"
+        )
+
+
+def device_allreduce_sum_body[
+    dtype: DType
+](
+    input: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    output: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    data: Pointer[UInt8, MutUnsafeAnyOrigin],
+    signal: Pointer[UInt8, MutUnsafeAnyOrigin],
+    tcm: Pointer[UInt8, MutUnsafeAnyOrigin],
+    count: Int,
+):
+    """One rank's share of a one-stage qshmem all-reduce (sum), run on every
+    hardware thread of one core.
+
+    The body of `dragonfly.allreduce.sum`. The threads past the compute ones
+    return at once.
+
+    Args:
+        input: This rank's `count` elements.
+        output: Where the `count`-element sum goes.
+        data: This rank's DATA region of the qshmem group.
+        signal: This rank's SIGNAL region of the qshmem group.
+        tcm: This rank's TCM region of the qshmem group.
+        count: Elements in the payload, at most `DEVICE_ALLREDUCE_MAX_BYTES`
+            bytes' worth.
+    """
+    if Int(npu_thread_idx()) >= _AR_NUM_COMPUTE_THREADS:
+        return
+    # Every call runs the entry round: the op can't tell whether a peer's
+    # previous command was a device-to-device copy, after which a put that
+    # lands early faults the device.
+    qshmem_allreduce_put_body[dtype, entry_round=True](
+        input,
+        output,
+        data,
+        tcm,
+        signal.unsafe_bitcast[UInt32]().unsafe_offset(
+            _ALLREDUCE_SIGNAL_LEVEL * _AR_SIGNAL_LEVEL_WORDS
+        ),
+        UInt32(count * size_of[dtype]()),
+    )
+
+
+@extensibility.register("dragonfly.allreduce.sum", DRAGONFLY)
+struct DeviceAllReduceSum:
+    """One device's share of an all-reduce (sum), declarative, so a graph blob
+    can hold it instead of ending at it.
+
+    A model builds one of these per device in place of
+    `mo.distributed.allreduce.sum`, in the same order on every device. It
+    takes the device's input and its qshmem DATA, SIGNAL and TCM regions as
+    buffers, since a launch can only dereference memory passed as its own
+    buffer argument. The exchange is the qshmem protocol in
+    `qshmem_allreduce_put_body`, the one the fused Gemma4 layers run
+    in-kernel.
+
+    The regions must be the process-wide group's own, so this kernel shares
+    one call counter with the host 1-stage all-reduce. Every rank must make
+    the same kind of call at each position.
+
+    One stage only: the payload must be at most
+    `DEVICE_ALLREDUCE_MAX_BYTES`. A model picks this op only where the shape
+    is static and fits.
+    """
+
+    @staticmethod
+    def execute_configuration(
+        output: Some[Tensor],
+        input: Some[Tensor],
+        data: Some[Tensor],
+        signal: Some[Tensor],
+        tcm: Some[Tensor],
+    ) raises -> LaunchConfig:
+        """Returns a launch on core 0 only, as the fused layers' in-kernel
+        all-reduce runs.
+
+        Raises:
+            If `input` and `output` differ in size, or
+            `device_allreduce_check` rejects the launch.
+        """
+        var count = Int(output.shape().product())
+        if Int(input.shape().product()) != count:
+            raise Error(
+                "dragonfly.allreduce.sum: input and output sizes differ"
+            )
+        device_allreduce_check[type_of(output).dtype](
+            count,
+            Int(data.shape().product()),
+            Int(signal.shape().product()),
+            Int(tcm.shape().product()),
+        )
+        return LaunchConfig(num_cores=1)
+
+    @staticmethod
+    def execute_device(
+        output: Some[Output & TileTensorable],
+        input: Some[Input & TileTensorable],
+        data: Some[MutableInput & TileTensorable],
+        signal: Some[MutableInput & TileTensorable],
+        tcm: Some[MutableInput & TileTensorable],
+    ):
+        comptime dtype = type_of(output).dtype
+        comptime assert (
+            type_of(input).dtype == dtype
+        ), "dragonfly.allreduce.sum: input and output dtypes must match"
+        comptime assert (
+            dtype == .float16 or dtype == .bfloat16
+        ), "dragonfly.allreduce.sum: only float16 and bfloat16 are supported"
+
+        comptime T = Pointer[Scalar[dtype], MutUnsafeAnyOrigin]
+        comptime Bytes = Pointer[UInt8, MutUnsafeAnyOrigin]
+        device_allreduce_sum_body[dtype](
+            rebind[T](
+                input.to_tile_tensor()
+                .unsafe_ptr()
+                .unsafe_mut_cast[True]()
+                .as_unsafe_any_origin()
+            ),
+            rebind[T](
+                output.to_tile_tensor().unsafe_ptr().as_unsafe_any_origin()
+            ),
+            rebind[Bytes](
+                data.to_tile_tensor().unsafe_ptr().as_unsafe_any_origin()
+            ),
+            rebind[Bytes](
+                signal.to_tile_tensor().unsafe_ptr().as_unsafe_any_origin()
+            ),
+            rebind[Bytes](
+                tcm.to_tile_tensor().unsafe_ptr().as_unsafe_any_origin()
+            ),
+            Int(output.shape().product()),
+        )
 
 
 def _mesh_max_elems(num_devices: Int) -> Int:

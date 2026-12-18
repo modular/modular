@@ -116,10 +116,10 @@ def _emit[
     func: func_type,
     kernel: StaticString,
 ]() raises -> _Emissions:
-    var llvm = compile_info[func, emission_kind="llvm", target=_TARGET]()
-    var opt = compile_info[func, emission_kind="llvm-opt", target=_TARGET]()
-    var asm = compile_info[func, emission_kind="asm", target=_TARGET]()
-    var obj = compile_info[func, emission_kind="object", target=_TARGET]()
+    var llvm = compile_info[func, emission_kind=.llvm, target=_TARGET]()
+    var opt = compile_info[func, emission_kind=.llvm_opt, target=_TARGET]()
+    var asm = compile_info[func, emission_kind=.asm, target=_TARGET]()
+    var obj = compile_info[func, emission_kind=.object, target=_TARGET]()
 
     var bytes = obj.asm.as_bytes()
     assert_true(len(bytes) > 4, "empty SPIR-V object")

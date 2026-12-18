@@ -9,14 +9,12 @@ description: >
 ---
 
 {/*
-Compiler verified: 2026-12-14, Mojo 1.3.0.dev2026121017 (07012fe3)
-Last updated: 2026-12-14 (1.3 rewrite; closure and lambda material moved to
-their own pages)
+Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3)
+Last updated: 2026-12-15 (DOCS-3159: added Passing functions)
 
-VERIFIED: compiler probes p1_functions.py, p4_followups.py, p6.py, p7.py,
-p8_missing.py, p9.py, and the page-block harness blocks.py in
-~/here/studio-claude/fn-closures-lambdas/. Leads only: releases/v1.3.0.md,
-releases/v1.2.0.md.
+VERIFIED: compiler probes and a run of every code block on the build above;
+Mojo/docs/site/code/reference/function-declarations/tests.mojo.
+Leads only: Mojo/docs/site/releases/v1.3.0.md, Mojo/docs/site/releases/v1.2.0.md.
 */}
 
 A *function declaration* introduces a named, callable unit of code. It starts
@@ -465,6 +463,73 @@ Rules:
   that takes `mut value: Int` doesn't convert to `def(Int) thin -> None`,
   which expects `imm`.
 
+### Passing functions
+
+A function takes another function in one of four forms:
+
+{/* markdownlint-disable MD013 */}
+
+| Form                                   | What the callee gets                     | Accepts                                                  |
+|----------------------------------------|------------------------------------------|----------------------------------------------------------|
+| `step: Some[def(Int) -> Int]`          | A runtime argument of any matching type  | Functions, closures, and lambdas, capturing or not       |
+| `[F: def(Int) -> Int, //](step: F)`    | A runtime argument of type parameter `F` | Functions, closures, and lambdas, capturing or not       |
+| `step: def(Int) thin -> Int`           | A runtime function pointer               | Functions, and closures and lambdas that capture nothing |
+| `[step: def(Int) thin -> Int]`         | A compile-time function value            | Functions, and closures and lambdas that capture nothing |
+
+{/* markdownlint-enable MD013 */}
+
+```mojo
+def apply_any(step: Some[def(Int) -> Int], cents: Int) -> Int:
+    return step(cents)
+
+def apply_generic[F: def(Int) -> Int, //](step: F, cents: Int) -> Int:
+    return step(cents)
+
+def apply_pointer(step: def(Int) thin -> Int, cents: Int) -> Int:
+    return step(cents)
+
+def apply_fixed[step: def(Int) thin -> Int](cents: Int) -> Int:
+    return step(cents)
+
+def add_shipping(cents: Int) -> Int:
+    return cents + 499
+
+def main():
+    var coupon = 1000
+    def apply_coupon(cents: Int) {var coupon} -> Int:
+        return cents - coupon
+
+    print(apply_any(apply_coupon, 5000))                 # 4000
+    print(apply_generic(apply_coupon, 5000))             # 4000
+    print(apply_pointer(add_shipping, 5000))             # 5499
+    print(apply_fixed[add_shipping](5000))               # 5499
+    print(apply_fixed[lambda cents: cents + 250](5000))  # 5250
+```
+
+A function passed as a compile-time parameter must use the `thin` form. A
+non-`thin` function type acts as a trait: it constrains a type, and no value
+has it. In `apply_bound`, `step` is a type parameter. It accepts a type such
+as `type_of(add_shipping)`, and `step(cents)` is a call to that type's
+initializer, not to a function:
+
+```mojo
+def apply_bound[step: def(Int) -> Int](cents: Int) -> Int:
+    return step(cents)  # Error: initializer is missing its `move` argument
+
+def main():
+    print(apply_bound[add_shipping](5000))  # Error: a `thin` function isn't
+                                            # a `def(Int) -> Int` value
+```
+
+A capturing closure can't be a compile-time parameter, because its captures
+are runtime values. `apply_fixed[apply_coupon](5000)` is an error.
+
+A function stored in a `thin` variable passes only to the `thin` forms. With
+`var shipping: def(Int) thin -> Int = add_shipping`,
+`apply_pointer(shipping, 5000)` works, but `apply_any(shipping, 5000)` and
+`apply_generic(shipping, 5000)` are errors. Pass the function by name, or
+write the lambda inline, instead.
+
 ### Constrained function types
 
 A `thin` function type with its own parameters can carry `where` clauses after
@@ -634,6 +699,10 @@ lists.
 | Violated constraint              | A call whose parameters fail a `where` clause                                    |
 | `where` inside a list            | A `where` clause in a parameter or argument list                                 |
 | Trailing constraints need `thin` | A `where` clause on a non-`thin` function type                                   |
+| Missing `move` argument          | Calling a compile-time parameter declared with a non-`thin` function type        |
+| Function isn't parameter type    | Passing a function as a compile-time parameter declared with a non-`thin` type   |
+| Dynamic value in parameter list  | Passing a capturing closure as a compile-time parameter                          |
+| Can't convert `thin` value       | Passing a `thin` variable to a `Some[...]` argument or a bound type parameter    |
 | Can't convert function           | A function whose arguments, conventions, or effects don't match the type         |
 | `__init__` needs `out self`      | An initializer without an `out self` argument                                    |
 | Lifecycle method can't raise     | `raises` on a copy initializer, move initializer, or deinitializer               |

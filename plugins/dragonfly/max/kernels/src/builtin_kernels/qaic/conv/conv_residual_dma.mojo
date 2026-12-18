@@ -13,11 +13,11 @@
 """Residual and bias epilogue for the fused FP16 Conv2D kernel."""
 
 from qaic_max.sync import sync_threads
-from qaic_std.target import HVX_VECTOR_SIZE, num_hvx_threads
+from qaic_max.target import HVX_VECTOR_SIZE, num_hvx_threads
 from std.math import iota
 from std.sys import masked_load, masked_store
 
-from ..utils import DMAOps
+from qaic_max.dma import DMAOps
 from .conv_indices import Conv2DIndexMapper
 
 

@@ -70,10 +70,6 @@ static constexpr char kIsDeviceTypeConvertible[] =
 static constexpr char kIsImplicitlyEncodableTo[] =
     "_is_implicitly_encodable_to";
 static constexpr char kDeviceType[] = "device_type";
-
-static bool usesClosurePipeline(FnOp fn) {
-  return fn->getParentOfType<FnOp>() && !fn.isOptionalSymbol();
-}
 } // namespace
 
 static FnOp getFnOpNamed(TraitDeclOp traitDecl, StringRef name) {
@@ -365,32 +361,6 @@ static bool isByReferenceCapture(CaptureConvention c) {
   return false;
 }
 
-static FailureOr<ASTType> getDeviceType(ASTType hostType, ASTDecl &scope,
-                                        SharedState &shared);
-
-static FailureOr<Type>
-getReboundCaptureDeviceFieldType(ASTType captureStorageHostType,
-                                 ASTDecl &scopeDecl, SharedState &shared) {
-  FailureOr<ASTType> deviceCaptureType =
-      getDeviceType(captureStorageHostType, scopeDecl, shared);
-  if (failed(deviceCaptureType))
-    return failure();
-
-  ArrayRef<TypedAttr> captureBindings =
-      captureStorageHostType.getParamBindings();
-  if (captureBindings.empty())
-    return getCanonicalType(*deviceCaptureType);
-  ASTDecl *captureTypeDecl = captureStorageHostType.getDecl(shared);
-  assert(captureTypeDecl && "expected declared type for parametric capture");
-  auto *captureStructDecl = dyn_cast<StructASTDecl>(captureTypeDecl);
-  assert(captureStructDecl &&
-         !captureStructDecl->getOp().getInputParams().empty() &&
-         "expected parametric struct for rebound capture device field type");
-  ParameterEvaluator evaluator = shared.getParameterEvaluator(
-      captureStructDecl->getOp().getInputParams(), captureBindings);
-  return getCanonicalType(evaluator.getReboundType(*deviceCaptureType));
-}
-
 static FailureOr<LIT::StructType>
 createDeviceTypeStruct(SharedState &shared, ModuleASTDecl &moduleDecl,
                        StructASTDecl &storageStructDecl,
@@ -483,7 +453,7 @@ addClosureSelfArgToFunctionSignature(Type closureType, ArgConvention convention,
 
 static TraitType
 getTraitType(SharedState &shared,
-             SmallVector<ClosureEmitter::ClosureParent> &closureParents) {
+             ArrayRef<ClosureEmitter::ClosureParent> closureParents) {
   SmallVector<TraitSymbolAttr> symbols = llvm::map_to_vector(
       closureParents, [](const ClosureEmitter::ClosureParent &parent) {
         return parent.getSymbol();
@@ -1048,37 +1018,21 @@ static PromotedSignature buildPromotedSignature(
           std::move(newParams)};
 }
 
-ClosureEmitter::PromotedClosure ClosureEmitter::promoteClosure(
+void ClosureEmitter::moveIntoParent(
     DefASTDecl &nestedFnDecl, ArrayRef<ParamDeclAttr> prependedParams,
-    std::optional<PromotedClosureSelfArg> selfArg, OpASTDecl *targetParent) {
-  assert(nestedFnDecl.resolvedness == DeclResolvedness::body &&
-         "nested decl must be fully resolved to promote");
-  // Mark dead unparsed code as resolved to prevent resolution dependent on
-  // the old parent scope, which is about to change below.
-  for (auto &[_, children] : nestedFnDecl.getDeclsInScope()) {
-    for (ASTDecl *child : children) {
-      if (child->getParentDecl() == &nestedFnDecl &&
-          child->resolvedness == DeclResolvedness::unparsed)
-        child->resolvedness = DeclResolvedness::body;
-    }
-  }
+    std::optional<PromotedClosureSelfArg> selfArg, OpASTDecl &targetParent) {
   MLIRContext *ctx = shared.getContext();
   FnOp function = nestedFnDecl.getOp();
-  SMLoc loc = nestedFnDecl.getLoc();
-  if (!targetParent)
-    targetParent = nestedFnDecl.getNearestDeclOfType<FileModuleASTDecl>();
-  assert(targetParent && "expected a target parent for promotion");
-
   auto [promotedSignature, promotedFunctionType, selfRuntimeArgType,
         newParams] =
       buildPromotedSignature(shared, function.getFuncTypeGenerator(),
                              function.getParams(), prependedParams, selfArg);
 
-  OpBuilder builder = targetParent->getDeclEndBuilder();
+  OpBuilder builder = targetParent.getDeclEndBuilder();
   function->moveBefore(builder.getInsertionBlock(),
                        builder.getInsertionPoint());
   function.setSymName(
-      targetParent->mangleParamName(function.getSymName()->str()));
+      targetParent.mangleParamName(function.getSymName()->str()));
 
   // Update function attributes and body to reflect self argument addition.
   if (selfArg) {
@@ -1104,6 +1058,13 @@ ClosureEmitter::PromotedClosure ClosureEmitter::promoteClosure(
           varDecl->setArgNumber(varDecl->getArgNumber() + 1);
       }
     }
+
+    auto &selfDecl = shared.declResolver->addFullyResolvedDecl(
+        CValue(), StringAttr(), nestedFnDecl.getLoc(), &nestedFnDecl);
+    selfDecl.setArgOrParamNumber(0, /*newIsParameter=*/false);
+    SmallVector<ASTDecl *> argDecls{&selfDecl};
+    llvm::append_range(argDecls, nestedFnDecl.getArgDecls());
+    nestedFnDecl.setArgDecls(argDecls);
 
     if (ArrayAttr argAttrs = function.getFnArgAttrs();
         argAttrs && !argAttrs.empty()) {
@@ -1145,11 +1106,30 @@ ClosureEmitter::PromotedClosure ClosureEmitter::promoteClosure(
   function.setFunctionType(promotedFunctionType);
   if (!newParams.empty())
     function.setParamsAttr(ParamDeclArrayAttr::get(ctx, newParams));
-  // Transfer the linkage name to the promoted op: the mangled sym_name
-  // above overwrites the original name, so preserve it so it survives
-  // into elaboration.
-  if (auto linkageName = function.getLinkageNameAttr())
-    function.setLinkageNameAttr(linkageName);
+}
+
+ClosureEmitter::PromotedClosure ClosureEmitter::promoteClosure(
+    DefASTDecl &nestedFnDecl, ArrayRef<ParamDeclAttr> prependedParams,
+    std::optional<PromotedClosureSelfArg> selfArg, OpASTDecl *targetParent) {
+  assert(nestedFnDecl.resolvedness == DeclResolvedness::body &&
+         "nested decl must be fully resolved to promote");
+  // Mark dead unparsed code as resolved to prevent resolution dependent on
+  // the old parent scope, which is about to change below.
+  for (auto &[_, children] : nestedFnDecl.getDeclsInScope()) {
+    for (ASTDecl *child : children) {
+      if (child->getParentDecl() == &nestedFnDecl &&
+          child->resolvedness == DeclResolvedness::unparsed)
+        child->resolvedness = DeclResolvedness::body;
+    }
+  }
+  MLIRContext *ctx = shared.getContext();
+  FnOp function = nestedFnDecl.getOp();
+  SMLoc loc = nestedFnDecl.getLoc();
+  if (!targetParent)
+    targetParent = nestedFnDecl.getNearestDeclOfType<FileModuleASTDecl>();
+  assert(targetParent && "expected a target parent for promotion");
+
+  moveIntoParent(nestedFnDecl, prependedParams, selfArg, *targetParent);
   function.setNoDocRequired(true);
   function.setSynthetic(true);
   auto &decl = cast<DefASTDecl>(shared.declResolver->addFullyResolvedDecl(
@@ -1210,6 +1190,22 @@ static SymbolRefAttr getFullyResolvedSymbolRefUpTo(mlir::SymbolOpInterface op) {
   std::reverse(symbols.begin(), symbols.end());
   return SymbolRefAttr::get(symbols[0].getAttr(),
                             ArrayRef(symbols).drop_front());
+}
+
+/// Returns the flattened symbol path of `def` as if every closure storage
+/// method were still nested in its enclosing function, so that closure names
+/// do not depend on when their enclosing closure moves into its storage.
+static std::string getNestedSymbolPath(DefASTDecl &def) {
+  if (def.isClosureStorageMethod())
+    return def.getClosureNestedSymbolPath().str();
+  FnOp fn = def.getOp();
+  if (!fn->getParentOfType<FnOp>())
+    return getFlattenedSymbolName(getFullyResolvedSymbolRefUpTo<FileModuleOp>(
+        cast<mlir::SymbolOpInterface>(fn.getOperation())));
+  auto &enclosing = *def.getParentDecl()->getNearestDeclOfType<DefASTDecl>();
+  return (Twine(getNestedSymbolPath(enclosing)) +
+          "::" + cast<mlir::SymbolOpInterface>(fn.getOperation()).getName())
+      .str();
 }
 
 static void meetOriginMutability(DenseMap<StringAttr, bool> &originMutability,
@@ -1715,21 +1711,15 @@ DefASTDecl *ClosureEmitter::liftClosureIntoMethod(
   return promotedDecl;
 }
 
-ClosureEmitter::Closure ClosureEmitter::liftClosure(
-    ModuleASTDecl &moduleDecl, SMLoc smLoc,
-    SmallVector<ClosureParent> &closureParents, SymbolRefAttr parentSymbolRef,
-    SmallVector<StructDefFieldAttr> &&concreteFieldDecls,
-    SmallVector<Value> &&concreteFieldCaptures,
-    SmallVector<CaptureConvention> &&concreteFieldCaptureConventions,
-    SmallVector<ParamDeclAttr> &&concreteParams,
-    SmallVector<TypedAttr> &&concreteStructBindings, StringAttr name,
-    TypeConvention convention, SmallVector<Type> &&deviceCaptureFieldTypes,
-    bool capturesEncodable, DefASTDecl &nestedFnDecl) {
-  Location location = shared.translateLocation(smLoc);
+void ClosureEmitter::createClosureStorage(PendingClosure &closure,
+                                          ModuleASTDecl &moduleDecl,
+                                          SMLoc smLoc) {
   MLIRContext *ctx = shared.getContext();
-
-  SmallVector<Type> promotedDeviceCaptureFieldTypes =
-      std::move(deviceCaptureFieldTypes);
+  ArrayRef<ParamDeclAttr> concreteParams = closure.structParams;
+  ArrayRef<StructDefFieldAttr> concreteFieldDecls = closure.fieldDecls;
+  SymbolRefAttr parentSymbolRef = closure.parentSymbolRef;
+  StringAttr name = closure.name;
+  TypeConvention convention = closure.convention;
 
   SmallVector<TypedAttr> selfRefParamValues = llvm::map_to_vector(
       concreteParams, [](ParamDeclAttr declAttr) -> TypedAttr {
@@ -1744,8 +1734,9 @@ ClosureEmitter::Closure ClosureEmitter::liftClosure(
                                .concat(name.getValue())),
       paramNames, selfRefParamValues, concreteFieldDecls,
       BoolAttr::get(ctx, convention == TypeConvention::MemoryOnly));
-  KGEN::StructType kgenStructType = getMlirType(
-      ctx, structInstType, concreteParams, concreteStructBindings, convention);
+  KGEN::StructType kgenStructType =
+      getMlirType(ctx, structInstType, concreteParams,
+                  closure.structParamBindings, convention);
   SmallVector<Type> selfBoundFieldTypes = getConcreteStructFieldTypes(
       structInstType, concreteParams, selfRefParamValues);
 
@@ -1762,7 +1753,7 @@ ClosureEmitter::Closure ClosureEmitter::liftClosure(
       shared, moduleDecl, structName, concreteParams, smLoc,
       SmallVector<PassingKind>(concreteParams.size(), PassingKind::Inferred));
   structOp.setConvention(convention);
-  TraitType traitType = getTraitType(shared, closureParents);
+  TraitType traitType = getTraitType(shared, closure.parents);
   structOp.setCanonicalTrait(traitType);
   OpBuilder structBuilder(structOp.getRegion());
   structBuilder.setInsertionPointToStart(&structOp.getFields().front());
@@ -1771,12 +1762,28 @@ ClosureEmitter::Closure ClosureEmitter::liftClosure(
                       structDecl, structBuilder, *shared.declResolver);
   LIT::StructType closureStructType = structOp.bindAllReferences(
       &shared.getEvaluationContext(), selfRefParamValues);
-  PromotedClosureSelfArg selfArg{closureStructType, ArgConvention::ImmMem};
-  DefASTDecl *promotedCallDecl = liftClosureIntoMethod(
-      nestedFnDecl, structDecl, selfArg, concreteFieldDecls,
-      concreteFieldCaptures, concreteFieldCaptureConventions,
-      selfBoundFieldTypes, location);
-  FnOp promotedCallFunction = promotedCallDecl->getOp();
+  closure.structDecl = &structDecl;
+  closure.kgenStructType = kgenStructType;
+  closure.traitType = traitType;
+  closure.selfBoundFieldTypes = std::move(selfBoundFieldTypes);
+  closure.selfArg = {closureStructType, ArgConvention::ImmMem};
+}
+
+ClosureEmitter::Closure ClosureEmitter::finishClosureStorage(
+    const PendingClosure &closure, DefASTDecl &promotedCallDecl, SMLoc smLoc) {
+  Location location = shared.translateLocation(smLoc);
+  MLIRContext *ctx = shared.getContext();
+  StructASTDecl &structDecl = *closure.structDecl;
+  StructDeclOp structOp = structDecl.getOp();
+  ArrayRef<ClosureParent> closureParents = closure.parents;
+  ArrayRef<StructDefFieldAttr> concreteFieldDecls = closure.fieldDecls;
+  ArrayRef<CaptureConvention> concreteFieldCaptureConventions =
+      closure.captureConventions;
+  ArrayRef<Type> selfBoundFieldTypes = closure.selfBoundFieldTypes;
+  TypeConvention convention = closure.convention;
+  StringAttr name = closure.name;
+
+  FnOp promotedCallFunction = promotedCallDecl.getOp();
   StructEmitter structEmitter(structDecl);
   DenseMap<ClosureMethod, FnOp> methodImpls;
   methodImpls[ClosureMethod::CALL] = promotedCallFunction;
@@ -2023,18 +2030,18 @@ ClosureEmitter::Closure ClosureEmitter::liftClosure(
                                      structOp.getInputParams())))
     return {};
   LIT::StructType boundClosureStructType = structOp.bindAllReferences(
-      &shared.getEvaluationContext(), concreteStructBindings);
-  TypedAttr typeParamAttr =
-      TypeParamAttr::get(boundClosureStructType, kgenStructType, traitType);
-  if (capturesEncodable) {
+      &shared.getEvaluationContext(), closure.structParamBindings);
+  TypedAttr typeParamAttr = TypeParamAttr::get(
+      boundClosureStructType, closure.kgenStructType, closure.traitType);
+  if (closure.capturesEncodable) {
     unsigned numStorageFields = std::distance(structOp.getFieldDecls().begin(),
                                               structOp.getFieldDecls().end());
-    assert(promotedDeviceCaptureFieldTypes.size() == numStorageFields &&
+    assert(closure.deviceCaptureFieldTypes.size() == numStorageFields &&
            "device field types must match storage struct fields");
     addStorageConformanceToDevicePassable(
-        structDecl, promotedDeviceCaptureFieldTypes, name.getValue());
+        structDecl, closure.deviceCaptureFieldTypes, name.getValue());
   }
-  return Closure{&structDecl, promotedCallDecl, typeParamAttr};
+  return Closure{&structDecl, &promotedCallDecl, typeParamAttr};
 }
 
 static unsigned conventionRank(TypeConvention convention) {
@@ -2073,44 +2080,184 @@ static TypeConvention typeConventionOf(SharedState &shared,
   return TypeConvention::MemoryOnly;
 }
 
-static TypeConvention typeConventionOf(SharedState &shared, ParamType paramType,
-                                       const Capture &capture,
-                                       ASTDecl &nestedFnDecl) {
-  // The captured value's type may have been refined in the capturing scope,
-  // wrapping the parameter reference in a `DowncastAttr` that carries the
-  // additional trait bounds (see the by-copy refinement in addCaptureValue).
-  // Strip it to recover the underlying parameter reference.
-  auto paramRef =
-      dyn_cast<ParamDeclRefAttr>(DowncastAttr::strip(paramType.getParam()));
-  if (!paramRef) {
-    shared.emitError(nestedFnDecl.getLoc(),
-                     "cannot capture " + capture.getSpelling() +
-                         " because its type is not a parameter reference.");
-    return TypeConvention::Unspecified;
-  }
-
-  if (!sugarIsa<TraitType>(paramRef.getType())) {
-    shared.emitError(nestedFnDecl.getLoc(),
-                     "cannot capture " + capture.getSpelling() +
-                         " because its type constraint is not a trait.");
-    return TypeConvention::Unspecified;
-  }
-
-  return ASTType(paramType).getRegisterPassability(nestedFnDecl.getLoc(),
-                                                   shared);
-}
-
 Value ClosureEmitter::emitClosure(ModuleASTDecl &moduleDecl,
                                   DefASTDecl &nestedFnDecl,
                                   ArrayRef<Capture> captures, Location location,
                                   ClosureCopyability copyability,
                                   ArrayRef<ParamDeclRefAttr> paramCaptures) {
-  // (1) Lift the nested function into a storage struct and instantiate it.
+  FailureOr<PendingClosure> closure = createPendingClosure(
+      moduleDecl, nestedFnDecl, captures, location, copyability, paramCaptures);
+  if (failed(closure))
+    return {};
+  SMLoc smLoc = nestedFnDecl.getLoc();
+  DefASTDecl *promotedCallDecl = liftClosureIntoMethod(
+      nestedFnDecl, *closure->structDecl, closure->selfArg, closure->fieldDecls,
+      closure->captureValues, closure->captureConventions,
+      closure->selfBoundFieldTypes, shared.translateLocation(smLoc));
+  Closure liftedClosure =
+      finishClosureStorage(*closure, *promotedCallDecl, smLoc);
+  if (!liftedClosure.structDecl)
+    return {};
+  return emitClosureInstance(*closure);
+}
+
+FailureOr<ClosureEmitter::PendingClosure> ClosureEmitter::createPendingClosure(
+    ModuleASTDecl &moduleDecl, DefASTDecl &nestedFnDecl,
+    ArrayRef<Capture> captures, Location location,
+    ClosureCopyability copyability, ArrayRef<ParamDeclRefAttr> paramCaptures) {
   FnOp nestedFn = nestedFnDecl.getOp();
-  FnOp parent = nestedFn->getParentOfType<FnOp>();
-  assert(parent && "expected the function to be a nested function");
-  Block *closureInsertBlock = nestedFn->getBlock();
-  Operation *closureInsertBefore = nestedFn->getNextNode();
+  PendingClosure closure(*this, nestedFnDecl, location, nestedFn->getBlock(),
+                         nestedFn->getNextNode());
+  if (failed(computeClosureLayout(closure, nestedFnDecl, captures, copyability,
+                                  paramCaptures)))
+    return failure();
+  createClosureStorage(closure, moduleDecl, nestedFnDecl.getLoc());
+  return closure;
+}
+
+FailureOr<ClosureEmitter::PendingClosure> ClosureEmitter::beginClosure(
+    ModuleASTDecl &moduleDecl, DefASTDecl &nestedFnDecl,
+    ArrayRef<Capture> captures, Location location,
+    ClosureCopyability copyability, ArrayRef<ParamDeclRefAttr> paramCaptures) {
+  FailureOr<PendingClosure> closure = createPendingClosure(
+      moduleDecl, nestedFnDecl, captures, location, copyability, paramCaptures);
+  if (failed(closure))
+    return failure();
+  StringAttr nestedSymbolPath =
+      StringAttr::get(shared.getContext(), getNestedSymbolPath(nestedFnDecl));
+  moveIntoParent(nestedFnDecl, /*prependedParams=*/{}, closure->selfArg,
+                 *closure->structDecl);
+  closure->callDecl = &createCallDecl(nestedFnDecl, nestedSymbolPath);
+  return closure;
+}
+
+DefASTDecl &ClosureEmitter::createCallDecl(DefASTDecl &nestedFnDecl,
+                                           StringAttr nestedSymbolPath) {
+  FnOp function = nestedFnDecl.getOp();
+  function.setNoDocRequired(true);
+  function.setSynthetic(true);
+  auto &callDecl = cast<DefASTDecl>(shared.declResolver->addDecl(
+      function, nestedFnDecl.getLoc(), /*baseName=*/StringAttr(),
+      nestedFnDecl.getParentDecl(), LexerCursor(), LexerCursor(),
+      nestedFnDecl.getIndentation()));
+  callDecl.resolvedness = DeclResolvedness::signature;
+  callDecl.takeDecls(nestedFnDecl);
+  callDecl.setParamDecls(nestedFnDecl.getParamDecls());
+  callDecl.setArgDecls(nestedFnDecl.getArgDecls());
+  callDecl.setBodyDecorators(nestedFnDecl.getBodyDecorators());
+  callDecl.allowLegacyAnyOriginCaptures =
+      nestedFnDecl.allowLegacyAnyOriginCaptures;
+  callDecl.markClosureStorageMethod(nestedSymbolPath);
+  shared.moveCapturesToScope(nestedFnDecl, callDecl);
+  [[maybe_unused]] Operation *existing =
+      shared.declResolver->finalizeFuncSignature(function, callDecl);
+  assert(!existing && "unexpected redefinition of closure method");
+  return callDecl;
+}
+
+static CValue rebindCaptureValue(CValue original, Value replacement) {
+  if (original.getIfSRValue())
+    return SRValue(replacement);
+  if (original.getIfMRValue())
+    return MRValue(replacement);
+  if (original.getIfSBValue())
+    return SBValue(replacement);
+  if (original.getIfMBValue())
+    return MBValue(replacement);
+  if (original.getIfMBPValue())
+    return MBPValue(replacement);
+  if (original.getIfMLValue())
+    return MLValue(replacement);
+  llvm_unreachable("unexpected capture value kind");
+}
+
+void ClosureEmitter::PendingClosure::emitCaptureUnpacking(IREmitter &emitter) {
+  OpBuilder &builder = *emitter.builder;
+  Location loc = emitter.translateLocation(callDecl->getLoc());
+  Value selfValue = callDecl->getOp().getBody()->getArgument(0);
+  auto selfRefType = cast<RefType>(selfValue.getType());
+  for (auto [index, fieldDecl] : llvm::enumerate(fieldDecls)) {
+    StringAttr fieldName = fieldDecl.getName();
+    ArrayRef<ASTDecl *> captureDecls =
+        callDecl->lookupInCurrentScope(fieldName);
+    assert(captureDecls.size() == 1 && "expected one decl per capture");
+    auto &captureDecl = cast<IRASTDecl>(*captureDecls.front());
+    Type resultRefType = RefStructGEROp::getReboundFieldType(
+        selfRefType, fieldName, selfBoundFieldTypes[index]);
+    Value field = RefStructGEROp::create(builder, loc, resultRefType, fieldName,
+                                         selfValue)
+                      ->getResults()
+                      .front();
+    if (!sugarIsa<RefType>(captureValues[index].getType()) ||
+        isByReferenceCapture(captureConventions[index]))
+      field = RefLoadOp::create(builder, loc, field);
+    captureDecl.setValue(rebindCaptureValue(captureDecl.getIfIRValue(), field));
+  }
+}
+
+Value ClosureEmitter::PendingClosure::finish() {
+  SharedState &shared = emitter.shared;
+  FnOp nestedFn = callDecl->getOp();
+  SMLoc smLoc = callDecl->getLoc();
+
+  // TODO(MOCO-5662): Add fields while the body is parsed, for `{var}`.
+  assert(llvm::range_size(shared.getCaptureRangeInScope(*callDecl)) ==
+             captureValues.size() &&
+         "the body of an eagerly emitted closure added a capture");
+
+  // TODO(MOCO-5662): Add struct parameters for parameters that only the body
+  // uses.
+  ParameterCollector::Analysis collectorCache;
+  ParameterUseDefGraph graph(nestedFn.getBodyRegion());
+  graph.calculate(collectorCache);
+  SmallPtrSet<StringAttr, 8> knownParams;
+  for (ParamDeclAttr param : structParams)
+    knownParams.insert(param.getName());
+  for (ParamDeclAttr param : nestedFn.getParams())
+    knownParams.insert(param.getName());
+  for (ParamDeclRefAttr use : graph.usesFromAbove) {
+    if (knownParams.contains(use.getName()))
+      continue;
+    shared.emitError(smLoc, "a closure emitted with --emit-closure-struct "
+                            "cannot use parameter '")
+        << use.getName().getValue()
+        << "' of an enclosing scope from its body yet";
+    return {};
+  }
+
+  callDecl->parentDecl = structDecl;
+  Closure closure = emitter.finishClosureStorage(*this, *callDecl, smLoc);
+  if (!closure.structDecl)
+    return {};
+  return emitter.emitClosureInstance(*this);
+}
+
+Value ClosureEmitter::emitClosureInstance(const PendingClosure &closure) {
+  Location location = closure.location;
+  ImplicitLocOpBuilder builder(location, shared.getContext());
+  if (closure.insertBefore &&
+      closure.insertBefore->getBlock() == closure.insertBlock)
+    builder.setInsertionPoint(closure.insertBefore);
+  else
+    builder.setInsertionPointToEnd(closure.insertBlock);
+
+  // Instantiate the storage struct directly through its synthesized `__init__`,
+  // passing the captured values as the positional arguments.
+  VarDeclOp storageVar = emitInitializerCall(
+      *closure.nestedFnDecl.getParentDecl(), builder, location,
+      closure.structDecl->getOp(), closure.structParamBindings,
+      /*args=*/closure.constructorArgs, closure.name.getValue());
+  return MLValue(storageVar);
+}
+
+LogicalResult ClosureEmitter::computeClosureLayout(
+    PendingClosure &closure, DefASTDecl &nestedFnDecl,
+    ArrayRef<Capture> captures, ClosureCopyability copyability,
+    ArrayRef<ParamDeclRefAttr> paramCaptures) {
+  Location location = closure.location;
+  FnOp nestedFn = nestedFnDecl.getOp();
+  assert(nestedFn->getParentOfType<FnOp>() &&
+         "expected the function to be a nested function");
   ImplicitLocOpBuilder builder(location, shared.getContext());
   builder.setInsertionPoint(nestedFn);
   MLIRContext *ctx = builder.getContext();
@@ -2220,10 +2367,12 @@ Value ClosureEmitter::emitClosure(ModuleASTDecl &moduleDecl,
         shared.emitError(nestedFnDecl.getLoc(),
                          "cannot capture a value of trait type yet because "
                          "existentials are not implemented.");
-        return {};
-      } else if (auto paramType = sugarDynCast<ParamType>(mlirType)) {
-        updateCaptureConvention(
-            typeConventionOf(shared, paramType, capture, nestedFnDecl));
+        return failure();
+      } else if (sugarIsa<ParamType>(mlirType)) {
+        // A dependent type can get its bounds from an associated-type witness
+        // as well as from a direct parameter reference.
+        updateCaptureConvention(ASTType(mlirType).getRegisterPassability(
+            nestedFnDecl.getLoc(), shared));
       }
       break;
     }
@@ -2237,12 +2386,12 @@ Value ClosureEmitter::emitClosure(ModuleASTDecl &moduleDecl,
       if (isByReferenceCapture(captureConvention)) {
         allCapturesEncodable = false;
       } else {
-        FailureOr<Type> deviceFieldType = getReboundCaptureDeviceFieldType(
-            ASTType(mlirType), nestedFnDecl, shared);
+        FailureOr<ASTType> deviceFieldType =
+            getDeviceType(ASTType(mlirType), nestedFnDecl, shared);
         if (failed(deviceFieldType))
           allCapturesEncodable = false;
         else
-          deviceCaptureFieldTypes.push_back(*deviceFieldType);
+          deviceCaptureFieldTypes.push_back(getCanonicalType(*deviceFieldType));
       }
     }
   }
@@ -2272,7 +2421,7 @@ Value ClosureEmitter::emitClosure(ModuleASTDecl &moduleDecl,
   if (failed(outlineAndPromoteOrigins(shared, fieldDecls, allStructParams,
                                       structParamBindings, nestedFn,
                                       deviceCaptureFieldTypes, location)))
-    return {};
+    return failure();
 
   // Bind the closure signature after origin is promoted.
   SmallVector<ClosureParent> closureParents;
@@ -2294,38 +2443,22 @@ Value ClosureEmitter::emitClosure(ModuleASTDecl &moduleDecl,
   } else if (highestCaptureConvention == TypeConvention::RegisterPassable)
     closureParents.push_back(getRegisterPassableParent());
 
-  // Storage bindings passed to initializer call.
-  SmallVector<TypedAttr> storageParamBindings = structParamBindings;
-
-  Closure liftedClosure = liftClosure(
-      moduleDecl, nestedFnDecl.getLoc(), closureParents,
-      SymbolRefAttr::get(
-          ctx,
-          getFlattenedSymbolName(getFullyResolvedSymbolRefUpTo<FileModuleOp>(
-              cast<mlir::SymbolOpInterface>(parent.getOperation())))),
-      std::move(fieldDecls), std::move(captureValues),
-      std::move(captureConventions), std::move(allStructParams),
-      std::move(structParamBindings), fnName, highestCaptureConvention,
-      std::move(deviceCaptureFieldTypes), allCapturesEncodable, nestedFnDecl);
-  if (!liftedClosure.structDecl)
-    return {};
-
-  // The nested closure function is moved into the storage struct as a method.
-  // Emit closure materialization ops back in the original parent function body.
-  if (closureInsertBefore &&
-      closureInsertBefore->getBlock() == closureInsertBlock)
-    builder.setInsertionPoint(closureInsertBefore);
-  else
-    builder.setInsertionPointToEnd(closureInsertBlock);
-
-  // Instantiate the storage struct directly through its synthesized `__init__`,
-  // passing the captured values as the positional arguments.
-  StructDeclOp storageStructOp = liftedClosure.structDecl->getOp();
-  VarDeclOp storageVar = emitInitializerCall(
-      *nestedFnDecl.getParentDecl(), builder, location, storageStructOp,
-      storageParamBindings, /*args=*/constructorArgs, fnName.getValue());
-
-  return MLValue(storageVar);
+  closure.captureValues = std::move(captureValues);
+  closure.constructorArgs = std::move(constructorArgs);
+  closure.captureConventions = std::move(captureConventions);
+  closure.fieldDecls = std::move(fieldDecls);
+  closure.structParams = std::move(allStructParams);
+  closure.structParamBindings = std::move(structParamBindings);
+  closure.deviceCaptureFieldTypes = std::move(deviceCaptureFieldTypes);
+  closure.capturesEncodable = allCapturesEncodable;
+  closure.convention = highestCaptureConvention;
+  closure.parents = std::move(closureParents);
+  closure.parentSymbolRef = SymbolRefAttr::get(
+      ctx,
+      getNestedSymbolPath(
+          *nestedFnDecl.getParentDecl()->getNearestDeclOfType<DefASTDecl>()));
+  closure.name = fnName;
+  return success();
 }
 
 static CValue ASTDeclToCValue(ASTDecl *decl, OpBuilder &builder, Location loc) {
@@ -2415,7 +2548,7 @@ ASTDecl *ClosureEmitter::addCaptureValue(DefASTDecl &closure, SMLoc location,
   auto &parentDef = *fnParentDecl;
   auto parentFn = parentDef.getOp();
   ASTDecl *result = nullptr;
-  if (usesClosurePipeline(parentFn)) {
+  if (usesClosurePipeline(parentDef)) {
     auto localMaybe = findCapture(shared, name, location,
                                   *closure.getParentDecl(), fnParentDecl);
     if (failed(localMaybe))

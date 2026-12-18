@@ -1,0 +1,43 @@
+--- a/rs/extensions.bzl	2026-11-11 09:00:06
++++ b/rs/extensions.bzl	2026-11-11 09:00:06
+@@ -113,7 +113,31 @@
+         content += mctx.read(annotation.additive_build_file)
+     content += annotation.additive_build_file_content
+     return content
++
++def _path_package_workspace(mctx, package_dir):
++    """The parsed workspace Cargo.toml a path package inherits from, as cargo finds it.
++
++    A path dependency outside the hub's workspace can belong to a workspace of
++    its own, and inherit `version`, dependencies or lints from it; cargo reads
++    that workspace's manifest, the nearest one above the package, and so must
++    this.
++    """
++    current = package_dir
++    for _ in range(64):
++        parent = paths.dirname(current)
++        if not parent or parent == current:
++            break
++        current = parent
++        candidate = mctx.path(paths.join(current, "Cargo.toml"))
++        if not candidate.exists:
++            continue
++        candidate_json = run_toml2json(mctx, str(candidate))
++        if "workspace" in candidate_json:
++            mctx.watch(candidate)
++            return candidate_json
++    return {}
+ 
++
+ def _generate_hub_and_spokes(
+         mctx,
+         hub_name,
+@@ -242,7 +266,7 @@
+             mctx.watch(mctx.path(cargo_toml_path))
+             annotation = annotation_for(annotations, name, package["version"], hub_name)
+             cargo_toml_json = run_toml2json(mctx, cargo_toml_path)
+-            fact = cargo_toml_fact(cargo_toml_json, {})
++            fact = cargo_toml_fact(cargo_toml_json, _path_package_workspace(mctx, package["local_path"]))
+ 
+             package["strip_prefix"] = fact.get("strip_prefix", "")
+         elif source.startswith("git+"):

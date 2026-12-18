@@ -629,9 +629,11 @@ def testConditionalMut(cond: __mlir_type.`!kgen.scalar<bool>`):
 # address space.
 def bad_addr_space[
     addr_space: AddressSpace
-](ptr: Pointer[MemExample, address_space=addr_space, ...]):
+](ptr: Pointer[mut=True, MemExample, address_space=addr_space, ...]):
     # expected-error @+1 {{cannot destroy value in non-default address space}}
-    _ = __get_address_as_owned_value(ptr._get_kgen_pointer())
+    _ = __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<take_ownership>`
+    ](ptr._mlir_value)
 
 
 # Returning a reference to the caller's stack.
@@ -973,3 +975,17 @@ def use_only_before_noreturn(n: Int, flag: Bool):
     if flag:
         use(v)
         abort()
+
+
+def make_string_for_emplacement() raises -> String:
+    return "value"
+
+
+def emplacement_requires_live_pointee_on_error(
+    p: Pointer[String, MutUntrackedOrigin],
+) raises:
+    # expected-note @below {{'(reference value)' declared here}}
+    __unsafe_assume_referent_lifetime[
+        __mlir_attr.`#lit.referent_lifetime_mode<initialize>`
+        # expected-error @below {{use of uninitialized value '(reference value)'}}
+    ](p._mlir_value) = make_string_for_emplacement()

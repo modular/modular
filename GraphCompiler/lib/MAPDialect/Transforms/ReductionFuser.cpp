@@ -151,6 +151,27 @@ bool isPlainForeach(IterElementwiseOp op) {
   return op.getNumResults() == 1 && !op.getInputChain() && !op.getOutputChain();
 }
 
+// Whether a load in `op` reads through a view stacked on a reshape, as in
+// `load %y[broadcast(reshape(%i))]`. `LoopInvariantViewMotion` can't hoist
+// that reshape (a reshape needs a contiguous source), and a rowwise kernel's
+// first fold must read at its own element index.
+bool stacksViewOnReshape(IterElementwiseOp op) {
+  return op.getBody()
+      .walk([](LoadOp load) {
+        Value index = load.getIndex();
+        bool closestToLoad = true;
+        while (auto transform =
+                   index.getDefiningOp<IndexTransformOpInterface>()) {
+          if (!closestToLoad && isa<ReshapeIndexOp>(*transform))
+            return WalkResult::interrupt();
+          closestToLoad = false;
+          index = transform.getIndex();
+        }
+        return WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
 bool sameDevice(Operation *a, Operation *b) {
   return MO::getDeviceOrDefault(cast<MO::MOHasDeviceInterface>(a)) ==
          MO::getDeviceOrDefault(cast<MO::MOHasDeviceInterface>(b));
@@ -195,11 +216,27 @@ bool readsOnceThroughReshape(BlockArgument arg) {
   return index == phase.getIndexArg();
 }
 
+// Whether a load of `arg` reads through both a reshape and a broadcast, as in
+// `load %e[reshape(broadcast(%i))]`. A producer fused there runs once per
+// broadcast copy.
+bool broadcastsThroughReshape(BlockArgument arg) {
+  return llvm::any_of(arg.getUsers(), [](Operation *user) {
+    bool reshape = false, broadcast = false;
+    Value index = cast<LoadOp>(user).getIndex();
+    while (auto transform = index.getDefiningOp<IndexTransformOpInterface>()) {
+      reshape |= isa<ReshapeIndexOp>(*transform);
+      broadcast |= isa<BroadcastIndexOp>(*transform);
+      index = transform.getIndex();
+    }
+    return reshape && broadcast;
+  });
+}
+
 // TODO(GEX-3348): a producer other kernels also read stays materialized;
 // duplicate it once shared reduction inputs are common.
 bool canFuseProducer(IterRowwiseOp dst, IterElementwiseOp src) {
   if (!isPlainForeach(src) || src->getBlock() != dst->getBlock() ||
-      !sameDevice(src, dst))
+      !sameDevice(src, dst) || stacksViewOnReshape(src))
     return false;
   Value result = src.getResult(0);
   if (!llvm::all_of(result.getUsers(),
@@ -211,10 +248,11 @@ bool canFuseProducer(IterRowwiseOp dst, IterElementwiseOp src) {
       continue;
     // Fusion must not repeat the producer's computation or move an
     // index transform across the reshape.
-    if (crossesFusionBarrier(arg))
+    if (crossesFusionBarrier(src, arg))
       return result.hasOneUse() && !isViewForeach(src) &&
              readsOnceThroughReshape(arg);
-    if (!llvm::all_of(arg.getUsers(), llvm::IsaPred<LoadOp>))
+    if (!llvm::all_of(arg.getUsers(), llvm::IsaPred<LoadOp>) ||
+        broadcastsThroughReshape(arg))
       return false;
   }
   // A concat select fuses only into a phase reading it at the phase's own

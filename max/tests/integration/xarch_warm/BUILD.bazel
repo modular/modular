@@ -100,6 +100,7 @@ modular_py_library(
     deps = [
         "//max/python/max/driver",
         "//max/python/max/engine",
+        "//max/python/max/support:host_cpu",
     ],
 )
 

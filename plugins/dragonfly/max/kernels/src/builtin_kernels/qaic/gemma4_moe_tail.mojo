@@ -54,20 +54,23 @@ from std.utils import StaticTuple
 
 from qaic_max import NPUExecutionConfiguration
 
-from qaic_std.sync import sync_hvx_threads
-from qaic_max.sync import sync_threads
-from qaic_std.target import (
+from qaic_max.sync import (
+    sync_hvx_threads,
+    sync_threads,
+)
+from qaic_max.target import (
     HVX_VECTOR_SIZE,
     npu_core_idx,
     npu_thread_idx,
 )
-from qaic_std.vtcm import VTCMAllocator
+from qaic_max.vtcm import VTCMAllocator
 
 from ._device import DRAGONFLY
 from .declarative import LaunchConfig, _num_cores, _rows_and_length
 from .rms_norm import DMA_THREAD, NUM_COMPUTE_THREADS, RMSNorm2Pass
 from .topk import _core_row_range
-from .utils import DMAOps, DRAGONFLY_NUM_CORES
+from .utils import DRAGONFLY_NUM_CORES
+from qaic_max.dma import DMAOps
 
 
 @inline(.always)
@@ -419,7 +422,7 @@ def gemma4_moe_tail_kernel[
         var tile_bytes = UInt32(tile_rows * row_bytes)
 
         if thread_id == DMA_THREAD:
-            var h_mlp = DMAOps.submit_2d(
+            var h_mlp = DMAOps.submit_2d_unsafe(
                 thread_id,
                 mlp.unsafe_offset(tile_start * in_row_stride).unsafe_bitcast[
                     UInt8
@@ -432,7 +435,7 @@ def gemma4_moe_tail_kernel[
                 True,
                 0,
             )
-            var h_moe = DMAOps.submit_2d(
+            var h_moe = DMAOps.submit_2d_unsafe(
                 thread_id,
                 moe.unsafe_offset(tile_start * in_row_stride).unsafe_bitcast[
                     UInt8
