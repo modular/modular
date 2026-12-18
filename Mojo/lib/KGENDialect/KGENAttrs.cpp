@@ -6167,8 +6167,11 @@ SIMDAttr SIMDAttr::getZeroValue(SIMDType type) {
 
 /// Create a bool scalar value
 SIMDAttr SIMDAttr::getScalarBool(MLIRContext *ctx, bool value) {
-  return SIMDAttr::get(DTypeValue(value, KGENDType::kBool),
-                       SIMDType::get(ctx, 1, KGENDType::kBool));
+  return SIMDAttr::get(ctx, DTypeValue(value, KGENDType::kBool));
+}
+
+SIMDAttr SIMDAttr::getScalarIndex(MLIRContext *ctx, int64_t value) {
+  return SIMDAttr::get(ctx, DTypeValue(value, KGENDType::index));
 }
 
 bool SIMDAttr::getAsBool() const {

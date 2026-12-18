@@ -2073,11 +2073,8 @@ CValue IREmitter::emitInt(ASTExprAnd<AnyValue> indexValue, ExprDest &dest) {
   if (PValue pval = simdValue.getIfPValue()) {
     if (auto intAttr = dyn_cast<IntegerAttr>(pval.get())) {
       if (intAttr.getType().isIndex()) {
-        MLIRContext *ctx = getContext();
-        simdValue = PValue{SIMDAttr::get(
-            DTypeValue(intAttr.getInt(), KGENDType::index),
-            SIMDType::get(
-                /*size=*/1, DTypeConstantAttr::get(ctx, KGENDType::index)))};
+        simdValue =
+            PValue{SIMDAttr::getScalarIndex(getContext(), intAttr.getInt())};
       }
     }
   }

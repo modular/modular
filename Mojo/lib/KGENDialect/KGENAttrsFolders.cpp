@@ -693,8 +693,8 @@ FailureOr<TypedAttr> GetNumAnnotationsAttr::evaluateWithContext(
   if (failed(annotationsOr))
     return failure();
 
-  return TypedAttr(SIMDAttr::get(
-      annotationsOr->size(), SIMDType::get(getContext(), 1, KGENDType::index)));
+  return TypedAttr(
+      SIMDAttr::getScalarIndex(getContext(), annotationsOr->size()));
 }
 
 FailureOr<TypedAttr> StructFieldNamesAttr::evaluateWithContext(

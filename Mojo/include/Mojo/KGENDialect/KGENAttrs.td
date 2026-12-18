@@ -3646,9 +3646,15 @@ def KGEN_SIMDAttr : KGEN_ExprAttr<"SIMD", "simd"> {
                                         "SIMDType":$type), [{
       return get(ArrayRef(value), type);
     }]>,
-    AttrBuilderWithInferredContext<(ins "uint64_t":$intVal, "SIMDType":$type)>
+    AttrBuilderWithInferredContext<(ins "uint64_t":$intVal, "SIMDType":$type)>,
+    // Builds a SIMD of `values.size()` elements with the dtype of the values.
+    AttrBuilder<(ins "ArrayRef<DTypeValue>":$values), [{
+      assert(!values.empty() && "a SIMD attribute needs at least one value");
+      return get($_ctxt, values,
+                 SIMDType::get($_ctxt, values.size(),
+                               values.front().getDType()));
+    }]>
   ];
-
 
   let extraClassDeclaration = [{
     /// Create a "zero" value initialized to 0, 0.0, false, etc.  NOTE: This can
@@ -3658,6 +3664,9 @@ def KGEN_SIMDAttr : KGEN_ExprAttr<"SIMD", "simd"> {
 
     /// Create a bool scalar simd attr.
     static SIMDAttr getScalarBool(MLIRContext *ctx, bool value);
+
+    /// Create an index scalar simd attr.
+    static SIMDAttr getScalarIndex(MLIRContext *ctx, int64_t value);
 
     /// Returns true/false for the simd literal. It *asserts* the simd value has
     /// a scalar<bool> type.
