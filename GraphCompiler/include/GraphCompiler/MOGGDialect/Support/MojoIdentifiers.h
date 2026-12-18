@@ -303,6 +303,8 @@ constexpr MojoStaticValue kFnMoggSliceViewAlignment =
     "builtin_primitives.primitives.mogg_slice_view_alignment";
 constexpr MojoStaticValue kFnShapeFuncResult =
     "builtin_primitives.primitives.shape_func_result";
+constexpr MojoStaticValue kFnMgpEmptyBuffer =
+    "builtin_primitives.primitives.mgp_empty_buffer";
 constexpr MojoStaticValue kFnUnpackBufferRef =
     "builtin_primitives.primitives.unpack_buffer_ref";
 constexpr MojoStaticValue kFnUnpackDeviceCtx =
@@ -386,8 +388,6 @@ constexpr MojoStaticValue kComptimeMutAnyOrigin = "MutAnyOrigin";
 constexpr MojoStaticValue kComptimeMutUntrackedOrigin = "MutUntrackedOrigin";
 constexpr MojoStaticValue kComptimeNone = "None";
 constexpr MojoStaticValue kComptimeOptionalErrorEmpty = "Optional[Error]()";
-constexpr MojoStaticValue kComptimeMutByteBuffer =
-    "builtin_primitives.primitives.MutByteBuffer";
 constexpr MojoStaticValue kStructOwnedByteBuffer =
     "builtin_primitives.primitives.OwnedByteBuffer";
 constexpr MojoStaticValue kStructOwnedTensor =
@@ -517,23 +517,12 @@ constexpr MojoStaticValue kFusedOutputTensor = "FusedOutputTensor";
 // Wrapper classes for high-traffic Mojo types
 //===----------------------------------------------------------------------===//
 //
-// Thin typed accessors over a `MojoValue` (e.g. `mts.unsafePtr()` instead of
+// Thin typed accessors over a `MojoValue` (e.g. `buffer.unsafePtr()` instead of
 // `value.get("unsafe_ptr")()`), so a Mojo rename is a one-line edit.
 //
 //===----------------------------------------------------------------------===//
 
-class ManagedTensorSliceRef {
-public:
-  explicit ManagedTensorSliceRef(MojoValue v) : value(std::move(v)) {}
-
-  static constexpr MojoStaticValue kUnsafePtr = "unsafe_ptr";
-
-  MojoValue unsafePtr() const { return value.get(kUnsafePtr)(); }
-
-  MojoValue value;
-};
-
-/// What `!mgp.buffer` lowers to: a `MutByteBuffer` view plus an
+/// What `!mgp.buffer` lowers to: a byte `TileTensor` view plus an
 /// `AnyAsyncValueRef` storage handle. Unwrap `.view` before passing to a
 /// kernel stub or register-passable container.
 class OwnedByteBufferRef {
@@ -551,7 +540,7 @@ public:
   MojoValue value;
 };
 
-/// What `!mgp.tensor` lowers to: a `DynamicTensor` view plus a storage
+/// What `!mgp.tensor` lowers to: a typed `TileTensor` view plus a storage
 /// handle. Unwrap `.tensor` before passing to a kernel stub.
 class OwnedTensorRef {
 public:

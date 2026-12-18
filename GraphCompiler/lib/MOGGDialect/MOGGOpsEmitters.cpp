@@ -3377,7 +3377,7 @@ LogicalResult AsyncPackOp::emitMojo(EmitMojoState &state) {
 /// The data pointer of an `!mgp.buffer` value as an untyped Mojo pointer.
 static MojoValue bufferDataPointer(EmitMojoState &state, Value buffer) {
   return OpaquePointerRef(
-             ManagedTensorSliceRef(state.getMojoValueFor(buffer)).unsafePtr())
+             OwnedByteBufferRef(state.getMojoValueFor(buffer)).unsafePtr())
       .bitcast(kComptimeDTypeNoneType)();
 }
 
@@ -3475,10 +3475,10 @@ LogicalResult TensorArgInitOp::emitMojo(EmitMojoState &state) {
     MojoValue alignmentParam(
         static_cast<uint64_t>(M::Driver::getPreferredAlignment(
             MO::getDeviceOrDefaultAny(tensorTy).getLabel().str())));
-    MojoValue ptr = OpaquePointerRef(ManagedTensorSliceRef(
-                                         state.getMojoValueFor(getBuffer()))
-                                         .unsafePtr())
-                        .bitcast(kComptimeDTypeNoneType)();
+    MojoValue ptr =
+        OpaquePointerRef(
+            OwnedByteBufferRef(state.getMojoValueFor(getBuffer())).unsafePtr())
+            .bitcast(kComptimeDTypeNoneType)();
     state.setMojoValueFor(getResult(),
                           emitShapeTensorArg(state, dTypeParam, layoutType,
                                              alignmentParam, dataVisible, ptr,
@@ -3489,7 +3489,7 @@ LogicalResult TensorArgInitOp::emitMojo(EmitMojoState &state) {
   // Region→stub boundary: emit minimal buffer capture (pointer + layout).
   state.declare(kTensorBufferCaptureDefinitions);
   MojoValue rawUnsafePtr =
-      ManagedTensorSliceRef(state.getMojoValueFor(getBuffer())).unsafePtr();
+      OwnedByteBufferRef(state.getMojoValueFor(getBuffer())).unsafePtr();
   MojoValue ptr = state.file->var(
       llvm::formatv("{0}.unsafe_bitcast[Scalar[{1}]]().unsafe_mut_cast[True]()"
                     ".unsafe_origin_cast[MutUntrackedOrigin]()",
@@ -3756,14 +3756,7 @@ LogicalResult CallElementwiseOp::emitMojo(EmitMojoState &state) {
 //===----------------------------------------------------------------------===//
 
 LogicalResult EmptyBufferOp::emitMojo(EmitMojoState &state) {
-  // Represent the empty buffer with a dangling pointer.
-  MojoValue danglingPointer =
-      kStructPointer[{scalarOfDType(kStructDType.get(kEnumDTypeInt8)),
-                      kComptimeMutAnyOrigin}]
-          .get(OpaquePointerRef::kUnsafeDangling)();
-  MojoValue zeroShape = kStructIndexList["1"]({"0"});
-  state.setMojoValueFor(getResult(), state.file->var(kComptimeMutByteBuffer(
-                                         {danglingPointer, zeroShape})));
+  state.setMojoValueFor(getResult(), state.file->var(kFnMgpEmptyBuffer({})));
   return success();
 }
 

@@ -77,7 +77,6 @@ from nn.slice import slice_as_view
 from layout.layout import Layout
 from extensibility import register_internal
 from extensibility import (
-    DynamicTensor,
     _shape_types_compatible,
     get_kernel_simd_width,
     simd_load_from_tile,
@@ -96,7 +95,46 @@ from max._plugin import CurrentMaxPlugin, MaxPluginForTarget
 
 from .buffer_plan import BufferPlanState
 
-comptime MutByteBuffer = DynamicTensor[.int8, 1]
+comptime _DynamicLayout[rank: Int] = Layout[
+    shape_types=TypeList.Splat[Trait=CoordLike, count=rank, T=Int](),
+    stride_types=TypeList.Splat[Trait=CoordLike, count=rank, T=Int](),
+]
+comptime _DynamicTile[dtype: DType, rank: Int] = TileTensor[
+    dtype, _DynamicLayout[rank], MutUntrackedOrigin
+]
+"""A row-major tensor whose shape is known only at run time."""
+comptime MutByteBuffer = _DynamicTile[.int8, 1]
+
+
+@inline(.always)
+def _dynamic_tile[
+    dtype: DType, rank: Int
+](
+    ptr: Pointer[mut=True, Scalar[dtype], _], shape: IndexList[rank]
+) -> _DynamicTile[dtype, rank]:
+    """Returns the row-major tensor of `shape` at `ptr`."""
+    comptime LayoutType = _DynamicLayout[rank]
+    return {
+        ptr.unsafe_origin_cast[MutUntrackedOrigin](),
+        LayoutType(
+            _index_list_to_static_coord[LayoutType._shape_types](shape),
+            _index_list_to_static_coord[LayoutType._stride_types](
+                shape.get_row_major_strides()
+            ),
+        ),
+    }
+
+
+@inline(.always)
+def _dynamic_tile_shape(
+    tile: TileTensor,
+) -> IndexList[type_of(tile).LayoutType.rank]:
+    """Returns the shape of `tile`."""
+    return rebind[IndexList[type_of(tile).LayoutType.rank]](
+        coord_to_index_list(tile.layout.shape_coord())
+    )
+
+
 comptime logger = Logger()
 
 # ===-----------------------------------------------------------------------===#
@@ -166,7 +204,7 @@ struct OwnedByteBuffer(DeviceGraphInput, ImplicitlyCopyable, Movable):
         """
         var shape = Index(len(buffer))
 
-        var view = MutByteBuffer(buffer.unsafe_ptr(), shape)
+        var view = _dynamic_tile(buffer.unsafe_ptr(), shape)
         var storage = AnyAsyncValueRef(storage_buf=buffer^)
 
         self = Self(view, storage^)
@@ -185,7 +223,7 @@ struct OwnedByteBuffer(DeviceGraphInput, ImplicitlyCopyable, Movable):
         Returns:
             The byte size of the view.
         """
-        return self.view.size()
+        return _dynamic_tile_shape(self.view)[0]
 
     def take_storage(deinit self) -> AnyAsyncValueRef:
         """Hands the owning storage handle to the pack site, consuming self.
@@ -221,9 +259,8 @@ struct OwnedByteBuffer(DeviceGraphInput, ImplicitlyCopyable, Movable):
     ) raises -> DeviceBuffer[.int8]:
         """Wraps the view's memory in a non-owning `DeviceBuffer` for a copy.
 
-        Rebuilds a fresh view from the origin-erased data pointer so the
-        (possibly immutably borrowed) composite's `view` field origin is not
-        required at the call site.
+        A zero-byte view returns `DeviceBuffer.empty`, because its data
+        pointer may be dangling and the driver must not wrap it.
 
         Args:
             ctx: The device context the buffer is associated with.
@@ -234,9 +271,10 @@ struct OwnedByteBuffer(DeviceGraphInput, ImplicitlyCopyable, Movable):
         Raises:
             If the driver refuses to wrap the view's memory.
         """
-        return MutByteBuffer(
-            self.unsafe_ptr(), Index(self.size())
-        ).to_device_buffer(ctx)
+        var size = self.size()
+        if size == 0:
+            return DeviceBuffer[.int8].empty(ctx)
+        return DeviceBuffer[.int8](ctx, self.unsafe_ptr(), size, owning=False)
 
     def write_graph_key(self, mut writer: Some[Writer]):
         writer.write(t"Buffer({self.size()})")
@@ -261,7 +299,7 @@ struct OwnedTensor[
     rank: Int,
     kind: DeviceGraphInputKind = DeviceGraphInputKind.data,
 ](DeviceGraphInput, ImplicitlyCopyable, Movable):
-    """Owning composite for an `mgp.tensor` value: a non-owning `DynamicTensor`
+    """Owning composite for an `mgp.tensor` value: a non-owning row-major
     view (precomputed pointer + shape) plus an `AnyAsyncValueRef` storage handle
     that keeps the backing memory alive.
 
@@ -281,18 +319,18 @@ struct OwnedTensor[
             for one graph's `add_input`.
     """
 
-    var tensor: DynamicTensor[Self.dtype, Self.rank]
+    var tensor: _DynamicTile[Self.dtype, Self.rank]
     var storage: AnyAsyncValueRef
 
     def __init__(
         out self,
-        tensor: DynamicTensor[Self.dtype, Self.rank],
+        tensor: _DynamicTile[Self.dtype, Self.rank],
         var storage: AnyAsyncValueRef,
     ):
         """Builds the composite from a tensor view and its storage handle.
 
         Args:
-            tensor: A non-owning `DynamicTensor` over the memory.
+            tensor: A non-owning tensor over the memory.
             storage: The owning storage handle that keeps the memory alive.
         """
         self.tensor = tensor
@@ -308,7 +346,7 @@ struct OwnedTensor[
         Returns:
             The non-owning device data pointer of the view.
         """
-        return self.tensor._ptr
+        return self.tensor.unsafe_ptr()
 
     def shape(self) -> IndexList[Self.rank]:
         """Returns the tensor view's shape.
@@ -316,7 +354,7 @@ struct OwnedTensor[
         Returns:
             The shape of the tensor view.
         """
-        return self.tensor.shape()
+        return rebind[IndexList[Self.rank]](_dynamic_tile_shape(self.tensor))
 
     def bytecount(self) -> Int:
         """Returns the tensor view's size in bytes.
@@ -324,7 +362,7 @@ struct OwnedTensor[
         Returns:
             The byte size of the tensor view.
         """
-        return self.tensor.bytecount()
+        return self.shape().flattened_length() * size_of[Self.dtype]()
 
     def take_storage(deinit self) -> AnyAsyncValueRef:
         """Hands the owning storage handle to the pack site, consuming self.
@@ -448,9 +486,7 @@ struct OwnedTensor[
                     shape.flattened_length(), is_host=is_host
                 )
 
-                var view = DynamicTensor[Self.dtype, Self.rank](
-                    buffer.unsafe_ptr(), shape
-                )
+                var view = _dynamic_tile[Self.dtype](buffer.unsafe_ptr(), shape)
 
                 comptime if is_host:
                     # Host values are read at enqueue time while the build closure
@@ -539,7 +575,7 @@ def unpack_buffer_ref(
         OpaquePointer[MutUntrackedOrigin],
     ](value, Pointer(to=size))
     var shape = IndexList[1](Int(size))
-    var view = MutByteBuffer(data_ptr.unsafe_bitcast[Int8](), shape)
+    var view = _dynamic_tile(data_ptr.unsafe_bitcast[Int8](), shape)
     # Retain the backing storage of the source async value so this composite
     # keeps the memory alive if it (or a derivative) is re-packed as an output.
     return OwnedByteBuffer(view, AnyAsyncValueRef(retained_storage_of=value))
@@ -553,7 +589,7 @@ def unpack_tensor[
     kind: DeviceGraphInputKind = DeviceGraphInputKind.data,
 ](async_ref: AnyAsyncValueRef) -> OwnedTensor[dtype, buffer_rank, kind]:
     # Tensor and the underlying buffer must have the same rank, unless it is a
-    # scalar tensor stored with a DynamicTensor<[1]>
+    # scalar tensor stored with a rank-1 tensor of one element
     comptime assert tensor_rank == buffer_rank or (
         tensor_rank == 0 and buffer_rank == 1
     )
@@ -567,9 +603,7 @@ def unpack_tensor[
     comptime if tensor_rank == 0:
         shapes[0] = 1
 
-    var view = DynamicTensor[dtype, buffer_rank](
-        buffer_ptr.unsafe_bitcast[Scalar[dtype]](), shapes
-    )
+    var view = _dynamic_tile(buffer_ptr.unsafe_bitcast[Scalar[dtype]](), shapes)
     # Retain the backing storage of the source async value so this composite
     # keeps the memory alive if it (or a derivative) is re-packed as an output.
     return {view, AnyAsyncValueRef(retained_storage_of=value)}
@@ -616,14 +650,14 @@ def mgp_tensor_create[
     comptime if spec_rank == 0:
         # We promote scalar tensor to tensor<[1]>
         comptime assert buffer_rank == 1
-        var view = DynamicTensor[dtype, buffer_rank](
+        var view = _dynamic_tile(
             buffer.unsafe_ptr().unsafe_bitcast[Scalar[dtype]](),
             rebind[IndexList[buffer_rank]](IndexList[1](1)),
         )
         return {view, storage^}
     else:
         comptime assert spec_rank == buffer_rank
-        var view = DynamicTensor[dtype, buffer_rank](
+        var view = _dynamic_tile(
             buffer.unsafe_ptr().unsafe_bitcast[Scalar[dtype]](),
             rebind[IndexList[buffer_rank]](spec),
         )
@@ -658,15 +692,13 @@ def mgp_device_graph_stable_tensor[
     comptime if spec_rank == 0:
         # We promote scalar tensor to tensor<[1]>
         comptime assert buffer_rank == 1
-        var view = DynamicTensor[dtype, buffer_rank](
+        var view = _dynamic_tile(
             ptr, rebind[IndexList[buffer_rank]](IndexList[1](1))
         )
         return {view, AnyAsyncValueRef()}
     else:
         comptime assert spec_rank == buffer_rank
-        var view = DynamicTensor[dtype, buffer_rank](
-            ptr, rebind[IndexList[buffer_rank]](spec)
-        )
+        var view = _dynamic_tile(ptr, rebind[IndexList[buffer_rank]](spec))
         return {view, AnyAsyncValueRef()}
 
 
@@ -695,8 +727,8 @@ def mgp_tensor_extract_buffer[
 
     # Unwrap the tensor into a size-less buffer view, retaining the tensor's
     # storage so the buffer keeps the backing memory alive independently.
-    var view = MutByteBuffer(
-        tensor.tensor.unsafe_ptr[.int8](),
+    var view = _dynamic_tile(
+        tensor.unsafe_ptr().unsafe_bitcast[Int8](),
         IndexList[1](tensor.bytecount()),
     )
     return OwnedByteBuffer(view, AnyAsyncValueRef(copy=tensor.storage))
@@ -737,8 +769,21 @@ def mgp_buffer_constant(
     # dropped in the kernels anyway.
     # Constant memory is owned by the resource system, not refcounted, so the
     # storage handle is the empty (non-tracked) reference.
-    var view = MutByteBuffer(
-        resource_ptr.unsafe_bitcast[Int8](), (resource_bytecount,)
+    var view = _dynamic_tile(
+        resource_ptr.unsafe_bitcast[Int8](), IndexList[1](resource_bytecount)
+    )
+    return OwnedByteBuffer(view, AnyAsyncValueRef())
+
+
+@inline(.always)
+def mgp_empty_buffer() -> OwnedByteBuffer:
+    """Returns a buffer of zero bytes that owns no memory.
+
+    Returns:
+        A zero-byte buffer with a dangling data pointer.
+    """
+    var view = _dynamic_tile(
+        Pointer[Int8, MutUntrackedOrigin].unsafe_dangling(), IndexList[1](0)
     )
     return OwnedByteBuffer(view, AnyAsyncValueRef())
 
@@ -829,7 +874,7 @@ def mgp_buffer_slice(
     """
     var parent = buffer.to_device_buffer(dev_context)
     var sub = parent.create_sub_buffer[.int8](offset, size)
-    var view = MutByteBuffer(sub.unsafe_ptr(), Index(size))
+    var view = _dynamic_tile(sub.unsafe_ptr(), Index(size))
     return OwnedByteBuffer(view, AnyAsyncValueRef(copy=buffer.storage))
 
 
@@ -939,12 +984,10 @@ def mgp_buffer_concat[
     inputs: Array[OwnedByteBuffer, ...],
     call_ctx: DeviceContext,
 ) raises:
-    var output_lt = output.view.to_tile_tensor()
-    var input_tensors = StaticTuple[_, inputs.length](
-        inputs[0].view.to_tile_tensor().as_imm()
-    )
+    var output_lt = output.view
+    var input_tensors = StaticTuple[_, inputs.length](inputs[0].view.as_imm())
     for i in range(1, len(inputs)):
-        input_tensors[i] = inputs[i].view.to_tile_tensor().as_imm()
+        input_tensors[i] = inputs[i].view.as_imm()
     concat[.int8](output_lt, 0, input_tensors, context=call_ctx)
 
 
@@ -1368,9 +1411,9 @@ struct StateContext(ImplicitlyCopyable, RegisterPassable):
             Pointer(to=buffer_data),
         )
 
-        var buffer = MutByteBuffer(
+        var buffer = _dynamic_tile(
             buffer_data.unsafe_value().unsafe_bitcast[Int8](),
-            Index(buffer_size),
+            Index(Int(buffer_size)),
         )
 
         return {buffer, AnyAsyncValueRef(handle=async_value)}

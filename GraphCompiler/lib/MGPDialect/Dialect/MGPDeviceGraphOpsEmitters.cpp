@@ -262,9 +262,8 @@ LogicalResult DeviceGraphStablePlaceOp::emitMojo(MOGG::EmitMojoState &state) {
   MojoValue extractBuffer(extractDecl.getSymNameAttr().strref());
   MojoValue buffer =
       state.file->var(extractBuffer({state.getMojoValueFor(getTensor())}));
-  MojoValue dataPtr =
-      OpaquePointerRef(ManagedTensorSliceRef(buffer).unsafePtr())
-          .bitcast(kComptimeDTypeNoneType)();
+  MojoValue dataPtr = OpaquePointerRef(OwnedByteBufferRef(buffer).unsafePtr())
+                          .bitcast(kComptimeDTypeNoneType)();
 
   DeviceGraphBuilderRef builder(state.getMojoValueFor(getGraphBuilder()));
   state.setMojoValueFor(getPlacedAddr(),
