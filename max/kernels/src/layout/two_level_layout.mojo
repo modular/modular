@@ -428,6 +428,13 @@ comptime _BadTileModeReducer[
 )
 
 
+comptime _RuntimeTileModeReducer[
+    Prev: Int, Element: CoordLike, list_idx: Int
+]: Int = Prev if Prev != -1 else (
+    list_idx if not Element.is_static_value else -1
+)
+
+
 comptime _FirstBadTileMode[
     Inner: TypeList[Trait=CoordLike, ...],
     TileShape: TypeList[Trait=CoordLike, ...],
@@ -448,7 +455,21 @@ def _nested_box_check[
     Returns:
         True when the tile shape is admissible.
     """
-    comptime if not _NestedTileAdmissible[Outer, Inner, TileShape]:
+    comptime if TileShape.length != Outer.rank:
+        comptime assert False, String(
+            "TwoLevelLayout cannot tile a rank-",
+            Outer.rank,
+            " layout with a rank-",
+            TileShape.length,
+            " tile",
+        )
+    elif not TileShape.reduce[True, _TileShapeKnownReducer]:
+        comptime assert False, String(
+            "TwoLevelLayout cannot tile mode ",
+            TileShape.reduce_idx[-1, _RuntimeTileModeReducer],
+            ": its tile size is not a compile-time scalar",
+        )
+    elif not _NestedTileAdmissible[Outer, Inner, TileShape]:
         comptime bad = _FirstBadTileMode[Inner, TileShape]
         comptime assert False, String(
             "TwoLevelLayout cannot tile mode ",
