@@ -65,6 +65,7 @@ using M::Driver::DeviceContextRef;
 using M::Driver::DeviceEvent;
 using M::Driver::DeviceEventRef;
 using M::Driver::DeviceStreamRef;
+using M::Driver::HostRegisterFlags;
 
 /// The message of the most recent failure on this thread. Thread-local, so
 /// concurrent callers cannot read each other's errors; cleared by the next
@@ -1731,6 +1732,15 @@ M_DriverStatus M_DriverDeviceAllocatorHeadroom(const M_DriverDevice *device,
 M_DriverStatus M_DriverMemoryRegister(const M_DriverDevice *device,
                                       void *pointer, uint64_t byte_size,
                                       M_DriverMapping **out) {
+  return M_DriverMemoryRegisterWithFlags(device, pointer, byte_size,
+                                         M_DRIVER_MEMORY_REGISTER_NONE, out);
+}
+
+M_DriverStatus M_DriverMemoryRegisterWithFlags(const M_DriverDevice *device,
+                                               void *pointer,
+                                               uint64_t byte_size,
+                                               uint32_t flags,
+                                               M_DriverMapping **out) {
   if (device == nullptr || out == nullptr)
     return fail(M_DRIVER_INVALID_ARGUMENT, "device or out is null");
   *out = nullptr;
@@ -1738,16 +1748,22 @@ M_DriverStatus M_DriverMemoryRegister(const M_DriverDevice *device,
     return fail(M_DRIVER_INVALID_ARGUMENT, "pointer is null");
   if (byte_size == 0)
     return fail(M_DRIVER_INVALID_ARGUMENT, "byte_size is 0");
+  if (flags & ~uint32_t{M_DRIVER_MEMORY_REGISTER_IO_MEMORY})
+    return fail(M_DRIVER_INVALID_ARGUMENT, "unknown registration flags");
+  uint32_t registerBits = 0;
+  if (flags & M_DRIVER_MEMORY_REGISTER_IO_MEMORY)
+    registerBits |= static_cast<uint32_t>(HostRegisterFlags::IoMemory);
+  auto registerFlags = static_cast<HostRegisterFlags>(registerBits);
   ErrorOr<Service *> service = serviceFor(contextOf(*device));
   if (service.isError())
-    return fail(service, "M_DriverMemoryRegister");
+    return fail(service, "M_DriverMemoryRegisterWithFlags");
   // Registering reads the pending error a concurrent
   // `M_DriverMappingDestroySync` is about to report as its own.
   std::lock_guard<std::mutex> lock((*service)->pollMutex);
   ErrorOr<DeviceBufferRef> mapping =
-      (*service)->ctx->wrapHostMemory(pointer, byte_size);
+      (*service)->ctx->wrapHostMemory(pointer, byte_size, registerFlags);
   if (mapping.isError())
-    return fail(mapping, "M_DriverMemoryRegister");
+    return fail(mapping, "M_DriverMemoryRegisterWithFlags");
   auto *registered =
       new M_DriverMapping{mapping.takeValue(), *service, pointer, {}};
   {

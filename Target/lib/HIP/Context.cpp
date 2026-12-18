@@ -124,8 +124,8 @@ M_driver_context::wrapSync(uint64_t address, uint64_t size, bool owning) {
   return memory;
 }
 
-DriverResult<M_driver_memory_t> M_driver_context::hostRegister(void *hostPtr,
-                                                               uint64_t size) {
+DriverResult<M_driver_memory_t>
+M_driver_context::hostRegister(void *hostPtr, uint64_t size, uint32_t flags) {
   if (hostPtr == nullptr || size == 0)
     return tl::unexpected(M_DRIVER_STATUS_INVALID_ARG);
 
@@ -138,8 +138,11 @@ DriverResult<M_driver_memory_t> M_driver_context::hostRegister(void *hostPtr,
         "host range overlaps memory that is already registered"));
   HIPApi &hip = dev.getDriver().hip();
   // Portable lets every device in the process copy the range.
-  if (hipError_t r =
-          hip.hipHostRegister(hostPtr, size, hipHostRegisterPortable);
+  unsigned int registerFlags = hipHostRegisterPortable;
+  // A BAR range needs an explicit device mapping for hipHostGetDevicePointer.
+  if (flags & M_DRIVER_HOST_REGISTER_FLAG_IO_MEMORY)
+    registerFlags |= hipHostRegisterMapped | hipHostRegisterIoMemory;
+  if (hipError_t r = hip.hipHostRegister(hostPtr, size, registerFlags);
       r != hipSuccess) {
     registeredHostRanges().release(hostPtr);
     return tl::unexpected(

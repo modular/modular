@@ -24,6 +24,9 @@ from std.sys import is_gpu, size_of
 from std.utils import Variant
 
 from max._driver.max_license.hal import Buffer
+from max._driver.max_license.hal.extensions.host_register import (
+    HostRegistration,
+)
 from max._driver.max_license.hal.extensions.tensor_map import (
     RawPluginTensorMap,
 )
@@ -80,16 +83,41 @@ def _sub_buffer_byte_range(
 
 
 @fieldwise_init
+struct _HostRegisterHold(Movable):
+    """Keeps a host registration while any view of the range lives. The last
+    drop waits for the owning context's queued work, which a value dropped
+    right after its last enqueue may still have in flight, then unregisters.
+    A failed wait only prints a warning, consumes the context's pending
+    error, and still unregisters.
+    """
+
+    var _registration: HostRegistration
+    var _ctx: DeviceContext.Unknown
+
+    def __deinit__(deinit self):
+        try:
+            self._ctx.synchronize()
+        except e:
+            print("warning: failed to synchronize before unregistering:", e)
+        _ = self._registration^
+
+
+@fieldwise_init
 struct _HALBufferInner(Movable):
     """Owning wrapper around a non-owning HAL Buffers.
 
     Owns the `Buffer`, and frees it through the `Context` the `Buffer` holds.
     """
 
-    comptime Parent = Variant[ArcPointer[Self], ArcPointer[_HostBufferInner]]
-    """The allocation a sub-buffer view keeps alive: a `DeviceBuffer`'s, or a
-    `HostBuffer`'s pinned allocation, which the HAL C exports view as a
-    `DeviceBuffer` for the C++ `DeviceContext`."""
+    comptime Parent = Variant[
+        ArcPointer[Self],
+        ArcPointer[_HostBufferInner],
+        ArcPointer[_HostRegisterHold],
+    ]
+    """What a buffer keeps alive: for a sub-buffer view, a `DeviceBuffer`'s
+    allocation or a `HostBuffer`'s pinned allocation, which the HAL C exports
+    view as a `DeviceBuffer` for the C++ `DeviceContext`; for a wrapped host
+    range, its registration."""
 
     var _buffer: Buffer.Unknown
     var _device_addr: UInt64

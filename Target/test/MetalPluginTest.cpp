@@ -499,6 +499,15 @@ TEST_F(DriverPluginTest, OptionalGroups) {
   EXPECT_FALSE(vmm_group.present());
   EXPECT_FALSE(allocation_range_group.present());
   EXPECT_FALSE(dmabuf_export_group.present());
+  EXPECT_TRUE(host_register_group.present());
+}
+
+TEST_F(DriverPluginDeviceTest, ReportsNoHostRegisterFlags) {
+  for (M_driver_device_t device : devices) {
+    uint32_t flags = ~0u;
+    ASSERT_SUCCESS(memory_host_register_flags(device, &flags));
+    EXPECT_EQ(flags, uint32_t{M_DRIVER_HOST_REGISTER_FLAG_NONE});
+  }
 }
 
 // Requesting more dynamic threadgroup (shared) memory than the device supports

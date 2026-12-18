@@ -1925,6 +1925,51 @@ TEST(DriverCApi, RegisteringCallerMemoryMakesItDeviceAddressable) {
   free(slab);
 }
 
+// Real I/O memory needs a peer device's BAR, so this checks the flag reaches
+// the backend and that a refused I/O registration leaves the range free.
+TEST(DriverCApi, RegisteringWithFlags) {
+  if (M_DriverAcceleratorCount() == 0)
+    GTEST_SKIP() << "memory registration needs an accelerator";
+
+  DeviceHandle device;
+  ASSERT_EQ(M_DriverAcceleratorDeviceCreate(0, device.receive()), M_DRIVER_OK);
+  char api[32] = {};
+  M_DriverDeviceApi(device.get(), api, sizeof(api));
+
+  constexpr size_t kBytes = 1 << 16;
+  void *slab = nullptr;
+  ASSERT_EQ(posix_memalign(&slab, 1 << 16, kBytes), 0);
+
+  M_DriverMapping *mapping = nullptr;
+  EXPECT_EQ(M_DriverMemoryRegisterWithFlags(device.get(), slab, kBytes,
+                                            1u << 31, &mapping),
+            M_DRIVER_INVALID_ARGUMENT);
+  EXPECT_EQ(mapping, nullptr);
+
+  M_DriverStatus io = M_DriverMemoryRegisterWithFlags(
+      device.get(), slab, kBytes, M_DRIVER_MEMORY_REGISTER_IO_MEMORY, &mapping);
+  if (io == M_DRIVER_OK) {
+    // CUDA and Metal refuse ordinary RAM as I/O memory; some HIP drivers
+    // accept it.
+    EXPECT_STREQ(api, "hip");
+    void *address = nullptr;
+    EXPECT_EQ(M_DriverMappingPointer(mapping, &address), M_DRIVER_OK);
+    EXPECT_NE(address, nullptr);
+    ASSERT_EQ(M_DriverMappingDestroySync(mapping), M_DRIVER_OK) << lastError();
+  } else {
+    EXPECT_EQ(io, M_DRIVER_RUNTIME_ERROR) << lastError();
+  }
+
+  mapping = nullptr;
+  ASSERT_EQ(M_DriverMemoryRegisterWithFlags(device.get(), slab, kBytes,
+                                            M_DRIVER_MEMORY_REGISTER_NONE,
+                                            &mapping),
+            M_DRIVER_OK)
+      << lastError();
+  ASSERT_EQ(M_DriverMappingDestroySync(mapping), M_DRIVER_OK) << lastError();
+  free(slab);
+}
+
 namespace M::Driver {
 
 // In the driver's namespace for its types.

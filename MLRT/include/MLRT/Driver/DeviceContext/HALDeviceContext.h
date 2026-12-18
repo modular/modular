@@ -807,7 +807,7 @@ public:
   }
 
   /// Registers a host range. Use the returned `ptr()` for device copies.
-  /// HAL rejects nonzero flags until it supports I/O registration.
+  /// `IoMemory` needs a plugin that reports it (CUDA, HIP).
   ErrorOr<DeviceBufferRef>
   wrapHostMemory(void *ptr, size_t byteSize,
                  HostRegisterFlags flags = HostRegisterFlags::None);

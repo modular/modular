@@ -1053,8 +1053,28 @@ M_DRIVER_API M_DriverStatus M_DriverMemoryRegister(const M_DriverDevice *device,
                                                    uint64_t byte_size,
                                                    M_DriverMapping **out);
 
+/// Properties of a host range that the device must honor. Pass a bitwise OR
+/// of these to `M_DriverMemoryRegisterWithFlags`.
+typedef enum M_DriverMemoryRegisterFlag {
+  /// Ordinary host memory, as `M_DriverMemoryRegister` registers.
+  M_DRIVER_MEMORY_REGISTER_NONE = 0,
+  /// A peer device's memory-mapped I/O (a PCIe BAR), not RAM. CUDA and HIP
+  /// only. Device code may load and store through `M_DriverMappingPointer`;
+  /// copies through the mapping are undefined and are not checked.
+  M_DRIVER_MEMORY_REGISTER_IO_MEMORY = 1u << 0,
+} M_DriverMemoryRegisterFlag;
+
+/// `M_DriverMemoryRegister` with `flags`, a bitwise OR of
+/// `M_DriverMemoryRegisterFlag` values. A bit this library does not know is
+/// `M_DRIVER_INVALID_ARGUMENT`. A backend that cannot honor a flag fails with
+/// `M_DRIVER_RUNTIME_ERROR` and never registers the range without it.
+M_DRIVER_API M_DriverStatus M_DriverMemoryRegisterWithFlags(
+    const M_DriverDevice *device, void *pointer, uint64_t byte_size,
+    uint32_t flags, M_DriverMapping **out);
+
 /// Queues the unregister of a range registered by `M_DriverMemoryRegister`
-/// and releases the handle. A null handle is `M_DRIVER_INVALID_ARGUMENT`.
+/// or `M_DriverMemoryRegisterWithFlags` and releases the handle. A null handle
+/// is `M_DRIVER_INVALID_ARGUMENT`.
 ///
 /// The unregister is queued behind this interface's copies through the range;
 /// `M_DriverDeviceSynchronize` runs it and reports a refused one.

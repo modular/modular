@@ -190,6 +190,10 @@ int M_DriverCAPIHeaderIsConsumableFromC(void) {
   M_DriverStatus (*memory_register)(const M_DriverDevice *, void *, uint64_t,
                                     M_DriverMapping **) =
       M_DriverMemoryRegister;
+  M_DriverStatus (*memory_register_with_flags)(
+      const M_DriverDevice *, void *, uint64_t, uint32_t, M_DriverMapping **) =
+      M_DriverMemoryRegisterWithFlags;
+  uint32_t io_memory_flag = M_DRIVER_MEMORY_REGISTER_IO_MEMORY;
   M_DriverStatus (*mapping_destroy)(M_DriverMapping *) = M_DriverMappingDestroy;
   M_DriverStatus (*mapping_destroy_sync)(M_DriverMapping *) =
       M_DriverMappingDestroySync;
@@ -276,7 +280,8 @@ int M_DriverCAPIHeaderIsConsumableFromC(void) {
          buffer_from_pointer != NULL && buffer_destroy != NULL &&
          buffer_pointer != NULL && buffer_byte_size != NULL &&
          buffer_is_host != NULL && buffer_bytes_to_allocation_end != NULL &&
-         memory_register != NULL && mapping_destroy != NULL &&
+         memory_register != NULL && memory_register_with_flags != NULL &&
+         io_memory_flag != 0 && mapping_destroy != NULL &&
          mapping_destroy_sync != NULL && mapping_pointer != NULL &&
          mapping_byte_size != NULL && host_region_create != NULL &&
          host_region_destroy != NULL && host_region_chunk_count != NULL &&

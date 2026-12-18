@@ -60,6 +60,10 @@ from max._driver.max_license.hal import (
     Stream,
 )
 from max._driver.max_license.hal.device import _DeviceCore
+from max._driver.max_license.hal.extensions.host_register import (
+    HostRegistration,
+    RawPluginHostRegister,
+)
 from max._driver.max_license.hal.extensions.peer_access import (
     RawPluginPeerAccess,
 )
@@ -141,7 +145,9 @@ from .host_types import (
 )
 from max._driver.max_license.device_context_dispatch.device_buffer import (
     DeviceBuffer,
+    _HALBufferInner,
     _HALDeviceBuffer,
+    _HostRegisterHold,
 )
 from max._driver.max_license.device_context_dispatch.host_buffer import (
     HostBuffer,
@@ -1925,12 +1931,21 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         only the access.
 
         Address the range through the returned buffer, not through `host_ptr`:
-        only on CUDA are the two the same address.
+        on any backend the two can be different addresses.
 
         For I/O memory, use the device address only for kernel loads and
         stores. Copies are undefined and the driver does not check for them.
-        Finish all kernel accesses, drop the buffer and its views, then call
-        `synchronize()` on this context before unmapping the pages.
+
+        The range stays registered until the last view of the buffer drops.
+        Before that drop, finish and synchronize all work that uses the
+        buffer on other contexts and streams; the driver does not wait for
+        it. On the HAL backend, dropping the last view waits for the work
+        queued on this context, then unregisters. If that wait fails, the
+        error is reported only as a printed warning and the unregister still
+        runs; a refused unregister is also only a printed warning. On the
+        legacy backend the unregister runs at the next `synchronize()` after
+        the drop, so call `synchronize()` once more after the drop, before you
+        unmap or register the pages again.
 
         Parameters:
             origin: The origin of `host_ptr`.
@@ -1948,12 +1963,62 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         Raises:
             If the range cannot be registered with the driver.
         """
-        comptime assert (
-            use_legacy_backend()
-        ), "wrap_host_memory is only available on the legacy DeviceContext"
-        return DeviceBuffer[dtype](
-            _impl=self._impl.wrap_host_memory(host_ptr, size, flags=flags)
-        )
+        comptime guard not use_legacy_backend() else:
+            return DeviceBuffer[dtype](
+                _impl=self._impl.wrap_host_memory(host_ptr, size, flags=flags)
+            )
+
+        if size < 0:
+            raise Error("wrap_host_memory: size is negative")
+        if size == 0:
+            raise Error("wrap_host_memory: size is zero")
+        if flags._value & ~HostRegisterFlags.IO_MEMORY._value:
+            raise Error("wrap_host_memory: unsupported host registration flags")
+        ref hal_ctx = self._impl._context
+        comptime Ext = type_of(hal_ctx.extensions())
+        if flags._value & ~Ext.HostRegisterFlags:
+            raise Error("registration flags are not supported on this device")
+        comptime if Ext.has[RawPluginHostRegister]():
+            if case .some(group) = try_extension[RawPluginHostRegister](
+                hal_ctx.extensions()
+            ):
+                ref raw = hal_ctx._core[]._raw[]
+                var registration = HostRegistration(
+                    group,
+                    hal_ctx._core,
+                    group.register(
+                        raw,
+                        hal_ctx._core[]._handle,
+                        host_ptr.unsafe_bitcast[NoneType]().unsafe_origin_cast[
+                            MutUntrackedOrigin
+                        ](),
+                        UInt64(size * size_of[dtype]()),
+                        flags._value,
+                    ),
+                )
+                # The device may address the range at its own address.
+                var address = raw.get_memory_property["address", UInt64](
+                    registration.memory()
+                )
+                var buffer = DeviceBuffer[dtype](
+                    self,
+                    DeviceBuffer[dtype]._DevicePtr(
+                        unsafe_from_address=Int(address)
+                    ),
+                    size,
+                    owning=False,
+                )
+                # Views share the parent, so the last view drops the
+                # registration.
+                buffer._impl._inner[]._parent = _HALBufferInner.Parent(
+                    ArcPointer(
+                        _HostRegisterHold(
+                            registration^, self.copy().into_unknown_target()
+                        )
+                    )
+                )
+                return buffer^
+        raise Error("wrap_host_memory is not supported on this device")
 
     # ===-------------------------------------------------------------------===#
     # Copies and fills

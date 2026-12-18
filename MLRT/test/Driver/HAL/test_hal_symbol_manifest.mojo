@@ -290,6 +290,10 @@ def test_extension_sets_load_their_plugins_optional_groups() raises:
     comptime assert HIPHALExtensions.has[RawPluginDmabufExport]()
     comptime assert not MetalHALExtensions.has[RawPluginDmabufExport]()
     comptime assert not CPUHALExtensions.has[RawPluginDmabufExport]()
+    comptime IO = RawPluginHostRegister.IO_MEMORY
+    comptime assert CUDAHALExtensions.HostRegisterFlags == IO
+    comptime assert HIPHALExtensions.HostRegisterFlags == IO
+    comptime assert MetalHALExtensions.HostRegisterFlags == 0
 
 
 def main() raises:

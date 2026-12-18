@@ -12,6 +12,9 @@
 # ===----------------------------------------------------------------------=== #
 
 from asyncrt_test_utils import create_test_device_context
+from max._driver.max_license.device_context_dispatch.device_context import (
+    use_legacy_backend,
+)
 from max.gpu.host import HostRegisterFlags
 from max.gpu import global_idx
 from std.sys import size_of
@@ -26,6 +29,7 @@ from std.testing import TestSuite, assert_equal, assert_raises, assert_true
 comptime _PAGE_BYTES = 16 * 1024
 comptime _PageLayout = Layout[Float32, alignment=.of_bytes[_PAGE_BYTES]()]
 comptime _COUNT = _PAGE_BYTES // size_of[Float32]()
+comptime _BIG_BYTES = 64 * 1024 * 1024
 
 
 def test_wrap_host_memory_round_trip() raises:
@@ -88,6 +92,19 @@ def test_wrap_host_memory_leaves_pages_to_caller() raises:
     print("Done")
 
 
+def test_wrap_host_memory_rejects_bad_arguments() raises:
+    var ctx = create_test_device_context()
+    var allocation = alloc(_PageLayout(length=_COUNT)).into_managed()
+    # The legacy build has no size check of its own; the driver refuses the
+    # wrapped huge size instead.
+    comptime if use_legacy_backend():
+        with assert_raises():
+            _ = ctx.wrap_host_memory[.float32](allocation.unsafe_ptr(), -1)
+    else:
+        with assert_raises(contains="size is negative"):
+            _ = ctx.wrap_host_memory[.float32](allocation.unsafe_ptr(), -1)
+
+
 def test_io_memory_registration_releases_pages() raises:
     var ctx = create_test_device_context()
     var allocation = alloc(_PageLayout(length=_COUNT)).into_managed()
@@ -115,7 +132,8 @@ def test_io_memory_registration_releases_pages() raises:
         else:
             assert_true(
                 "call failed" in message
-                or "hipHostGetDevicePointer" in message,
+                or "hipHostGetDevicePointer" in message
+                or "failed to register host memory" in message,
                 message,
             )
     if accepted:
@@ -134,6 +152,56 @@ def test_io_memory_registration_releases_pages() raises:
     var again = ctx.wrap_host_memory[.float32](ptr, _COUNT)
     _ = again^
     ctx.synchronize()
+    _ = allocation^
+
+
+def test_drop_after_enqueue_keeps_the_copy_valid() raises:
+    # A large copy is likely still queued when the wrapped buffer drops, so
+    # an unregister that skipped the wait would likely corrupt it. A pass
+    # alone does not prove the ordering: the copy may finish first.
+    comptime count = _BIG_BYTES // size_of[Float32]()
+    var ctx = create_test_device_context()
+    var allocation = alloc(_PageLayout(length=count)).into_managed()
+    var ptr = allocation.unsafe_ptr()
+    for i in range(count):
+        ptr.unsafe_offset(i).unsafe_store(Float32(i))
+
+    var dev = ctx.enqueue_create_buffer[.float32](count)
+    # The copy is the buffer's last use, so it drops with the copy still
+    # queued and no synchronize before the drop.
+    ctx.enqueue_copy(dev, ctx.wrap_host_memory[.float32](ptr, count))
+    ctx.synchronize()
+
+    with dev.map_to_host() as host:
+        for i in range(count):
+            assert_equal(host[i], Float32(i))
+    var again = ctx.wrap_host_memory[.float32](ptr, count)
+    _ = again^
+    ctx.synchronize()
+    _ = dev^
+    _ = allocation^
+
+
+def test_reregister_after_draining_every_context() raises:
+    var ctx = create_test_device_context()
+    var other = create_test_device_context()
+    var allocation = alloc(_PageLayout(length=_COUNT)).into_managed()
+    var ptr = allocation.unsafe_ptr()
+
+    var wrapped = ctx.wrap_host_memory[.float32](ptr, _COUNT)
+    var dev = other.enqueue_create_buffer[.float32](_COUNT)
+    other.enqueue_copy(dev, wrapped)
+    # The caller drains every context that used the range, then drops it.
+    other.synchronize()
+    ctx.synchronize()
+    _ = wrapped^
+    ctx.synchronize()
+    other.synchronize()
+
+    var again = ctx.wrap_host_memory[.float32](ptr, _COUNT)
+    _ = again^
+    ctx.synchronize()
+    _ = dev^
     _ = allocation^
 
 
@@ -209,7 +277,10 @@ def main() raises:
 
     suite.test[test_wrap_host_memory_round_trip]()
     suite.test[test_wrap_host_memory_leaves_pages_to_caller]()
+    suite.test[test_wrap_host_memory_rejects_bad_arguments]()
     suite.test[test_io_memory_registration_releases_pages]()
+    suite.test[test_drop_after_enqueue_keeps_the_copy_valid]()
+    suite.test[test_reregister_after_draining_every_context]()
     suite.test[test_wrap_host_memory_feeds_kernel_via_device_pointer]()
 
     suite^.run()

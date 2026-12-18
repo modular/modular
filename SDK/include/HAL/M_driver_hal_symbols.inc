@@ -161,6 +161,7 @@ M_DRIVER_HAL_SYMBOL(trace_capture, trace_capture_stop)
 M_DRIVER_HAL_GROUP(host_register, 0)
 M_DRIVER_HAL_SYMBOL(host_register, memory_host_register)
 M_DRIVER_HAL_SYMBOL(host_register, memory_host_unregister)
+M_DRIVER_HAL_SYMBOL(host_register, memory_host_register_flags)
 
 // M_driver_device_print.h
 M_DRIVER_HAL_GROUP(device_print, 0)

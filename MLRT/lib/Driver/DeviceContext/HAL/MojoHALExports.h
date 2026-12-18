@@ -92,11 +92,11 @@ const char *MojoHAL_DeviceContext_memmapFile(MojoHALBufferBox **out_buf,
                                              MojoHALContextBox *ctx,
                                              const char *path);
 void MojoHAL_MmapBuffer_release(MojoHALBufferBox *buf);
-const char *MojoHAL_DeviceContext_wrapHostMemory(MojoHALBufferBox **out_buf,
-                                                 void **out_ptr,
-                                                 MojoHALContextBox *ctx,
-                                                 void *host_ptr,
-                                                 uint64_t byte_size);
+// `flags` is an `M_driver_host_register_flags_t`.
+const char *
+MojoHAL_DeviceContext_wrapHostMemory(MojoHALBufferBox **out_buf, void **out_ptr,
+                                     MojoHALContextBox *ctx, void *host_ptr,
+                                     uint64_t byte_size, uint32_t flags);
 // Frees the box even when the unregister fails.
 const char *MojoHAL_HostRegisterBuffer_release(MojoHALBufferBox *buf);
 // Leaves `*out_fd` at -1, with no error, where the device cannot export.

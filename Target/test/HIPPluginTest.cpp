@@ -20,6 +20,7 @@
 #include "llvm/ADT/ScopeExit.h"
 
 #include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <dlfcn.h>
 #include <thread>
@@ -41,6 +42,40 @@ TEST_F(DriverPluginTest, OptionalGroups) {
   EXPECT_FALSE(vmm_group.present());
   EXPECT_TRUE(allocation_range_group.present());
   EXPECT_TRUE(dmabuf_export_group.present());
+  EXPECT_TRUE(host_register_group.present());
+}
+
+TEST_F(DriverPluginDeviceTest, ReportsHostRegisterFlags) {
+  for (M_driver_device_t device : devices) {
+    uint32_t flags = 0;
+    ASSERT_SUCCESS(memory_host_register_flags(device, &flags));
+    EXPECT_EQ(flags, uint32_t{M_DRIVER_HOST_REGISTER_FLAG_IO_MEMORY});
+  }
+}
+
+// Real I/O memory needs a peer device's BAR. Some HIP drivers accept ordinary
+// RAM registered as I/O memory and some refuse it; either way the range must
+// stay available for a normal registration.
+TEST_F(DriverPluginContextTest, HostRegisterIoMemoryReleasesRange) {
+  constexpr size_t kBytes = 1 << 16;
+  std::vector<uint8_t> storage(2 * kBytes);
+  void *page = reinterpret_cast<void *>(
+      (reinterpret_cast<uintptr_t>(storage.data()) + kBytes - 1) &
+      ~uintptr_t{kBytes - 1});
+  for (M_driver_context_t context : contexts) {
+    M_driver_memory_t registered = nullptr;
+    if (memory_host_register(context, page, kBytes,
+                             M_DRIVER_HOST_REGISTER_FLAG_IO_MEMORY,
+                             &registered) == M_DRIVER_STATUS_SUCCESS) {
+      void *address = nullptr;
+      EXPECT_SUCCESS(memory_property(
+          registered, M_DRIVER_MEMORY_PROPERTY_ADDRESS, &address));
+      EXPECT_NE(address, nullptr);
+      ASSERT_SUCCESS(memory_host_unregister(context, registered));
+    }
+    ASSERT_SUCCESS(memory_host_register(context, page, kBytes, 0, &registered));
+    ASSERT_SUCCESS(memory_host_unregister(context, registered));
+  }
 }
 
 TEST_F(DriverPluginTest, CustomStatusMessage) {

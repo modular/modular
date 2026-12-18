@@ -942,6 +942,7 @@ def MojoHAL_DeviceContext_wrapHostMemory(
     ctx: _DeviceContextBoxPtr,
     host_ptr: _RawMemoryPtr,
     byte_size: UInt64,
+    flags: UInt32,
 ) abi(.c) -> _CString[]:
     comptime assert not use_legacy_backend(), "HAL backend only"
     comptime if try_default_accelerator_succeeds():
@@ -951,6 +952,10 @@ def MojoHAL_DeviceContext_wrapHostMemory(
             var device_ctx = DeviceContext[](try_cast_target=ctx[])
             var hal = device_ctx.unwrap_hal()
             comptime Ext = type_of(hal._context[].extensions())
+            if flags & ~Ext.HostRegisterFlags:
+                return _err_cstr(
+                    "registration flags are not supported on this device"
+                )
             comptime if Ext.has[RawPluginHostRegister]():
                 ref hal_ctx = hal._context[]
                 if case .some(group) = try_extension[RawPluginHostRegister](
@@ -961,6 +966,7 @@ def MojoHAL_DeviceContext_wrapHostMemory(
                         hal_ctx._core[]._handle,
                         host_ptr.unsafe_bitcast[NoneType](),
                         byte_size,
+                        flags,
                     )
                     var view: DeviceBuffer[.uint8]
                     try:
