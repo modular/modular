@@ -153,6 +153,12 @@ This version is still a work in progress.
   includes. The compiler loads it from the install's
   `lib/mojo-compiler-plugins/` directory.
 
+- The `layout` algebra now accepts nested layouts at any depth, including
+  `upcast()`, `zipped_divide()`, `blocked_product()` and `make_dynamic()`.
+  `composition()` now matches CuTe: it coalesces the outer layout first and
+  keeps the inner layout's nesting, so its result type changes for existing
+  callers. `Layout.get[i]()` returns one mode as a layout of its own.
+
 ## Tools
 
 ## Fixes

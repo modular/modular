@@ -70,7 +70,7 @@ from layout.coord import (
     CoordLike,
     _IntToComptimeInt,
     coord,
-    _CoordToDynamic,
+    _NestedDynamicCoord,
     _Multiply,
     _Divide,
     _CeilDiv,
@@ -3968,11 +3968,11 @@ struct TileTensor[
 
     comptime DynamicType[dyn_dtype: DType] = Self.ViewType[
         Layout[
-            shape_types=_CoordToDynamic[
-                dyn_dtype, Self.LayoutType._shape_types
+            shape_types=_NestedDynamicCoord[
+                dyn_dtype, *Self.LayoutType._shape_types
             ],
-            stride_types=_CoordToDynamic[
-                dyn_dtype, Self.LayoutType._stride_types
+            stride_types=_NestedDynamicCoord[
+                dyn_dtype, *Self.LayoutType._stride_types
             ],
         ],
     ]

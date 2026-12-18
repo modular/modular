@@ -20,7 +20,10 @@ from std.utils.coord import (
     Coord,
     CoordLike,
     Idx,
+    _Flattened,
     _Idx2CrdResultTypes,
+    _NestedDynamicCoord,
+    _unflatten,
     coord,
     crd2idx,
     idx2crd,
@@ -184,6 +187,49 @@ def test_default_init_nested() raises:
     assert_equal(c[1][0].value(), 0)
     assert_equal(c[1][1].value(), 3)
     assert_equal(c[2].value(), 0)
+
+
+def test_flattened_depth5() raises:
+    """`_Flattened` has no depth limit and keeps leaf order."""
+    comptime C = Coord[
+        ComptimeInt[1],
+        Coord[
+            ComptimeInt[2],
+            Coord[ComptimeInt[3], Coord[ComptimeInt[4], Coord[ComptimeInt[5]]]],
+        ],
+        ComptimeInt[6],
+    ]
+    comptime Flat = _Flattened[*C.ParamListType]
+    assert_equal(Flat.length, 6)
+    comptime for i in range(Flat.length):
+        assert_equal(Flat[i].static_value, i + 1)
+
+
+def test_nested_dynamic_coord_depth3() raises:
+    """`_NestedDynamicCoord` keeps nesting and makes every leaf runtime."""
+    comptime C = Coord[
+        ComptimeInt[2], Coord[ComptimeInt[3], Coord[ComptimeInt[4], Int32]]
+    ]
+    comptime D = Coord[*_NestedDynamicCoord[DType.int64, *C.ParamListType]]
+    comptime assert not D.ParamListType[0].is_tuple
+    comptime assert D.ParamListType[1].ParamListType[1].is_tuple
+    comptime assert D.flat_rank == 4
+    comptime assert not D.all_dims_known
+    comptime Flat = _Flattened[*D.ParamListType]
+    comptime for i in range(Flat.length):
+        comptime assert not Flat[i].is_static_value
+        comptime assert Flat[i].DTYPE == DType.int64
+
+
+def test_unflatten_roundtrip() raises:
+    """`_unflatten` undoes `flatten`, runtime leaves included."""
+    var nested = Coord(Idx[2], Coord(Int(3), Coord(Idx[4], Int(5))))
+    var flat = nested.copy().flatten()
+    var back = _unflatten[type_of(nested).ParamListType](flat)
+    assert_equal(back[0].value(), 2)
+    assert_equal(back[1][0].value(), 3)
+    assert_equal(back[1][1][0].value(), 4)
+    assert_equal(back[1][1][1].value(), 5)
 
 
 def test_idx2crd_basic() raises:

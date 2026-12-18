@@ -21,7 +21,7 @@ from layout import (
     row_major,
     UNKNOWN_VALUE,
 )
-from layout.layout import Layout, blocked_product
+from layout.layout import Layout, blocked_product, row_major_nested
 from layout.tile_tensor import (
     _IndexOrSlice,
     _IndexOrSliceLike,
@@ -542,6 +542,24 @@ def test_slice_3d() raises:
 #
 #     # Original[2][2] = 2*4 + 2 = 10
 #     assert_equal(sliced[(Idx[1], Idx[1])], Float32(10))
+
+
+def test_make_dynamic_nested() raises:
+    """`make_dynamic` on a nested layout keeps the nesting and matches
+    `Layout.make_dynamic`."""
+    var data = Array[Int32, 30](fill_with=lambda i: Int32(i))
+    var layout = row_major_nested(Coord(Coord(Idx[2], Idx[3]), Idx[5]))
+    var dynamic = TileTensor(data, layout).make_dynamic[DType.int64]()
+    # Assigning across the two types checks that they are the same.
+    var expected: type_of(layout.make_dynamic[DType.int64]()) = dynamic.layout
+    var shape = expected.shape_coord()
+    comptime assert type_of(shape).ParamListType[0].is_tuple
+    comptime assert not type_of(shape).all_dims_known
+    assert_equal(shape[0][0].value(), 2)
+    assert_equal(shape[0][1].value(), 3)
+    assert_equal(shape[1].value(), 5)
+    # Index 5 of mode `(2, 3)` is its last element, `(1, 2)`.
+    assert_equal(dynamic[5, 4], Int32(29))
 
 
 def test_slice_dynamic() raises:
