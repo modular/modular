@@ -22,7 +22,9 @@ Details on these, and other tricks, are below!
 
 ## Running the Debugger
 
-[https://github.com/modularml/modular/blob/main/docs/internal/bazel.md#running-targets-or-tests-with-lldb](https://github.com/modularml/modular/blob/main/docs/internal/bazel.md#running-targets-or-tests-with-lldb)
+For compiler build and test setup, see the
+[compiler contributor guide](../../contributing/compiler/README.md). The
+examples below show how to start a debugging session with `bd`.
 
 For example, this will open the debugger for the `traits_with_builtin.mojo`
 test:
