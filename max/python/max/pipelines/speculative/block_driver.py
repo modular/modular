@@ -324,9 +324,24 @@ def _pad_draft_vocab(dists: TensorValue, vocab_size: int) -> TensorValue:
 
     Returns:
         The distributions, zero-padded to ``vocab_size`` when narrower.
+
+    Raises:
+        ValueError: If the drafter's width is not static or is wider than
+            ``vocab_size``. The caller labels the result ``vocab_size`` wide,
+            so passing such a tensor through would mislabel it.
     """
     width = dists.shape[-1]
-    if not isinstance(width, StaticDim) or int(width) >= vocab_size:
+    if not isinstance(width, StaticDim):
+        raise ValueError(
+            f"draft distributions need a static vocabulary width to pad to"
+            f" {vocab_size}, got {width}"
+        )
+    if int(width) > vocab_size:
+        raise ValueError(
+            f"draft distributions are {int(width)} wide, wider than the"
+            f" target's {vocab_size}"
+        )
+    if int(width) == vocab_size:
         return dists
     missing = vocab_size - int(width)
     return ops.pad(dists, [0, 0] * (dists.rank - 1) + [0, missing])

@@ -19,6 +19,7 @@ lines up once the distributions are widened.
 
 from __future__ import annotations
 
+import pytest
 from max.dtype import DType
 from max.graph import DeviceRef, Dim, Graph, TensorType
 from max.pipelines.speculative.block_driver import _pad_draft_vocab
@@ -27,7 +28,7 @@ DRAFTER_VOCAB = 200_058
 TARGET_VOCAB = 201_024
 
 
-def _dists(width: int) -> TensorType:
+def _dists(width: int | str) -> TensorType:
     return TensorType(
         DType.float32, [Dim("rows"), 7, width], device=DeviceRef.CPU()
     )
@@ -46,3 +47,16 @@ def test_a_matching_vocab_is_left_alone() -> None:
     ) as graph:
         dists = graph.inputs[0].tensor
         assert _pad_draft_vocab(dists, TARGET_VOCAB) is dists
+
+
+@pytest.mark.parametrize(
+    ("width", "match"),
+    [("drafter_vocab", "static vocabulary width"), (TARGET_VOCAB + 1, "wider")],
+    ids=["symbolic", "wider"],
+)
+def test_a_width_it_cannot_pad_is_refused(width: int | str, match: str) -> None:
+    """The caller labels the result at the target's width, so a tensor this
+    cannot pad must fail here rather than pass through mislabeled."""
+    with Graph("pad_draft_vocab_refused", input_types=[_dists(width)]) as graph:
+        with pytest.raises(ValueError, match=match):
+            _pad_draft_vocab(graph.inputs[0].tensor, TARGET_VOCAB)
