@@ -257,6 +257,26 @@ mo.graph @conv_to_matmul_nontrivial_num_groups(
 // CHECK: mo.conv
 
 
+mo.graph @conv_to_matmul_nchw(
+  %input: !mo.tensor<[1, 1, 2, 5], f32>,
+  %filter: !mo.tensor<[1, 1, 1, 1], f32>
+) -> !mo.tensor<[1, 1, 2, 5], f32> {
+  %ones = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %pads = mo.constant <#M.dense_array<0, 0, 0, 0> : tensor<4xsi64>> : !mo.tensor<[4], si64>
+  %num_groups = mo.constant <#M.dense_array<1> : tensor<si64>> : !mo.tensor<[], si64>
+
+  %res = mo.conv(%input, %filter) [strides = %ones, dilations = %ones, paddings = %pads, num_groups = %num_groups, filter_layout = "RSCF", input_layout = "NCHW"] : (
+    !mo.tensor<[1, 1, 2, 5], f32>, !mo.tensor<[1, 1, 1, 1], f32>,
+    !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[4], si64>, !mo.tensor<[], si64>
+  ) -> !mo.tensor<[1, 1, 2, 5], f32>
+  mo.output %res : !mo.tensor<[1, 1, 2, 5], f32>
+}
+
+// CHECK-LABEL: mo.graph @conv_to_matmul_nchw(
+// CHECK: %[[CONV:.*]] = mo.conv(
+// CHECK-NEXT: mo.output %[[CONV]]
+
+
 mo.graph @conv_to_matmul_fcrs_static(
   %input: !mo.tensor<[32, 10, 10, 3], f32>,
   %filter: !mo.tensor<[9, 3, 1, 1], f32, {layout = #mo.layout<FCRS>}>
