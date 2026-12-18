@@ -1683,6 +1683,53 @@ def test_reduce() raises:
             assert_equal(x8b.reduce_or[8](), x8b)
             assert_equal(SIMD[.bool, 2](False, False).reduce_or(), False)
 
+            # reduce_min
+            x8b = SIMD[.bool, 8](
+                False, False, True, True, False, True, False, True
+            )
+            x4b = SIMD[.bool, 4](False, False, False, True)
+            x2b = SIMD[.bool, 2](False, False)
+            x1b = Scalar[.bool](False)
+            assert_equal(x8b.reduce_min(), x1b)
+            assert_equal(x4b.reduce_min(), x1b)
+            assert_equal(x2b.reduce_min(), x1b)
+            assert_equal(x1b.reduce_min(), x1b)
+            assert_equal(x8b.reduce_min[2](), x2b)
+            assert_equal(x4b.reduce_min[2](), x2b)
+            assert_equal(x2b.reduce_min[2](), x2b)
+            assert_equal(x8b.reduce_min[4](), x4b)
+            assert_equal(x4b.reduce_min[4](), x4b)
+            assert_equal(x8b.reduce_min[8](), x8b)
+            assert_equal(SIMD[.bool, 2](True, True).reduce_min(), True)
+
+            # reduce_max
+            x8b = SIMD[.bool, 8](
+                False, False, True, True, False, True, False, True
+            )
+            x4b = SIMD[.bool, 4](False, True, True, True)
+            x2b = SIMD[.bool, 2](True, True)
+            x1b = Scalar[.bool](True)
+            assert_equal(x8b.reduce_max(), x1b)
+            assert_equal(x4b.reduce_max(), x1b)
+            assert_equal(x2b.reduce_max(), x1b)
+            assert_equal(x1b.reduce_max(), x1b)
+            assert_equal(x8b.reduce_max[2](), x2b)
+            assert_equal(x4b.reduce_max[2](), x2b)
+            assert_equal(x2b.reduce_max[2](), x2b)
+            assert_equal(x8b.reduce_max[4](), x4b)
+            assert_equal(x4b.reduce_max[4](), x4b)
+            assert_equal(x8b.reduce_max[8](), x8b)
+            assert_equal(SIMD[.bool, 2](False, False).reduce_max(), False)
+
+            comptime comptime_min = SIMD[.bool, 4](
+                True, False, True, True
+            ).reduce_min()
+            comptime comptime_max = SIMD[.bool, 4](
+                False, True, False, False
+            ).reduce_max()
+            assert_equal(comptime_min, False)
+            assert_equal(comptime_max, True)
+
         comptime if dtype.is_integral():
             # reduce_and
             x8 = X8(0, 1, 2, 3, 4, 5, 6, 7)
