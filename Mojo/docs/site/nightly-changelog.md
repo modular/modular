@@ -56,6 +56,15 @@ This version is still a work in progress.
 
 ## Library changes
 
+- The new `std.enums` package converts `enum` values to and from the names
+  of their cases. `enum_to_string()` returns the name of a value's case, such
+  as `"green"`, without the type name that the default `write_to()` writes.
+  `string_to_enum[T](name)` returns an `Optional` holding the `enum` value
+  whose case is named `name`, or `None` for an unknown name;
+  `string_to_enum[T, name]()` takes the name as a compile-time parameter and
+  rejects an unknown name at compile time, as does `string_to_enum[T](name)`
+  when `name` is a string literal.
+
 - `Span.as_ref()` is deprecated. Use `Span.unsafe_ptr()`, which returns the
   same pointer.
 
