@@ -214,6 +214,12 @@ _EXTRA_CONSTRAINTS = {
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
+    # Every case is bf16, and the Apple GPU compiler has no bf16 convert
+    # (MOCO-3605).
+    "test_short_conv_ring_checkpoints.mojo": select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
     "test_miopen_conv.mojo": ["//:amd_gpu"],
     # 4-wave implicit-GEMM conv inherits the matmul's MI355X-only MFMA
     # + chiplet/L2 swizzle; not compilable on other AMD parts.
