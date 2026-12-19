@@ -64,9 +64,9 @@ from layout import TileTensor
 
 from linalg.utils import (
     ElementwiseComputeFn,
-    ElementwiseEpilogueFn,
+    ElementwiseOutputEpilogueFn,
     no_compute_fn,
-    no_epilogue_fn,
+    no_output_epilogue_fn,
 )
 from linalg.matmul.gpu.amd.amd_4wave_matmul import (
     AMD4WaveMatmul,
@@ -80,7 +80,9 @@ def amd_4wave_conv[
     a_type: DType,
     b_type: DType,
     c_type: DType,
-    EpilogueFnType: ElementwiseEpilogueFn = type_of(no_epilogue_fn),
+    EpilogueFnType: ElementwiseOutputEpilogueFn = type_of(
+        no_output_epilogue_fn
+    ),
     ComputeFnType: ElementwiseComputeFn = type_of(no_compute_fn),
     //,
     enable_swizzle: Bool = True,
@@ -153,7 +155,7 @@ def amd_4wave_conv[
     ].unsafe_dangling(),
     source_row_stride: Int = 0,
     beta: Float32 = 0.0,
-    epilogue_fn: EpilogueFnType = no_epilogue_fn,
+    epilogue_fn: EpilogueFnType = no_output_epilogue_fn,
     compute_fn: ComputeFnType = no_compute_fn,
 ) raises:
     """Launches the 4-wave implicit-GEMM convolution on the device.
@@ -251,7 +253,8 @@ def amd_4wave_conv[
         beta: Residual scale factor (`D = Conv + beta * source`).
             Unused when `has_residual=False`.
         epilogue_fn: Post-residual epilogue that stores each output
-            chunk. Used when `has_epilogue_fn` is set.
+            chunk into the 2D `[M, C_out]` output view it receives. Used
+            when `has_epilogue_fn` is set.
         compute_fn: Pre-residual compute epilogue applied to the
             post-cast `c_type` MMA output, matching the SM100
             `D = lambda(Conv(A,B)) + beta * C` ordering. Use for bias /

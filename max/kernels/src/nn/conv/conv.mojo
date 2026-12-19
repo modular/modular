@@ -101,8 +101,10 @@ from max.algorithm import (
 from linalg.utils import (
     ElementwiseComputeFn,
     ElementwiseEpilogueFn,
+    ElementwiseOutputEpilogueFn,
     no_compute_fn,
     no_epilogue_fn,
+    no_output_epilogue_fn,
     partial_simd_load,
     partial_simd_store,
 )
@@ -114,6 +116,7 @@ from max.gpu.host.info import B200, _is_sm10x_gpu
 from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from layout import (
     Coord,
+    MutTileTensor,
     TensorEngine,
     TensorLayout,
     TileTensor,
@@ -6006,7 +6009,7 @@ def conv_gpu[
             @inline(.always)
             @__allow_legacy_any_origin_fields
             def _amd_4wave_dispatch[
-                GemmEpilogueFnType: ElementwiseEpilogueFn,
+                GemmEpilogueFnType: ElementwiseOutputEpilogueFn,
                 GemmComputeFnType: ElementwiseComputeFn,
                 //,
                 has_gemm_epilogue_fn: Bool,
@@ -6054,9 +6057,11 @@ def conv_gpu[
                     _width: SIMDLength,
                     *,
                     alignment: Int,
-                ](coords_2d: Coord, val: SIMD[_dtype, _width]) {
-                    var _amd_4wave_hw, var _amd_4wave_out_w, var epilogue_fn
-                }:
+                ](
+                    output_2d: MutTileTensor[_dtype, ...],
+                    coords_2d: Coord,
+                    val: SIMD[_dtype, _width],
+                ) {var _amd_4wave_hw, var _amd_4wave_out_w, var epilogue_fn}:
                     comptime assert (
                         coords_2d.rank == 2
                     ), "the matmul epilogue contract is rank 2"
@@ -6107,11 +6112,11 @@ def conv_gpu[
 
                 if _amd_4wave_dispatch[
                     has_gemm_epilogue_fn=False, has_gemm_compute_fn=True
-                ](no_epilogue_fn, _amd_4wave_compute):
+                ](no_output_epilogue_fn, _amd_4wave_compute):
                     return
             else:
                 if _amd_4wave_dispatch[has_gemm_epilogue_fn=False](
-                    no_epilogue_fn
+                    no_output_epilogue_fn
                 ):
                     # The 4-wave compute epilogue runs before the residual
                     # add, so a post-residual `compute_fn` runs here.
@@ -6563,6 +6568,7 @@ def conv_gpu[
                         *,
                         alignment: Int,
                     ](
+                        output_2d: MutTileTensor[_dtype, ...],
                         coords_2d: Coord,
                         val: SIMD[_dtype, _width],
                     ) {

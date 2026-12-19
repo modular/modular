@@ -36,12 +36,13 @@ from std.math import ceildiv
 from std.sys import align_of
 from std.utils import StaticTuple
 
-from layout import Coord, TensorEngine, TensorLayout, TileTensor
+from layout import Coord, Idx, TensorEngine, TensorLayout, TileTensor
+from layout.layout import row_major
 from linalg.utils import (
     ElementwiseComputeFn,
-    ElementwiseEpilogueFn,
+    ElementwiseOutputEpilogueFn,
     no_compute_fn,
-    no_epilogue_fn,
+    no_output_epilogue_fn,
 )
 from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,
@@ -270,7 +271,7 @@ def _accumulate_strip[
 
 def _store_strip[
     dt: DType,
-    EpilogueFnType: ElementwiseEpilogueFn,
+    EpilogueFnType: ElementwiseOutputEpilogueFn,
     ComputeFnType: ElementwiseComputeFn,
     //,
     config: Conv2dFcrsConfig,
@@ -312,7 +313,9 @@ def _store_strip[
                     v = (v.cast[.float32]() + beta * skip).cast[dt]()
                 comptime if has_epilogue_fn:
                     epilogue_fn[dt, 1, alignment=align_of[Scalar[dt]]()](
-                        Coord(row, channel), v
+                        TileTensor(y, row_major(Coord(rows, Idx[config.F]))),
+                        Coord(row, channel),
+                        v,
                     )
                 else:
                     y.unsafe_offset(row * config.F + channel)[] = v
@@ -336,7 +339,7 @@ def conv2d_fcrs_fprop_kernel[
     y_engine: TensorEngine,
     source_layout: TensorLayout,
     source_engine: TensorEngine,
-    EpilogueFnType: ElementwiseEpilogueFn,
+    EpilogueFnType: ElementwiseOutputEpilogueFn,
     ComputeFnType: ElementwiseComputeFn,
     has_residual: Bool,
     has_epilogue_fn: Bool,
@@ -448,7 +451,9 @@ def launch_conv2d_fcrs_fprop[
     dt: DType,
     w_dt: DType,
     y_dt: DType,
-    EpilogueFnType: ElementwiseEpilogueFn = type_of(no_epilogue_fn),
+    EpilogueFnType: ElementwiseOutputEpilogueFn = type_of(
+        no_output_epilogue_fn
+    ),
     ComputeFnType: ElementwiseComputeFn = type_of(no_compute_fn),
     //,
     config: Conv2dFcrsConfig,
@@ -463,7 +468,7 @@ def launch_conv2d_fcrs_fprop[
     *,
     source: TileTensor[y_dt, ...],
     beta: Float32 = 0.0,
-    epilogue_fn: EpilogueFnType = no_epilogue_fn,
+    epilogue_fn: EpilogueFnType = no_output_epilogue_fn,
     compute_fn: ComputeFnType = no_compute_fn,
 ) raises:
     """Enqueues the conv2d over `x` (NHWC), the FCRS filter `w` and `y` (NHWC).

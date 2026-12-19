@@ -40,12 +40,19 @@ from std.math import align_up, ceildiv
 from std.sys import align_of
 from std.utils import StaticTuple
 
-from layout import Coord, TensorEngine, TensorLayout, TileTensor, row_major
+from layout import (
+    Coord,
+    Idx,
+    TensorEngine,
+    TensorLayout,
+    TileTensor,
+    row_major,
+)
 from linalg.utils import (
     ElementwiseComputeFn,
-    ElementwiseEpilogueFn,
+    ElementwiseOutputEpilogueFn,
     no_compute_fn,
-    no_epilogue_fn,
+    no_output_epilogue_fn,
 )
 from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,
@@ -453,7 +460,7 @@ def _load_residual[
 @always_inline
 def _store_group[
     dt: DType,
-    EpilogueFnType: ElementwiseEpilogueFn,
+    EpilogueFnType: ElementwiseOutputEpilogueFn,
     ComputeFnType: ElementwiseComputeFn,
     //,
     config: Conv2dStagedConfig,
@@ -465,6 +472,7 @@ def _store_group[
     skips: StaticTuple[SIMD[dt, 8], _residual_chunks(config)],
     stage: LdsBytes,
     y: _MutGlobalPtr[dt],
+    rows: Int,
     beta: Float32,
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
@@ -528,7 +536,11 @@ def _store_group[
                         ).cast[dt]()
                     comptime if has_epilogue_fn:
                         epilogue_fn[dt, 8, alignment=align_of[SIMD[dt, 8]]()](
-                            Coord(out_row0 + pixel, 8 * chunk), v
+                            TileTensor(
+                                y, row_major(Coord(rows, Idx[config.F]))
+                            ),
+                            Coord(out_row0 + pixel, 8 * chunk),
+                            v,
                         )
                     else:
                         y.unsafe_offset(
@@ -555,7 +567,7 @@ def conv2d_staged_fprop_kernel[
     y_engine: TensorEngine,
     source_layout: TensorLayout,
     source_engine: TensorEngine,
-    EpilogueFnType: ElementwiseEpilogueFn,
+    EpilogueFnType: ElementwiseOutputEpilogueFn,
     ComputeFnType: ElementwiseComputeFn,
     has_residual: Bool,
     has_epilogue_fn: Bool,
@@ -699,6 +711,7 @@ def conv2d_staged_fprop_kernel[
                     config.out_offset() + compute_wave * config.out_slot_bytes()
                 ),
                 yp,
+                total_rows,
                 beta,
                 epilogue_fn,
                 compute_fn,
@@ -743,7 +756,9 @@ def launch_conv2d_staged_fprop[
     dt: DType,
     w_dt: DType,
     y_dt: DType,
-    EpilogueFnType: ElementwiseEpilogueFn = type_of(no_epilogue_fn),
+    EpilogueFnType: ElementwiseOutputEpilogueFn = type_of(
+        no_output_epilogue_fn
+    ),
     ComputeFnType: ElementwiseComputeFn = type_of(no_compute_fn),
     //,
     config: Conv2dStagedConfig,
@@ -758,7 +773,7 @@ def launch_conv2d_staged_fprop[
     *,
     source: TileTensor[y_dt, ...],
     beta: Float32 = 0.0,
-    epilogue_fn: EpilogueFnType = no_epilogue_fn,
+    epilogue_fn: EpilogueFnType = no_output_epilogue_fn,
     compute_fn: ComputeFnType = no_compute_fn,
 ) raises:
     """Enqueues the conv2d over `x` (NHWC), the KRSC filter `krsc` and `y`
@@ -825,7 +840,9 @@ def conv2d_staged_fprop[
     dt: DType,
     w_dt: DType,
     y_dt: DType,
-    EpilogueFnType: ElementwiseEpilogueFn = type_of(no_epilogue_fn),
+    EpilogueFnType: ElementwiseOutputEpilogueFn = type_of(
+        no_output_epilogue_fn
+    ),
     ComputeFnType: ElementwiseComputeFn = type_of(no_compute_fn),
     //,
     config: Conv2dStagedConfig,
@@ -841,7 +858,7 @@ def conv2d_staged_fprop[
     *,
     source: TileTensor[y_dt, ...],
     beta: Float32 = 0.0,
-    epilogue_fn: EpilogueFnType = no_epilogue_fn,
+    epilogue_fn: EpilogueFnType = no_output_epilogue_fn,
     compute_fn: ComputeFnType = no_compute_fn,
 ) raises:
     """Permutes the filter `w` to KRSC and runs the conv2d over `x` (NHWC),

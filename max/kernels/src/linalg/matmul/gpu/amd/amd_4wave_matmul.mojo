@@ -71,6 +71,7 @@ from structured_kernels.amd_tile_io_conv import (
 from ....utils import (
     ElementwiseComputeFn,
     ElementwiseEpilogueFn,
+    ElementwiseOutputEpilogueFn,
     no_compute_fn,
     no_epilogue_fn,
 )
@@ -1359,7 +1360,7 @@ struct AMD4WaveMatmul[
         a_engine: TensorEngine,
         b_engine: TensorEngine,
         c_engine: TensorEngine,
-        EpilogueFnType: ElementwiseEpilogueFn,
+        EpilogueFnType: ElementwiseOutputEpilogueFn,
         ComputeFnType: ElementwiseComputeFn,
         has_residual: Bool = False,
         has_epilogue_fn: Bool = False,
@@ -1433,8 +1434,9 @@ struct AMD4WaveMatmul[
                 dimension. Unused when `has_residual=False`.
             beta: Residual scale. Unused when `has_residual=False`.
             epilogue_fn: Post-residual epilogue that stores each output
-                chunk, matching the SM100 `D = lambda(Conv(A,B)) + beta * C`
-                ordering. Used when `has_epilogue_fn` is set.
+                chunk into `c`, matching the SM100
+                `D = lambda(Conv(A,B)) + beta * C` ordering. Used when
+                `has_epilogue_fn` is set.
             compute_fn: Pre-residual compute epilogue (bias / ReLU / SiLU
                 / GELU) applied to the post-cast `c_type` MMA output.
                 Used when `has_compute_fn` is set.
@@ -2075,8 +2077,8 @@ struct AMD4WaveMatmul[
                             var fused_f32 = v.cast[.float32]() + beta * skip
                             v = fused_f32.cast[Self.c_type]()
                         comptime if has_epilogue_fn:
-                            c_writer.store_with_epilogue_fn(
-                                epilogue_fn, v, m=m_dram, n=n_global
+                            c_writer.store_with_output_epilogue_fn(
+                                epilogue_fn, c, v, m=m_dram, n=n_global
                             )
                         else:
                             c_writer.store(v, m=m_dram, n=n_global)
