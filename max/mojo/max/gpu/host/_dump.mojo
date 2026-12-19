@@ -36,7 +36,7 @@ one form, as `_option_for_form` maps them.
 """
 
 from std.pathlib import Path
-from std.reflection import get_function_name
+from std.reflection import get_function_name, get_linkage_name
 from std.sys import get_defined_bool, get_defined_string, is_defined, stderr
 from std.sys.defines import _is_bool_like
 from std.sys.info import CompilationTarget
@@ -513,6 +513,53 @@ def _check_plugin_forms[target: CompilationTarget]():
     )
 
 
+comptime _MAX_NAME_BYTES = 200
+"""The most bytes of a kernel's name in its dump path. Most file systems allow
+255 bytes in a file name, and the tag and the extension add to the name."""
+
+
+def _symbol_name(name: StringSpan) -> String:
+    """Returns `name` with each run of characters other than ASCII letters,
+    digits and `_` made one `_`, as the kernel's symbol spells it. A name over
+    `_MAX_NAME_BYTES` keeps its last 8 bytes, the hash an `@__name` ends
+    with."""
+    var out = String()
+    var in_run = False
+    for cp in name.codepoints():
+        if (
+            cp.is_ascii_lower()
+            or cp.is_ascii_upper()
+            or cp.is_ascii_digit()
+            or cp == Codepoint("_")
+        ):
+            out.append(cp)
+            in_run = False
+        elif not in_run:
+            out += "_"
+            in_run = True
+    var size = out.byte_length()
+    if size <= _MAX_NAME_BYTES:
+        return out
+    return String(
+        out[byte = 0 : _MAX_NAME_BYTES - 9], "_", out[byte = size - 8 : size]
+    )
+
+
+def _kernel_name(name: StringSpan, linkage_name: StringSpan) -> String:
+    """Returns the kernel's name for its dump path.
+
+    A kernel with an `@__name` has that name as its linkage name, which has no
+    `::`, and takes it spelled as its symbol: the name a profiler shows. A
+    callable struct's kernel is `__call__`, so it takes the struct's name."""
+    if "::" not in linkage_name:
+        return _symbol_name(linkage_name)
+    if name != "__call__":
+        return String(name)
+    var end = linkage_name.find("(").or_else(linkage_name.byte_length())
+    var parts = linkage_name[byte=0:end].split("::")
+    return String(parts[len(parts) - 2] if len(parts) > 1 else parts[0])
+
+
 def _dump_tag[
     ret_type: AnyType,
     declared_arg_types: TypeList[Trait=AnyType, ...],
@@ -538,7 +585,7 @@ def _dump_tag[
     ]().module_name
     var end = min(8, module_name.byte_length())
     var tag = String(
-        get_function_name[func](),
+        _kernel_name(get_function_name[func](), get_linkage_name[func]()),
         ".",
         module_name[byte=0:end],
     )

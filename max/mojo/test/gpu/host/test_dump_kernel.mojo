@@ -22,6 +22,7 @@ from std.reflection import get_function_name
 from std.sys import get_defined_string
 from std.testing import (
     TestSuite,
+    assert_equal,
     assert_false,
     assert_not_equal,
     assert_true,
@@ -29,7 +30,7 @@ from std.testing import (
 
 from max.gpu import thread_idx
 from max.gpu.host import dump_kernel
-from max.gpu.host._dump import _dump_tag
+from max.gpu.host._dump import _dump_tag, _symbol_name
 from max.gpu.host.info import get_gpu_target
 
 comptime _AMD = get_gpu_target["gfx942"]()
@@ -56,6 +57,26 @@ def _assert_contains(path: StringSpan, marker: StaticString) raises:
 # the host.
 
 
+@fieldwise_init
+struct _CallableKernel(TrivialRegisterPassable):
+    var x: Pointer[Int, MutUntrackedOrigin]
+
+    def __call__(self):
+        self.x.unsafe_offset(0)[] = thread_idx.x
+
+
+struct _NamedKernels[desc: StaticString]:
+    @__name(t"{Self.desc}_r1.gs.False")
+    @staticmethod
+    def __call__(x: Pointer[Int, MutUntrackedOrigin]):
+        x.unsafe_offset(0)[] = thread_idx.x
+
+    @__name(t"gemm_{Self.desc}")
+    @staticmethod
+    def run(x: Pointer[Int, MutUntrackedOrigin]):
+        x.unsafe_offset(0)[] = thread_idx.x + 1
+
+
 def test_dumps_the_selected_forms_to_its_path() raises:
     def kernel(x: Pointer[Int, MutUnsafeUntrackedOrigin]):
         x.unsafe_offset(0)[] = thread_idx.x
@@ -74,12 +95,17 @@ def test_percent_names_each_kernel() raises:
     def second(x: Pointer[Int, MutUnsafeUntrackedOrigin]):
         x.unsafe_offset(0)[] = thread_idx.x + 1
 
+    # The kernel of a callable struct is `__call__`, so the struct names it.
+    comptime callable = _CallableKernel.__call__
     dump_kernel[first, target=_AMD](_stem("named_%"))
     dump_kernel[second, target=_AMD](_stem("named_%"))
+    dump_kernel[callable, target=_AMD](_stem("named_%"))
     var first_tag = _dump_tag[first, target=_AMD]()
     var second_tag = _dump_tag[second, target=_AMD]()
+    var callable_tag = _dump_tag[callable, target=_AMD]()
     assert_true(first_tag.startswith("first."), first_tag)
     assert_true(second_tag.startswith("second."), second_tag)
+    assert_true(callable_tag.startswith("_CallableKernel."), callable_tag)
     var first_file = String(_stem(String("named_", first_tag, ".ll")))
     assert_true(
         "first" in Path(first_file).read_text(),
@@ -88,6 +114,40 @@ def test_percent_names_each_kernel() raises:
     _assert_contains(
         String(_stem(String("named_", second_tag, ".ll"))), "define "
     )
+    _assert_contains(
+        String(_stem(String("named_", callable_tag, ".ll"))), "define "
+    )
+
+
+def test_percent_names_a_kernel_by_its_symbol() raises:
+    # A graph's fused kernels put the fusion in their `@__name`.
+    comptime fused = _NamedKernels[
+        "Epilogue(mo.range, View(mo.x), operandIndices=[0])"
+    ].__call__
+    comptime gemm = _NamedKernels["128x16"].run
+    var fused_tag = _dump_tag[fused, target=_AMD]()
+    var gemm_tag = _dump_tag[gemm, target=_AMD]()
+    assert_true(
+        fused_tag.startswith(
+            "Epilogue_mo_range_View_mo_x_operandIndices_0__r1_gs_False_"
+        ),
+        fused_tag,
+    )
+    assert_true(gemm_tag.startswith("gemm_128x16_"), gemm_tag)
+    dump_kernel[fused, target=_AMD](_stem("symbol_%"))
+    _assert_contains(
+        String(_stem(String("symbol_", fused_tag, ".ll"))), "define "
+    )
+
+
+def test_a_long_name_keeps_its_hash() raises:
+    var name = String()
+    for _ in range(300):
+        name += "x"
+    name += "_0123abcd"
+    var short = _symbol_name(name)
+    assert_equal(short.byte_length(), 200)
+    assert_true(short.endswith("x_0123abcd"), short)
 
 
 def test_percent_tells_apart_compile_options() raises:
