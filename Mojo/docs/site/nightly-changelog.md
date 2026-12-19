@@ -100,6 +100,12 @@ This version is still a work in progress.
   when needed: `opt.or_else(lambda: compute_default())`. Unlike the overload
   that takes a value, it also accepts element types that aren't `Deinitable`.
 
+- `UntrackedOrigin`, `ImmUntrackedOrigin`, and `MutUntrackedOrigin` are renamed
+  to `UnsafeUntrackedOrigin`, `ImmUnsafeUntrackedOrigin`, and
+  `MutUnsafeUntrackedOrigin`. The `Unsafe` prefix marks this origin usage as
+  explicitly unsafe, since the compiler cannot properly track lifetimes of
+  values or enforce exclusivity checking through this origin.
+
 ## GPU programming
 
 ## Tooling changes

@@ -59,7 +59,9 @@ def update_mbox(sig: ImmPointer[amd_signal_t, ...]):
         # `print()` reaches this through the hostcall, so it can't use the
         # checking constructor, whose abort calls `print()`.
         var mb_ptr = Pointer(to=Int(mb)).unsafe_bitcast[
-            Pointer[UInt64, UntrackedOrigin[mut=True], address_space=.global]
+            Pointer[
+                UInt64, UnsafeUntrackedOrigin[mut=True], address_space=.global
+            ]
         ]()[]
         var id = sig[].event_id.cast[.uint64]()
         Atomic.store[ordering=.release](mb_ptr, id)

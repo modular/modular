@@ -119,7 +119,7 @@ struct _DirHandle:
         """
         guard case .some(handle) = external_call[
             _opendir_symbol,
-            Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]],
+            Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]],
         ](path.as_c_string_span()) else:
             raise IOError.last_os_error("opendir")._with_subject(.path(path))
         self._handle = handle

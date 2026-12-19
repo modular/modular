@@ -63,7 +63,7 @@ comptime Callback = def(MutOpaquePointer[MutUnsafeUntrackedOrigin]) thin -> None
 """The C ABI AsyncRT runs a type-erased task through: `callback(handle)`."""
 
 
-def _call[F: def() -> None](handle: MutOpaquePointer[MutUntrackedOrigin]):
+def _call[F: def() -> None](handle: MutOpaquePointer[MutUnsafeUntrackedOrigin]):
     """The `Callback` for `F`: recovers the body and runs it."""
     handle.unsafe_bitcast[F]()[]()
 
@@ -204,7 +204,7 @@ struct ForkJoin[F: ImplicitlyCopyable & Deinitable & def(Int) -> None](
 
 def _run_fork[
     F: ImplicitlyCopyable & Deinitable & def() -> None
-](handle: MutOpaquePointer[MutUntrackedOrigin]):
+](handle: MutOpaquePointer[MutUnsafeUntrackedOrigin]):
     """The `Callback` for a `Fork`: runs the body, then counts down."""
     ref fork = handle.unsafe_bitcast[Fork[F]]()[]
     fork._func()
@@ -244,7 +244,7 @@ struct Fork[F: ImplicitlyCopyable & Deinitable & def() -> None](not Movable):
         external_call["KGEN_CompilerRT_AsyncRT_Execute", NoneType](
             callback,
             Pointer(to=self)
-            .unsafe_origin_cast[MutUntrackedOrigin]()
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
             .unsafe_bitcast[NoneType](),
             desired_worker_id,
         )
@@ -258,7 +258,7 @@ def _run_static_lane[
     count: Int,
     F: ImplicitlyCopyable & Deinitable & def[Int]() -> None,
     i: Int,
-](handle: MutOpaquePointer[MutUntrackedOrigin]):
+](handle: MutOpaquePointer[MutUnsafeUntrackedOrigin]):
     """The `Callback` for lane `i` of a `StaticForkJoin`."""
     ref group = handle.unsafe_bitcast[StaticForkJoin[count, F]]()[]
     group._func[i]()
@@ -306,7 +306,7 @@ struct StaticForkJoin[
         external_call["KGEN_CompilerRT_AsyncRT_Execute", NoneType](
             callback,
             Pointer(to=self)
-            .unsafe_origin_cast[MutUntrackedOrigin]()
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
             .unsafe_bitcast[NoneType](),
             desired_worker_id,
         )

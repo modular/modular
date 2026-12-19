@@ -604,7 +604,7 @@ def dump_kernel[
     ```mojo
     from max.gpu.host import DeviceContext, dump_kernel
 
-    def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+    def kernel(x: Pointer[Int, MutUnsafeUntrackedOrigin]):
         x.unsafe_offset(0)[] = 1
 
     with DeviceContext() as ctx:

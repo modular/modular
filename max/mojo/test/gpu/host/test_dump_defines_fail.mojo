@@ -21,7 +21,7 @@ from max.gpu.host import dump_kernel
 from max.gpu.host.info import get_gpu_target
 
 
-def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+def kernel(x: Pointer[Int, MutUnsafeUntrackedOrigin]):
     x.unsafe_offset(0)[] = thread_idx.x
 
 

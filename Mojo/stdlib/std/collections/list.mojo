@@ -1007,7 +1007,7 @@ struct List[T: AnyType, /](
         self._grow_amortized(old_len + 1)
         self._annotate_increase()
 
-        # UntrackedOrigin is needed to prevent exclusivity violations
+        # UnsafeUntrackedOrigin is needed to prevent exclusivity violations
         var data = self.unsafe_ptr().unsafe_origin_cast[
             MutUnsafeUntrackedOrigin
         ]()
@@ -1191,7 +1191,7 @@ struct List[T: AnyType, /](
         ```
         """
         check_bounds(i, length=len(self))
-        # UntrackedOrigin is needed to prevent exclusivity violations
+        # UnsafeUntrackedOrigin is needed to prevent exclusivity violations
         var data = self.unsafe_ptr().unsafe_origin_cast[
             MutUnsafeUntrackedOrigin
         ]()

@@ -1231,7 +1231,8 @@ struct VariadicList[
     """Alias for `T`."""
 
     comptime _EltPointerType = Pointer[Self.T, Self.origin]
-    # FIXME: This should be the origin of the container, not UntrackedOrigin.
+    # FIXME: This should be the origin of the container, not
+    # UnsafeUntrackedOrigin.
     var _value: Span[Self._EltPointerType, ImmUnsafeUntrackedOrigin]
 
     # ===-------------------------------------------------------------------===#

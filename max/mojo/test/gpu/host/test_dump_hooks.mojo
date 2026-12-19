@@ -149,7 +149,7 @@ def test_a_tool_run_returns_its_output_or_raises_its_status() raises:
 
 
 def test_the_default_dump_writes_what_the_compiler_emits() raises:
-    def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+    def kernel(x: Pointer[Int, MutUnsafeUntrackedOrigin]):
         x.unsafe_offset(0)[] = thread_idx.x
 
     var dir = _out_dir("default")
@@ -186,7 +186,7 @@ def test_hip_dump_writes_assembly_without_inline_asm_markers() raises:
 
 
 def test_cuda_dump_writes_ptx_and_llvm() raises:
-    def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+    def kernel(x: Pointer[Int, MutUnsafeUntrackedOrigin]):
         inlined_assembly["membar.gl;", NoneType, constraints=""]()
         x.unsafe_offset(0)[] = thread_idx.x
 
@@ -209,7 +209,7 @@ def test_cuda_dump_writes_ptx_and_llvm() raises:
 
 
 def test_metal_dump_writes_air_and_llvm() raises:
-    def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+    def kernel(x: Pointer[Int, MutUnsafeUntrackedOrigin]):
         x.unsafe_offset(0)[] = thread_idx.x
 
     var dir = _out_dir("metal")
@@ -236,7 +236,7 @@ def _assert_nothing_dumped(stem: StringSpan) raises:
 
 
 def test_dump_kernel_dumps_nothing_without_dump_accel() raises:
-    def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+    def kernel(x: Pointer[Int, MutUnsafeUntrackedOrigin]):
         x.unsafe_offset(0)[] = thread_idx.x
 
     dump_kernel[kernel, target=_AMD]()
@@ -245,7 +245,7 @@ def test_dump_kernel_dumps_nothing_without_dump_accel() raises:
 
 
 def test_a_launch_dumps_nothing_without_dump_accel() raises:
-    def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+    def kernel(x: Pointer[Int, MutUnsafeUntrackedOrigin]):
         x.unsafe_offset(0)[] = thread_idx.x
 
     _dump_launch[

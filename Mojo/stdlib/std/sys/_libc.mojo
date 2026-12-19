@@ -63,7 +63,7 @@ def free(ptr: Optional[MutPointer[NoneType, _]]):
     """
     free(
         Pointer(to=ptr).unsafe_bitcast[
-            Pointer[NoneType, UntrackedOrigin[mut=True]]
+            Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]
         ]()[]
     )
 
@@ -77,7 +77,7 @@ def exit(status: c_int) -> Never:
 # stdio.h — input/output operations
 # ===-----------------------------------------------------------------------===#
 
-comptime FilePtr = Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
+comptime FilePtr = Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]]
 
 
 @inline(.always)

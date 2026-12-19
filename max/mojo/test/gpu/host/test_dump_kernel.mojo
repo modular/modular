@@ -60,7 +60,7 @@ def _assert_contains(path: StringSpan, marker: StaticString) raises:
 
 @fieldwise_init
 struct _CallableKernel(TrivialRegisterPassable):
-    var x: Pointer[Int, MutUntrackedOrigin]
+    var x: Pointer[Int, MutUnsafeUntrackedOrigin]
 
     def __call__(self):
         self.x.unsafe_offset(0)[] = thread_idx.x
@@ -69,12 +69,12 @@ struct _CallableKernel(TrivialRegisterPassable):
 struct _NamedKernels[desc: StaticString]:
     @__name(t"{Self.desc}_r1.gs.False")
     @staticmethod
-    def __call__(x: Pointer[Int, MutUntrackedOrigin]):
+    def __call__(x: Pointer[Int, MutUnsafeUntrackedOrigin]):
         x.unsafe_offset(0)[] = thread_idx.x
 
     @__name(t"gemm_{Self.desc}")
     @staticmethod
-    def run(x: Pointer[Int, MutUntrackedOrigin]):
+    def run(x: Pointer[Int, MutUnsafeUntrackedOrigin]):
         x.unsafe_offset(0)[] = thread_idx.x + 1
 
 
@@ -184,7 +184,7 @@ def test_no_path_writes_to_the_define_path() raises:
 
 
 def test_a_failed_form_does_not_stop_the_others() raises:
-    def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+    def kernel(x: Pointer[Int, MutUnsafeUntrackedOrigin]):
         x.unsafe_offset(0)[] = thread_idx.x
 
     var stem = String(_stem("failing"))
@@ -212,7 +212,7 @@ def test_a_form_the_target_lacks_is_skipped() raises:
 
 
 def test_a_launch_dumps_nothing_under_true() raises:
-    def launched(x: Pointer[Int, MutUntrackedOrigin]):
+    def launched(x: Pointer[Int, MutUnsafeUntrackedOrigin]):
         x.unsafe_offset(0)[] = thread_idx.x
 
     # Only `ALL` dumps launched kernels, even with `DUMP_ACCEL_PATH` set.

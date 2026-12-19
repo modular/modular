@@ -26,7 +26,7 @@ from max.gpu.host.info import get_gpu_target
 comptime _AMD = get_gpu_target["gfx942"]()
 
 
-def print_kernel(x: Pointer[Int, MutUntrackedOrigin]):
+def print_kernel(x: Pointer[Int, MutUnsafeUntrackedOrigin]):
     x.unsafe_offset(0)[] = thread_idx.x
 
 

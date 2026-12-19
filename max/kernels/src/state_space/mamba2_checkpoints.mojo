@@ -56,7 +56,7 @@ struct Checkpoints(TrivialRegisterPassable):
     def token(self, b: Int, c: Int) -> Int:
         """The `t` of row `b`'s slot `c`, or -1."""
         return Int(
-            Pointer[Int32, ImmUntrackedOrigin](
+            Pointer[Int32, ImmUnsafeUntrackedOrigin](
                 unsafe_from_address=self.tokens_addr
             ).unsafe_offset(b * self.slots + c)[]
         )
@@ -65,7 +65,7 @@ struct Checkpoints(TrivialRegisterPassable):
     def row(self, b: Int, c: Int) -> Int:
         """The pool row that takes row `b`'s slot `c`."""
         return Int(
-            Pointer[UInt32, ImmUntrackedOrigin](
+            Pointer[UInt32, ImmUnsafeUntrackedOrigin](
                 unsafe_from_address=self.rows_addr
             ).unsafe_offset((self.layer * self.batch + b) * self.slots + c)[]
         )
@@ -100,7 +100,7 @@ struct Checkpoints(TrivialRegisterPassable):
         """Row `b`'s tokens as one load, for `slots == 2`: a kernel issues it
         early and checks it late (`pair_ok`), off its critical path."""
         return (
-            Pointer[Int32, ImmUntrackedOrigin](
+            Pointer[Int32, ImmUnsafeUntrackedOrigin](
                 unsafe_from_address=self.tokens_addr
             )
             .unsafe_offset(b * 2)

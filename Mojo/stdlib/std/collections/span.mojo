@@ -715,7 +715,7 @@ struct Span[
         }
 
     # TODO(MSTDL-3326): Promote to a safe implicit conversion, once the compiler
-    #   can prove `Self.origin` is not `UntrackedOrigin`.
+    #   can prove `Self.origin` is not `UnsafeUntrackedOrigin`.
     @inline(.always)
     def _as_origin_superset[
         target_origin: Origin[mut=Self.mut]
@@ -732,10 +732,11 @@ struct Span[
 
         Safety:
 
-        The `contains` constraint does not reject `UntrackedOrigin`, because the
-        empty origin is contained by every origin. Do not call this on a span
-        whose origin is `UntrackedOrigin` (or `UnsafeAnyOrigin`); doing so
-        silently attaches an arbitrary tracked origin to untracked memory.
+        The `contains` constraint does not reject `UnsafeUntrackedOrigin`,
+        because the empty origin is contained by every origin. Do not call
+        this on a span whose origin is `UnsafeUntrackedOrigin` (or
+        `UnsafeAnyOrigin`); doing so silently attaches an arbitrary tracked
+        origin to untracked memory.
         """
         return self.unsafe_origin_cast[target_origin]()
 

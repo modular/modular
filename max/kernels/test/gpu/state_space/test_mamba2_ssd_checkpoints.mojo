@@ -262,7 +262,9 @@ def run[
         width: Int
     ](addr: Int, t: Int, k: Int) -> SIMD[DType.bfloat16, width]:
         return (
-            Pointer[BFloat16, ImmUntrackedOrigin](unsafe_from_address=addr)
+            Pointer[BFloat16, ImmUnsafeUntrackedOrigin](
+                unsafe_from_address=addr
+            )
             .unsafe_offset(t * XW + k)
             .unsafe_load[width=width, alignment=2](0)
         )

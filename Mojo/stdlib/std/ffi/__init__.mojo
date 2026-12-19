@@ -1062,7 +1062,7 @@ struct _Global[
 
     @staticmethod
     def _init_wrapper() -> (
-        Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
+        Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]]
     ):
         var ptr = OwnedPointer[Self.StorageType](
             init_with=lambda (): Self.init_fn()
@@ -1074,7 +1074,7 @@ struct _Global[
 
     @staticmethod
     def _deinit_wrapper(
-        opaque_ptr: Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
+        opaque_ptr: Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]]
     ):
         # Deinitialize and deallocate the storage.
         if case .some(opaque_ptr) = opaque_ptr:
@@ -1113,7 +1113,7 @@ struct _Global[
     def get_or_create_indexed_ptr(idx: Int) raises -> Self.ResultType:
         var ptr = external_call[
             "KGEN_CompilerRT_GetOrCreateGlobalIndexed",
-            Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]],
+            Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]],
         ](
             idx,
             Self._init_wrapper,
@@ -1131,15 +1131,15 @@ struct _Global[
 def _get_global[
     name: StaticString,
     init_fn: def() thin -> Optional[
-        Pointer[NoneType, UntrackedOrigin[mut=True]]
+        Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]
     ],
     destroy_fn: def(
-        Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
+        Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]]
     ) thin -> None,
-]() -> Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]:
+]() -> Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]]:
     return external_call[
         "KGEN_CompilerRT_GetOrCreateGlobal",
-        Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]],
+        Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]],
     ](
         name,
         init_fn,
@@ -1150,10 +1150,10 @@ def _get_global[
 @inline(.always)
 def _get_global_or_null(
     name: StringSpan,
-) -> Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]:
+) -> Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]]:
     return external_call[
         "KGEN_CompilerRT_GetGlobalOrNull",
-        Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]],
+        Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]],
     ](name.as_bytes().unsafe_ptr(), name.byte_length())
 
 

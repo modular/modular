@@ -411,13 +411,13 @@ def run_fused_case[
     ctx.enqueue_copy(lut_d, lut_h)
 
     var args = Args(
-        qkv_d.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        freqs_d.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        q_d.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        roff_d.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        clen_d.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        fused_d.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        lut_d.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        qkv_d.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        freqs_d.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        q_d.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        roff_d.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        clen_d.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        fused_d.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        lut_d.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         total_seq_len,
         batch_size,
         q_dim,
@@ -462,7 +462,7 @@ def run_fused_case[
         args.lut_stride,
         args.layer_idx,
         base_d.unsafe_ptr()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         .as_unsafe_any_origin(),
     )
     var fused_h = List(length=fused_elems, fill=Scalar[DTYPE](0))

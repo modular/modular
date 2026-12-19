@@ -38,7 +38,7 @@ def _assert_contains(path: Path, marker: StaticString) raises:
 def test_opencl_dumps_spirv_and_llvm() raises:
     # Nested, since test discovery compiles module-level functions for the
     # host.
-    def kernel(x: Pointer[Int32, MutUntrackedOrigin]):
+    def kernel(x: Pointer[Int32, MutUnsafeUntrackedOrigin]):
         x.unsafe_offset(global_idx.x)[] = 861
 
     comptime Hooks = MaxPluginForTarget[_TARGET]
