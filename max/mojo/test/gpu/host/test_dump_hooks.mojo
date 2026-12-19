@@ -32,8 +32,10 @@ from max.gpu.host.info import get_gpu_target
 
 comptime _NVIDIA = get_gpu_target["sm_90a"]()
 comptime _AMD = get_gpu_target["gfx942"]()
+comptime _APPLE = get_gpu_target["apple-m4"]()
 comptime _Default = DefaultMaxPluginHooks
 comptime _Cuda = MaxPluginForTarget[_NVIDIA]
+comptime _Metal = MaxPluginForTarget[_APPLE]
 
 
 def _out_dir(name: StringSpan) raises -> Path:
@@ -61,6 +63,7 @@ def _assert_contains(path: Path, marker: StaticString) raises:
 def test_each_plugin_lists_its_forms() raises:
     assert_equal(_Default.dump_form_names, "asm,llvm")
     assert_equal(_Cuda.dump_form_names, "asm,vendor_ir,llvm,cuda.ptxas_info")
+    assert_equal(_Metal.dump_form_names, "vendor_ir,llvm")
 
 
 def test_a_tool_run_returns_its_output_or_raises_its_status() raises:
@@ -113,6 +116,23 @@ def test_cuda_dump_writes_ptx_and_llvm() raises:
     assert_true(".visible .entry" in ptx, String(t"no entry in:\n{ptx}"))
     assert_true("membar.gl" in ptx, String(t"no inline asm in:\n{ptx}"))
     assert_false("inline asm" in ptx, String(t"markers left in:\n{ptx}"))
+
+
+def test_metal_dump_writes_air_and_llvm() raises:
+    def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+        x.unsafe_offset(0)[] = thread_idx.x
+
+    var dir = _out_dir("metal")
+    comptime for form in ["vendor_ir", "llvm"]:
+        _Metal.dump_form[
+            kernel,
+            form=form,
+            target=_APPLE,
+            compile_options=_APPLE.default_compile_options(),
+            link_options="",
+        ](dir / "apple")
+    _assert_files(dir, ["apple.air", "apple.ll"])
+    _assert_contains(dir / "apple.ll", "define ")
 
 
 def main() raises:
