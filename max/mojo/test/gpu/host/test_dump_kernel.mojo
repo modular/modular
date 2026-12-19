@@ -16,7 +16,7 @@
 or to `DUMP_ACCEL_PATH`, and that `%` names each kernel's files. The targets
 are named, so no GPU is needed."""
 
-from std.os import getenv
+from std.os import getenv, makedirs
 from std.pathlib import Path
 from std.reflection import get_function_name
 from std.sys import get_defined_string
@@ -180,6 +180,23 @@ def test_no_path_writes_to_the_define_path() raises:
         String("./pathless_", _dump_tag[pathless, target=_AMD](), ".s"),
         ".amdgcn_target",
     )
+
+
+def test_a_failed_form_does_not_stop_the_others() raises:
+    def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+        x.unsafe_offset(0)[] = thread_idx.x
+
+    var stem = String(_stem("failing"))
+    # A directory where the `asm` file goes makes that form fail.
+    makedirs(stem + ".s")
+    var error = String()
+    try:
+        dump_kernel[kernel, target=_AMD](stem)
+    except e:
+        error = String(e)
+    _assert_contains(stem + ".ll", "define ")
+    assert_true("asm: " in error, String(t"no error for asm: '{error}'"))
+    assert_false("llvm: " in error, String(t"llvm failed too: '{error}'"))
 
 
 def test_a_form_the_target_lacks_is_skipped() raises:

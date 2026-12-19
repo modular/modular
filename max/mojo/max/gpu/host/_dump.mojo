@@ -33,6 +33,8 @@ with options other than its target's defaults also gets a hash of the options.
 
 The launch dumps still read the `DUMP_GPU_*` defines, each of which selects
 one form, as `_option_for_form` maps them.
+
+A `dump_kernel` call dumps every form it can, then raises if any form failed.
 """
 
 from std.pathlib import Path
@@ -646,7 +648,11 @@ def _dump_to[
 ](path: StringSpan) raises:
     """Hands the function a launch of `func` compiles to the MAX plugin of
     `target`, which writes each form `DUMP_ACCEL_FORMS` selects to `path`, or
-    prints it after a line that names the kernel when `path` is empty."""
+    prints it after a line that names the kernel when `path` is empty.
+
+    A form that can't be dumped doesn't stop the others; the failures raise
+    together after the last form.
+    """
     comptime entry = Wrapper.wrap[func]
     comptime Hooks = MaxPluginForTarget[target]
     var tag = _dump_tag[
@@ -661,19 +667,26 @@ def _dump_to[
         stem = _expand_path(path, tag)
     else:
         print("DUMP_ACCEL:", tag)
+    var failures = String()
     comptime for i in range(_form_count(_FORMS)):
         comptime form = _form_at(_FORMS, i)
         # A form listed twice dumps once.
         comptime if _form_index(_FORMS, form) == i and _form_selected(
             Hooks.dump_form_names, form
         ):
-            Hooks.dump_form[
+            comptime dump = Hooks.dump_form[
                 entry,
                 form=form,
                 target=target,
                 compile_options=compile_options,
                 link_options=link_options,
-            ](stem)
+            ]
+            try:
+                dump(stem)
+            except e:
+                failures += String("\n  ", form, ": ", e)
+    if failures:
+        raise Error("can't dump these forms of ", tag, ":", failures)
 
 
 @inline(.always)
