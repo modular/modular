@@ -47,7 +47,7 @@ from max.gpu import (
     lane_id,
     warp_id,
 )
-from max.gpu.host import DeviceContext, GridBlockLaunchConfig, dump_kernel
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from max.gpu.host.info import MI355X
 from max.gpu.intrinsics import AMDBufferResource, readfirstlane
 from max.gpu.sync import schedule_barrier, s_waitcnt
@@ -2092,7 +2092,6 @@ def structured_4wave_matmul[
     block_m_override: Int = 0,
     block_n_override: Int = 0,
     block_k_override: Int = 0,
-    dump_asm_path: StaticString = "",
 ](
     a: TileTensor[mut=False, a_type, ...],
     b: TileTensor[mut=False, b_type, ...],
@@ -2150,9 +2149,6 @@ def structured_4wave_matmul[
             multiple of MMA_K (32 for bf16/fp16, 128 for FP8) and must
             satisfy K % (2*BK) == 0. Valid: 32, 64, 128 for bf16/fp16;
             128 for FP8.
-        dump_asm_path: If non-empty, dumps the compiled GCN assembly
-            to the given file path. Only used for ASM-level
-            diff-debugging.
 
     Args:
         a: Input tile-tensor for A.
@@ -2168,7 +2164,6 @@ def structured_4wave_matmul[
         block_m_override=block_m_override,
         block_n_override=block_n_override,
         block_k_override=block_k_override,
-        dump_asm_path=dump_asm_path,
         has_epilogue_fn=False,
         has_compute_fn=False,
     ](a, b, c, no_epilogue_fn, no_compute_fn, ctx)
@@ -2220,7 +2215,6 @@ def structured_4wave_matmul[
         block_m_override=block_m_override,
         block_n_override=block_n_override,
         block_k_override=block_k_override,
-        dump_asm_path="",
         has_epilogue_fn=True,
         has_compute_fn=False,
     ](a, b, c, epilogue_fn, no_compute_fn, ctx)
@@ -2272,7 +2266,6 @@ def structured_4wave_matmul[
         block_m_override=block_m_override,
         block_n_override=block_n_override,
         block_k_override=block_k_override,
-        dump_asm_path="",
         has_epilogue_fn=False,
         has_compute_fn=True,
     ](a, b, c, no_epilogue_fn, compute_fn, ctx)
@@ -2291,7 +2284,6 @@ def _structured_4wave_matmul_impl[
     block_m_override: Int,
     block_n_override: Int,
     block_k_override: Int,
-    dump_asm_path: StaticString,
     has_epilogue_fn: Bool,
     has_compute_fn: Bool,
 ](
@@ -2392,15 +2384,6 @@ def _structured_4wave_matmul_impl[
                     block_dim=config.num_threads(),
                 ),
                 host_args=(compute_fn,),
-            )
-        elif dump_asm_path != "":
-            dump_kernel[kernel, target=type_of(ctx).target, asm=dump_asm_path]()
-            ctx.enqueue_function[kernel](
-                a,
-                b,
-                c,
-                grid_dim=(num_blocks_n * num_blocks_m,),
-                block_dim=config.num_threads(),
             )
         else:
             ctx.enqueue_function[kernel](

@@ -58,7 +58,7 @@ end-to-end correctness coverage.
 
 from std.math import ceildiv
 
-from max.gpu.host import DeviceContext, GridBlockLaunchConfig, dump_kernel
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 
 from layout import TileTensor
 
@@ -87,7 +87,6 @@ def amd_4wave_conv[
     block_m_override: Int = 0,
     block_n_override: Int = 0,
     block_k_override: Int = 0,
-    dump_asm_path: StaticString = "",
     has_epilogue_fn: Bool = False,
     has_compute_fn: Bool = False,
     # Opt-in in-kernel residual: when True, the kernel bulk-prefetches
@@ -185,7 +184,6 @@ def amd_4wave_conv[
         block_k_override: If > 0, force BK. Must be a multiple of
             `MMA_K` (32 for bf16/fp16, 128 for FP8) and in
             {32, 64, 128}. Default 0 → auto-pick.
-        dump_asm_path: If non-empty, dump compiled GCN assembly to path.
         has_epilogue_fn: Whether `epilogue_fn` stores each output chunk
             instead of the kernel.
         has_compute_fn: Whether `compute_fn` transforms each output
@@ -344,33 +342,19 @@ def amd_4wave_conv[
         # decodes (pid_m, pid_n) from block_idx.x.
         var num_blocks_n = ceildiv(N, config.block_shape[1])
         var num_blocks_m = ceildiv(M, config.block_shape[0])
-        comptime if dump_asm_path != "":
-            dump_kernel[kernel, target=type_of(ctx).target, asm=dump_asm_path]()
-            ctx.enqueue_function[kernel](
-                a,
-                b,
-                c,
-                source_ptr,
-                Int32(source_row_stride),
-                beta,
-                host_args=(epilogue_fn, compute_fn),
+        ctx.enqueue_function[kernel](
+            a,
+            b,
+            c,
+            source_ptr,
+            Int32(source_row_stride),
+            beta,
+            execution_config=GridBlockLaunchConfig(
                 grid_dim=(num_blocks_n * num_blocks_m,),
                 block_dim=config.num_threads(),
-            )
-        else:
-            ctx.enqueue_function[kernel](
-                a,
-                b,
-                c,
-                source_ptr,
-                Int32(source_row_stride),
-                beta,
-                execution_config=GridBlockLaunchConfig(
-                    grid_dim=(num_blocks_n * num_blocks_m,),
-                    block_dim=config.num_threads(),
-                ),
-                host_args=(epilogue_fn, compute_fn),
-            )
+            ),
+            host_args=(epilogue_fn, compute_fn),
+        )
 
     # Tile shape: BK depends on dtype default + `block_k_override`.
     # MMA K-dim: 128 for FP8, 32 for bf16/fp16. 4 warps in 2x2 grid:

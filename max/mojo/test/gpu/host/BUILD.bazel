@@ -145,7 +145,6 @@ mojo_test(
         override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target" if src in [
             "test_dump_forms.mojo",
             "test_dump_hooks.mojo",
-            "test_dump_kernel.mojo",
         ] else None,
         target_compatible_with = select({
             "//:oss_source_only_build": ["@platforms//:incompatible"],
@@ -160,7 +159,14 @@ mojo_test(
     for src, copts in {
         "test_dump_forms.mojo": [],
         "test_dump_hooks.mojo": [],
-        "test_dump_kernel.mojo": [],
+        "test_dump_kernel.mojo": [
+            "-D",
+            "DUMP_ACCEL=TRUE",
+            "-D",
+            "DUMP_ACCEL_FORMS=asm,llvm",
+            "-D",
+            "DUMP_ACCEL_PATH=./pathless_%",
+        ],
         "test_dump_defines.mojo": [
             "-D",
             "DUMP_GPU_LLVM=False",

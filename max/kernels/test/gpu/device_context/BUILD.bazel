@@ -27,6 +27,16 @@ _GPU_MEMORY = {
     "test_device_context_cpu.mojo": "1",
 }
 
+# The dump tests dump only what the dump defines select.
+_EXTRA_COPTS = {
+    "test_dump_sass.mojo": [
+        "-D",
+        "DUMP_ACCEL=TRUE",
+        "-D",
+        "DUMP_ACCEL_FORMS=asm,cuda.ptxas_info",
+    ],
+}
+
 _EXTRA_MOJO_TEST_CONSTRAINTS = {
     "test_cuda_module.mojo": ["//:nvidia_gpu"],
     "test_dump_sass.mojo": ["//:nvidia_gpu"],
@@ -45,7 +55,7 @@ _EXTRA_MOJO_TEST_CONSTRAINTS = {
         name = src + ".test",
         size = "large",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _EXTRA_COPTS.get(src, []),
         exec_properties = {
             "test.resources:gpu-memory": _GPU_MEMORY.get(src, "1.5"),
         },

@@ -10,31 +10,89 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Dumps the compiled forms of a kernel for `dump_kernel` and for the legacy
-and the HAL `DeviceContext`, so all three honor the same `DUMP_GPU_*` defines.
+"""Dumps the compiled forms of a kernel at each `dump_kernel` call, and for
+each kernel the legacy and the HAL `DeviceContext` launch.
 
-A kernel has three forms to dump:
+Three `-D` defines control `dump_kernel`:
 
-- `"asm"`, the assembly: the lowest-level readable form of its instructions,
-  SASS on NVIDIA GPUs and AMDGCN on AMD GPUs. Apple GPUs have none.
-- `"vendor_ir"`, the vendor IR: every form from LLVM's output up to the
-  assembly, PTX on NVIDIA GPUs and AIR on Apple GPUs.
-- `"llvm"`, the optimized LLVM IR.
+- `DUMP_ACCEL`: `FALSE`, the default, dumps nothing. `TRUE` dumps at each
+  `dump_kernel` call.
+- `DUMP_ACCEL_FORMS`: the forms to dump, as a comma-separated list. The
+  shared forms are `asm`, `vendor_ir` and `llvm`; an item with a plugin's
+  name as its prefix, such as `cuda.ptxas_info`, is that plugin's own. Each
+  target dumps the forms its MAX plugin lists in `dump_form_names` and skips
+  the rest.
+- `DUMP_ACCEL_PATH`: where a dump goes when its `dump_kernel` call names no
+  path. Without a path, a dump prints after a line that names the kernel.
 
-Each dump option of `dump_kernel` and its `DUMP_GPU_*` define selects one form,
-as `_option_for_form` maps them.
+This module names only the shared forms; the MAX plugin of the target
+writes each form and appends its file extension. In a path, each `%` is replaced with the kernel's name and a short hash of its
+compiled module, and a leading `~` with the home directory. A kernel compiled
+with options other than its target's defaults also gets a hash of the options.
+
+The launch dumps still read the `DUMP_GPU_*` defines, each of which selects
+one form, as `_option_for_form` maps them.
 """
 
 from std.pathlib import Path
-from std.sys import get_defined_bool, get_defined_string, is_defined
+from std.reflection import get_function_name
+from std.sys import get_defined_bool, get_defined_string, is_defined, stderr
 from std.sys.defines import _is_bool_like
 from std.sys.info import CompilationTarget
 
+from max._plugin import MaxPluginForTarget
+from max._plugin._impl import _max_plugin
 from max._plugin.cuda._toolkit import _ptxas_compile, _to_sass
 
 from ._driver_common import _DumpPath
+from ._launch_args import DeviceFunctionWrapper
 from .compile import _compile_code
 from .info import default_accelerator
+
+comptime _MODE = String(get_defined_string["DUMP_ACCEL", "FALSE"]()).upper()
+comptime _FORMS = get_defined_string["DUMP_ACCEL_FORMS", ""]()
+comptime _PATH = get_defined_string["DUMP_ACCEL_PATH", ""]()
+
+
+def _form_count(forms: StaticString) -> Int:
+    """Returns the number of items in the comma-separated `forms`."""
+    var count = 0
+    for part in forms.split(","):
+        if part.strip().byte_length() > 0:
+            count += 1
+    return count
+
+
+def _form_at(forms: StaticString, index: Int) -> StaticString:
+    """Returns item `index` of the comma-separated `forms`."""
+    var i = 0
+    for part in forms.split(","):
+        var item = part.strip()
+        if item.byte_length() == 0:
+            continue
+        if i == index:
+            return item
+        i += 1
+    return ""
+
+
+def _form_index(forms: StaticString, form: StringSpan) -> Int:
+    """Returns the index of the first item of `forms` that is `form`, or -1."""
+    for i in range(_form_count(forms)):
+        if _form_at(forms, i) == form:
+            return i
+    return -1
+
+
+def _form_selected(forms: StaticString, form: StringSpan) -> Bool:
+    """Returns whether the comma-separated `forms` lists `form`."""
+    return _form_index(forms, form) >= 0
+
+
+def _plugin_name[target: CompilationTarget]() -> StaticString:
+    """Returns the name of the MAX plugin of `target`, the prefix of the
+    plugin's own forms."""
+    return StringLiteral[_max_plugin[target].name]()
 
 
 def _is_path_like(ss: StringSpan) -> Bool:
@@ -215,7 +273,7 @@ def _cleanup_asm(s: StringSpan) -> String:
     )
 
 
-def _expand_path(path: String, module_name: StringSpan) -> Path:
+def _expand_launch_path(path: String, module_name: StringSpan) -> Path:
     """Replaces each `%` in `path` with `module_name`, so that dumps of several
     kernels to one path pattern land in separate files."""
     return path.replace("%", module_name)
@@ -228,13 +286,13 @@ def _write_dump[
     boolean."""
     comptime if dest.isa[def() thin -> Path]():
         comptime dest_fn = dest.unsafe_get[def() thin -> Path]()
-        _expand_path(String(dest_fn()), module_name).write_text(text)
+        _expand_launch_path(String(dest_fn()), module_name).write_text(text)
     elif dest.isa[Path]():
-        _expand_path(String(dest.unsafe_get[Path]()), module_name).write_text(
-            text
-        )
+        _expand_launch_path(
+            String(dest.unsafe_get[Path]()), module_name
+        ).write_text(text)
     elif dest.isa[StaticString]():
-        _expand_path(
+        _expand_launch_path(
             String(dest.unsafe_get[StaticString]()), module_name
         ).write_text(text)
     else:
@@ -371,25 +429,173 @@ def _dump_forms[
             _write_dump[llvm_dest](String(llvm_text), module_name=module_name)
 
 
-def dump_kernel[
-    func_type: TrivialRegisterPassable,
+def _dump_tag[
+    ret_type: AnyType,
+    declared_arg_types: TypeList[Trait=AnyType, ...],
     //,
-    func: func_type,
+    func: def(*args: *declared_arg_types) thin -> ret_type,
+    *,
+    target: CompilationTarget = default_accelerator(),
+    Wrapper: DeviceFunctionWrapper = MaxPluginForTarget[target].FunctionWrapper,
+    compile_options: StaticString = target.default_compile_options(),
+    link_options: StaticString = "",
+]() -> String:
+    """Returns what each `%` in a dump path becomes for the function a launch
+    of `func` compiles: the kernel's name and the start of its module's name,
+    which tells apart the instantiations of a kernel.
+
+    The module's name is the same for every set of options, so options other
+    than the defaults of `target` add a hash of their own."""
+    var module_name = _compile_code[
+        Wrapper.wrap[func],
+        target=target,
+        compile_options=compile_options,
+        link_options=link_options,
+    ]().module_name
+    var end = min(8, module_name.byte_length())
+    var tag = String(
+        get_function_name[func](),
+        ".",
+        module_name[byte=0:end],
+    )
+    comptime if (
+        compile_options != target.default_compile_options()
+        or link_options != ""
+    ):
+        var options = hex(
+            hash(String(compile_options, "\n", link_options)), prefix=""
+        )
+        tag += String(".", options[byte = 0 : min(8, options.byte_length())])
+    return tag
+
+
+def _expand_path(path: StringSpan, tag: StringSpan) raises -> Path:
+    """Returns `path` with each `%` replaced with the kernel's tag, and a
+    leading `~` with the home directory."""
+    return Path(String(path).replace("%", tag)).expanduser()
+
+
+def _has_dump_form[target: CompilationTarget]() -> Bool:
+    """Returns whether `DUMP_ACCEL_FORMS` selects a form that the MAX plugin
+    of `target` lists in `dump_form_names`."""
+    comptime known = MaxPluginForTarget[target].dump_form_names
+    for i in range(_form_count(_FORMS)):
+        if _form_selected(known, _form_at(_FORMS, i)):
+            return True
+    return False
+
+
+def _note_no_form[target: CompilationTarget]():
+    """Prints on stderr that `DUMP_ACCEL_FORMS` selects no form `target`
+    has, which is not an error, so that one build can set the forms of every
+    target."""
+    print(
+        "DUMP_ACCEL: the ",
+        _plugin_name[target](),
+        " plugin has none of the forms in DUMP_ACCEL_FORMS (",
+        _FORMS,
+        "), so nothing is dumped; it has: ",
+        MaxPluginForTarget[target].dump_form_names,
+        sep="",
+        file=stderr,
+    )
+
+
+@inline(.always)
+def _dump_to[
+    ret_type: AnyType,
+    declared_arg_types: TypeList[Trait=AnyType, ...],
+    //,
+    func: def(*args: *declared_arg_types) thin -> ret_type,
+    Wrapper: DeviceFunctionWrapper,
+    *,
+    target: CompilationTarget,
+    compile_options: StaticString,
+    link_options: StaticString,
+](path: StringSpan) raises:
+    """Hands the function a launch of `func` compiles to the MAX plugin of
+    `target`, which writes each form `DUMP_ACCEL_FORMS` selects to `path`, or
+    prints it after a line that names the kernel when `path` is empty."""
+    comptime entry = Wrapper.wrap[func]
+    comptime Hooks = MaxPluginForTarget[target]
+    var tag = _dump_tag[
+        func,
+        target=target,
+        Wrapper=Wrapper,
+        compile_options=compile_options,
+        link_options=link_options,
+    ]()
+    var stem = Optional[Path](None)
+    if path.byte_length() > 0:
+        stem = _expand_path(path, tag)
+    else:
+        print("DUMP_ACCEL:", tag)
+    comptime for i in range(_form_count(_FORMS)):
+        comptime form = _form_at(_FORMS, i)
+        # A form listed twice dumps once.
+        comptime if _form_index(_FORMS, form) == i and _form_selected(
+            Hooks.dump_form_names, form
+        ):
+            Hooks.dump_form[
+                entry,
+                form=form,
+                target=target,
+                compile_options=compile_options,
+                link_options=link_options,
+            ](stem)
+
+
+@inline(.always)
+def _dump_call[
+    ret_type: AnyType,
+    declared_arg_types: TypeList[Trait=AnyType, ...],
+    //,
+    func: def(*args: *declared_arg_types) thin -> ret_type,
+    Wrapper: DeviceFunctionWrapper,
+    *,
+    target: CompilationTarget,
+    compile_options: StaticString,
+    link_options: StaticString,
+](path: Path) raises:
+    """Dumps `func` for a `dump_kernel` call under `DUMP_ACCEL=TRUE`, to
+    `path`, or to `DUMP_ACCEL_PATH` when `path` is empty."""
+    comptime if _MODE != "FALSE":
+        comptime if _has_dump_form[target]():
+            var dest = String(path)
+            if dest.byte_length() == 0:
+                dest = _PATH
+            _dump_to[
+                func,
+                Wrapper,
+                target=target,
+                compile_options=compile_options,
+                link_options=link_options,
+            ](dest)
+        else:
+            _note_no_form[target]()
+
+
+def dump_kernel[
+    ret_type: AnyType,
+    declared_arg_types: TypeList[Trait=AnyType, ...],
+    //,
+    func: def(*args: *declared_arg_types) thin -> ret_type,
     *,
     target: CompilationTarget = default_accelerator(),
     compile_options: StaticString = target.default_compile_options(),
     link_options: StaticString = "",
-    asm: _DumpPath = False,
-    llvm: _DumpPath = False,
-    _sass: _DumpPath = False,
-    _ptxas_info_verbose: Bool = False,
-]() raises:
+](path: Path = "") raises:
     """Dumps the compiled forms of a kernel without launching it.
 
-    Each form takes `True` to print it, or a path or a function returning one
-    to write it to. A `%` in the path, given or returned, is replaced with the
-    compiled module's name. The `DUMP_GPU_*` defines override these
-    parameters, as they do for every kernel a `DeviceContext` compiles.
+    The `-D` defines choose what to dump, so the call can stay in code that
+    runs on several targets, and costs nothing until a build turns it on.
+    `-D DUMP_ACCEL=TRUE` turns on each `dump_kernel` call, and
+    `-D DUMP_ACCEL_FORMS` lists the forms: `asm` for the assembly, such as
+    SASS on NVIDIA GPUs and AMDGCN on AMD GPUs, `vendor_ir` for the vendor IR,
+    such as PTX on NVIDIA GPUs and AIR on Apple GPUs, and `llvm` for the
+    optimized LLVM IR. A plugin can have forms of its own, such as
+    `cuda.ptxas_info` for the `ptxas -v` report. A form the target lacks is
+    skipped.
 
     ```mojo
     from max.gpu.host import dump_kernel
@@ -397,52 +603,36 @@ def dump_kernel[
     def kernel(x: Pointer[Int, MutUnsafeUntrackedOrigin]):
         x.unsafe_offset(0)[] = 1
 
-    dump_kernel[kernel, asm=True]()
+    # Built with `-D DUMP_ACCEL=TRUE -D DUMP_ACCEL_FORMS=asm,vendor_ir`, this
+    # writes `./kernel.sass` and `./kernel.ptx` on an NVIDIA GPU.
+    dump_kernel[kernel]("./kernel")
     ```
 
-    To dump the code a launch runs, pass the `target`, `compile_options` and
-    `link_options` that the launch compiles `func` with. A
-    `DeviceContext[target]` compiles for its own `target`, and a launch that
-    names no options uses the defaults, as `dump_kernel` does.
-
-    The parameters are compile-time values, so a call can stay in place
-    behind a define of your own, and it costs nothing while the define is
-    unset:
-
-    ```mojo
-    from std.sys import get_defined_bool
-
-    dump_kernel[kernel, asm=get_defined_bool["DUMP_MY_KERNELS"]()]()
-    ```
+    The dump shows the function a launch on `target` compiles for `func`.
 
     Parameters:
-        func_type: The type of `func` (inferred).
+        ret_type: The return type of `func` (inferred).
+        declared_arg_types: The argument types of `func` (inferred).
         func: The kernel to dump.
         target: The target to compile `func` for.
         compile_options: The compile options to compile `func` with.
         link_options: The link options to compile `func` with.
-        asm: Where to dump what the compiler emits as assembly: PTX on NVIDIA
-            GPUs, AMDGCN on AMD GPUs and AIR on Apple GPUs.
-        llvm: Where to dump the optimized LLVM IR.
-        _sass: Where to dump the SASS. Only NVIDIA targets have it, and it
-            needs the CUDA toolkit.
-        _ptxas_info_verbose: Whether to print the `ptxas -v` output. Only
-            NVIDIA targets have it, and it needs the CUDA toolkit.
+
+    Args:
+        path: Where to write the dumps, without a file extension: the target's
+            plugin appends one for each form. Each `%` is replaced with the
+            kernel's name and a short hash of its compiled module, and of
+            `compile_options` and `link_options` when they are not the
+            defaults. When empty, the dumps go to `DUMP_ACCEL_PATH`, or print
+            without it.
 
     Raises:
-        If a dump file can't be written, or a CUDA toolkit tool fails.
+        If a dump file can't be written, or a vendor tool fails.
     """
-    comptime dumps = _KernelDumps.from_options[
-        target,
-        dump_asm=asm,
-        dump_llvm=llvm,
-        dump_sass=_sass,
-        ptxas_info_verbose=_ptxas_info_verbose,
-    ]()
-    _dump_forms[
+    _dump_call[
         func,
+        MaxPluginForTarget[target].FunctionWrapper,
         target=target,
         compile_options=compile_options,
         link_options=link_options,
-        dumps=dumps,
-    ]()
+    ](path)

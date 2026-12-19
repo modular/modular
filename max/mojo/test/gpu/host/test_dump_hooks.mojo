@@ -10,8 +10,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Tests the forms each plugin lists and writes. The forms are passed
-directly and the targets are named, so no define and no GPU are needed."""
+"""Tests the forms each plugin lists and writes, and how the forms list is
+read. The forms are passed directly and the targets are named, so no define
+and no GPU are needed."""
 
 from std.os import getenv, listdir, makedirs
 from std.pathlib import Path
@@ -28,6 +29,13 @@ from max._plugin import MaxPluginForTarget
 from max._plugin._trait import DefaultMaxPluginHooks
 from max._plugin.cuda._toolkit import _run_tool
 from max.gpu import thread_idx
+from max.gpu.host._dump import (
+    _expand_path,
+    _form_at,
+    _form_count,
+    _form_index,
+    _plugin_name,
+)
 from max.gpu.host.info import get_gpu_target
 
 comptime _NVIDIA = get_gpu_target["sm_90a"]()
@@ -66,6 +74,30 @@ def test_each_plugin_lists_its_forms() raises:
     assert_equal(_Cuda.dump_form_names, "asm,vendor_ir,llvm,cuda.ptxas_info")
     assert_equal(_Hip.dump_form_names, "asm,llvm")
     assert_equal(_Metal.dump_form_names, "vendor_ir,llvm")
+
+
+def test_a_plugins_own_forms_carry_its_name() raises:
+    assert_equal(_plugin_name[_NVIDIA](), "cuda")
+    assert_equal(_plugin_name[_AMD](), "hip")
+    assert_equal(_plugin_name[_APPLE](), "metal")
+
+
+def test_the_forms_list_is_read_item_by_item() raises:
+    comptime forms: StaticString = " llvm , ,asm,llvm"
+    assert_equal(_form_count(forms), 3)
+    assert_equal(_form_at(forms, 0), "llvm")
+    assert_equal(_form_at(forms, 1), "asm")
+    assert_equal(_form_index(forms, "llvm"), 0)
+    assert_equal(_form_index(forms, "vendor_ir"), -1)
+
+
+def test_a_path_names_the_kernel() raises:
+    assert_equal(
+        String(_expand_path("./dumps/%", "kernel.01234567")),
+        "./dumps/kernel.01234567",
+    )
+    assert_equal(String(_expand_path("./plain", "kernel.0")), "./plain")
+    assert_false(String(_expand_path("~/x", "k.0")).startswith("~"))
 
 
 def test_a_tool_run_returns_its_output_or_raises_its_status() raises:

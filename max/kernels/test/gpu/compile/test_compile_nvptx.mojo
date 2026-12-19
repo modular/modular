@@ -55,7 +55,7 @@ def test_compile_function() raises:
 
     # CHECK: tid.x
 
-    dump_kernel[kernel[MutUnsafeUntrackedOrigin], asm=True]()
+    dump_kernel[kernel[MutUnsafeUntrackedOrigin]]()
 
 
 def kernel_inlined_assembly():
@@ -71,7 +71,7 @@ def test_compile_function_with_assembly() raises:
     # CHECK: nanosleep
     # CHECK-NOT: begin assembly
 
-    dump_kernel[kernel_inlined_assembly, asm=True]()
+    dump_kernel[kernel_inlined_assembly]()
 
 
 # CHECK-LABEL: test_compile_function_with_path
@@ -81,28 +81,9 @@ def test_compile_function_with_path() raises:
     # CHECK: nanosleep
     # CHECK-NOT: begin assembly
 
-    comptime out_file = Path("/tmp/my_file.ptx")
-    dump_kernel[kernel_inlined_assembly, asm=out_file]()
-    print(out_file.read_text())
-
-
-# CHECK-LABEL: test_compile_function_with_path_func
-def test_compile_function_with_path_func() raises:
-    print("== test_compile_function_with_path_func")
-
-    # CHECK: nanosleep
-    # CHECK-NOT: begin assembly
-
-    comptime out_file_name = "my_file_2.ptx"
-    comptime out_dir = Path("/tmp")
-
-    def dummy_fn() -> Path:
-        return out_dir / out_file_name
-
-    dump_kernel[kernel_inlined_assembly, asm=dummy_fn]()
-
-    var out_file = out_dir / out_file_name
-    print(out_file.read_text())
+    # The plugin appends the PTX's extension to the path.
+    dump_kernel[kernel_inlined_assembly]("/tmp/my_file")
+    print(Path("/tmp/my_file.ptx").read_text())
 
 
 # CHECK-LABEL: test_short_nvptx_ptr
@@ -124,7 +105,7 @@ def test_short_nvptx_ptr() raises:
     # CHECK-NEXT: add.s32
     # CHECK-NEXT: ld.global.b32
     # CHECK-NEXT: st.shared.b32
-    dump_kernel[do_some_shared_mem_op[ImmUnsafeUntrackedOrigin], asm=True]()
+    dump_kernel[do_some_shared_mem_op[ImmUnsafeUntrackedOrigin]]()
 
 
 # CHECK-LABEL: test_exp2_compile
@@ -170,6 +151,5 @@ def main() raises:
     test_compile_function()
     test_compile_function_with_assembly()
     test_compile_function_with_path()
-    test_compile_function_with_path_func()
     test_short_nvptx_ptr()
     test_exp2_compile()

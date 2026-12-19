@@ -30,6 +30,12 @@ _NVIDIA_CODEGEN_TESTS = [
 ]
 
 _EXTRA_COPTS = {
+    "test_compile_nvptx.mojo": [
+        "-D",
+        "DUMP_ACCEL=TRUE",
+        "-D",
+        "DUMP_ACCEL_FORMS=vendor_ir",
+    ],
     "test_compile_nvptx_debuginfo.mojo": [
         "-debug-level",
         "full",

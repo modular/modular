@@ -47,6 +47,12 @@ _NVIDIA_CODEGEN_TESTS = [
 ]
 
 _EXTRA_COPTS = {
+    "test_kernel_with_list.mojo": [
+        "-D",
+        "DUMP_ACCEL=TRUE",
+        "-D",
+        "DUMP_ACCEL_FORMS=vendor_ir",
+    ],
     "test_metal_atomic_ordering.mojo": ["--target-accelerator=apple-m4-metal4"],
     "test_pdl_launch_wait_check.mojo": [
         "-D",
