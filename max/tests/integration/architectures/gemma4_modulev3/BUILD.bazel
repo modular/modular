@@ -141,10 +141,13 @@ modular_py_test(
     srcs = ["test_config.py"],
     data = ["//max/tests/integration/architectures/gemma4:gemma4_e4b_config"],
     deps = [
+        "//max/python/max:tensor",
         "//max/python/max/driver",
+        "//max/python/max/nn/kv_cache",
         "//max/python/max/pipelines/architectures",
         "//max/python/max/pipelines/architectures/gemma4_modulev3",
         "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
         requirement("transformers"),
     ],
 )

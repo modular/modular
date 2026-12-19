@@ -210,6 +210,7 @@ def _make_model_config(
         vision_config=None,
         image_token_index=0,
         tie_word_embeddings=True,
+        layer_ids=range(text_config.num_hidden_layers),
     )
 
 

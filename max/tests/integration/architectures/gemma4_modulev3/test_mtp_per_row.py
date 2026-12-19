@@ -197,7 +197,12 @@ class _IdentityAttention(Module[..., Tensor]):
 
 
 def _stub_attention(module: Gemma4AssistantModuleV3 | Gemma4TextModel) -> None:
-    for layer in module.layers:
+    layers = (
+        module.layers.values()
+        if isinstance(module, Gemma4TextModel)
+        else module.layers
+    )
+    for layer in layers:
         layer.self_attn = _IdentityAttention()
 
 
@@ -219,6 +224,7 @@ def assistant() -> Gemma4AssistantModuleV3:
 
 @pytest.fixture(scope="module")
 def target() -> Gemma4TextModel:
+    text_config = _text_config()
     config = Gemma4ForConditionalGenerationConfig(
         devices=[_CPU],
         dtype=DType.bfloat16,
@@ -228,10 +234,11 @@ def target() -> Gemma4TextModel:
                 "full_attention": _kv_params(1),
             }
         ),
-        text_config=_text_config(),
+        text_config=text_config,
         vision_config=None,
         image_token_index=0,
         tie_word_embeddings=True,
+        layer_ids=range(text_config.num_hidden_layers),
     )
     config.text_config.taps = (_TAP,)
     with F.lazy(), default_dtype(DType.bfloat16), default_device(_MESH):
@@ -453,6 +460,7 @@ def _trace_forwards(
             taps=(TapSpec((-1,), rows=LogitRows.ALL, per_device=True),),
         )
         verified = target(tokens, kv, kv, verify, offsets, None, None)
+    assert isinstance(verified, TailOutputs)
     return drafted, verified
 
 
@@ -558,6 +566,7 @@ def test_untied_head_gathers_vocab_over_tp() -> None:
         vision_config=None,
         image_token_index=0,
         tie_word_embeddings=False,
+        layer_ids=range(text_config.num_hidden_layers),
     )
     with F.lazy(), default_dtype(DType.bfloat16), default_device(mesh):
         model = Gemma4TextModel(config, mesh)
@@ -579,6 +588,7 @@ def test_untied_head_gathers_vocab_over_tp() -> None:
             None,
             None,
         )
+    assert isinstance(outputs, TailOutputs)
     assert not outputs.logits.is_distributed
     assert outputs.logits.dtype == DType.float32
     assert int(outputs.logits.shape[-1]) == VOCAB

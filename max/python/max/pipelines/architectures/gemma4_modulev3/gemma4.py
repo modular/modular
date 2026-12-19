@@ -15,6 +15,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from max import functional as F
 from max.dtype import DType
 from max.nn import Module
@@ -32,7 +34,7 @@ from max.nn.kv_cache import (
     KVCacheParams,
     MultiKVCacheParams,
 )
-from max.nn.sequential import ModuleList
+from max.nn.sequential import ModuleDict
 from max.pipelines.lib.output_tail import (
     LogitRowsArg,
     LogitsHead,
@@ -56,7 +58,7 @@ from .layers.transformer_block import Gemma4TransformerBlock
 from .model_config import Gemma4ForConditionalGenerationConfig
 
 
-class Gemma4TextModel(Module[..., TailOutputs]):
+class Gemma4TextModel(Module[..., TailOutputs | tuple[Tensor, ...]]):
     """The Gemma4 language model (text-only)."""
 
     def __init__(
@@ -97,17 +99,25 @@ class Gemma4TextModel(Module[..., TailOutputs]):
             scaling_params=text_config.global_rope_scaling,
         )
 
-        self.embed_tokens = ScaledEmbedding(
-            text_config.vocab_size,
-            dim=text_config.hidden_size,
-            embed_scale=text_config.hidden_size**0.5,
-        )
-        self.norm = Gemma4RMSNorm(
-            text_config.hidden_size, eps=text_config.rms_norm_eps
-        )
+        # A pipeline stage builds only its layers, under their global names.
+        # Only the first embeds and only the last scores; the last also embeds
+        # for a tied head or the MTP assistant.
+        ids = config.layer_ids
+        self.first = ids.start == 0
+        self.last = ids.stop == text_config.num_hidden_layers
+        if self.first or self.last:
+            self.embed_tokens = ScaledEmbedding(
+                text_config.vocab_size,
+                dim=text_config.hidden_size,
+                embed_scale=text_config.hidden_size**0.5,
+            )
+        if self.last:
+            self.norm = Gemma4RMSNorm(
+                text_config.hidden_size, eps=text_config.rms_norm_eps
+            )
 
         self.tie_word_embeddings = config.tie_word_embeddings
-        if config.tie_word_embeddings:
+        if config.tie_word_embeddings or not self.last:
             self.lm_head = None
         else:
             self.lm_head = ColumnParallelLinear(
@@ -125,8 +135,8 @@ class Gemma4TextModel(Module[..., TailOutputs]):
 
         layer_type_counts = {"sliding_attention": 0, "full_attention": 0}
         quant_config = text_config.quant_config
-        layers = []
-        for i in range(text_config.num_hidden_layers):
+        layers: dict[str, Gemma4TransformerBlock] = {}
+        for i in ids:
             layer_type = text_config.layer_types[i]
             is_sliding = layer_type == "sliding_attention"
             layer_idx_in_cache = layer_type_counts[layer_type]
@@ -191,41 +201,36 @@ class Gemma4TextModel(Module[..., TailOutputs]):
                     up_scale=ffn_scale,
                 )
 
-            layers.append(
-                Gemma4TransformerBlock(
-                    attention=Gemma4Attention(
-                        rope_global=self.rope_global,
-                        rope_local=self.rope_local,
-                        num_attention_heads=text_config.num_attention_heads,
-                        num_key_value_heads=(text_config.num_key_value_heads),
-                        num_global_key_value_heads=(
-                            text_config.num_global_key_value_heads
-                        ),
-                        attention_k_eq_v=text_config.attention_k_eq_v,
-                        hidden_size=text_config.hidden_size,
-                        kv_params=kv_params_by_type[layer_type],
-                        layer_idx_in_cache=layer_idx_in_cache,
-                        is_sliding=is_sliding,
-                        qk_norm_eps=text_config.rms_norm_eps,
-                        local_window_size=text_config.sliding_window,
-                        quant_config=(quant_config if attn_quantized else None),
+            layers[str(i)] = Gemma4TransformerBlock(
+                attention=Gemma4Attention(
+                    rope_global=self.rope_global,
+                    rope_local=self.rope_local,
+                    num_attention_heads=text_config.num_attention_heads,
+                    num_key_value_heads=(text_config.num_key_value_heads),
+                    num_global_key_value_heads=(
+                        text_config.num_global_key_value_heads
                     ),
-                    mlp=mlp,
+                    attention_k_eq_v=text_config.attention_k_eq_v,
                     hidden_size=text_config.hidden_size,
-                    rms_norm_eps=text_config.rms_norm_eps,
-                    moe_block=moe_block,
-                    # rms_norm(c * y, c**2 * eps) == rms_norm(y, eps), so
-                    # the post-FFN norm cancels the scale exactly.
-                    post_feedforward_norm_eps=(
-                        text_config.rms_norm_eps * ffn_scale**2
-                    ),
-                )
+                    kv_params=kv_params_by_type[layer_type],
+                    layer_idx_in_cache=layer_idx_in_cache,
+                    is_sliding=is_sliding,
+                    qk_norm_eps=text_config.rms_norm_eps,
+                    local_window_size=text_config.sliding_window,
+                    quant_config=(quant_config if attn_quantized else None),
+                ),
+                mlp=mlp,
+                hidden_size=text_config.hidden_size,
+                rms_norm_eps=text_config.rms_norm_eps,
+                moe_block=moe_block,
+                # rms_norm(c * y, c**2 * eps) == rms_norm(y, eps), so
+                # the post-FFN norm cancels the scale exactly.
+                post_feedforward_norm_eps=(
+                    text_config.rms_norm_eps * ffn_scale**2
+                ),
             )
-        self.layers = ModuleList(layers)
-        self._layer_kv_key = [
-            text_config.layer_types[i]
-            for i in range(text_config.num_hidden_layers)
-        ]
+        self.layers = ModuleDict(layers)
+        self._layer_kv_key = [text_config.layer_types[i] for i in ids]
         self.taps = text_config.taps
         self.logit_row_kind = text_config.logit_row_kind
 
@@ -265,10 +270,14 @@ class Gemma4TextModel(Module[..., TailOutputs]):
         input_row_offsets: Tensor,
         image_embeddings: Tensor | None,
         image_token_indices: Tensor | None,
-    ) -> TailOutputs:
+        boundary: Sequence[Tensor] | None = None,
+    ) -> TailOutputs | tuple[Tensor, ...]:
         """Runs the text model over the tokens and image embeddings.
 
-        The image inputs are ``None`` in a graph that takes none.
+        The image inputs are ``None`` in a graph that takes none. A pipeline
+        stage after the first starts from ``boundary``, each device's hidden
+        states from the previous stage. A stage before the last returns its
+        own, in the same form, in place of the logits.
         """
         # Stage on every device with one collective each. A plain transfer
         # per device lowers to mgp.buffer.device_to_device wrapped in
@@ -283,12 +292,23 @@ class Gemma4TextModel(Module[..., TailOutputs]):
                 input_row_offsets, self.mesh
             )
         images = None
-        if image_embeddings is not None and image_token_indices is not None:
+        # Only the first pipeline stage merges images; later ones ignore them.
+        if (
+            self.first
+            and image_embeddings is not None
+            and image_token_indices is not None
+        ):
             images = (
                 F.distributed_broadcast(image_embeddings, self.mesh),
                 F.distributed_broadcast(image_token_indices, self.mesh),
             )
-        h = self.embed_tokens(tokens)
+        if self.first:
+            h = self.embed_tokens(tokens)
+        else:
+            assert boundary is not None
+            h = Tensor.from_shard_values(
+                boundary, DeviceMapping.replicated(self.mesh)
+            )
         self.prepare_freq_cis(self.mesh)
 
         # Scatter the vision tower's soft tokens over their placeholder
@@ -307,15 +327,17 @@ class Gemma4TextModel(Module[..., TailOutputs]):
             "full_attention": global_kv,
         }
         recorder = TapRecorder(self.taps)
-        for idx, layer in enumerate(self.layers):
+        for idx, (name, layer) in enumerate(self.layers.items()):
             h = recorder(
-                idx,
+                int(name),
                 layer(
                     h,
                     kv_by_type[self._layer_kv_key[idx]],
                     input_row_offsets=input_row_offsets,
                 ),
             )
+        if not self.last:
+            return tuple(h.local_shards)
 
         head = self.head()
         if self.taps and all(
@@ -339,7 +361,7 @@ class Gemma4TextModel(Module[..., TailOutputs]):
         )
 
 
-class Gemma4(Module[..., TailOutputs]):
+class Gemma4(Module[..., TailOutputs | tuple[Tensor, ...]]):
     """Top-level wrapper: unflattens the two-cache KV tree, delegates."""
 
     def __init__(
@@ -362,7 +384,8 @@ class Gemma4(Module[..., TailOutputs]):
         image_embeddings: Tensor | None,
         image_token_indices: Tensor | None,
         *variadic_args,
-    ) -> TailOutputs:
+        boundary: Sequence[Tensor] | None = None,
+    ) -> TailOutputs | tuple[Tensor, ...]:
         """Runs the decoder and the vision tower together."""
         assert isinstance(self.kv_params, MultiKVCacheParams)
         kv_inputs = iter(kv_input_values(variadic_args))
@@ -384,4 +407,5 @@ class Gemma4(Module[..., TailOutputs]):
             input_row_offsets,
             image_embeddings,
             image_token_indices,
+            boundary=boundary,
         )

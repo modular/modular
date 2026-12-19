@@ -154,6 +154,7 @@ def _model_config(
         vision_config=None,
         image_token_index=0,
         tie_word_embeddings=True,
+        layer_ids=range(text_config.num_hidden_layers),
     )
 
 
@@ -217,7 +218,7 @@ def _model_on_devices(config: Gemma4Config, n: int) -> Gemma4TextModel:
 
 
 def _moe(model: Gemma4TextModel, layer: int) -> Gemma4MoE:
-    block = model.layers[layer]
+    block = model.layers[str(layer)]
     assert isinstance(block, Gemma4TransformerBlock)
     assert isinstance(block.moe_block, Gemma4MoE)
     return block.moe_block

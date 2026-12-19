@@ -45,6 +45,10 @@ from max.pipelines.lib.interfaces.arch_config import (
     ModelOutputConfig,
     TapLayers,
 )
+from max.pipelines.lib.pipeline_parallel import (
+    PartitionSpec,
+    stage_layers,
+)
 from max.pipelines.lib.registration_runtime import (
     DeploymentConfig,
     ModuleRuntime,
@@ -341,9 +345,12 @@ class Gemma4TextConfig(
 
         Gemma 4 HF text configs list attention type per layer and may use a
         wider full-attention head (``global_head_dim``,
-        ``num_global_key_value_heads``) than the sliding-window leaf.
+        ``num_global_key_value_heads``) than the sliding-window leaf. A
+        pipeline stage caches only its own layers.
         """
         layer_types = list(huggingface_config.layer_types)
+        layers = stage_layers(pipeline_config, len(layer_types))
+        layer_types = layer_types[layers.start : layers.stop]
         local_head_dim, full_head_dim = _resolve_head_dims(huggingface_config)
         return hybrid_swa_full_kv_params(
             layer_types=layer_types,
@@ -682,6 +689,9 @@ class Gemma4ForConditionalGenerationConfig(
     """Whether to tie weight embeddings. When true, the output linear layer
     uses the same weight as the embedding layer."""
 
+    layer_ids: range
+    """The decoder layers this config builds, a pipeline stage's."""
+
     def get_kv_params(self) -> MultiKVCacheParams:
         """Returns the KV cache parameters."""
         return self.kv_params
@@ -689,6 +699,21 @@ class Gemma4ForConditionalGenerationConfig(
     def get_max_seq_len(self) -> int:
         """Returns the maximum sequence length from the embedded text config."""
         return self.text_config.get_max_seq_len()
+
+    @classmethod
+    def construct_partition_spec(
+        cls, huggingface_config: AutoConfig
+    ) -> PartitionSpec:
+        """Returns where the decoder, nested under ``text_config``, may be cut.
+
+        Every stage holds sliding and full attention layers in the model's
+        proportion, which the split checks against ``layer_types``.
+        """
+        text_config = huggingface_config.text_config
+        return PartitionSpec(
+            num_layers=int(text_config.num_hidden_layers),
+            layer_kinds=tuple(getattr(text_config, "layer_types", None) or ()),
+        )
 
     @classmethod
     def construct_kv_params(
@@ -845,6 +870,9 @@ class Gemma4ForConditionalGenerationConfig(
             vision_config=vision_config,
             text_config=text_config,
             image_token_index=huggingface_config.image_token_id,
+            layer_ids=stage_layers(
+                pipeline_config, int(hf_text_config.num_hidden_layers)
+            ),
         )
 
     def finalize(
