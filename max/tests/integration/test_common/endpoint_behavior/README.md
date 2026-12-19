@@ -61,8 +61,10 @@ class TestToolCalling:
         )
 ```
 
-The file `specimens/specimen_pass.py` is a small suite that the framework's
-own tests run, so it always works with the current plugin.
+The suite in `max/tests/integration/accuracy/endpoint_behavior` is written
+with the plugin, and it runs against real endpoints. The file
+`specimens/specimen_pass.py` is a small suite that the framework's own tests
+run, so it always works with the current plugin.
 
 ### The marker
 
@@ -615,6 +617,29 @@ that lacks one of these settings with a message that names them.
 For a run without a profile, replace the last two lines with
 `--model my-model`.
 
+The program `suite.py` gives pytest the plugin and these settings, so a
+caller gives only the directories of the suite and the arguments of the run:
+
+```bash
+python -m test_common.endpoint_behavior.suite \
+  --suite-tests path/to/suite/tests \
+  --suite-profiles path/to/suite/profiles \
+  --url http://localhost:8000 \
+  --profile example-model-8xb200
+```
+
+A relative directory is relative to the working directory.
+
+The program keeps the session apart from the tree above the suite, which
+differs between a checkout and a build tree. It gives pytest an empty
+configuration file, and it stops the search for `conftest.py` at the
+directory of the tests. The root directory of the session alone does
+neither. So a suite keeps its `conftest.py` in the directory of its tests,
+and a setting that a suite needs goes into the arguments.
+
+A suite in this repository runs through a Bazel binary that starts this
+program. See [Build targets for a suite](#build-targets-for-a-suite).
+
 The following table lists the plugin's flags.
 
 | Flag                      | Meaning                                                         | Default                                       |
@@ -649,36 +674,160 @@ The following table lists the exit codes.
 | 0    | Pass: every result matches its baseline or is pending                     |
 | 1    | Fail: a result does not match or is overdue, or a test has status `error` |
 | 10   | Incomplete: no result failed, and some tests did not run                  |
-| 4    | A usage error from pytest, such as a test that breaks a collection rule   |
+| 4    | A usage error, such as a test that breaks a collection rule               |
 | 3    | An internal error in pytest or a plugin                                   |
 | 2    | pytest was interrupted, or a test file failed to import                   |
 | 5    | No test ran: the files hold none, or a filter fits none                   |
 
-### Build target for a suite
+Code 4 is the code of a usage error in pytest. The program of a suite gives
+the same code when its arguments or the directories of the suite are not
+usable.
 
-No suite target exists yet, so the points below are requirements and not a
-tested template. A build target for a suite must do the following:
+### Build targets for a suite
 
-- Pass the plugin flag and the three asyncio arguments from the command
-  above in its `args`, and `--profiles-dir` for each directory of profiles.
-- Have the profile files in its `data`.
+The macro `endpoint_behavior_suite` in `suite.bzl` makes the build targets
+of a suite. With every default, a suite is one package with this layout and
+one call of the macro:
+
+```text
+<suite>/
+  BUILD.bazel
+  tests/               the behavior tests, and a conftest.py if there is one
+  profiles/            the profile files
+  internal/profiles/   the profile files of private models
+```
+
+```python
+load(
+    "//max/tests/integration/test_common/endpoint_behavior:suite.bzl",
+    "endpoint_behavior_suite",
+)
+
+endpoint_behavior_suite(name="my_suite")
+```
+
+`example_suite/` in this directory is such a suite, with one test and one
+profile. Copy it to start a new suite.
+
+Run the suite against an endpoint with `bazel run`. The arguments after `--`
+go to pytest and the plugin:
+
+```bash
+./bazelw run //path/to/suite:my_suite -- \
+  --url http://localhost:8000 \
+  --profile example-model-8xb200
+```
+
+The following table lists the parameters of the macro. Only `name` is
+required.
+
+| Parameter       | Meaning                                                                | Default                             |
+|-----------------|------------------------------------------------------------------------|-------------------------------------|
+| `name`          | The name of the binary                                                 | Required                            |
+| `tests_dir`     | The directory of the test files, relative to the package               | `"tests"`                           |
+| `profiles_dirs` | The directories of the profile files, relative to the package          | `["profiles", "internal/profiles"]` |
+| `deps`          | What the tests import, apart from the framework, the client and pytest | `[]`                                |
+| `data`          | The files that the tests read, such as a prompt or an image            | `[]`                                |
+| `args`          | More arguments for pytest and the plugin in every run                  | `[]`                                |
+| `profile_check` | Whether to make the check of the profile files                         | `True`                              |
+| `run_check`     | Whether to make the check that starts the binary                       | `True`                              |
+| `tags`          | Tags for every target                                                  | `[]`                                |
+| `visibility`    | The visibility of the binary                                           | The default of the package          |
+
+A directory of `profiles_dirs` can be absent. The public tree does not have
+`internal/profiles/`, and the default names it for that reason.
+
+The macro makes these targets:
+
+- `<name>`: the binary that runs the suite in one pytest session. It has
+  the profile files in its `data`. The macro writes its program, which
+  holds the directories of the suite and the `args`, so the binary needs no
+  argument to find them.
+- `<name>.tests`: a library that holds every Python file below `tests_dir`,
+  and the files of the `data` parameter. A file that a test reads needs an
+  entry in `data`, also when it is beside the test. The macro does not
+  take every file of the directory, because that would include a file that
+  is not in the repository, such as an editor's swap file.
+- `<name>.profiles`: the profile files.
+- `<name>.program`: the rule that writes `<name>_main.py`, the program of
+  the binary, into the package. A suite must not have a file of that name
+  in its package. Bazel gives no error for it: the name then means the
+  written program, and the file of the suite is not used.
+- `<name>.profile_check` and `<name>.run_check`: the two presubmit checks.
+  See [Check a suite in presubmit](#check-a-suite-in-presubmit).
+
+The test files are a library and not a `modular_py_test`. That macro makes
+one test target for each test file, so each file would run in a session of
+its own and write a results file that looks complete. Do not split the
+tests of a suite into shards or into more than one session for the same
+reason.
+
+The run is a binary and not a test for these reasons:
+
+- A run needs an endpoint, so it must not be in presubmit.
+- Bazel keeps the result of a test that passed. A second run against the
+  endpoint would then send no request.
+- `bazel test` has one exit code for every failed test. After a build that
+  succeeds, `bazel run` returns the exit code of the program, so a caller
+  can tell an incomplete run from a failed one.
+
+A build that fails also ends `bazel run` with exit code 1, which is the code
+of a failed run. A caller that acts on the exit code takes two steps:
+
+1. Build the binary with `bazel build`, and stop if that build fails.
+2. Start the run with `bazel run`. It finds the binary built, so its exit
+   code is the code of the program.
+
+The second step is `bazel run` and not the built file under `bazel-bin`.
+This repository builds no runfiles directory with `bazel build`, so the
+built file cannot start until `bazel run` has made that directory.
+
+The results file does not show a build that failed: the run wrote no file,
+and the file of an earlier run in the same directory is still there. The
+default name of the results file is in `.gitignore`.
+
+A run with `bazel run` starts in the runfiles directory of the binary, and
+Bazel gives the directory of the caller in `BUILD_WORKING_DIRECTORY`. The
+program reads a relative `--results-file` or `--profiles-dir` of the caller
+from that directory, and gives pytest the absolute path. It does not change
+to that directory: pytest prints the path of each test file from the
+directory in which it started, and from the directory of the caller that
+path goes through Bazel's output tree.
+
+### A suite without the macro
+
+The macro is one way to use the framework, and each part below it works
+alone:
+
+- The plugin needs only pytest and the settings in the command at the start
+  of this section. It does not know the program or the macro. The
+  framework's own tests run each specimen suite in this way.
+- The program `suite.py` needs only the directories of a suite, as
+  absolute paths or as paths from the working directory.
+- The checks are functions of `consistency.py` and `suite_check.py`, and
+  each takes the directories of a suite.
+
+A suite whose layout the macro does not fit writes its own targets. Its
+tests or its profile files can be in another package, for example. Such
+targets must do the following:
+
+- Run all the test files in one session, with the plugin flag, the three
+  asyncio arguments and `--profiles-dir` for each directory of profiles. A
+  session that runs only some of the files writes a results file that looks
+  complete, unless a profile has a row for a test in the files that were
+  left out. Then the run is marked partial.
+- Have the profile files in the `data` of the target that runs the suite.
 - Depend on `//max/tests/integration/test_common/endpoint_behavior`.
-- Run all its test files in one session. A session that runs only some of
-  the files writes a results file that looks complete, unless a profile has
-  a row for a test in the files that were left out. Then the run is marked
-  partial.
-- Not set `shard_count`. Each shard is its own session and writes its own
-  partial results file.
-
-A suite also needs a second target for the test that checks its profile
-files. That test is not a behavior test, so its target does not load the
-plugin, and it is in a directory of its own. See
-[Check the profile files in presubmit](#check-the-profile-files-in-presubmit).
+- Run each check with the files of the target that runs the suite. A check
+  that lists the profile files in its own `data` passes for a binary that
+  lost them.
 
 ## Read the results file
 
-The results file is JSON Lines. Under Bazel it goes to the test's undeclared
-outputs directory. The field `record` says what each line is:
+The results file is JSON Lines. The binary of a suite writes it to the
+directory in which the caller ran the command. In a Bazel test it goes to
+the test's undeclared outputs directory. The field `record` says what each
+line is:
 
 1. The first line is the `run` record.
 2. Each test adds one `result` line when it ends.
@@ -747,16 +896,50 @@ The conclusion follows from the outcomes:
   without a result is also incomplete, because it checked nothing.
 - Pass: the run has a result, and every outcome is `match` or `pending`.
 
-## Check the profile files in presubmit
+## Check a suite in presubmit
 
 A run finds a row that does not fit its test only when it reaches an
-endpoint, and that is after the change has merged. `check_suite` in
-`consistency.py` finds the same problems without a run, on CPU. It collects
-the tests of the suite with pytest and the plugin, reads every profile file,
-and compares them.
+endpoint, and that is after the change has merged. Two checks find such
+problems without an endpoint, on CPU. The macro makes a test target for
+each, and each target runs the binary of the suite with `--check`:
 
-A suite calls it from one ordinary test. The test is in a directory beside
-the behavior tests and not above them:
+| Target                 | What it does                                                          | It fails for                                                                                                         |
+|------------------------|-----------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------|
+| `<name>.profile_check` | Collects the tests, reads every profile file and compares them        | A row without a test, a test without a row, a row of the wrong form, a file that a run would refuse                  |
+| `<name>.run_check`     | Starts a run with one profile against a port that refuses connections | A program that does not start the session, a profile file that the binary does not get, a relative path that is lost |
+
+No test sends a request in the run of the second check. Each test gets a
+row with status `not_run`, and the exit code is 10. The check starts two
+runs, whatever the number of profiles: one with a profile of the suite, and
+one with a copy of that profile in a relative directory of the caller.
+
+Both checks run the binary itself, so they read the files that the binary
+has. A change to a test file or a profile file changes an input of both
+targets, so presubmit runs them for that change.
+
+Run the checks of a suite with this command:
+
+```bash
+./bazelw test //path/to/suite:all
+```
+
+Turn a check off with `profile_check = False` or `run_check = False`. A
+suite without a profile needs both off, because each check refuses a suite
+that has none. Without the check of the profile files, a row without a test
+and a test without a row show only in a run against an endpoint.
+
+No check runs the bodies of the behavior tests. Only a run against an
+endpoint does that.
+
+The rest of this section is about the check of the profile files.
+`check_suite` in `consistency.py` is the function behind it. It collects
+the tests of the suite with pytest and the plugin, reads every profile
+file, and compares them.
+
+### Call the check from a test of your own
+
+A suite without the macro can call `check_suite` from one ordinary test.
+The test is in a directory beside the behavior tests and not above them:
 
 ```text
 <suite>/
@@ -793,15 +976,20 @@ session of the check does not load the plugin:
 
 The target of the check must do the following:
 
-- Have the suite's test files, with their `conftest.py`, and the profile
-  files in its `data`. Without the test files, `check_suite` raises a
-  `CollectionError`. Without the profile files, the check fails with
-  `The profile directories hold no profile`.
-- Keep that `conftest.py` in `tests/`. The collection that `check_suite`
-  starts loads it there. A `conftest.py` in the suite's top directory is
-  also loaded by the session of the check, which has no plugin.
-- Depend on `//max/tests/integration/test_common/endpoint_behavior` and on
-  each library that the suite's tests import.
+- Depend on the library that holds the suite's test files, and name it in
+  `ignore_extra_deps`, because the check imports none of them. The library
+  brings the test files and the libraries that they import. Without the
+  test files, `check_suite` raises a `CollectionError`.
+- Have the target that runs the suite in its `data`, and not the profile
+  files. That target brings the profile files that are in its own `data`.
+  If it loses them, the check fails with
+  `The profile directories hold no profile`. With the files in the `data`
+  of the check, a target without them would pass.
+- Depend on `//max/tests/integration/test_common/endpoint_behavior`.
+
+If the suite has a `conftest.py`, keep it in `tests/`. The collection that
+`check_suite` starts loads it there. A `conftest.py` in the suite's top
+directory is also loaded by the session of the check, which has no plugin.
 
 A change to a test file or a profile file then changes an input of the
 target, so presubmit runs the check for that change.
@@ -814,7 +1002,9 @@ A directory that does not exist holds no profile, so a suite can name an
 internal directory that the public tree does not have. The check fails only
 when no directory holds a profile.
 
-If every profile of a suite is internal, keep the check and its target
+This route is the only one today for a suite whose profiles are all
+internal, because the macro cannot make its checks only in the internal
+tree. If every profile of a suite is internal, keep the check and its target
 internal too, in `<suite>/internal/check/`. In the public tree the check
 would have nothing to read, and it would fail. The test is then one
 directory deeper, and it names one directory of profiles:
@@ -833,14 +1023,14 @@ def test_profile_files_fit_the_tests() -> None:
 
 The following table lists the problems, which fail the check.
 
-| Problem                                                                                      | Fix                                                                               |
-|----------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------|
-| `the profile ... has no row for this test, and the test is not marked pending`               | Add a row with `expect: pending` to the profile, or mark the test pending         |
-| `the profile ... has a row for this id, and no test has it`                                  | Remove the row. If the test was renamed, the row of the new id starts as pending. |
-| `the row of this test in the profile ... is not a number baseline` (or verdict, or category) | Write the row's `expect` in the form of the test's result type                    |
-| `The profile file ... breaks these rules` or `... cannot be read`                            | Fix the file. See [Model profiles](#model-profiles).                              |
-| `The profile ... has more than one file`                                                     | Keep one of the files                                                             |
-| `The profile directories hold no profile`                                                    | Pass the directories that hold the profile files, and have the files in `data`    |
+| Problem                                                                                      | Fix                                                                                                 |
+|----------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------|
+| `the profile ... has no row for this test, and the test is not marked pending`               | Add a row with `expect: pending` to the profile, or mark the test pending                           |
+| `the profile ... has a row for this id, and no test has it`                                  | Remove the row. If the test was renamed, the row of the new id starts as pending.                   |
+| `the row of this test in the profile ... is not a number baseline` (or verdict, or category) | Write the row's `expect` in the form of the test's result type                                      |
+| `The profile file ... breaks these rules` or `... cannot be read`                            | Fix the file. See [Model profiles](#model-profiles).                                                |
+| `The profile ... has more than one file`                                                     | Keep one of the files                                                                               |
+| `The profile directories hold no profile`                                                    | Pass the directories that hold the profile files, and have the target that runs the suite in `data` |
 
 The check also writes notes. A note does not fail the check:
 
@@ -953,12 +1143,14 @@ full reference.
 
 The plugin's own tests are in `test_plugin.py`, the gate's are in
 `test_gate.py`, the tests for profile files are in `test_profiles.py`, the
-tests for the presubmit check are in `test_consistency.py`, and the tests
-for the repeat loop are in `test_attempts.py`. Run them all with this
-command:
+tests for the presubmit check are in `test_consistency.py`, the tests for
+the repeat loop are in `test_attempts.py`, and the tests for the program of
+a suite are in `test_suite.py`. The macro has no test file: the checks of
+`example_suite/` are its tests, with every default and with each directory
+in another place. Run them all with this command:
 
 ```bash
-./bazelw test //max/tests/integration/test_common/endpoint_behavior:all
+./bazelw test //max/tests/integration/test_common/endpoint_behavior/...
 ```
 
 The plugin's tests do not use the plugin to judge themselves. They work as
@@ -991,11 +1183,15 @@ test. To add a parameter, add a `str` or `int` field to `Parameters` in
 field. A field of another type also needs its own check in
 `parameter_problem`, which raises a `TypeError` until it has one.
 
-`consistency.py` is the presubmit check. It gets the tests of a suite from
-`collect_tests` in `plugin.py`, which runs pytest's collection with the
-plugin and runs no test. So the check sees the tests as a run does, with
-the same collection rules. `check_profile` holds the rules for one profile
-and touches no file.
+`suite.py` is the program of a run and imports nothing that imports the
+plugin, because pytest must import the plugin itself. For that reason a
+check runs in a process of its own, from `suite_check.py`.
+
+`consistency.py` is the check of the profile files. It gets the tests of a
+suite from `collect_tests` in `plugin.py`, which runs pytest's collection
+with the plugin and runs no test. So the check sees the tests as a run
+does, with the same collection rules. `check_profile` holds the rules for
+one profile and touches no file.
 
 The stub server cannot know the order of the requests, because another
 process sends them. A specimen test names the answer that it wants in its
@@ -1005,11 +1201,12 @@ message, and `specimens/endpoint_script.py` picks the reply from that.
 
 Do not rely on these. Each one is planned and has no code:
 
-- A suite, its profile files, and the test that calls the presubmit check.
-  The framework reads profiles and has the check, and no suite or profile
-  file is in the repository yet.
 - A command that adds rows to profile files and writes observed values into
   them. Until then, edit a profile file by hand.
+- A suite whose profiles are all internal. With the checks on, both fail
+  in the public tree, which has no profile. With them off, the internal
+  tree has no check. The macro cannot make the checks only where the
+  internal directory exists.
 - A random generator for a fixture with a wider scope than one test.
 - Tags on a group.
 - A rule for `pytest.mark.skip` and `pytest.mark.skipif`. Today such a test

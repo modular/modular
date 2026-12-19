@@ -26,7 +26,11 @@ modular_py_library(
         "plugin.py",
         "profiles.py",
         "results.py",
+        "suite.py",
+        "suite_check.py",
     ],
+    # The empty configuration file that suite.py gives to pytest.
+    data = ["suite.ini"],
     # The plugin needs pytest-asyncio in the session and does not import it.
     ignore_extra_deps = [requirement("pytest-asyncio")],
     imports = ["../.."],
@@ -63,6 +67,7 @@ modular_py_test(
         "test_gate.py",
         "test_plugin.py",
         "test_profiles.py",
+        "test_suite.py",
     ],
     deps = [
         ":endpoint_behavior",
