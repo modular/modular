@@ -98,9 +98,6 @@ static void addFnTypeMismatchReason(MojoInflightDiag &diag,
             if (d.actual.isThrows() != d.expected.isThrows())
               rules.push_back(d.expected.isThrows() ? "must be 'raises'"
                                                     : "must not be 'raises'");
-            if (d.actual.isAsync() != d.expected.isAsync())
-              rules.push_back(d.expected.isAsync() ? "must be 'async'"
-                                                   : "must not be 'async'");
             if (d.actual.isCABI() != d.expected.isCABI())
               rules.push_back(d.expected.isCABI() ? "must be 'abi(\"C\")'"
                                                   : "must not be 'abi(\"C\")'");

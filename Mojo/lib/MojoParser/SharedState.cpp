@@ -1111,11 +1111,6 @@ ASTType SharedState::getCachedBuiltinType(const ImportPath &path,
   return getTypeCheckErrorType();
 }
 
-ASTDecl *SharedState::getBuiltinCoroutineType(llvm::SMLoc loc) {
-  return getCachedBuiltinTypeDecl({"std", "builtin", "_coroutine"}, "Coroutine",
-                                  loc);
-}
-
 TraitASTDecl *SharedState::getBuiltinDevicePassableTrait(llvm::SMLoc loc) {
   ModuleASTDecl &devicePassableModule =
       importModule({"std", "builtin", "device_passable"},

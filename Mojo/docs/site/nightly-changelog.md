@@ -126,6 +126,10 @@ This version is still a work in progress.
 - The experimental `__guard` spelling is no longer supported. Use `guard`
   instead.
 
+- The unstable `__async def` functions, the `__await` expression and their
+  unprefixed `async`/`await` spellings are removed, along with the private
+  `Coroutine` type they produced.
+
 ## Fixed
 
 - Fixed `os.stat()`, `os.lstat()` and `os.listdir()` on Intel Macs. They
