@@ -26,7 +26,11 @@ from nn.attention.gpu.mha_decode_partition_heuristic import (
     amd_mla_decode_dispatch_scalars,
     mha_decoding_num_partitions,
 )
+from max.gpu.host.info import B200, B300
+from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from nn.attention.gpu.nvidia.sm100.dispatch import (
+    FA4DecodeRoutes,
+    WindowKeyBand,
     mha_split_kv_decode_num_partitions,
 )
 from nn.attention.gpu.nvidia.sm100.fa4_splitk_combine import P_MAX
@@ -215,8 +219,109 @@ def mha_split_kv_decode_num_partitions_runtime(
     raise Error("unreachable: every SM count up to P_MAX has a policy")
 
 
+# Query heads per KV head whose FA4 decode launch the MHA key names. The plan
+# is instantiated at compile time once per group, chip and dtype (48 in all),
+# so the list holds the groups served models use rather than every one. Add a
+# group when a served depth-64 model needs it; any other group keys only the
+# dispatch record's split.
+comptime _FA4_KEYED_GROUPS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 16]
+
+
+def fa4_decode_launch_code(
+    ctx: DeviceContext,
+    desc: AttnDispatchDesc,
+    batch_size: Int,
+    q_max_seq_len: Int,
+    max_cache_valid_length: Int,
+) raises -> Int:
+    """Returns the SM100 FA4 launch code of an MHA decode, or 0 if unnamed.
+
+    FA4 picks its route and split inside the launch from the batch, the query
+    width and the cache length the dispatch record stages, without reading
+    the record's split. A captured graph freezes that launch, so the key
+    names it, through the same `FA4DecodeRoutes.plan` the launch calls. A
+    replay then reduces as eager execution does.
+
+    Only depth-64 caches with an unsplit row are named, on a B200 or a B300,
+    in BF16, FP16 or FP8 at 128-token pages, under a causal mask, windowed by
+    `window_size` or not. Other caches keep a key of the record's split
+    alone, which replays correct results whose reduction order can differ
+    from eager.
+
+    Args:
+        ctx: The device the decode runs on.
+        desc: The cache's dispatch descriptor.
+        batch_size: Requests in the decode batch.
+        q_max_seq_len: Query rows per request.
+        max_cache_valid_length: The batch's largest valid cache length.
+
+    Returns:
+        A positive launch code, or 0.
+
+    Raises:
+        If the device cannot report its multiprocessor count or compute
+        capability.
+    """
+    if (
+        ctx.api() != "cuda"
+        or desc.has_flag(ATTN_FLAG_SPLIT_HEAD_DIMS)
+        or desc.head_dim != 64
+        or desc.page_size != 128
+        or desc.num_q_heads < 1
+        or desc.num_kv_heads < 1
+        or desc.num_q_heads % desc.num_kv_heads != 0
+    ):
+        return 0
+    var group = desc.num_q_heads // desc.num_kv_heads
+    var fp8 = desc.kv_dtype == ATTN_KV_DTYPE_FP8
+    var window = UInt32(_or_zero(desc.window_size))
+    var sm_count = ctx.device().multiprocessor_count()
+    var compute = ctx.compute_capability()
+    # The launch reads the SM count of the target it was compiled for, so the
+    # plan is instantiated per target and picked by the device's own count.
+    comptime for gpu_index in range(2):
+        comptime b200 = gpu_index == 0
+        comptime gpu = B200.gpu_info() if b200 else B300.gpu_info()
+        if sm_count == gpu.sm_count and compute == (100 if b200 else 103):
+            comptime for g in _FA4_KEYED_GROUPS:
+                if group == g:
+                    comptime for fp8_index in range(2):
+                        if fp8 == (fp8_index == 1):
+                            comptime R = FA4DecodeRoutes[
+                                DType.float8_e4m3fn if fp8_index
+                                == 1 else DType.bfloat16,
+                                num_q_heads=g,
+                                group=g,
+                                depth=64,
+                                swizzle_mode=TensorMapSwizzle.SWIZZLE_128B,
+                                page_size=128,
+                                gpu=gpu,
+                            ]
+                            return R.plan(
+                                WindowKeyBand(window),
+                                UInt32(q_max_seq_len),
+                                UInt32(batch_size),
+                                UInt32(max_cache_valid_length),
+                                UInt32(desc.num_q_heads),
+                                # Every request at the full query width: the
+                                # rows a capture runs. The key cannot see a
+                                # ragged batch's rows, which only the 1Q tail
+                                # rule reads (a B200, depth 64, a query wider
+                                # than the 1Q tile and 32768 visible keys), so
+                                # there a ragged eager step may launch 2Q where
+                                # the captured graph launches 1Q. Plain decode
+                                # is never ragged.
+                                UInt32(q_max_seq_len * batch_size),
+                            ).code()
+    return 0
+
+
 struct MHADispatchPolicy(AttnDispatchPolicy):
-    """Multi-head attention: the key is the split-K partition count."""
+    """Multi-head attention: the key is the split and the FA4 launch code.
+
+    The split is the dispatch record's partition count; the launch code is
+    `fa4_decode_launch_code`'s, 0 where it names no launch.
+    """
 
     @staticmethod
     def kind() -> StaticString:
@@ -244,8 +349,11 @@ struct MHADispatchPolicy(AttnDispatchPolicy):
             num_partitions = mha_decoding_num_partitions(
                 batch_size, max_cache_valid_length, kv_heads, ctx
             )
+        var fa4_launch = fa4_decode_launch_code(
+            ctx, desc, batch_size, q_max_seq_len, max_cache_valid_length
+        )
         return AttnDispatch(
-            key=[num_partitions],
+            key=[num_partitions, fa4_launch],
             metadata=[
                 batch_size,
                 q_max_seq_len,

@@ -224,11 +224,6 @@ struct Shared {
     names: Vec<&'static str>,
     /// Sizes the attention dispatch records; `None` builds none.
     attention: Option<AttentionGeometry>,
-    /// Multiprocessors on the device the split-K dispatch metadata is sized
-    /// for. The engine reads it from the runtime and hands it in at
-    /// construction, so every record the cache builds and every capture shape
-    /// derived from the same count agree.
-    sm_count: usize,
     /// Tokens a step's rows may reach past the host's cache lengths, which a
     /// feed from the step in flight advances on the device by what that step
     /// commits. Zero unless an overlapping engine arms it
@@ -320,17 +315,9 @@ impl UnifiedKvCache {
         layout: &KVCacheLayout,
         bounds: &LayoutBounds,
         reference_pool_bytes: u64,
-        sm_count: usize,
     ) -> Result<Self, KvError> {
         let (derived, attention) = derive_layout(layout, bounds)?;
-        Self::stand_in_for(
-            derived,
-            attention,
-            reference_pool_bytes,
-            sm_count,
-            false,
-            true,
-        )
+        Self::stand_in_for(derived, attention, reference_pool_bytes, false, true)
     }
 
     /// [`Self::stand_in_from_layout`] for an arena that grows in place: its
@@ -346,17 +333,9 @@ impl UnifiedKvCache {
         layout: &KVCacheLayout,
         bounds: &LayoutBounds,
         reference_pool_bytes: u64,
-        sm_count: usize,
     ) -> Result<Self, KvError> {
         let (derived, attention) = derive_layout(layout, bounds)?;
-        Self::stand_in_for(
-            derived,
-            attention,
-            reference_pool_bytes,
-            sm_count,
-            true,
-            true,
-        )
+        Self::stand_in_for(derived, attention, reference_pool_bytes, true, true)
     }
 
     /// The cache at exactly the block counts and lookup widths a graph's
@@ -370,19 +349,17 @@ impl UnifiedKvCache {
         layout: &KVCacheLayout,
         bounds: &LayoutBounds,
         fixed: &FixedKv,
-        sm_count: usize,
     ) -> Result<Self, KvError> {
         let (derived, attention) = derive_layout(layout, bounds)?;
         let plan = fixed_plan(&derived, bounds, fixed)?;
         let pool_bytes = plan.pool_bytes().unwrap_or(0);
-        Self::from_plan(derived, Some(attention), plan, pool_bytes, sm_count)
+        Self::from_plan(derived, Some(attention), plan, pool_bytes)
     }
 
     fn stand_in_for(
         derived: Derived,
         attention: AttentionGeometry,
         reference_pool_bytes: u64,
-        sm_count: usize,
         reserved: bool,
         fits_length: bool,
     ) -> Result<Self, KvError> {
@@ -399,7 +376,6 @@ impl UnifiedKvCache {
             full.truncated(u32::try_from(full.leaves.len()).expect("leaf count fits u32")),
             reserved.then_some(&full),
             reference_pool_bytes,
-            sm_count,
             &EngineConfig::from_env(),
         )?;
         let shared =
@@ -453,13 +429,7 @@ impl UnifiedKvCache {
     pub fn sized_for(&self, pool_bytes: u64) -> Result<Self, KvError> {
         let plan = self.sized_plan(pool_bytes)?;
         let derived = self.shared.derived.clone();
-        Self::from_plan(
-            derived,
-            self.shared.attention.clone(),
-            plan,
-            pool_bytes,
-            self.shared.sm_count,
-        )
+        Self::from_plan(derived, self.shared.attention.clone(), plan, pool_bytes)
     }
 
     /// The plan of the cache this stand-in stood in for, cut to the huge
@@ -551,7 +521,6 @@ impl UnifiedKvCache {
             plan,
             Some(full),
             pool_bytes,
-            self.shared.sm_count,
             &EngineConfig::from_env(),
         )?;
         let shared =
@@ -707,7 +676,7 @@ impl UnifiedKvCache {
     }
 
     /// Build from an already derived spec (`attention` sizes the attention
-    /// dispatch records for `sm_count` multiprocessors; `None` skips them).
+    /// dispatch records; `None` skips them).
     ///
     /// # Errors
     /// [`KvError::Geometry`] when the planner refuses.
@@ -715,19 +684,16 @@ impl UnifiedKvCache {
         derived: Derived,
         attention: Option<AttentionGeometry>,
         pool_bytes: u64,
-        sm_count: usize,
     ) -> Result<Self, KvError> {
         let plan =
             pool::geometry::plan_with_bounds(&derived.spec, pool_bytes, None, &derived.bounds)
                 .map_err(|e| KvError::Geometry(e.to_string()))?;
-        Self::from_plan(derived, attention, plan, pool_bytes, sm_count)
+        Self::from_plan(derived, attention, plan, pool_bytes)
     }
 
     /// Build the cache over a pipeline artifact's KV layout, whatever kinds
     /// of cache it holds: each leaf as the layout records and lays it out,
-    /// planned for `pool_bytes`. `sm_count` is the device's multiprocessor
-    /// count ([`RuntimeBridge::gpu_sm_count`]), which sizes the split-K
-    /// dispatch records.
+    /// planned for `pool_bytes`.
     ///
     /// # Errors
     /// [`KvError::Geometry`] when the layout records a cache the engine does
@@ -736,10 +702,9 @@ impl UnifiedKvCache {
         layout: &KVCacheLayout,
         bounds: &LayoutBounds,
         pool_bytes: u64,
-        sm_count: usize,
     ) -> Result<Self, KvError> {
         let (derived, attention) = derive_layout(layout, bounds)?;
-        Self::from_derived(derived, Some(attention), pool_bytes, sm_count)
+        Self::from_derived(derived, Some(attention), pool_bytes)
     }
 
     /// The cache of a pipeline stage's KV `layout`, laid out as
@@ -756,7 +721,6 @@ impl UnifiedKvCache {
         pool_bytes: u64,
         huge_bytes: u64,
         huge_pages: u32,
-        sm_count: usize,
     ) -> Result<Self, KvError> {
         let (derived, attention) = derive_layout(layout, bounds)?;
         let plan = pool::geometry::plan_with_bounds(
@@ -767,12 +731,11 @@ impl UnifiedKvCache {
         )
         .and_then(|own| own.with_agreed_huge_pages(huge_pages))
         .map_err(|e| KvError::Geometry(e.to_string()))?;
-        Self::from_plan(derived, Some(attention), plan, pool_bytes, sm_count)
+        Self::from_plan(derived, Some(attention), plan, pool_bytes)
     }
 
     /// Build over an already planned (possibly agreed-and-truncated) plan
-    /// made for a budget of `budget_bytes` (MAX's `B`). `sm_count` is as for
-    /// [`Self::from_layout`].
+    /// made for a budget of `budget_bytes` (MAX's `B`).
     ///
     /// # Errors
     /// [`KvError::Geometry`] when the arena layout refuses the plan.
@@ -781,7 +744,6 @@ impl UnifiedKvCache {
         attention: Option<AttentionGeometry>,
         plan: pool::Plan,
         budget_bytes: u64,
-        sm_count: usize,
     ) -> Result<Self, KvError> {
         Self::from_plan_with_extent(
             derived,
@@ -789,7 +751,6 @@ impl UnifiedKvCache {
             plan,
             None,
             budget_bytes,
-            sm_count,
             &EngineConfig::from_env(),
         )
     }
@@ -805,7 +766,6 @@ impl UnifiedKvCache {
         plan: pool::Plan,
         extent: Option<&pool::Plan>,
         budget_bytes: u64,
-        sm_count: usize,
         cfg: &EngineConfig,
     ) -> Result<Self, KvError> {
         let layout = match extent {
@@ -862,7 +822,6 @@ impl UnifiedKvCache {
                 bindings,
                 names,
                 attention,
-                sm_count,
                 core: Mutex::new(Core {
                     engines,
                     pending_ops: (0..replicas).map(|_| VecDeque::new()).collect(),
@@ -1002,7 +961,6 @@ impl UnifiedKvCache {
             decode_width,
             &self.shared.plan,
             self.shared.attention.as_ref(),
-            self.shared.sm_count,
             engine_core::mixed_step_split::enabled(),
             self.fed_margin(),
         )
@@ -1036,17 +994,9 @@ impl UnifiedKvCache {
             decode_width,
             &self.shared.plan,
             attention,
-            self.shared.sm_count,
             false,
             0,
         )
-    }
-
-    /// Multiprocessors on the device the split-K dispatch records are sized
-    /// for: what the cache was built with.
-    #[must_use]
-    pub fn sm_count(&self) -> usize {
-        self.shared.sm_count
     }
 
     /// Whether `id` is admitted (seated) in some replica pool.
@@ -2001,7 +1951,6 @@ impl UnifiedKvCache {
             batch.decode_width,
             &self.shared.plan,
             self.shared.attention.as_ref(),
-            self.shared.sm_count,
             engine_core::mixed_step_split::enabled(),
             self.fed_margin(),
         )

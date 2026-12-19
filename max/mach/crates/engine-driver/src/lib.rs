@@ -249,7 +249,7 @@ impl EngineParts {
             draft_query_len: 0,
         };
         let kv = Arc::new(
-            engine_kv::UnifiedKvCache::from_layout(&layout, &bounds, 0, rt.gpu_sm_count())
+            engine_kv::UnifiedKvCache::from_layout(&layout, &bounds, 0)
                 .map_err(|e| e.to_string())?,
         );
         info!("no KV leaves: the model stores no KV, so no pool is sized");

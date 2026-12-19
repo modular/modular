@@ -4132,7 +4132,6 @@ mod tests {
                 draft_query_len: 0,
             },
             256 << 20,
-            FakeBridge::SM_COUNT,
         )
         .expect("cache");
         let mut rt = FakeBridge::new().with_completion_flags().with_host_pads();

@@ -250,11 +250,6 @@ Hy4-flash with its DFly drafter at TP4 ([Hy4-flash](models/hy4-flash.md#dfly)).
   [the pipeline artifact
   boot](overlap-scheduling.md#the-pipeline-artifact-boot)).
 
-  Each `AttnKey` in the `MultiAttnKey` carries a per-leaf `d64_split` code. The
-  runner resolves that code at the verify and draft query widths using the same
-  staged cache bound. A nonzero code adds a `d64N` suffix to the displayed leaf,
-  where `N` is the code. Zero adds no suffix.
-
 - **Per-replica distributions.** A graph that keeps its draft distributions
   per data-parallel replica takes one input and returns one output per
   replica, in replica order; the executor keeps a store per replica, sized to

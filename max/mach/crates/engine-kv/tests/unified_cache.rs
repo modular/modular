@@ -41,7 +41,7 @@ use engine_kv::{
         LeafId as PoolLeaf,
         testing::{TestSpec, family_prompt},
     },
-    test_util::{MemStore, TEST_SM_COUNT},
+    test_util::MemStore,
     transfer::{GroupPages, ImportTargets, PageOrigin},
 };
 
@@ -1614,7 +1614,7 @@ fn window_hybrid_cache(images: bool) -> UnifiedKvCache {
         image_row_bytes: images.then_some(5_120 * 2),
         ..LayoutBounds::for_test(512, 4)
     };
-    UnifiedKvCache::from_layout(&window_hybrid_layout(), &bounds, 1 << 40, TEST_SM_COUNT).unwrap()
+    UnifiedKvCache::from_layout(&window_hybrid_layout(), &bounds, 1 << 40).unwrap()
 }
 
 fn window_hybrid_layout() -> KVCacheLayout {
@@ -1643,7 +1643,7 @@ fn a_ring_beside_a_private_window_lays_out() {
         .map(|leaf| leaf.request_private)
         .collect();
     assert_eq!(private, [true, false, false]);
-    UnifiedKvCache::from_layout(&layout, &bounds, 1 << 40, TEST_SM_COUNT)
+    UnifiedKvCache::from_layout(&layout, &bounds, 1 << 40)
         .expect("a ring beside a private window lays out");
 }
 

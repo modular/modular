@@ -18,7 +18,7 @@ use std::{path::Path, sync::Arc};
 
 use engine_batch::Field;
 use engine_core::{
-    HostTierConfig, KvAttn, KvQuant, SamplerConfig, WatermarkConfig,
+    HostTierConfig, SamplerConfig, WatermarkConfig,
     config::{
         DEFAULT_ADAPTIVE_COST_CONTEXT_LENGTH, RoutedExpertRowBudget, SpecCapabilities, Speculation,
         SyntheticAcceptance, check_synthetic_acceptance, routed_expert_rows_charged,
@@ -725,7 +725,6 @@ pub fn boot(artifact: &PipelineArtifact, settings: &Settings) -> Result<Engine, 
                 // `vmm_grow` measures capture's allocations around it, so
                 // the room is checked once the pool is backed instead.
                 backing != KvArenaBacking::VmmGrow,
-                &ordinals,
             )
         };
     // The block-diffusion denoiser and the image rows held in the arena:
@@ -1094,15 +1093,8 @@ fn capture_graphs(
     eager_room: &[usize],
     unmeasured: bool,
     check_room: bool,
-    ordinals: &[usize],
 ) -> Result<(), String> {
-    let runner = capture_runner(
-        decoder,
-        settings.verify_widths.as_ref(),
-        cache,
-        ordinals,
-        speculation,
-    )?;
+    let runner = capture_runner(decoder, settings.verify_widths.as_ref(), cache, speculation)?;
     executor.pin_host_inputs(plan, &decoder.artifact().engine_config.capture)?;
     match executor.capture_decode(rt, runner, eager_room, unmeasured, check_room) {
         Ok(floor) => {
@@ -2047,24 +2039,13 @@ pub(crate) fn capture_runner(
     decoder: ArtifactDecoder<'_>,
     schedule: Option<&VerifyWidthSchedule>,
     cache: &UnifiedKvCache,
-    ordinals: &[usize],
     speculation: &Speculation,
 ) -> Result<crate::artifact::capture::CaptureRunner, String> {
     let engine = &decoder.artifact().engine_config;
     let attention = cache
         .attention()
         .ok_or("device graph capture needs an attention cache")?;
-    let qualified = attention.groups.iter().any(|g| {
-        g.quant != KvQuant::Scales
-            && matches!(
-                g.attn,
-                KvAttn::Mha {
-                    q_heads: Some(_),
-                    ..
-                }
-            )
-    }) && supports_d64_capture(ordinals, cache.sm_count())?;
-    let tree = engine_kv::KvTree::new(decoder.kv_cache(), attention, cache.sm_count(), qualified)
+    let tree = engine_kv::KvTree::new(decoder.kv_cache(), attention)
         .map_err(|e| format!("device graph capture does not serve it: {e}"))?;
     let (mut widths, draft_q) = match decoder.speculative() {
         Some(spec) => {
@@ -2123,83 +2104,6 @@ pub(crate) fn capture_runner(
     )
     .with_per_row_query(per_row_query)
     .with_floor(floor, below))
-}
-
-fn supports_d64_capture(ordinals: &[usize], cache_sm_count: usize) -> Result<bool, String> {
-    let mut common = D64Seen::None;
-    for &ordinal in ordinals {
-        let api = engine_rt::accelerator_api(ordinal)
-            .ok_or_else(|| format!("accelerator {ordinal} cannot be opened or reports no API"))?;
-        let facts = d64_capture_geometry(
-            &api,
-            || engine_rt::accelerator_geometry(ordinal),
-            cache_sm_count,
-            common,
-        )
-        .map_err(|e| format!("accelerator {ordinal} {e}"))?;
-        common = common.saw(facts);
-    }
-    Ok(common.geometry().is_some())
-}
-
-type D64Geometry = ((u32, u32), usize);
-
-/// What the ordinals seen so far agree on: none seen, none qualified, or
-/// the one qualified geometry they share.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum D64Seen {
-    None,
-    Unqualified,
-    One(D64Geometry),
-}
-
-impl D64Seen {
-    fn saw(self, facts: Option<D64Geometry>) -> Self {
-        match (self, facts) {
-            (_, Some(facts)) => Self::One(facts),
-            (Self::None | Self::Unqualified | Self::One(_), None) => Self::Unqualified,
-        }
-    }
-
-    fn agrees(self, facts: Option<D64Geometry>) -> bool {
-        match (self, facts) {
-            (Self::None, _) | (Self::Unqualified, None) => true,
-            (Self::One(previous), Some(facts)) => previous == facts,
-            (Self::Unqualified, Some(_)) | (Self::One(_), None) => false,
-        }
-    }
-
-    fn geometry(self) -> Option<D64Geometry> {
-        match self {
-            Self::One(facts) => Some(facts),
-            Self::None | Self::Unqualified => None,
-        }
-    }
-}
-
-/// The device's depth-64 capture geometry, `None` when the split model does
-/// not cover it. `read` runs only on the modeled API, because a driver may
-/// report no architecture version for another.
-fn d64_capture_geometry(
-    api: &str,
-    read: impl FnOnce() -> Result<((u32, u32), usize), String>,
-    cache_sm_count: usize,
-    common: D64Seen,
-) -> Result<Option<D64Geometry>, String> {
-    let facts = if api == engine_kv::dispatch::WS_D64_API {
-        let (version, count) = read().map_err(|e| format!("cannot report its geometry: {e}"))?;
-        let qualified = engine_kv::dispatch::ws_d64_models_chip(version, count);
-        if qualified && count != cache_sm_count {
-            return Err(format!("has {count} SMs, cache uses {cache_sm_count}"));
-        }
-        qualified.then_some((version, count))
-    } else {
-        None
-    };
-    if !common.agrees(facts) {
-        return Err("has inconsistent depth-64 capture geometry".into());
-    }
-    Ok(facts)
 }
 
 /// Why overlap cannot serve the decoder `plan` lays out, if it cannot.
@@ -3151,7 +3055,7 @@ pub fn simulated_scheduler(
         false,
     )?;
     let cache = Arc::new(
-        UnifiedKvCache::from_layout(kv_cache, &bounds, pool_bytes, SIMULATED_SM_COUNT)
+        UnifiedKvCache::from_layout(kv_cache, &bounds, pool_bytes)
             .map_err(|e| format!("kv_cache: {e}"))?,
     );
     cache.set_cross_replica_prefix_copy(settings.enable_dp_cross_replica_prefix_copy);
@@ -3180,10 +3084,6 @@ pub fn simulated_scheduler(
     );
     Ok((scheduler, cache))
 }
-
-/// Multiprocessors of a B200. A simulated pool sizes its attention dispatch
-/// records for the count; no scheduling decision reads them.
-const SIMULATED_SM_COUNT: usize = 148;
 
 /// The scheduler's settings over `replicas` attention replicas. A prefix hit
 /// rewinds `prefix_replay_window` tokens to rebuild the cache's
@@ -3516,9 +3416,8 @@ fn stand_in<R: engine_core::RuntimeBridge>(
             .budget(&at_load, utilization)
             .map_err(|e| e.to_string())?;
         let pool_bytes = memory_probe::cap_pool_bytes(rt, bounds.n_devices, budget.pool_bytes);
-        let mut cache =
-            UnifiedKvCache::from_layout(decoder.kv_cache(), bounds, pool_bytes, rt.gpu_sm_count())
-                .map_err(|e| e.to_string())?;
+        let mut cache = UnifiedKvCache::from_layout(decoder.kv_cache(), bounds, pool_bytes)
+            .map_err(|e| e.to_string())?;
         dispatch(rt, &mut cache)?;
         cache
             .allocate(rt)
@@ -3547,21 +3446,14 @@ fn stand_in<R: engine_core::RuntimeBridge>(
     } else {
         memory_probe::cap_pool_bytes_silently(rt, bounds.n_devices, offer.pool_bytes)
     };
-    let sm_count = rt.gpu_sm_count();
     let mut cache = if reserved {
         UnifiedKvCache::growable_stand_in_from_layout(
             decoder.kv_cache(),
             bounds,
             reference_pool_bytes,
-            sm_count,
         )
     } else {
-        UnifiedKvCache::stand_in_from_layout(
-            decoder.kv_cache(),
-            bounds,
-            reference_pool_bytes,
-            sm_count,
-        )
+        UnifiedKvCache::stand_in_from_layout(decoder.kv_cache(), bounds, reference_pool_bytes)
     }
     .map_err(|e| e.to_string())?;
     dispatch(rt, &mut cache)?;
@@ -3615,8 +3507,8 @@ fn fixed_pool<R: engine_core::RuntimeBridge>(
     peer_copy: bool,
     dispatch: impl FnOnce(&R, &mut UnifiedKvCache) -> Result<(), String>,
 ) -> Result<UnifiedKv, String> {
-    let mut cache = UnifiedKvCache::from_layout_fixed(layout, bounds, fixed, rt.gpu_sm_count())
-        .map_err(|e| e.to_string())?;
+    let mut cache =
+        UnifiedKvCache::from_layout_fixed(layout, bounds, fixed).map_err(|e| e.to_string())?;
     dispatch(rt, &mut cache)?;
     // Before the arena is allocated, which takes a side-stream copy engine
     // only while copies are on.
@@ -4745,13 +4637,8 @@ mod acceptance_tests {
                 .as_ref()
                 .map_or(0, |spec| spec.draft_query_len),
         };
-        let cache = UnifiedKvCache::from_layout(
-            &artifact.kv_cache,
-            &bounds,
-            256 << 20,
-            FakeBridge::SM_COUNT,
-        )
-        .expect("layout");
+        let cache =
+            UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 256 << 20).expect("layout");
         cache.allocate(&mut FakeBridge::new()).expect("arena");
         let scheduling = scheduling(
             settings.scheduling,
@@ -5025,7 +4912,6 @@ mod acceptance_tests {
             },
             &bounds,
             256 << 20,
-            FakeBridge::SM_COUNT,
         )
         .expect("layout");
         cache.allocate(&mut FakeBridge::new()).expect("arena");
@@ -5105,7 +4991,7 @@ mod acceptance_tests {
                 .map_or(0, |spec| spec.draft_query_len),
         };
         let cache =
-            UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 1 << 30, 148).expect("layout");
+            UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 1 << 30).expect("layout");
         cache.allocate(rt).expect("arena");
         cache
     }
@@ -5312,8 +5198,8 @@ mod acceptance_tests {
         // A fresh pool per scheduler, as every boot's is: the spec artifact's 16MB pages
         // need 32 of them for one maximum-length request.
         let served = |adaptive: bool| -> Scheduler {
-            let cache = UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 1 << 30, 148)
-                .expect("layout");
+            let cache =
+                UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 1 << 30).expect("layout");
             cache.allocate(&mut FakeBridge::new()).expect("arena");
             let config = scheduler_config(
                 &settings,
@@ -5419,7 +5305,6 @@ mod acceptance_tests {
             union_artifact.decoder(),
             with_schedule.verify_widths.as_ref(),
             &kv,
-            &[],
             &union_speculation,
         )
         .expect("a runner");
@@ -5454,7 +5339,6 @@ mod acceptance_tests {
             artifact.decoder(),
             with_mixed.verify_widths.as_ref(),
             &kv,
-            &[],
             &mixed_speculation,
         )
         .expect("a runner");
@@ -5519,7 +5403,6 @@ mod acceptance_tests {
             artifact.decoder(),
             narrowed(0.0).verify_widths.as_ref(),
             &cache,
-            &[],
             &speculation,
         )
         .expect("a runner");
@@ -5590,7 +5473,6 @@ mod acceptance_tests {
             artifact.decoder(),
             without_mixed.verify_widths.as_ref(),
             &kv,
-            &[],
             &unmixed_speculation,
         )
         .expect("a runner");
@@ -6104,9 +5986,8 @@ mod memory_tests {
         (kv, executor, plan, measurement, at_arena)
     }
 
-    /// A `vmm_grow` boot captures its graphs before it sizes the pool: the
-    /// default artifact's headless cache never asks the ordinals, so
-    /// capture runs while the pool is still a stand-in.
+    /// A `vmm_grow` boot captures its graphs before it sizes the pool, while
+    /// the pool is still a stand-in.
     #[test]
     fn vmm_grow_captures_before_sizing() {
         let settings = crate::artifact::boot::tests::settings();
@@ -6126,7 +6007,6 @@ mod memory_tests {
             &room,
             false,
             false,
-            &[usize::MAX],
         )
         .expect("capture runs before the pool is sized");
         assert!(executor.graph_captured_count() > 0);
@@ -6140,62 +6020,6 @@ mod memory_tests {
             Claims::default(),
         )
         .expect("the pool sizes in place after capture");
-    }
-
-    /// The depth-64 gate reads the boot's ordinals: a cache with query
-    /// heads and an ordinal the driver cannot open refuses capture
-    /// instead of capturing ungated.
-    #[test]
-    fn depth_64_capture_gate_reads_the_boot_ordinals() {
-        let settings = crate::artifact::boot::tests::settings();
-        let mut cache = mha_cache("", 32);
-        cache["num_q_heads"] = serde_json::json!(64);
-        cache["head_dim"] = serde_json::json!(64);
-        cache["leaves"][0]["bytes_per_page"] = serde_json::json!(2 * 32 * 128 * 8 * 64 * 2);
-        let dir = write_artifact(
-            &temp_artifact("vmm-grow-capture-heads"),
-            &graphs(),
-            &serde_json::json!({"kv_cache": {"page_size": 128, "caches": [cache]}}),
-        );
-        let artifact = PipelineArtifact::load(&dir).expect("the artifact loads");
-        std::fs::remove_dir_all(&dir).expect("remove the artifact dir");
-        let mut rt = device(180 * GIB, 150 * GIB, true);
-        rt.set_growable_page_bytes(&[2 << 20]);
-        let bounds = test_bounds();
-        let (kv, _) = stand_in(
-            &mut rt,
-            artifact.decoder(),
-            &bounds,
-            settings.device_memory_utilization,
-            false,
-            StandIn {
-                backing: KvArenaBacking::VmmGrow,
-                fallback_eager_peak: 0,
-                claims: Claims::default(),
-            },
-            |_, _| Ok(()),
-        )
-        .expect("the growable stand-in");
-        let mut executor = plain_executor_on("vmm-grow-capture-heads", &mut rt, kv.clone());
-        let plan = plain_decoder_plan();
-        let why = capture_graphs(
-            &mut rt,
-            &mut executor,
-            artifact.decoder(),
-            &settings,
-            &plan,
-            kv.cache(),
-            &Speculation::default(),
-            &[],
-            false,
-            false,
-            &[usize::MAX],
-        )
-        .expect_err("the depth-64 gate reads the boot's ordinals");
-        assert!(
-            why.contains("accelerator 18446744073709551615 cannot be opened"),
-            "{why}"
-        );
     }
 
     /// The ladder artifact and its two-row bounds: the sweep's engine
@@ -6338,8 +6162,8 @@ mod memory_tests {
             Model::fake_spec(ModelHandle::test_sentinel(3), SpecDecoder::fake(3), weights);
         let mut executor =
             ModelExecutor::new((model, tokens), None, inputs, None, kv.clone(), false);
-        let runner = capture_runner(artifact.decoder(), None, kv.cache(), &[], speculation)
-            .expect("a runner");
+        let runner =
+            capture_runner(artifact.decoder(), None, kv.cache(), speculation).expect("a runner");
         executor
             .capture_decode(rt, runner, &[], false, false)
             .expect("the grid captures on the stand-in");

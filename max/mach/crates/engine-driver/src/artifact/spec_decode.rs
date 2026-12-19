@@ -2207,7 +2207,6 @@ mod tests {
                     draft_query_len: 0,
                 },
                 256 << 20,
-                FakeBridge::SM_COUNT,
             )
             .expect("layout");
             let mut rt = FakeBridge::new();

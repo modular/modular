@@ -384,24 +384,6 @@ pub fn minimax_m3_1(n_devices: usize) -> KVCacheLayout {
     }
 }
 
-/// Builds a full-storage cache for depth-64 capture tests.
-#[must_use]
-pub fn d64_mha(name: &str, kv_heads: usize, tp: usize, dtype: Dtype) -> MHAKVCache {
-    let mut cache = mha(name, 1);
-    cache.head_dim = 64;
-    cache.dtype = dtype.max_dtype_name().expect("a named cache dtype").into();
-    cache.n_kv_heads = kv_heads;
-    cache.num_q_heads = Some(8 * kv_heads);
-    cache.allow_kv_head_replication = kv_heads < tp;
-    cache.leaves[0].bytes_per_page = 2
-        * cache.num_layers
-        * cache.slots_per_page
-        * kv_heads.div_ceil(tp)
-        * cache.head_dim
-        * dtype.size_bytes();
-    cache
-}
-
 /// An artifact holding one fake MEF per `(role, bytes)`, with the typed
 /// `engine` and `kv_cache` sections in place of the defaults, checked as
 /// [`PipelineArtifact::load`] checks the engine config.

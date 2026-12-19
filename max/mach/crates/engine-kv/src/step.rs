@@ -176,13 +176,12 @@ pub(crate) fn stamp(row: &BatchRow, forward: u64) -> Stamp {
 /// record does not split.
 fn group_records(
     attention: &AttentionGeometry,
-    sm_count: usize,
     batch_size: usize,
     max_lengths: [u32; 2],
     decode: Option<(usize, u32, u32)>,
 ) -> SmallVec<[DispatchFields; 2]> {
     let dims: Vec<(u32, u32)> = vec![(max_lengths[0], max_lengths[1]); attention.groups.len()];
-    build_per_group_metadata(attention, sm_count, batch_size, &dims, decode)
+    build_per_group_metadata(attention, batch_size, &dims, decode)
 }
 
 /// `records`' per-group records as one per paged leaf of `plan`.
@@ -235,7 +234,6 @@ pub(crate) fn row_records(
     decode_width: u32,
     plan: &pool::Plan,
     attention: Option<&AttentionGeometry>,
-    sm_count: usize,
     mixed_step_split_enabled: bool,
     fed_margin: u32,
 ) -> RowRecords {
@@ -270,7 +268,7 @@ pub(crate) fn row_records(
                 let to_u32 = |v: usize| u32::try_from(v).expect("u32 rows stay u32");
                 (count, to_u32(q_max), to_u32(valid_max))
             });
-            let groups = group_records(attention, sm_count, len, [q_max, valid_max], decode);
+            let groups = group_records(attention, len, [q_max, valid_max], decode);
             // Read the fan-out back off the records rather than deriving it
             // twice, so a graph keyed by these counts stages the counts it was
             // keyed by.
@@ -286,13 +284,7 @@ pub(crate) fn row_records(
     let per_group_draft_dispatch = match (attention, drafts) {
         (Some(attention), Some(drafts)) if drafts.draft_query_len > 0 => leaf_records(
             plan,
-            &group_records(
-                attention,
-                sm_count,
-                len,
-                [drafts.draft_query_len, valid_max],
-                None,
-            ),
+            &group_records(attention, len, [drafts.draft_query_len, valid_max], None),
         ),
         _ => SmallVec::new(),
     };
@@ -613,11 +605,11 @@ mod tests {
         let dims = |row: usize| (rows[row].query_len, rows[row].cache_len);
         let plan = TestSpec::new().full("kv", 1).plan(16);
         assert_eq!(
-            row_records(rows.len(), dims, 1, &plan, None, 148, true, 0).mixed_step_split,
+            row_records(rows.len(), dims, 1, &plan, None, true, 0).mixed_step_split,
             want
         );
         assert_eq!(
-            row_records(rows.len(), dims, 1, &plan, None, 148, false, 0).mixed_step_split,
+            row_records(rows.len(), dims, 1, &plan, None, false, 0).mixed_step_split,
             [0; mixed_step_split::MIXED_STEP_SPLIT_SIZE]
         );
     }
@@ -627,16 +619,14 @@ mod tests {
     #[test]
     fn step_inputs_decode_view_reach_includes_the_drafts() {
         // The MLA group alone, as the records below build one group.
-        let mut attention = crate::dispatch::AttentionGeometry::for_groups(
-            vec![crate::dispatch::glm_latent_group()],
-            8,
-        );
+        let mut attention = crate::dispatch::glm_latent_attention();
         attention.drafts = Some(Drafts {
             num_draft_tokens: 3,
             draft_query_len: 0,
         });
         // The query width and the drafts both move the decode view past
-        // the partition curve's step, so dropping either changes the fan-out.
+        // the test resolver's 2,000-token step, so dropping either changes
+        // the fan-out.
         let rows = [
             BatchRow {
                 id: RequestId(1),
@@ -648,7 +638,7 @@ mod tests {
             },
             BatchRow {
                 id: RequestId(2),
-                cache_len: 123,
+                cache_len: 1995,
                 query_len: 1,
                 phase: StepPhase::Decode,
                 speculative: false,
@@ -656,7 +646,7 @@ mod tests {
             },
             BatchRow {
                 id: RequestId(3),
-                cache_len: 124,
+                cache_len: 1996,
                 query_len: 1,
                 phase: StepPhase::Decode,
                 speculative: false,
@@ -675,7 +665,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             rows.len(),
         );
-        let records = row_records(rows.len(), dims, 1, &plan, Some(&attention), 148, true, 0);
+        let records = row_records(rows.len(), dims, 1, &plan, Some(&attention), true, 0);
         let inputs = step_inputs(meta, records, &plan);
         let decode = inputs
             .per_group_dispatch
@@ -686,23 +676,17 @@ mod tests {
         let (dq_max, dvalid_max) = rows[1..].iter().fold((0, 0), |(q, v), r| {
             (q.max(r.query_len), v.max(r.cache_len + r.query_len + reach))
         });
-        let view_alone = crate::dispatch::build_per_group_metadata(
-            &attention,
-            148,
-            2,
-            &[(dq_max, dvalid_max)],
-            None,
-        );
+        let view_alone =
+            crate::dispatch::build_per_group_metadata(&attention, 2, &[(dq_max, dvalid_max)], None);
         assert_eq!(decode.fields[4], view_alone[0][1]);
         assert_eq!(decode.fields[5], view_alone[0][2]);
         // The reach moves the decode fan-out: without it the decode view
-        // stays under the curve's first split.
+        // stays under the resolver's step.
         let (dq_bare, dvalid_bare) = rows[1..]
             .iter()
             .fold((0, 0), |(q, v), r| (q.max(r.query_len), v.max(r.cache_len)));
         let bare = crate::dispatch::build_per_group_metadata(
             &attention,
-            148,
             2,
             &[(dq_bare, dvalid_bare)],
             None,
@@ -711,7 +695,6 @@ mod tests {
         // Without the query width the decode view stays under the step.
         let no_query = crate::dispatch::build_per_group_metadata(
             &attention,
-            148,
             2,
             &[(dq_max, dvalid_bare + reach)],
             None,
@@ -726,7 +709,7 @@ mod tests {
         use crate::pool::testing::TestSpec;
 
         let plan = TestSpec::new().full("kv", 1).plan(16);
-        let built = |margin| row_records(1, |_| (1, 40), 1, &plan, None, 148, true, margin);
+        let built = |margin| row_records(1, |_| (1, 40), 1, &plan, None, true, margin);
         assert_eq!(built(0).max_lengths, [1, 41]);
         assert_eq!(built(4).max_lengths, [1, 45]);
     }

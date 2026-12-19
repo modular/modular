@@ -74,17 +74,8 @@ pub fn opaque(spec: KvSpec, n_devices: usize) -> Derived {
     }
 }
 
-/// Multiprocessors the test caches size their split-K dispatch for: what
-/// `engine_core::test_util::FakeBridge` reports, so a cache allocated on a
-/// fresh fake agrees with its device.
-pub const TEST_SM_COUNT: usize = 132;
-
-#[cfg(any(test, feature = "test-util"))]
-const _: () = assert!(TEST_SM_COUNT == engine_core::test_util::FakeBridge::SM_COUNT);
-
 impl UnifiedKvCache {
-    /// A cache over `spec` (one device per DP replica), sized for
-    /// [`TEST_SM_COUNT`] multiprocessors, not yet allocated.
+    /// A cache over `spec` (one device per DP replica), not yet allocated.
     ///
     /// # Panics
     /// When the planner refuses the spec for `pool_bytes`.
@@ -126,8 +117,7 @@ impl UnifiedKvCache {
             },
             ..opaque(spec, n_devices)
         };
-        Self::from_derived(derived, None, pool_bytes, TEST_SM_COUNT)
-            .expect("the test spec plans in the test pool")
+        Self::from_derived(derived, None, pool_bytes).expect("the test spec plans in the test pool")
     }
 
     /// A cache for a scheduler test over `layout`'s attention caches: one

@@ -459,7 +459,7 @@ mod tests {
             ..engine_kv::LayoutBounds::for_test(max_seq_len as usize, max_batch_size as usize)
         };
         let (derived, _) = engine_kv::artifact::derive_layout(layout, &bounds).expect("derives");
-        engine_kv::UnifiedKvCache::from_derived(derived, None, pool_bytes, 0).expect("plans")
+        engine_kv::UnifiedKvCache::from_derived(derived, None, pool_bytes).expect("plans")
     }
 
     /// Rung groups get units but never steer the declared page: GLM 5.3 Flash

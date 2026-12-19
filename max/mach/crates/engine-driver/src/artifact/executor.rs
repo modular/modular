@@ -1929,8 +1929,7 @@ pub(crate) mod tests {
         } else {
             UnifiedKvCache::from_layout
         };
-        let cache =
-            planned(layout, bounds, pool_bytes, FakeBridge::SM_COUNT).expect("the layout plans");
+        let cache = planned(layout, bounds, pool_bytes).expect("the layout plans");
         cache.allocate(rt).expect("the fake arena allocates");
         UnifiedKv::new(cache)
     }
@@ -2982,13 +2981,8 @@ pub(crate) mod tests {
         max_cache_length: usize,
     ) -> CaptureRunner {
         let cache = kv.cache();
-        let tree = engine_kv::KvTree::new(
-            layout,
-            cache.attention().expect("an attention cache"),
-            cache.sm_count(),
-            false,
-        )
-        .expect("the tree builds");
+        let tree = engine_kv::KvTree::new(layout, cache.attention().expect("an attention cache"))
+            .expect("the tree builds");
         CaptureRunner::new(tree, 1, max_rows, widths.to_vec(), None, max_cache_length)
     }
 
@@ -3734,13 +3728,8 @@ pub(crate) mod tests {
             image_row_bytes: None,
             draft_query_len: 0,
         };
-        let cache = UnifiedKvCache::from_layout(
-            &artifact.kv_cache,
-            &bounds,
-            256 << 20,
-            FakeBridge::SM_COUNT,
-        )
-        .expect("the layout plans");
+        let cache = UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 256 << 20)
+            .expect("the layout plans");
         cache.allocate(&mut rt).expect("the fake arena allocates");
         let kv = UnifiedKv::new(cache);
         let inputs = PlannedInputSet::new(16, 0, &plan, &mut rt, &kv, None, false)
@@ -4096,13 +4085,8 @@ pub(crate) mod tests {
             image_row_bytes: None,
             draft_query_len: 0,
         };
-        let cache = UnifiedKvCache::from_layout(
-            &artifact.kv_cache,
-            &bounds,
-            256 << 20,
-            FakeBridge::SM_COUNT,
-        )
-        .expect("the layout plans");
+        let cache = UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 256 << 20)
+            .expect("the layout plans");
         cache.allocate(&mut rt).expect("the fake arena allocates");
         let kv = UnifiedKv::new(cache);
         let inputs = PlannedInputSet::new(16, 0, &plan, &mut rt, &kv, None, false)
@@ -4751,13 +4735,8 @@ pub(crate) mod tests {
             image_row_bytes: None,
             draft_query_len: 0,
         };
-        let cache = UnifiedKvCache::from_layout(
-            &artifact.kv_cache,
-            &bounds,
-            256 << 20,
-            FakeBridge::SM_COUNT,
-        )
-        .expect("the layout plans");
+        let cache = UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 256 << 20)
+            .expect("the layout plans");
         cache.allocate(&mut rt).expect("the fake arena allocates");
         let kv = UnifiedKv::new(cache);
         let inputs = PlannedInputSet::new(16, 0, &plan, &mut rt, &kv, None, false)
@@ -5193,13 +5172,8 @@ pub(crate) mod tests {
             image_row_bytes: None,
             draft_query_len: 0,
         };
-        let cache = UnifiedKvCache::from_layout(
-            &artifact.kv_cache,
-            &bounds,
-            256 << 20,
-            FakeBridge::SM_COUNT,
-        )
-        .expect("the MLA layout plans");
+        let cache = UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 256 << 20)
+            .expect("the MLA layout plans");
         cache.allocate(&mut rt).expect("the fake arena allocates");
         let kv = UnifiedKv::new(cache);
         let tree = mla_per_row_tree(k);
@@ -5216,8 +5190,6 @@ pub(crate) mod tests {
             engine_kv::KvTree::new(
                 &artifact.kv_cache,
                 executor.kv.cache().attention().expect("an attention cache"),
-                executor.kv.cache().sm_count(),
-                false,
             )
             .expect("the tree builds"),
             1,
@@ -5290,8 +5262,6 @@ pub(crate) mod tests {
         let tree = engine_kv::KvTree::new(
             &artifact.kv_cache,
             cache.attention().expect("an attention cache"),
-            cache.sm_count(),
-            false,
         )
         .expect("the tree builds");
         CaptureRunner::new(tree, 1, 16, vec![w, k], None, 512)

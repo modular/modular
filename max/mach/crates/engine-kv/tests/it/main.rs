@@ -44,9 +44,6 @@ mod hybrid_agentx_workload;
 #[path = "../large_cache_workloads.rs"]
 mod large_cache_workloads;
 #[cfg(feature = "device")]
-#[path = "../mla_dispatch_test.rs"]
-mod mla_dispatch_test;
-#[cfg(feature = "device")]
 #[path = "../padded_arena.rs"]
 mod padded_arena;
 #[cfg(feature = "device")]

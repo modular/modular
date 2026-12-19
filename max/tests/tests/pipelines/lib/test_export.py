@@ -3359,6 +3359,8 @@ def test_kv_cache_records_every_cache_in_graph_order() -> None:
             head_dim=64,
             page_size=128,
             window_size=1024,
+            # A BF16 cache.
+            kv_dtype=0,
         ),
     )
     full = layout.caches[1]

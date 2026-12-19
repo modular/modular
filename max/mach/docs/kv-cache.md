@@ -99,8 +99,7 @@ sequenceDiagram
   participant K as UnifiedKvCache
   participant R as RuntimeBridge
 
-  E->>R: gpu_sm_count()
-  E->>K: UnifiedKvCache::from_layout(layout, bounds, pool_bytes, sm_count)
+  E->>K: UnifiedKvCache::from_layout(layout, bounds, pool_bytes)
   Note over K: planner: huge page, ratios, M, boot checks
   E->>K: allocate(rt)
   K->>R: alloc_gpu_tensor_zeroed_on arena (per device)
@@ -231,29 +230,28 @@ groups, 192 and 128) is one plane, `arity` 1, whose row per KV head packs the
 key and then the value: `head_dim` is their sum, 320. Arity 1 alone does not
 make a group MLA; nothing else in the pool, page bytes or slot wiring changes.
 The SM100 kernel launches exactly the metadata's split-K count for such a
-group, so its schema sets `partition_policy: Ladder512`, a port of the
-kernel's own policy (`engine_kv::dispatch::split_kv_decode_partitions`): one
-partition per 512 visible keys, at most one wave of SMs, snapped down to a
-ladder rung. A windowed group sees at most its window, so a 128-key window
-always runs one partition. Rust tests pin the Mojo source
-and a table MAX's test of the same policy also checks. See the
+group. The count comes from the kernels' own dispatch, like every group's
+(see [attention dispatch](#attention-dispatch)). See the
 [design](../../../max/docs/internal/SplitKVHeadDimsDesign.md).
 
-#### Depth-64 capture split
+### Attention dispatch
 
-On a CUDA device of architecture 10.0 or 10.3 with 148 or 160 SMs, a
-depth-64 MHA leaf whose record carries `num_q_heads` also records the
-kernel's warp-specialized split at the staged cache bound, because the
-kernel can choose different splits at the same dispatch-record partition
-count. `d64_split` encodes the split's one-based rank among the possible
-splits for that shape, for BF16 and E4M3 values without scales. A leaf the
-kernel routes there that the split model does not cover (FP16 values, split
-positions, compressed slots, pages other than 128 tokens, a GQA group that
-does not divide 32, or a mask window that is not a multiple of 256) fails
-the boot under capture. Other leaves, and shapes past 64 query rows, use
-zero. Only the Muse Spark exports record the query head count today, so
-other MHA graphs keep `d64_split` at 0 until their split is checked against
-the kernel.
+Mach holds no copy of the attention kernels' launch rules. Each attention
+cache's artifact record carries a dispatch descriptor (`dispatch`: the
+attention kind and the cache facts its policy reads), and the boot hands
+every group's descriptor to the kernels' `M_attnDispatchResolve`. What it
+returns sizes the group's dispatch record and its capture key: the split-K
+count and a launch variant. For MLA the variant is the kernel variant. For
+an MHA cache it names the route and split SM100 FA4 picks inside its
+launch, so a replay reduces as eager execution does, when the kernels name
+it (`fa4_decode_launch_code` in `attn_dispatch.mojo` lists the conditions:
+depth 64, an unsplit row, 128-token pages, a recorded query head count, a
+causal mask, and a B200 or B300). The artifact's MHA descriptor carries the
+query heads, the KV dtype and the mask window that choice reads. A cache
+the kernels don't name keeps the split alone in its key, and a replay at a
+longer captured cache length may reduce in a different order from eager.
+The boot refuses a record without a descriptor, and a descriptor the
+kernels refuse.
 
 ### Boot checks and refusals
 

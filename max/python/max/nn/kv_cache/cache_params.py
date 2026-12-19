@@ -2834,15 +2834,26 @@ class MHAKVCacheParams(KVCacheParams):
     @property
     def dispatch_desc(self) -> AttnDispatchDesc:
         """Returns what the decode dispatch reads of this cache."""
+        # The window the attention applies, which can be narrower than the
+        # storage window: SM100 FA4 sizes its split by the keys it shows.
+        window = (
+            self.attention_mask_window
+            if self.attention_mask_window is not None
+            else self.window_size
+        )
         return AttnDispatchDesc(
             kind="mha",
+            num_q_heads=(
+                ATTN_DISPATCH_UNSET
+                if self.num_q_heads is None
+                else max(self.num_q_heads // self.tensor_parallel_degree, 1)
+            ),
             num_kv_heads=self.n_kv_heads_per_device,
             head_dim=self.head_dim,
             page_size=self.page_size,
-            window_size=(
-                ATTN_DISPATCH_UNSET
-                if self.window_size is None
-                else self.window_size
+            window_size=ATTN_DISPATCH_UNSET if window is None else window,
+            kv_dtype=(
+                AttnKVDType.FP8 if self.is_fp8_kv_dtype else AttnKVDType.OTHER
             ),
             flags=(
                 AttnDispatchFlag.SPLIT_HEAD_DIMS

@@ -7648,13 +7648,8 @@ fn device_vision_sched(budget: usize) -> (Scheduler, UnifiedKvCache) {
         image_row_bytes: Some(512 * 2),
         ..bounds(&config)
     };
-    let cache = UnifiedKvCache::from_layout(
-        &chunked_model(),
-        &bounds,
-        1 << 26,
-        engine_kv::test_util::TEST_SM_COUNT,
-    )
-    .expect("the device-vision pool plans");
+    let cache = UnifiedKvCache::from_layout(&chunked_model(), &bounds, 1 << 26)
+        .expect("the device-vision pool plans");
     (
         sched_new(config, Arc::new(cache.clone()), Some(policy)),
         cache,

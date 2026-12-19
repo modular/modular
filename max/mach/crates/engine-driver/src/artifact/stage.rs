@@ -1160,14 +1160,9 @@ pub fn load_stage(
             bootstrap.device_memory_utilization,
         )
         .map_err(|e| e.to_string())?;
-    let sm_count = rt.gpu_sm_count();
-    let mut stand_in = UnifiedKvCache::stand_in_from_layout(
-        stage.kv_cache(),
-        &bounds,
-        reference.pool_bytes,
-        sm_count,
-    )
-    .map_err(|e| e.to_string())?;
+    let mut stand_in =
+        UnifiedKvCache::stand_in_from_layout(stage.kv_cache(), &bounds, reference.pool_bytes)
+            .map_err(|e| e.to_string())?;
     kernel_dispatch(&rt, &mut stand_in).map_err(refuse)?;
     stand_in.allocate(&mut rt).map_err(|e| e.to_string())?;
     let kv = UnifiedKv::new(stand_in);
@@ -1245,7 +1240,7 @@ pub fn load_stage(
     );
     // The stage plans on its own bytes; the stages then agree on the ratios
     // and the smallest M before anything is allocated.
-    let own = UnifiedKvCache::from_layout(stage.kv_cache(), &bounds, pool_bytes, sm_count)
+    let own = UnifiedKvCache::from_layout(stage.kv_cache(), &bounds, pool_bytes)
         .map_err(|e| format!("stage {stage_id}: {e}"))?;
     let (proposal, agreed, huge_bytes) = agree_stage_plan(bootstrap, own.plan())?;
     drop(own);
@@ -1255,7 +1250,6 @@ pub fn load_stage(
         pool_bytes,
         huge_bytes,
         agreed.huge_pages,
-        sm_count,
     )
     .map_err(|e| format!("stage {stage_id}: {e}"))?;
     kernel_dispatch(&rt, &mut cache).map_err(refuse)?;
@@ -1289,8 +1283,7 @@ pub fn load_stage(
                 k: spec.num_speculative_tokens,
                 ..Speculation::default()
             });
-        let runner =
-            capture_runner(stage, None, &cache, &ordinals, &speculation).map_err(refuse)?;
+        let runner = capture_runner(stage, None, &cache, &speculation).map_err(refuse)?;
         let floor = memory_probe::capture_floor(&measurement, devices);
         let floor = compute
             .capture_decode(&mut rt, runner, &floor)
@@ -1656,13 +1649,9 @@ mod tests {
     fn agreed_plan(artifact: &PipelineArtifact) -> Plan {
         let proposals: Vec<StageProposal> = (artifact.stages())
             .map(|stage| {
-                let own = UnifiedKvCache::from_layout(
-                    stage.kv_cache(),
-                    &stage_bounds(stage),
-                    64 << 20,
-                    148,
-                )
-                .expect("the stage's plan");
+                let own =
+                    UnifiedKvCache::from_layout(stage.kv_cache(), &stage_bounds(stage), 64 << 20)
+                        .expect("the stage's plan");
                 StageProposal::from_plan(own.plan()).expect("the stage's proposal")
             })
             .collect();

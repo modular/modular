@@ -1337,6 +1337,50 @@ struct ChunkedMask[local_window_size: Int](
 # ===-----------------------------------------------------------------------===#
 
 
+@inline(.always)
+def sliding_window_causal_alignment[BN: Int, page_size: Int]() -> Int:
+    """Returns the column alignment of `SlidingWindowCausalMask.start_column`.
+
+    Parameters:
+        BN: Key tile width in columns.
+        page_size: KV cache page size in key columns (0 or 1 if unpaged).
+
+    Returns:
+        The alignment, in columns, that `start_column` rounds down to.
+    """
+    return BN if page_size <= 1 else min(page_size, BN)
+
+
+@inline(.always)
+def sliding_window_causal_start_column[
+    BN: Int, page_size: Int
+](row: UInt32, window_size: UInt32) -> UInt32:
+    """Returns the first column a causal window of `window_size` keys shows
+    `row`, aligned down to a tile boundary.
+
+    `SlidingWindowCausalMask` reads its window from a parameter; a host-side
+    caller that knows the window only at run time (the attention dispatch
+    policy) calls this with the same result.
+
+    Parameters:
+        BN: Key tile width in columns.
+        page_size: KV cache page size in key columns (0 or 1 if unpaged).
+
+    Args:
+        row: The query row's position.
+        window_size: Keys the window holds.
+
+    Returns:
+        The aligned first visible column, at most `row`.
+    """
+    var col: UInt32 = UInt32(max(Int32(row) - Int32(window_size) + 1, 0))
+    # Align down to a tile boundary so that iterators stepping by BN or
+    # page_size land on multiples and never overshoot num_keys.
+    return align_down(
+        col, UInt32(sliding_window_causal_alignment[BN, page_size]())
+    )
+
+
 @fieldwise_init
 struct SlidingWindowCausalMask[window_size: Int](
     Defaultable, MHAMask, TrivialRegisterPassable
@@ -1485,20 +1529,13 @@ struct SlidingWindowCausalMask[window_size: Int](
     def start_column[
         BM: Int, BN: Int, page_size: Int
     ](self, seq_id: UInt32, row: UInt32) -> UInt32:
-        var col: UInt32 = UInt32(
-            max(Int32(row) - Int32(Self.window_size) + 1, 0)
+        return sliding_window_causal_start_column[BN, page_size](
+            row, UInt32(Self.window_size)
         )
-
-        # Align down to a tile boundary so that iterators stepping
-        # by BN or page_size land on multiples and never overshoot
-        # num_keys.
-        comptime align_to = BN if page_size <= 1 else min(page_size, BN)
-        return align_down(col, UInt32(align_to))
 
     @staticmethod
     def start_column_alignment[BM: Int, BN: Int, page_size: Int]() -> Int:
-        # Matches `align_to` in `start_column`.
-        return BN if page_size <= 1 else min(page_size, BN)
+        return sliding_window_causal_alignment[BN, page_size]()
 
     @inline(.always)
     def total_iters[

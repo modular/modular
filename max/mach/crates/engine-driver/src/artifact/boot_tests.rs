@@ -102,68 +102,6 @@ fn peer_copy_without_peer_access_is_refused() {
     assert_eq!(peer_copy_refusal(&on, 2, true, &isolated), None);
 }
 
-#[test]
-fn d64_capture_requires_consistent_device_geometry() {
-    let sm100 = Some(((10, 0), 148));
-    let sm103 = Some(((10, 3), 160));
-    let geometry = |api, version, count, cache_sm_count, common| {
-        d64_capture_geometry(api, || Ok((version, count)), cache_sm_count, common)
-    };
-    for (api, version, count, cache_sm_count, common, expected) in [
-        ("cuda", (10, 0), 148, 148, D64Seen::None, sm100),
-        (
-            "cuda",
-            (10, 3),
-            160,
-            160,
-            D64Seen::One(((10, 3), 160)),
-            sm103,
-        ),
-        ("hip", (10, 0), 148, 148, D64Seen::None, None),
-        ("cuda", (9, 0), 148, 148, D64Seen::None, None),
-        ("cuda", (10, 1), 148, 148, D64Seen::None, None),
-        ("cuda", (10, 0), 147, 148, D64Seen::Unqualified, None),
-    ] {
-        assert_eq!(
-            geometry(api, version, count, cache_sm_count, common),
-            Ok(expected),
-            "{api} {version:?}, {count} SMs, previous {common:?}"
-        );
-    }
-
-    for (api, version, previous) in [
-        ("cuda", (10, 0), D64Seen::Unqualified),
-        ("cuda", (9, 0), D64Seen::One(((10, 0), 148))),
-        ("cuda", (10, 3), D64Seen::One(((10, 0), 148))),
-        ("hip", (10, 0), D64Seen::One(((10, 0), 148))),
-    ] {
-        assert_eq!(
-            geometry(api, version, 148, 148, previous).unwrap_err(),
-            "has inconsistent depth-64 capture geometry",
-            "{api} {version:?}, previous {previous:?}"
-        );
-    }
-    assert_eq!(
-        geometry("cuda", (10, 0), 160, 148, D64Seen::None).unwrap_err(),
-        "has 160 SMs, cache uses 148"
-    );
-}
-
-/// A device off the modeled API is unqualified without reading its
-/// version, which its driver may not report.
-#[test]
-fn d64_capture_reads_the_version_only_on_the_modeled_api() {
-    let unreported = || Err::<((u32, u32), usize), _>("not supported".to_owned());
-    assert_eq!(
-        d64_capture_geometry("metal", unreported, 148, D64Seen::None),
-        Ok(None)
-    );
-    assert_eq!(
-        d64_capture_geometry("cuda", unreported, 148, D64Seen::None).unwrap_err(),
-        "cannot report its geometry: not supported"
-    );
-}
-
 fn role_settings(role: Option<DisaggRole>) -> Settings {
     Settings {
         disagg: DisaggConfig {
@@ -404,7 +342,7 @@ fn an_artifact_that_records_a_context_cap_keeps_mixed_batches() {
         draft_query_len: 0,
     };
     let cache =
-        UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 256 << 20, 148).expect("layout");
+        UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 256 << 20).expect("layout");
     cache.allocate(&mut FakeBridge::new()).expect("arena");
     let cache = Arc::new(cache);
     let checkpoint = Checkpoint {
@@ -1360,8 +1298,7 @@ fn feed_inputs(
         image_row_bytes: None,
         draft_query_len: 0,
     };
-    let cache = UnifiedKvCache::from_layout(&layout, &bounds, 256 << 20, FakeBridge::SM_COUNT)
-        .expect("the layout plans");
+    let cache = UnifiedKvCache::from_layout(&layout, &bounds, 256 << 20).expect("the layout plans");
     let mut rt = FakeBridge::new().with_host_pads();
     cache.allocate(&mut rt).expect("the fake arena allocates");
     let kv = UnifiedKv::new(cache);
@@ -1768,9 +1705,8 @@ fn per_row_feed_executor(
 ) -> (ModelExecutor, FakeBridge) {
     let mut rt = FakeBridge::new().with_execute_recording();
     let (_, bounds) = crate::artifact::executor::tests::test_artifact(&format!("{test}-bounds"));
-    let cache =
-        UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 512 << 20, FakeBridge::SM_COUNT)
-            .expect("the layout plans");
+    let cache = UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 512 << 20)
+        .expect("the layout plans");
     cache.allocate(&mut rt).expect("the fake arena allocates");
     let kv = UnifiedKv::new(cache);
     let inputs = crate::artifact::planned_input_set::PlannedInputSet::new(

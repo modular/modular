@@ -87,8 +87,8 @@ pub use capi_handle::{
 pub use config::{
     DCP_POSITION_INTERLEAVE, Dcp, DcpSlot, DispatchMetadataField, DispatchMetadataSchema,
     DkvLoadBounds, EP_NUM_GROUPS, HostStagingAlloc, HostTierConfig, KVCacheConfig,
-    KVCacheConfigError, KvAttn, KvQuant, KvStorage, MetadataResidency, PageCaching,
-    PartitionPolicy, SamplerConfig, SamplerConfigError, SamplerOverrides,
+    KVCacheConfigError, KvAttn, KvQuant, KvStorage, MetadataResidency, PageCaching, SamplerConfig,
+    SamplerConfigError, SamplerOverrides,
 };
 pub use diffusion::{
     AudioOut, AudioSampleFormat, AudioVideoGeometry, AudioVideoOutputStore, AudioVideoStream,

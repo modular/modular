@@ -120,7 +120,7 @@ pub use diffusion_av_executor::{
     new_diffusion_executor,
 };
 pub use diffusion_executor::DiffusionExecutor;
-pub use driver::{accelerator_api, accelerator_geometry};
+pub use driver::accelerator_api;
 pub use graph_input_stager::CachedGPUView;
 pub use pipeline_media::{PipelineMedia, PipelineMediaGuard};
 pub use pipeline_stage_runner::{
