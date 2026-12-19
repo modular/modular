@@ -184,8 +184,12 @@ struct DMAOps:
         size_bytes: Int,
         dst: DMAPointer[_, _],
         order: UInt32,
+        requires_handle: Bool = True,
     ) -> UInt32:
-        """Submits a logical linear copy in descriptor-sized chunks."""
+        """Submits a logical linear copy in descriptor-sized chunks.
+
+        With `requires_handle=False` no descriptor asks for a handle: use it
+        for all but the last copy of a burst."""
         # Whole vectors, so every descriptor of a split copy keeps the
         # copy's own alignment.
         var max_chunk = Int(UINT16_MAX_U32) // HVX_VECTOR_SIZE * HVX_VECTOR_SIZE
@@ -201,12 +205,32 @@ struct DMAOps:
                 src.unsafe_bitcast[UInt8]().unsafe_offset(bytes_done),
                 UInt32(chunk),
                 dst.unsafe_bitcast[UInt8]().unsafe_offset(bytes_done),
-                is_last,
+                is_last and requires_handle,
                 Self._descriptor_order(order, is_last, has_multiple_submits),
             )
             bytes_done += chunk
 
         return handle
+
+    @staticmethod
+    @inline(.always)
+    def submit_linear_burst(
+        thread_id: UInt32,
+        src: DMAPointer[_, _],
+        size_bytes: Int,
+        dst: DMAPointer[_, _],
+        is_last: Bool,
+    ) -> UInt32:
+        """Submits one copy of a burst: only the last takes a handle and orders
+        after the earlier ones, so waiting on it covers the whole burst."""
+        return Self.submit_linear_copy(
+            thread_id,
+            src,
+            size_bytes,
+            dst,
+            UInt32(1) if is_last else UInt32(0),
+            is_last,
+        )
 
     @staticmethod
     def submit_2d_unsafe(

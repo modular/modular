@@ -115,7 +115,11 @@ from ..state_space.decode_core2 import (
     _stage_store_state_cols2,
     decode_core2_resident_bytes,
 )
-from ..state_space.gdn_chunk import gdn_chunk_body
+from ..state_space.gdn_chunk import (
+    gdn_chunk_body,
+    gdn_chunk_shared_body,
+    gdn_chunk_shared_layout,
+)
 from ..utils import DRAGONFLY_NUM_CORES, global_barrier
 from .ar_2stage import (
     qwen4_exp_allreduce_2stage,
@@ -369,6 +373,10 @@ struct GdnPrefillScratch:
     var beta: Int
     var y: Int
     var gated: Int
+    var sh_kn: Int
+    var sh_qn: Int
+    var sh_dots: Int
+    var sh_rows: Int
     var attn_out: Int
     var ar_out: Int
     var moe_out: Int
@@ -405,6 +413,14 @@ struct GdnPrefillScratch:
         self.beta = s.take(rows_cap * nv, 2)
         self.y = s.take(rows_cap * value_dim, 2)
         self.gated = s.take(rows_cap * value_dim, 2)
+        # The chunk recurrence's per-key-head kn, qn and dot products, every
+        # row of the launch (`nk` follows from the two widths).
+        var nk = (conv_dim - value_dim) // (2 * _HEAD_DIM)
+        self.sh_rows = rows_cap
+        var sh = gdn_chunk_shared_layout(rows_cap, nk)
+        self.sh_kn = s.take(sh[0], 4)
+        self.sh_qn = s.take(sh[1], 4)
+        self.sh_dots = s.take(sh[2], 4)
         var mixer_end = s.bytes
         s.bytes = 0
         self.moe_arena = s.take(
@@ -1034,6 +1050,9 @@ def qwen4_exp_gdn_layer_prefill_a_kernel[
     var beta = region[Float16](arena, sc.beta)
     var y = region[Float16](arena, sc.y)
     var gated = region[Float16](arena, sc.gated)
+    var sh_kn = region[Float32](arena, sc.sh_kn)
+    var sh_qn = region[Float32](arena, sc.sh_qn)
+    var sh_dots = region[Float32](arena, sc.sh_dots)
     var attn_out = region[Float16](arena, sc.attn_out)
     var b_scratch = region[UInt8](arena, sc.b_scratch)
     var pipe = (hca_flags & PREFILL_HC_PIPE) != 0
@@ -1137,6 +1156,19 @@ def qwen4_exp_gdn_layer_prefill_a_kernel[
         conv_out, decay, beta, a, b, dt_bias, a_log, rows, conv_dim, nv, pipe
     )
     global_barrier[num_cores]()
+    gdn_chunk_shared_body[num_cores](
+        conv_out,
+        sh_kn,
+        sh_qn,
+        sh_dots,
+        row_offsets,
+        batch,
+        nk,
+        nk * _HEAD_DIM,
+        conv_dim,
+        sc.sh_rows,
+    )
+    global_barrier[num_cores]()
     gdn_chunk_body[num_cores](
         y,
         conv_out,
@@ -1150,6 +1182,10 @@ def qwen4_exp_gdn_layer_prefill_a_kernel[
         nk,
         nk * _HEAD_DIM,
         conv_dim,
+        sh_kn,
+        sh_qn,
+        sh_dots,
+        sc.sh_rows,
     )
     global_barrier[num_cores]()
     gdn_gated_norm_body[num_cores](

@@ -503,15 +503,11 @@ def _conv_piece(
         conv_out.unsafe_store(at, x * _sigmoid(x))
 
 
-@__llvm_metadata(`llvm.hexagon_hvx`)
-def _gates(
-    gates: Pointer[Float32, MutUnsafeAnyOrigin],
-    a: Float32,
-    dt_bias: Float32,
-    a_log: Float32,
-    b: Float32,
-):
-    """Writes one unit's decay, then its beta, each across a vector.
+@always_inline
+def _gates_lanes(
+    a: _F32x, dt_bias: _F32x, a_log: _F32x, b: _F32x
+) -> Tuple[_F32x, _F32x]:
+    """Per lane, the decay then the beta of `a`, `dt_bias`, `a_log` and `b`.
 
     `decay = exp(-exp(A_log) * softplus(a + dt_bias))` with `gdn.py`'s
     softplus: `x` above `SOFTPLUS_LINEAR_ABOVE`, else `log(1 + exp(x))`,
@@ -519,7 +515,7 @@ def _gates(
     is `2 atanh(e / (2 + e))`, whose series converges within fp32 rounding
     by the `s^11` term.
     """
-    var x = splat_f32(a) + splat_f32(dt_bias)
+    var x = a + dt_bias
     var e = exp_approx_fp32(-max(x, -x))
     var s = e * rcp_approx_fp32(e + 2.0)
     var s2 = s * s
@@ -533,9 +529,24 @@ def _gates(
     )
     var softplus = max(x, _F32x(0)) + 2.0 * series
     softplus = x.gt(splat_f32(SOFTPLUS_LINEAR_ABOVE)).select(x, softplus)
-    var rate = exp_approx_fp32(splat_f32(a_log))
-    gates.unsafe_store(0, exp_approx_fp32(-(rate * softplus)))
-    gates.unsafe_store(_L, _sigmoid(splat_f32(b)))
+    var rate = exp_approx_fp32(a_log)
+    return (exp_approx_fp32(-(rate * softplus)), _sigmoid(b))
+
+
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def _gates(
+    gates: Pointer[Float32, MutUnsafeAnyOrigin],
+    a: Float32,
+    dt_bias: Float32,
+    a_log: Float32,
+    b: Float32,
+):
+    """Writes one unit's decay, then its beta, each across a vector."""
+    var r = _gates_lanes(
+        splat_f32(a), splat_f32(dt_bias), splat_f32(a_log), splat_f32(b)
+    )
+    gates.unsafe_store(0, r[0])
+    gates.unsafe_store(_L, r[1])
 
 
 @inline(.never)
