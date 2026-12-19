@@ -2502,7 +2502,11 @@ async def openai_create_chat_completion(
                 max_new_tokens=max_new_tokens,
                 min_new_tokens=completion_request.min_tokens,
                 ignore_eos=completion_request.ignore_eos,
-                seed=completion_request.seed or randint(0, 2**63 - 1),
+                seed=(
+                    completion_request.seed
+                    if completion_request.seed is not None
+                    else randint(0, 2**63 - 1)
+                ),
                 stop_token_ids=completion_request.stop_token_ids,
                 stop=_convert_stop(completion_request.stop),
             ),
@@ -3750,7 +3754,11 @@ async def openai_create_completion(
                     max_new_tokens=completion_request.max_tokens,
                     min_new_tokens=completion_request.min_tokens,
                     ignore_eos=completion_request.ignore_eos,
-                    seed=completion_request.seed or randint(0, 2**63 - 1),
+                    seed=(
+                        completion_request.seed
+                        if completion_request.seed is not None
+                        else randint(0, 2**63 - 1)
+                    ),
                     stop_token_ids=completion_request.stop_token_ids,
                     stop=_convert_stop(completion_request.stop),
                 ),
