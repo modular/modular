@@ -147,6 +147,8 @@ from .hc_site import (
 from .launch_slice import (
     enqueue_layer_extents,
     page_window,
+    prefix_window_len,
+    row_prefix_rows,
     row_window,
     window_slot,
     windows_shrink_map,
@@ -227,11 +229,14 @@ comptime _NINT: Int = 25
 (`kv_bias`, `idx_bias`, `scales_bias`, `pool_bias`), after `pool_stride`."""
 comptime _FLAG_I: Int = 19
 """The `hca_flags` / prefill knob word among the ints."""
+comptime _FREQS_PTR: Int = 12
+comptime _IDX_ROTARY_PTR: Int = 16
 comptime _KV_PTR: Int = 18
 comptime _IDX_PTR: Int = 21
 comptime _POOLED_PTR: Int = 27
 comptime _SCALES_PTR: Int = 43
-"""The window-able view slots among the pointer arguments."""
+"""The window-able slots among the pointer arguments: the two rotary tables
+(prefix windows, no bias) and the cache views."""
 comptime _ARENA_PTR: Int = 2
 """The slot the launcher fills with the arena."""
 comptime _WIDTH: Int = 2051
@@ -2773,10 +2778,12 @@ struct KvWindows(TrivialRegisterPassable):
     var scales_len: Int
     var pool_delta: Int
     var pool_len: Int
+    var freqs_len: Int
+    var idx_rotary_len: Int
 
     @staticmethod
     def whole() -> Self:
-        return Self(0, 0, 0, 0, 0, 0, 0, 0)
+        return Self(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 
     def active(self) -> Bool:
         return (
@@ -2784,6 +2791,8 @@ struct KvWindows(TrivialRegisterPassable):
             or self.idx_len > 0
             or self.scales_len > 0
             or self.pool_len > 0
+            or self.freqs_len > 0
+            or self.idx_rotary_len > 0
         )
 
 
@@ -2916,7 +2925,35 @@ def _qsa_windows[
         sc_s[1],
         pool_s[0],
         pool_s[1],
+        0,
+        0,
     )
+
+
+def _qsa_rope_windows(
+    ctx: DeviceContext,
+    name: StaticString,
+    w: KvWindows,
+    freqs: Pointer[NoneType, MutUnsafeAnyOrigin],
+    idx_rotary: Pointer[NoneType, MutUnsafeAnyOrigin],
+    need: Int,
+    freqs_view: Tuple[Int, Int],
+    idx_rotary_view: Tuple[Int, Int],
+) raises -> KvWindows:
+    """`w` plus prefix windows over the rotary tables `(rows, row_bytes)`:
+    a launch maps rows up to `need` (its `_launch_keys`), whatever
+    `max_length` is. Text requests only: the query positions are then
+    `cache + row offset`, so none passes `need`."""
+    var f_rows = row_prefix_rows(name, need, freqs_view[0])
+    var i_rows = row_prefix_rows(name, need, idx_rotary_view[0])
+    var out = w
+    out.freqs_len = prefix_window_len(
+        ctx, freqs, f_rows, freqs_view[0], freqs_view[1]
+    )
+    out.idx_rotary_len = prefix_window_len(
+        ctx, idx_rotary, i_rows, idx_rotary_view[0], idx_rotary_view[1]
+    )
+    return out
 
 
 def _qsa_layer_launch[
@@ -2982,6 +3019,8 @@ def _qsa_layer_launch[
         lengths[_SCALES_PTR] = UInt64(windows.scales_len)
         deltas[_POOLED_PTR] = UInt64(windows.pool_delta)
         lengths[_POOLED_PTR] = UInt64(windows.pool_len)
+        lengths[_FREQS_PTR] = UInt64(windows.freqs_len)
+        lengths[_IDX_ROTARY_PTR] = UInt64(windows.idx_rotary_len)
         var shrinks = windows_shrink_map(ctx, ptrs, deltas, lengths)
         comptime if map_kv >= 2:
             print(
@@ -3017,6 +3056,8 @@ def _qsa_layer_launch[
         or lengths[_IDX_PTR] != 0
         or lengths[_SCALES_PTR] != 0
         or lengths[_POOLED_PTR] != 0
+        or lengths[_FREQS_PTR] != 0
+        or lengths[_IDX_ROTARY_PTR] != 0
     )
     var kv_bias = Int(deltas[_KV_PTR])
     var idx_bias = Int(deltas[_IDX_PTR])
@@ -3496,6 +3537,7 @@ struct Qwen4ExpQsaLayer:
         sp_last: Int = 0,
         sp_hc: Int = 0,
         map_kv: Int = 0,
+        rope_window: Int = 0,
     ](
         out_hs: Some[Output & Tensor],
         hs: Some[Input & Tensor],
@@ -3550,6 +3592,9 @@ struct Qwen4ExpQsaLayer:
         ctx: DeviceContext,
     ) raises:
         comptime name = "qwen4_exp.qsa_layer"
+        comptime assert (
+            map_kv != 0 or rope_window == 0
+        ), "rope_window needs map_kv: the windows are built under it"
         comptime assert conforms_to(type_of(out_hs), TileTensorable)
         comptime assert conforms_to(type_of(hs), TileTensorable)
         comptime assert conforms_to(type_of(hc_norm), TileTensorable)
@@ -4028,6 +4073,23 @@ struct Qwen4ExpQsaLayer:
                     * 2,
                 ),
             )
+            comptime if rope_window != 0:
+                windows = _qsa_rope_windows(
+                    ctx,
+                    name,
+                    windows,
+                    _pm(freqs),
+                    _pm(idx_rotary_table),
+                    launch_keys,
+                    (
+                        Int(freqs.shape()[0].value()),
+                        Int(freqs.shape()[1].value()) * 2,
+                    ),
+                    (
+                        Int(idx_rotary_table.shape()[0].value()),
+                        Int(idx_rotary_table.shape()[1].value()) * 2,
+                    ),
+                )
         _qsa_layer_launch[
             n_q,
             head_dim,
