@@ -4001,19 +4001,21 @@ def _layer_named(layer: int) -> WeightEntry:
     )
 
 
-def test_stages_that_declare_different_row_kinds_are_not_exported() -> None:
+def test_the_last_stage_gives_the_artifact_its_row_kind() -> None:
+    """A self-drafting last stage verifies while the stages before it keep
+    the default kind."""
     builds: Any = [
-        SimpleNamespace(
-            graphs=None,
-            kv_cache=None,
-            dims=BatchProcessorDims({"rows": 8}, kind),
-        )
-        for kind in (LogitRows.LAST, LogitRows.VERIFY)
+        SimpleNamespace(dims=BatchProcessorDims({"rows": rows}, kind))
+        for rows, kind in ((8, LogitRows.LAST), (4, LogitRows.VERIFY))
     ]
-    with pytest.raises(ValueError, match="different logit row kinds"):
-        export_module._assemble(
-            builds, None, prefill_token_budget=None, prefill_capture_tokens=0
-        )
+    assert export_module._merged_dims(builds) == BatchProcessorDims(
+        {"rows": 8}, LogitRows.VERIFY
+    )
+
+
+def test_builds_without_dims_record_none() -> None:
+    builds: Any = [SimpleNamespace(dims=None), SimpleNamespace(dims=None)]
+    assert export_module._merged_dims(builds) is None
 
 
 def test_stages_that_name_a_role_their_own_way_name_it_per_stage() -> None:

@@ -57,7 +57,6 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
     RecurrentStateParams,
 )
-from max.nn.outputs import LogitRows
 from max.pipelines.context import SamplingParams, SamplingParamsInput
 from max.pipelines.kv_cache import PagedKVCacheManagerInterface
 from max.pipelines.lib import SupportedArchitecture, memory_ledger
@@ -2271,6 +2270,32 @@ def _build(pipeline_config: PipelineConfig) -> _Build:
     )
 
 
+def _merged_dims(builds: Sequence[_Build]) -> BatchProcessorDims | None:
+    """Returns the per-step dims of every build's graphs.
+
+    A per-step input is sized for the largest step any graph that reads it
+    takes. Only the last build projects logits, so its head's row kind is
+    the artifact's.
+
+    Args:
+        builds: The builds, in stage order.
+
+    Returns:
+        The dims, or ``None`` when no build bounds its inputs.
+    """
+    if all(build.dims is None for build in builds):
+        return None
+    dims: dict[str, int] = {}
+    for build in builds:
+        if build.dims is not None:
+            for dim, size in build.dims.dims.items():
+                dims[dim] = max(dims.get(dim, size), size)
+    last = builds[-1].dims
+    return BatchProcessorDims(
+        dims, None if last is None else last.logit_row_kind
+    )
+
+
 def _assemble(
     builds: Sequence[_Build],
     format_spec: Path | None,
@@ -2327,21 +2352,6 @@ def _assemble(
         kv_cache = KVCacheLayout(
             first.kv_cache.page_size, caches=(), stage_caches=tuple(caches)
         )
-    # A per-step input is sized for the largest step any graph that reads
-    # it takes.
-    dims: dict[str, int] = {}
-    logit_row_kind: LogitRows | None = None
-    for build in builds:
-        if build.dims is not None:
-            kind = build.dims.logit_row_kind
-            if logit_row_kind is not None and kind is not logit_row_kind:
-                raise ValueError(
-                    "builds of one artifact declare different logit row"
-                    f" kinds: {logit_row_kind} and {kind}"
-                )
-            logit_row_kind = kind
-            for dim, size in build.dims.dims.items():
-                dims[dim] = max(dims.get(dim, size), size)
     naming = _weight_naming(builds)
     if naming is None and served_checkpoint is not None:
         raise ArtifactError(
@@ -2381,9 +2391,7 @@ def _assemble(
     return model_artifact(
         graphs,
         first.pipeline_model,
-        BatchProcessorDims(dims, logit_row_kind)
-        if any(build.dims is not None for build in builds)
-        else None,
+        _merged_dims(builds),
         engine_config=engine_config,
         kv_cache=kv_cache,
         format_spec=FormatSpec(format_spec)
