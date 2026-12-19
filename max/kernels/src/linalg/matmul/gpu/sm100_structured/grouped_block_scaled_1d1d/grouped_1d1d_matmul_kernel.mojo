@@ -4296,9 +4296,6 @@ struct Grouped1D1DMatmulKernel[
                             )
 
             comptime if not drain_first or step == num_stages:
-                # Cooperative read + SwiGLU + quant + GMEM store. Threads
-                # execute a uniform iteration count (comptime for); the per-store
-                # bounds check skips out-of-range tokens.
                 var stage_m_offset = m_abs + UInt32(loop_stage) * UInt32(stageN)
                 # Iteration `it` reads whole token rows past iteration 0's.
                 # Their part in whole 1024-element swizzle patterns passes
@@ -4316,116 +4313,125 @@ struct Grouped1D1DMatmulKernel[
 
                 comptime for it in range(coop_iters):
                     var linear_var = Int(tid_within_epi) + it * total_threads
-                    var in_bounds = linear_var < coop_work
                     var token_idx, hid_idx = divmod(
                         UInt32(linear_var), UInt32(n_threads_per_token)
                     )
                     var m_global = stage_m_offset + token_idx
                     var k_post = hid_idx * UInt32(src_width)
+                    var in_bounds = linear_var < coop_work and m_global < m_end
 
-                    # The bf16 XOR swizzle keeps only 8-bf16 contiguity (bits
-                    # 0..2), so a wider single load would cross a swizzle
-                    # boundary. Use width-8 chunks (one ld.shared.b128 each)
-                    # then deinterleave for the (gate, up) stride-2 split.
-                    comptime BF16_LOAD_W = 8
-                    comptime n_loads = (2 * src_width) // BF16_LOAD_W
-                    comptime it_off = (
-                        UInt32(it * (total_threads // n_threads_per_token) * BM)
-                        + scratch_base
-                    )
-                    comptime it_lo = it_off % 1024
-                    var pair_bf = SIMD[.bfloat16, 2 * src_width]()
-                    comptime for li in range(n_loads):
-                        var smem_idx = SWIZZLE_BF(
-                            lane_row + it_lo + UInt32(li * BF16_LOAD_W)
-                        ) + (it_off - it_lo)
-                        # Without the alignment the load splits into
-                        # 2-byte LDS.
-                        var chunk = smem_bf16_ptr.unsafe_load[
-                            width=BF16_LOAD_W,
-                            alignment=BF16_LOAD_W * size_of[BFloat16](),
-                        ](Int(smem_idx))
-                        comptime for ci in range(BF16_LOAD_W):
-                            pair_bf[li * BF16_LOAD_W + ci] = chunk[ci]
-                    var pair = pair_bf.cast[.float32]()
-                    var gate, up = pair.deinterleave()
+                    # A lane owns a full NVFP4 block. Skip padding before
+                    # activation, especially for short experts with SiTU.
+                    # Keep all lanes in the MXFP8 cross-lane reduction.
+                    if is_mxfp8 or in_bounds:
+                        # The bf16 XOR swizzle keeps only 8-bf16 contiguity (bits
+                        # 0..2), so a wider single load would cross a swizzle
+                        # boundary. Use width-8 chunks (one ld.shared.b128 each)
+                        # then deinterleave for the (gate, up) stride-2 split.
+                        comptime BF16_LOAD_W = 8
+                        comptime n_loads = (2 * src_width) // BF16_LOAD_W
+                        comptime it_off = (
+                            UInt32(
+                                it * (total_threads // n_threads_per_token) * BM
+                            )
+                            + scratch_base
+                        )
+                        comptime it_lo = it_off % 1024
+                        var pair_bf = SIMD[.bfloat16, 2 * src_width]()
+                        comptime for li in range(n_loads):
+                            var smem_idx = SWIZZLE_BF(
+                                lane_row + it_lo + UInt32(li * BF16_LOAD_W)
+                            ) + (it_off - it_lo)
+                            # Without the alignment the load splits into
+                            # 2-byte LDS.
+                            var chunk = smem_bf16_ptr.unsafe_load[
+                                width=BF16_LOAD_W,
+                                alignment=BF16_LOAD_W * size_of[BFloat16](),
+                            ](Int(smem_idx))
+                            comptime for ci in range(BF16_LOAD_W):
+                                pair_bf[li * BF16_LOAD_W + ci] = chunk[ci]
+                        var pair = pair_bf.cast[.float32]()
+                        var gate, up = pair.deinterleave()
 
-                    # The final SF reciprocal uses `recip()`
-                    # (`rcp.approx.ftz.f32`) rather than fp32 `/`: with only
-                    # 4 epilogue warps (1 warp/scheduler) IEEE `div.f32`
-                    # latency does not hide.
-                    var z = apply_swiglu_activation[activation](gate, up)
+                        # The final SF reciprocal uses `recip()`
+                        # (`rcp.approx.ftz.f32`) rather than fp32 `/`: with only
+                        # 4 epilogue warps (1 warp/scheduler) IEEE `div.f32`
+                        # latency does not hide.
+                        var z = apply_swiglu_activation[activation](gate, up)
 
-                    # MXFP8 needs cross-lane amax across the 2 lanes that
-                    # share one 32-elt SF block; NVFP4's 16-elt block fits
-                    # inside one lane's fragment.
-                    var thread_max = abs(z).reduce_max()
-                    var block_max = thread_max
-                    comptime if NUM_THREADS_PER_SF > 1:
-                        block_max = warp.lane_group_max[
-                            num_lanes=NUM_THREADS_PER_SF
-                        ](thread_max)
+                        # MXFP8 needs cross-lane amax across the 2 lanes that
+                        # share one 32-elt SF block; NVFP4's 16-elt block fits
+                        # inside one lane's fragment.
+                        var thread_max = abs(z).reduce_max()
+                        var block_max = thread_max
+                        comptime if NUM_THREADS_PER_SF > 1:
+                            block_max = warp.lane_group_max[
+                                num_lanes=NUM_THREADS_PER_SF
+                            ](thread_max)
 
-                    # NVFP4 folds tensor_sf into the SF; MXFP8 (E8M0,
-                    # exponent-only) cannot, and uses block_max / 448
-                    # (FP8-E4M3 maxabs) rounded to a power of two.
-                    var sf_f32: Float32
-                    comptime if is_mxfp8:
-                        sf_f32 = block_max * E4M3_MAXABS_RECIP
-                    else:
-                        sf_f32 = tensor_sf * (block_max * SIXTH)
-                    var sf_byte = sf_f32.cast[SfDtype]()
-
-                    # Algebraic simplification for NVFP4:
-                    #   recip(sf.fp32() * recip(tensor_sf))
-                    # = tensor_sf * recip(sf.fp32())
-                    var output_scale = Float32(0.0)
-                    if block_max != Float32(0.0):
+                        # NVFP4 folds tensor_sf into the SF; MXFP8 (E8M0,
+                        # exponent-only) cannot, and uses block_max / 448
+                        # (FP8-E4M3 maxabs) rounded to a power of two.
+                        var sf_f32: Float32
                         comptime if is_mxfp8:
-                            output_scale = recip(sf_byte.cast[.float32]())
+                            sf_f32 = block_max * E4M3_MAXABS_RECIP
                         else:
-                            output_scale = tensor_sf * recip(
-                                sf_byte.cast[.float32]()
-                            )
+                            sf_f32 = tensor_sf * (block_max * SIXTH)
+                        var sf_byte = sf_f32.cast[SfDtype]()
 
-                    var z_scaled = z * output_scale
+                        # Algebraic simplification for NVFP4:
+                        #   recip(sf.fp32() * recip(tensor_sf))
+                        # = tensor_sf * recip(sf.fp32())
+                        var output_scale = Float32(0.0)
+                        if block_max != Float32(0.0):
+                            comptime if is_mxfp8:
+                                output_scale = recip(sf_byte.cast[.float32]())
+                            else:
+                                output_scale = tensor_sf * recip(
+                                    sf_byte.cast[.float32]()
+                                )
 
-                    # NVFP4 packs 16 fp32 → 8 bytes (2 cvt + 2 word stores);
-                    # MXFP8 emits 16 fp32 → 16 fp8_e4m3fn bytes (1 cast +
-                    # 4 word stores). byte_base_global is a multiple of 4
-                    # under the kernel's MMA geometry, so word stores
-                    # coalesce on the L2 sector.
-                    comptime if is_mxfp8:
-                        var packed16 = z_scaled.cast[.float8_e4m3fn]()
-                        if in_bounds and m_global < m_end:
-                            var byte_base_global = Int(n_abs // 2) + Int(k_post)
-                            var packed_u32 = bitcast[.uint32, 4](packed16)
-                            swiglu_out.store_packed_word(
-                                Int(m_global), byte_base_global, packed_u32[0]
+                        var z_scaled = z * output_scale
+
+                        # NVFP4 packs 16 fp32 → 8 bytes (2 cvt + 2 word stores);
+                        # MXFP8 emits 16 fp32 → 16 fp8_e4m3fn bytes (1 cast +
+                        # 4 word stores). byte_base_global is a multiple of 4
+                        # under the kernel's MMA geometry, so word stores
+                        # coalesce on the L2 sector.
+                        comptime if is_mxfp8:
+                            var packed16 = z_scaled.cast[.float8_e4m3fn]()
+                            if in_bounds:
+                                var byte_base_global = Int(n_abs // 2) + Int(
+                                    k_post
+                                )
+                                var packed_u32 = bitcast[.uint32, 4](packed16)
+                                swiglu_out.store_packed_word(
+                                    Int(m_global),
+                                    byte_base_global,
+                                    packed_u32[0],
+                                )
+                                swiglu_out.store_packed_word(
+                                    Int(m_global),
+                                    byte_base_global + 4,
+                                    packed_u32[1],
+                                )
+                                swiglu_out.store_packed_word(
+                                    Int(m_global),
+                                    byte_base_global + 8,
+                                    packed_u32[2],
+                                )
+                                swiglu_out.store_packed_word(
+                                    Int(m_global),
+                                    byte_base_global + 12,
+                                    packed_u32[3],
+                                )
+                        else:
+                            var packed_lo = cast_fp32_to_fp4e2m1(
+                                z_scaled.slice[8, offset=0]()
                             )
-                            swiglu_out.store_packed_word(
-                                Int(m_global),
-                                byte_base_global + 4,
-                                packed_u32[1],
+                            var packed_hi = cast_fp32_to_fp4e2m1(
+                                z_scaled.slice[8, offset=8]()
                             )
-                            swiglu_out.store_packed_word(
-                                Int(m_global),
-                                byte_base_global + 8,
-                                packed_u32[2],
-                            )
-                            swiglu_out.store_packed_word(
-                                Int(m_global),
-                                byte_base_global + 12,
-                                packed_u32[3],
-                            )
-                    else:
-                        var packed_lo = cast_fp32_to_fp4e2m1(
-                            z_scaled.slice[8, offset=0]()
-                        )
-                        var packed_hi = cast_fp32_to_fp4e2m1(
-                            z_scaled.slice[8, offset=8]()
-                        )
-                        if in_bounds and m_global < m_end:
                             var byte_base_global = Int(n_abs // 4) + Int(
                                 k_post // 2
                             )
@@ -4433,29 +4439,31 @@ struct Grouped1D1DMatmulKernel[
                                 Int(m_global), byte_base_global, packed_lo
                             )
                             swiglu_out.store_packed_word(
-                                Int(m_global), byte_base_global + 4, packed_hi
+                                Int(m_global),
+                                byte_base_global + 4,
+                                packed_hi,
                             )
 
-                    # SF store: only the SF-owner lane writes. NVFP4 owns
-                    # its 16-elt block alone; MXFP8's 32-elt block is
-                    # shared between paired lanes, so only the even lane in
-                    # the pair (lane_id % 2 == 0) issues the store. set_sf
-                    # indexes the 5D tile via effective_m so i0 lands in
-                    # the active expert's reserved block.
-                    var sf_owns: Bool
-                    comptime if NUM_THREADS_PER_SF == 1:
-                        sf_owns = True
-                    else:
-                        sf_owns = hid_idx % UInt32(NUM_THREADS_PER_SF) == 0
-                    if in_bounds and m_global < m_end and sf_owns:
-                        var effective_m = (
-                            Int(m_global) - m_local_base + sf_block_base
-                        )
-                        swiglu_out.set_sf(
-                            effective_m,
-                            Int(n_abs // 2) + Int(k_post),
-                            sf_byte,
-                        )
+                        # SF store: only the SF-owner lane writes. NVFP4 owns
+                        # its 16-elt block alone; MXFP8's 32-elt block is
+                        # shared between paired lanes, so only the even lane in
+                        # the pair (lane_id % 2 == 0) issues the store. set_sf
+                        # indexes the 5D tile via effective_m so i0 lands in
+                        # the active expert's reserved block.
+                        var sf_owns: Bool
+                        comptime if NUM_THREADS_PER_SF == 1:
+                            sf_owns = True
+                        else:
+                            sf_owns = hid_idx % UInt32(NUM_THREADS_PER_SF) == 0
+                        if in_bounds and sf_owns:
+                            var effective_m = (
+                                Int(m_global) - m_local_base + sf_block_base
+                            )
+                            swiglu_out.set_sf(
+                                effective_m,
+                                Int(n_abs // 2) + Int(k_post),
+                                sf_byte,
+                            )
 
                 # Sub-phase trace: COOP_DONE (stage 0 only).
                 comptime if Self.swiglu_enable_trace:
