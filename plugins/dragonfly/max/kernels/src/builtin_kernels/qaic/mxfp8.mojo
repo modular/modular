@@ -107,6 +107,7 @@ from .mxfp6 import (
     get_num_scales_per_k_d32,
     swizzle_fp16_scales,
 )
+from .utils import interleave_pair
 
 # Per the OCP MX specification
 comptime MXFP8_BLOCK_SIZE = MXFP6_BLOCK_SIZE
@@ -572,9 +573,14 @@ def _e4m3_bytes_to_fp16(
 ) -> SIMD[.float16, 2 * HVX_FP16_VECTOR_LEN]:
     """Decodes 128 E4M3 codes to 128 fp16, each exactly its code's value
     times `2**-MXFP8_GRID_EXPONENT`."""
-    var u = pk.cast[DType.uint16]()
+    # Interleaving with zero bytes puts each code in the high byte of its
+    # halfword; an arithmetic >> 1 then mirrors the sign into bit 14, which
+    # the mask clears, leaving sign, 4 exponent and 3 mantissa bits in place.
+    var wide = bitcast[DType.int16, 2 * HVX_FP16_VECTOR_LEN](
+        interleave_pair[1](SIMD[.int32, 32](0), bitcast[DType.int32, 32](pk))
+    )
     return bitcast[DType.float16, 2 * HVX_FP16_VECTOR_LEN](
-        ((u << 8) & 0x8000) | ((u << 7) & 0x3F80)
+        (wide >> 1) & SIMD[.int16, 2 * HVX_FP16_VECTOR_LEN](-16512)
     )
 
 
