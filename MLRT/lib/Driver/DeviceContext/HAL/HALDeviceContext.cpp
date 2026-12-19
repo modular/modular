@@ -350,6 +350,19 @@ ErrorOr<std::string> Device::getPciBusId() const {
   return std::string(busId);
 }
 
+ErrorOr<std::optional<std::array<uint8_t, 16>>> Device::getUuid() const {
+  if (isVirtual())
+    return std::optional<std::array<uint8_t, 16>>();
+  bool hasUuid = false;
+  std::array<uint8_t, 16> uuid{};
+  if (const char *err =
+          MojoHAL_DeviceContext_uuid(&hasUuid, uuid.data(), mojoCtx_))
+    return takeError(err);
+  if (!hasUuid)
+    return std::optional<std::array<uint8_t, 16>>();
+  return std::optional<std::array<uint8_t, 16>>(uuid);
+}
+
 ErrorOr<Device::AllocationRange> Device::allocationRange(void *) const {
   return Error("allocation range queries are not supported on this device");
 }

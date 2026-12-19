@@ -439,11 +439,6 @@ M_DriverStatus M_DriverDeviceUuid(const M_DriverDevice *device,
                                   uint8_t out_uuid[16]) {
   if (device == nullptr || out_uuid == nullptr)
     return fail(M_DRIVER_INVALID_ARGUMENT, "device or out_uuid is null");
-#if MODULAR_HAL_DEVICE_CONTEXT
-  return fail(M_DRIVER_NOT_SUPPORTED,
-              "M_DriverDeviceUuid is not available in a HAL device context "
-              "build");
-#else
   ErrorOr<std::optional<std::array<uint8_t, 16>>> uuid =
       contextOf(*device).device().getUuid();
   if (uuid.isError())
@@ -455,7 +450,6 @@ M_DriverStatus M_DriverDeviceUuid(const M_DriverDevice *device,
                 "M_DriverDeviceUuid: this device has no UUID to report");
   std::memcpy(out_uuid, uuid.get()->data(), uuid.get()->size());
   return succeed();
-#endif
 }
 
 M_DriverStatus M_DriverDeviceEnablePeerAccess(const M_DriverDevice *device,

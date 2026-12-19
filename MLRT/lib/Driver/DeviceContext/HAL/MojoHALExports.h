@@ -132,6 +132,8 @@ const char *MojoHAL_DeviceContext_isHostUnified(bool *out_unified,
 const char *MojoHAL_DeviceContext_maxAllocationSize(bool *out_has_limit,
                                                     uint64_t *out_size,
                                                     MojoHALContextBox *ctx);
+const char *MojoHAL_DeviceContext_uuid(bool *out_has_uuid, uint8_t *out_uuid,
+                                       MojoHALContextBox *ctx);
 const char *MojoHAL_DeviceContext_maxContextsPerDevice(bool *out_has_limit,
                                                        int64_t *out_limit,
                                                        MojoHALContextBox *ctx);

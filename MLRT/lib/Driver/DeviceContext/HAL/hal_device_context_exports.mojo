@@ -591,6 +591,29 @@ def MojoHAL_DeviceContext_maxAllocationSize(
 
 
 @export
+def MojoHAL_DeviceContext_uuid(
+    out_has_uuid: _OutPtr[Bool],
+    out_uuid: _OutPtr[UInt8],
+    ctx: _DeviceContextBoxPtr,
+) abi(.c) -> _CString[]:
+    try:
+        ref device = ctx[].unwrap_hal()._device[]
+        var uuid = (
+            device._core[]
+            ._raw[]
+            .get_optional_device_property["uuid", SIMD[DType.uint8, 16]](
+                device._core[]._handle
+            )
+        )
+        out_has_uuid[] = Bool(uuid)
+        if case .some(bytes) = uuid:
+            out_uuid.unsafe_store[16](bytes)
+        return None
+    except e:
+        return _err_cstr(String(e))
+
+
+@export
 def MojoHAL_DeviceContext_maxContextsPerDevice(
     out_has_limit: _OutPtr[Bool],
     out_limit: _OutPtr[Int64],

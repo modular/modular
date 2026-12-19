@@ -352,16 +352,20 @@ TEST(DriverCApi, AcceleratorUuidIsStableAndDistinct) {
   DeviceHandle first;
   ASSERT_EQ(M_DriverAcceleratorDeviceCreate(0, first.receive()), M_DRIVER_OK)
       << lastError();
+  char api[32] = {};
+  ASSERT_GT(M_DriverDeviceApi(first.get(), api, sizeof(api)), 1u);
   std::array<uint8_t, 16> uuid{};
   const M_DriverStatus status = M_DriverDeviceUuid(first.get(), uuid.data());
   if (status == M_DRIVER_NOT_SUPPORTED) {
-    // A vendor driver that predates the query cannot answer, but it must
-    // still say why.
     const std::string reason = lastError();
     EXPECT_FALSE(reason.empty()) << "refusing the query must explain why";
+    // The CI vendor drivers have the query, so a HAL refusal is a plugin gap.
+    if (MODULAR_HAL_DEVICE_CONTEXT &&
+        (std::strcmp(api, "cuda") == 0 || std::strcmp(api, "hip") == 0))
+      FAIL() << api << ": " << reason;
     GTEST_SKIP() << "this backend cannot report a device UUID: " << reason;
   }
-  ASSERT_EQ(status, M_DRIVER_OK) << lastError();
+  ASSERT_EQ(status, M_DRIVER_OK) << api << ": " << lastError();
   EXPECT_NE(uuid, (std::array<uint8_t, 16>{}))
       << "a reported UUID is never all zero";
 

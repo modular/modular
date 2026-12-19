@@ -93,6 +93,16 @@ TEST_F(DriverPluginDeviceTest, HostUnifiedPropertyIsImplemented) {
   }
 }
 
+TEST_F(DriverPluginDeviceTest, UuidPropertyIsImplemented) {
+  for (M_driver_device_t device : devices) {
+    uint8_t uuid[16] = {};
+    ASSERT_SUCCESS(
+        device_property(device, M_DRIVER_DEVICE_PROPERTY_UUID, uuid));
+    const uint8_t zero[16] = {};
+    EXPECT_NE(std::memcmp(uuid, zero, sizeof(uuid)), 0);
+  }
+}
+
 TEST_F(DriverPluginContextTest, CurrentContextNonNullAfterSetCurrent) {
   for (M_driver_context_t context : contexts) {
     ASSERT_SUCCESS(context_set_current(context));

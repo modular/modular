@@ -103,6 +103,19 @@ TEST_F(DriverPluginDeviceTest, HostUnifiedPropertyIsImplemented) {
   }
 }
 
+TEST_F(DriverPluginDeviceTest, UuidPropertyIsImplemented) {
+  for (M_driver_device_t device : devices) {
+    uint8_t uuid[16] = {};
+    M_driver_status_t got =
+        device_property(device, M_DRIVER_DEVICE_PROPERTY_UUID, uuid);
+    if (got == M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME)
+      GTEST_SKIP() << "this ROCm lacks hipDeviceGetUuid";
+    ASSERT_SUCCESS(got);
+    const uint8_t zero[16] = {};
+    EXPECT_NE(std::memcmp(uuid, zero, sizeof(uuid)), 0);
+  }
+}
+
 // HALDeviceContext builds the PCI bus id from these codes.
 TEST_F(DriverPluginDeviceTest, PciLocationAttributesAreMapped) {
   constexpr int32_t kPciBusId = 33;

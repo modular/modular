@@ -31,6 +31,7 @@ _MOJO_TO_C: dict[str, tuple[str, ...]] = {
     "Int32": ("int32_t",),
     "Int": ("intptr_t",),
     "Int64": ("int64_t",),
+    "UInt8": ("uint8_t",),
     "UInt32": ("uint32_t",),
     "UInt64": ("uint64_t",),
     "_DeviceContextBoxPtr": ("MojoHALContextBox *",),

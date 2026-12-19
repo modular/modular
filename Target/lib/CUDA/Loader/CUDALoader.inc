@@ -41,6 +41,7 @@ CUDA_FN(cuDeviceGetMemPool)
 CUDA_FN(cuDeviceGetAttribute)
 CUDA_FN(cuDeviceGetCount)
 CUDA_FN(cuDeviceGetName)
+CUDA_FN(cuDeviceGetUuid)
 CUDA_FN(cuDeviceCanAccessPeer)
 CUDA_FN(cuDeviceGetP2PAttribute)
 

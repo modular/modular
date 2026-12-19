@@ -105,6 +105,9 @@ struct HIPApi {
   decltype(&::hipMemGetHandleForAddressRange) memGetHandleForAddressRange =
       nullptr;
 
+  // Optional so a ROCm without it still initializes; only the UUID degrades.
+  decltype(&::hipDeviceGetUuid) deviceGetUuid = nullptr;
+
   // HIPApi owns the dlopen handle; copying would produce two owners that both
   // call dlclose on destruction.
   HIPApi(const HIPApi &) = delete;
@@ -148,6 +151,8 @@ struct HIPApi {
     api.memGetHandleForAddressRange =
         reinterpret_cast<decltype(api.memGetHandleForAddressRange)>(
             dlsym(lib, "hipMemGetHandleForAddressRange"));
+    api.deviceGetUuid = reinterpret_cast<decltype(api.deviceGetUuid)>(
+        dlsym(lib, "hipDeviceGetUuid"));
 
     return api;
   }
