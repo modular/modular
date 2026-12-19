@@ -2080,7 +2080,7 @@ def concat_fp8_block(*tensors: FP8BlockTensor, axis: int = 0) -> FP8BlockTensor:
     )
 
 
-def _pin_shared_quantizer_amax(tensors: Sequence[NVFP4Tensor]) -> None:
+def pin_shared_quantizer_amax(tensors: Sequence[NVFP4Tensor]) -> None:
     """Pins the max amax onto every fake-quant member of a fused group.
 
     Pre-quantized tensors already carry a checkpoint global scale and are
@@ -2129,7 +2129,7 @@ def concat_nvfp4(*tensors: NVFP4Tensor, axis: int = 0) -> NVFP4Tensor:
                 "All NVFP4Tensors must have the same block_size to concat; "
                 f"got {block_size} and {q.block_size}"
             )
-    _pin_shared_quantizer_amax(tensors)
+    pin_shared_quantizer_amax(tensors)
     return NVFP4Tensor(
         weight=F.concat([q.weight for q in tensors], axis=0),
         weight_scale=F.concat([q.weight_scale for q in tensors], axis=0),
