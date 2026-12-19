@@ -17,6 +17,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "IREmitter.h"
+#include "DLValues.h"
 #include "ExprNodes.h"
 #include "MojoUtils.h"
 #include "OverloadSet.h"
@@ -355,7 +356,7 @@ RValue IREmitter::emitRValue(ASTExprAnd<AnyValue> value, ExprContext context,
 
     // It may return a BValue though (e.g. when accessing subfields with
     // computed lvalue bases), in which case we'll emit a copy of it.
-    ExprDest copyDest(context);
+    ExprDest copyDest(resultType, context);
     result = emitCopyOfValue({result, value.expr}, copyDest);
   }
 }
@@ -910,8 +911,10 @@ CValue IREmitter::rebindValue(ASTExprAnd<CValue> value, Type destType) {
   if (auto pvalue = value.ir.getIfPValue())
     return ParamOperatorAttr::getRebind(pvalue.get(), destType);
   if (auto dlValue = value.ir.getIfDLValue()) {
-    dlValue->elementType = destType;
-    return dlValue;
+    if (dlValue->elementType.mlirType == destType)
+      return dlValue;
+    return DLValue(RCRef<RebindDLValue>::create(
+        ASTExprAnd<DLValue>{dlValue, value.expr}, destType));
   }
 
   // Cannot perform value rebind if only parameters are allowed.
@@ -1954,14 +1957,15 @@ AnyValue IREmitter::mergeCValuesAcrossIfLikeOp(
 
   // Register-passable: emit SRValue conversions in each branch, yield them,
   // and fix up the op result type.
-  if (thenVal.getRValueType().isRegisterPassable(thenExpr->getLoc(), shared)) {
+  ASTType resultType = thenVal.getRValueType();
+  if (resultType.isRegisterPassable(thenExpr->getLoc(), shared)) {
     builder->setInsertionPointToEnd(&ifLikeOp->getRegion(1).front());
-    auto elseSR = emitSRValue({elseVal, elseExpr}, EC_CondExpr);
+    auto elseSR = emitSRValue({elseVal, elseExpr}, EC_CondExpr, resultType);
     if (!elseSR)
       return {};
     yieldValue(elseSR);
     builder->setInsertionPointToEnd(&ifLikeOp->getRegion(0).front());
-    auto thenSR = emitSRValue({thenVal, thenExpr}, EC_CondExpr);
+    auto thenSR = emitSRValue({thenVal, thenExpr}, EC_CondExpr, resultType);
     if (!thenSR)
       return {};
     yieldValue(thenSR);
