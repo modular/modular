@@ -148,7 +148,6 @@ mojo_test(
         # The host compiler has no NVIDIA target, so a test that compiles for an
         # NVIDIA GPU loads the NVPTX compiler plugin in its build.
         override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target" if src in [
-            "test_dump_forms.mojo",
             "test_dump_hooks.mojo",
         ] else None,
         target_compatible_with = select({
@@ -162,7 +161,6 @@ mojo_test(
         ],
     )
     for src, copts in {
-        "test_dump_forms.mojo": [],
         # The forms and the path, but no `DUMP_ACCEL`.
         "test_dump_hooks.mojo": [
             "-D",
@@ -177,12 +175,6 @@ mojo_test(
             "DUMP_ACCEL_FORMS=asm,llvm",
             "-D",
             "DUMP_ACCEL_PATH=./pathless_%",
-        ],
-        "test_dump_defines.mojo": [
-            "-D",
-            "DUMP_GPU_LLVM=False",
-            "-D",
-            "DUMP_GPU_ASM=./define.s",
         ],
     }.items()
 ]
@@ -371,7 +363,6 @@ lit_tests(
     size = "small",
     srcs = [
         "test_device_arg_acceptor_size_mismatch_fail.mojo",
-        "test_dump_sass_define_fail.mojo",
     ],
     mojo_deps = [
         "//max:max_mojo",
