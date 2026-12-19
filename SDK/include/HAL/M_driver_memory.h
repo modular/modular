@@ -83,7 +83,9 @@ typedef M_driver_status_t (*M_driver_memory_alloc_sync_func_ptr_t)(
  * @param[in] memory The memory to free. Freeing null does nothing and
  *            succeeds.
  * @return Standard Status Protocol or M_DRIVER_STATUS_BAD_CONTEXT if the
- *         context is not valid.
+ *         context is not valid. A plugin that tracks ownership per context
+ *         returns M_DRIVER_STATUS_BAD_MEMORY for memory another context
+ *         allocated.
  */
 M_DRIVER_API_EXPORT
 M_driver_status_t M_driver_memory_free_sync(M_driver_context_t context,
@@ -188,7 +190,9 @@ typedef M_driver_status_t (*M_driver_memory_alloc_async_func_ptr_t)(
  * @param[in] memory The memory to free. Freeing null does nothing and
  *            succeeds.
  * @return Standard Status Protocol or M_DRIVER_STATUS_BAD_QUEUE if the
- *         queue is not valid.
+ *         queue is not valid. A plugin that tracks ownership per context
+ *         returns M_DRIVER_STATUS_BAD_MEMORY for memory that a context other
+ *         than the queue's allocated.
  */
 M_DRIVER_API_EXPORT
 M_driver_status_t M_driver_memory_free_async(M_driver_queue_t queue,

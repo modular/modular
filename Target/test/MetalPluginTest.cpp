@@ -1355,6 +1355,25 @@ TEST_F(DriverPluginQueueTest, AsyncAllocNullArgs) {
   EXPECT_EQ(M_DRIVER_STATUS_BAD_QUEUE, memory_alloc_async(nullptr, 8, &unused));
 }
 
+// A buffer belongs to the context that allocated it. A free through another
+// context fails and leaves the buffer to its owner.
+TEST_F(DriverPluginQueueTest, FreeOnOtherContextFails) {
+  M_driver_context_t other = nullptr;
+  ASSERT_SUCCESS(context_create(devices[0], &other));
+  auto destroyOther = llvm::scope_exit([&] { context_destroy(other); });
+  M_driver_queue_t otherQueue = nullptr;
+  ASSERT_SUCCESS(queue_create(other, &otherQueue));
+  auto destroyOtherQueue =
+      llvm::scope_exit([&] { queue_destroy(other, otherQueue); });
+
+  M_driver_memory_t memory = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], 256, &memory));
+  EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY, memory_free_sync(other, memory));
+  EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY, memory_free_async(otherQueue, memory));
+  ASSERT_SUCCESS(memory_free_async(queues[0], memory));
+  ASSERT_SUCCESS(queue_synchronize(queues[0]));
+}
+
 // free_async is queue-ordered: it returns while a launch that reads the buffer
 // is still running, and that launch still completes.
 TEST_F(DriverMetalPluginEventTest, FreeAsyncWaitsForPriorWork) {
