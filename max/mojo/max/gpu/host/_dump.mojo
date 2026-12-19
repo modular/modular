@@ -40,6 +40,9 @@ from std.sys import get_defined_bool, get_defined_string, is_defined, stderr
 from std.sys.defines import _is_bool_like
 from std.sys.info import CompilationTarget
 
+from max._driver.max_license.device_context_dispatch.device_function import (
+    DeviceFunction,
+)
 from max._plugin import MaxPluginForTarget
 from max._plugin._impl import _max_plugin
 from max._plugin.cuda._toolkit import _ptxas_compile, _to_sass
@@ -608,7 +611,9 @@ def dump_kernel[
     dump_kernel[kernel]("./kernel")
     ```
 
-    The dump shows the function a launch on `target` compiles for `func`.
+    The dump shows the function a launch on `target` compiles for `func`. To
+    dump the code a particular launch runs, pass its `DeviceFunction` to the
+    other overload.
 
     Parameters:
         ret_type: The return type of `func` (inferred).
@@ -632,6 +637,66 @@ def dump_kernel[
     _dump_call[
         func,
         MaxPluginForTarget[target].FunctionWrapper,
+        target=target,
+        compile_options=compile_options,
+        link_options=link_options,
+    ](path)
+
+
+def dump_kernel[
+    ret_type: AnyType,
+    declared_arg_types: TypeList[Trait=AnyType, ...],
+    func: def(*args: *declared_arg_types) thin -> ret_type,
+    Wrapper: DeviceFunctionWrapper,
+    target: CompilationTarget,
+    compile_options: StaticString,
+    link_options: StaticString,
+    //,
+](
+    function: DeviceFunction[
+        func,
+        Wrapper,
+        target=target,
+        compile_options=compile_options,
+        link_options=link_options,
+    ],
+    path: Path = "",
+) raises:
+    """Dumps the compiled forms of a `DeviceFunction`'s kernel.
+
+    The dump shows the function that launches of `function` run, compiled with
+    its target and options. The `-D` defines choose what to dump, as for the
+    other overload.
+
+    ```mojo
+    from max.gpu.host import DeviceContext, dump_kernel
+
+    def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+        x.unsafe_offset(0)[] = 1
+
+    with DeviceContext() as ctx:
+        dump_kernel(ctx.compile_function[kernel](), "./kernel")
+    ```
+
+    Parameters:
+        ret_type: The return type of the kernel (inferred).
+        declared_arg_types: The argument types of the kernel (inferred).
+        func: The kernel (inferred).
+        Wrapper: Selects the function `function` compiles (inferred).
+        target: The target `function` is compiled for (inferred).
+        compile_options: The compile options of `function` (inferred).
+        link_options: The link options of `function` (inferred).
+
+    Args:
+        function: The compiled function whose kernel to dump.
+        path: Where to write the dumps, as for the other overload.
+
+    Raises:
+        If a dump file can't be written, or a vendor tool fails.
+    """
+    _dump_call[
+        func,
+        Wrapper,
         target=target,
         compile_options=compile_options,
         link_options=link_options,
