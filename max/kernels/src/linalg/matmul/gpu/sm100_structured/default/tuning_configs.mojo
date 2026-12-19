@@ -4574,6 +4574,8 @@ def _get_tuning_list_sm100_batched_fp32() -> List[TuningConfigSM100]:
 # ===----------------------------------------------------------------------=== #
 
 
+# TODO(HWABS-544): These entries were measured on B200 only. Re-sweep on B300
+# and Rubin, whose SM counts move the cp.async/tcgen05 crossover.
 def _get_tuning_list_small_MN_gemms_bf16() -> List[TuningConfigSmallMNGemms]:
     return [
         # ----------------BEGIN-TUNING-LIST-SM100-SMALL-MN-BF16----------------

@@ -304,7 +304,10 @@ _EXTRA_CONSTRAINTS = {
         "//:mi355_gpu",
         "//:has_multi_gpu",
     ],
-    "test_gemm_mma_cpasync.mojo": ["//:b200_gpu"],
+    "test_gemm_mma_cpasync.mojo": select({
+        "//:sm10x_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
 } | {
     # Grouped GEMM infra tests - work on any NVIDIA GPU with 32-thread warps
     src: ["//:nvidia_gpu"]
