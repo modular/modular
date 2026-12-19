@@ -277,3 +277,30 @@ def test_static_origin_print(
 ):
     # expected-error @+1 {{cannot implicitly convert 'Pointer[Int, origin_of(#lit.static.origin.__globals__)]' value to 'Int'}}
     var y: Int = p
+
+
+def test_negative_literal_to_unsigned():
+    # expected-error @+1 {{cannot implicitly convert a negative integer literal to an unsigned type}}
+    var x: UInt32 = -1
+
+
+def test_unsigned_literal_controls() -> UInt32:
+    var zero: UInt32 = 0
+    var positive: UInt32 = 42
+    var signed: Int32 = -1
+    _ = zero
+    _ = positive
+    _ = signed
+    return UInt32(-1)
+
+
+def choose_integer(x: UInt32) -> UInt32:
+    return x
+
+
+def choose_integer(x: Int32) -> Int32:
+    return x
+
+
+def test_negative_literal_overload() -> Int32:
+    return choose_integer(-1)

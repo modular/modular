@@ -190,7 +190,7 @@ def test_from_bits() raises:
     assert_false(Scalar[.bool](from_bits=UInt8(0x00)))
 
     assert_equal(Int64(from_bits=UInt64(0xFFFFFFFFFFFFFFFF)), -1)
-    assert_equal(UInt128(from_bits=Int128(-1)), -1)
+    assert_equal(UInt128(from_bits=Int128(-1)), UInt128.max)
 
     assert_equal(Float32(from_bits=UInt32(0x3F800000)), 1.0)
     assert_equal(Float32(from_bits=UInt32(0xBF800000)), -1.0)

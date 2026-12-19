@@ -651,11 +651,15 @@ changes. For example, `Int64(-1)` becoming
 `UInt64(18446744073709551615)` is a bug, not a convenience.
 Mojo requires an explicit conversion so the intent is clear.
 
-Literals are the exception. A literal like `42` can become
-`Float32(42.0)` because the compiler performs the conversion
-at compile time. The compiler doesn't check that the value fits:
-`var b: Int8 = 300` compiles and wraps, and a large integer literal
-assigned to `Float32` rounds.
+Mojo can convert literals at compile time. For example, `42` can become
+`Float32(42.0)`. An unsigned scalar can't accept a negative integer
+literal implicitly. Both `var u: UInt8 = -1` and `var u: UInt8 = 1 - 2`
+fail to compile. To request wrapping explicitly, write `UInt8(-1)`,
+which gives `255`.
+
+This sign check applies to scalars, including `UInt`. It doesn't check
+every numeric limit. For example, `var b: Int8 = 300` still wraps to
+`44`, and a large integer literal assigned to `Float32` can round.
 
 Variables are different. A value like `x: Int = 300` becoming
 an `Int8` would silently lose data, so Mojo requires you to
