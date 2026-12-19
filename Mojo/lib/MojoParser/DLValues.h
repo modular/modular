@@ -115,6 +115,21 @@ public:
   CValue emitStore(ASTExprAnd<CValue> value, IREmitter &emitter) const override;
 };
 
+/// This DLValue implementation wraps another DLValue after
+/// `IREmitter::rebindValue` so loads materialize the rebound type when the
+/// destination does not constrain it, without mutating the underlying
+/// ref-counted DLValue.
+class RebindDLValue : public BaseDLValue {
+public:
+  ASTExprAnd<DLValue> baseVal;
+
+  RebindDLValue(ASTExprAnd<DLValue> baseVal, ASTType elementType);
+
+  void print(raw_ostream &os) const override;
+  CValue emitLoad(ExprDest &dest, IREmitter &emitter) const override;
+  CValue emitStore(ASTExprAnd<CValue> value, IREmitter &emitter) const override;
+};
+
 } // namespace M::KGEN::LIT
 
 #endif // KGEN_MOJOPARSER_DLVALUES_H
