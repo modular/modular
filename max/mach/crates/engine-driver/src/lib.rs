@@ -1045,6 +1045,10 @@ impl Engine {
             // them, but a NIC may still write their pages.
             let outstanding = || cache.transfers_pending() || cache.transfers_settling();
             while outstanding() && Instant::now() < deadline {
+                // An import that loads part of its prefix from the tier
+                // stays pending until that load settled too, and only the
+                // tier's poll settles it.
+                let _ = cache.poll();
                 let _ = cache.poll_transfers();
                 std::thread::sleep(Duration::from_millis(10));
             }

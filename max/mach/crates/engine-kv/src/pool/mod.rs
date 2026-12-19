@@ -76,6 +76,8 @@ mod tests_images;
 #[cfg(test)]
 mod tests_import;
 #[cfg(test)]
+mod tests_import_tier;
+#[cfg(test)]
 mod tests_ops;
 #[cfg(test)]
 mod tests_parity;

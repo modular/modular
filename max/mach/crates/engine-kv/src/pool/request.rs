@@ -1111,13 +1111,21 @@ impl Engine {
     /// With `ctx.reserves` it allocates under the plan of its demand, its own
     /// decode reserve and the reserves together (`NoRoom` when they do not fit).
     ///
-    /// An import claims no tier hit: its landing pages are the request's own,
-    /// unpublished until [`Engine::commit`] after the transfer landed, and a
-    /// window leaf holds only `[ws(through), ceil(through / page))`. With reuse
-    /// it first claims the joint local hit `h`, capped at `(through - 1) / page`
-    /// so the transfer writes the last page; landing pages then start at `h`
-    /// and a window leaf claims only `[ws(through), h)` of its hit. Reuse is off
-    /// without prefix caching.
+    /// An import's landing pages are the request's own, unpublished until
+    /// [`Engine::commit`] after the transfer landed, and a window leaf holds
+    /// only `[ws(through), ceil(through / page))`. With reuse it first claims
+    /// the joint hit `h`, capped at `(through - 1) / page` so the transfer
+    /// writes the last page; landing pages then start at `h` and a window
+    /// leaf claims only `[ws(through), h)` of its hit. Reuse is off without
+    /// prefix caching. The tier answers through `a.presence`, as for a
+    /// computed prompt: the hit then reaches past the device-resident pages
+    /// to the ones the tier holds, which land in pinned landing pages through
+    /// a [`LoadPlan`], and the request is `Loading` until
+    /// [`Engine::load_finished`]. The landing pages past the hit are taken at
+    /// admission, so the transfer may read into them while the load runs. A
+    /// load that does not fully land settles the request at the depth it kept
+    /// and releases only the load's own pages below the hit: the transfer's
+    /// pages stay held.
     ///
     /// In a pool with recurrent leaves the hit is the paged leaves' alone
     /// (`Engine::hit_rules`): the transfer writes every recurrent leaf's
@@ -2399,16 +2407,20 @@ impl Engine {
     /// their pages held before.
     ///
     /// A published slot, a reused prefix-cache hit, is a shared cached page
-    /// and is never zeroed. A zero still queued when its page is freed drops
-    /// with it ([`Engine::take_ops`]), so it never reaches the next owner.
+    /// and is never zeroed, and neither is any slot below the request's hit:
+    /// a reused, peer-copied or tier-loaded page holds the prefix's content.
+    /// A zero still queued when its page is freed drops with it
+    /// ([`Engine::take_ops`]), so it never reaches the next owner.
     pub fn zero_leaf_pages(&mut self, id: ReqId, leaf: LeafId, below: usize) {
         let Some(req) = self.reqs.get(&id) else {
             return;
         };
         let slots = &req.slots[leaf.index()];
-        let held: Vec<LittleId> = slots.pages[..below.min(slots.pages.len())]
+        let hit = (req.hit_pages as usize).min(slots.pages.len());
+        let end = below.min(slots.pages.len()).max(hit);
+        let held: Vec<LittleId> = slots.pages[hit..end]
             .iter()
-            .zip(&slots.published)
+            .zip(&slots.published[hit..end])
             .filter(|(p, published)| !p.is_null() && !**published)
             .map(|(p, _)| *p)
             .collect();

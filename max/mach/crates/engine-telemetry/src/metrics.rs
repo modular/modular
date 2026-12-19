@@ -619,7 +619,7 @@ instruments! {
         import_tokens: u64_counter("max.disagg.import_tokens", unit: "tokens")
             "Prompt tokens transferred on landed imports.",
         import_reused_tokens: u64_counter("max.disagg.import_reused_tokens", unit: "tokens")
-            "Prompt tokens reused from decoder-resident KV on landed imports.",
+            "Prompt tokens of landed imports not read from the exporter: held on the decoder, copied from a peer or loaded from its host/disk tier.",
         import_reuse_decisions: u64_counter("max.disagg.import_reuse_decision")
             "Started imports by prefix-reuse decision.",
         import_refusals: u64_counter("max.disagg.import_refusals")

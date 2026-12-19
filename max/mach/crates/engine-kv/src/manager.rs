@@ -45,7 +45,7 @@ use page_hash::PageKey;
 use smallvec::SmallVec;
 
 use crate::{
-    LeafTier, TierLookup,
+    INLINE_LOOKUP_HASHES, LeafTier, TierLookup,
     arena::{Arena, ArenaLayout, bindings},
     artifact::{Derived, InputSource, KvInput, LayoutBounds, derive_layout, fixed_plan},
     attn_dispatch::AttnDispatchResolver,
@@ -102,6 +102,19 @@ struct Core {
     /// The exporter's page origins of each started import, by request, applied
     /// when the import lands ([`UnifiedKvCache::import`]).
     import_origins: HashMap<u64, Vec<GroupPages>>,
+    /// The attached tier, when imports ask it for their prefix
+    /// ([`LeafTier::serves_imports`]).
+    import_backend: Option<Arc<LeafTier>>,
+    /// Started imports whose tier load is in flight, by request: whether the
+    /// read posted beside it landed. The import completes once both landed
+    /// ([`UnifiedKvCache::poll`], [`UnifiedKvCache::poll_transfers`]).
+    tier_imports: HashMap<u64, bool>,
+    /// Imports whose read and tier load both landed, the load last, reported
+    /// completed by the next [`UnifiedKvCache::poll_transfers`].
+    tier_ready: Vec<RequestId>,
+    /// Imports whose tier load did not fully land, reported failed by the
+    /// next [`UnifiedKvCache::poll_transfers`].
+    import_failures: Vec<(RequestId, KvTransferError)>,
     /// Instances that supplied each import's pages, per leaf, for its release
     /// touch.
     touch_sources: HashMap<u64, TouchSources>,
@@ -866,6 +879,10 @@ impl UnifiedKvCache {
                     tier_loaded_bytes: 0,
                     started: Instant::now(),
                     import_origins: HashMap::new(),
+                    import_backend: None,
+                    tier_imports: HashMap::new(),
+                    tier_ready: Vec::new(),
+                    import_failures: Vec::new(),
                     touch_sources: HashMap::new(),
                     grow_path_calls: 0,
                     fences: Vec::new(),
@@ -1688,6 +1705,7 @@ impl UnifiedKvCache {
             e.set_tier(true, true);
             e.set_tier_rung_saves(rungs);
         }
+        core.import_backend = backend.serves_imports().then(|| Arc::clone(&backend));
         core.backend = Some(backend);
     }
 
@@ -1863,6 +1881,7 @@ impl UnifiedKvCache {
             e.set_tier(false, false);
             e.set_tier_rung_saves(crate::RungSaves::None);
         }
+        core.import_backend = None;
         core.backend = None;
     }
 
@@ -2288,6 +2307,130 @@ impl UnifiedKvCache {
     #[must_use]
     pub fn page_size(&self) -> usize {
         self.shared.derived.spec.page_size as usize
+    }
+
+    /// What a tier that serves imports ([`LeafTier::serves_imports`]) holds of
+    /// an import's prompt keyed `keys`, its `len` imported tokens (all but the
+    /// prompt's last): the pages a reusing import may claim of the paged
+    /// leaves ([`Engine::import_tier_query`]), the pages `peer` holds
+    /// withheld, and (when peers are probed) of every page, for an admission
+    /// that drops the peer's pages, as [`Self::tier_for`]. `None` without such
+    /// a tier.
+    ///
+    /// The lookup is asked inline, on the engine thread, and waited for: one
+    /// probe of every page asked, O(pages) at the store's per-hash cost, and
+    /// never more than [`INLINE_LOOKUP_HASHES`] pages. A longer ask skips the
+    /// tier (`None`, as without one) and the import reads its whole prefix
+    /// past the local hit, rather than stall the step.
+    fn import_tier_for(
+        core: &Core,
+        replica: usize,
+        (keys, len): (&Arc<[PageKey]>, usize),
+        backend: Option<&Arc<LeafTier>>,
+        peer: Option<&pool::PeerPresence>,
+    ) -> (Option<TierPresence>, Option<TierPresence>) {
+        let Some(b) = backend else {
+            return (None, None);
+        };
+        let q = core.engines[replica].import_tier_query(keys, len);
+        if q.asks.iter().map(|a| a.pages.len()).sum::<usize>() > INLINE_LOOKUP_HASHES {
+            return (None, None);
+        }
+        let replica = u32::try_from(replica).expect("replica index");
+        let all = b.lookup(replica, &q, None);
+        match peer {
+            // The peer's pages are withheld from the one answer, not probed
+            // again.
+            Some(peer) => (all.withheld(&q, peer), Some(all)),
+            None => (Some(all), None),
+        }
+    }
+
+    /// The keys of the pages an import's hit may claim, for the tier's query:
+    /// `keys` (the peer probe's or the caller's) cut to the hit's cap, or
+    /// hashed here.
+    fn import_tier_keys(
+        core: &Core,
+        replica: usize,
+        (tokens, media, through): (&[u32], &[MediaHashSpan], u32),
+        keys: Option<&[PageKey]>,
+        reuse: bool,
+    ) -> Arc<[PageKey]> {
+        let len = u32::try_from(tokens.len()).unwrap_or(u32::MAX);
+        let cap = core.engines[replica].import_hit_cap(len, through, reuse);
+        match keys {
+            Some(k) => Arc::from(&k[..(cap as usize).min(k.len())]),
+            None => Arc::from(core.engines[replica].chain_keys(tokens, media, cap)),
+        }
+    }
+
+    /// The tier load of import `id` settled, `landed` or not. A load that
+    /// landed completes the import once its read landed too. One that did
+    /// not fully land (short, failed, doomed or past the cordon deadline)
+    /// fails the import into a local prefill: the read was posted past the
+    /// whole planned load, and the connector reads only a suffix of the
+    /// exporter's pages, so the slots the load left unwritten cannot be read
+    /// after it.
+    fn tier_import_settled(&self, id: RequestId, landed: bool) {
+        {
+            let mut core = self.core();
+            let Some(read_landed) = core.tier_imports.remove(&id.0) else {
+                return;
+            };
+            if landed {
+                if read_landed {
+                    core.tier_ready.push(id);
+                }
+                return;
+            }
+            core.import_failures
+                .push((id, KvTransferError::TierLoadFailed));
+        }
+        if let Some(t) = self.transfer() {
+            t.connector.abort_import(id);
+        }
+    }
+
+    /// Zero the slots a posted import leaves unwritten: a decoder-only
+    /// group's (a drafter with no context shipped) or the head below a window
+    /// it ships hold no context for the imported tokens, so the drafter reads
+    /// nothing rather than what an earlier request left there. Asks the
+    /// connector before it takes the cache's lock.
+    fn zero_unwritten_slots(
+        &self,
+        id: RequestId,
+        replica: u32,
+        transfer: &dyn KvTransferConnector,
+    ) {
+        let unwritten: Vec<(pool::spec::LeafId, usize)> = self
+            .shared
+            .plan
+            .leaves
+            .iter()
+            .filter(|l| {
+                matches!(
+                    l.class.kind(),
+                    pool::spec::LeafKind::Full | pool::spec::LeafKind::Window { .. }
+                )
+            })
+            .enumerate()
+            .filter_map(|(group, l)| match transfer.first_written_slot(id, group) {
+                Some(0) => None,
+                Some(first) => Some((l.id, first)),
+                None => Some((l.id, usize::MAX)),
+            })
+            .collect();
+        let mut core = self.core();
+        for (leaf, below) in unwritten {
+            core.engines[replica as usize].zero_leaf_pages(step::req(id), leaf, below);
+        }
+    }
+
+    /// Drop `id`'s tier-import bookkeeping on an abort or a release.
+    fn forget_tier_import(core: &mut Core, id: RequestId) {
+        core.tier_imports.remove(&id.0);
+        core.tier_ready.retain(|r| *r != id);
+        core.import_failures.retain(|(r, _)| *r != id);
     }
 
     /// Admission, under one lock: local, peer and tier probe, joint hit, atomic
@@ -2717,6 +2860,7 @@ impl UnifiedKvCache {
         let (replica, lease, transfer) = {
             let mut core = self.core();
             core.import_origins.remove(&id.0);
+            Self::forget_tier_import(&mut core, id);
             let Some(r) = core.replica_of.remove(&id.0).map(|r| r as usize) else {
                 return KvLease::noop();
             };
@@ -2751,6 +2895,7 @@ impl UnifiedKvCache {
         let (replica, lease, transfer) = {
             let mut core = self.core();
             core.import_origins.remove(&id.0);
+            Self::forget_tier_import(&mut core, id);
             let Some(r) = core.replica_of.remove(&id.0).map(|r| r as usize) else {
                 return KvLease::noop();
             };
@@ -2884,7 +3029,7 @@ impl UnifiedKvCache {
         let sparse = std::time::Instant::now();
         self.poll_sparse_mirrors(&mut core);
         let backend = std::time::Instant::now();
-        let events = Self::poll_backend(core);
+        let events = self.poll_backend(core);
         let total = started.elapsed();
         // The engine loop calls this every construction, so a slow one is loop
         // time no row decodes. Naming the part is what says whether it is the
@@ -2923,7 +3068,7 @@ impl UnifiedKvCache {
     }
 
     /// [`Self::poll`]'s tail: the tier's completions.
-    fn poll_backend(mut core: MutexGuard<'_, Core>) -> KvEvents {
+    fn poll_backend(&self, mut core: MutexGuard<'_, Core>) -> KvEvents {
         if let Some(b) = core.backend.clone() {
             for c in b.poll() {
                 match c {
@@ -2965,16 +3110,35 @@ impl UnifiedKvCache {
         }
         let now = core.started.elapsed().as_secs();
         let mut out = KvEvents::default();
-        for e in &mut core.engines {
-            e.tier_tick(now);
-            for ev in e.take_events() {
-                match ev {
-                    pool::Event::LoadLanded { req } => out.landed.push(RequestId(req.0)),
-                    pool::Event::LoadFailed { req, cached_tokens } => {
-                        out.failed.push((RequestId(req.0), cached_tokens));
+        // An import's load is the manager's to settle: the scheduler waits on
+        // its transfer, which completes once the load landed too.
+        let mut settled: Vec<(RequestId, bool)> = Vec::new();
+        {
+            let core = &mut *core;
+            for e in &mut core.engines {
+                e.tier_tick(now);
+                for ev in e.take_events() {
+                    let (req, failed) = match ev {
+                        pool::Event::LoadLanded { req } => (req, None),
+                        pool::Event::LoadFailed { req, cached_tokens } => {
+                            (req, Some(cached_tokens))
+                        }
+                    };
+                    let id = RequestId(req.0);
+                    if core.tier_imports.contains_key(&req.0) {
+                        settled.push((id, failed.is_none()));
+                        continue;
+                    }
+                    match failed {
+                        None => out.landed.push(id),
+                        Some(cached_tokens) => out.failed.push((id, cached_tokens)),
                     }
                 }
             }
+        }
+        drop(core);
+        for (id, landed) in settled {
+            self.tier_import_settled(id, landed);
         }
         out
     }
@@ -3633,16 +3797,34 @@ impl UnifiedKvCache {
 
     /// Progress the transfer connector: drop the leases of exports a reader
     /// released or whose lease ran out, renew pending imports' leases, and
-    /// report the imports that finished.
+    /// report the imports that finished. An import loading part of its prefix
+    /// from the tier ([`Self::import_loads_from_tier`]) completes once its
+    /// read and its load both landed, and fails when the load did not fully
+    /// land.
     #[must_use]
     pub fn poll_transfers(&self) -> TransferPoll {
-        let Some(transfer) = self.transfer() else {
-            return TransferPoll::default();
+        let mut out = {
+            let mut core = self.core();
+            TransferPoll {
+                completed: std::mem::take(&mut core.tier_ready),
+                failed: std::mem::take(&mut core.import_failures),
+            }
         };
-        let mut out = TransferPoll::default();
+        let Some(transfer) = self.transfer() else {
+            return out;
+        };
         for (id, outcome) in transfer.poll() {
             match outcome {
-                ImportOutcome::Landed => out.completed.push(id),
+                ImportOutcome::Landed => {
+                    // An import whose tier load is still in flight completes
+                    // once the load lands too ([`Self::poll`]).
+                    let mut core = self.core();
+                    if let Some(read_landed) = core.tier_imports.get_mut(&id.0) {
+                        *read_landed = true;
+                    } else {
+                        out.completed.push(id);
+                    }
+                }
                 ImportOutcome::Failed(err) => out.failed.push((id, err)),
             }
         }
@@ -3736,6 +3918,13 @@ impl UnifiedKvCache {
     /// the rows already running on `replica`, as
     /// [`try_admit`](Self::try_admit) does for an admission.
     ///
+    /// With a tier that serves imports ([`LeafTier::serves_imports`]) the
+    /// prefix the device and the peers lack is asked of it, inline and
+    /// bounded ([`Self::import_tier_for`]), and the pages it holds load
+    /// beside the transfer's read. `keys` are the prompt's prefix keys when
+    /// the caller has them (the scheduler's request), else they are hashed
+    /// here, once, for the peer probe and the tier's query alike.
+    ///
     /// # Errors
     /// [`KvTransferError::NoCapacity`]: nothing was claimed, retry later. Any
     /// other error leaves nothing claimed either.
@@ -3750,6 +3939,7 @@ impl UnifiedKvCache {
         reuse: bool,
         reserves: &[KvDemand],
         source_reserves: &[Vec<KvDemand>],
+        keys: Option<&[PageKey]>,
     ) -> Result<u32, KvTransferError> {
         let attached = self.transfer().ok_or(KvTransferError::Unsupported)?;
         let transfer = &attached.connector;
@@ -3759,11 +3949,26 @@ impl UnifiedKvCache {
             let mut core = self.core();
             let r = replica as usize;
             assert!(r < core.engines.len(), "replica {r} does not exist");
+            // Only an import that reuses a prefix asks the tier, and only a
+            // tier that serves imports (an in-process one).
+            let backend = core.import_backend.clone().filter(|_| reuse);
             // The pages a peer holds are copied in and the transfer writes
-            // only past them, as past a local hit. A source whose decode
-            // reserves the pins would starve is not used.
+            // only past them, as past a local hit. The tier is asked for the
+            // pages no peer holds. A source whose decode reserves the pins
+            // would starve is not used, judged once the tier answered.
             let mut peer =
-                self.probe_import_peers(&core, r, (tokens, media, imported), None, reuse);
+                self.probe_import_peers(&core, r, (tokens, media, imported), keys, reuse);
+            let tier_keys: Option<Arc<[PageKey]>> = backend.as_ref().map(|_| {
+                let probed = peer.as_ref().map(|(k, _)| k.as_slice());
+                Self::import_tier_keys(&core, r, (tokens, media, imported), probed.or(keys), reuse)
+            });
+            let tier_of = |core: &Core, peer: Option<&pool::PeerPresence>| match &tier_keys {
+                Some(k) => {
+                    Self::import_tier_for(core, r, (k, imported as usize), backend.as_ref(), peer)
+                }
+                None => (None, None),
+            };
+            let (mut presence, mut all_tier) = tier_of(&core, peer.as_ref().map(|(_, p)| p));
             if let Some((keys, p)) = &peer {
                 let path = core.engines[r].chain_path(keys);
                 let starved = Self::starved_sources(
@@ -3771,13 +3976,14 @@ impl UnifiedKvCache {
                     r,
                     (path.as_slice(), tokens.len()),
                     p,
-                    None,
+                    presence.as_ref(),
                     source_reserves,
                     true,
                 );
                 if !starved.is_empty() {
                     let kept = p.without_replicas(&starved);
                     peer = Some((keys.clone(), kept)).filter(|(_, p)| !p.is_empty());
+                    (presence, all_tier) = tier_of(&core, peer.as_ref().map(|(_, p)| p));
                 }
             }
             let adm = Admit {
@@ -3785,7 +3991,7 @@ impl UnifiedKvCache {
                 tokens,
                 media,
                 through: imported,
-                presence: None,
+                presence: presence.as_ref(),
                 peer: peer.as_ref().map(|(_, p)| p),
             };
             let admitted = core.engines[r]
@@ -3793,6 +3999,7 @@ impl UnifiedKvCache {
                     &adm,
                     pool::AdmitCtx {
                         reserves: Some(&step::pool_demand(reserves)),
+                        tier_all: all_tier,
                         ..pool::AdmitCtx::import(reuse)
                     },
                 )
@@ -3803,6 +4010,21 @@ impl UnifiedKvCache {
                 core.engines[c.src.replica as usize].pin_peer_read(c.leaf, c.src.id);
             }
             core.replica_of.insert(id.0, replica);
+            // The tier's pages load into the slots below the hit while the
+            // transfer reads the slots past it: the two write disjoint pages,
+            // and the import completes once both landed.
+            if let Some(plan) = &admitted.load {
+                let b = backend
+                    .as_ref()
+                    .expect("a tier load comes from the tier's answer");
+                b.start_load(replica, plan, None);
+                core.tier_loaded_bytes += plan
+                    .items
+                    .iter()
+                    .map(|i| self.shared.layout.leaves[i.leaf.index()].stride)
+                    .sum::<u64>();
+                core.tier_imports.insert(id.0, false);
+            }
             let reused = admitted.cached_tokens;
             let read_from = (reused / self.shared.plan.page_size) as usize;
             let groups =
@@ -3820,37 +4042,13 @@ impl UnifiedKvCache {
         };
         let origins = transfer.import_origins(id);
         if let Err(err) = transfer.start_import(id, &targets) {
-            // Nothing was posted, so no transfer writes these pages.
+            // Nothing was posted, so no transfer writes these pages. A tier
+            // load in flight drains as an orphan.
             drop(self.release(id, KvRelease::Cancel));
             return Err(err);
         }
-        // Slots the import leaves unwritten, a decoder-only group's (a drafter
-        // with no context shipped) or the head below a window it ships, hold
-        // no context for the imported tokens: zero them so the drafter reads
-        // nothing rather than what an earlier request left there.
-        let unwritten: Vec<(pool::spec::LeafId, usize)> = self
-            .shared
-            .plan
-            .leaves
-            .iter()
-            .filter(|l| {
-                matches!(
-                    l.class.kind(),
-                    pool::spec::LeafKind::Full | pool::spec::LeafKind::Window { .. }
-                )
-            })
-            .enumerate()
-            .filter_map(|(group, l)| match transfer.first_written_slot(id, group) {
-                Some(0) => None,
-                Some(first) => Some((l.id, first)),
-                None => Some((l.id, usize::MAX)),
-            })
-            .collect();
-        let mut core = self.core();
-        for (leaf, below) in unwritten {
-            core.engines[replica as usize].zero_leaf_pages(step::req(id), leaf, below);
-        }
-        core.import_origins.insert(id.0, origins);
+        self.zero_unwritten_slots(id, replica, transfer.as_ref());
+        self.core().import_origins.insert(id.0, origins);
         Ok(reused)
     }
 
@@ -3861,29 +4059,53 @@ impl UnifiedKvCache {
             .is_some_and(|t| t.connector.reads_suffix_for(id))
     }
 
+    /// Whether `id`'s started import is loading part of its prefix from the
+    /// tier, the load not landed yet ([`Self::start_import`]).
+    #[must_use]
+    pub fn import_loads_from_tier(&self, id: RequestId) -> bool {
+        self.core().tier_imports.contains_key(&id.0)
+    }
+
     /// Abandon `id`'s import, planned or in flight. The caller then releases
     /// the request; a transfer already posted keeps its pages held through
     /// the connector until it settles.
     pub fn abort_import(&self, id: RequestId) {
-        self.core().import_origins.remove(&id.0);
+        {
+            let mut core = self.core();
+            core.import_origins.remove(&id.0);
+            Self::forget_tier_import(&mut core, id);
+        }
         if let Some(t) = self.transfer() {
             t.connector.abort_import(id);
         }
     }
 
-    /// Whether an import transfer is in flight, so an idle driver polls at a
-    /// short interval instead of parking.
+    /// Whether an import transfer is in flight, a tier load of an import
+    /// included, so an idle driver polls at a short interval instead of
+    /// parking.
     #[must_use]
     pub fn imports_in_flight(&self) -> bool {
-        self.transfer()
-            .is_some_and(|t| t.connector.imports_in_flight())
+        !self.core().tier_imports.is_empty()
+            || self
+                .transfer()
+                .is_some_and(|t| t.connector.imports_in_flight())
     }
 
     /// Whether anything is held or in flight at the transfer connector
-    /// (exports a reader may still read, imports posted), so an idle engine
+    /// (exports a reader may still read, imports posted), or an import's tier
+    /// load is in flight or settled and not yet reported, so an idle engine
     /// keeps polling it.
     #[must_use]
     pub fn transfers_pending(&self) -> bool {
+        {
+            let core = self.core();
+            if !core.tier_imports.is_empty()
+                || !core.tier_ready.is_empty()
+                || !core.import_failures.is_empty()
+            {
+                return true;
+            }
+        }
         self.transfer().is_some_and(|t| t.pending())
     }
 

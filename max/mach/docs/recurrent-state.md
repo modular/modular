@@ -430,7 +430,9 @@ pipeline artifact, serves the longest length it can hold.
   prefix: the live rows it carries are the state after the whole imported
   prompt, so its hit need not end on a rung and claims none, and the import
   publishes no rung for a depth the transfer wrote (see
-  [disaggregation](internal/disaggregation.md#which-pages-move)).
+  [disaggregation](internal/disaggregation.md#which-pages-move)). A host/disk
+  tier that serves the import loads only its paged pages: no rung is asked
+  for, loaded or restored, and the live rows keep the imported depth.
 - **`/reset_prefix_cache`.** Drops every prompt checkpoint hold, then every
   cached page no request references, rungs included; what a running request
   references stays published.

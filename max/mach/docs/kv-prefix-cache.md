@@ -337,7 +337,11 @@ transfer still lands the last page. Each peer page is queued as `Op::PeerCopy`
 and pinned (`PEER_PENDING`, `PEER_READ`) exactly as for an admission, and
 `cached_tokens` includes it, so the transfer reads only from `cached_tokens /
 page` on and never writes a copy's destination. An import never claims a page of
-its own replica that is still a copy's destination, and no tier is asked. In a
+its own replica that is still a copy's destination. A tier is asked only when
+it serves imports (the in-process host/disk tier), for the pages no peer holds,
+and only for a prompt whose ask fits the inline lookup bound
+(`INLINE_LOOKUP_HASHES` pages); a longer prompt reads its whole prefix past
+the local hit. In a
 pool with recurrent leaves the import's hit is the paged leaves' alone, and no
 rung is claimed or copied: the transfer writes the live recurrent rows, the
 state after the imported tokens (see
@@ -432,7 +436,7 @@ the plan without them does.
 | Speculative-decoding draft and extra pools | supported: a draft leaf is a leaf like any other                                                                                                            | CPU (spec zoo)                                           |
 | dKV host tier, over NIXL, under overlap    | supported: copied pages are never written through or saved; pins follow the fence, not the stream; recency touched by key; not touched at a remote instance | CPU, manager                                             |
 | P/D decode-role imports into DP replicas   | supported with `--disagg-import-reuse`, TP1 replicas (DP8 models); recurrent leaves copy no rung                                                            | CPU, manager, scheduler; 2-GPU for the bytes             |
-| P/D with recurrent leaves                  | not supported: refused at boot (`role_refusal`)                                                                                                             | boot test                                                |
+| P/D with recurrent leaves                  | not supported: refused at boot (`role_refusal`), except a pipeline import's import role (`--disagg-pipeline-import`): live state rows travel whole, no rung | boot test                                                |
 | Pipeline parallel                          | not applicable: stages are separate processes with one pool each                                                                                            |                                                          |
 | Expert parallel                            | supported: it is the DP8/DP2 layout the copy was built for                                                                                                  |                                                          |
 | CUDA (B200)                                | supported: `cuMemcpyBatchAsync` where the driver has it, else the scalar loop                                                                               | manager, 2-GPU                                           |

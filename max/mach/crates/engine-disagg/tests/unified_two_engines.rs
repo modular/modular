@@ -1619,7 +1619,7 @@ fn import_reusing(d: &Engine, id: u64, tokens: &[i64], handle: &[u8]) -> (usize,
     let n = d.kv.plan_import(rid, handle, tokens, &[]).expect("planned");
     let as_u32 = to_u32(tokens);
     let reused =
-        d.kv.start_import(rid, &as_u32, &[], n as u32, 0, true, &[], &[])
+        d.kv.start_import(rid, &as_u32, &[], n as u32, 0, true, &[], &[], None)
             .expect("started");
     for _ in 0..8 {
         let poll = d.kv.poll_transfers();
@@ -1863,8 +1863,18 @@ fn dp2_export_from_replica_one_lands_and_releases_its_lease() {
 
     let target = RequestId(7);
     assert_eq!(d.kv.plan_import(target, &handle, &tokens, &[]).unwrap(), n);
-    d.kv.start_import(target, &to_u32(&tokens), &[], n as u32, 1, false, &[], &[])
-        .expect("start import on replica 1");
+    d.kv.start_import(
+        target,
+        &to_u32(&tokens),
+        &[],
+        n as u32,
+        1,
+        false,
+        &[],
+        &[],
+        None,
+    )
+    .expect("start import on replica 1");
     let poll = d.kv.poll_transfers();
     assert!(poll.failed.is_empty(), "{:?}", poll.failed);
     assert!(poll.completed.contains(&target));
@@ -1986,8 +1996,18 @@ fn dp2_export_from_replica_one_carries_its_ring_row() {
 
     let target = RequestId(7);
     assert_eq!(d.kv.plan_import(target, &handle, &tokens, &[]).unwrap(), n);
-    d.kv.start_import(target, &to_u32(&tokens), &[], n as u32, 1, false, &[], &[])
-        .expect("start import on replica 1");
+    d.kv.start_import(
+        target,
+        &to_u32(&tokens),
+        &[],
+        n as u32,
+        1,
+        false,
+        &[],
+        &[],
+        None,
+    )
+    .expect("start import on replica 1");
     let poll = d.kv.poll_transfers();
     assert!(poll.failed.is_empty(), "{:?}", poll.failed);
     assert!(poll.completed.contains(&target));
@@ -2088,8 +2108,18 @@ fn dp2_export_from_replica_one_carries_its_recurrent_live_rows() {
 
     let target = RequestId(7);
     assert_eq!(d.kv.plan_import(target, &handle, &tokens, &[]).unwrap(), n);
-    d.kv.start_import(target, &to_u32(&tokens), &[], n as u32, 1, false, &[], &[])
-        .expect("start import on replica 1");
+    d.kv.start_import(
+        target,
+        &to_u32(&tokens),
+        &[],
+        n as u32,
+        1,
+        false,
+        &[],
+        &[],
+        None,
+    )
+    .expect("start import on replica 1");
     let poll = d.kv.poll_transfers();
     assert!(poll.failed.is_empty(), "{:?}", poll.failed);
     assert!(poll.completed.contains(&target));

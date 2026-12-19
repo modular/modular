@@ -77,8 +77,9 @@ pub use kv_tree::{AttnKey, BatchCharacteristics, CacheLeaf, KvNode, KvTree, Mult
 pub use layout::{KVGroupLayout, KVLayout, KVScaleLayout, LayerSlice, SliceSpan};
 #[cfg(feature = "device")]
 pub use leaf_tier::{
-    AnsweredLookup, ChainedStore, HandleState, LeafLookup, LeafPost, LeafStore, LeafTier,
-    PendingLookup, PostFailure, ShareSet, StoreHandle, TierLookup, post_leaves_in_turn,
+    AnsweredLookup, ChainedStore, HandleState, INLINE_LOOKUP_HASHES, LeafLookup, LeafPost,
+    LeafStore, LeafTier, PendingLookup, PostFailure, ShareSet, StoreHandle, TierLookup,
+    post_leaves_in_turn,
 };
 #[cfg(feature = "device")]
 pub use manager::{PrefixStart, UnifiedKvCache};

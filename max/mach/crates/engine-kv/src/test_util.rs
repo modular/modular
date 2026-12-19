@@ -248,6 +248,9 @@ pub struct MemStore {
     /// Drop every block on a prefix cache reset, as the host tier does. Off,
     /// the store keeps its blocks across one, as dKV does.
     pub clears_on_reset: bool,
+    /// Serve disaggregated imports, as the in-process host tier does. Off,
+    /// an import never asks the store, as dKV.
+    pub serves_imports: bool,
     /// When set, every load fails, each leaf landing only the leading run
     /// named here (none for a leaf it leaves out).
     pub short_loads: Mutex<Option<Vec<(LeafId, u32)>>>,
@@ -363,6 +366,10 @@ impl MemStore {
 impl LeafStore for MemStore {
     fn rung_saves(&self) -> RungSaves {
         self.rungs
+    }
+
+    fn serves_imports(&self) -> bool {
+        self.serves_imports
     }
 
     fn lookup_leaves(
