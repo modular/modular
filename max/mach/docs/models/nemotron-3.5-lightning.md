@@ -25,7 +25,10 @@ indices 5, 12, 19, 26, 33 and 42.
   the heads and conv channels split per device. One request costs 46.8 MiB
   across the 23 layers.
 - **Prefix caching.** The conv and SSM leaves are the whole recurrence. Hits
-  resume from rungs as for Qwen3.8.
+  resume from rungs as for Qwen3.8. Both leaves are written in the forward
+  (`G = 1`, `C = 2`), with or without DSpark, so the engine never cuts a
+  prompt's prefill at a page boundary to land a rung; see
+  [in-forward checkpoints](../recurrent-state.md#in-forward-checkpoints).
 
 ## Weights
 

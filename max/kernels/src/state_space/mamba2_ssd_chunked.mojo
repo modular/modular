@@ -41,6 +41,17 @@ kernels. The decays, `dt`, the cumulative sums and the state-passing scan stay
 in fp32, and the pool is rounded once at the final write-back like the serial
 kernel. The serial kernel stays in charge of decode, verify and short
 launches.
+
+In-forward checkpoints (`state_space.mamba2_checkpoints`) cost no change to
+any output or to the final state. The state after a row's first `t` tokens is
+the state entering chunk `t / CHUNK` when `t` ends a chunk. Otherwise it is
+what a forward cut at `t` computes for its last, partial chunk: the chunk
+table gets one more slot per such checkpoint, the partial chunk
+`[t - t % CHUNK, t)` with its owner -1, after the used slots. The cumsum and
+chunk state kernels run it as any slot, the output kernels skip it, and the
+state passing folds it into the state entering its chunk with the same fma a
+cut forward ends on, so the checkpoint is that forward's final state bit for
+bit.
 """
 
 from max.gpu import WARP_SIZE, block_idx, thread_idx
@@ -50,7 +61,14 @@ from max.gpu.sync import barrier
 from std.math import ceildiv, divmod, exp2, fma
 from std.memory import unsafe_stack_allocation
 from std.sys.info import align_of
-from layout import Coord, TensorLayout, TensorEngine, TileTensor, row_major
+from layout import (
+    Coord,
+    ImmTileTensor,
+    TensorEngine,
+    TensorLayout,
+    TileTensor,
+    row_major,
+)
 from state_space.mamba2_ssd_out_sm100 import (
     ssd_out_sm100,
     ssd_out_sm100_supported,
@@ -65,6 +83,10 @@ from state_space.mamba2_ssd_scan import (
     _HeadScalars,
     _use_initial_state,
     _write_final_state,
+)
+from state_space.mamba2_checkpoints import (
+    Checkpoints,
+    checkpoint_bound,
 )
 from state_space.row_rule import commit_len, is_prefill_row
 
@@ -115,12 +137,26 @@ def _slab_region(bytes: Int) -> Int:
     return ceildiv(bytes, SLAB_ALIGN) * SLAB_ALIGN
 
 
-def chunked_slots(total_len: Int, batch: Int) -> Int:
-    """Returns an upper bound on the number of chunks of a launch.
+def chunked_slots(
+    total_len: Int,
+    batch: Int,
+    checkpoint_slots: Int = 0,
+    num_draft_tokens: Int = 0,
+) -> Int:
+    """Returns an upper bound on the number of chunk slots of a launch.
 
-    Each sequence adds at most one partial chunk to `total_len / CHUNK`.
+    Each sequence adds at most one partial chunk to `total_len / CHUNK`. Each
+    in-forward checkpoint of a prefill row adds at most one more, and a
+    prefill row has at least `num_draft_tokens + 2` tokens, so at most
+    `total_len / (num_draft_tokens + 2)` rows take checkpoints.
     """
-    return ceildiv(total_len, CHUNK) + batch
+    var prefill_rows = min(batch, total_len // (num_draft_tokens + 2))
+    return ceildiv(total_len, CHUNK) + batch + prefill_rows * checkpoint_slots
+
+
+def chunk_table_len(slots: Int, batch: Int, checkpoint_slots: Int) -> Int:
+    """Returns the int32 entries of a launch's chunk table (`ssd_chunk_map`)."""
+    return 3 * slots + 2 * batch + 1 + 2 * batch * checkpoint_slots
 
 
 def use_chunked_ssd(
@@ -166,6 +202,7 @@ def ssd_chunk_map[
     QLT: TensorLayout,
     QEngine: TensorEngine,
     ROW_RULE: Bool = False,
+    CHECKPOINT: Bool = False,
 ](
     slots_i: Int32,
     batch_i: Int32,
@@ -174,14 +211,23 @@ def ssd_chunk_map[
     query_start_loc: TileTensor[
         .int32, QLT, ImmUnsafeUntrackedOrigin, Engine=QEngine
     ],
+    checkpoint_slots: Int32,
+    checkpoint_tokens_addr: Int64,
 ):
     """Builds the chunk table of the launch (one thread).
 
     `info` holds, in order: `slots` chunk start tokens, `slots` chunk
     lengths (0 for an unused slot), `slots` owning sequences, then `batch`
-    first-chunk slots and `batch` chunk counts. Under `ROW_RULE` a
-    prefill row maps only its real tokens and a short row gets no chunk:
-    a serial launch beside this one scans it.
+    first-chunk slots and `batch` chunk counts, the state slots (the used
+    slots and the checkpoints' partial chunks after them), then `batch x C`
+    checkpoint chunks (the chunk of the row each checkpoint lands in, -1 for
+    none) and `batch x C` partial-chunk slots (-1 for a checkpoint that ends
+    a chunk, or none). Under `ROW_RULE` a prefill row maps only its
+    real tokens and a short row gets no chunk: a serial launch beside this
+    one scans it, and checks and writes its checkpoints.
+
+    Under `CHECKPOINT` each mapped row's checkpoint tokens are checked
+    (`state_space.mamba2_checkpoints`), and a malformed request traps.
     """
     var slots = Int(slots_i)
     var batch = Int(batch_i)
@@ -205,6 +251,38 @@ def ssd_chunk_map[
             info.store((slots + next,), Int32(min(CHUNK, s + real - start)))
             info.store((2 * slots + next,), Int32(b))
             next += 1
+    comptime if CHECKPOINT:
+        var checkpoints = Checkpoints(
+            Int(checkpoint_slots), 0, batch, Int(checkpoint_tokens_addr), 0
+        )
+        var cbase = 3 * slots + 2 * batch + 1
+        for b in range(batch):
+            var s = Int(query_start_loc[b])
+            var row_len = Int(query_start_loc[b + 1]) - s
+            var bound = checkpoint_bound(row_len, k)
+            var mapped = True
+            comptime if ROW_RULE:
+                mapped = is_prefill_row(row_len, k)
+            if mapped:
+                checkpoints.check(b, bound)
+            for c in range(checkpoints.slots):
+                var t = checkpoints.token(b, c)
+                var chunk = -1
+                var entry = -1
+                if mapped and t > 0 and t < bound:
+                    var rem = t % CHUNK
+                    chunk = t // CHUNK
+                    if rem != 0:
+                        entry = next
+                        info.store((next,), Int32(s + t - rem))
+                        info.store((slots + next,), Int32(rem))
+                        # No sequence owns it: the output skips it.
+                        info.store((2 * slots + next,), Int32(-1))
+                        next += 1
+                var at = cbase + b * checkpoints.slots + c
+                info.store((at,), Int32(chunk))
+                info.store((at + batch * checkpoints.slots,), Int32(entry))
+    info.store((3 * slots + 2 * batch,), Int32(next))
     for slot in range(next, slots):
         info.store((slots + slot,), Int32(0))
 
@@ -422,6 +500,71 @@ def ssd_chunk_state[
             )
 
 
+@no_inline
+def _pass_checkpoint[
+    state_dtype: DType,
+    SLT: TensorLayout,
+    SEngine: TensorEngine,
+    //,
+    DSTATE: Int,
+    VPT: Int,
+](
+    checkpoints: Checkpoints,
+    info: ImmTileTensor[.int32, SLT, _, Engine=SEngine],
+    cs: ImmTileTensor[.float32, SLT, _, Engine=SEngine],
+    states: ImmTileTensor[.float32, SLT, _, Engine=SEngine],
+    ssm_pool: TileTensor[mut=True, state_dtype, ...],
+    state: Array[SIMD[.float32, F32_VEC], VPT],
+    slots: Int,
+    b: Int,
+    h: Int,
+    ck: Int,
+    e0: Int,
+    pn: Int,
+    base: Int,
+    slot_stride: Int,
+):
+    """Stores row `b`'s checkpoint `ck` from `state`, the state entering the
+    chunk it lands in: as it is when the checkpoint ends that chunk's
+    predecessor, else folded with the checkpoint's partial chunk the way the
+    last chunk of a forward cut there is, rounded as the final state is."""
+    comptime VS = NUM_THREADS * F32_VEC
+    comptime pool_align = align_of[SIMD[state_dtype, F32_VEC]]()
+    var part = Int(
+        info[
+            3 * slots
+            + 2 * checkpoints.batch
+            + 1
+            + (checkpoints.batch + b) * checkpoints.slots
+            + ck
+        ]
+    )
+    var row = checkpoints.row(b, ck)
+    var decay = Float32(0)
+    if part >= 0:
+        decay = exp2(
+            cs.load[width=1](
+                ((h * slots + part) * CHUNK + Int(info[slots + part]) - 1,)
+            )
+        )
+    comptime for v in range(VPT):
+        var e = e0 + v * VS
+        if e < pn:
+            var value = state[v]
+            if part >= 0:
+                value = fma(
+                    state[v],
+                    SIMD[.float32, F32_VEC](decay),
+                    states.load[width=4, alignment=16](
+                        (part * slot_stride + base + e,)
+                    ),
+                )
+            ssm_pool.store[alignment=pool_align](
+                (row, h, e // DSTATE, e % DSTATE),
+                value.cast[state_dtype](),
+            )
+
+
 def ssd_state_passing[
     kernel_dtype: DType,
     state_dtype: DType,
@@ -438,6 +581,7 @@ def ssd_state_passing[
     VPT: Int = 1,
     entry_bf16: Bool = False,
     ROW_RULE: Bool = False,
+    CHECKPOINT: Bool = False,
 ](
     slots_i: Int32,
     batch_i: Int32,
@@ -456,6 +600,10 @@ def ssd_state_passing[
         .bool, update_state_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     entry_addr: Int64,
+    checkpoint_slots: Int32,
+    checkpoint_layer: Int32,
+    checkpoint_tokens_addr: Int64,
+    checkpoint_rows_addr: Int64,
     slot_fn: SlotFn,
 ):
     """Passes the state across the chunks of each sequence.
@@ -470,6 +618,12 @@ def ssd_state_passing[
     the next `PASS_U` chunks' loads in flight before the dependent chain uses
     them. `VPT` 4 gives each thread more independent loads when batch x heads
     fills the GPU; 1 keeps more blocks for a few long sequences.
+
+    Under `CHECKPOINT` it also stores each checkpoint of the sequence to its
+    pool row (`checkpoint_rows[layer, b, c]`): the state entering chunk
+    `t / CHUNK` when `t` ends a chunk, else that state folded with the
+    checkpoint's partial chunk the way the last chunk of a forward cut at `t`
+    is, `fma(state, exp2(cs_last), S)`, rounded as the final state is.
     """
     comptime PASS_U = 4
     comptime VS = NUM_THREADS * F32_VEC
@@ -503,46 +657,99 @@ def ssd_state_passing[
                 ).cast[.float32]()
     var base = h * pn
     var slot_stride = nheads * pn
-    for c0 in range(0, nch, NUM_THREADS):
-        var n_here = min(NUM_THREADS, nch - c0)
-        if tid < n_here:
-            var slot = first + c0 + tid
-            var length = Int(info[slots + slot])
-            decay_s[tid] = exp2(
-                cs.load[width=1](((h * slots + slot) * CHUNK + length - 1,))
-            )
-        barrier()
-        for c in range(0, n_here, PASS_U):
-            # Issue the loads of PASS_U chunks before the dependent chain.
-            var s_c = Array[SIMD[.float32, F32_VEC], PASS_U * VPT](fill=0)
-            comptime for u in range(PASS_U):
-                if c + u < n_here:
-                    var off = (first + c0 + c + u) * slot_stride + base
-                    comptime for v in range(VPT):
-                        var e = e0 + v * VS
-                        if e < pn:
-                            s_c[u * VPT + v] = states.load[
-                                width=4, alignment=16
-                            ]((off + e,))
-            comptime for u in range(PASS_U):
-                if c + u < n_here:
-                    var off = (first + c0 + c + u) * slot_stride + base
-                    var d = SIMD[.float32, F32_VEC](decay_s[c + u])
-                    comptime for v in range(VPT):
-                        var e = e0 + v * VS
-                        if e < pn:
-                            comptime if entry_bf16:
-                                Pointer[BFloat16, MutUnsafeUntrackedOrigin](
-                                    unsafe_from_address=Int(entry_addr)
-                                ).unsafe_offset(off + e).unsafe_store[
-                                    alignment=8
-                                ](
-                                    0, state[v].cast[.bfloat16]()
-                                )
-                            else:
-                                states.store[alignment=16]((off + e,), state[v])
-                            state[v] = fma(state[v], d, s_c[u * VPT + v])
-        barrier()
+    # A checkpoint ends a segment of the chunks: the chunk loop runs up to
+    # the chunk the checkpoint lands in, stores it from the state entering
+    # that chunk, and goes on, so the loop holds no checkpoint code and
+    # keeps the plain pass's registers.
+    var lo = 0
+    var ck = 0
+    while True:
+        var hi = nch
+        comptime if CHECKPOINT:
+            if ck < Int(checkpoint_slots):
+                # -1: none (the map checked the request).
+                var chunk = Int(
+                    info[
+                        3 * slots
+                        + 2 * batch
+                        + 1
+                        + b * Int(checkpoint_slots)
+                        + ck
+                    ]
+                )
+                if chunk >= 0:
+                    hi = chunk
+
+        for c0 in range(lo, hi, NUM_THREADS):
+            var n_here = min(NUM_THREADS, hi - c0)
+            if tid < n_here:
+                var slot = first + c0 + tid
+                var length = Int(info[slots + slot])
+                decay_s[tid] = exp2(
+                    cs.load[width=1](((h * slots + slot) * CHUNK + length - 1,))
+                )
+            barrier()
+            for c in range(0, n_here, PASS_U):
+                # Issue the loads of PASS_U chunks before the dependent chain.
+                var s_c = Array[SIMD[.float32, F32_VEC], PASS_U * VPT](fill=0)
+                comptime for u in range(PASS_U):
+                    if c + u < n_here:
+                        var off = (first + c0 + c + u) * slot_stride + base
+                        comptime for v in range(VPT):
+                            var e = e0 + v * VS
+                            if e < pn:
+                                s_c[u * VPT + v] = states.load[
+                                    width=4, alignment=16
+                                ]((off + e,))
+                comptime for u in range(PASS_U):
+                    if c + u < n_here:
+                        var off = (first + c0 + c + u) * slot_stride + base
+                        var d = SIMD[.float32, F32_VEC](decay_s[c + u])
+                        comptime for v in range(VPT):
+                            var e = e0 + v * VS
+                            if e < pn:
+                                comptime if entry_bf16:
+                                    Pointer[BFloat16, MutUnsafeUntrackedOrigin](
+                                        unsafe_from_address=Int(entry_addr)
+                                    ).unsafe_offset(off + e).unsafe_store[
+                                        alignment=8
+                                    ](
+                                        0, state[v].cast[.bfloat16]()
+                                    )
+                                else:
+                                    states.store[alignment=16](
+                                        (off + e,), state[v]
+                                    )
+                                state[v] = fma(state[v], d, s_c[u * VPT + v])
+            barrier()
+        comptime if CHECKPOINT:
+            if hi < nch:
+                _pass_checkpoint[DSTATE, VPT](
+                    Checkpoints(
+                        Int(checkpoint_slots),
+                        Int(checkpoint_layer),
+                        batch,
+                        Int(checkpoint_tokens_addr),
+                        Int(checkpoint_rows_addr),
+                    ),
+                    info.as_imm(),
+                    cs.as_imm(),
+                    states.as_imm(),
+                    ssm_pool,
+                    state,
+                    slots,
+                    b,
+                    h,
+                    ck,
+                    e0,
+                    pn,
+                    base,
+                    slot_stride,
+                )
+                ck += 1
+                lo = hi
+                continue
+        break
     # Under ROW_RULE only a prefill row has chunks, and its last chunk
     # ends at the commit point, so the state lands there whatever the flag.
     var write_state = _write_final_state(update_state, b) or ROW_RULE
@@ -635,7 +842,8 @@ def ssd_chunk_cb[
     var g, t4 = divmod(lane, QUAD)
     var length = Int(info.load[width=1]((slots + slot,)))
     var i0 = rt * TILE
-    if i0 >= length:
+    # A checkpoint's partial chunk (owner -1) has a state and no output.
+    if i0 >= length or Int(info.load[width=1]((2 * slots + slot,))) < 0:
         return
     var start = Int(info.load[width=1]((slot,)))
     var base = (slot * ngroups + group_id) * CHUNK * CHUNK
@@ -775,7 +983,8 @@ def ssd_chunk_output[
     var t4 = lane % QUAD
     var length = Int(info[slots + slot])
     var i0 = rt * TILE
-    if i0 >= length:
+    # A checkpoint's partial chunk (owner -1) has a state and no output.
+    if i0 >= length or Int(info[2 * slots + slot]) < 0:
         return
     var start = Int(info[slot])
     var group_id = h // (nheads // ngroups)
@@ -1039,6 +1248,7 @@ def mamba2_ssd_chunked_fwd_inplace_gpu[
     dt_softplus: Bool,
     grouped_cb_mode: Int = GROUPED_CB_AUTO,
     ROW_RULE: Bool = False,
+    CHECKPOINT: Bool = False,
 ](
     ctx: DeviceContext,
     total_len: Int,
@@ -1063,6 +1273,7 @@ def mamba2_ssd_chunked_fwd_inplace_gpu[
     c_addr: Int = 0,
     bc_ld: Int = 0,
     num_draft_tokens: Int = 0,
+    checkpoints: Checkpoints = Checkpoints.none(),
 ) raises:
     """Runs the chunked SSD scan over a varlen batch.
 
@@ -1087,6 +1298,8 @@ def mamba2_ssd_chunked_fwd_inplace_gpu[
         ROW_RULE: Whether a prefill row (longer than one real token plus
             its drafts) maps only its real tokens and commits its state
             after them, whatever its `update_state` flag.
+        CHECKPOINT: Whether the launch writes `checkpoints`, the in-forward
+            checkpoints of the rows it maps (see the module docs).
 
     Args:
         ctx: Device context.
@@ -1122,7 +1335,16 @@ def mamba2_ssd_chunked_fwd_inplace_gpu[
         bc_ld: Row stride of B and C in elements.
         num_draft_tokens: Draft tokens per row; a row longer than this
             plus one is a prefill row under `ROW_RULE`.
+        checkpoints: The checkpoint operands, read only under `CHECKPOINT`.
     """
+    comptime if not CHECKPOINT:
+        # A table without CHECKPOINT would run the plain kernel and skip
+        # every requested checkpoint without a trap.
+        if checkpoints.slots != 0:
+            raise Error(
+                "mamba2_ssd_chunked_fwd_inplace_gpu: checkpoint tables passed"
+                " without CHECKPOINT"
+            )
     comptime assert DSTATE % 64 == 0, "the chunked scan needs DSTATE % 64 == 0"
     comptime assert grouped_cb_mode in (
         GROUPED_CB_AUTO,
@@ -1131,7 +1353,10 @@ def mamba2_ssd_chunked_fwd_inplace_gpu[
     ), "invalid grouped score precomputation mode"
     var nheads = Int(y.dim[1]())
     var head_dim = Int(y.dim[2]())
-    var slots = chunked_slots(total_len, batch)
+    var checkpoint_slots = checkpoints.slots if CHECKPOINT else 0
+    var slots = chunked_slots(
+        total_len, batch, checkpoint_slots, num_draft_tokens
+    )
 
     # The five scratch tensors of the launch share one slab. Five stream-ordered
     # allocation round trips cost 10.5 us of host time a layer on their own and
@@ -1177,7 +1402,7 @@ def mamba2_ssd_chunked_fwd_inplace_gpu[
             )
     var states_n = slots * nheads * head_dim * DSTATE
     var chunked_n = nheads * slots * CHUNK
-    var info_n = 3 * slots + 2 * batch
+    var info_n = chunk_table_len(slots, batch, checkpoint_slots)
     var slab_states = 0
     var slab_cs = slab_states + _slab_region(states_n * 4)
     var slab_delta = slab_cs + _slab_region(chunked_n * 4)
@@ -1219,6 +1444,7 @@ def mamba2_ssd_chunked_fwd_inplace_gpu[
         query_start_loc.LayoutType,
         query_start_loc.Engine,
         ROW_RULE=ROW_RULE,
+        CHECKPOINT=CHECKPOINT,
     ]
     ctx.enqueue_function[map_kernel](
         Int32(slots),
@@ -1226,6 +1452,8 @@ def mamba2_ssd_chunked_fwd_inplace_gpu[
         Int32(num_draft_tokens),
         info,
         query_start_loc,
+        Int32(checkpoint_slots),
+        Int64(checkpoints.tokens_addr),
         execution_config=GridBlockLaunchConfig(
             grid_dim=(1, 1, 1),
             block_dim=(1, 1, 1),
@@ -1274,6 +1502,7 @@ def mamba2_ssd_chunked_fwd_inplace_gpu[
             VPT,
             entry_bf16,
             ROW_RULE=ROW_RULE,
+            CHECKPOINT=CHECKPOINT,
         ]
         ctx.enqueue_function[pass_kernel](
             Int32(slots),
@@ -1287,6 +1516,10 @@ def mamba2_ssd_chunked_fwd_inplace_gpu[
             has_initial_state,
             update_state,
             Int64(entry_addr),
+            Int32(checkpoint_slots),
+            Int32(checkpoints.layer),
+            Int64(checkpoints.tokens_addr),
+            Int64(checkpoints.rows_addr),
             execution_config=GridBlockLaunchConfig(
                 grid_dim=(
                     ceildiv(head_dim * DSTATE // F32_VEC, NUM_THREADS * VPT),

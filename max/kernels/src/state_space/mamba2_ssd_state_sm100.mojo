@@ -184,9 +184,13 @@ def _item(p: StPtr, it: Int) -> Item:
 
 @inline(.always)
 def _items_of_cta(p: StPtr) -> Int:
+    """Items cta, cta + grid, ... below the state slots x head pairs: the
+    used slots and the partial chunks of in-forward checkpoints after them
+    (the chunk table's entry at `3 * slots + 2 * batch`; see
+    `ssd_chunk_map`), which the output skips."""
     var slots = Int(p[].slots)
     var nb = Int(p[].batch)
-    var used = _info(p, 3 * slots + nb - 1) + _info(p, 3 * slots + 2 * nb - 1)
+    var used = _info(p, 3 * slots + 2 * nb)
     var n = UInt32(min(used, slots) * Int(p[].head_pairs))
     var g = UInt32(grid_dim.x)
     var c = UInt32(block_idx.x)
@@ -548,7 +552,7 @@ def ssd_state_sm100(
         dt_addr: The softplus dt, fp32 [H, slots, CHUNK].
         cs_addr: The log2 decay cumsum, fp32 [H, slots, CHUNK].
         states_addr: The output, fp32 [slots, H, P, N].
-        info_addr: The chunk table, int32 [3 slots + 2 batch].
+        info_addr: The chunk table, int32, `chunk_table_len` entries.
     """
     var nv = nheads * slots * L
     var params = SsdStateParams(

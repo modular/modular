@@ -215,6 +215,17 @@ struct Table(Movable):
         return max((used * per - Int(block_idx.x) + g - 1) // g, 0)
 
     @always_inline
+    def state_items(self, batch: Int) -> Int:
+        """This workgroup's trips over the state slots' items: the used
+        slots and the partial chunks of in-forward checkpoints after them
+        (the chunk table's entry at `3 * slots + 2 * batch`; see
+        `ssd_chunk_map`)."""
+        var used = Int(self.info.unsafe_offset(3 * self.slots + 2 * batch)[])
+        var per = self.heads // 2 * self.halves
+        var g = Int(grid_dim.x)
+        return max((used * per - Int(block_idx.x) + g - 1) // g, 0)
+
+    @always_inline
     def decode(self, item: Int, start: Int, n: Int) -> Item:
         var pairs = self.heads // 2
         var slot, rest = divmod(item, pairs * self.halves)

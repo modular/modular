@@ -186,9 +186,8 @@ page-boundary cut.
 - **Stamp.** For a prefill forward whose start is a multiple of the written
   leaves' granularity (their least common multiple, which divides the page),
   the branch point and the prompt-end boundary strictly inside it each get a
-  fresh page
-  per leaf, recorded as a pending in-forward rung. With more due than `C`, the
-  prompt end comes first. The pool zeroes the page of an
+  fresh page per leaf, recorded as a pending in-forward rung. With more due
+  than `C`, the prompt end comes first. The pool zeroes the page of an
   `empty_at_page_boundary` leaf and the graph writes the others. A rung that
   finds no free page even after eviction is skipped
   (`rungs_in_forward_skipped`); nothing is preempted.
@@ -198,8 +197,9 @@ page-boundary cut.
   rung. A preempt or cancel frees their pages with the request's lease.
 - **Fallback.** A prefill forward whose start is off that granularity, such
   as a resume from an exact-end tail under GLM-5.3-Flash's `G = 32`, keeps the
-  cut. At `G = 1` (Inkling's conv rings) every start qualifies. The
-  `in_forward_cut_fallbacks` event counts such forwards with a rung due.
+  cut. At `G = 1` (Inkling's conv rings, Nemotron-H's Mamba-2 leaves) every
+  start qualifies. The `in_forward_cut_fallbacks` event counts such forwards
+  with a rung due.
 - **Admission pricing.** Admission prices `1 + C` pages per recurrent leaf
   (the live page and one per slot, which the successor shares). This is
   pricing, not a reservation: overlapped forwards can hold more at once,
@@ -248,6 +248,24 @@ them before it overwrites them. Every op a row runs through (`short_conv_ring`,
 Inkling's fused Q/K-norm + conv prologue and Inkling 2's fused K/V prologue)
 covers decode, prefill, mixed and verify rows in one launch, so a verify
 batch's prompt rows write their checkpoints too.
+
+Nemotron-H declares both Mamba-2 leaves `written` at `G = 1`, `C = 2`, with or
+without a drafter. Each op writes the state after token `t` of a prompt row:
+
+- **Conv**: copies the window ending at `t`.
+- **Serial SSD scan**: scans the row in segments that end at its checkpoints,
+  and stores the state at each segment end like a final state.
+- **Chunked SSD scan, `t` at a chunk end**: stores the state entering chunk
+  `t / 256`.
+- **Chunked SSD scan, `t` inside a chunk**: adds a slot for the partial chunk
+  `[t - t % 256, t)` to its chunk table (state only, no output). It starts from
+  the state entering chunk `t / 256` and advances it over those tokens, exactly
+  as a forward that stops at `t` computes its last chunk.
+- **Mixed verify batches**: the prompt rows write their checkpoints too, so
+  DSpark exports keep them. Decode and verify rows take none.
+
+The checkpoint is bit for bit the final state of a forward cut at `t` on the
+same algorithm, and no output or final state changes.
 
 ### Rung policy
 

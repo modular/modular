@@ -78,13 +78,17 @@ def _distributed_state(
     """Builds one state tensor per leaf from each device's pool.
 
     Each device's pool holds the state of its own Mamba heads, so the pools
-    are sharded on their channel axis. The pool rows of each request are the
-    same on every device, so they take the replicated token placement.
+    are sharded on their channel axis. The pool rows of each request, and the
+    in-forward checkpoint rows and tokens, are the same on every device, so
+    they take the replicated token placement.
     """
     leaves: list[RecurrentLeafInputs[Tensor, Tensor]] = []
     for index in range(len(per_device[0].leaves)):
         pools = [device.leaves[index].pool for device in per_device]
         spec = (None, TP) + (None,) * (pools[0].rank - 2)
+        checkpoint_rows = [
+            device.leaves[index].checkpoint_row_ids for device in per_device
+        ]
         leaves.append(
             RecurrentLeafInputs(
                 pool=cache_tensor(pools, NamedMapping(mapping.mesh, spec)),
@@ -95,9 +99,23 @@ def _distributed_state(
                     ],
                     mapping,
                 ),
+                checkpoint_row_ids=cache_tensor(
+                    [rows for rows in checkpoint_rows if rows is not None],
+                    mapping,
+                )
+                if checkpoint_rows[0] is not None
+                else None,
             )
         )
-    return RecurrentStateInputsPerDevice(leaves=tuple(leaves))
+    tokens = [device.checkpoint_tokens for device in per_device]
+    return RecurrentStateInputsPerDevice(
+        leaves=tuple(leaves),
+        checkpoint_tokens=cache_tensor(
+            [t for t in tokens if t is not None], mapping
+        )
+        if tokens[0] is not None
+        else None,
+    )
 
 
 class NemotronHBlock(Module[..., Tensor]):
@@ -229,6 +247,9 @@ class NemotronHBackbone(Module[..., tuple[Tensor, tuple[Any, ...]]]):
                     ssm_pool=ssm.pool,
                     ssm_rows=ssm.live_row_ids,
                     layer=F.constant(mamba_idx, DType.int64, device=CPU()),
+                    checkpoint_tokens=state.checkpoint_tokens,
+                    conv_checkpoint_rows=conv.checkpoint_row_ids,
+                    ssm_checkpoint_rows=ssm.checkpoint_row_ids,
                 )
                 if layer.capture_replay:
                     assert capture_rows is not None, (

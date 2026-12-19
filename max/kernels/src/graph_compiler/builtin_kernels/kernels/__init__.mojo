@@ -170,6 +170,7 @@ from state_space.gated_group_rmsnorm import (
     gated_group_rmsnorm_cpu,
     gated_group_rmsnorm_gpu,
 )
+from state_space.mamba2_checkpoints import MAX_CHECKPOINTS, Checkpoints
 from state_space.mamba2_replay_fold import mamba2_replay_fold_launch
 from state_space.mamba2_ssd_chunked import (
     mamba2_ssd_chunked_fwd_inplace_gpu,
@@ -7018,8 +7019,213 @@ struct Mamba2SSDChunkScanVarlenFwdInplaceRows[dt_softplus: Bool = True]:
         )
 
 
+@extensibility.register("mamba2_ssd_chunk_scan_varlen_fwd_inplace_checkpoint")
+struct Mamba2SSDChunkScanVarlenFwdInplaceCheckpoint[dt_softplus: Bool = True]:
+    """`mamba2_ssd_chunk_scan_varlen_fwd_inplace` that also writes in-forward
+    checkpoints.
+
+    For each row `b` and slot `c` with `t = checkpoint_tokens[b, c]` not -1,
+    `ssm_pool[checkpoint_rows[layer, b, c]]` gets the state the row would
+    have left had its forward ended after its first `t` tokens, bit for bit,
+    on whichever algorithm the launch takes; outputs and the final state are
+    unchanged (`state_space.mamba2_checkpoints`). Each used `t` must satisfy
+    `0 < t < len`, ascending, with unused slots (-1) last, and a decode row
+    takes none. A launch with a prefill row traps on any other request; one
+    without runs the plain scan, and the layer's
+    `causal_conv1d_varlen_fwd_checkpoint`, which reads the same table, traps
+    on a request there. A checkpoint row must be no row's own slot nor
+    another checkpoint's.
+
+    Tensor shapes:
+        As `mamba2_ssd_chunk_scan_varlen_fwd_inplace`, plus
+        - checkpoint_tokens: (batch, C) int32
+        - checkpoint_rows: (num_layers, batch, C) uint32, read at `layer`
+        - layer: uint32 scalar, the row of `checkpoint_rows`
+    """
+
+    @staticmethod
+    def execute(
+        y: Some[Output & Tensor],
+        x: Some[Input & Fused & LoadAccess & Tensor],
+        dt: Some[Input & Fused & LoadAccess & Tensor],
+        A: Some[Input & Tensor],
+        B: Some[Input & Fused & LoadAccess & Tensor],
+        C: Some[Input & Fused & LoadAccess & Tensor],
+        D: Some[Input & Tensor],
+        dt_bias: Some[Input & Tensor],
+        # The caller owns this pool and the kernel writes it in place.
+        ssm_pool: Some[MutableInput & Tensor],
+        query_start_loc: Some[Input & Tensor],
+        has_initial_state: Some[Input & Tensor],
+        cache_indices: Some[Input & Fused & LoadAccess & Tensor],
+        update_state: Some[Input & Tensor],
+        xbc: Some[Input & Tensor],
+        checkpoint_tokens: Some[Input & Tensor],
+        checkpoint_rows: Some[Input & Tensor],
+        layer: UInt32,
+        ctx: DeviceContext,
+    ) raises:
+        _mamba2_ssd_scan_launch[Self.dt_softplus, MIXED=False, CHECKPOINT=True](
+            y,
+            x,
+            dt,
+            A,
+            B,
+            C,
+            D,
+            dt_bias,
+            ssm_pool,
+            query_start_loc,
+            has_initial_state,
+            cache_indices,
+            update_state,
+            xbc,
+            0,
+            ctx,
+            _mamba2_checkpoints(
+                "mamba2_ssd_chunk_scan_varlen_fwd_inplace_checkpoint",
+                checkpoint_tokens,
+                checkpoint_rows,
+                layer,
+                Int(query_start_loc.shape()[0].value()) - 1,
+            ),
+        )
+
+
+@extensibility.register(
+    "mamba2_ssd_chunk_scan_varlen_fwd_inplace_rows_checkpoint"
+)
+struct Mamba2SSDChunkScanVarlenFwdInplaceRowsCheckpoint[
+    dt_softplus: Bool = True
+]:
+    """`mamba2_ssd_chunk_scan_varlen_fwd_inplace_rows` that also writes
+    in-forward checkpoints, as
+    `mamba2_ssd_chunk_scan_varlen_fwd_inplace_checkpoint` does.
+
+    Only a prefill row (longer than `K + 1` tokens) takes checkpoints, inside
+    its real tokens: `0 < t < len - K`. A verify row takes none.
+
+    Tensor shapes:
+        As `mamba2_ssd_chunk_scan_varlen_fwd_inplace_rows`, plus the
+        checkpoint operands of
+        `mamba2_ssd_chunk_scan_varlen_fwd_inplace_checkpoint`.
+    """
+
+    @staticmethod
+    def execute(
+        y: Some[Output & Tensor],
+        x: Some[Input & Fused & LoadAccess & Tensor],
+        dt: Some[Input & Fused & LoadAccess & Tensor],
+        A: Some[Input & Tensor],
+        B: Some[Input & Fused & LoadAccess & Tensor],
+        C: Some[Input & Fused & LoadAccess & Tensor],
+        D: Some[Input & Tensor],
+        dt_bias: Some[Input & Tensor],
+        # The caller owns this pool and the kernel writes it in place.
+        ssm_pool: Some[MutableInput & Tensor],
+        query_start_loc: Some[Input & Tensor],
+        has_initial_state: Some[Input & Tensor],
+        cache_indices: Some[Input & Fused & LoadAccess & Tensor],
+        update_state: Some[Input & Tensor],
+        xbc: Some[Input & Tensor],
+        verify_width: Some[Input & Tensor],
+        checkpoint_tokens: Some[Input & Tensor],
+        checkpoint_rows: Some[Input & Tensor],
+        layer: UInt32,
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(verify_width), TileTensorable)
+        comptime assert type_of(verify_width).rank == 1
+        comptime assert type_of(verify_width).dtype == DType.int64
+        _mamba2_ssd_scan_launch[Self.dt_softplus, MIXED=True, CHECKPOINT=True](
+            y,
+            x,
+            dt,
+            A,
+            B,
+            C,
+            D,
+            dt_bias,
+            ssm_pool,
+            query_start_loc,
+            has_initial_state,
+            cache_indices,
+            update_state,
+            xbc,
+            Int(verify_width.shape()[0].value()),
+            ctx,
+            _mamba2_checkpoints(
+                "mamba2_ssd_chunk_scan_varlen_fwd_inplace_rows_checkpoint",
+                checkpoint_tokens,
+                checkpoint_rows,
+                layer,
+                Int(query_start_loc.shape()[0].value()) - 1,
+            ),
+        )
+
+
+def _mamba2_checkpoints(
+    op: StaticString,
+    checkpoint_tokens: Some[Input & Tensor],
+    checkpoint_rows: Some[Input & Tensor],
+    layer: UInt32,
+    batch: Int,
+) raises -> Checkpoints:
+    """Checks a Mamba-2 checkpoint launch's operands on the host and returns
+    them (`state_space.mamba2_checkpoints`)."""
+    comptime assert conforms_to(type_of(checkpoint_tokens), TileTensorable)
+    comptime assert conforms_to(type_of(checkpoint_rows), TileTensorable)
+    comptime assert type_of(checkpoint_tokens).rank == 2
+    comptime assert type_of(checkpoint_rows).rank == 3
+    comptime assert type_of(checkpoint_tokens).dtype == .int32
+    comptime assert type_of(checkpoint_rows).dtype == .uint32
+    var tokens_tt = checkpoint_tokens.to_tile_tensor[.int32]()
+    var rows_tt = checkpoint_rows.to_tile_tensor[.uint32]()
+    var slots = Int(checkpoint_tokens.shape()[1].value())
+    var num_layers = Int(checkpoint_rows.shape()[0].value())
+    if (
+        Int(checkpoint_tokens.shape()[0].value()) != batch
+        or Int(checkpoint_rows.shape()[1].value()) != batch
+        or Int(checkpoint_rows.shape()[2].value()) != slots
+    ):
+        raise Error(
+            op,
+            ": checkpoint_tokens must be [",
+            batch,
+            ", C] and checkpoint_rows [num_layers, ",
+            batch,
+            ", C] with the same C",
+        )
+    if slots > MAX_CHECKPOINTS:
+        raise Error(
+            op, ": at most ", MAX_CHECKPOINTS, " checkpoints a row, got ", slots
+        )
+    if Int(layer) < 0 or Int(layer) >= num_layers:
+        raise Error(
+            op, ": layer ", layer, " outside the ", num_layers, " table rows"
+        )
+    if (
+        Int(tokens_tt.layout.stride[1]().value()) != 1
+        or Int(tokens_tt.layout.stride[0]().value()) != slots
+        or Int(rows_tt.layout.stride[2]().value()) != 1
+        or Int(rows_tt.layout.stride[1]().value()) != slots
+        or Int(rows_tt.layout.stride[0]().value()) != batch * slots
+    ):
+        raise Error(op, ": the checkpoint tables must be dense")
+    if slots == 2 and Int(tokens_tt.unsafe_ptr()) % 8 != 0:
+        # A two-slot row's tokens are one 8-byte load (`Checkpoints.pair`).
+        raise Error(op, ": checkpoint_tokens must be 8-byte aligned at C = 2")
+    return Checkpoints(
+        slots,
+        Int(layer),
+        batch,
+        Int(tokens_tt.unsafe_ptr()),
+        Int(rows_tt.unsafe_ptr()),
+    )
+
+
 def _mamba2_ssd_scan_launch[
-    dt_softplus: Bool, MIXED: Bool
+    dt_softplus: Bool, MIXED: Bool, CHECKPOINT: Bool = False
 ](
     y: Some[Output & Tensor],
     x: Some[Input & Fused & LoadAccess & Tensor],
@@ -7037,7 +7243,16 @@ def _mamba2_ssd_scan_launch[
     xbc: Some[Input & Tensor],
     num_draft_tokens: Int,
     ctx: DeviceContext,
+    checkpoints: Checkpoints = Checkpoints.none(),
 ) raises:
+    comptime if not CHECKPOINT:
+        # A table without CHECKPOINT would run the plain kernel and skip
+        # every requested checkpoint without a trap.
+        if checkpoints.slots != 0:
+            raise Error(
+                "_mamba2_ssd_scan_launch: checkpoint tables passed"
+                " without CHECKPOINT"
+            )
     comptime assert conforms_to(type_of(y), TileTensorable)
     comptime assert conforms_to(type_of(A), TileTensorable)
     comptime assert conforms_to(type_of(D), TileTensorable)
@@ -7196,6 +7411,13 @@ def _mamba2_ssd_scan_launch[
 
     @inline(.always)
     def launch[DSTATE: Int]() raises {imm}:
+        comptime if CHECKPOINT and (
+            ctx.target.is_cpu() or ctx.target.is_apple_gpu()
+        ):
+            raise Error(
+                "the Mamba-2 SSD scan writes in-forward checkpoints on NVIDIA"
+                " and AMD GPUs only"
+            )
         comptime if ctx.target.is_cpu():
             comptime for rule_i in range(1 + Int(MIXED)):
                 comptime rule = rule_i == 1
@@ -7365,6 +7587,7 @@ def _mamba2_ssd_scan_launch[
                                     DSTATE,
                                     dt_softplus=dt_softplus,
                                     ROW_RULE=rule,
+                                    CHECKPOINT=CHECKPOINT,
                                 ](
                                     ctx,
                                     total_len,
@@ -7400,10 +7623,19 @@ def _mamba2_ssd_scan_launch[
                                     ),
                                     bc_ld=xbc_ld,
                                     num_draft_tokens=num_draft_tokens,
+                                    checkpoints=checkpoints,
                                 )
                         if not row_rule:
                             return
                         skip_long_rows = True
+            # Decode and verify rows take no checkpoint, and the layer's conv
+            # op traps on such a request, so only a launch whose serial rows
+            # include a prefill row takes the checkpoint kernel.
+            var serial_checkpoints = (
+                CHECKPOINT
+                and not skip_long_rows
+                and total_len > batch * (num_draft_tokens + 1)
+            )
             comptime for mode in range(2):
                 comptime prefill = mode == 1
                 comptime DSTATE_SPLIT = ssd_scan_tile_split(
@@ -7424,58 +7656,74 @@ def _mamba2_ssd_scan_launch[
                     comptime rule = rule_i == 1
                     comptime for skip_i in range(1 + Int(rule)):
                         comptime skip = skip_i == 1
-                        comptime kernel = mamba2_ssd_chunk_scan_varlen_fwd_inplace_gpu_dstate_split[
-                            dtype,
-                            state_dtype,
-                            DSTATE,
-                            DSTATE_SPLIT,
-                            A_tt.LayoutType,
-                            D_tt.LayoutType,
-                            dt_bias_tt.LayoutType,
-                            y_tt.LayoutType,
-                            ssm_pool_tt.LayoutType,
-                            query_start_loc_tt.LayoutType,
-                            has_initial_state_tt.LayoutType,
-                            update_state_tt.LayoutType,
-                            y_tt.Engine,
-                            type_of(x_fn),
-                            type_of(dt_fn),
-                            type_of(b_fn),
-                            type_of(c_fn),
-                            type_of(slot_fn),
-                            dt_softplus,
-                            prefill,
-                            CH_PER_THREAD=CH_PER_THREAD,
-                            ROW_RULE=rule,
-                            SKIP_LONG_ROWS=skip,
-                        ]
-                        if (
-                            has_prefill == prefill
-                            and rule == row_rule
-                            and skip == skip_long_rows
+                        comptime for ck_i in range(
+                            1 + Int(CHECKPOINT and not skip)
                         ):
-                            ctx.enqueue_function[kernel](
-                                Int32(ngroups),
-                                Int32(num_draft_tokens),
-                                A_tt,
-                                D_tt,
-                                dt_bias_tt,
-                                y_tt,
-                                ssm_pool_tt,
-                                query_start_loc_tt,
-                                has_initial_state_tt,
-                                update_state_tt,
-                                execution_config=pdl_launch_config(
-                                    grid_dim=(
-                                        ceildiv(head_dim, CH_PER_BLOCK),
-                                        nheads,
-                                        batch,
+                            comptime ck = ck_i == 1
+                            comptime kernel = mamba2_ssd_chunk_scan_varlen_fwd_inplace_gpu_dstate_split[
+                                dtype,
+                                state_dtype,
+                                DSTATE,
+                                DSTATE_SPLIT,
+                                A_tt.LayoutType,
+                                D_tt.LayoutType,
+                                dt_bias_tt.LayoutType,
+                                y_tt.LayoutType,
+                                ssm_pool_tt.LayoutType,
+                                query_start_loc_tt.LayoutType,
+                                has_initial_state_tt.LayoutType,
+                                update_state_tt.LayoutType,
+                                y_tt.Engine,
+                                type_of(x_fn),
+                                type_of(dt_fn),
+                                type_of(b_fn),
+                                type_of(c_fn),
+                                type_of(slot_fn),
+                                dt_softplus,
+                                prefill,
+                                CH_PER_THREAD=CH_PER_THREAD,
+                                ROW_RULE=rule,
+                                SKIP_LONG_ROWS=skip,
+                                CHECKPOINT=ck,
+                            ]
+                            if (
+                                has_prefill == prefill
+                                and rule == row_rule
+                                and skip == skip_long_rows
+                                and ck == serial_checkpoints
+                            ):
+                                ctx.enqueue_function[kernel](
+                                    Int32(ngroups),
+                                    Int32(num_draft_tokens),
+                                    A_tt,
+                                    D_tt,
+                                    dt_bias_tt,
+                                    y_tt,
+                                    ssm_pool_tt,
+                                    query_start_loc_tt,
+                                    has_initial_state_tt,
+                                    update_state_tt,
+                                    Int32(checkpoints.slots),
+                                    Int32(checkpoints.layer),
+                                    Int64(checkpoints.tokens_addr),
+                                    Int64(checkpoints.rows_addr),
+                                    execution_config=pdl_launch_config(
+                                        grid_dim=(
+                                            ceildiv(head_dim, CH_PER_BLOCK),
+                                            nheads,
+                                            batch,
+                                        ),
+                                        block_dim=(DSTATE_SPLIT, ROWS, 1),
+                                        pdl_level=PDLLevel.ON,
                                     ),
-                                    block_dim=(DSTATE_SPLIT, ROWS, 1),
-                                    pdl_level=PDLLevel.ON,
-                                ),
-                                host_args=(x_fn, dt_fn, b_fn, c_fn, slot_fn),
-                            )
+                                    host_args=(
+                                        x_fn,
+                                        dt_fn,
+                                        b_fn,
+                                        c_fn,
+                                        slot_fn,
+                                    ),
+                                )
 
     var dstate = Int(B.shape()[2].value())
     match dstate:
@@ -7932,11 +8180,146 @@ struct CausalConv1DVarlenFwdRows[
         )
 
 
+@extensibility.register("causal_conv1d_varlen_fwd_checkpoint")
+struct CausalConv1DVarlenFwdCheckpoint[
+    activation: StaticString,
+    channels_last: Bool = False,
+    use_residual: Bool = False,
+]:
+    """`causal_conv1d_varlen_fwd` that also writes in-forward checkpoints.
+
+    For each row `b` and slot `c` with `t = checkpoint_tokens[b, c]` not -1,
+    `conv_states[checkpoint_rows[layer, b, c]]` gets the window the row would
+    have left had its forward ended after its first `t` tokens
+    (`state_space.mamba2_checkpoints`). Each used `t` must satisfy
+    `0 < t < len`, ascending, with unused slots (-1) last, and a decode row
+    takes none; the launch traps on any other request. A checkpoint row must
+    be no row's own slot nor another checkpoint's.
+
+    Tensor Shapes:
+        As `causal_conv1d_varlen_fwd`, plus
+        - checkpoint_tokens: (batch, C) int32
+        - checkpoint_rows: (num_layers, batch, C) uint32, read at `layer`
+        - layer: uint32 scalar, the row of `checkpoint_rows`
+    """
+
+    @staticmethod
+    def execute(
+        output: Some[Output & Tensor],
+        x: Some[Input & Fused & LoadAccess & Tensor],
+        weight: Some[Input & Tensor],
+        bias: Some[Input & Tensor],
+        # The caller owns this pool and the kernel writes it in place.
+        conv_states: Some[MutableInput & Tensor],
+        query_start_loc: Some[Input & Tensor],
+        cache_indices: Some[Input & Fused & LoadAccess & Tensor],
+        has_initial_state: Some[Input & Tensor],
+        update_state: Some[Input & Tensor],
+        checkpoint_tokens: Some[Input & Tensor],
+        checkpoint_rows: Some[Input & Tensor],
+        layer: UInt32,
+        ctx: DeviceContext,
+    ) raises:
+        _causal_conv1d_varlen_fwd_launch[
+            Self.activation,
+            Self.channels_last,
+            Self.use_residual,
+            MIXED=False,
+            CHECKPOINT=True,
+        ](
+            output,
+            x,
+            weight,
+            bias,
+            conv_states,
+            query_start_loc,
+            cache_indices,
+            has_initial_state,
+            update_state,
+            0,
+            ctx,
+            _mamba2_checkpoints(
+                "causal_conv1d_varlen_fwd_checkpoint",
+                checkpoint_tokens,
+                checkpoint_rows,
+                layer,
+                Int(query_start_loc.shape()[0].value()) - 1,
+            ),
+        )
+
+
+@extensibility.register("causal_conv1d_varlen_fwd_rows_checkpoint")
+struct CausalConv1DVarlenFwdRowsCheckpoint[
+    activation: StaticString,
+    channels_last: Bool = False,
+    use_residual: Bool = False,
+]:
+    """`causal_conv1d_varlen_fwd_rows` that also writes in-forward
+    checkpoints, as `causal_conv1d_varlen_fwd_checkpoint` does.
+
+    Only a prefill row (longer than `K + 1` tokens) takes checkpoints, inside
+    its real tokens: `0 < t < len - K`. A verify row takes none.
+
+    Tensor Shapes:
+        As `causal_conv1d_varlen_fwd_rows`, plus the checkpoint operands of
+        `causal_conv1d_varlen_fwd_checkpoint`.
+    """
+
+    @staticmethod
+    def execute(
+        output: Some[Output & Tensor],
+        x: Some[Input & Fused & LoadAccess & Tensor],
+        weight: Some[Input & Tensor],
+        bias: Some[Input & Tensor],
+        # The caller owns this pool and the kernel writes it in place.
+        conv_states: Some[MutableInput & Tensor],
+        query_start_loc: Some[Input & Tensor],
+        cache_indices: Some[Input & Fused & LoadAccess & Tensor],
+        has_initial_state: Some[Input & Tensor],
+        update_state: Some[Input & Tensor],
+        verify_width: Some[Input & Tensor],
+        checkpoint_tokens: Some[Input & Tensor],
+        checkpoint_rows: Some[Input & Tensor],
+        layer: UInt32,
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(verify_width), TileTensorable)
+        comptime assert type_of(verify_width).rank == 1
+        comptime assert type_of(verify_width).dtype == DType.int64
+        _causal_conv1d_varlen_fwd_launch[
+            Self.activation,
+            Self.channels_last,
+            Self.use_residual,
+            MIXED=True,
+            CHECKPOINT=True,
+        ](
+            output,
+            x,
+            weight,
+            bias,
+            conv_states,
+            query_start_loc,
+            cache_indices,
+            has_initial_state,
+            update_state,
+            Int(verify_width.shape()[0].value()),
+            ctx,
+            _mamba2_checkpoints(
+                "causal_conv1d_varlen_fwd_rows_checkpoint",
+                checkpoint_tokens,
+                checkpoint_rows,
+                layer,
+                Int(query_start_loc.shape()[0].value()) - 1,
+            ),
+        )
+
+
 def _causal_conv1d_varlen_fwd_launch[
     activation: StaticString,
     channels_last: Bool,
     use_residual: Bool,
     MIXED: Bool,
+    CHECKPOINT: Bool = False,
 ](
     output: Some[Output & Tensor],
     x: Some[Input & Fused & LoadAccess & Tensor],
@@ -7949,7 +8332,16 @@ def _causal_conv1d_varlen_fwd_launch[
     update_state: Some[Input & Tensor],
     num_draft_tokens: Int,
     ctx: DeviceContext,
+    checkpoints: Checkpoints = Checkpoints.none(),
 ) raises:
+    comptime if not CHECKPOINT:
+        # A table without CHECKPOINT would run the plain kernel and skip
+        # every requested checkpoint without a trap.
+        if checkpoints.slots != 0:
+            raise Error(
+                "_causal_conv1d_varlen_fwd_launch: checkpoint tables passed"
+                " without CHECKPOINT"
+            )
     comptime assert conforms_to(type_of(output), TileTensorable)
     comptime assert conforms_to(type_of(weight), TileTensorable)
     comptime assert conforms_to(type_of(bias), TileTensorable)
@@ -8049,6 +8441,13 @@ def _causal_conv1d_varlen_fwd_launch[
                 ](Coord(b))
             )
 
+    comptime if CHECKPOINT and (
+        ctx.target.is_cpu() or ctx.target.is_apple_gpu()
+    ):
+        raise Error(
+            "causal_conv1d_varlen_fwd writes in-forward checkpoints on NVIDIA"
+            " and AMD GPUs only"
+        )
     comptime if ctx.target.is_cpu():
         comptime for rule_i in range(1 + Int(MIXED)):
             comptime rule = rule_i == 1
@@ -8087,6 +8486,7 @@ def _causal_conv1d_varlen_fwd_launch[
                         use_residual,
                         channels_last,
                         ROW_RULE=rule,
+                        CHECKPOINT=CHECKPOINT,
                     ](
                         weight_tt,
                         bias_tt,
@@ -8102,6 +8502,7 @@ def _causal_conv1d_varlen_fwd_launch[
                         ctx,
                         x_vector_loads=False,
                         num_draft_tokens=num_draft_tokens,
+                        checkpoints=checkpoints,
                     )
 
         match Int(weight.shape()[1].value()):
