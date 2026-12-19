@@ -90,12 +90,12 @@ _EXTRA_CONSTRAINTS = {
     "test_mixed_gemv_store_epilogue.mojo": ["//:b200_gpu"],
     "test_gemv_tma.mojo": select({
         "//:h100_gpu": ["//:h100_gpu"],
-        "//:b200_gpu": ["//:b200_gpu"],
+        "//:sm10x_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     "test_grouped_matmul.mojo": select({
         "//:h100_gpu": ["//:h100_gpu"],
-        "//:b200_gpu": ["//:b200_gpu"],
+        "//:sm10x_gpu": [],
         "//:amd_gpu": ["//:amd_gpu"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
@@ -272,18 +272,18 @@ _EXTRA_CONSTRAINTS = {
     "test_naive_blockwise_fp8_matmul.mojo": select({
         "//:mi355_gpu": ["//:mi355_gpu"],
         "//:h100_gpu": ["//:h100_gpu"],
-        "//:b200_gpu": ["//:b200_gpu"],
+        "//:sm10x_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     "test_batched_matmul_dynamic_scaled_fp8_naive.mojo": select({
         "//:mi355_gpu": ["//:mi355_gpu"],
         "//:h100_gpu": ["//:h100_gpu"],
-        "//:b200_gpu": ["//:b200_gpu"],
+        "//:sm10x_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     "test_cublaslt_scaled_mxfp8_matmul.mojo": ["//:b200_gpu"],
     "test_cublaslt_scaled_nvfp4_matmul.mojo": select({
-        "//:b200_gpu": ["//:b200_gpu"],
+        "//:sm10x_gpu": [],
         "//:gb10_gpu": ["//:gb10_gpu"],
         "//:rtx5090_gpu": ["//:rtx5090_gpu"],
         "//conditions:default": ["@platforms//:incompatible"],
@@ -651,7 +651,7 @@ _GPU_MEMORY = {
         target_compatible_with = select({
             "//:mi355_gpu": ["//:mi355_gpu"],
             "//:h100_gpu": ["//:h100_gpu"],
-            "//:b200_gpu": ["//:b200_gpu"],
+            "//:sm10x_gpu": [],
             "//conditions:default": ["@platforms//:incompatible"],
         }),
         deps = [
