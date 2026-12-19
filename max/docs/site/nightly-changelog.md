@@ -159,6 +159,44 @@ This version is still a work in progress.
   keeps the inner layout's nesting, so its result type changes for existing
   callers. `Layout.get[i]()` returns one mode as a layout of its own.
 
+- `dump_kernel()` now takes the path to dump to, and three `-D` defines choose
+  what it dumps. `DUMP_ACCEL=TRUE` turns on each `dump_kernel()` call, and
+  `DUMP_ACCEL=ALL` also dumps each kernel a `DeviceContext` launches, once per
+  process. `DUMP_ACCEL_FORMS` lists the forms to dump: `asm` for the assembly
+  (SASS on NVIDIA GPUs, AMDGCN on AMD GPUs), `vendor_ir` for the vendor IR (PTX
+  on NVIDIA GPUs, AIR on Apple GPUs) and `llvm` for the optimized LLVM IR. A
+  target skips a form it doesn't have. `DUMP_ACCEL_PATH` is where launched
+  kernels and `dump_kernel()` calls without a path go. It needs a `%`, which is
+  replaced with the kernel's name and a short hash, so each kernel gets its own
+  files. A kernel compiled with options other than its target's defaults also
+  gets a hash of the options. Without a path, each kernel prints after a line
+  that names it. A `dump_kernel()` call dumps every form it can before it raises
+  for one that failed. A launch that can't dump reports why on stderr and still
+  runs. Without a define the call compiles to nothing, so it can stay in code
+  that runs on every target:
+
+  ```mojo
+  # Before:
+  dump_kernel[kernel, asm=True]()
+
+  # After, built with -D DUMP_ACCEL=TRUE -D DUMP_ACCEL_FORMS=asm:
+  dump_kernel[kernel]("./kernel")  # Writes ./kernel.s on an AMD GPU.
+  ```
+
+  The `asm`, `llvm`, `_sass` and `_ptxas_info_verbose` parameters of
+  `dump_kernel()` are removed, along with the `DUMP_GPU_ASM`, `DUMP_GPU_LLVM`
+  and `DUMP_GPU_SASS` defines. `asm` now means the machine assembly on every
+  target, so the old forms map to new ones by target:
+
+  | Old                                  | NVIDIA GPUs       | AMD GPUs   | Apple GPUs  |
+  |--------------------------------------|-------------------|------------|-------------|
+  | `asm` parameter, `DUMP_GPU_ASM`      | `vendor_ir` (PTX) | `asm`      | `vendor_ir` |
+  | `llvm` parameter, `DUMP_GPU_LLVM`    | `llvm`            | `llvm`     | `llvm`      |
+  | `_sass` parameter, `DUMP_GPU_SASS`   | `asm` (SASS)      | Not needed | Not needed  |
+  | `_ptxas_info_verbose` parameter      | `cuda.ptxas_info` | Not needed | Not needed  |
+
+  Apple GPUs have no `asm` form, so they skip it.
+
 ## Tools
 
 ## Fixes

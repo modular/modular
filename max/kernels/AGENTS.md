@@ -254,6 +254,34 @@ bd --vscode //max/kernels/benchmarks:gpu/linalg/bench_matmul
 - Enable assertions with `--enable_assertions`
 - Use `--test_output=streamed` for immediate test output
 
+### Dumping compiled kernels
+
+Three `-D` defines dump a kernel's compiled forms, such as its assembly. Read
+them before you claim that a change alters codegen.
+
+- `DUMP_ACCEL`: `TRUE` turns on each `dump_kernel[kernel](path)` call, and
+  `ALL` also dumps each kernel a `DeviceContext` launches.
+- `DUMP_ACCEL_FORMS`: a comma list of forms to dump. Besides the shared `asm`,
+  `vendor_ir` and `llvm`, check the target's plugin for the forms it adds.
+- `DUMP_ACCEL_PATH`: where to write the dumps. It needs a `%`, which becomes
+  the kernel's name and a short hash, plus a hash of the compile and link
+  options when they are not the target's defaults. Without a path, each kernel
+  prints to stdout.
+
+To dump every kernel a test launches, with no source edit:
+
+```bash
+./bazelw test //max/kernels/test/gpu/basics:test_add_constant.mojo.test \
+  --mojocopt=-D --mojocopt=DUMP_ACCEL=ALL \
+  --mojocopt=-D --mojocopt=DUMP_ACCEL_FORMS=asm \
+  --test_output=all --nocache_test_results
+```
+
+To dump one kernel, call `dump_kernel[kernel]("./dumps/%")` from `max.gpu.host`
+before its launch. Do not commit a `dump_kernel` call unless you are told to.
+From Python, `InferenceSession._dump_accel(forms, path)` dumps each kernel a
+session's models launch.
+
 ## Performance Optimization
 
 ### Auto-tuning

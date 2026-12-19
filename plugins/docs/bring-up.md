@@ -637,6 +637,46 @@ Generic code reads `DeviceContext.ContextExecutionConfigType`
 config isn't grid/block shaped. Otherwise it's a `GPUExecutionConfiguration`
 with the cluster and launch-attribute support that your config has.
 
+## Kernel dumps
+
+The `DUMP_ACCEL` defines dump the compiled forms of a kernel
+(`max/mojo/max/gpu/host/_dump.mojo`). The core names three shared forms,
+`asm`, `vendor_ir` and `llvm`, and asks your MAX hooks which forms your target
+has and how to write them:
+
+- `dump_form_names`: the forms your target has, as a comma-separated list. It
+  names the shared forms your target has, and your own forms as
+  `<plugin>.<name>`, where `<plugin>` is the `name` of your `MaxPlugin`. The
+  default is `asm,llvm`.
+- `dump_form[func, form=...]`: writes one form from that list to
+  `<stem>.<extension>`, or prints it when there is no stem. The default
+  writes `asm` as the assembly the compiler emits (`.s`) and `llvm` as the
+  optimized LLVM IR (`.ll`).
+
+Keep the defaults when they fit your target, as OpenCL does. Override both
+members when your target has another form, or when its assembly needs a vendor
+tool; `CudaMaxPluginHooks` (`max/mojo/max/_plugin/cuda/__init__.mojo`) does
+both. The helpers in `max/mojo/max/_plugin/_dumper.mojo` write a file and dump
+LLVM IR. End `dump_form` with
+`comptime assert form == "<last form>", _no_dump_code(form)`, so that a form
+you list without code fails the build.
+
+List only the forms your target can always dump. A build that selects a form
+you don't list skips it, which lets one set of defines serve every target. A
+listed form that fails to compile fails that build instead. Remove `asm` from
+the list if your compiler can't emit assembly.
+
+`func` is `FunctionWrapper.wrap[kernel]`, the function a launch compiles, so
+a dump includes your entry wrapper.
+
+A plugin that sets `_handles_closure_kernels` compiles closure kernels in its
+own `compile_closure_fn`. Those kernels don't dump under `DUMP_ACCEL=ALL`,
+because the launch dump runs only where `DeviceFunction` compiles a kernel.
+
+To verify, copy `plugins/opencl/max/test/test_opencl_kernel_dumper.mojo`. It
+needs no device: it calls `dump_form` for each listed form and checks a marker
+in each file.
+
 ## Registration overlays
 
 > [!NOTE]
