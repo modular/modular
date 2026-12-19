@@ -878,6 +878,34 @@ def verify_step_prefill_budget(
     return budget
 
 
+def _whole_page_prefill_tokens(prefill_tokens: int, page_size: int) -> int:
+    """Returns the prefill tokens of a step rounded down to whole KV pages.
+
+    The serving engine starts each prefill chunk where the last one ended,
+    so chunks of whole pages start every chunk on a page.
+
+    Raises:
+        ArtifactError: If the tokens are less than one page.
+    """
+    rounded = prefill_tokens // page_size * page_size
+    if rounded == 0:
+        raise ArtifactError(
+            "the architecture sets prefill_chunks_start_on_pages, so a step"
+            f" must take at least one {page_size}-token KV page of prefill"
+            f" tokens, not {prefill_tokens}. Raise --prefill-token-budget or"
+            f" --max-batch-input-tokens to at least {page_size}"
+        )
+    logger.warning(
+        "Rounding the prefill token budget from %d down to %d, a whole"
+        " number of %d-token KV pages, since the architecture starts every"
+        " prefill chunk on a page",
+        prefill_tokens,
+        rounded,
+        page_size,
+    )
+    return rounded
+
+
 def pipeline_engine_config(
     pipeline_config: PipelineConfig,
     memory_plan: MemoryPlan,
@@ -892,6 +920,7 @@ def pipeline_engine_config(
     pipeline_partition: Sequence[int] | None = None,
     step_limits: StepLimits | None = None,
     label_scores: bool = False,
+    prefill_chunks_start_on_pages: bool = False,
 ) -> EngineConfig:
     """Returns the settings a pipeline is built with, for its artifact.
 
@@ -934,6 +963,10 @@ def pipeline_engine_config(
             step. A graph with step limits captures nothing.
         label_scores: Whether the pipeline's sampler role scores labels
             (:func:`scores_labels`) instead of sampling tokens.
+        prefill_chunks_start_on_pages: Whether the architecture starts
+            every prefill chunk on a KV page. The prefill tokens a step
+            takes are then rounded down to whole pages and recorded as the
+            budget.
 
     Returns:
         The artifact's ``engine_config`` component.
@@ -968,6 +1001,13 @@ def pipeline_engine_config(
     prefill_tokens = (
         capacity if prefill_token_budget is None else prefill_token_budget
     )
+    if prefill_chunks_start_on_pages:
+        page_size = pipeline_config.model.kv_cache.kv_cache_page_size
+        if prefill_tokens % page_size:
+            prefill_tokens = _whole_page_prefill_tokens(
+                prefill_tokens, page_size
+            )
+            prefill_token_budget = prefill_tokens
     return EngineConfig(
         max_batch_size=max_batch_size,
         max_length=max_length,
@@ -2333,6 +2373,10 @@ def _assemble(
         if last.pipeline_model is None
         else last.pipeline_model.step_limits,
         label_scores=last.label_scores,
+        prefill_chunks_start_on_pages=any(
+            build.arch is not None and build.arch.prefill_chunks_start_on_pages
+            for build in builds
+        ),
     )
     return model_artifact(
         graphs,

@@ -1480,6 +1480,137 @@ def test_a_speculative_expert_parallel_export_leaves_room_for_verify_rows() -> (
         verify_step_prefill_budget(64, 8, 7)
 
 
+def _config_with_capacity(capacity: int) -> PipelineConfig:
+    config = _pipeline_config(sampling=SamplingConfig.model_construct())
+    return config.model_copy(
+        update={
+            "runtime": config.runtime.model_copy(
+                update={"max_batch_input_tokens": capacity}
+            )
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("budget", "capacity", "recorded"),
+    [
+        (1000, 2048, 896),
+        (None, 2000, 1920),
+        (256, 2048, 256),
+        (None, 2048, None),
+    ],
+)
+def test_a_paged_prefill_chunk_is_rounded_to_whole_pages(
+    budget: int | None,
+    capacity: int,
+    recorded: int | None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A chunk off the 128-token pages is rounded down, and a whole one kept."""
+    engine = pipeline_engine_config(
+        _config_with_capacity(capacity),
+        _PLAN,
+        prefill_token_budget=budget,
+        prefill_capture_tokens=8192,
+        prefill_chunks_start_on_pages=True,
+    )
+    assert engine.prefill_token_budget == recorded
+    assert engine.max_batch_input_tokens == capacity
+    assert engine.capture.prefill_max_tokens == engine.prefill_tokens
+    rounded = f"from {budget or capacity} down to {recorded}"
+    assert (rounded in caplog.text) == (recorded != budget)
+
+
+def test_a_paged_verify_step_budget_is_rounded_to_whole_pages() -> None:
+    speculative = SpeculativeConfig.model_construct(
+        speculative_method="dflash2",
+        verify_widths=3,
+        num_speculative_tokens_per_batch_size=None,
+        adaptive_speculative_min_batch_size=1,
+        num_speculative_tokens_mixed_batch=None,
+    )
+    config = _pipeline_config(
+        sampling=SamplingConfig.model_construct(), speculative=speculative
+    )
+    plan = replace(_PLAN, planned_max_batch_size=4)
+    assert pipeline_engine_config(config, plan).prefill_token_budget == 2032
+    paged = pipeline_engine_config(
+        config, plan, prefill_chunks_start_on_pages=True
+    )
+    assert paged.prefill_token_budget == 1920
+
+
+def test_a_paged_prefill_chunk_under_one_page_is_refused() -> None:
+    with pytest.raises(
+        ArtifactError,
+        match="at least one 128-token KV page of prefill tokens, not 64",
+    ):
+        pipeline_engine_config(
+            _config_with_capacity(2048),
+            _PLAN,
+            prefill_token_budget=64,
+            prefill_chunks_start_on_pages=True,
+        )
+
+
+def test_an_unpaged_prefill_chunk_is_recorded_as_given() -> None:
+    assert (
+        pipeline_engine_config(
+            _config_with_capacity(2048), _PLAN, prefill_token_budget=1000
+        ).prefill_token_budget
+        == 1000
+    )
+    unbudgeted = pipeline_engine_config(_config_with_capacity(2000), _PLAN)
+    assert unbudgeted.prefill_token_budget is None
+
+
+@pytest.mark.parametrize("paged_stage", [None, 0, 1])
+def test_any_paged_stage_rounds_the_prefill_chunk(
+    monkeypatch: pytest.MonkeyPatch, paged_stage: int | None
+) -> None:
+    """The engine config learns the flag from every build's architecture."""
+    paged = replace(llama_arch, prefill_chunks_start_on_pages=True)
+    config = SimpleNamespace(
+        model=SimpleNamespace(
+            huggingface_model_repo=None, prefill_context_parallel=False
+        )
+    )
+    builds: Any = [
+        SimpleNamespace(
+            arch=paged if stage == paged_stage else llama_arch,
+            checkpoint_arch=None,
+            config=config,
+            memory_plan=_PLAN,
+            graphs=SimpleNamespace(roles={}),
+            kv_cache=None,
+            dims=None,
+            naming={},
+            verify_facts=None,
+            pipeline_model=None,
+            label_scores=False,
+        )
+        for stage in range(2)
+    ]
+
+    class _Recorded(Exception):
+        pass
+
+    def record(
+        *_: object, prefill_chunks_start_on_pages: bool, **__: object
+    ) -> None:
+        raise _Recorded(prefill_chunks_start_on_pages)
+
+    monkeypatch.setattr(export_module, "pipeline_engine_config", record)
+    with pytest.raises(_Recorded) as recorded:
+        export_module._assemble(
+            builds,
+            Path("format_spec.json"),
+            prefill_token_budget=None,
+            prefill_capture_tokens=0,
+        )
+    assert recorded.value.args == (paged_stage is not None,)
+
+
 def _plan(n_devices: int) -> MemoryPlan:
     return MemoryPlan(
         planned_max_batch_size=8,
