@@ -23,6 +23,7 @@ from extensibility import (
     TileTensorable,
 )
 
+from std.math import ceildiv
 from std.utils import StaticTuple
 
 from max.gpu.host import DeviceContext
@@ -35,6 +36,7 @@ from ..glm53.layer_common import (
     U8Ptr,
     U32Ptr,
     allreduce_end,
+    core_barrier,
     enqueue_layer,
     gemm_fp16_stage,
     gemm_mxfp8_stage,
@@ -135,6 +137,7 @@ from .hc_site import (
     HC_DECODE_MAX_ROWS,
     HcSiteScratch,
     HcsPrefetch,
+    hc_once_for,
     hcs_prefetch_begin,
     hcs_prefetch_wait,
     WF_DENSE_MX8,
@@ -183,7 +186,9 @@ from .moe_layer import (
     moe_shared_prefetch_wait,
     prefetch_shared_gate_up_begin,
     prefetch_shared_gate_up_wait,
+    QWEN4_EXP_MOE_MAX_ROWS,
     qwen4_exp_moe_max_rows,
+    qwen4_exp_write_row_ids,
 )
 from .moe_prefill import (
     MOE_PREFILL_MEGA_BIT,
@@ -229,6 +234,12 @@ comptime PREFILL_HC_PIPE: Int = 1
 """Bit of the `hca_flags` kernel int that the PREFILL kernels read (the decode
 kernel's bits are `HCA_RESIDENT_VALID` / `HCA_PREFETCH_NEXT`; prefill ignored
 the int)."""
+comptime _P_A: Int = 1
+comptime _P_MIX: Int = 2
+comptime _P_TAIL: Int = 4
+comptime _P_ALL: Int = 7
+"""Parts of `_gdn_decode_group`: site A's read, the mixer through site A's
+write, and site B's read, the MoE and site B's write."""
 comptime _NINT_DECODE: Int = _NINT + 2
 """The decode kernel's ints: the prefill kernels' plus the two pool bases."""
 
@@ -266,6 +277,11 @@ struct GdnDecodeScratch:
     var moe_out: Int
     var router_idx: Int
     var hc_b: Int
+    var row_ids: Int
+    var xa_all: Int
+    var inject_a_all: Int
+    var xb_all: Int
+    var inject_b_all: Int
 
     def __init__(
         out self,
@@ -282,6 +298,7 @@ struct GdnDecodeScratch:
         nv: Int,
         shared_mxfp6: Bool = False,
         moe_impl1: Bool = False,
+        all_rows: Int = 0,
     ):
         self.hc_a = MoeLayerScratch(
             rows_cap,
@@ -303,13 +320,22 @@ struct GdnDecodeScratch:
         # gated norm.
         self.core = s.take(rows_cap * value_dim, 4)
         self.attn_out = s.take(rows_cap * hidden, 2)
-        self.mid_hs = s.take(rows_cap * hc * hidden, 2)
-        self.moe_out = s.take(rows_cap * hidden, 2)
-        self.router_idx = s.take(rows_cap * top_k, 4)
+        # With `all_rows`, the regions the HC sites read and write over every
+        # row of the launch are sized for all of them.
+        var site_rows = max(all_rows, rows_cap)
+        self.mid_hs = s.take(site_rows * hc * hidden, 2)
+        self.moe_out = s.take(site_rows * hidden, 2)
+        self.router_idx = s.take(site_rows * top_k, 4)
         self.hc_b = s.bytes
-        self.total = HcSiteScratch(
-            self.hc_b, rows_cap, hidden, hc, lowrank
-        ).total
+        s.bytes = HcSiteScratch(self.hc_b, rows_cap, hidden, hc, lowrank).total
+        # A row group past the first reads its sequence rows from here.
+        self.row_ids = s.take(rows_cap + 1, 4)
+        var extra = site_rows if all_rows > rows_cap else 0
+        self.xa_all = s.take(extra * hidden, 2)
+        self.inject_a_all = s.take(extra * hc, 2)
+        self.xb_all = s.take(extra * hidden, 2)
+        self.inject_b_all = s.take(extra * hc, 2)
+        self.total = s.bytes
 
 
 @always_inline
@@ -471,8 +497,8 @@ def _prefill_b_scratch_bytes(
 # Decode.
 
 
-@inline(.never)
-def qwen4_exp_gdn_layer_kernel[
+@always_inline
+def _gdn_decode_group[
     num_cores: Int,
     TOP_K: Int,
     hc_eps: Float32,
@@ -481,6 +507,7 @@ def qwen4_exp_gdn_layer_kernel[
     moe_impl: Int = 0,
     w_e: Int = FFN_W_MXFP6,
     lwf: Int = 0,
+    hc_once: Bool = False,
 ](
     out_hs: F16Ptr,
     hs: F16Ptr,
@@ -534,9 +561,14 @@ def qwen4_exp_gdn_layer_kernel[
     data: U8Ptr,
     tcm: U8Ptr,
     signals: U32Ptr,
+    first: Bool,
+    last: Bool,
+    part: Int,
+    row0: Int,
 ):
-    """Decode entry point (`tokens == batch`); see the module docstring. Every
-    barrier is at this level, reached by every thread of every core."""
+    """One row group of the decode kernel; `part` masks `_P_A`, `_P_MIX` and
+    `_P_TAIL`. With `hc_once` they are three calls: the sites over all rows,
+    the mixer per group. Every barrier is at this level."""
     comptime MR = qwen4_exp_moe_max_rows[TOP_K]
     comptime dense_mx = (lwf & WF_DENSE_MX8) != 0
     comptime shared_mx8 = (lwf & WF_SHARED_MX8) != 0
@@ -563,24 +595,37 @@ def qwen4_exp_gdn_layer_kernel[
         nv,
         moe_impl == 1 or shared_mx8,
         moe_impl == 1,
+        QWEN4_EXP_MOE_MAX_ROWS if hc_once else 0,
     )
     var sa = HcSiteScratch(sc.hc_a, MR, hidden, hc, lowrank)
     var sb = HcSiteScratch(sc.hc_b, MR, hidden, hc, lowrank)
-    var x_a = region[Float16](arena, sa.x)
-    var inject_a = region[Float16](arena, sa.inject)
-    var x_b = region[Float16](arena, sb.x)
-    var inject_b = region[Float16](arena, sb.inject)
+    var x_a = region[Float16](
+        arena, sc.xa_all if hc_once else sa.x
+    ).unsafe_offset(row0 * hidden)
+    var inject_a = region[Float16](
+        arena, sc.inject_a_all if hc_once else sa.inject
+    ).unsafe_offset(row0 * hc)
+    var x_b = region[Float16](arena, sc.xb_all if hc_once else sb.x)
+    var inject_b = region[Float16](
+        arena, sc.inject_b_all if hc_once else sb.inject
+    )
     var qkv = region[Float16](arena, sc.qkv)
     var z = region[Float16](arena, sc.z)
     var a = region[Float16](arena, sc.a)
     var b = region[Float16](arena, sc.b)
     var core32 = region[Float32](arena, sc.core)
     var attn_out = region[Float16](arena, sc.attn_out)
-    var mid_hs = region[Float16](arena, sc.mid_hs)
+    var mid_hs = region[Float16](arena, sc.mid_hs).unsafe_offset(
+        row0 * hc * hidden
+    )
     var moe_out = region[Float16](arena, sc.moe_out)
     var router_idx = region[Int32](arena, sc.router_idx)
-    glm53_stamp_open(arena.unsafe_offset(sc.total))
-    prefetch_code_first()
+    var do_a = (part & _P_A) != 0
+    var do_mix = (part & _P_MIX) != 0
+    if first and do_a:
+        glm53_stamp_open(arena.unsafe_offset(sc.total))
+    if do_a:
+        prefetch_code_first()
     # G2: the T4 core's state, conv taps and windows, `dt_bias` and `A_log` do
     # not depend on the projections: the DMA thread starts them now into
     # `HCB_DOWN_SLOT` (unused by the MXFP8 kernel) and `_stage_load_cols2`...
@@ -589,270 +634,296 @@ def qwen4_exp_gdn_layer_kernel[
             decode_core2_resident_bytes[_HEAD_DIM, _HEAD_DIM](8, 5, 6)
             <= HCB_DOWN_SLOT_BYTES
         ), "the T4 core's prefetch region does not fit HCB_DOWN_SLOT"
-        _prefetch_cols2[_HEAD_DIM, _HEAD_DIM](
-            _col_plan2[_HEAD_DIM, _HEAD_DIM, num_cores](
+        # The first group's state starts under site A's read.
+        if do_a or (do_mix and not first):
+            _prefetch_cols2[_HEAD_DIM, _HEAD_DIM](
+                _col_plan2[_HEAD_DIM, _HEAD_DIM, num_cores](
+                    batch,
+                    nv,
+                    nk,
+                    resident_slot[UInt8, HCB_DOWN_SLOT](),
+                    conv_pool_channels(conv_dim),
+                ),
+                resident_slot[UInt8, HCB_DOWN_SLOT](),
+                conv_w,
+                conv_rel,
+                conv_rows,
+                rec_rel,
+                rec_rows,
+                row_offsets,
+                dt_bias,
+                a_log,
+            )
+
+    if do_a:
+        # 1. Site A read; ends with a global barrier.
+        # With `HCA_RESIDENT_VALID` the previous launch left this layer's `W_down`
+        # rows in `NEXT_HCA_DOWN_SLOT` (next-layer prefetch); nothing is pending in this launch.
+        hc_read_decode_body[
+            num_cores,
+            HC_DECODE_MAX_ROWS,
+            hc_eps,
+            stamp_base=ST_GL_HC_A_NORM,
+            down_resident=a_resident,
+            down_slot=NEXT_HCA_DOWN_SLOT,
+            mxfp8=dense_mx,
+        ](
+            x_a,
+            inject_a,
+            hs,
+            hca_norm,
+            hca_down.unsafe_bitcast[UInt8](),
+            hca_up.unsafe_bitcast[UInt8](),
+            hca_inject,
+            arena,
+            sa,
+            rows,
+            hidden,
+            hc,
+            lowrank,
+            0,
+            False,
+            (hca_flags & HCA_RESIDENT_VALID) != 0,
+        )
+        glm53_stamp(ST_GL_HC_A_READ)
+        prefetch_code_rest()
+    var hcb_handle: UInt32 = 0
+    var hcb_pending = False
+    comptime hcs_pf_on = dense_mx and ar_stage != 0
+    var pf = last or not hc_once
+    if do_mix:
+        # 2. The four projections, one region each, all reading `x` from this
+        # core's `X_SLOT`, staged once: no barrier between them. `a` and `b`
+        # (nv rows each) run side by side on the two halves of the cores.
+        _stage_x[MR](x_a, rows, hidden)
+        glm53_stamp(ST_GL_STAGE_X)
+        var xs = _x_slot()
+        comptime if dense_mx:
+            # the prestaged-A path: one prestaged-A call for qkv and z (their 64
+            # row-tiles are one list dealt over every core and thread, 4 tiles a
+            # core, split at chunk granularity across a core's threads), reading `x`...
+            gdn_gemv_mxfp8_prestaged[num_cores, MR](
+                qkv,
+                w_qkv.unsafe_bitcast[UInt8](),
+                conv_dim,
+                z,
+                w_z.unsafe_bitcast[UInt8](),
+                value_dim,
+                xs,
+                rows,
+                hidden,
+            )
+            glm53_stamp(ST_GL_GEMV_QKV)
+            glm53_stamp(ST_GL_GEMV_Z)
+        else:
+            _gemv_rows_prestaged[num_cores, MR](
+                qkv, xs, w_qkv, rows, hidden, conv_dim
+            )
+            glm53_stamp(ST_GL_GEMV_QKV)
+            _gemv_rows_prestaged[num_cores, MR](
+                z, xs, w_z, rows, hidden, value_dim
+            )
+            glm53_stamp(ST_GL_GEMV_Z)
+        _gemv_pair_prestaged[num_cores, MR](
+            a, w_a, b, w_b, xs, rows, hidden, nv
+        )
+        glm53_stamp(ST_GL_GEMV_AB)
+        global_barrier[num_cores]()
+        glm53_stamp(ST_GL_BAR_PROJ)
+        prefetch_code_more(0)
+        # 3. The T4 core, then `out_proj`. Every core runs every stage, with or
+        # without work.
+        comptime if dense_mx:
+            var cplan2 = _col_plan2[_HEAD_DIM, _HEAD_DIM, num_cores](
                 batch,
                 nv,
                 nk,
                 resident_slot[UInt8, HCB_DOWN_SLOT](),
                 conv_pool_channels(conv_dim),
-            ),
-            resident_slot[UInt8, HCB_DOWN_SLOT](),
-            conv_w,
-            conv_rel,
-            conv_rows,
-            rec_rel,
-            rec_rows,
-            row_offsets,
-            dt_bias,
-            a_log,
+            )
+            var res_base = resident_slot[UInt8, HCB_DOWN_SLOT]()
+            _stage_load_cols2[_HEAD_DIM, _HEAD_DIM](
+                cplan2, res_base, qkv, a, b, row_offsets
+            )
+            glm53_stamp(ST_GL_LOAD)
+            # No barrier: the stamp stays, an empty stage, so trace tables
+            # keep their ids.
+            glm53_stamp(ST_GL_BAR_LOAD)
+            _stage_conv_cols2[_HEAD_DIM, _HEAD_DIM](cplan2, res_base)
+            glm53_stamp(ST_GL_CONV)
+            _stage_prep_cols2[_HEAD_DIM, _HEAD_DIM](cplan2)
+            glm53_stamp(ST_GL_PREP)
+            _stage_recurrence_cols2[_HEAD_DIM, _HEAD_DIM](cplan2, res_base)
+            glm53_stamp(ST_GL_RECUR)
+            _stage_store_cols2[_HEAD_DIM, _HEAD_DIM](
+                cplan2, core32, row_offsets
+            )
+            glm53_stamp(ST_GL_STORE)
+            global_barrier[num_cores]()
+            glm53_stamp(ST_GL_BAR_T4)
+            _stage_store_state_cols2[_HEAD_DIM, _HEAD_DIM](
+                cplan2, conv_rel, conv_rows, rec_rel, rec_rows
+            )
+        else:
+            var cplan = _col_plan[_HEAD_DIM, _HEAD_DIM, num_cores](
+                batch,
+                nv,
+                nk,
+                resident_slot[Float32, WIN_SLOT](),
+                conv_pool_channels(conv_dim),
+            )
+            debug_assert(
+                cplan.pairs() * _window_floats(2 * _HEAD_DIM) * 4
+                <= WIN_SLOT_BYTES,
+                "the key heads' windows do not fit WIN_SLOT",
+            )
+            _stage_load_cols[_HEAD_DIM, _HEAD_DIM](
+                cplan,
+                qkv,
+                conv_w,
+                conv_rel,
+                conv_rows,
+                rec_rel,
+                rec_rows,
+                row_offsets,
+            )
+            glm53_stamp(ST_GL_LOAD)
+            # No barrier: the stamp stays, an empty stage, so trace tables keep
+            # their ids.
+            glm53_stamp(ST_GL_BAR_LOAD)
+            _stage_conv_cols[_HEAD_DIM, _HEAD_DIM](
+                cplan, a, b, dt_bias, a_log, row_offsets
+            )
+            glm53_stamp(ST_GL_CONV)
+            _stage_prep_cols[_HEAD_DIM, _HEAD_DIM](cplan, conv_rel, conv_rows)
+            glm53_stamp(ST_GL_PREP)
+            _stage_recurrence_cols[_HEAD_DIM, _HEAD_DIM](cplan)
+            glm53_stamp(ST_GL_RECUR)
+            _stage_store_cols[_HEAD_DIM, _HEAD_DIM](
+                cplan, core32, rec_rel, rec_rows, row_offsets
+            )
+            glm53_stamp(ST_GL_STORE)
+            global_barrier[num_cores]()
+            glm53_stamp(ST_GL_BAR_T4)
+            _stage_store_windows_cols[_HEAD_DIM, _HEAD_DIM](
+                cplan, conv_rel, conv_rows
+            )
+        # 4. The gated norm of every row on every core into `X_SLOT` (free
+        # since `BAR_PROJ`), the `out_proj` GEMV on it, then the mixer's
+        # allreduce, in place. The GEMV's stamp covers the norm.
+        _stage_gated_norm_rows[_HEAD_DIM](
+            xs, core32, z, norm_w, rows * nv, norm_eps
         )
-
-    # 1. Site A read; ends with a global barrier.
-    # With `HCA_RESIDENT_VALID` the previous launch left this layer's `W_down`
-    # rows in `NEXT_HCA_DOWN_SLOT` (next-layer prefetch); nothing is pending in this launch.
-    hc_read_decode_body[
-        num_cores,
-        HC_DECODE_MAX_ROWS,
-        hc_eps,
-        stamp_base=ST_GL_HC_A_NORM,
-        down_resident=a_resident,
-        down_slot=NEXT_HCA_DOWN_SLOT,
-        mxfp8=dense_mx,
-    ](
-        x_a,
-        inject_a,
-        hs,
-        hca_norm,
-        hca_down.unsafe_bitcast[UInt8](),
-        hca_up.unsafe_bitcast[UInt8](),
-        hca_inject,
-        arena,
-        sa,
-        rows,
-        hidden,
-        hc,
-        lowrank,
-        0,
-        False,
-        (hca_flags & HCA_RESIDENT_VALID) != 0,
-    )
-    glm53_stamp(ST_GL_HC_A_READ)
-    prefetch_code_rest()
-    # 2. The four projections, one region each, all reading `x` from this
-    # core's `X_SLOT`, staged once: no barrier between them. `a` and `b`
-    # (nv rows each) run side by side on the two halves of the cores.
-    _stage_x[MR](x_a, rows, hidden)
-    glm53_stamp(ST_GL_STAGE_X)
-    var xs = _x_slot()
-    comptime if dense_mx:
-        # the prestaged-A path: one prestaged-A call for qkv and z (their 64
-        # row-tiles are one list dealt over every core and thread, 4 tiles a
-        # core, split at chunk granularity across a core's threads), reading `x`...
-        gdn_gemv_mxfp8_prestaged[num_cores, MR](
-            qkv,
-            w_qkv.unsafe_bitcast[UInt8](),
-            conv_dim,
-            z,
-            w_z.unsafe_bitcast[UInt8](),
-            value_dim,
-            xs,
-            rows,
-            hidden,
-        )
-        glm53_stamp(ST_GL_GEMV_QKV)
-        glm53_stamp(ST_GL_GEMV_Z)
-    else:
-        _gemv_rows_prestaged[num_cores, MR](
-            qkv, xs, w_qkv, rows, hidden, conv_dim
-        )
-        glm53_stamp(ST_GL_GEMV_QKV)
-        _gemv_rows_prestaged[num_cores, MR](z, xs, w_z, rows, hidden, value_dim)
-        glm53_stamp(ST_GL_GEMV_Z)
-    _gemv_pair_prestaged[num_cores, MR](a, w_a, b, w_b, xs, rows, hidden, nv)
-    glm53_stamp(ST_GL_GEMV_AB)
-    global_barrier[num_cores]()
-    glm53_stamp(ST_GL_BAR_PROJ)
-    prefetch_code_more(0)
-    # 3. The T4 core, then `out_proj`. Every core runs every stage, with or
-    # without work.
-    comptime if dense_mx:
-        var cplan2 = _col_plan2[_HEAD_DIM, _HEAD_DIM, num_cores](
-            batch,
-            nv,
-            nk,
-            resident_slot[UInt8, HCB_DOWN_SLOT](),
-            conv_pool_channels(conv_dim),
-        )
-        var res_base = resident_slot[UInt8, HCB_DOWN_SLOT]()
-        _stage_load_cols2[_HEAD_DIM, _HEAD_DIM](
-            cplan2, res_base, qkv, a, b, row_offsets
-        )
-        glm53_stamp(ST_GL_LOAD)
-        # No barrier: the stamp stays, an empty stage, so trace tables
-        # keep their ids.
-        glm53_stamp(ST_GL_BAR_LOAD)
-        _stage_conv_cols2[_HEAD_DIM, _HEAD_DIM](cplan2, res_base)
-        glm53_stamp(ST_GL_CONV)
-        _stage_prep_cols2[_HEAD_DIM, _HEAD_DIM](cplan2)
-        glm53_stamp(ST_GL_PREP)
-        _stage_recurrence_cols2[_HEAD_DIM, _HEAD_DIM](cplan2, res_base)
-        glm53_stamp(ST_GL_RECUR)
-        _stage_store_cols2[_HEAD_DIM, _HEAD_DIM](cplan2, core32, row_offsets)
-        glm53_stamp(ST_GL_STORE)
-        global_barrier[num_cores]()
-        glm53_stamp(ST_GL_BAR_T4)
-        _stage_store_state_cols2[_HEAD_DIM, _HEAD_DIM](
-            cplan2, conv_rel, conv_rows, rec_rel, rec_rows
-        )
-    else:
-        var cplan = _col_plan[_HEAD_DIM, _HEAD_DIM, num_cores](
-            batch,
-            nv,
-            nk,
-            resident_slot[Float32, WIN_SLOT](),
-            conv_pool_channels(conv_dim),
-        )
-        debug_assert(
-            cplan.pairs() * _window_floats(2 * _HEAD_DIM) * 4 <= WIN_SLOT_BYTES,
-            "the key heads' windows do not fit WIN_SLOT",
-        )
-        _stage_load_cols[_HEAD_DIM, _HEAD_DIM](
-            cplan,
-            qkv,
-            conv_w,
-            conv_rel,
-            conv_rows,
-            rec_rel,
-            rec_rows,
-            row_offsets,
-        )
-        glm53_stamp(ST_GL_LOAD)
-        # No barrier: the stamp stays, an empty stage, so trace tables keep
-        # their ids.
-        glm53_stamp(ST_GL_BAR_LOAD)
-        _stage_conv_cols[_HEAD_DIM, _HEAD_DIM](
-            cplan, a, b, dt_bias, a_log, row_offsets
-        )
-        glm53_stamp(ST_GL_CONV)
-        _stage_prep_cols[_HEAD_DIM, _HEAD_DIM](cplan, conv_rel, conv_rows)
-        glm53_stamp(ST_GL_PREP)
-        _stage_recurrence_cols[_HEAD_DIM, _HEAD_DIM](cplan)
-        glm53_stamp(ST_GL_RECUR)
-        _stage_store_cols[_HEAD_DIM, _HEAD_DIM](
-            cplan, core32, rec_rel, rec_rows, row_offsets
-        )
-        glm53_stamp(ST_GL_STORE)
-        global_barrier[num_cores]()
-        glm53_stamp(ST_GL_BAR_T4)
-        _stage_store_windows_cols[_HEAD_DIM, _HEAD_DIM](
-            cplan, conv_rel, conv_rows
-        )
-    # 4. The gated norm of every row on every core into `X_SLOT` (free
-    # since `BAR_PROJ`), the `out_proj` GEMV on it, then the mixer's
-    # allreduce, in place. The GEMV's stamp covers the norm.
-    _stage_gated_norm_rows[_HEAD_DIM](
-        xs, core32, z, norm_w, rows * nv, norm_eps
-    )
-    comptime if dense_mx:
-        # the prestaged-A path: the prestaged-A MXFP8 GEMV reads the gated rows in place,
-        # so there is no publish and no barrier before it.
-        gdn_gemv_mxfp8_prestaged[num_cores, MR](
-            attn_out,
-            w_out.unsafe_bitcast[UInt8](),
-            hidden,
-            attn_out,
-            w_out.unsafe_bitcast[UInt8](),
-            0,
-            xs,
-            rows,
-            value_dim,
-        )
-    else:
-        _gemv_rows_prestaged[num_cores, MR](
-            attn_out, xs, w_out, rows, value_dim, hidden
-        )
-    glm53_stamp(ST_GL_GEMV_OUT)
-    # Between the allreduce's two barriers only core 0's HVX threads work, so
-    # the DMA thread of every core starts its rows of site B's `W_down` (409,600
-    # B at 16 cores) into its own `HCB_DOWN_SLOT`.
-    var hcb_handle: UInt32 = 0
-    var hcb_pending = False
-    var router_handle: UInt32 = 0
-    var shared_handles = Array[UInt32, 5](fill=0)
-    comptime hcs_pf_on = dense_mx and ar_stage != 0
-    var hcs_pf = HcsPrefetch.none()
-    comptime if ar_stage != 0:
-        qwen4_exp_allreduce_begin[num_cores, ST_GL_AR](
-            attn_out, rows * hidden * 2, n_ranks, data, tcm, signals
-        )
-        # moe_impl=1 streams the packed shared grids itself in phase 1; the
-        # prefetch sizes its DMA by the fp16 footprint (2x the packed grid), so
-        # running it there would read past the grids.
-        comptime if moe_impl == 0 and not shared_mx8:
-            var prefetch_handles = prefetch_shared_gate_up_begin[num_cores](
-                sh_gate.unsafe_bitcast[UInt8](),
-                sh_up.unsafe_bitcast[UInt8](),
-                shared_dim,
+        comptime if dense_mx:
+            # the prestaged-A path: the prestaged-A MXFP8 GEMV reads the gated rows in place,
+            # so there is no publish and no barrier before it.
+            gdn_gemv_mxfp8_prestaged[num_cores, MR](
+                attn_out,
+                w_out.unsafe_bitcast[UInt8](),
                 hidden,
-            )
-            prefetch_shared_gate_up_wait[num_cores](
-                prefetch_handles, shared_dim
-            )
-        comptime if hcb_resident:
-            hcb_handle = hc_down_prefetch_begin[num_cores](
-                hcb_down, lowrank, hc * hidden
-            )
-            hcb_pending = True
-        # The MoE's router slice (164 KB at 16 cores) streams into
-        # `ROUTER_SLOT` on the DMA thread while core 0 runs the collective;
-        # the (deferred) wait follows the allreduce's closing barrier.
-        comptime if moe_impl == 1:
-            router_handle = moe_router_prefetch_begin[num_cores](
-                gate_w, E, hidden
-            )
-        comptime if moe_impl == 1 and shared_mx8:
-            # The shared expert's tiles (0.85 MB a SoC at MXFP8) the same way.
-            shared_handles = moe_shared_prefetch_begin[FFN_W_MXFP8, num_cores](
-                sh_gate.unsafe_bitcast[UInt8](),
-                sh_down.unsafe_bitcast[UInt8](),
-                hidden,
-                shared_dim,
-            )
-        # Site B's streamed HC weights (464 KB a core) land in `HCS_SLOT`
-        # under the allreduce; the read then only publishes their flags.
-        comptime if hcs_pf_on:
-            hcs_pf = hcs_prefetch_begin(
-                hcb_down.unsafe_bitcast[UInt8](),
-                hcb_up.unsafe_bitcast[UInt8](),
+                attn_out,
+                w_out.unsafe_bitcast[UInt8](),
+                0,
+                xs,
                 rows,
-                hidden,
+                value_dim,
             )
-        allreduce_end[num_cores, ST_GL_AR](n_ranks)
-        comptime if hcs_pf_on:
-            hcs_prefetch_wait(hcs_pf)
-        comptime if moe_impl == 1:
-            moe_router_prefetch_wait[num_cores](router_handle, E)
-        comptime if moe_impl == 1 and shared_mx8:
-            moe_shared_prefetch_wait[FFN_W_MXFP8, num_cores](
-                shared_handles, hidden, shared_dim
+        else:
+            _gemv_rows_prestaged[num_cores, MR](
+                attn_out, xs, w_out, rows, value_dim, hidden
             )
-    else:
+        glm53_stamp(ST_GL_GEMV_OUT)
+        # Between the allreduce's two barriers only core 0's HVX threads work, so
+        # the DMA thread of every core starts its rows of site B's `W_down` (409,600
+        # B at 16 cores) into its own `HCB_DOWN_SLOT`.
+        var router_handle: UInt32 = 0
+        var shared_handles = Array[UInt32, 5](fill=0)
+        var hcs_pf = HcsPrefetch.none()
+        comptime if ar_stage != 0:
+            qwen4_exp_allreduce_begin[num_cores, ST_GL_AR](
+                attn_out, rows * hidden * 2, n_ranks, data, tcm, signals
+            )
+            # moe_impl=1 streams the packed shared grids itself in phase 1; the
+            # prefetch sizes its DMA by the fp16 footprint (2x the packed grid), so
+            # running it there would read past the grids.
+            comptime if moe_impl == 0 and not shared_mx8:
+                if pf:
+                    var prefetch_handles = prefetch_shared_gate_up_begin[
+                        num_cores
+                    ](
+                        sh_gate.unsafe_bitcast[UInt8](),
+                        sh_up.unsafe_bitcast[UInt8](),
+                        shared_dim,
+                        hidden,
+                    )
+                    prefetch_shared_gate_up_wait[num_cores](
+                        prefetch_handles, shared_dim
+                    )
+            comptime if hcb_resident:
+                hcb_handle = hc_down_prefetch_begin[num_cores](
+                    hcb_down, lowrank, hc * hidden
+                )
+                hcb_pending = True
+            # The MoE's router slice (164 KB at 16 cores) streams into
+            # `ROUTER_SLOT` on the DMA thread while core 0 runs the collective;
+            # the (deferred) wait follows the allreduce's closing barrier.
+            comptime if moe_impl == 1:
+                if pf:
+                    router_handle = moe_router_prefetch_begin[num_cores](
+                        gate_w, E, hidden
+                    )
+            comptime if moe_impl == 1 and shared_mx8:
+                # The shared expert's tiles (0.85 MB a SoC at MXFP8) the same way.
+                if pf:
+                    shared_handles = moe_shared_prefetch_begin[
+                        FFN_W_MXFP8, num_cores
+                    ](
+                        sh_gate.unsafe_bitcast[UInt8](),
+                        sh_down.unsafe_bitcast[UInt8](),
+                        hidden,
+                        shared_dim,
+                    )
+            # Site B's streamed HC weights (464 KB a core) land in `HCS_SLOT`
+            # under the allreduce; the read then only publishes their flags.
+            comptime if hcs_pf_on:
+                if pf:
+                    hcs_pf = hcs_prefetch_begin(
+                        hcb_down.unsafe_bitcast[UInt8](),
+                        hcb_up.unsafe_bitcast[UInt8](),
+                        rows,
+                        hidden,
+                    )
+            allreduce_end[num_cores, ST_GL_AR](n_ranks)
+            comptime if hcs_pf_on:
+                hcs_prefetch_wait(hcs_pf)
+            comptime if moe_impl == 1:
+                if pf:
+                    moe_router_prefetch_wait[num_cores](router_handle, E)
+            comptime if moe_impl == 1 and shared_mx8:
+                if pf:
+                    moe_shared_prefetch_wait[FFN_W_MXFP8, num_cores](
+                        shared_handles, hidden, shared_dim
+                    )
+        else:
+            global_barrier[num_cores]()
+            glm53_stamp(ST_GL_AR)
+            glm53_stamp(ST_GL_AR + 1)
+            comptime if hcb_resident:
+                hcb_handle = hc_down_prefetch_begin[num_cores](
+                    hcb_down, lowrank, hc * hidden
+                )
+                hcb_pending = True
+            glm53_stamp(ST_GL_AR + 2)
+        # 5. Site A write, site B read, the MoE (its own allreduce), site B write.
+        prefetch_code_more(1)
+        hc_write_body[num_cores](
+            mid_hs, hs, attn_out, inject_a, rows, hidden, hc
+        )
+        glm53_stamp(ST_GL_HC_A_WRITE)
         global_barrier[num_cores]()
-        glm53_stamp(ST_GL_AR)
-        glm53_stamp(ST_GL_AR + 1)
-        comptime if hcb_resident:
-            hcb_handle = hc_down_prefetch_begin[num_cores](
-                hcb_down, lowrank, hc * hidden
-            )
-            hcb_pending = True
-        glm53_stamp(ST_GL_AR + 2)
-    # 5. Site A write, site B read, the MoE (its own allreduce), site B write.
-    prefetch_code_more(1)
-    hc_write_body[num_cores](mid_hs, hs, attn_out, inject_a, rows, hidden, hc)
-    glm53_stamp(ST_GL_HC_A_WRITE)
-    global_barrier[num_cores]()
-    glm53_stamp(ST_GL_BAR_HC_A_WRITE)
+        glm53_stamp(ST_GL_BAR_HC_A_WRITE)
+    if (part & _P_TAIL) == 0:
+        return
     hc_read_decode_body[
         num_cores,
         HC_DECODE_MAX_ROWS,
@@ -935,9 +1006,24 @@ def qwen4_exp_gdn_layer_kernel[
     comptime if ar_stage == 0:
         global_barrier[num_cores]()
     glm53_stamp(ST_GL_BAR_MOE)
-    hc_write_body[num_cores](
-        out_hs, mid_hs, moe_out, inject_b, rows, hidden, hc
-    )
+    # Groups of at most `MR` rows, as the per-group flow writes them.
+    var w0 = 0
+    while w0 < rows:
+        var wn = min(MR, rows - w0)
+        # Each call carves per-thread VTCM by its row count, so a ragged last
+        # call's slices overlap the previous call's: finish that call first.
+        if w0 > 0:
+            core_barrier()
+        hc_write_body[num_cores](
+            out_hs.unsafe_offset(w0 * hc * hidden),
+            mid_hs.unsafe_offset(w0 * hc * hidden),
+            moe_out.unsafe_offset(w0 * hidden),
+            inject_b.unsafe_offset(w0 * hc),
+            wn,
+            hidden,
+            hc,
+        )
+        w0 += wn
     glm53_stamp(ST_GL_HC_B_WRITE)
     # The slot must be whole before the launch ends: the next layer's kernel
     # reads it without a wait. Only the DMA thread waits; the HVX threads'
@@ -948,7 +1034,211 @@ def qwen4_exp_gdn_layer_kernel[
                 next_handle, lowrank, hc * hidden
             )
             glm53_stamp(ST_GL_NEXT_HCA_WAIT)
-    glm53_stamp_close()
+    if last:
+        glm53_stamp_close()
+
+
+@inline(.never)
+def qwen4_exp_gdn_layer_kernel[
+    num_cores: Int,
+    TOP_K: Int,
+    hc_eps: Float32,
+    norm_eps: Float32,
+    ar_stage: Int,
+    moe_impl: Int = 0,
+    w_e: Int = FFN_W_MXFP6,
+    lwf: Int = 0,
+](
+    out_hs: F16Ptr,
+    hs: F16Ptr,
+    arena: U8Ptr,
+    hca_norm: F16Ptr,
+    hca_down: F16Ptr,
+    hca_up: F16Ptr,
+    hca_inject: F16Ptr,
+    w_qkv: F16Ptr,
+    w_z: F16Ptr,
+    w_a: F16Ptr,
+    w_b: F16Ptr,
+    conv_w: F16Ptr,
+    dt_bias: F16Ptr,
+    a_log: F16Ptr,
+    norm_w: F16Ptr,
+    conv_pool: F32Ptr,
+    conv_rows: U32Ptr,
+    rec_pool: F32Ptr,
+    rec_rows: U32Ptr,
+    row_offsets: U32Ptr,
+    w_out: F16Ptr,
+    hcb_norm: F16Ptr,
+    hcb_down: F16Ptr,
+    hcb_up: F16Ptr,
+    hcb_inject: F16Ptr,
+    gate_w: F16Ptr,
+    sh_gate: F16Ptr,
+    sh_up: F16Ptr,
+    sh_down: F16Ptr,
+    sh_scale: F16Ptr,
+    w_gate_up: U8Ptr,
+    w_down: U8Ptr,
+    w_sh_gate_up: U8Ptr,
+    next_hca_down: F16Ptr,
+    hidden: Int,
+    hc: Int,
+    lowrank: Int,
+    nv: Int,
+    nk: Int,
+    E: Int,
+    moe_dim: Int,
+    shared_dim: Int,
+    n_ranks: Int,
+    tokens: Int,
+    batch: Int,
+    rows_cap: Int,
+    hca_flags: Int,
+    conv_base: Int,
+    rec_base: Int,
+    data: U8Ptr,
+    tcm: U8Ptr,
+    signals: U32Ptr,
+):
+    """Decode entry point (`tokens == batch`): the layer body per group of at
+    most `qwen4_exp_moe_max_rows` rows, barriers between groups. With
+    `hc_once_for[lwf]` the HC sites and the MoE run once over all rows."""
+    comptime MR = qwen4_exp_moe_max_rows[TOP_K]
+    comptime hc_once = hc_once_for[lwf]
+    var groups = ceildiv(tokens, MR)
+    var steps = groups + 2 if hc_once else groups
+    var row_ids = region[UInt32](
+        arena,
+        GdnDecodeScratch(
+            MR,
+            TOP_K,
+            hidden,
+            hc,
+            lowrank,
+            E,
+            moe_dim,
+            shared_dim,
+            2 * nk * _HEAD_DIM + nv * _HEAD_DIM,
+            nv * _HEAD_DIM,
+            nv,
+            moe_impl == 1 or (lwf & WF_SHARED_MX8) != 0,
+            moe_impl == 1,
+            QWEN4_EXP_MOE_MAX_ROWS if hc_once else 0,
+        ).row_ids,
+    )
+    for step in range(steps):
+        var g = step
+        var part = _P_ALL
+        comptime if hc_once:
+            g = max(step - 1, 0)
+            part = _P_MIX
+            if step == 0:
+                part = _P_A
+            elif step == groups + 1:
+                part = _P_TAIL
+                g = 0
+        var r0 = g * MR
+        var n = min(MR, tokens - r0)
+        var rows_arg = n
+        var batch_arg = n
+        var first = g == 0
+        var last = g + 1 == groups
+        comptime if hc_once:
+            if part == _P_A:
+                rows_arg = tokens
+                last = False
+            elif part == _P_TAIL:
+                rows_arg = tokens
+                batch_arg = tokens
+                first = False
+                last = True
+        var flags = hca_flags
+        var rows_at = row_offsets
+        if g > 0:
+            flags &= ~HCA_RESIDENT_VALID
+            comptime if hc_once:
+                if g == 1:
+                    qwen4_exp_write_row_ids(row_ids, MR)
+                    global_barrier[num_cores]()
+            else:
+                # The arena is group-local: the group's rows are 0..n-1.
+                global_barrier[num_cores]()
+                if g == 1:
+                    qwen4_exp_write_row_ids(row_ids, MR)
+                    global_barrier[num_cores]()
+            rows_at = row_ids
+        if g + 1 < groups:
+            flags &= ~HCA_PREFETCH_NEXT
+        _gdn_decode_group[
+            num_cores,
+            TOP_K,
+            hc_eps,
+            norm_eps,
+            ar_stage,
+            moe_impl,
+            w_e,
+            lwf,
+            hc_once,
+        ](
+            out_hs.unsafe_offset(r0 * hc * hidden),
+            hs.unsafe_offset(r0 * hc * hidden),
+            arena,
+            hca_norm,
+            hca_down,
+            hca_up,
+            hca_inject,
+            w_qkv,
+            w_z,
+            w_a,
+            w_b,
+            conv_w,
+            dt_bias,
+            a_log,
+            norm_w,
+            conv_pool,
+            conv_rows.unsafe_offset(r0),
+            rec_pool,
+            rec_rows.unsafe_offset(r0),
+            rows_at,
+            w_out,
+            hcb_norm,
+            hcb_down,
+            hcb_up,
+            hcb_inject,
+            gate_w,
+            sh_gate,
+            sh_up,
+            sh_down,
+            sh_scale,
+            w_gate_up,
+            w_down,
+            w_sh_gate_up,
+            next_hca_down,
+            hidden,
+            hc,
+            lowrank,
+            nv,
+            nk,
+            E,
+            moe_dim,
+            shared_dim,
+            n_ranks,
+            rows_arg,
+            batch_arg,
+            rows_cap,
+            flags,
+            conv_base,
+            rec_base,
+            data,
+            tcm,
+            signals,
+            first,
+            last,
+            part,
+            r0 if part == _P_MIX else 0,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1589,10 +1879,12 @@ def _check_gdn_layer[
         raise Error(name, ": bad batch or head counts")
     if hidden % 64 != 0 or lowrank % 64 != 0:
         raise Error(name, ": hidden and lowrank must be multiples of 64")
-    if tokens == batch and tokens <= qwen4_exp_moe_max_rows[TOP_K]:
-        # The T4 core's VTCM stays below the resident slots (its key
-        # heads' windows are in `WIN_SLOT`, sized in `vtcm_map.mojo`).
-        var bound = decode_core_cols_bounds[_HEAD_DIM, _LAYER_CORES](tokens, nv)
+    if tokens == batch and tokens <= QWEN4_EXP_MOE_MAX_ROWS:
+        # The T4 core's VTCM stays below the resident slots (its key heads'
+        # windows are in `WIN_SLOT`, sized in `vtcm_map.mojo`); the kernel runs
+        # one row group at a time.
+        var group = min(tokens, qwen4_exp_moe_max_rows[TOP_K])
+        var bound = decode_core_cols_bounds[_HEAD_DIM, _LAYER_CORES](group, nv)
         var needed = decode_core_cols_vtcm_bytes[_HEAD_DIM, _HEAD_DIM](
             bound[0], bound[1], bound[2]
         )
@@ -1689,7 +1981,7 @@ def _gdn_layer_launch[
     var windowed = lengths[_CONV_POOL_PTR] != 0
     var conv_bias = Int(deltas[_CONV_POOL_PTR])
     var rec_bias = Int(deltas[_REC_POOL_PTR])
-    if tokens == batch and tokens <= qwen4_exp_moe_max_rows[TOP_K]:
+    if tokens == batch and tokens <= QWEN4_EXP_MOE_MAX_ROWS:
         var arena = dragonfly_layer_decode_arena(
             ctx,
             "GDN",
@@ -1707,6 +1999,7 @@ def _gdn_layer_launch[
                 nv,
                 moe_impl == 1 or (lwf & WF_SHARED_MX8) != 0,
                 moe_impl == 1,
+                QWEN4_EXP_MOE_MAX_ROWS if hc_once_for[lwf] else 0,
             ).total
             # The stamps' slot region follows the scratch (decode kernel only).
             + (GLM53_TRACE_BYTES if DRAGONFLY_LAYER_STAMP else 0),
@@ -2363,7 +2656,7 @@ struct Qwen4ExpGdnLayer:
                 )
         # The row cap and the collective's slot cap are the decode launch's;
         # prefill checks the same shapes at one row.
-        var decode = tokens == batch and tokens <= qwen4_exp_moe_max_rows[top_k]
+        var decode = tokens == batch and tokens <= QWEN4_EXP_MOE_MAX_ROWS
         check_moe_half[
             name,
             top_k,
