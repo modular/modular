@@ -35,6 +35,7 @@ comptime _AMD = get_gpu_target["gfx942"]()
 comptime _APPLE = get_gpu_target["apple-m4"]()
 comptime _Default = DefaultMaxPluginHooks
 comptime _Cuda = MaxPluginForTarget[_NVIDIA]
+comptime _Hip = MaxPluginForTarget[_AMD]
 comptime _Metal = MaxPluginForTarget[_APPLE]
 
 
@@ -63,6 +64,7 @@ def _assert_contains(path: Path, marker: StaticString) raises:
 def test_each_plugin_lists_its_forms() raises:
     assert_equal(_Default.dump_form_names, "asm,llvm")
     assert_equal(_Cuda.dump_form_names, "asm,vendor_ir,llvm,cuda.ptxas_info")
+    assert_equal(_Hip.dump_form_names, "asm,llvm")
     assert_equal(_Metal.dump_form_names, "vendor_ir,llvm")
 
 
@@ -93,6 +95,25 @@ def test_the_default_dump_writes_what_the_compiler_emits() raises:
     _assert_files(dir, ["amd.ll", "amd.s"])
     _assert_contains(dir / "amd.s", ".amdgcn_target")
     _assert_contains(dir / "amd.ll", "define ")
+
+
+def test_hip_dump_writes_assembly_without_inline_asm_markers() raises:
+    def kernel():
+        inlined_assembly["s_nop 0", NoneType, constraints=""]()
+
+    var dir = _out_dir("hip")
+    comptime for form in ["asm", "llvm"]:
+        _Hip.dump_form[
+            kernel,
+            form=form,
+            target=_AMD,
+            compile_options=_AMD.default_compile_options(),
+            link_options="",
+        ](dir / "hip")
+    _assert_files(dir, ["hip.ll", "hip.s"])
+    var asm = (dir / "hip.s").read_text()
+    assert_true("s_nop 0" in asm, String(t"no inline asm in:\n{asm}"))
+    assert_false(";;#ASMSTART" in asm, String(t"markers left in:\n{asm}"))
 
 
 def test_cuda_dump_writes_ptx_and_llvm() raises:
