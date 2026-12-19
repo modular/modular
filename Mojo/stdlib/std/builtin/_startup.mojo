@@ -44,15 +44,15 @@ def _ensure_runtime_init():
     _ = _get_global["Runtime", _init_global_runtime, _destroy_global_runtime]()
 
 
-def __wrap_and_execute_main[
-    main_func: def() thin -> None
-](
+@inline(.always)
+def _initialize_main(
     argc: Int32,
     argv: __mlir_type[`!kgen.pointer<!kgen.pointer<scalar<ui8>>>`],
-) -> Int32:
-    """Defines a C-ABI compatible entry point for non-raising main function."""
-
-    # Initialize the global runtime.
+):
+    # Set up stack traces for fault signals such as SIGSEGV and SIGABRT
+    # before AsyncRT reads modular.cfg, which can install LLVM's handlers.
+    # Disable max-debug.stack-trace-on-crash to leave faults to a sanitizer.
+    external_call["KGEN_CompilerRT_PrintStackTraceOnFault", NoneType]()
     _ensure_runtime_init()
 
     comptime if sanitize_address:
@@ -61,12 +61,16 @@ def __wrap_and_execute_main[
     # Initialize the mojo argv with those provided.
     external_call["KGEN_CompilerRT_SetArgV", NoneType](argc, argv)
 
-    # Initialize signal handler for SIGSEGV  SIGABRT that will print a stack
-    # trace unless the `max-debug.stack-trace-on-crash` Config key is
-    # disabled.  This functionality is gated because otherwise an extra signal
-    # handler will be registered when the user runs code with a sanitizer
-    # enabled, which would lead to duplicate stack traces being printed.
-    external_call["KGEN_CompilerRT_PrintStackTraceOnFault", NoneType]()
+
+def __wrap_and_execute_main[
+    main_func: def() thin -> None
+](
+    argc: Int32,
+    argv: __mlir_type[`!kgen.pointer<!kgen.pointer<scalar<ui8>>>`],
+) -> Int32:
+    """Defines a C-ABI compatible entry point for non-raising main function."""
+
+    _initialize_main(argc, argv)
 
     # Call into the user main function.
     main_func()
@@ -86,21 +90,7 @@ def __wrap_and_execute_raising_main[
 ) -> Int32:
     """Defines a C-ABI compatible entry point for a raising main function."""
 
-    # Initialize the global runtime.
-    _ensure_runtime_init()
-
-    comptime if sanitize_address:
-        external_call["KGEN_CompilerRT_SetAsanAllocators", NoneType]()
-
-    # Initialize the mojo argv with those provided.
-    external_call["KGEN_CompilerRT_SetArgV", NoneType](argc, argv)
-
-    # Initialize signal handler for SIGSEGV  SIGABRT that will print a stack
-    # trace unless the `max-debug.stack-trace-on-crash` Config key is
-    # disabled.  This functionality is gated because otherwise an extra signal
-    # handler will be registered when the user runs code with a sanitizer
-    # enabled, which would lead to duplicate stack traces being printed.
-    external_call["KGEN_CompilerRT_PrintStackTraceOnFault", NoneType]()
+    _initialize_main(argc, argv)
 
     # Call into the user main function.
     try:

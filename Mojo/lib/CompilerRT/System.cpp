@@ -20,6 +20,7 @@
 #include "llvm/Support/Process.h"
 #include "llvm/Support/Signals.h"
 #include <cstdarg>
+#include <signal.h>
 #include <thread>
 
 //===----------------------------------------------------------------------===//
@@ -120,6 +121,15 @@ std::string getStackTrace(unsigned depth = 0, unsigned dropFirst = 0) {
 
 COMPILERRT_EXPORT
 COMPILERRT_VISIBILITY_EXPORT void KGEN_CompilerRT_PrintStackTraceOnFault() {
+  // Opening a writable configuration can already register LLVM's signal
+  // handlers through LockFileManager. Save the dispositions before either
+  // registration path runs. Some signal numbers are reserved by libc.
+  struct sigaction previous[NSIG];
+  bool restore[NSIG];
+  for (int sig = 1; sig < NSIG; ++sig)
+    restore[sig] = sig != SIGKILL && sig != SIGSTOP &&
+                   sigaction(sig, nullptr, &previous[sig]) == 0;
+
   auto configOr = M::Config::open();
   // Under `mojo run` the report would name `mojo`, with none of the program's
   // frames, so it is opt-in.
@@ -129,9 +139,23 @@ COMPILERRT_VISIBILITY_EXPORT void KGEN_CompilerRT_PrintStackTraceOnFault() {
   bool enabled =
       configOr.isError() ||
       configOr->getValueAsBool("max-debug.stack-trace-on-crash", true);
-  if (!enabled)
-    return;
-  llvm::sys::PrintStackTraceOnErrorSignal("", false);
+  if (enabled) {
+    llvm::sys::PrintStackTraceOnErrorSignal("", false);
+    // Keep LLVM's handlers only for faults. Other signals belong to the
+    // program, including those its parent chose to ignore.
+    constexpr int faultSignals[] = {
+        SIGILL, SIGTRAP, SIGABRT, SIGFPE, SIGBUS, SIGSEGV, SIGSYS,
+#ifdef SIGEMT
+        SIGEMT,
+#endif
+    };
+    for (int sig : faultSignals)
+      restore[sig] = false;
+  }
+
+  for (int sig = 1; sig < NSIG; ++sig)
+    if (restore[sig])
+      sigaction(sig, &previous[sig], nullptr);
 }
 
 COMPILERRT_EXPORT
