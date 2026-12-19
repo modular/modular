@@ -119,13 +119,18 @@ mojo_test(
 
 # Kernel dumps. Only `test_kernel_dumps.mojo` launches; the others compile
 # for named GPU targets on the host. Like the codegen tests, they time out
-# under asan and need the prebuilt GPU compiler backends.
+# under asan and need the prebuilt GPU compiler backends. The defines are
+# compile-time, so each set needs its own target.
 mojo_test(
     name = "test_kernel_dumps.mojo.test",
     srcs = ["test_kernel_dumps.mojo"],
     copts = [
         "-D",
-        "DUMP_GPU_LLVM=./launch.ll",
+        "DUMP_ACCEL=ALL",
+        "-D",
+        "DUMP_ACCEL_FORMS=llvm",
+        "-D",
+        "DUMP_ACCEL_PATH=./launch_dumps/%",
     ],
     tags = ["gpu"],
     target_compatible_with = ["//:has_gpu"],
@@ -158,7 +163,13 @@ mojo_test(
     )
     for src, copts in {
         "test_dump_forms.mojo": [],
-        "test_dump_hooks.mojo": [],
+        # The forms and the path, but no `DUMP_ACCEL`.
+        "test_dump_hooks.mojo": [
+            "-D",
+            "DUMP_ACCEL_FORMS=asm,llvm",
+            "-D",
+            "DUMP_ACCEL_PATH=./off_%",
+        ],
         "test_dump_kernel.mojo": [
             "-D",
             "DUMP_ACCEL=TRUE",
@@ -175,6 +186,26 @@ mojo_test(
         ],
     }.items()
 ]
+
+# What a launch under `DUMP_ACCEL=ALL` prints, and the define values that fail
+# the build. Each `RUN` line compiles the file with its own defines.
+lit_tests(
+    name = "dump_lit",
+    size = "small",
+    srcs = [
+        "test_dump_defines_fail.mojo",
+        "test_dump_print.mojo",
+    ],
+    mojo_deps = [
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+    target_compatible_with = select({
+        "//:oss_source_only_build": ["@platforms//:incompatible"],
+        "//:asan": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+)
 
 # `//:has_gpu` excludes CPU-only build configs, where `DeviceContext` fails the
 # compile-time GPU-arch constraint.
@@ -340,7 +371,6 @@ lit_tests(
     size = "small",
     srcs = [
         "test_device_arg_acceptor_size_mismatch_fail.mojo",
-        "test_dump_defines_fail.mojo",
         "test_dump_sass_define_fail.mojo",
     ],
     mojo_deps = [

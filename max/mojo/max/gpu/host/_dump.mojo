@@ -10,20 +10,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Dumps the compiled forms of a kernel at each `dump_kernel` call, and for
-each kernel the legacy and the HAL `DeviceContext` launch.
+"""Dumps the compiled forms of a kernel, at each `dump_kernel` call and for
+each kernel a `DeviceContext` launches.
 
-Three `-D` defines control `dump_kernel`:
+Three `-D` defines control the dumps:
 
 - `DUMP_ACCEL`: `FALSE`, the default, dumps nothing. `TRUE` dumps at each
-  `dump_kernel` call.
+  `dump_kernel` call. `ALL` also dumps each kernel a `DeviceContext`
+  launches, once per process.
 - `DUMP_ACCEL_FORMS`: the forms to dump, as a comma-separated list. The
   shared forms are `asm`, `vendor_ir` and `llvm`; an item with a plugin's
   name as its prefix, such as `cuda.ptxas_info`, is that plugin's own. Each
   target dumps the forms its MAX plugin lists in `dump_form_names` and skips
   the rest.
 - `DUMP_ACCEL_PATH`: where a dump goes when its `dump_kernel` call names no
-  path. Without a path, a dump prints after a line that names the kernel.
+  path, and where `ALL` writes each launched kernel. It needs a `%`, so each
+  kernel gets its own files. Without a path, a dump prints after a line that
+  names the kernel.
 
 This module checks the defines and names only the shared forms; the MAX
 plugin of the target writes each form and appends its file extension. In a
@@ -31,17 +34,18 @@ path, each `%` is replaced with the kernel's name and a short hash of its
 compiled module, and a leading `~` with the home directory. A kernel compiled
 with options other than its target's defaults also gets a hash of the options.
 
-The launch dumps still read the `DUMP_GPU_*` defines, each of which selects
-one form, as `_option_for_form` maps them.
-
 A `dump_kernel` call dumps every form it can, then raises if any form failed.
+A launch under `ALL` that can't dump prints why on stderr and goes on.
 """
 
+from std.collections import Set
+from std.ffi import _Global
 from std.pathlib import Path
 from std.reflection import get_function_name, get_linkage_name
 from std.sys import get_defined_bool, get_defined_string, is_defined, stderr
 from std.sys.defines import _is_bool_like
 from std.sys.info import CompilationTarget
+from std.utils.lock import BlockingScopedLock, BlockingSpinLock
 
 from max._driver.max_license.device_context_dispatch.device_function import (
     DeviceFunction,
@@ -487,9 +491,9 @@ def _dump_forms[
 
 def _check_defines():
     """Fails the build when a dump define has a value no dump can use."""
-    comptime assert _MODE == "FALSE" or _MODE == "TRUE", String(
-        "DUMP_ACCEL must be FALSE or TRUE, but is '", _MODE, "'"
-    )
+    comptime assert (
+        _MODE == "FALSE" or _MODE == "TRUE" or _MODE == "ALL"
+    ), String("DUMP_ACCEL must be FALSE, TRUE or ALL, but is '", _MODE, "'")
     comptime assert _MODE == "FALSE" or _form_count(_FORMS) > 0, String(
         "DUMP_ACCEL=",
         _MODE,
@@ -497,6 +501,12 @@ def _check_defines():
     )
     comptime bad = _first_bad_form(_FORMS)
     comptime assert bad == "", bad
+    comptime assert _MODE == "FALSE" or _PATH == "" or "%" in _PATH, String(
+        "DUMP_ACCEL=",
+        _MODE,
+        " writes every kernel it dumps to DUMP_ACCEL_PATH, so the path needs a",
+        " `%` for each kernel's name, such as ./dumps/%",
+    )
 
 
 def _check_plugin_forms[target: CompilationTarget]():
@@ -645,13 +655,15 @@ def _dump_to[
     target: CompilationTarget,
     compile_options: StaticString,
     link_options: StaticString,
+    raise_errors: Bool,
 ](path: StringSpan) raises:
     """Hands the function a launch of `func` compiles to the MAX plugin of
     `target`, which writes each form `DUMP_ACCEL_FORMS` selects to `path`, or
     prints it after a line that names the kernel when `path` is empty.
 
-    A form that can't be dumped doesn't stop the others; the failures raise
-    together after the last form.
+    A form that can't be dumped doesn't stop the others. With `raise_errors`,
+    the failures raise together after the last form; without it, each is
+    reported on stderr.
     """
     comptime entry = Wrapper.wrap[func]
     comptime Hooks = MaxPluginForTarget[target]
@@ -684,9 +696,123 @@ def _dump_to[
             try:
                 dump(stem)
             except e:
-                failures += String("\n  ", form, ": ", e)
+                comptime if raise_errors:
+                    failures += String("\n  ", form, ": ", e)
+                else:
+                    print(
+                        "DUMP_ACCEL: can't dump ",
+                        form,
+                        " of ",
+                        tag,
+                        ": ",
+                        e,
+                        sep="",
+                        file=stderr,
+                    )
     if failures:
         raise Error("can't dump these forms of ", tag, ":", failures)
+
+
+struct _LaunchDumps(Movable):
+    """The launched kernels that have dumped in this process."""
+
+    var lock: BlockingSpinLock
+    var keys: Set[String]
+
+    def __init__(out self):
+        self.lock = BlockingSpinLock()
+        self.keys = Set[String]()
+
+
+def _new_launch_dumps() -> _LaunchDumps:
+    return _LaunchDumps()
+
+
+# One record for the process, so each kernel dumps once on either backend and
+# across contexts.
+comptime _LAUNCH_DUMPS = _Global["MAX_ACCEL_LAUNCH_DUMPS", _new_launch_dumps]
+
+
+def _first_time(key: StringSpan) -> Bool:
+    """Returns whether this process sees `key` for the first time, and
+    records it."""
+    try:
+        var dumps = _LAUNCH_DUMPS.get_or_create_ptr()
+        with BlockingScopedLock(dumps[].lock):
+            if String(key) in dumps[].keys:
+                return False
+            dumps[].keys.add(String(key))
+            return True
+    except e:
+        print("DUMP_ACCEL: can't record the dumped kernels:", e, file=stderr)
+        return False
+
+
+@inline(.always)
+def _dump_launch[
+    ret_type: AnyType,
+    declared_arg_types: TypeList[Trait=AnyType, ...],
+    //,
+    func: def(*args: *declared_arg_types) thin -> ret_type,
+    Wrapper: DeviceFunctionWrapper,
+    *,
+    target: CompilationTarget,
+    compile_options: StaticString,
+    link_options: StaticString,
+]():
+    """Dumps a launched kernel to `DUMP_ACCEL_PATH`, or prints it without a
+    path, under `DUMP_ACCEL=ALL`, the first time a launch in this process
+    asks to.
+
+    Every launch that compiles a kernel calls this. It is always inlined, so a
+    launch gains no code unless `ALL` is set. A dump that fails is reported on
+    stderr and the launch goes on; the kernel doesn't dump again.
+
+    Parameters:
+        ret_type: The return type of `func` (inferred).
+        declared_arg_types: The argument types of `func` (inferred).
+        func: The launched kernel.
+        Wrapper: Selects the function the launch compiles for `func`.
+        target: The target `func` is compiled for.
+        compile_options: The compile options `func` is compiled with.
+        link_options: The link options `func` is compiled with.
+    """
+    _check_defines()
+    _check_plugin_forms[target]()
+    comptime if _MODE == "ALL":
+        comptime if _has_dump_form[target]():
+            comptime dump = _dump_to[
+                func,
+                Wrapper,
+                target=target,
+                compile_options=compile_options,
+                link_options=link_options,
+                raise_errors=False,
+            ]
+            # The symbol of `dump` names the kernel and its compile options.
+            # The defines are not in it, and a process can load programs
+            # built with different defines.
+            if _first_time(
+                String(get_linkage_name[dump](), " ", _FORMS, " ", _PATH)
+            ):
+                try:
+                    dump(_PATH)
+                except e:
+                    print(
+                        "DUMP_ACCEL: can't dump ",
+                        _kernel_name(
+                            get_function_name[func](), get_linkage_name[func]()
+                        ),
+                        ": ",
+                        e,
+                        sep="",
+                        file=stderr,
+                    )
+        else:
+            if _first_time(
+                String("no dump form for ", _plugin_name[target](), " ", _FORMS)
+            ):
+                _note_no_form[target]()
 
 
 @inline(.always)
@@ -701,8 +827,8 @@ def _dump_call[
     compile_options: StaticString,
     link_options: StaticString,
 ](path: Path) raises:
-    """Dumps `func` for a `dump_kernel` call under `DUMP_ACCEL=TRUE`, to
-    `path`, or to `DUMP_ACCEL_PATH` when `path` is empty."""
+    """Dumps `func` for a `dump_kernel` call under `DUMP_ACCEL=TRUE` or
+    `ALL`, to `path`, or to `DUMP_ACCEL_PATH` when `path` is empty."""
     _check_defines()
     _check_plugin_forms[target]()
     comptime if _MODE != "FALSE":
@@ -716,6 +842,7 @@ def _dump_call[
                 target=target,
                 compile_options=compile_options,
                 link_options=link_options,
+                raise_errors=True,
             ](dest)
         else:
             _note_no_form[target]()

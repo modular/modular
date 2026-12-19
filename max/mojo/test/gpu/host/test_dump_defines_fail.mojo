@@ -14,6 +14,7 @@
 # RUN: not %mojo-no-debug -D DUMP_ACCEL=TRUE %s 2>&1 | FileCheck %s --check-prefix=EMPTY
 # RUN: not %mojo-no-debug -D DUMP_ACCEL_FORMS=asm,vendr_ir %s 2>&1 | FileCheck %s --check-prefix=SHARED
 # RUN: not %mojo-no-debug -D DUMP_ACCEL=TRUE -D DUMP_ACCEL_FORMS=asm,cuda.ptxas_inf %s 2>&1 | FileCheck %s --check-prefix=PLUGIN
+# RUN: not %mojo-no-debug -D DUMP_ACCEL=ALL -D DUMP_ACCEL_FORMS=llvm -D DUMP_ACCEL_PATH=./out %s 2>&1 | FileCheck %s --check-prefix=ALL
 
 from max.gpu import thread_idx
 from max.gpu.host import dump_kernel
@@ -25,8 +26,9 @@ def kernel(x: Pointer[Int, MutUntrackedOrigin]):
 
 
 def main() raises:
-    # MODE: DUMP_ACCEL must be FALSE or TRUE, but is 'SOME'
+    # MODE: DUMP_ACCEL must be FALSE, TRUE or ALL, but is 'SOME'
     # EMPTY: DUMP_ACCEL=TRUE needs the forms to dump in DUMP_ACCEL_FORMS
     # SHARED: unknown dump form 'vendr_ir' in DUMP_ACCEL_FORMS
     # PLUGIN: unknown dump form 'cuda.ptxas_inf' in DUMP_ACCEL_FORMS; the cuda plugin has: asm,vendor_ir,llvm,cuda.ptxas_info
+    # ALL: DUMP_ACCEL=ALL writes every kernel it dumps to DUMP_ACCEL_PATH, so the path needs a `%`
     dump_kernel[kernel, target=get_gpu_target["sm_90a"]()]()

@@ -81,7 +81,7 @@ from max._plugin import MaxPluginForTarget
 from ..info import default_accelerator
 
 from ..compile import _compile_code, _cross_compilation
-from .._dump import _dump_forms, _KernelDumps
+from .._dump import _dump_launch
 
 from ._device_context_metal import (
     MetalEnqueueFunctionArgs,
@@ -111,7 +111,6 @@ from max.gpu.host._vendor_handles import (
 )
 from max.gpu.host._driver_common import (
     _string_from_owned_charptr,
-    _DumpPath,
     _checked,
     HostRegisterFlags,
     StreamPriorityRange,
@@ -2586,22 +2585,14 @@ struct LegacyDeviceFunction[
         )
 
     @doc_hidden
-    def _dump[dumps: _KernelDumps](imm self) raises:
-        """Dumps the forms of the compiled function that `dumps` and the
-        `DUMP_GPU_*` defines request.
-
-        Parameters:
-            dumps: Where to dump each form.
-
-        Raises:
-            If a dump file can't be written, or a CUDA toolkit tool fails.
-        """
-        _dump_forms[
+    def _dump(imm self):
+        """Dumps the kernel under `DUMP_ACCEL=ALL`, once per process."""
+        _dump_launch[
             Self.func,
+            Self.Wrapper,
             target=Self.target,
             compile_options=Self.compile_options,
             link_options=Self.link_options,
-            dumps=dumps,
         ]()
 
     @inline(.always)

@@ -114,7 +114,6 @@ from max.gpu.host._legacy.device_context import (
     LegacyDeviceFunction,
     _LegacyDeviceContextScope,
 )
-from max.gpu.host._dump import _KernelDumps
 from max.gpu.host._launch_args import _IdentityWrapper
 from max.gpu.host._driver_common import (
     HostRegisterFlags,
@@ -2563,7 +2562,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         else:
             result = type_of(result)(self, func_attribute=func_attribute)
 
-        result._dump[_KernelDumps()]()
+        result._dump()
 
     def compile_closure[
         ClosureType: RegisterPassable & def() -> None,
@@ -3130,12 +3129,10 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             )
             return
 
-        # Not `compile_function`, which would dump for the `DUMP_GPU_*` defines
-        # a second time.
         var gpu_kernel = DeviceFunction[
             func, Self.MaxPlugin.FunctionWrapper, target=Self.target
         ](self)
-        gpu_kernel._dump[_KernelDumps()]()
+        gpu_kernel._dump()
         comptime for idx in range(HostArgs.length):
             type_of(gpu_kernel)._check_trailing_host[
                 HostArgs[idx], encoded_types.length + idx
@@ -3280,7 +3277,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 self._impl,
                 func_attribute=func_attribute,
             )
-            gpu_kernel._dump[_KernelDumps()]()
+            gpu_kernel._dump()
 
             gpu_kernel._call_with_pack_checked(
                 self._impl,
@@ -3369,7 +3366,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 self._impl,
                 func_attribute=func_attribute,
             )
-            gpu_kernel._dump[_KernelDumps()]()
+            gpu_kernel._dump()
 
             gpu_kernel._call_with_pack_checked(
                 self._impl,
@@ -3414,7 +3411,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         var gpu_kernel = DeviceFunction[FuncType.__call__, target=Self.target](
             self, func_attribute=func_attribute
         )
-        gpu_kernel._dump[_KernelDumps()]()
+        gpu_kernel._dump()
         gpu_kernel._call_closure_checked(
             self._impl._stream[],
             func,
@@ -3464,7 +3461,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         var gpu_kernel = DeviceFunction[FuncType.__call__, target=Self.target](
             self
         )
-        gpu_kernel._dump[_KernelDumps()]()
+        gpu_kernel._dump()
 
         gpu_kernel._do_call_closure_checked(
             self._impl._stream[],

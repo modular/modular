@@ -16,7 +16,7 @@
 or to `DUMP_ACCEL_PATH`, and that `%` names each kernel's files. The targets
 are named, so no GPU is needed."""
 
-from std.os import getenv, makedirs
+from std.os import getenv, listdir, makedirs
 from std.pathlib import Path
 from std.reflection import get_function_name
 from std.sys import get_defined_string
@@ -30,7 +30,8 @@ from std.testing import (
 
 from max.gpu import thread_idx
 from max.gpu.host import dump_kernel
-from max.gpu.host._dump import _dump_tag, _symbol_name
+from max.gpu.host._dump import _dump_launch, _dump_tag, _symbol_name
+from max.gpu.host._launch_args import _IdentityWrapper
 from max.gpu.host.info import get_gpu_target
 
 comptime _AMD = get_gpu_target["gfx942"]()
@@ -208,6 +209,24 @@ def test_a_form_the_target_lacks_is_skipped() raises:
     dump_kernel[kernel, target=get_gpu_target["apple-m4"]()](stem)
     _assert_contains(stem + ".ll", "define ")
     assert_false(Path(stem + ".s").exists())
+
+
+def test_a_launch_dumps_nothing_under_true() raises:
+    def launched(x: Pointer[Int, MutUntrackedOrigin]):
+        x.unsafe_offset(0)[] = thread_idx.x
+
+    # Only `ALL` dumps launched kernels, even with `DUMP_ACCEL_PATH` set.
+    _dump_launch[
+        launched,
+        _IdentityWrapper,
+        target=_AMD,
+        compile_options=_AMD.default_compile_options(),
+        link_options="",
+    ]()
+    for name in listdir("."):
+        assert_false(
+            name.startswith("pathless_launched"), String(t"dumped {name}")
+        )
 
 
 def main() raises:

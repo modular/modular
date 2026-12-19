@@ -10,12 +10,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Tests the forms each plugin lists and writes, and how the forms list is
-read. The forms are passed directly and the targets are named, so no define
-and no GPU are needed."""
+# Built with `-D DUMP_ACCEL_FORMS=asm,llvm -D DUMP_ACCEL_PATH=./off_%` and no
+# `DUMP_ACCEL`.
+"""Tests the forms each plugin lists and writes, how the forms list is read,
+and that nothing dumps until `DUMP_ACCEL` turns dumps on. The hook tests pass
+their forms directly and the targets are named, so no GPU is needed."""
 
 from std.os import getenv, listdir, makedirs
 from std.pathlib import Path
+from std.sys import get_defined_string, is_defined
 from std.sys._assembly import inlined_assembly
 from std.testing import (
     TestSuite,
@@ -29,7 +32,9 @@ from max._plugin import MaxPluginForTarget
 from max._plugin._trait import DefaultMaxPluginHooks
 from max._plugin.cuda._toolkit import _run_tool
 from max.gpu import thread_idx
+from max.gpu.host import dump_kernel
 from max.gpu.host._dump import (
+    _dump_launch,
     _expand_path,
     _first_bad_form,
     _first_unknown_plugin_form,
@@ -38,6 +43,7 @@ from max.gpu.host._dump import (
     _form_index,
     _plugin_name,
 )
+from max.gpu.host._launch_args import _IdentityWrapper
 from max.gpu.host.info import get_gpu_target
 
 comptime _NVIDIA = get_gpu_target["sm_90a"]()
@@ -217,6 +223,39 @@ def test_metal_dump_writes_air_and_llvm() raises:
         ](dir / "apple")
     _assert_files(dir, ["apple.air", "apple.ll"])
     _assert_contains(dir / "apple.ll", "define ")
+
+
+def _assert_nothing_dumped(stem: StringSpan) raises:
+    comptime assert not is_defined["DUMP_ACCEL"]()
+    comptime assert (
+        get_defined_string["DUMP_ACCEL_PATH", ""]() == "./off_%"
+    ), "build this test with the defines in its BUILD rule"
+    for name in listdir("."):
+        assert_false(name.startswith("off_"), String(t"dumped {name}"))
+    assert_false(Path(String(stem, ".s")).exists(), "dumped to the call path")
+
+
+def test_dump_kernel_dumps_nothing_without_dump_accel() raises:
+    def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+        x.unsafe_offset(0)[] = thread_idx.x
+
+    dump_kernel[kernel, target=_AMD]()
+    dump_kernel[kernel, target=_AMD]("./explicit")
+    _assert_nothing_dumped("./explicit")
+
+
+def test_a_launch_dumps_nothing_without_dump_accel() raises:
+    def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+        x.unsafe_offset(0)[] = thread_idx.x
+
+    _dump_launch[
+        kernel,
+        _IdentityWrapper,
+        target=_AMD,
+        compile_options=_AMD.default_compile_options(),
+        link_options="",
+    ]()
+    _assert_nothing_dumped("./explicit")
 
 
 def main() raises:

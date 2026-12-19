@@ -81,7 +81,6 @@ from max.gpu.host._driver_common import (
     _checked,
     _check_dim_in_range,
 )
-from max.gpu.host._dump import _KernelDumps
 
 comptime _logger = Logger()
 
@@ -1767,7 +1766,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         var gpu_kernel = LegacyDeviceFunction[
             FuncType.__call__, target=launch_target
         ](self._ctx, func_attribute=func_attribute)
-        gpu_kernel._dump[_KernelDumps()]()
+        gpu_kernel._dump()
 
         # Build a transient enqueuer that pairs the builder handle with the
         # caller-supplied deps; see the other `add_function` overloads.
@@ -1851,7 +1850,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         var gpu_kernel = LegacyDeviceFunction[
             FuncType.__call__, target=launch_target
         ](self._ctx, func_attribute=func_attribute)
-        gpu_kernel._dump[_KernelDumps()]()
+        gpu_kernel._dump()
 
         # Build a transient enqueuer that pairs the builder handle with the
         # caller-supplied deps; see the other `add_function` overloads.

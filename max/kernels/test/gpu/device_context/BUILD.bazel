@@ -29,12 +29,6 @@ _GPU_MEMORY = {
 
 # The dump tests dump only what the dump defines select.
 _EXTRA_COPTS = {
-    "test_dump_device_function.mojo": [
-        "-D",
-        "DUMP_ACCEL=TRUE",
-        "-D",
-        "DUMP_ACCEL_FORMS=llvm",
-    ],
     "test_dump_sass.mojo": [
         "-D",
         "DUMP_ACCEL=TRUE",
