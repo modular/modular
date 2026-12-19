@@ -38,6 +38,12 @@ comptime CUDA = ACCELERATOR & api("cuda")
 # `max/_plugin/cuda/targets.mojo` once a predicate can test an arch family.
 comptime SM10X = CUDA & (arch("sm_100a") | arch("sm_103a") | arch("sm_107a"))
 
+# The sm_10x devices without B300, for kernels that change B300 behavior and
+# have not run there.
+# TODO(HWABS-543): Register these kernels on `SM10X` after a B300 run, then
+# delete this predicate.
+comptime SM10X_NO_B300 = CUDA & (arch("sm_100a") | arch("sm_107a"))
+
 comptime HIP = ACCELERATOR & api("hip")
 
 comptime METAL = ACCELERATOR & api("metal")

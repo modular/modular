@@ -718,10 +718,7 @@ def batch_matmul_shape(
     )
 
 
-@extensibility.register(
-    "mo.composite.matmul_add",
-    extensibility.CUDA & extensibility.arch("sm_100a"),
-)
+@extensibility.register("mo.composite.matmul_add", extensibility.SM10X_NO_B300)
 struct FusedMatmulAdd:
     """Registers the `mo.composite.matmul_add` graph op with the graph compiler.
     """
@@ -3116,8 +3113,7 @@ struct MatmulSwiGLUBias:
 
 
 @extensibility.register(
-    "mo.composite.matmul_swiglu",
-    extensibility.CUDA & extensibility.arch("sm_100a"),
+    "mo.composite.matmul_swiglu", extensibility.SM10X_NO_B300
 )
 struct CompositeMatmulSwiGLU:
     @staticmethod
@@ -3131,8 +3127,7 @@ struct CompositeMatmulSwiGLU:
 
 
 @extensibility.register(
-    "mo.composite.matmul_swiglu_bias",
-    extensibility.CUDA & extensibility.arch("sm_100a"),
+    "mo.composite.matmul_swiglu_bias", extensibility.SM10X_NO_B300
 )
 struct CompositeMatmulSwiGLUBias:
     @staticmethod

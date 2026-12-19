@@ -23,6 +23,7 @@ from extensibility import (
     PlatformExpr,
     PlatformPredicate,
     SM10X,
+    SM10X_NO_B300,
     api,
     arch,
     model,
@@ -49,6 +50,7 @@ def test_shipped_aliases() raises:
     assert_true(_accepts(HIP))
     assert_true(_accepts(METAL))
     assert_true(_accepts(SM10X))
+    assert_true(_accepts(SM10X_NO_B300))
 
 
 def test_chains() raises:

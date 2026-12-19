@@ -315,7 +315,8 @@ def MOComposite_FusedMatmulAddOp : MO_DotBase<"composite.matmul_add", [MO_Compos
   let description = [{
     Computes C = A @ B (optionally transposed) + residual in one kernel.
     `residual` is rank-2 (output shape) or rank-1 (a bias broadcast along
-    rows). Only lowered for SM100 (B200), as a matmul epilogue tensor.
+    rows). Lowered only where a kernel is registered for the device, as a
+    matmul epilogue tensor.
 
     Example (2-D residual):
 

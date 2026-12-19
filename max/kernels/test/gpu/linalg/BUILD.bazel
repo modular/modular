@@ -45,6 +45,14 @@ _GROUPED_BLOCK_SCALED_GEMM_B200_TESTS = [
 
 _EXTRA_DEPS = {
     "test_batched_matmul.mojo": ["//max:max_mojo"],
+    "test_matmul_sm100_fused_bias_residual_dispatch.mojo": [
+        "//max:max_mojo",
+        "//max:nn",
+    ],
+    "test_matmul_sm100_swiglu_pdl.mojo": [
+        "//max:max_mojo",
+        "//max:nn",
+    ],
     "test_cublaslt_scaled_mxfp8_matmul.mojo": ["//max:max_mojo"],
     "test_cublaslt_scaled_nvfp4_matmul.mojo": ["//max:max_mojo"],
     "test_matmul.mojo": ["//max:max_mojo"],
@@ -100,6 +108,14 @@ _EXTRA_CONSTRAINTS = {
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     "test_grouped_matmul_small_k.mojo": ["//:b200_gpu"],
+    "test_matmul_sm100_fused_bias_residual_dispatch.mojo": select({
+        "//:sm10x_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    "test_matmul_sm100_swiglu_pdl.mojo": select({
+        "//:sm10x_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     "test_grouped_matmul_pdl.mojo": ["//:b200_gpu"],
     "test_grouped_matmul_rowwise_scaled_fp8.mojo": select({
         # FIXME: MOCO-4405 — Metal compile exceeds the 900s ceiling since the
@@ -354,7 +370,6 @@ _REQUIRES_DEVICE_GRAPHS = [
 
 _B200_TESTS = [
     "test_matmul_sm100_bf16_decode_band.mojo",
-    "test_matmul_sm100_swiglu_pdl.mojo",
     "test_bulk_mma_pair_cta_sm100.mojo",
     "test_mma_ws_partial_sm100.mojo",
     "test_tma_mma_sm100.mojo",
@@ -439,7 +454,6 @@ _B200_TESTS = [
     "test_matmul_sm100_block_scaled_mxfp8_small_bn_with_weight_prefetch.mojo",
     "test_matmul_sm100_1sm_bf16_bias.mojo",
     "test_matmul_sm100_2sm_bf16_bias.mojo",
-    "test_matmul_sm100_fused_bias_residual_dispatch.mojo",
     "test_matmul_sm100_epilogue_pdl_race.mojo",
     "test_gemm_mma_cpasync_epilogue_pdl_race.mojo",
     "test_block_scaled_matmul_epilogue_pdl_race.mojo",
