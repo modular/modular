@@ -13,14 +13,14 @@
 
 """M4 verification for SM100 FA4 1Q split-K: writer-combines-all DSMEM O combine.
 
-Target hardware family: NVIDIA SM100 (B200) — clusters + DSMEM are a B200
-feature.
+Target hardware family: NVIDIA sm_10x. The cluster + DSMEM path runs only on
+a GPU with a known GPC layout (B200); the others take the workspace split-K.
 
 ## What this guards
 
-The in-cluster DSMEM O combine is unconditional for split-K. The
-writer (partition 0) emits the FULL combined O over the whole `[0, num_keys)`
-range, so the oracle is plain `mha_gpu_naive` over the entire cache with the
+Either split-K mechanism (in-cluster DSMEM or workspace) has the writer
+(partition 0) emit the FULL combined O over the whole `[0, num_keys)` range,
+so the oracle is plain `mha_gpu_naive` over the entire cache with the
 SAME mask object — no windowing, no per-partition weight. The split kernel
 (Run 1) and the naive reference (Run 2) share the same mask, so the comparison
 is mask- and depth-agnostic.
@@ -37,12 +37,15 @@ This file is parametrized by compile-time defines so one source drives a
         _max_resident_clusters[gpu](C): 1024->2, 2048->4, 3072->6, 4096->8,
         5120->10 (512->1). P=16 needs raw_grid_1q <= 7 (the GPC cap on 16-CTA
         clusters), unreachable at 8 kv-heads -- see FA4_1Q_SPLITK_KVHEADS. The
-        test replays the same GPC-aware scan (`_max_resident_clusters`) to know
-        the realized P.
+        test replays this GPC-aware scan (`_max_resident_clusters`) to predict
+        P for its log line and window checks; the dispatch's bucketing can
+        launch a different P.
   * `-D FA4_1Q_SPLITK_KVHEADS=H`  sets num_kv_heads (default 8; num_q_heads =
         8*H). raw_grid_1q == H for this harness, so a P=16 target uses H=4
-        (raw_grid_1q=4 <= 7) with CACHE=8192 (by_cache=16) to launch a genuine
-        16-CTA cluster.
+        (raw_grid_1q=4 <= 7) with CACHE=8192 (by_cache=16) to steer the
+        predicted P to 16. The dispatch takes a cluster only for a zero-waste
+        size (`_cluster_splitk_candidates`), so the launch can still take the
+        workspace split-K.
   * `-D FA4_1Q_SPLITK_MASK=M`   selects the mask:
         0=Null, 1=Causal, 2=Chunked, 3=SlidingWindowCausal,
         4=SlidingWindowNonCausal.
@@ -64,7 +67,6 @@ through the softmax weights, plus the bf16 output store. Empirically < 0.04.
 
 from std.collections import Set
 from std.math import ceildiv, rsqrt
-from std.os import abort
 from std.random import random_ui64, seed
 from std.sys import get_defined_int, get_defined_bool
 from std.testing import assert_equal
@@ -154,37 +156,42 @@ def execute_combine_test[
     var valid_length = 64
     # Shape-driven split-K: the dispatch auto-selects P (no compile-time P knob);
     # we steer it via cache length + kv-head count (the GPC-aware scan below
-    # mirrors the dispatch to recover the realized P).
+    # predicts P).
     var cache_length = get_defined_int["FA4_1Q_SPLITK_CACHE", 1024]()
     var num_keys = cache_length + valid_length
     var total_length = valid_length
     var batch_size = 1
 
-    # Replicate the dispatch's GPC-aware auto-P scan (sm100/dispatch.mojo) so the
-    # test knows the realized cluster size. The prompt is tiny (valid_length = 2
-    # << any 1Q tile), so there is exactly one prompt tile and (with fuse_gqa
-    # folding the q-heads into the kv-heads) raw_grid_1q = num_kv_heads *
-    # batch_size. The dispatch picks the LARGEST pow2 C (16..2) with C <= by_cache
-    # AND raw_grid_1q <= _max_resident_clusters[gpu](C) (GPC co-residency),
-    # else P=1.
-    # Same inputs + same helper as the dispatch => this P IS the launched P.
+    # Predict P with the dispatch's GPC-aware auto-P scan (sm100/dispatch.mojo).
+    # The prompt is tiny (valid_length = 2 << any 1Q tile), so there is exactly
+    # one prompt tile and (with fuse_gqa folding the q-heads into the kv-heads)
+    # raw_grid_1q = num_kv_heads * batch_size. The scan picks the largest C in
+    # {16, 10, 8, 6, 4, 2} with C <= by_cache AND
+    # raw_grid_1q <= _max_resident_clusters[gpu](C) (GPC co-residency), else
+    # P=1.
+    # `P` is a prediction for the log line and the window checks only: the
+    # dispatch buckets its split through `_bucket_ws` and uses a cluster only
+    # for a zero-waste size, so the launched split can differ.
     var raw_grid_1q = UInt32(kv_heads * batch_size)
     var by_cache = UInt32(cache_length) // UInt32(512)
     var P: Int = 1
     var chosen: Bool = False
-    # Mirror sm100/dispatch.mojo's candidate scan EXACTLY (descending, the first
-    # /largest feasible wins) so the predicted P equals the launched P. The
-    # candidate set is no longer pow2-only: 6 and 10 fill the occupancy gaps
-    # between the pow2 rungs. Keep this list in sync with SPLITK_CANDIDATES.
+    # Scan the cluster sizes largest first; the first that fits wins.
+    #
+    # A GPU with no known GPC layout has no cluster sizes, so `P` stays 1 and
+    # the dispatch takes the workspace split-K, which this test still compares
+    # with the full-range oracle.
     comptime for C in [16, 10, 8, 6, 4, 2]:
-        guard case .some(resident) = materialize[
-            _max_resident_clusters[ctx.default_device_info](C)
-        ]() else:
-            abort("this test runs on B200, which has a GPC layout")
-        var fits_wave = UInt32(resident)
-        if (not chosen) and UInt32(C) <= by_cache and raw_grid_1q <= fits_wave:
-            chosen = True
-            P = C
+        comptime resident = _max_resident_clusters[ctx.default_device_info](C)
+        comptime if resident:
+            comptime fits_wave = UInt32(resident.value())
+            if (
+                (not chosen)
+                and UInt32(C) <= by_cache
+                and raw_grid_1q <= fits_wave
+            ):
+                chosen = True
+                P = C
 
     # Front-loaded balanced split (matches `splitk_window`); diagnostic only
     # here -- the combine writer emits the FULL O, so the oracle is full-range.

@@ -1130,10 +1130,9 @@ _FILECHECK_TESTS = [
             "test_mla_index_mxfp4.mojo",
             "_rowwise_softmax.mojo",
             # SM100 FA4 1Q split-K combine test: fully covered by the explicit
-            # b200-gated (mask, depth, P) registrations below. Exclude the default
-            # catch-all target, which would otherwise be gated only by //:has_gpu
-            # and fail to COMPILE on non-B200 GPUs -- its default config reaches
-            # `_max_resident_clusters(...).value()`, which needs a GPC layout.
+            # sm_10x-gated (mask, depth, P) registrations below. Exclude the
+            # default catch-all target, which would otherwise be gated only by
+            # //:has_gpu.
             "attention/test_mha_sm100_1q_splitk_lse.mojo",
             # SM100 FA4 fp8 decode test: parameterized by `-D MHA_FP8_HEAD_DIM`
             # via the explicit b200-gated targets below. Exclude the catch-all.
@@ -2093,8 +2092,8 @@ mojo_test(
 ]
 
 # SM100 FA4 num_q==1 split-K (M4.3 + M4.4): writer-combines-all cross-CTA O
-# combine, swept over (mask, depth, P). The in-cluster DSMEM combine is
-# unconditional for split-K; the writer (partition 0) emits the FULL combined O,
+# combine, swept over (mask, depth, P). On either split-K mechanism (in-cluster
+# DSMEM or workspace) the writer (partition 0) emits the FULL combined O,
 # compared directly to `mha_gpu_naive` over the SAME mask + full key range.
 # `-D FA4_1Q_SPLITK_MASK` selects the mask (0=null,1=causal,2=chunked,
 # 3=swcausal,4=swnoncausal); `-D FA4_1Q_SPLITK_DEPTH` selects head_size.
@@ -2114,7 +2113,7 @@ mojo_test(
 #      clobbered the 1st (see the windowed-mask block below for the full writeup).
 #      This is what made the WINDOWED masks (chunked/SW) mismatch at depth 128.
 # {null,causal,chunked,swcausal,swnoncausal} x 128 x P all PASS at the bf16 floor
-# (0.0039). SM100-only (B200).
+# (0.0039). sm_10x only.
 [
     mojo_test(
         name = "attention/test_mha_sm100_1q_splitk_combine_{}_d{}_p{}.mojo.test".format(
@@ -2139,7 +2138,7 @@ mojo_test(
         },
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"] + select({
-            "//:b200_gpu": [],
+            "//:sm10x_gpu": [],
             "//conditions:default": ["@platforms//:incompatible"],
         }),
         deps = [
@@ -2237,7 +2236,7 @@ mojo_test(
         },
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"] + select({
-            "//:b200_gpu": [],
+            "//:sm10x_gpu": [],
             "//conditions:default": ["@platforms//:incompatible"],
         }),
         deps = [
@@ -2276,9 +2275,11 @@ mojo_test(
 # per wave (`_max_resident_clusters(B200, 16)` == 7), so the dispatch reaches
 # P=16 ONLY when raw_grid_1q <= 7. This harness's raw_grid_1q == num_kv_heads
 # (tiny prompt, batch 1, fuse_gqa), so these targets shrink to KVHEADS=4
-# (raw_grid_1q=4) and steer cache=8192 (by_cache=16) to launch a genuine 16-CTA
-# cluster. The combine is validated against the full-range oracle exactly as at
-# P<=8. SM100-only (B200).
+# (raw_grid_1q=4) and steer cache=8192 (by_cache=16) so the predicted P is 16.
+# The dispatch takes a cluster only for a zero-waste size (`[2]` on B200), so
+# these targets do not check that a 16-CTA cluster launches. The combine is
+# validated against the full-range oracle exactly as at
+# P<=8. sm_10x only.
 [
     mojo_test(
         name = "attention/test_mha_sm100_1q_splitk_combine_{}_d{}_p16.mojo.test".format(
@@ -2302,7 +2303,7 @@ mojo_test(
         },
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"] + select({
-            "//:b200_gpu": [],
+            "//:sm10x_gpu": [],
             "//conditions:default": ["@platforms//:incompatible"],
         }),
         deps = [
@@ -2370,7 +2371,7 @@ mojo_test(
     },
     tags = ["gpu"],
     target_compatible_with = ["//:has_gpu"] + select({
-        "//:b200_gpu": [],
+        "//:sm10x_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     deps = [
@@ -2389,7 +2390,7 @@ mojo_test(
 # body (single partition -- no cluster, no DSMEM, no combine), validated over the
 # full key range vs `mha_gpu_naive`. d128 exercises the 1Q split-KV datapath
 # (num_qk_stages=2) via that switch (the split-K d128 P>=2 targets cover it too).
-# SM100-only (B200).
+# sm_10x only.
 [
     mojo_test(
         name = "attention/test_mha_sm100_1q_splitk_combine_null_d{}_p1.mojo.test".format(depth),
@@ -2408,7 +2409,7 @@ mojo_test(
         },
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"] + select({
-            "//:b200_gpu": [],
+            "//:sm10x_gpu": [],
             "//conditions:default": ["@platforms//:incompatible"],
         }),
         deps = [
