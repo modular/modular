@@ -508,7 +508,8 @@ instruments! {
              `over_budget_after_lookup` (once the arrival-time lookup \
              priced it, before any compute), `queue_overflow` \
              (accepted, then refused when the waiting list overflowed), \
-             `never_fits` (more pages than the pool holds).",
+             `never_fits` (more pages than the pool holds), \
+             `grow_shortfall` (a seated request ran out of pages).",
         pipeline_predicted_load_delay_ms: f64_histogram("max.pipeline.predicted_load_delay",
             unit: "ms", bounds: latency_ms_boundaries())
             "A pipeline request's predicted load delay as it reaches \
@@ -2017,6 +2018,8 @@ labels! {
         QueueOverflow = "queue_overflow",
         /// Its worst case needs more pages than the pool holds.
         NeverFits = "never_fits",
+        /// A seated request could not grow within its reservation.
+        GrowShortfall = "grow_shortfall",
         /// At submission, before a response stream exists: the work already
         /// ahead put it past the load-delay budget.
         OverBudget = "over_budget",
