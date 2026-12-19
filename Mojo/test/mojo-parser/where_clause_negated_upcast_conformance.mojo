@@ -38,7 +38,7 @@ comptime NotConforming[T: Base, Tr: type_of(AnyType)] = not conforms_to(T, Tr)
 
 
 # expected-note @below {{cannot prove constraint for candidate}}
-# expected-note @below {{constraint declared here needs evidence for 'not conforms_to(T, Other).__bool__()'}}
+# expected-note @below {{constraint declared here needs evidence for 'not conforms_to(T, Other)'}}
 def needs_not_other[T: Base]() where not conforms_to(T, Other):
     pass
 
@@ -51,7 +51,7 @@ def upcast_goal[T: Derived]() where not conforms_to(T, Other):
 # COM: The `Base`-typed alias wraps `T` in an upcast on both the assumption and
 # COM: the goal, so the goal restates the assumption.
 # expected-note @below {{cannot prove constraint for candidate}}
-# expected-note @below {{constraint declared here needs evidence for 'not conforms_to(T, Other).__bool__()'}}
+# expected-note @below {{constraint declared here needs evidence for 'not conforms_to(T, Other)'}}
 def needs_wrapped[T: Derived]() where NotOther[T]:
     pass
 
@@ -62,7 +62,7 @@ def wrapped_restated[T: Derived]() where NotOther[T]:
 
 # COM: As above, against a trait parameter that names no trait symbols.
 # expected-note @below {{cannot prove constraint for candidate}}
-# expected-note @+3 {{constraint declared here needs evidence for 'not conforms_to(T, Tr).__bool__()'}}
+# expected-note @+3 {{constraint declared here needs evidence for 'not conforms_to(T, Tr)'}}
 def needs_wrapped_opaque[
     T: Derived, Tr: type_of(AnyType)
 ]() where NotConforming[T, Tr]:

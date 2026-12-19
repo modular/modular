@@ -1,9 +1,8 @@
 // RUN: kgen-opt -allow-unregistered-dialect %s | kgen-opt -allow-unregistered-dialect -verify-parameters | FileCheck %s
 // RUN: kgen-opt -emit-bytecode -allow-unregistered-dialect %s | kgen-opt -allow-unregistered-dialect | FileCheck %s
 
-// COM: `#kgen.prop_chain` is an ordered `and`/`or` over scalar bools. Nothing
-// COM: produces it from Mojo source yet; these cases pin the fold form and the
-// COM: round-trip through text and bytecode.
+// COM: Ordered chains must survive text and bytecode round trips. See
+// COM: kgen-cond-prop-chain.mlir for folding from `cond`.
 
 // COM: Sugar prints as aliases ahead of the module; see @prop_chain_sugar.
 // CHECK-DAG: #[[SUGAR_FALSE:alias_x[0-9]*]] = #kgen<sugar alias, !kgen.scalar<bool>, x, false>
@@ -141,5 +140,21 @@ kgen.generator @prop_chain_kind_order<a: scalar<bool>, b: scalar<bool>>() {
   kgen.param.constant: scalar<bool> = <and(#kgen.prop_chain<or, [a, b]>, #kgen.prop_chain<and, [a, b]>)>
   // CHECK-NEXT: = kgen.param.constant: scalar<bool> = <or(#kgen.prop_chain<and, [a, b]>, #kgen.prop_chain<or, [a, b]>)>
   kgen.param.constant: scalar<bool> = <or(#kgen.prop_chain<or, [a, b]>, #kgen.prop_chain<and, [a, b]>)>
+  hlcf.return
+}
+
+// COM: A value-level `and` treats each chain or `cond` as a single operand to
+// COM: preserve short-circuit order.
+// CHECK-LABEL: @prop_chain_value_operand
+kgen.generator @prop_chain_value_operand<a: scalar<bool>, b: scalar<bool>, c: scalar<bool>, t: scalar<bool>, e: scalar<bool>, x: scalar<bool>>() {
+  // CHECK-NEXT: = kgen.param.constant: scalar<bool> = <and(x, #kgen.prop_chain<and, [b, a]>)>
+  kgen.param.constant: scalar<bool> = <and(x, #kgen.prop_chain<and, [b, a]>)>
+  // CHECK-NEXT: = kgen.param.constant: scalar<bool> = <and(cond(c, t, e), x)>
+  kgen.param.constant: scalar<bool> = <and(x, cond(c, t, e))>
+  // CHECK-NEXT: = kgen.param.constant: scalar<bool> = <and(not(#kgen.prop_chain<and, [b, a]>), x)>
+  kgen.param.constant: scalar<bool> = <and(x, not(#kgen.prop_chain<and, [b, a]>))>
+  // COM: The outer `c` must not eliminate `c` inside the negated chain.
+  // CHECK-NEXT: = kgen.param.constant: scalar<bool> = <and(not(#kgen.prop_chain<and, [c, b, a]>), c)>
+  kgen.param.constant: scalar<bool> = <and(not(#kgen.prop_chain<and, [c, b, a]>), c)>
   hlcf.return
 }

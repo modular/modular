@@ -588,13 +588,9 @@ struct StructWithOrCondition[N: Int, T: Movable & Deinitable](
         return 0
 
 
-# KNOWN LIMITATION: only the outermost `and`/`or` carries the sugar that names
-# the operator, so in a three-term chain the inner one is left in its lowered
-# `b if a else a` spelling. The operands still render correctly. Recovering the
-# inner operator needs the lowered `cond` to be matched structurally rather
-# than read off the sugar.
+# A three-term chain renders every operator in source order.
 # CHECK: "name": "StructWithChainedCondition",
-# CHECK: "condition": "(N > Int(4)) if conforms_to(T, Serializable) else conforms_to(T, Serializable) and (N < Int(100))",
+# CHECK: "condition": "conforms_to(T, Serializable) and (N > Int(4)) and (N < Int(100))",
 # CHECK-NEXT: "name": "Serializable",
 @fieldwise_init
 struct StructWithChainedCondition[N: Int, T: Movable & Deinitable](

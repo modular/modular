@@ -2657,6 +2657,10 @@ def KGEN_PropositionChainAttr
     /// Whether `operand` is the constant that decides a chain of `kind`.
     static bool isDecidingConstant(PropositionChainKind kind,
                                    TypedAttr operand);
+
+    /// Rewrite `proposition` into the equivalent value-level `and`/`or`
+    /// operators, recursing through chains and negation.
+    static TypedAttr getLogicalForm(TypedAttr proposition);
   }];
 }
 
