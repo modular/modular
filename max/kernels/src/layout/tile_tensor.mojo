@@ -4723,6 +4723,11 @@ def stack_allocation[
     TileTensor pointing to it. The layout must have all dimensions known
     at compile time.
 
+    The buffer holds `LayoutType.static_cosize` elements, the span of the
+    layout (its largest offset plus one). This can differ from the number of
+    elements: a padded layout such as `(2, 4):(6, 1)` spans more memory than
+    it has elements, and a broadcast layout such as `(4):(0)` spans less.
+
     Parameters:
         LayoutType: The layout type (inferred from layout argument).
         dtype: The data type of tensor elements.
@@ -4747,7 +4752,7 @@ def stack_allocation[
         dtype, LayoutType, MutUntrackedOrigin, address_space=address_space
     ](
         _std_stack_allocation[
-            Coord[*LayoutType._shape_types].static_product,
+            LayoutType.static_cosize,
             Scalar[dtype],
             alignment=alignment,
             address_space=address_space,
