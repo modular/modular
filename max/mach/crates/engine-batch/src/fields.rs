@@ -316,6 +316,8 @@ pub enum Field {
     /// The EPLB expert-load tally, one running `[layers, local slots]` count
     /// per GPU.
     EplbExpertLoad,
+    /// The decoder's logits. A graph whose device cannot cut them to the
+    /// step's rows returns them on the host.
     Logits,
     /// One hidden-state tap, named by the declaration its export wrote.
     HiddenStateTap,
@@ -402,7 +404,9 @@ pub enum Residency {
     Host,
     Device,
     /// The input's own device decides: MLA decode reads its dispatch record on
-    /// the accelerator, every other cache on the host.
+    /// the accelerator, every other cache on the host. For an output, the
+    /// graph's declared device decides, as for logits a device cannot cut to
+    /// the step's rows.
     Either,
 }
 
@@ -499,7 +503,7 @@ const FIELDS: &[Row] = {
         row(K::EpPayload, F::RecvBufPtrs, "recv_buf_ptrs", Host, true, true),
         row(K::EpPayload, F::RecvCountPtrs, "recv_count_ptrs", Host, true, true),
         row(K::EpPayload, F::EplbExpertLoad, "eplb_expert_load", Device, true, false),
-        row(K::Logits, F::Logits, "logits", Device, false, false),
+        row(K::Logits, F::Logits, "logits", Either, false, false),
         row(K::HiddenStates, F::StageBoundaryOutputs, "stage_boundary", Device, false, false),
         row(K::HiddenStates, F::HiddenStateTap, "tap", Device, false, false),
         row(K::StageBoundary, F::StageBoundaryInputs, OPEN, Device, false, true),

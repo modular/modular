@@ -426,6 +426,23 @@ fn decoder_outputs_are_read_by_path() {
     assert_eq!(slots[2].device, Device::Gpu(1));
 }
 
+/// A decoder whose device cannot cut its logits to the step's rows returns
+/// them on the host, and the engine reads them there.
+#[test]
+fn decoder_logits_may_live_on_the_host() {
+    let node = tree(serde_json::json!([
+        {"name": "logits", "kind": "logits", "children": [
+            {"name": "logits", "dtype": "float32", "shape": ["rows", 8], "device": "cpu:0"}
+        ]}
+    ]));
+    let slots = engine_batch::plan_outputs(&node).expect("plan outputs");
+    let logits = slot(&slots, "logits.logits");
+    assert_eq!(
+        (logits.field, logits.device, logits.binding),
+        (Field::Logits, Device::Cpu, Binding::Read)
+    );
+}
+
 /// The plan refuses a hidden-states leaf MAX's export does not write: an
 /// old mode name, so a legacy artifact fails its load, and a tap with no
 /// layer, a repeated key or its keys out of order.
