@@ -79,7 +79,7 @@ MODELS: Mapping[str, set[str]] = {
     "deepseek-ai/DeepSeek-V4.1-Flash-1017__dep8": VARIANT | MACH | _8xB200,
     "deepseek-ai/DeepSeek-V4.1-Flash-1214": NIGHTLY | MACH | _4xB200,
     "google/diffusiongemma-26B-A4B-it": _1xB200,
-    "google/gemma-4-12B-it": MACH | _1xB200,
+    "google/gemma-4-12B-it": NIGHTLY | MACH | _1xB200,
     "google/gemma-4-12B-it__device_graph_synthesis": VARIANT | _1xB200 | _1xMI355,
     "google/gemma-4-12B-it__dspark": NIGHTLY | VARIANT | _1xB200 | _1xMI355,
     "google/gemma-4-26B-A4B-it": NIGHTLY | MACH | _1xB200 | _1xMI355,
