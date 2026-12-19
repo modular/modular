@@ -38,5 +38,4 @@ from ._impl import (
     LayoutPluginForTarget,
     TensorEngineForTarget,
 )
-from ._overlay import LAYOUT_PLUGINS
 from ._trait import DefaultLayoutPlugin, LayoutPluginHooks

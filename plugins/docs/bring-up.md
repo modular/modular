@@ -544,7 +544,7 @@ uses barriers, broadcasts, or shuffles needs a pinned group width and
 > [!IMPORTANT]
 > **Not yet documented**: layout hooks, handle-addressed memory (see
 > [device memory](#device-memory)), graph-op kernels, and whole models. The
-> template wires no `LAYOUT_PLUGINS`, and plain `TileTensor` uses
+> template's targets name no layout plugin, and plain `TileTensor` uses
 > `DefaultEngine`. The template stops at the first kernel. Ask the hardware
 > bring-up team before you continue past it.
 
@@ -579,9 +579,9 @@ Four separate responsibilities decide how device memory works:
 1. Storage. `TileTensor` takes a `TensorEngine` as its `Engine` parameter
    (`max/kernels/src/layout/tile_tensor.mojo`). `LayoutPluginHooks`
    (`max/kernels/src/layout/_plugin/_trait.mojo`) selects one per layout and
-   address space, through `LAYOUT_PLUGINS` in
-   `max/kernels/src/layout/_plugin/_overlay.mojo`. Plain `TileTensor` uses
-   `DefaultEngine`, and a hook doesn't rewrite it, so the template wires none.
+   address space. A backend names its hooks in its targets' `opaque_plugin`
+   payload. Plain `TileTensor` uses `DefaultEngine`, and a hook doesn't
+   rewrite it, so the template names none.
 2. Encoding. `DevicePassable` and `DeviceTypeEncoder`
    (`Mojo/stdlib/std/builtin/device_passable.mojo`) define how a value crosses
    to the device. The stock launch packs arguments with `DenseArgPacker`, the

@@ -14,7 +14,7 @@
 
 `LayoutPluginHooks.TensorEngineFor` answers "which engine backs a tile in this
 address space on this backend". A target picks its backend from its
-`opaque_plugin` payload, else from the `LAYOUT_PLUGINS` registry. The backend
+`opaque_plugin` payload, else takes `DefaultLayoutPlugin`. The backend
 and the address space together pick out exactly one engine: some targets want
 one engine for every space, others a different one per space.
 
@@ -72,7 +72,7 @@ struct PayloadLayoutPlugin(LayoutPluginHooks):
 
 
 # A payload naming a layout plugin, as a target table shipped with a backend
-# would write it: `LAYOUT_PLUGINS` does not have to list the backend.
+# would write it.
 comptime _payload_target = __mlir_attr[
     `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
     `opaque_plugin = `,
@@ -154,15 +154,15 @@ def test_dynamic_layout_resolves_to_default_engine() raises:
         ), "a dynamic layout must resolve to DefaultEngine in the default build"
 
 
-def test_unregistered_backends_fall_back_to_default_plugin() raises:
-    """In-tree backends have no `LAYOUT_PLUGINS` entry of their own."""
+def test_in_tree_backends_take_default_plugin() raises:
+    """In-tree backends name no layout plugin in their payload."""
     comptime assert (
         LayoutPluginForTarget[_target["sm_100a"]] == DefaultLayoutPlugin
-    ), "an unregistered stdlib_plugin must take DefaultLayoutPlugin"
+    ), "a payload with no layout plugin must take DefaultLayoutPlugin"
 
 
 def test_payload_plugin_is_selected() raises:
-    """A layout plugin in the target's payload wins over `LAYOUT_PLUGINS`."""
+    """A target takes the layout plugin its payload names."""
     comptime assert (
         LayoutPluginForTarget[_payload_target] == PayloadLayoutPlugin
     ), "a target must take the layout plugin its payload names"
@@ -175,7 +175,7 @@ def test_payload_plugin_is_selected() raises:
 
 
 def test_payload_without_layout_plugin_falls_back() raises:
-    """A payload that names only other plugins keeps the registry fallback."""
+    """A payload that names only other plugins takes the default plugin."""
     comptime assert (
         GlobalAddressSpaceForTarget[_target["sm_100a"]] == AddressSpace.generic
     ), "a CUDA target must keep the default global address space"
