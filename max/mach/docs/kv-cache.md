@@ -519,7 +519,13 @@ resubmission of the turn. Kept `Default` turn after turn, those windows took
 two thirds of Beam's pool in `pool_shapes` `multi_rethink` and left it a 6%
 hit rate; demoting them gives 66%. A leaf that does not fill keeps every
 checkpoint window `Default`: its slid-out pages there stay resident longer
-and serve the next sibling without a branch point.
+and serve the next sibling without a branch point. A pool with recurrent
+state demotes them as a filling leaf does, whatever the ratio: a window there
+serves a hit only beside the rung at its end, and the next turn's prompt-end
+rung demotes that rung unless it is a branch point. Inkling's 512-token window
+does not fill (five window pages to a huge page), and kept `Default` its
+prompt-end windows grew to about 30 GB of a 76 GB pool at 128 chat sessions,
+which pushed the sessions' prefixes out of the cache.
 
 Nothing scans open or evictable huge pages, and there are no ordered-tree
 indexes. See [Operation cost](kv-prefix-cache.md#operation-cost) for each

@@ -1936,8 +1936,16 @@ impl Engine {
                 // prompt-end window this turn resumed from and moved past
                 // serves a resubmission of this turn alone, and keeping it
                 // `Default` turn after turn crowds out the prefix cache. A
-                // replayed window has no branch windows, so it keeps none.
-                let kept = if self.fills_window(l) || self.plan.leaf(l).class.replayed_window() {
+                // pool with recurrent state keeps only a branch point's window
+                // too, whether or not it fills: there a window serves a hit
+                // only beside the rung at its end, and this turn's prompt-end
+                // rung demotes that rung unless it is a branch point
+                // (`demote_dominated`). A replayed window has no branch
+                // windows, so it keeps none.
+                let kept = if self.fills_window(l)
+                    || !self.rec_groups.is_empty()
+                    || self.plan.leaf(l).class.replayed_window()
+                {
                     m.window_checkpoint && m.window_branch
                 } else {
                     m.window_checkpoint
