@@ -340,6 +340,7 @@ lit_tests(
     size = "small",
     srcs = [
         "test_device_arg_acceptor_size_mismatch_fail.mojo",
+        "test_dump_defines_fail.mojo",
         "test_dump_sass_define_fail.mojo",
     ],
     mojo_deps = [

@@ -25,8 +25,9 @@ Three `-D` defines control `dump_kernel`:
 - `DUMP_ACCEL_PATH`: where a dump goes when its `dump_kernel` call names no
   path. Without a path, a dump prints after a line that names the kernel.
 
-This module names only the shared forms; the MAX plugin of the target
-writes each form and appends its file extension. In a path, each `%` is replaced with the kernel's name and a short hash of its
+This module checks the defines and names only the shared forms; the MAX
+plugin of the target writes each form and appends its file extension. In a
+path, each `%` is replaced with the kernel's name and a short hash of its
 compiled module, and a leading `~` with the home directory. A kernel compiled
 with options other than its target's defaults also gets a hash of the options.
 
@@ -55,6 +56,7 @@ from .info import default_accelerator
 comptime _MODE = String(get_defined_string["DUMP_ACCEL", "FALSE"]()).upper()
 comptime _FORMS = get_defined_string["DUMP_ACCEL_FORMS", ""]()
 comptime _PATH = get_defined_string["DUMP_ACCEL_PATH", ""]()
+comptime _SHARED_FORMS: StaticString = "asm,vendor_ir,llvm"
 
 
 def _form_count(forms: StaticString) -> Int:
@@ -96,6 +98,55 @@ def _plugin_name[target: CompilationTarget]() -> StaticString:
     """Returns the name of the MAX plugin of `target`, the prefix of the
     plugin's own forms."""
     return StringLiteral[_max_plugin[target].name]()
+
+
+def _first_bad_form(forms: StaticString) -> String:
+    """Returns why an item of `forms` names no form, or an empty string.
+
+    An item names a shared form, or a plugin's own as `<plugin>.<name>`, in
+    lowercase. Whether a plugin has the form is the plugin's to say.
+    """
+    for i in range(_form_count(forms)):
+        var item = _form_at(forms, i)
+        if String(item).lower() != String(item):
+            return String(
+                "dump forms are lowercase, but DUMP_ACCEL_FORMS has '",
+                item,
+                "'",
+            )
+        if case .some(dot) = item.find("."):
+            if dot == 0 or dot == item.byte_length() - 1:
+                return String(
+                    "'",
+                    item,
+                    (
+                        "' in DUMP_ACCEL_FORMS needs a plugin and a form name,"
+                        " such"
+                    ),
+                    " as cuda.ptxas_info",
+                )
+        elif not _form_selected(_SHARED_FORMS, item):
+            return String(
+                "unknown dump form '",
+                item,
+                "' in DUMP_ACCEL_FORMS; the shared forms are asm, vendor_ir",
+                " and llvm, and a plugin's own are named <plugin>.<name>, such",
+                " as cuda.ptxas_info",
+            )
+    return String()
+
+
+def _first_unknown_plugin_form(
+    forms: StaticString, plugin: StaticString, known: StaticString
+) -> String:
+    """Returns the first item of `forms` with the prefix `plugin` that `known`
+    doesn't list, or an empty string."""
+    for i in range(_form_count(forms)):
+        var item = _form_at(forms, i)
+        if case .some(dot) = item.find("."):
+            if item[byte=0:dot] == plugin and not _form_selected(known, item):
+                return String(item)
+    return String()
 
 
 def _is_path_like(ss: StringSpan) -> Bool:
@@ -432,6 +483,36 @@ def _dump_forms[
             _write_dump[llvm_dest](String(llvm_text), module_name=module_name)
 
 
+def _check_defines():
+    """Fails the build when a dump define has a value no dump can use."""
+    comptime assert _MODE == "FALSE" or _MODE == "TRUE", String(
+        "DUMP_ACCEL must be FALSE or TRUE, but is '", _MODE, "'"
+    )
+    comptime assert _MODE == "FALSE" or _form_count(_FORMS) > 0, String(
+        "DUMP_ACCEL=",
+        _MODE,
+        " needs the forms to dump in DUMP_ACCEL_FORMS, such as asm,llvm",
+    )
+    comptime bad = _first_bad_form(_FORMS)
+    comptime assert bad == "", bad
+
+
+def _check_plugin_forms[target: CompilationTarget]():
+    """Fails the build when `DUMP_ACCEL_FORMS` names a form with the prefix of
+    the MAX plugin of `target` that the plugin doesn't have."""
+    comptime plugin = _plugin_name[target]()
+    comptime known = MaxPluginForTarget[target].dump_form_names
+    comptime bad = _first_unknown_plugin_form(_FORMS, plugin, known)
+    comptime assert bad == "", String(
+        "unknown dump form '",
+        bad,
+        "' in DUMP_ACCEL_FORMS; the ",
+        plugin,
+        " plugin has: ",
+        known,
+    )
+
+
 def _dump_tag[
     ret_type: AnyType,
     declared_arg_types: TypeList[Trait=AnyType, ...],
@@ -562,6 +643,8 @@ def _dump_call[
 ](path: Path) raises:
     """Dumps `func` for a `dump_kernel` call under `DUMP_ACCEL=TRUE`, to
     `path`, or to `DUMP_ACCEL_PATH` when `path` is empty."""
+    _check_defines()
+    _check_plugin_forms[target]()
     comptime if _MODE != "FALSE":
         comptime if _has_dump_form[target]():
             var dest = String(path)

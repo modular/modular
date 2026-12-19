@@ -31,6 +31,8 @@ from max._plugin.cuda._toolkit import _run_tool
 from max.gpu import thread_idx
 from max.gpu.host._dump import (
     _expand_path,
+    _first_bad_form,
+    _first_unknown_plugin_form,
     _form_at,
     _form_count,
     _form_index,
@@ -89,6 +91,35 @@ def test_the_forms_list_is_read_item_by_item() raises:
     assert_equal(_form_at(forms, 1), "asm")
     assert_equal(_form_index(forms, "llvm"), 0)
     assert_equal(_form_index(forms, "vendor_ir"), -1)
+
+
+def test_a_form_that_names_nothing_is_reported() raises:
+    assert_equal(_first_bad_form("asm, vendor_ir ,llvm,cuda.ptxas_info"), "")
+    assert_equal(_first_bad_form(""), "")
+    assert_true("'vendr_ir'" in _first_bad_form("asm,vendr_ir"))
+    assert_true("lowercase" in _first_bad_form("ASM"))
+    assert_true("lowercase" in _first_bad_form("CUDA.ptxas_info"))
+    assert_true("'.asm'" in _first_bad_form(".asm"))
+    assert_true("'cuda.'" in _first_bad_form("cuda."))
+
+
+def test_a_plugin_checks_only_its_own_forms() raises:
+    comptime known: StaticString = "asm,llvm,cuda.ptxas_info"
+    assert_equal(
+        _first_unknown_plugin_form("asm,cuda.ptxas_info", "cuda", known), ""
+    )
+    assert_equal(
+        _first_unknown_plugin_form("asm,cuda.ptxas_inf", "cuda", known),
+        "cuda.ptxas_inf",
+    )
+    # Another plugin's forms are that plugin's to check.
+    assert_equal(
+        _first_unknown_plugin_form("metal.foo,other.elf", "cuda", known), ""
+    )
+    assert_equal(
+        _first_unknown_plugin_form("metal.foo", "metal", "vendor_ir,llvm"),
+        "metal.foo",
+    )
 
 
 def test_a_path_names_the_kernel() raises:
