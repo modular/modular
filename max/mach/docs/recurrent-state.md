@@ -210,8 +210,16 @@ GLM-5.3-Flash declares its KDA conv (`G = 1`) and recurrent (`G = 32`) leaves
 stage, a page that is a multiple of 32 tokens, the `"safe"` gate, a float32
 pool, and either the SM100 prefill at its head counts or, without
 speculation, the gfx950 chunk pipeline. Its indexer tail ring is always
-`empty_at_page_boundary`. Elsewhere the KDA leaves are `none` and the engine
-cuts as before.
+`empty_at_page_boundary`. Kimi K3 declares the same two leaves the same way
+(`G = 1` and `G = 32`, `C = 2`) without speculation on gfx950, with no
+pipeline stage, the `"safe"` gate, 128-wide heads, a float32 recurrent pool
+and a page that is a multiple of 32 tokens. Its plain forward runs
+`kda_decode_checkpoint`, which writes the state on each arm it routes a batch
+to (the gfx950 chunk pipeline and the token-serial kernel), and the conv
+writes its bf16 window. Under
+DSpark its prompt rows run the verify ops, which write none, so a speculative
+Kimi K3 export declares `none`. Elsewhere the KDA leaves are `none` and the
+engine cuts as before.
 
 Qwen3.5 (`qwen3_5_modulev3`) declares its gated-DeltaNet conv (`G = 1`) and
 recurrent (`G = 16`) leaves `written`, with `C = 2`, where every prompt path

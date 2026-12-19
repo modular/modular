@@ -5395,15 +5395,19 @@ struct GatedDeltaConv1dFwdCheckpoint[
     """`gated_delta_conv1d_fwd` that also writes rows' windows at given
     tokens.
 
-    Takes `gated_delta_conv1d_fwd`'s tensors, then two more, `[batch_size,
-    C]` each:
+    Takes `gated_delta_conv1d_fwd`'s tensors, then three more:
 
-    - checkpoint_tokens: int32. Row b's slot c asks for the window as it
-      stands after the row's first `t = checkpoint_tokens[b, c]` tokens in
-      this call, or for none with -1. Used slots come first, in ascending
-      `t`, each `0 < t < len_b`; the kernel traps otherwise.
-    - checkpoint_rows: uint32. The pool slot, in `slot_idx`'s space, that
-      takes that window.
+    - checkpoint_tokens: int32 `[batch_size, C]`. Row b's slot c asks for
+      the window as it stands after the row's first `t =
+      checkpoint_tokens[b, c]` tokens in this call, or for none with -1.
+      Used slots come first, in ascending `t`, each `0 < t < len_b`; the
+      kernel traps otherwise.
+    - checkpoint_rows: uint32 `[num_layers, batch_size, C]`, the leaf's
+      whole table. Row `checkpoint_layer`'s entry (b, c) is the pool slot,
+      in `slot_idx`'s space, that takes that window.
+    - checkpoint_layer: the scalar layer row of `checkpoint_rows` this call
+      reads. The op reads the whole table so that the graph slices no
+      per-layer copy of it.
 
     A requested slot gets the `kernel_size - 1` conv inputs before token
     `t`, oldest first: the window the final-state write would leave had the
@@ -5427,6 +5431,7 @@ struct GatedDeltaConv1dFwdCheckpoint[
         input_row_offsets: Some[Input & Tensor],
         checkpoint_tokens: Some[Input & Tensor],
         checkpoint_rows: Some[Input & Tensor],
+        checkpoint_layer: UInt32,
         ctx: DeviceContext,
     ) raises:
         comptime assert conforms_to(type_of(conv_output_ragged), TileTensorable)
@@ -5445,7 +5450,7 @@ struct GatedDeltaConv1dFwdCheckpoint[
         comptime assert type_of(slot_idx).rank == 1
         comptime assert type_of(input_row_offsets).rank == 1
         comptime assert type_of(checkpoint_tokens).rank == 2
-        comptime assert type_of(checkpoint_rows).rank == 2
+        comptime assert type_of(checkpoint_rows).rank == 3
         comptime assert type_of(checkpoint_tokens).dtype == DType.int32
         comptime assert type_of(checkpoint_rows).dtype == DType.uint32
         var batch_size = Int(slot_idx.shape()[0].value())
@@ -5454,14 +5459,17 @@ struct GatedDeltaConv1dFwdCheckpoint[
         var slots = Int(tokens_tt.dim[1]())
         if (
             Int(tokens_tt.dim[0]()) != batch_size
-            or Int(rows_tt.dim[0]()) != batch_size
-            or Int(rows_tt.dim[1]()) != slots
+            or Int(rows_tt.dim[1]()) != batch_size
+            or Int(rows_tt.dim[2]()) != slots
+            or Int(checkpoint_layer) >= Int(rows_tt.dim[0]())
         ):
             raise Error(
-                t"gated_delta_conv1d_fwd_checkpoint: checkpoint_tokens and"
-                t" checkpoint_rows must be [{batch_size}, C] each, got"
-                t" [{Int(tokens_tt.dim[0]())}, {slots}] and"
-                t" [{Int(rows_tt.dim[0]())}, {Int(rows_tt.dim[1]())}]"
+                t"gated_delta_conv1d_fwd_checkpoint: checkpoint_tokens must be"
+                t" [{batch_size}, C] and checkpoint_rows [num_layers,"
+                t" {batch_size}, C] with layer row {checkpoint_layer} in"
+                t" range, got [{Int(tokens_tt.dim[0]())}, {slots}] and"
+                t" [{Int(rows_tt.dim[0]())}, {Int(rows_tt.dim[1]())},"
+                t" {Int(rows_tt.dim[2]())}]"
             )
         if (
             batch_size > 0
@@ -5469,8 +5477,9 @@ struct GatedDeltaConv1dFwdCheckpoint[
             and not (
                 Int(tokens_tt.dynamic_stride(1)) == 1
                 and Int(tokens_tt.dynamic_stride(0)) == slots
-                and Int(rows_tt.dynamic_stride(1)) == 1
-                and Int(rows_tt.dynamic_stride(0)) == slots
+                and Int(rows_tt.dynamic_stride(2)) == 1
+                and Int(rows_tt.dynamic_stride(1)) == slots
+                and Int(rows_tt.dynamic_stride(0)) == batch_size * slots
             )
         ):
             raise Error(
@@ -5492,7 +5501,8 @@ struct GatedDeltaConv1dFwdCheckpoint[
             checkpoint_slots=slots,
             checkpoint_rows=rows_tt.as_imm()
             .unsafe_ptr()
-            .as_unsafe_any_origin(),
+            .as_unsafe_any_origin()
+            .unsafe_offset(Int(checkpoint_layer) * batch_size * slots),
             checkpoint_tokens=tokens_tt.as_imm()
             .unsafe_ptr()
             .as_unsafe_any_origin(),
@@ -5508,6 +5518,7 @@ def gated_delta_conv1d_fwd_checkpoint_shape(
     input_row_offsets: Some[Tensor],
     checkpoint_tokens: Some[Tensor],
     checkpoint_rows: Some[Tensor],
+    checkpoint_layer: UInt32,
 ) -> type_of(qkv_input_ragged.shape()):
     """Computes the output shape for `gated_delta_conv1d_fwd_checkpoint`: as
     `gated_delta_conv1d_fwd`'s, `qkv_input_ragged`'s shape."""
@@ -5518,8 +5529,8 @@ def gated_delta_conv1d_fwd_checkpoint_shape(
         type_of(checkpoint_tokens).rank == 2
     ), "checkpoint_tokens must be rank 2"
     comptime assert (
-        type_of(checkpoint_rows).rank == 2
-    ), "checkpoint_rows must be rank 2"
+        type_of(checkpoint_rows).rank == 3
+    ), "checkpoint_rows must be rank 3"
     return qkv_input_ragged.shape()
 
 
@@ -5666,21 +5677,6 @@ struct GatedDeltaConv1dVerifyFwdCheckpoint[silu: Bool = False]:
         comptime assert type_of(checkpoint_tokens).dtype == DType.int32
         comptime assert type_of(checkpoint_rows).dtype == DType.uint32
         var num_draft_tokens = Int(verify_width.shape()[0].value())
-        if num_draft_tokens == 0:
-            GatedDeltaConv1dFwdCheckpoint[
-                write_state=True, silu=Self.silu
-            ].execute(
-                conv_output_ragged,
-                qkv_input_ragged,
-                conv_weight,
-                conv_state,
-                slot_idx,
-                input_row_offsets,
-                checkpoint_tokens,
-                checkpoint_rows,
-                ctx,
-            )
-            return
         var batch_size = Int(slot_idx.shape()[0].value())
         var tokens_tt = checkpoint_tokens.to_tile_tensor[.int32]()
         var rows_tt = checkpoint_rows.to_tile_tensor[.uint32]()
@@ -5708,6 +5704,30 @@ struct GatedDeltaConv1dVerifyFwdCheckpoint[silu: Bool = False]:
                 "gated_delta_conv1d_verify_fwd_checkpoint: checkpoint_tokens"
                 " and checkpoint_rows must be dense"
             )
+        if num_draft_tokens == 0:
+            # No draft to reject: the plain forward launch, which writes the
+            # window, with this op's `[batch_size, C]` checkpoint rows.
+            GatedDeltaConv1dFwd[write_state=True, silu=Self.silu].launch[
+                capture_input=False, checkpoint=True
+            ](
+                conv_output_ragged.to_tile_tensor(),
+                qkv_input_ragged.to_tile_tensor[work_dtype](),
+                conv_weight.to_tile_tensor[work_dtype](),
+                conv_state.to_tile_tensor(),
+                slot_idx.to_tile_tensor[.uint32](),
+                input_row_offsets.to_tile_tensor[.uint32](),
+                conv_output_ragged.to_tile_tensor(),
+                0,
+                ctx,
+                checkpoint_slots=slots,
+                checkpoint_rows=rows_tt.as_imm()
+                .unsafe_ptr()
+                .as_unsafe_any_origin(),
+                checkpoint_tokens=tokens_tt.as_imm()
+                .unsafe_ptr()
+                .as_unsafe_any_origin(),
+            )
+            return
         GatedDeltaConv1dFwd[write_state=False, silu=Self.silu].launch[
             capture_input=True, checkpoint=True
         ](

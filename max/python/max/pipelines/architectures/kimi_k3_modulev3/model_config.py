@@ -95,9 +95,11 @@ from .spec_mla import (
 from .state_cache import (
     ATTN_CACHE_KEY,
     INDEXER_CACHE_KEY,
+    KDA_CHECKPOINT_SLOTS,
     STATE_CACHE_KEY,
     attn_cache,
     indexer_cache_params,
+    kda_in_forward_checkpoints,
     kda_state_regions,
     sparse_mla_cache,
 )
@@ -900,6 +902,16 @@ class KimiK3Config(
         conv_dtype, recurrent_dtype = KimiK3Config.declared_state_dtypes(
             pipeline_config, kv_cache_config
         )
+        # Whether every prompt path writes the KDA checkpoints in the
+        # forward, so the engine needs no page-boundary cut for them.
+        in_forward = kda_in_forward_checkpoints(
+            head_dim=model.kda_head_dim,
+            gate_lower_bound=model.kda_gate_lower_bound,
+            recurrent_dtype=recurrent_dtype,
+            page_size=attn.page_size,
+            staged=pipeline_config.model.pipeline_stage is not None,
+            speculative=pipeline_config.speculative is not None,
+        )
         state = RecurrentStateParams(
             regions=kda_state_regions(
                 num_kda_layers=len(model.kda_layer_indices),
@@ -911,9 +923,11 @@ class KimiK3Config(
                 recurrent_dtype=recurrent_dtype,
                 num_devices=len(devices),
                 ring_len=kimi_k3_verify_ring_len(pipeline_config),
+                in_forward_checkpoints=in_forward,
             ),
             devices=attn.devices,
             data_parallel_degree=attn.data_parallel_degree,
+            checkpoint_slots=KDA_CHECKPOINT_SLOTS if in_forward else 0,
         )
         leaves: dict[str, CacheLeafParamInterface] = {
             ATTN_CACHE_KEY: attn,

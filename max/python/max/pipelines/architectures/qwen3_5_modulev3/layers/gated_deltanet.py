@@ -291,6 +291,9 @@ def _gated_delta_core(
             None if tokens is None else layer_rows(state.conv_checkpoint_rows)
         )
         if verify_width is None:
+            # The plain conv op takes a whole `[num_layers, batch, C]` table
+            # and a CPU layer row: this layer's rows, already gathered here
+            # in a prompt step, are a one-layer table read at row 0.
             return [
                 gated_delta_conv1d_fwd(
                     qkv_input_ragged=qkv_f32,
@@ -299,7 +302,12 @@ def _gated_delta_core(
                     slot_idx=conv_slot,
                     input_row_offsets=offsets_uint32,
                     checkpoint_tokens=tokens,
-                    checkpoint_rows=rows,
+                    checkpoint_rows=None
+                    if rows is None
+                    else rows.reshape([1, rows.shape[0], rows.shape[1]]),
+                    checkpoint_layer=None
+                    if rows is None
+                    else F.constant(0, DType.uint32, device=CPU()),
                 )
             ]
         return list(

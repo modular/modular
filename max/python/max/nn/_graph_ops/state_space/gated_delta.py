@@ -83,7 +83,7 @@ from max.graph import (
     ops,
 )
 
-from .checkpoints import checkpoint_operands
+from .checkpoints import checkpoint_operands, layer_checkpoint_operands
 
 
 class GatedDeltaReplayInputs(NamedTuple):
@@ -167,6 +167,7 @@ def gated_delta_conv1d_fwd(
     silu: bool = False,
     checkpoint_tokens: TensorValue | None = None,
     checkpoint_rows: TensorValue | None = None,
+    checkpoint_layer: TensorValue | None = None,
 ) -> TensorValue:
     """Applies a depthwise causal 1D convolution to ragged sequences.
 
@@ -178,12 +179,13 @@ def gated_delta_conv1d_fwd(
     ``slot_idx[batch_item]`` directly. The op returns no updated state: the
     pool is mutated in place.
 
-    With ``checkpoint_tokens`` and ``checkpoint_rows`` (see
-    :mod:`~max.nn._graph_ops.state_space.checkpoints`) the op also writes,
-    for each requested ``t``, the window the row would leave had it ended at
-    token ``t`` into the checkpoint's pool slot: the ``kernel_size - 1``
-    inputs before ``t``, oldest first, carrying the stored window forward
-    when ``t < kernel_size - 1``. Any ``t`` with ``0 < t < len_b`` works;
+    With ``checkpoint_tokens``, ``checkpoint_rows`` and ``checkpoint_layer``
+    (see :mod:`~max.nn._graph_ops.state_space.checkpoints`) the op also
+    writes, for each requested ``t``, the window the row would leave had it
+    ended at token ``t`` into the checkpoint's pool slot: the
+    ``kernel_size - 1`` inputs before ``t``, oldest first, carrying the
+    stored window forward when ``t < kernel_size - 1``. Any ``t`` with
+    ``0 < t < len_b`` works;
     the op traps on the device on any other. The output and the rows' own
     windows are unchanged. A checkpoint slot must be no row's ``slot_idx``
     slot nor another checkpoint's slot.
@@ -207,16 +209,19 @@ def gated_delta_conv1d_fwd(
             caller needs no separate SiLU launch. Defaults to ``False``.
         checkpoint_tokens: The int32 ``[batch_size, C]`` token offsets of
             each row's checkpoints, relative to the row's first token in
-            this call, ``-1`` for none. Needs ``checkpoint_rows``.
-        checkpoint_rows: The uint32 ``[batch_size, C]`` pool slots that take
-            the checkpoint windows. Needs ``checkpoint_tokens``.
+            this call, ``-1`` for none. Needs the other two.
+        checkpoint_rows: The leaf's whole uint32 ``[num_layers, batch_size,
+            C]`` table of pool slots that take the checkpoint windows, read
+            at ``checkpoint_layer``. Needs the other two.
+        checkpoint_layer: The uint32 scalar CPU layer row of
+            ``checkpoint_rows`` this call reads. Needs the other two.
 
     Returns:
         The float32 conv output, ``[total_seq_len, conv_dim]``.
 
     Raises:
-        ValueError: If only one checkpoint operand is given, or the two
-            are not int32 and uint32 ``[batch_size, C]`` tensors.
+        ValueError: If only some checkpoint operands are given, or any
+            breaks its dtype, shape or device.
 
     The following example convolves a ragged batch of two sequences, of
     lengths 3 and 2, on a GPU. The sequences read and update conv-state
@@ -334,10 +339,11 @@ def gated_delta_conv1d_fwd(
         else slot_idx.cast(DType.uint32)
     )
 
-    checkpoint_inputs = checkpoint_operands(
+    checkpoint_inputs = layer_checkpoint_operands(
         "gated_delta_conv1d_fwd",
         checkpoint_tokens,
         checkpoint_rows,
+        checkpoint_layer,
         slot_idx.shape[0],
     )
 

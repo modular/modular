@@ -799,6 +799,15 @@ def kda_core(
     qkv = qkv.cast(DType.float32)
     qkv_window: Tensor | None = None
     if verify_width is None:
+        # The op reads the whole conv table at the layer row, so no per-layer
+        # slice of it is materialized.
+        ck_tokens: Tensor | None = None
+        ck_rows: Tensor | None = None
+        ck_layer: Tensor | None = None
+        if checkpoints is not None:
+            ck_tokens = checkpoints.tokens
+            ck_rows = conv_checkpoint_rows
+            ck_layer = layer.cast(DType.uint32)
         conv_out = gated_delta_conv1d_fwd(
             qkv_input_ragged=qkv,
             conv_weight=conv_weight,
@@ -806,12 +815,9 @@ def kda_core(
             slot_idx=conv_slots,
             input_row_offsets=input_row_offsets.cast(DType.uint32),
             silu=True,
-            checkpoint_tokens=(
-                None if checkpoints is None else checkpoints.tokens
-            ),
-            checkpoint_rows=(
-                None if checkpoints is None else checkpoints.conv_rows
-            ),
+            checkpoint_tokens=ck_tokens,
+            checkpoint_rows=ck_rows,
+            checkpoint_layer=ck_layer,
         )
     else:
         conv_out, qkv_window = gated_delta_conv1d_verify_fwd(

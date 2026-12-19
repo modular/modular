@@ -1080,10 +1080,14 @@ def kda_decode(
     and then continues on the chunk pipeline or the token-serial kernel, as
     an ``"activated"`` call would.
 
-    The op takes no checkpoint operands. A checkpoint lies strictly inside
-    a row of more than 32 tokens, and graphs that route on
+    This wrapper takes no checkpoint operands. A checkpoint lies strictly
+    inside a row of more than 32 tokens, and graphs that route on
     :func:`kda_chunk_predicate` send every batch with such a row to
-    :func:`kda_chunk`, which writes them.
+    :func:`kda_chunk`, which writes them. A graph that routes every batch
+    through the op instead, as Kimi K3's does, runs the custom op
+    ``kda_decode_checkpoint``, which writes them on every arm; Kimi K3's
+    ``_kda_decode`` (``kimi_k3_modulev3/layers/kda_attention.py``) builds
+    it with the checkpoint operands.
 
     Args:
         q: The queries, ``[total_tokens, num_key_heads, key_head_dim]``.

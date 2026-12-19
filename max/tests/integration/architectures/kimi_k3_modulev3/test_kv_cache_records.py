@@ -24,7 +24,10 @@ from typing import Any
 
 from max._artifact.export import pipeline_kv_cache
 from max._artifact.kv_cache import (
+    CheckpointNone,
+    CheckpointWritten,
     MLAKVCache,
+    RecurrentStateCache,
 )
 from max.dtype import DType
 from max.graph import DeviceRef
@@ -36,7 +39,11 @@ from max.nn.kv_cache import (
 )
 from max.pipelines.architectures.kimi_k3_modulev3.state_cache import (
     ATTN_CACHE_KEY,
+    CONV_LEAF_ID,
     INDEXER_CACHE_KEY,
+    KDA_CHECKPOINT_GRANULARITY,
+    KDA_CHECKPOINT_SLOTS,
+    RECURRENT_LEAF_ID,
     STATE_CACHE_KEY,
     indexer_cache_params,
     kda_state_regions,
@@ -68,8 +75,12 @@ def _mla(devices: list[DeviceRef]) -> MLAKVCacheParams:
     )
 
 
-def _tree(*, indexer: bool = True) -> MultiKVCacheParams:
-    """A tiny K3.1 cache tree: the latent, the indexer and the KDA state."""
+def _tree(
+    *, indexer: bool = True, in_forward: bool = False
+) -> MultiKVCacheParams:
+    """A tiny K3.1 cache tree: the latent, the indexer and the KDA state.
+
+    ``in_forward`` declares the KDA leaves written in the forward."""
     devices = [DeviceRef.GPU(index) for index in range(_DEVICES)]
     attn = sparse_mla_cache(_mla(devices), index_topk=16)
     children: dict[str, Any] = {
@@ -84,8 +95,10 @@ def _tree(*, indexer: bool = True) -> MultiKVCacheParams:
                 conv_dtype=DType.bfloat16,
                 recurrent_dtype=DType.float32,
                 num_devices=_DEVICES,
+                in_forward_checkpoints=in_forward,
             ),
             devices=devices,
+            checkpoint_slots=KDA_CHECKPOINT_SLOTS if in_forward else 0,
         ),
     }
     if indexer:
@@ -98,9 +111,32 @@ def _tree(*, indexer: bool = True) -> MultiKVCacheParams:
     return MultiKVCacheParams.from_params(children)
 
 
-def _records() -> dict[str, Any]:
-    layout = pipeline_kv_cache(_tree())
+def _records(*, in_forward: bool = False) -> dict[str, Any]:
+    layout = pipeline_kv_cache(_tree(in_forward=in_forward))
     return {cache.name: cache for cache in layout.caches}
+
+
+def test_the_kda_state_records_its_in_forward_checkpoints() -> None:
+    """With in-forward checkpoints, the state record declares the conv leaf
+    written at every token, the recurrent leaf written at the KDA chunk, and
+    two checkpoint slots a row."""
+    state = _records(in_forward=True)[STATE_CACHE_KEY]
+    assert isinstance(state, RecurrentStateCache)
+    assert {r.leaf_id: r.checkpoint for r in state.regions} == {
+        CONV_LEAF_ID: CheckpointWritten(granularity=1),
+        RECURRENT_LEAF_ID: CheckpointWritten(
+            granularity=KDA_CHECKPOINT_GRANULARITY
+        ),
+    }
+    assert state.checkpoint_slots == KDA_CHECKPOINT_SLOTS
+
+
+def test_the_kda_state_records_the_cut_by_default() -> None:
+    """Without in-forward checkpoints the engine cuts the prefill."""
+    state = _records()[STATE_CACHE_KEY]
+    assert isinstance(state, RecurrentStateCache)
+    assert all(r.checkpoint == CheckpointNone() for r in state.regions)
+    assert state.checkpoint_slots == 0
 
 
 def test_the_indexer_records_last_in_tree_order() -> None:

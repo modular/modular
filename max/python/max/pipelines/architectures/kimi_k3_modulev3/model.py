@@ -105,7 +105,7 @@ from .layers.fused_decode_moe import (
     fused_moe_heaps,
     fused_moe_wanted,
 )
-from .layers.kda_attention import KimiK3KDAAttention
+from .layers.kda_attention import KdaLayerCheckpoints, KimiK3KDAAttention
 from .layers.mla_attention import (
     KimiK3MLAAttention,
     kimi_k3_mla_prefill_plan,
@@ -256,8 +256,19 @@ def _distributed_kda_state(
 
     Mirrors ``nemotron_h_modulev3.nemotron_h._distributed_state``: both
     pools are sharded on their channel axis like the heads they hold, and
-    the row ids -- the same on every device -- stay replicated.
+    the row ids -- the same on every device -- stay replicated, as do the
+    in-forward checkpoint rows and offsets when the cache declares them.
     """
+
+    def replicated(values: list[TensorValue | None]) -> Tensor | None:
+        present = [value for value in values if value is not None]
+        if not present:
+            return None
+        assert len(present) == len(values), (
+            "every device's state carries the in-forward checkpoints or none"
+        )
+        return cache_tensor(present, mapping)
+
     leaves: list[RecurrentLeafInputs[Tensor, Tensor]] = []
     for index in range(len(per_device[0].leaves)):
         pools = [device.leaves[index].pool for device in per_device]
@@ -272,9 +283,49 @@ def _distributed_kda_state(
                     ],
                     mapping,
                 ),
+                checkpoint_row_ids=replicated(
+                    [
+                        device.leaves[index].checkpoint_row_ids
+                        for device in per_device
+                    ]
+                ),
             )
         )
-    return RecurrentStateInputsPerDevice(leaves=tuple(leaves))
+    return RecurrentStateInputsPerDevice(
+        leaves=tuple(leaves),
+        checkpoint_tokens=replicated(
+            [device.checkpoint_tokens for device in per_device]
+        ),
+    )
+
+
+def _kda_layer_checkpoints(
+    state: RecurrentStateInputsPerDevice[Tensor, Tensor], kda_idx: int
+) -> KdaLayerCheckpoints | None:
+    """Returns one KDA layer's in-forward checkpoint operands, if any.
+
+    The cache declares them for both live leaves or for neither
+    (:func:`~.state_cache.kda_state_regions`).
+    """
+    conv, recurrent = state.leaves[:2]
+    if state.checkpoint_tokens is None:
+        assert (
+            conv.checkpoint_row_ids is None
+            and recurrent.checkpoint_row_ids is None
+        )
+        return None
+    assert (
+        conv.checkpoint_row_ids is not None
+        and recurrent.checkpoint_row_ids is not None
+    ), "the KDA conv and recurrent leaves checkpoint together"
+    # The ops read each whole table at the layer row: a slice here would be
+    # a copy launch per layer and step.
+    return KdaLayerCheckpoints(
+        tokens=state.checkpoint_tokens,
+        conv_rows=conv.checkpoint_row_ids,
+        recurrent_rows=recurrent.checkpoint_row_ids,
+        layer=kda_idx,
+    )
 
 
 def _pins_kda_decode_fma(kv_params: KVCacheParamInterface | None) -> bool:
@@ -829,6 +880,7 @@ class KimiK3Model(Module[..., TailOutputs]):
                     conv_row_id=conv.live_row_ids[kda_idx],
                     state_pool=recurrent.pool,
                     recurrent_row_id=recurrent.live_row_ids[kda_idx],
+                    kda_checkpoints=_kda_layer_checkpoints(state, kda_idx),
                     input_row_offsets=input_row_offsets,
                     ep=ep,
                     fused_moe_heaps=heaps,

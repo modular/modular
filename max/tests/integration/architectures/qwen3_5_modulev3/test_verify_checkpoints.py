@@ -140,7 +140,12 @@ def _prefill_graph(session: InferenceSession) -> Model:
                 slots,
                 offsets,
                 checkpoint_tokens=tokens,
-                checkpoint_rows=conv_rows,
+                # The plain conv reads a whole `[layers, batch, C]` table at
+                # a CPU layer row: here, a one-layer table at row 0.
+                checkpoint_rows=ops.reshape(
+                    conv_rows, [1, conv_rows.shape[0], conv_rows.shape[1]]
+                ),
+                checkpoint_layer=ops.constant(0, u32, device=DeviceRef.CPU()),
             )
         )
         out = kda_chunk(

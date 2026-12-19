@@ -1541,12 +1541,15 @@ def test_slot_indexed_spec_decode_20_rows() raises:
 
 
 def _launch_checkpoint_conv[
-    CHECKPOINT: Bool, CONV_DIM: Int, CAPTURE_INPUT: Bool = False
+    CHECKPOINT: Bool,
+    CONV_DIM: Int,
+    CAPTURE_INPUT: Bool = False,
+    POOL_DTYPE: DType = .float32,
 ](
     ctx: DeviceContext,
     qkv: DeviceBuffer[.float32],
     weight: DeviceBuffer[.float32],
-    pool: DeviceBuffer[.float32],
+    pool: DeviceBuffer[POOL_DTYPE],
     slot: DeviceBuffer[.uint32],
     offsets: DeviceBuffer[.uint32],
     conv_out: DeviceBuffer[.float32],
@@ -1566,6 +1569,7 @@ def _launch_checkpoint_conv[
     GLM-5.3-Flash's prefill runs it, and leaves `window` alone; with it, it
     is a verify's forward launch with `num_drafts` drafts a row, which
     copies each short row's input to `window` and defers the window write.
+    The pool is `POOL_DTYPE` (Kimi K3 keeps a bf16 one).
     """
     comptime KERNEL_SIZE = 4
     comptime CONV1D_BLOCK_DIM = 128
@@ -1588,7 +1592,7 @@ def _launch_checkpoint_conv[
         var kernel = ctx.compile_function[
             gated_delta_conv1d_fwd_checkpoint_gpu[
                 DType.float32,
-                DType.float32,
+                POOL_DTYPE,
                 KERNEL_SIZE,
                 CONV1D_BLOCK_DIM,
                 not CAPTURE_INPUT,
@@ -1629,7 +1633,7 @@ def _launch_checkpoint_conv[
         var kernel = ctx.compile_function[
             gated_delta_conv1d_fwd_gpu[
                 DType.float32,
-                DType.float32,
+                POOL_DTYPE,
                 KERNEL_SIZE,
                 CONV1D_BLOCK_DIM,
                 not CAPTURE_INPUT,
@@ -1667,7 +1671,7 @@ def _launch_checkpoint_conv[
 
 
 def _run_checkpoint_case[
-    CAPTURE_INPUT: Bool = False
+    CAPTURE_INPUT: Bool = False, POOL_DTYPE: DType = .float32
 ](
     lens: List[Int],
     tokens: List[Int],
@@ -1684,7 +1688,8 @@ def _run_checkpoint_case[
     only row b's first t tokens leaves. Under `CAPTURE_INPUT` this is a
     verify's forward launch with `num_drafts` drafts a row: a row of at most
     `num_drafts + 1` tokens takes no checkpoint, and a longer one takes them
-    only in its first `len - num_drafts` tokens.
+    only in its first `len - num_drafts` tokens. The pool is `POOL_DTYPE`; a
+    narrower one rounds each window as the final window write does.
     """
     comptime KERNEL_SIZE = 4
     comptime CONV_DIM = 136
@@ -1707,8 +1712,8 @@ def _run_checkpoint_case[
         CONV_DIM * KERNEL_SIZE
     )
     rand[.float32](weight_h.unsafe_ptr(), CONV_DIM * KERNEL_SIZE, min=-1, max=1)
-    var pool_h = ctx.enqueue_create_host_buffer[.float32](n_pool)
-    rand[.float32](pool_h.unsafe_ptr(), n_pool, min=-4, max=4)
+    var pool_h = ctx.enqueue_create_host_buffer[POOL_DTYPE](n_pool)
+    rand[POOL_DTYPE](pool_h.unsafe_ptr(), n_pool, min=-4, max=4)
     var slot_h = ctx.enqueue_create_host_buffer[.uint32](batch)
     var offsets_h = ctx.enqueue_create_host_buffer[.uint32](batch + 1)
     var ck_rows_h = ctx.enqueue_create_host_buffer[.uint32](n_ck)
@@ -1723,8 +1728,8 @@ def _run_checkpoint_case[
 
     var qkv = ctx.enqueue_create_buffer[.float32](n_in)
     var weight = ctx.enqueue_create_buffer[.float32](CONV_DIM * KERNEL_SIZE)
-    var pool_plain = ctx.enqueue_create_buffer[.float32](n_pool)
-    var pool_ckpt = ctx.enqueue_create_buffer[.float32](n_pool)
+    var pool_plain = ctx.enqueue_create_buffer[POOL_DTYPE](n_pool)
+    var pool_ckpt = ctx.enqueue_create_buffer[POOL_DTYPE](n_pool)
     var slot = ctx.enqueue_create_buffer[.uint32](batch)
     var offsets = ctx.enqueue_create_buffer[.uint32](batch + 1)
     var ck_rows = ctx.enqueue_create_buffer[.uint32](n_ck)
@@ -1745,7 +1750,7 @@ def _run_checkpoint_case[
     win_ckpt.enqueue_fill(0)
     ctx.synchronize()
 
-    _launch_checkpoint_conv[False, CONV_DIM, CAPTURE_INPUT](
+    _launch_checkpoint_conv[False, CONV_DIM, CAPTURE_INPUT, POOL_DTYPE](
         ctx,
         qkv,
         weight,
@@ -1763,7 +1768,7 @@ def _run_checkpoint_case[
         num_drafts,
         tokens_per_block,
     )
-    _launch_checkpoint_conv[True, CONV_DIM, CAPTURE_INPUT](
+    _launch_checkpoint_conv[True, CONV_DIM, CAPTURE_INPUT, POOL_DTYPE](
         ctx,
         qkv,
         weight,
@@ -1785,8 +1790,8 @@ def _run_checkpoint_case[
     var out_ckpt_h = ctx.enqueue_create_host_buffer[.float32](n_in)
     var win_plain_h = ctx.enqueue_create_host_buffer[.float32](n_win)
     var win_ckpt_h = ctx.enqueue_create_host_buffer[.float32](n_win)
-    var pool_plain_h = ctx.enqueue_create_host_buffer[.float32](n_pool)
-    var pool_ckpt_h = ctx.enqueue_create_host_buffer[.float32](n_pool)
+    var pool_plain_h = ctx.enqueue_create_host_buffer[POOL_DTYPE](n_pool)
+    var pool_ckpt_h = ctx.enqueue_create_host_buffer[POOL_DTYPE](n_pool)
     ctx.enqueue_copy(out_plain_h, out_plain)
     ctx.enqueue_copy(out_ckpt_h, out_ckpt)
     ctx.enqueue_copy(win_plain_h, win_plain)
@@ -1814,7 +1819,7 @@ def _run_checkpoint_case[
             if t == -1:
                 continue
             var ref_qkv = ctx.enqueue_create_buffer[.float32](t * CONV_DIM)
-            var ref_pool = ctx.enqueue_create_buffer[.float32](slot_elems)
+            var ref_pool = ctx.enqueue_create_buffer[POOL_DTYPE](slot_elems)
             var ref_slot = ctx.enqueue_create_buffer[.uint32](1)
             var ref_offsets = ctx.enqueue_create_buffer[.uint32](2)
             var ref_out = ctx.enqueue_create_buffer[.float32](t * CONV_DIM)
@@ -1831,12 +1836,12 @@ def _run_checkpoint_case[
             for i in range(t * CONV_DIM):
                 ref_qkv_h[i] = qkv_h[row_start * CONV_DIM + i]
             ctx.enqueue_copy(ref_qkv, ref_qkv_h)
-            var init_h = ctx.enqueue_create_host_buffer[.float32](slot_elems)
+            var init_h = ctx.enqueue_create_host_buffer[POOL_DTYPE](slot_elems)
             for i in range(slot_elems):
                 init_h[i] = pool_h[b * slot_elems + i]
             ctx.enqueue_copy(ref_pool, init_h)
             ctx.synchronize()
-            _launch_checkpoint_conv[False, CONV_DIM](
+            _launch_checkpoint_conv[False, CONV_DIM, False, POOL_DTYPE](
                 ctx,
                 ref_qkv,
                 weight,
@@ -1854,7 +1859,7 @@ def _run_checkpoint_case[
                 0,
                 tokens_per_block,
             )
-            var ref_pool_h = ctx.enqueue_create_host_buffer[.float32](
+            var ref_pool_h = ctx.enqueue_create_host_buffer[POOL_DTYPE](
                 slot_elems
             )
             ctx.enqueue_copy(ref_pool_h, ref_pool)
@@ -1910,6 +1915,17 @@ def test_a_verify_checkpoints_only_its_prompt_rows() raises:
     ]
     for tpb in [1, 4, CONV1D_TOKENS_PER_BLOCK]:
         _run_checkpoint_case[True](lens, tokens, tpb, K)
+
+
+def test_checkpoints_into_a_bf16_pool() raises:
+    """Kimi K3's conv pool is bf16 beside an fp32 working dtype: each window,
+    its rows' own and the checkpoints', rounds into the pool alike, so a
+    checkpoint still matches a plain conv over the row's first t tokens bit
+    for bit."""
+    var lens: List[Int] = [300, 5, 700, 40]
+    var tokens: List[Int] = [128, 256, -1, -1, 128, 256, 2, 39]
+    for tpb in [4, CONV1D_TOKENS_PER_BLOCK]:
+        _run_checkpoint_case[POOL_DTYPE=DType.bfloat16](lens, tokens, tpb)
 
 
 def main() raises:
