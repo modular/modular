@@ -158,6 +158,7 @@ mojo_test(
     )
     for src, copts in {
         "test_dump_forms.mojo": [],
+        "test_dump_hooks.mojo": [],
         "test_dump_kernel.mojo": [],
         "test_dump_defines.mojo": [
             "-D",
