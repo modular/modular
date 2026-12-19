@@ -78,7 +78,13 @@ from nn.attention.operand_masks import SegmentMask as OperandSegmentMask
 
 
 comptime is_sm90 = "sm_90" in _accelerator_arch()
-comptime is_sm100 = "sm_100" in _accelerator_arch() or "sm_103" in _accelerator_arch()
+# `_accelerator_arch()`, not `CompilationTarget.current()`: host code reads
+# these flags too, and there the compilation target is the CPU.
+comptime is_sm100 = (
+    "sm_100" in _accelerator_arch()
+    or "sm_103" in _accelerator_arch()
+    or "sm_107" in _accelerator_arch()
+)
 comptime is_sm90or100 = is_sm90 or is_sm100
 
 # Programmatic Dependent Launch level for the split-K decode producer/consumer

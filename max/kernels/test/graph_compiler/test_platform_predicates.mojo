@@ -22,6 +22,7 @@ from extensibility import (
     METAL,
     PlatformExpr,
     PlatformPredicate,
+    SM10X,
     api,
     arch,
     model,
@@ -47,6 +48,7 @@ def test_shipped_aliases() raises:
     assert_true(_accepts(CUDA))
     assert_true(_accepts(HIP))
     assert_true(_accepts(METAL))
+    assert_true(_accepts(SM10X))
 
 
 def test_chains() raises:
