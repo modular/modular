@@ -7,6 +7,9 @@
 - `Mojo/docs/contributing/compiler/code-style.md`, for changes to the compiler
   in `Mojo/lib/`, `Mojo/include/`, `Mojo/tools/` and `Mojo/test/`. Flag every
   violation of its rules, citing the rule.
+- `Mojo/docs/compiler/internal/ReviewPolicy.md`, for changes in `Mojo/lib/`,
+  `Mojo/include/`, `Mojo/test/` and `Mojo/docs/compiler/`. It exists only in
+  Modular's internal repository: skip this entry when the file is missing.
 
 ## PR Submission Checklist
 
