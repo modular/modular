@@ -30,8 +30,10 @@ from std.sys import get_defined_bool, get_defined_string, is_defined
 from std.sys.defines import _is_bool_like
 from std.sys.info import CompilationTarget
 
+from max._plugin.cuda._toolkit import _ptxas_compile, _to_sass
+
 from ._driver_common import _DumpPath
-from .compile import _compile_code, _ptxas_compile, _to_sass
+from .compile import _compile_code
 from .info import default_accelerator
 
 

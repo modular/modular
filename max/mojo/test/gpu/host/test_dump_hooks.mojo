@@ -15,14 +15,25 @@ directly and the targets are named, so no define and no GPU are needed."""
 
 from std.os import getenv, listdir, makedirs
 from std.pathlib import Path
-from std.testing import TestSuite, assert_equal, assert_true
+from std.sys._assembly import inlined_assembly
+from std.testing import (
+    TestSuite,
+    assert_equal,
+    assert_false,
+    assert_raises,
+    assert_true,
+)
 
+from max._plugin import MaxPluginForTarget
 from max._plugin._trait import DefaultMaxPluginHooks
+from max._plugin.cuda._toolkit import _run_tool
 from max.gpu import thread_idx
 from max.gpu.host.info import get_gpu_target
 
+comptime _NVIDIA = get_gpu_target["sm_90a"]()
 comptime _AMD = get_gpu_target["gfx942"]()
 comptime _Default = DefaultMaxPluginHooks
+comptime _Cuda = MaxPluginForTarget[_NVIDIA]
 
 
 def _out_dir(name: StringSpan) raises -> Path:
@@ -49,6 +60,18 @@ def _assert_contains(path: Path, marker: StaticString) raises:
 
 def test_each_plugin_lists_its_forms() raises:
     assert_equal(_Default.dump_form_names, "asm,llvm")
+    assert_equal(_Cuda.dump_form_names, "asm,vendor_ir,llvm,cuda.ptxas_info")
+
+
+def test_a_tool_run_returns_its_output_or_raises_its_status() raises:
+    assert_equal(
+        _run_tool("sh -c 'echo out; echo err >&2'", "tool"), "out\nerr"
+    )
+    assert_equal(_run_tool("true", "tool"), "")
+    # Output with no final newline must not run into the status.
+    assert_equal(_run_tool("printf abc", "tool"), "abc")
+    with assert_raises(contains="tool failed with exit status 3"):
+        _ = _run_tool("sh -c 'echo oops >&2; exit 3'", "tool")
 
 
 def test_the_default_dump_writes_what_the_compiler_emits() raises:
@@ -67,6 +90,29 @@ def test_the_default_dump_writes_what_the_compiler_emits() raises:
     _assert_files(dir, ["amd.ll", "amd.s"])
     _assert_contains(dir / "amd.s", ".amdgcn_target")
     _assert_contains(dir / "amd.ll", "define ")
+
+
+def test_cuda_dump_writes_ptx_and_llvm() raises:
+    def kernel(x: Pointer[Int, MutUntrackedOrigin]):
+        inlined_assembly["membar.gl;", NoneType, constraints=""]()
+        x.unsafe_offset(0)[] = thread_idx.x
+
+    # The SASS and the `ptxas -v` report need the CUDA toolkit, which the
+    # host may lack.
+    var dir = _out_dir("cuda")
+    comptime for form in ["vendor_ir", "llvm"]:
+        _Cuda.dump_form[
+            kernel,
+            form=form,
+            target=_NVIDIA,
+            compile_options=_NVIDIA.default_compile_options(),
+            link_options="",
+        ](dir / "nvidia")
+    _assert_files(dir, ["nvidia.ll", "nvidia.ptx"])
+    var ptx = (dir / "nvidia.ptx").read_text()
+    assert_true(".visible .entry" in ptx, String(t"no entry in:\n{ptx}"))
+    assert_true("membar.gl" in ptx, String(t"no inline asm in:\n{ptx}"))
+    assert_false("inline asm" in ptx, String(t"markers left in:\n{ptx}"))
 
 
 def main() raises:

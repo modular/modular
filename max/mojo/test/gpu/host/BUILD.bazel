@@ -144,6 +144,7 @@ mojo_test(
         # NVIDIA GPU loads the NVPTX compiler plugin in its build.
         override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target" if src in [
             "test_dump_forms.mojo",
+            "test_dump_hooks.mojo",
             "test_dump_kernel.mojo",
         ] else None,
         target_compatible_with = select({
