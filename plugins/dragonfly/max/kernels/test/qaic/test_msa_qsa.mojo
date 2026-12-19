@@ -19,11 +19,18 @@ from qaic_max import DeviceContext  # extend DeviceContext
 
 from builtin_kernels.qaic.attention.msa_prefill import (
     MSA_SELECTED_KEY_SPLIT_ITEM_BLOCKS,
+    _msa_selected_launch,
     msa_selected_attention_dispatch,
     msa_selected_attention_mxint8_dispatch,
 )
-from builtin_kernels.qaic.rope_split_store import mxint8_block
+from builtin_kernels.qaic.rope_split_store import (
+    mxint8_block,
+    mxint8_row_stride,
+)
 from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES
+
+# Selected-attention tests. The int8 cases cover split scale pages and fused
+# rows (codes then scales); the fused read must match the split one bit for bit.
 
 # 64 full 32-key tiles plus a 3-key tail tile.
 comptime WIDE_SELECTION: Int = 2051
@@ -55,6 +62,7 @@ def _run_selected[
     pv_overflow: Bool = False,
     numerics: StaticString = "",
     max_width: Int = WIDE_SELECTION,
+    fused: Bool = False,
     key_split_max_items: Int = DRAGONFLY_NUM_CORES,
     key_split_item_blocks: Int = MSA_SELECTED_KEY_SPLIT_ITEM_BLOCKS,
 ](
@@ -66,14 +74,17 @@ def _run_selected[
     page_size: Int,
 ) raises -> List[Float16]:
     """Checks one selected-attention launch against the f64 oracle and
-    returns its output."""
+    returns its output. `fused` packs the int8 codes and scales into the
+    fused rows the rope store writes, instead of separate scale pages."""
     comptime assert kv_dtype == .float16 or kv_dtype == .int8
+    comptime assert not fused or (kv_dtype == .int8 and D % 128 == 0)
     comptime HQ = G * HKV
     comptime MXB = mxint8_block[D]()
     comptime SCALE_BLOCKS = D // MXB
     comptime NUM_LAYERS = 2
     comptime LAYER = 1
     comptime GUARD = 32 * D
+    comptime ROW_STRIDE = mxint8_row_stride[D]() if fused else 0
     comptime SENTINEL = Float16(-123)
     comptime SCALE = Float32(0) if numerics == "zero_scale" else Float32(
         1
@@ -105,6 +116,9 @@ def _run_selected[
             num_pages * 2 * NUM_LAYERS * page_size * HKV * SCALE_BLOCKS
         )
         scales_lookup_elems = batch * scales_lut_stride
+    var fused_elems = 0
+    comptime if fused:
+        fused_elems = num_pages * 2 * NUM_LAYERS * page_size * HKV * ROW_STRIDE
     var q = List[Float16](length=q_elems, fill=0)
     var keys = List[Float16](length=source_elems, fill=0)
     var values = List[Float16](length=source_elems, fill=0)
@@ -115,6 +129,15 @@ def _run_selected[
         kv_fill = Int8(-128).cast[kv_dtype]()
     var kv = List[Scalar[kv_dtype]](length=kv_elems, fill=kv_fill)
     var scales = List[Float16](length=scale_elems, fill=nan[DType.float16]())
+    # Every fused row starts as -128 codes, NaN scales and -128 padding.
+    var fused_kv = List[Int8](length=fused_elems, fill=-128)
+    var fused_ptr = fused_kv.unsafe_ptr()
+    comptime if fused:
+        for row in range(fused_elems // ROW_STRIDE):
+            for block in range(SCALE_BLOCKS):
+                fused_ptr.unsafe_offset(
+                    row * ROW_STRIDE + D + 2 * block
+                ).unsafe_bitcast[Float16]().unsafe_write(nan[DType.float16]())
     var lookup = List[UInt32](length=batch * lut_stride, fill=0xFFFFFFFF)
     var scales_lookup = List[UInt32](
         length=scales_lookup_elems, fill=0xFFFFFFFF
@@ -174,6 +197,19 @@ def _run_selected[
                     k_scale_base + NUM_LAYERS * page_size * HKV * SCALE_BLOCKS
                 )
                 for head in range(HKV):
+                    # The fused row of this head: codes, then scales.
+                    var fused_k = (
+                        (
+                            ((physical_page * 2) * NUM_LAYERS + LAYER)
+                            * page_size
+                            + token % page_size
+                        )
+                        * HKV
+                        + head
+                    ) * ROW_STRIDE
+                    var fused_v = fused_k + (
+                        NUM_LAYERS * page_size * HKV * ROW_STRIDE
+                    )
                     for block in range(SCALE_BLOCKS):
                         var k_scale = _mxint8_scale(b, token, head, block, 0)
                         var v_scale = _mxint8_scale(b, token, head, block, 1)
@@ -183,6 +219,13 @@ def _run_selected[
                         var scale_offset = head * SCALE_BLOCKS + block
                         scales[k_scale_base + scale_offset] = k_scale
                         scales[v_scale_base + scale_offset] = v_scale
+                        comptime if fused:
+                            fused_ptr.unsafe_offset(
+                                fused_k + D + 2 * block
+                            ).unsafe_bitcast[Float16]().unsafe_write(k_scale)
+                            fused_ptr.unsafe_offset(
+                                fused_v + D + 2 * block
+                            ).unsafe_bitcast[Float16]().unsafe_write(v_scale)
                         for d in range(MXB):
                             var hd = head * D + block * MXB + d
                             var source = source_base + hd
@@ -197,6 +240,13 @@ def _run_selected[
                                 v_code = 64
                             kv[k_base + hd] = k_code.cast[kv_dtype]()
                             kv[v_base + hd] = v_code.cast[kv_dtype]()
+                            comptime if fused:
+                                fused_ptr.unsafe_offset(
+                                    fused_k + block * MXB + d
+                                ).unsafe_write(k_code)
+                                fused_ptr.unsafe_offset(
+                                    fused_v + block * MXB + d
+                                ).unsafe_write(v_code)
                             # Widen the stored codes and known FP16 scales on
                             # the CPU, then round once to the kernel's FP16 KV.
                             keys[source] = (
@@ -320,7 +370,29 @@ def _run_selected[
     ctx.enqueue_copy(kv_dev, kv.unsafe_ptr())
     ctx.enqueue_copy(lookup_dev, lookup.unsafe_ptr())
     output_dev.enqueue_fill(SENTINEL)
-    comptime if kv_dtype == .int8:
+    comptime if fused:
+        var fused_dev = ctx.enqueue_create_buffer[.int8](fused_elems)
+        ctx.enqueue_copy(fused_dev, fused_ptr)
+        _msa_selected_launch[G, HKV, D, max_width, 0, 0, False, kv_dtype=.int8](
+            output_dev.unsafe_ptr().unsafe_offset(GUARD),
+            q_dev.unsafe_ptr(),
+            offsets_dev.unsafe_ptr(),
+            selections_dev.unsafe_ptr(),
+            counts_dev.unsafe_ptr(),
+            fused_dev.unsafe_ptr(),
+            lookup_dev.unsafe_ptr(),
+            total_q,
+            batch,
+            selection_width,
+            page_size,
+            lut_stride,
+            NUM_LAYERS,
+            LAYER,
+            SCALE,
+            ctx,
+        )
+        ctx.synchronize()
+    elif kv_dtype == .int8:
         var scales_dev = ctx.enqueue_create_buffer[.float16](scale_elems)
         var scales_lookup_dev = ctx.enqueue_create_buffer[.uint32](
             scales_lookup_elems
@@ -442,6 +514,8 @@ def _run_selected[
         D,
         " KV=",
         kv_dtype,
+        " fused=",
+        fused,
         " numerics=",
         numerics,
         " PV overflow=",
@@ -511,6 +585,32 @@ def _check_key_split_pinned[
         if split[i] != unsplit[i]:
             differ += 1
     assert_true(differ > 0, "the forced split ran the item partition")
+
+
+def _check_fused_matches_split[
+    D: Int, G: Int, HKV: Int, block_selection: Bool = False
+](
+    ctx: DeviceContext,
+    q_lengths: List[Int],
+    context_lengths: List[Int],
+    row_counts: List[Int],
+    selection_width: Int,
+    page_size: Int,
+) raises:
+    """Runs the same codes and scales as fused rows and as split scale pages.
+    Each matches the oracle; the two outputs, with guards, are bit-equal."""
+    var fused = _run_selected[
+        D, G, HKV, block_selection, kv_dtype=.int8, fused=True
+    ](ctx, q_lengths, context_lengths, row_counts, selection_width, page_size)
+    var split = _run_selected[D, G, HKV, block_selection, kv_dtype=.int8](
+        ctx, q_lengths, context_lengths, row_counts, selection_width, page_size
+    )
+    assert_equal(len(fused), len(split))
+    for i in range(len(fused)):
+        assert_true(
+            fused[i] == split[i],
+            String("fused and split outputs differ at ", i),
+        )
 
 
 def main() raises:
@@ -609,6 +709,24 @@ def main() raises:
         )
         _run_case[128, 4, 2, kv_dtype=.int8](
             ctx, [1, 2], [190, 61], [70, 3, 61], 70, 32
+        )
+        # Fused MXINT8 rows (D % 128 == 0): ragged batches, partial last
+        # pages, and a 32-key tail tile (33, 70, 65 or 40 selected).
+        _check_fused_matches_split[256, 12, 2](
+            ctx, [2, 1], [83, 131], [33, 7, 0], 33, 24
+        )
+        _check_fused_matches_split[128, 4, 2](
+            ctx, [1, 2], [190, 61], [70, 3, 61], 70, 32
+        )
+        _check_fused_matches_split[256, 6, 1](
+            ctx, [1, 2], [100, 61], [65, 2, 0], 65, 32
+        )
+        _check_fused_matches_split[128, 4, 1](
+            ctx, [2, 1], [131, 77], [40, 33, 5], 40, 32
+        )
+        # Four-token runs coalesce into one DMA, one crossing a page edge.
+        _check_fused_matches_split[128, 4, 2, block_selection=True](
+            ctx, [1, 2], [101, 203], [36, 69, 0], 69, 24
         )
         _run_case[256, 12, 2, numerics="tail"](ctx, [1], [2], [2], 2, 32)
         _run_case[256, 12, 2, numerics="tiny"](ctx, [1], [1], [1], 1, 32)

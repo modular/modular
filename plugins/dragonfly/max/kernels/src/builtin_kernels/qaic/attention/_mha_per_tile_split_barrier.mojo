@@ -614,6 +614,8 @@ def _rm_i8_to_crouton_mxblock[
     sc_hoist: Bool = True,
     aligned_loads: Bool = True,
     _BN: Int = BN,
+    ROW_PITCH: Int = D,
+    SC_STRIDE: Int = D // BS,
 ](
     V_cr: Pointer[UInt8, MutUnsafeAnyOrigin],
     V_rm_i8: Pointer[UInt8, MutUnsafeAnyOrigin],
@@ -636,8 +638,11 @@ def _rm_i8_to_crouton_mxblock[
     token's scale vector once per builder call instead of once per slab (the
     scale-table load is its own VLIW packet); every store address is comptime,
     so the order of the stores is free. Off keeps the vendor loop nest.
+
+    Token `t`'s codes sit at `V_rm_i8 + t * ROW_PITCH` and its scales at
+    `Vsc + t * SC_STRIDE` (fp16 elements): the defaults are a packed row and a
+    packed scale table; a fused row keeps its scales after the codes.
     """
-    comptime SB = D // BS
     comptime N_STRIDE = ((_BN + 3) & ~3) * 32  # align(BN,4)*32 crouton n-stride
     var v_cr = V_cr.unsafe_bitcast[Float16]()
     var tid = Int(thread_id)
@@ -655,9 +660,9 @@ def _rm_i8_to_crouton_mxblock[
                     var sv0 = SIMD[.float16, 64](0)
                     var sv1 = SIMD[.float16, 64](0)
                     if live0:
-                        sv0 = Vsc.unsafe_load[width=64](k_id0 * SB)
+                        sv0 = Vsc.unsafe_load[width=64](k_id0 * SC_STRIDE)
                     if live1:
-                        sv1 = Vsc.unsafe_load[width=64](k_id1 * SB)
+                        sv1 = Vsc.unsafe_load[width=64](k_id1 * SC_STRIDE)
                     var z = out_idx + ((tid + FA_NUM_HVX * m) * 2 + k2) * 64
                     comptime for n32 in range(0, D, 64):
                         comptime ng_lo = (n32 // 32) * N_STRIDE
@@ -667,14 +672,14 @@ def _rm_i8_to_crouton_mxblock[
                             in0 = bitcast[.int32, 32](
                                 _widen_hd64_with_scale[
                                     D, BS, n32, aligned_loads
-                                ](V_rm_i8.unsafe_offset(k_id0 * D), sv0)
+                                ](V_rm_i8.unsafe_offset(k_id0 * ROW_PITCH), sv0)
                             )
                         var in1 = SIMD[.int32, 32](0)
                         if live1:
                             in1 = bitcast[.int32, 32](
                                 _widen_hd64_with_scale[
                                     D, BS, n32, aligned_loads
-                                ](V_rm_i8.unsafe_offset(k_id1 * D), sv1)
+                                ](V_rm_i8.unsafe_offset(k_id1 * ROW_PITCH), sv1)
                             )
                         var pair = _vshuffvdd(in1, in0, Int32(-2))
                         var lo = bitcast[.float16, 64](
@@ -701,16 +706,16 @@ def _rm_i8_to_crouton_mxblock[
                         if k_id0 < kv_rows:
                             in0 = bitcast[.int32, 32](
                                 _widen_hd64_scaled[D, BS, n32, aligned_loads](
-                                    V_rm_i8.unsafe_offset(k_id0 * D),
-                                    Vsc.unsafe_offset(k_id0 * SB),
+                                    V_rm_i8.unsafe_offset(k_id0 * ROW_PITCH),
+                                    Vsc.unsafe_offset(k_id0 * SC_STRIDE),
                                 )
                             )
                         var in1 = SIMD[.int32, 32](0)
                         if k_id1 < kv_rows:
                             in1 = bitcast[.int32, 32](
                                 _widen_hd64_scaled[D, BS, n32, aligned_loads](
-                                    V_rm_i8.unsafe_offset(k_id1 * D),
-                                    Vsc.unsafe_offset(k_id1 * SB),
+                                    V_rm_i8.unsafe_offset(k_id1 * ROW_PITCH),
+                                    Vsc.unsafe_offset(k_id1 * SC_STRIDE),
                                 )
                             )
                         var pair = _vshuffvdd(in1, in0, Int32(-2))
@@ -736,6 +741,8 @@ def _cm_i8_to_crouton_mxblock[
     sc_hoist: Bool = True,
     aligned_loads: Bool = True,
     _BN: Int = BN,
+    ROW_PITCH: Int = D,
+    SC_STRIDE: Int = D // BS,
 ](
     K_cr: Pointer[UInt8, MutUnsafeAnyOrigin],
     K_rm_i8: Pointer[UInt8, MutUnsafeAnyOrigin],
@@ -761,8 +768,10 @@ def _cm_i8_to_crouton_mxblock[
     32-token group and reuse them across the head_dim blocks (they stay live
     across the butterfly: `rows` extra vector registers). Off reloads per
     block.
+
+    Token `t`'s codes sit at `K_rm_i8 + t * ROW_PITCH` and its scales at
+    `Ksc + t * SC_STRIDE` (fp16 elements), as in `_rm_i8_to_crouton_mxblock`.
     """
-    comptime SB = D // BS
     comptime assert FA_NUM_HVX == 4 or FA_NUM_HVX == 8
     comptime rows = 32 // FA_NUM_HVX
     comptime K_STRIDE = ((D + 3) & ~3) * 32  # align(D,4)*32 crouton k-stride
@@ -787,7 +796,7 @@ def _cm_i8_to_crouton_mxblock[
             comptime for ni in range(rows):
                 var token = n32 + n + ni
                 if token < kv_rows:
-                    sv_vals[ni] = Ksc.unsafe_load[width=64](token * SB)
+                    sv_vals[ni] = Ksc.unsafe_load[width=64](token * SC_STRIDE)
         comptime for k32 in range(0, D, 64):  # head_dim block
             var n_vals = Array[SIMD[.int32, 32], rows](uninitialized=True)
             comptime for ni in range(rows):
@@ -797,14 +806,15 @@ def _cm_i8_to_crouton_mxblock[
                     comptime if sc_hoist:
                         v = bitcast[.int32, 32](
                             _widen_hd64_with_scale[D, BS, k32, aligned_loads](
-                                K_rm_i8.unsafe_offset(token * D), sv_vals[ni]
+                                K_rm_i8.unsafe_offset(token * ROW_PITCH),
+                                sv_vals[ni],
                             )
                         )
                     else:
                         v = bitcast[.int32, 32](
                             _widen_hd64_scaled[D, BS, k32, aligned_loads](
-                                K_rm_i8.unsafe_offset(token * D),
-                                Ksc.unsafe_offset(token * SB),
+                                K_rm_i8.unsafe_offset(token * ROW_PITCH),
+                                Ksc.unsafe_offset(token * SC_STRIDE),
                             )
                         )
                 n_vals[ni] = v

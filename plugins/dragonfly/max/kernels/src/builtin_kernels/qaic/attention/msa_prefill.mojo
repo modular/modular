@@ -92,7 +92,12 @@ from layout import Coord
 
 from .._device import DRAGONFLY
 from ..glm53.layer_trace import glm53_stamp
-from ..rope_split_store import mxint8_block
+from ..rope_split_store import (
+    mxint8_block,
+    mxint8_row_bytes,
+    mxint8_row_pitch,
+    mxint8_row_stride,
+)
 from ..softmax.exp import (
     exp_approx_fp16,
     exp_approx_fp32,
@@ -209,18 +214,29 @@ def msa_kv_scale_slot_bytes[head_dim: Int, page_size: Int]() -> Int:
     return page_size * (head_dim // mxint8_block[head_dim]()) * 2 + 128
 
 
+def msa_kv_raw_row_bytes[head_dim: Int, kv_int8: Bool, kv_fused: Bool]() -> Int:
+    """Returns the VTCM bytes of a raw K or V row: fp16, int8 codes, or a
+    fused MXINT8 row (codes then scales) at its aligned pitch."""
+    comptime if kv_fused:
+        return mxint8_row_pitch[head_dim]()
+    return head_dim * (1 if kv_int8 else 2)
+
+
 def msa_chunk_fixed_bytes[
     head_dim: Int,
     page_size: Int,
     max_batch: Int,
     max_pages_per_seq: Int,
     kv_int8: Bool = False,
+    kv_fused: Bool = False,
 ]() -> Int:
     """Returns the VTCM bytes independent of the chunk length."""
-    comptime kv_raw = page_size * head_dim * (1 if kv_int8 else 2)
+    comptime kv_raw = page_size * msa_kv_raw_row_bytes[
+        head_dim, kv_int8, kv_fused
+    ]()
     comptime kv_tile = page_size * head_dim * 2
     var scales = 0
-    comptime if kv_int8:
+    comptime if kv_int8 and not kv_fused:
         # K and V scale rings, 2 slots each, one aligned allocation apiece.
         scales = (
             2
@@ -255,6 +271,7 @@ def msa_chunk_tokens_cap[
     max_batch: Int = _MSA_MAX_BATCH,
     max_pages_per_seq: Int = _MSA_MAX_PAGES_PER_SEQ,
     kv_int8: Bool = False,
+    kv_fused: Bool = False,
 ]() -> Int:
     """Returns the longest chunk whose resident state fits VTCM.
 
@@ -262,7 +279,7 @@ def msa_chunk_tokens_cap[
     """
     comptime per_token = msa_chunk_bytes_per_token[group, head_dim, topk]()
     comptime fixed = msa_chunk_fixed_bytes[
-        head_dim, page_size, max_batch, max_pages_per_seq, kv_int8
+        head_dim, page_size, max_batch, max_pages_per_seq, kv_int8, kv_fused
     ]()
     comptime tpt = max(1, BM // msa_padded_group[group]())
     return ((DRAGONFLY_VTCM_BYTES - fixed) // per_token) // tpt * tpt
@@ -275,6 +292,7 @@ def msa_selected_chunk_fixed_bytes[
     max_batch: Int,
     num_cores: Int,
     kv_int8: Bool = False,
+    kv_fused: Bool = False,
 ]() -> Int:
     """Returns the `selected_tokens` path's VTCM bytes outside its one
     resident token (`msa_selected_chunk_bytes_per_token`).
@@ -285,11 +303,13 @@ def msa_selected_chunk_fixed_bytes[
     by `ceildiv(topk, page_size)` listed blocks rather than
     `max_pages_per_seq` pages.
     """
-    comptime kv_raw = page_size * head_dim * (1 if kv_int8 else 2)
+    comptime kv_raw = page_size * msa_kv_raw_row_bytes[
+        head_dim, kv_int8, kv_fused
+    ]()
     comptime kv_tile = page_size * head_dim * 2
     comptime mps = ceildiv(topk, page_size)
     var scales = 0
-    comptime if kv_int8:
+    comptime if kv_int8 and not kv_fused:
         scales = (
             2
             * ceildiv(
@@ -336,6 +356,7 @@ def msa_selected_tokens_cap[
     max_batch: Int,
     num_cores: Int,
     kv_int8: Bool = False,
+    kv_fused: Bool = False,
 ]() -> Int:
     """Returns the `selected_tokens` path's resident token capacity: 1 when
     one token's state fits VTCM at this `head_dim`/`topk`, else 0.
@@ -345,7 +366,7 @@ def msa_selected_tokens_cap[
     `msa_chunk_tokens_cap`.
     """
     comptime fixed = msa_selected_chunk_fixed_bytes[
-        head_dim, page_size, topk, max_batch, num_cores, kv_int8
+        head_dim, page_size, topk, max_batch, num_cores, kv_int8, kv_fused
     ]()
     comptime per_token = msa_selected_chunk_bytes_per_token[head_dim, topk]()
     return 1 if fixed + per_token <= DRAGONFLY_VTCM_BYTES else 0
@@ -955,6 +976,7 @@ def msa_prefill_ragged_paged[
         page_size,
         scales_lookup_table,
         scales_lut_stride,
+        ImmPointer[Float16, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
     )
 
 
@@ -1066,6 +1088,9 @@ def _msa_attention[
     # `int8` reads an MXINT8 cache: int8 codes with one fp16 scale per
     # `mxint8_block[head_dim]()` channels of each row, from `kv_scales`.
     kv_dtype: DType = DType.float16,
+    # With `int8`: each cache row is the codes then their fp16 scales
+    # (`mxint8_row_bytes`), and `kv_scales` is not read.
+    kv_fused: Bool = False,
     # Launches of at most this many `total_q * n_kv_heads` tokens split each
     # item's blocks across all cores and reduce the partials (see the body);
     # 0 never splits.
@@ -1098,8 +1123,9 @@ def _msa_attention[
     # With `dense_pages`: `q2k` is selection bitmaps `[n_kv_heads, total_q, topk]`
     # of UInt32; bit `j` of word `b` selects keys `[page_size*b + 4j, +4)`.
     sub_block_mask: Bool = False,
-    # With `dense_pages`: output rows are multiplied by `sigmoid(gate)`; `kv_scales`
-    # carries the q|gate projection `[total_q, 2 * H, head_dim]`; one kv head only.
+    # With `dense_pages`: output rows are multiplied by `sigmoid(gate)`;
+    # `gate_proj` is the q|gate projection `[total_q, 2 * H, head_dim]`; one kv
+    # head only.
     gate_epilogue: Bool = False,
 ](
     q: ImmPointer[Float16, _],
@@ -1122,6 +1148,7 @@ def _msa_attention[
     cache_page_size: Int,
     scales_lookup_table: ImmPointer[UInt32, _],
     scales_lut_stride: Int,
+    gate_proj: ImmPointer[Float16, _],
 ):
     """MSA block-sparse prefill over a paged fp16 or MXINT8 cache.
 
@@ -1129,7 +1156,8 @@ def _msa_attention[
     `kv_blocks` is `[num_blocks, 2, num_layers, page_size, n_kv_heads,
     head_dim]`; `q2k` is `[n_kv_heads, total_q, topk]`. On int8, `kv_scales`
     is `kv_blocks`' layout with `head_dim` replaced by its scale count, paged
-    by `scales_lookup_table`; on fp16 it is never read. `cache_lengths[b]` is
+    by `scales_lookup_table`; on fp16 and on a `kv_fused` cache it and
+    `scales_lookup_table` are never read. `cache_lengths[b]` is
     the pre-step length, so batch `b` attends keys `[0, cache_lengths[b] +
     q_len_b)` and its query `i` sits at position `cache_lengths[b] + i`.
 
@@ -1161,18 +1189,21 @@ def _msa_attention[
     comptime GP = BM if selected_tokens else msa_padded_group[G]()
     comptime TPT = BM // GP
     comptime CAP = msa_selected_tokens_cap[
-        D, BLK, topk, max_batch, num_cores, KV_I8
+        D, BLK, topk, max_batch, num_cores, KV_I8, kv_fused
     ]() if selected_tokens else msa_chunk_tokens_cap[
-        G, D, BLK, topk, max_batch, max_pages_per_seq_cap, KV_I8
+        G, D, BLK, topk, max_batch, max_pages_per_seq_cap, KV_I8, kv_fused
     ]()
     comptime KV_SLOTS = 2 if pipelined else 1
     comptime KV_I8 = kv_dtype == DType.int8
     comptime KV_ELEM = size_of[Scalar[kv_dtype]]()
     comptime KV_TILE_BYTES = BLK * D * 2
-    comptime KV_RAW_BYTES = BLK * D * KV_ELEM
+    # A fused row sits at `RAW_PITCH` bytes in VTCM.
+    comptime RAW_PITCH = msa_kv_raw_row_bytes[D, KV_I8, kv_fused]()
+    comptime KV_RAW_BYTES = BLK * RAW_PITCH
     # Scales per row; 0 on fp16, where `mxint8_block` need not divide D.
     comptime SBK = D // mxint8_block[D]() if KV_I8 else 0
-    comptime SC_SLOT = msa_kv_scale_slot_bytes[D, BLK]() if KV_I8 else 0
+    comptime SEP_SC = KV_I8 and not kv_fused
+    comptime SC_SLOT = msa_kv_scale_slot_bytes[D, BLK]() if SEP_SC else 0
     comptime Q_TILE_BYTES = BM * D * 2
     comptime S_TILE_BYTES = BM * BLK * 2
     comptime T_CAP = chunk_tokens if chunk_tokens > 0 else CAP
@@ -1204,8 +1235,8 @@ def _msa_attention[
         " no cross-core reduction"
     )
     comptime assert not gate_epilogue or (
-        dense_pages and HKV == 1 and not KV_I8
-    ), "gate_epilogue is the dense page walk's, one kv head, fp16 cache"
+        dense_pages and HKV == 1
+    ), "gate_epilogue is the dense page walk's, one kv head"
     comptime assert (
         not sub_block_mask or BLK == 128
     ), "the sub-block mask maps 4 keys to a bit of a 32-bit page word"
@@ -1213,8 +1244,13 @@ def _msa_attention[
     comptime assert (
         kv_dtype == DType.float16 or KV_I8
     ), "msa prefill reads an fp16 or MXINT8 cache"
+    comptime assert not kv_fused or KV_I8, "a fused row is an int8 cache's"
     comptime assert (
-        H * D * 2 < 65536 and HKV * D * KV_ELEM < 65536
+        not kv_fused or D % 128 == 0
+    ), "the converters load a row's scales as one 128 B vector at byte D"
+    comptime assert (
+        H * D * 2 < 65536
+        and HKV * (mxint8_row_stride[D]() if kv_fused else D * KV_ELEM) < 65536
     ), "a DMA row stride exceeds the 16-bit descriptor field"
     comptime assert (
         MPS * 4 < 65536
@@ -1234,7 +1270,7 @@ def _msa_attention[
     # widening and the sort bitmap must fit the space that budget leaves.
     comptime assert not selected_tokens or (
         msa_selected_chunk_fixed_bytes[
-            D, BLK, topk, max_batch, num_cores, KV_I8
+            D, BLK, topk, max_batch, num_cores, KV_I8, kv_fused
         ]()
         + msa_selected_chunk_bytes_per_token[D, topk]()
         + Q_CR_BYTES
@@ -1311,7 +1347,7 @@ def _msa_attention[
     # and int8 caches. On fp16 these alias a live scratch and are never read.
     var K_sc = n_list_v.unsafe_bitcast[UInt8]()
     var V_sc = n_list_v.unsafe_bitcast[UInt8]()
-    comptime if KV_I8:
+    comptime if SEP_SC:
         K_sc = vtcm.alloc(KV_SLOTS * SC_SLOT)
         V_sc = vtcm.alloc(KV_SLOTS * SC_SLOT)
     # Only the sorting instantiation allocates: every other MSA kernel keeps
@@ -1379,7 +1415,9 @@ def _msa_attention[
 
     # The DMA thread's in-flight K and V descriptors, then on int8 the K and
     # V scale descriptors.
-    comptime N_HANDLES = 1 if selected_tokens else (4 if KV_I8 else 2)
+    comptime N_HANDLES = 1 if selected_tokens or kv_fused else (
+        4 if SEP_SC else 2
+    )
     var kv_handles = SIMD[DType.uint32, N_HANDLES](0)
 
     # The tree takes one multicast syncpoint per edge, of 16.
@@ -1633,7 +1671,9 @@ def _msa_attention[
                     comptime if dense_pages:
                         blk0 = lo_hi[0]
                     comptime if selected_tokens:
-                        kv_handles[0] = _msa_submit_selected_tile[D, HKV](
+                        kv_handles[0] = _msa_submit_selected_tile[
+                            D, HKV, kv_fused
+                        ](
                             thread_id,
                             kv_blocks,
                             lut.unsafe_offset(b * max_pages_per_seq),
@@ -1654,13 +1694,13 @@ def _msa_attention[
                         )
                     else:
                         kv_handles = _msa_submit_block[
-                            D, BLK, HKV, SBK, N_HANDLES
+                            D, BLK, HKV, SBK, N_HANDLES, kv_fused
                         ](
                             thread_id,
                             kv_blocks,
                             kv_scales,
                             Int(lut[blk0]),
-                            _msa_scale_page[KV_I8](
+                            _msa_scale_page[SEP_SC](
                                 scales_lookup_table,
                                 b * scales_lut_stride + blk0,
                             ),
@@ -1724,7 +1764,7 @@ def _msa_attention[
             if is_dma:
                 gate_h = _msa_submit_gate_group[G, H, D, MSA_GATE_TOKENS](
                     thread_id,
-                    kv_scales,
+                    gate_proj,
                     q0 + tok0,
                     min(MSA_GATE_TOKENS, n_tok),
                     stage,
@@ -1761,7 +1801,9 @@ def _msa_attention[
             if is_dma:
                 comptime if not pipelined:
                     comptime if selected_tokens:
-                        kv_handles[0] = _msa_submit_selected_tile[D, HKV](
+                        kv_handles[0] = _msa_submit_selected_tile[
+                            D, HKV, kv_fused
+                        ](
                             thread_id,
                             kv_blocks,
                             lut.unsafe_offset(b * max_pages_per_seq),
@@ -1782,13 +1824,13 @@ def _msa_attention[
                         )
                     else:
                         kv_handles = _msa_submit_block[
-                            D, BLK, HKV, SBK, N_HANDLES
+                            D, BLK, HKV, SBK, N_HANDLES, kv_fused
                         ](
                             thread_id,
                             kv_blocks,
                             kv_scales,
                             Int(lut[blk]),
-                            _msa_scale_page[KV_I8](
+                            _msa_scale_page[SEP_SC](
                                 scales_lookup_table,
                                 b * scales_lut_stride + blk,
                             ),
@@ -1819,20 +1861,49 @@ def _msa_attention[
                     pf.bar(thread_id)
             if is_hvx:
                 comptime if KV_I8:
-                    _cm_i8_to_crouton_mxblock[D=D, BS=D // SBK, _BN=BLK](
-                        K_cr,
-                        k_rm,
-                        k_sc.unsafe_bitcast[Float16](),
-                        kv_rows,
-                        thread_id,
-                    )
-                    _rm_i8_to_crouton_mxblock[D=D, BS=D // SBK, _BN=BLK](
-                        V_cr,
-                        v_rm,
-                        v_sc.unsafe_bitcast[Float16](),
-                        kv_rows,
-                        thread_id,
-                    )
+                    comptime if kv_fused:
+                        # Each row's scales follow its codes.
+                        _cm_i8_to_crouton_mxblock[
+                            D=D,
+                            BS=D // SBK,
+                            _BN=BLK,
+                            ROW_PITCH=RAW_PITCH,
+                            SC_STRIDE=RAW_PITCH // 2,
+                        ](
+                            K_cr,
+                            k_rm,
+                            k_rm.unsafe_offset(D).unsafe_bitcast[Float16](),
+                            kv_rows,
+                            thread_id,
+                        )
+                        _rm_i8_to_crouton_mxblock[
+                            D=D,
+                            BS=D // SBK,
+                            _BN=BLK,
+                            ROW_PITCH=RAW_PITCH,
+                            SC_STRIDE=RAW_PITCH // 2,
+                        ](
+                            V_cr,
+                            v_rm,
+                            v_rm.unsafe_offset(D).unsafe_bitcast[Float16](),
+                            kv_rows,
+                            thread_id,
+                        )
+                    else:
+                        _cm_i8_to_crouton_mxblock[D=D, BS=D // SBK, _BN=BLK](
+                            K_cr,
+                            k_rm,
+                            k_sc.unsafe_bitcast[Float16](),
+                            kv_rows,
+                            thread_id,
+                        )
+                        _rm_i8_to_crouton_mxblock[D=D, BS=D // SBK, _BN=BLK](
+                            V_cr,
+                            v_rm,
+                            v_sc.unsafe_bitcast[Float16](),
+                            kv_rows,
+                            thread_id,
+                        )
                 else:
                     _cm_f16_to_crouton[D=D, _BN=BLK](
                         K_cr, k_rm, kv_rows, thread_id
@@ -1872,7 +1943,9 @@ def _msa_attention[
                         nxt = li + 1
                     var nxt_slot = (li + 1 - li_lo) % KV_SLOTS
                     comptime if selected_tokens:
-                        kv_handles[0] = _msa_submit_selected_tile[D, HKV](
+                        kv_handles[0] = _msa_submit_selected_tile[
+                            D, HKV, kv_fused
+                        ](
                             thread_id,
                             kv_blocks,
                             lut.unsafe_offset(b * max_pages_per_seq),
@@ -1897,13 +1970,13 @@ def _msa_attention[
                         )
                     else:
                         kv_handles = _msa_submit_block[
-                            D, BLK, HKV, SBK, N_HANDLES
+                            D, BLK, HKV, SBK, N_HANDLES, kv_fused
                         ](
                             thread_id,
                             kv_blocks,
                             kv_scales,
                             Int(lut[nxt]),
-                            _msa_scale_page[KV_I8](
+                            _msa_scale_page[SEP_SC](
                                 scales_lookup_table,
                                 b * scales_lut_stride + nxt,
                             ),
@@ -2173,7 +2246,7 @@ def _msa_attention[
                             G, H, D, MSA_GATE_TOKENS
                         ](
                             thread_id,
-                            kv_scales,
+                            gate_proj,
                             q0 + tok0 + g_tok + MSA_GATE_TOKENS,
                             min(
                                 MSA_GATE_TOKENS, n_tok - g_tok - MSA_GATE_TOKENS
@@ -2312,7 +2385,7 @@ def _msa_sort_selection(
 
 @inline(.always)
 def _msa_submit_selected_tile[
-    kv_dtype: DType, //, D: Int, HKV: Int
+    kv_dtype: DType, //, D: Int, HKV: Int, FUSED: Bool = False
 ](
     thread_id: UInt32,
     kv_blocks: ImmPointer[Scalar[kv_dtype], _],
@@ -2334,12 +2407,21 @@ def _msa_submit_selected_tile[
 
     The final V descriptor orders all K/V regions in the tile. Only live
     selection entries are read, so padding never reaches the page table.
+    With `FUSED` a cache row is `mxint8_row_bytes` (codes, then scales) and
+    lands at the aligned pitch `mxint8_row_pitch` in the tile: a run is one
+    K and one V descriptor, and the scale arguments are not read.
     """
-    comptime ROW = D * size_of[Scalar[kv_dtype]]()
-    comptime MX = kv_dtype == .int8
-    comptime SB = D // mxint8_block[D]()
+    # The cache's row (`SRC`), the tile's (`ROW`), in bytes.
+    comptime SRC = mxint8_row_bytes[D]() if FUSED else D * size_of[
+        Scalar[kv_dtype]
+    ]()
+    comptime ROW = mxint8_row_pitch[D]() if FUSED else SRC
+    # The cache's row-to-row stride: `SRC` bytes are read, a fused pad is not.
+    comptime STRIDE = mxint8_row_stride[D]() if FUSED else SRC
+    comptime MX = kv_dtype == .int8 and not FUSED
+    comptime SB = D // mxint8_block[D]() if MX else 1
     comptime SCALE_ROW = SB * size_of[Float16]()
-    var layer_stride = page_size * HKV * D
+    var layer_stride = page_size * HKV * (STRIDE // size_of[Scalar[kv_dtype]]())
     var plane_stride = num_layers * layer_stride
     var row = 0
     var handle = UInt32(0)
@@ -2355,16 +2437,16 @@ def _msa_submit_selected_tile[
         var k_src = kv_blocks.unsafe_offset(
             Int(page_table[page]) * 2 * plane_stride
             + layer_idx * layer_stride
-            + (offset * HKV + h) * D
+            + (offset * HKV + h) * (STRIDE // size_of[Scalar[kv_dtype]]())
         )
         _ = DMAOps.submit_2d_region(
             thread_id,
             k_src.unsafe_bitcast[UInt8](),
             k_dst.unsafe_offset(row * ROW),
             UInt32(run),
+            UInt32(SRC),
             UInt32(ROW),
-            UInt32(ROW),
-            UInt32(HKV * ROW),
+            UInt32(HKV * STRIDE),
             False,
             True,
             0,
@@ -2374,9 +2456,9 @@ def _msa_submit_selected_tile[
             k_src.unsafe_offset(plane_stride).unsafe_bitcast[UInt8](),
             v_dst.unsafe_offset(row * ROW),
             UInt32(run),
+            UInt32(SRC),
             UInt32(ROW),
-            UInt32(ROW),
-            UInt32(HKV * ROW),
+            UInt32(HKV * STRIDE),
             not MX and row + run == rows,
             True,
             0,
@@ -2468,7 +2550,14 @@ def _msa_submit_block[
 
 @inline(.always)
 def _msa_submit_block[
-    dtype: DType, //, D: Int, BLK: Int, HKV: Int, SBK: Int, N: Int
+    dtype: DType,
+    //,
+    D: Int,
+    BLK: Int,
+    HKV: Int,
+    SBK: Int,
+    N: Int,
+    FUSED: Bool = False,
 ](
     thread_id: UInt32,
     kv_blocks: ImmPointer[Scalar[dtype], _],
@@ -2486,7 +2575,31 @@ def _msa_submit_block[
 ) -> SIMD[DType.uint32, N]:
     """Submits one cache page's K and V rows of kv head `h`, and with `N == 4`
     their scale rows from `scale_page` of the scale ring; returns the
-    handles. DMA thread."""
+    handles. With `FUSED` the rows carry their scales (`N == 1`, one handle for
+    K and V) and land at the aligned pitch `mxint8_row_pitch`. DMA thread."""
+    comptime if FUSED:
+        comptime SRC = mxint8_row_bytes[D]()
+        comptime STRIDE = mxint8_row_stride[D]()
+        comptime PITCH = mxint8_row_pitch[D]()
+        comptime fused_layer_stride = BLK * HKV * STRIDE
+        var fused_dim1 = num_layers * fused_layer_stride
+        var fused_k = (
+            kv_blocks.unsafe_offset(page * 2 * fused_dim1)
+            .unsafe_offset(layer_idx * fused_layer_stride)
+            .unsafe_offset(h * STRIDE)
+        )
+        var fused = SIMD[DType.uint32, N](0)
+        fused[0] = _submit_kv_tile_sparse[
+            SRC, PITCH, HKV * STRIDE, SRC, PITCH, HKV * STRIDE, False
+        ](
+            thread_id,
+            fused_k.unsafe_bitcast[UInt8](),
+            k_dst,
+            fused_k.unsafe_offset(fused_dim1).unsafe_bitcast[UInt8](),
+            v_dst,
+            rows,
+        )
+        return fused
     comptime layer_stride = BLK * HKV * D
     var dim1 = num_layers * layer_stride
     var k_src = (
@@ -3537,9 +3650,11 @@ def _msa_selected_entry[
     # per-tile pipeline drain, its barriers and the accumulator merge once
     # per more keys: the Qwen QSA prefill launch passes 128.
     key_tile: Int = MSA_SELECTED_KEY_TILE,
+    # `int8` reads an MXINT8 cache of fused rows (codes, then scales).
+    kv_dtype: DType = DType.float16,
 ](
     q: ImmPointer[Float16, ImmUnsafeUntrackedOrigin],
-    kv_blocks: ImmPointer[Float16, ImmUnsafeUntrackedOrigin],
+    kv_blocks: ImmPointer[Scalar[kv_dtype], ImmUnsafeUntrackedOrigin],
     output: MutPointer[Float16, MutUnsafeUntrackedOrigin],
     q_offsets: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     kv_lookup_table: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
@@ -3570,6 +3685,8 @@ def _msa_selected_entry[
         sort_selection=sort_selection,
         stamp_blocks=stamp_blocks,
         stamp_merge=stamp_merge,
+        kv_dtype=kv_dtype,
+        kv_fused=kv_dtype == DType.int8,
     ](
         q,
         kv_blocks,
@@ -3591,6 +3708,7 @@ def _msa_selected_entry[
         page_size,
         ImmPointer[UInt32, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
         0,
+        ImmPointer[Float16, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
     )
 
 
@@ -3607,9 +3725,10 @@ def qsa_msa_dense_entry[
     selection_pages: Int,
     sub_block_mask: Bool = True,
     gate_epilogue: Bool = False,
+    kv_dtype: DType = DType.float16,
 ](
     q: ImmPointer[Float16, ImmUnsafeUntrackedOrigin],
-    kv_blocks: ImmPointer[Float16, ImmUnsafeUntrackedOrigin],
+    kv_blocks: ImmPointer[Scalar[kv_dtype], ImmUnsafeUntrackedOrigin],
     output: MutPointer[Float16, MutUnsafeUntrackedOrigin],
     q_offsets: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     cache_lengths: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
@@ -3639,10 +3758,12 @@ def qsa_msa_dense_entry[
         dense_pages=True,
         sub_block_mask=sub_block_mask,
         gate_epilogue=gate_epilogue,
+        kv_dtype=kv_dtype,
+        kv_fused=kv_dtype == DType.int8,
     ](
         q,
         kv_blocks,
-        gate_proj,
+        ImmPointer[Float16, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
         output,
         q_offsets,
         cache_lengths,
@@ -3660,6 +3781,7 @@ def qsa_msa_dense_entry[
         QSA_DENSE_PAGE,
         ImmPointer[UInt32, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
         0,
+        gate_proj,
     )
 
 
@@ -3721,6 +3843,7 @@ def _msa_selected_mxint8_entry[
         page_size,
         scales_lookup_table,
         scales_lut_stride,
+        ImmPointer[Float16, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
     )
 
 
@@ -3859,13 +3982,15 @@ def _msa_selected_launch[
     key_split_max_items: Int,
     key_split_item_blocks: Int,
     sort_selection: Bool,
+    # `int8` reads an MXINT8 cache of fused rows (`_msa_selected_entry`).
+    kv_dtype: DType = DType.float16,
 ](
     output: MutPointer[Float16, _],
     q: ImmPointer[Float16, _],
     input_row_offsets: ImmPointer[UInt32, _],
     token_indices: ImmPointer[Int32, _],
     counts: ImmPointer[Int32, _],
-    kv_blocks: ImmPointer[Float16, _],
+    kv_blocks: ImmPointer[Scalar[kv_dtype], _],
     kv_lookup_table: ImmPointer[UInt32, _],
     total_q: Int,
     batch_size: Int,
@@ -3886,6 +4011,7 @@ def _msa_selected_launch[
         key_split_max_items,
         key_split_item_blocks,
         sort_selection,
+        kv_dtype=kv_dtype,
     ]
     var compiled = ctx.compile_function[kernel]()
     ctx.enqueue_function(
