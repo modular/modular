@@ -164,7 +164,7 @@ def HIP_MODULE(func: DeviceFunction) raises -> hipModule_t:
 
     Raises:
         If the function is not a HIP function, or its plugin exposes no
-            module handle. The HIP plugin exposes none.
+            module handle.
     """
     comptime if use_legacy_backend():
         return rebind_var[hipModule_t](_legacy_HIP_MODULE(func._impl))

@@ -10,7 +10,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""`CUDA_MODULE(func)` returns the `CUmodule` a compiled function lives in."""
+"""`CUDA_MODULE(func)` and `HIP_MODULE(func)` return the module a compiled
+function lives in."""
 
 from max.gpu.host import CUDA_MODULE, HIP_MODULE, DeviceContext
 from std.testing import assert_raises, assert_true
@@ -40,7 +41,26 @@ def test_hip_module_rejects_a_cuda_function(ctx: DeviceContext) raises:
         _ = HIP_MODULE(a)
 
 
+def test_hip_module(ctx: DeviceContext) raises:
+    var a = ctx.compile_function[_kernel_a]()
+    var b = ctx.compile_function[_kernel_b]()
+    var module_a = HIP_MODULE(a)
+    assert_true(Bool(module_a), "a loaded function has a module")
+    assert_true(HIP_MODULE(a) == module_a)
+    assert_true(HIP_MODULE(b) != module_a)
+
+
+def test_cuda_module_rejects_a_hip_function(ctx: DeviceContext) raises:
+    var a = ctx.compile_function[_kernel_a]()
+    with assert_raises():
+        _ = CUDA_MODULE(a)
+
+
 def main() raises:
     with DeviceContext() as ctx:
-        test_cuda_module(ctx)
-        test_hip_module_rejects_a_cuda_function(ctx)
+        if ctx.api() == "cuda":
+            test_cuda_module(ctx)
+            test_hip_module_rejects_a_cuda_function(ctx)
+        else:
+            test_hip_module(ctx)
+            test_cuda_module_rejects_a_hip_function(ctx)

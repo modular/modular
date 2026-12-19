@@ -132,7 +132,7 @@ TEST_F(DriverPluginContextTest, BundleLoadIncompatibleFileType) {
   EXPECT_EQ(runtime, nullptr);
 }
 
-TEST_F(DriverPluginContextTest, FunctionOccupancy) {
+TEST_F(DriverPluginContextTest, FunctionIntrospection) {
   M_driver_runtime_bundle_t runtime = nullptr;
   M_driver_function_t func = nullptr;
   ASSERT_NO_FATAL_FAILURE(loadTestKernel(contexts[0], &runtime, &func));
@@ -140,6 +140,12 @@ TEST_F(DriverPluginContextTest, FunctionOccupancy) {
     EXPECT_SUCCESS(function_unload(contexts[0], func));
     EXPECT_SUCCESS(bundle_unload(contexts[0], runtime));
   });
+
+  uint64_t nativeHandle = 0;
+  ASSERT_SUCCESS(function_property(contexts[0], func,
+                                   M_DRIVER_FUNCTION_PROPERTY_NATIVE_HANDLE,
+                                   &nativeHandle));
+  EXPECT_NE(nativeHandle, 0u);
 
   int32_t numBlocks = 0;
   ASSERT_SUCCESS(function_occupancy_max_active_blocks(
