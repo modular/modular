@@ -43,7 +43,7 @@ from max.gpu.host import (
 )
 from max.gpu.host import LaunchAttribute
 from max.gpu.host._launch_args import DeviceFunctionWrapper
-from .execution_config import _config_dumps
+from max.gpu.host._dump import _KernelDumps
 from .execution_config.gpu_execution_config import GPUExecutionConfiguration
 from .kernel_args import _is_kernel_arg, UntypedKernelArgsSpan
 
@@ -309,7 +309,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                 kernel,
                 compile_options=Self.target.default_compile_options(),
                 link_options="",
-                dumps=_config_dumps[ExecutionConfigType](),
+                dumps=_KernelDumps(),
             ]()
         except e:
             raise HALError(
@@ -362,10 +362,6 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             has_cluster_dim=_,
             has_launch_attributes=_,
             has_constant_memory=_,
-            has_asm=_,
-            has_vendor_ir=_,
-            has_ptxas_info=_,
-            dumps=_,
         ],
         args: UntypedKernelArgsSpan,
     ) raises HALError:

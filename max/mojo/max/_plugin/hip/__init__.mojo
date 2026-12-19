@@ -97,7 +97,7 @@ struct HipMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
     ) else 32
 
     comptime ExecutionConfigType = GPUExecutionConfiguration[
-        has_constant_memory=True, has_asm=True
+        has_constant_memory=True
     ]
     comptime extensions = HIPHALExtensions
     comptime barrier_fn: OptionalReg[_BarrierPluginHookFnType] = _barrier
@@ -166,7 +166,7 @@ struct HipMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
         comptime assert conforms_to(
             ExecutionConfigType, GridBlockExecutionConfig
         ), "this target only launches grid/block configs"
-        return _to_gpu_execution_config[has_constant_memory=True, has_asm=True](
+        return _to_gpu_execution_config[has_constant_memory=True](
             config, attributes=Optional(attributes)
         )
 

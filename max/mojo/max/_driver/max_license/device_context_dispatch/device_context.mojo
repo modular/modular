@@ -77,12 +77,6 @@ from max._driver.max_license.hal.extensions.traits import (
 )
 from max._driver.max_license.hal.event import EVENT_FLAG_CPU_VISIBLE
 from max._driver.max_license.hal.stream import _is_same_stream
-from max._driver.max_license.hal.execution_config import (
-    AsmDumpableExecutionConfig,
-    PtxasInfoExecutionConfig,
-    VendorIRDumpableExecutionConfig,
-    _config_dumps,
-)
 from max._driver.max_license.hal.extensions.completion_flag import (
     RawPluginCompletionFlag,
     RawPluginCompletionFlagReset,
@@ -120,8 +114,7 @@ from max.gpu.host._legacy.device_context import (
     LegacyDeviceFunction,
     _LegacyDeviceContextScope,
 )
-from max.gpu.host._driver_common import _DumpPath
-from max.gpu.host._dump import _KernelDumps, _requests_any
+from max.gpu.host._dump import _KernelDumps
 from max.gpu.host._launch_args import _IdentityWrapper
 from max.gpu.host._driver_common import (
     HostRegisterFlags,
@@ -711,67 +704,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
     Generic code checks for a capability with `conforms_to`, for example
     `conforms_to(DeviceContext[].ContextExecutionConfigType,
     ClusterExecutionConfig)`.
-    """
-
-    comptime ExecutionConfigWithDumps[
-        *,
-        asm_dump: _DumpPath = False,
-        vendor_ir_dump: _DumpPath = False,
-        llvm_dump: _DumpPath = False,
-        print_ptxas_info: Bool = False,
-    ] = GPUExecutionConfiguration[
-        has_cluster_dim=conforms_to(
-            Self.ContextExecutionConfigType, ClusterExecutionConfig
-        ),
-        has_launch_attributes=conforms_to(
-            Self.ContextExecutionConfigType,
-            LaunchAttributeHolderExecutionConfig,
-        ),
-        has_asm=not use_legacy_backend()
-        and conforms_to(
-            Self._PluginExecutionConfigType, AsmDumpableExecutionConfig
-        ),
-        has_vendor_ir=not use_legacy_backend()
-        and conforms_to(
-            Self._PluginExecutionConfigType, VendorIRDumpableExecutionConfig
-        ),
-        has_ptxas_info=not use_legacy_backend()
-        and conforms_to(
-            Self._PluginExecutionConfigType, PtxasInfoExecutionConfig
-        ),
-        dumps=_KernelDumps(
-            asm=asm_dump,
-            vendor_ir=vendor_ir_dump,
-            llvm=llvm_dump,
-            ptxas_info_verbose=print_ptxas_info,
-        ),
-    ]
-    """A grid/block `ContextExecutionConfigType` that also names where a
-    launch dumps its kernel.
-
-    It has the launch capabilities of `ContextExecutionConfigType` and the
-    dump forms this target's plugin has: `asm_dump` for the assembly,
-    `vendor_ir_dump` for the vendor IR and `llvm_dump` for the optimized LLVM
-    IR. Each takes `True` to print the form, or a path or a function
-    returning one, and a `%` in a path is replaced with the module name.
-    Asking for a form the target lacks fails to compile. On NVIDIA targets,
-    `print_ptxas_info` also prints the `ptxas -v` resource usage. Only the
-    HAL `DeviceContext` reads dumps from a configuration; with the legacy
-    one, call `dump_kernel` instead.
-
-    The paths are compile-time values, so a launch can keep a dump that a
-    define of your own turns on, and it costs nothing while the define is
-    unset:
-
-    ```mojo
-    from std.sys import get_defined_bool
-
-    ctx.enqueue_function[kernel](
-        execution_config=DeviceContext[].ExecutionConfigWithDumps[
-            asm_dump=get_defined_bool["DUMP_MY_KERNELS"]()
-        ](grid_dim=1, block_dim=1)
-    )
-    ```
     """
 
     # ===-------------------------------------------------------------------===#
@@ -3146,10 +3078,6 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 "the legacy DeviceContext launches only grid and block"
                 " configurations"
             )
-            comptime assert not _requests_any[_config_dumps[ConfigType]()](), (
-                "the legacy DeviceContext reads no dumps from an execution"
-                " config; call dump_kernel instead"
-            )
             comptime assert (
                 ConfigType == GridBlockLaunchConfig
                 or ConfigType == ClusterLaunchConfig
@@ -3207,7 +3135,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         var gpu_kernel = DeviceFunction[
             func, Self.MaxPlugin.FunctionWrapper, target=Self.target
         ](self)
-        gpu_kernel._dump[_config_dumps[ConfigType]()]()
+        gpu_kernel._dump[_KernelDumps()]()
         comptime for idx in range(HostArgs.length):
             type_of(gpu_kernel)._check_trailing_host[
                 HostArgs[idx], encoded_types.length + idx
@@ -3536,7 +3464,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         var gpu_kernel = DeviceFunction[FuncType.__call__, target=Self.target](
             self
         )
-        gpu_kernel._dump[_config_dumps[ExecutionConfigType]()]()
+        gpu_kernel._dump[_KernelDumps()]()
 
         gpu_kernel._do_call_closure_checked(
             self._impl._stream[],

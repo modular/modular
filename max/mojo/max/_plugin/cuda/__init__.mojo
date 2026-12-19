@@ -144,9 +144,6 @@ struct CudaMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
         has_cluster_dim=_supports_cluster_launch[Self.hooks_target](),
         has_launch_attributes=True,
         has_constant_memory=True,
-        has_asm=True,
-        has_vendor_ir=True,
-        has_ptxas_info=True,
     ]
     comptime extensions = CUDAHALExtensions
 
@@ -265,9 +262,6 @@ struct CudaMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
             has_cluster_dim=_supports_cluster_launch[Self.hooks_target](),
             has_launch_attributes=True,
             has_constant_memory=True,
-            has_asm=True,
-            has_vendor_ir=True,
-            has_ptxas_info=True,
         ](config, attributes=Optional(attributes))
 
     @staticmethod
