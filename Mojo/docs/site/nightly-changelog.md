@@ -114,6 +114,11 @@ This version is still a work in progress.
 
 ## Fixed
 
+- [#7057](https://github.com/modular/modular/issues/7057) - Programs compiled
+  with `mojo build` now preserve inherited handlers for non-fault signals.
+  `SIGQUIT` no longer prints an LLVM stack dump, and `SIGUSR1` terminates
+  the program by default.
+
 - Fixed `os.stat()`, `os.lstat()` and `os.listdir()` on Intel Macs. They
   misread file metadata and directory entries, so `os.path.isdir()` and
   `isfile()` returned `False`, `getsize()` returned 0, and `listdir()`
