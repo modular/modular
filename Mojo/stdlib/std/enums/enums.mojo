@@ -57,9 +57,12 @@ def enum_to_string(value: Some[EnumLike], /) -> StaticString:
 
     def main():
         print(Color.green)  # green
+        comptime name = enum_to_string(Color.red)
+        print(name)  # red
     ```
 
-    For a `union`, the result names the case and omits its payload.
+    For a `union`, the result names the case and omits its payload. The
+    function also works at compile time, as the `comptime` line shows.
 
     Args:
         value: The value whose case name to return.
@@ -74,6 +77,11 @@ def enum_to_string(value: Some[EnumLike], /) -> StaticString:
     comptime table = _case_name_table[type_of(value)]()
     var discriminant = value._get_enum_discriminant()
     if 0 <= discriminant < comptime (len(table)):
+        # The compile-time interpreter can't read a `global_constant`. Copy
+        # the table there only: at run time the copy would cost a stack
+        # array the size of the table on every call.
+        if __is_run_in_comptime_interpreter:
+            return materialize[table]()[discriminant]
         return global_constant[table]()[discriminant]
     abort("`_get_enum_discriminant` returned an index that names no case")
 
@@ -95,7 +103,11 @@ def string_to_enum[T: __Enum & Movable](name: StringSpan, /) -> Optional[T]:
         var name = String("green")
         print(string_to_enum[Color](name).value())  # Color.green
         print(Bool(string_to_enum[Color](String("blue"))))  # False
+        comptime red = string_to_enum[Color](StaticString("red"))
+        print(red.value())  # Color.red
     ```
+
+    The function also works at compile time, as the `comptime` line shows.
 
     To let users construct an `enum` from a name, call `string_to_enum()` in
     an initializer that raises for an unknown name. Leave the initializer
@@ -139,7 +151,12 @@ def string_to_enum[T: __Enum & Movable](name: StringSpan, /) -> Optional[T]:
     comptime if len(table) == 0:
         return None
     else:
-        var index = _case_index(global_constant[table](), name)
+        var index: Int
+        # See `enum_to_string()` for why only the interpreter copies the table.
+        if __is_run_in_comptime_interpreter:
+            index = _case_index(materialize[table](), name)
+        else:
+            index = _case_index(global_constant[table](), name)
         if index < 0:
             return None
         return _enum_from_index[T](index)
@@ -174,8 +191,6 @@ def string_to_enum[T: __Enum, name: StaticString]() -> T:
     Constraints:
         `T` must have a case named `name`.
     """
-    # `global_constant` can't be evaluated at compile time, so pass the
-    # table itself.
     comptime table = _case_name_table[T]()
     comptime index = _case_index(table, name)
     comptime assert index >= 0, _unknown_case_message[T](table, name)

@@ -124,6 +124,13 @@ def test_enum_to_string_optional() raises:
     assert_equal(enum_to_string(Optional[Int]()), "none")
 
 
+def test_enum_to_string_at_compile_time() raises:
+    comptime green = enum_to_string(Color.green)
+    assert_equal(green, "green")
+    comptime circle = enum_to_string(Shape.circle(3))
+    assert_equal(circle, "circle")
+
+
 def test_enum_to_string_in_write_to() raises:
     assert_equal(String(Name.second), "second")
     assert_equal(String(Color.green), "Color.green")
@@ -192,6 +199,15 @@ def test_string_to_enum_comptime() raises:
     assert_true(red == Color.red)
     assert_true(string_to_enum[Color, "blue"]() == Color.blue)
     assert_true(string_to_enum[Level, "medium"]() == Level.medium)
+
+
+def test_string_to_enum_runtime_overload_at_compile_time() raises:
+    comptime blue = string_to_enum[Color](StaticString("blue"))
+    assert_true(blue.value() == Color.blue)
+    comptime unknown = string_to_enum[Color](StaticString("purple"))
+    assert_false(Bool(unknown))
+    comptime high = string_to_enum[Level](enum_to_string(Level.high))
+    assert_true(high.value() == Level.high)
 
 
 def test_string_to_enum_every_case() raises:

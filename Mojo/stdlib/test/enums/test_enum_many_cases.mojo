@@ -303,6 +303,13 @@ def test_enum_to_string_many_cases() raises:
     )
 
 
+def test_many_cases_at_compile_time() raises:
+    comptime c259 = string_to_enum[Many](StaticString("c259"))
+    assert_true(c259.value() == Many.c259)
+    comptime name = enum_to_string(Many.c256)
+    assert_equal(name, "c256")
+
+
 def test_comparison_many_cases() raises:
     assert_true(Many.c3 < Many.c259)
     assert_true(Many.c255 < Many.c256)
