@@ -108,6 +108,8 @@ macro_rules! instruments {
         }
 
         impl $name {
+            const NAMES: &'static [&'static str] = &[$($metric),*];
+
             fn new(meter: &Meter) -> Self {
                 Self {
                     $($field: meter
@@ -229,6 +231,29 @@ impl Metrics {
             phase: phase_export.map(|export| PhaseMetrics::new(&meter, export, phases)),
         }
     }
+}
+
+/// Whether an instrument of [`Metrics`] is named `name`, with every `.` read as
+/// `_`. The phase timers are not counted.
+pub(crate) fn declares(name: &str) -> bool {
+    let name = name.replace('.', "_");
+    [
+        RequestMetrics::NAMES,
+        SchedulerMetrics::NAMES,
+        BatchMetrics::NAMES,
+        CacheMetrics::NAMES,
+        SpecDecodeMetrics::NAMES,
+        GrammarMetrics::NAMES,
+        GraphCaptureMetrics::NAMES,
+        VisionMetrics::NAMES,
+        MediaMetrics::NAMES,
+        DkvConnectorMetrics::NAMES,
+        DkvTierMetrics::NAMES,
+        DisaggMetrics::NAMES,
+    ]
+    .concat()
+    .iter()
+    .any(|declared| declared.replace('.', "_") == name)
 }
 
 /// First log2-microsecond bucket of the two `slow_calls` thresholds: bucket `i`

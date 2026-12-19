@@ -1370,15 +1370,19 @@ dependencies = [
 name = "engine-telemetry"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "http-body-util",
  "hyper",
  "hyper-util",
  "opentelemetry",
+ "opentelemetry-http",
  "opentelemetry-otlp",
  "opentelemetry-prometheus",
  "opentelemetry_sdk",
  "pprof",
  "prometheus",
+ "reqwest 0.13.4",
+ "rustls",
  "serde",
  "serde_json",
  "tokio",
