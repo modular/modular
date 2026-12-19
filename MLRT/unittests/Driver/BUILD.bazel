@@ -43,6 +43,11 @@ modular_cc_library(
     name = "DeviceGraphTestUtils",
     testonly = True,
     hdrs = ["DeviceGraphTestUtils.h"],
+    # The HAL DeviceContext has no device graphs yet (DRIV-309).
+    target_compatible_with = select({
+        "//:hal_device_context_enabled": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
     deps = [
         "//MLRT:Driver/DeviceContextAPI",
         "//Support:Base",
@@ -1431,7 +1436,10 @@ modular_cc_test(
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": ["//:has_gpu"],
     }),
-    tags = ["gpu"],
+    tags = [
+        "gpu",
+        "requires-device-graphs",
+    ],
     deps = [
         ":DeviceGraphTestUtils",
         ":TestUtils",
@@ -1458,7 +1466,10 @@ modular_cc_test(
         "test.resources:gpu-memory": "1.3",
     },
     gpu_constraints = ["//:has_multi_gpu"],
-    tags = ["gpu"],
+    tags = [
+        "gpu",
+        "requires-device-graphs",
+    ],
     deps = [
         ":DeviceGraphTestUtils",
         ":TestUtils",
@@ -1481,7 +1492,10 @@ modular_cc_test(
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": ["//:has_gpu"],
     }),
-    tags = ["gpu"],
+    tags = [
+        "gpu",
+        "requires-device-graphs",
+    ],
     deps = [
         ":DeviceGraphTestUtils",
         ":TestUtils",
@@ -1526,7 +1540,10 @@ modular_cc_test(
         "//:nvidia_gpu",
         "//:has_multi_gpu",
     ],
-    tags = ["gpu"],
+    tags = [
+        "gpu",
+        "requires-device-graphs",
+    ],
     deps = [
         ":TestUtils",
         "//AsyncRT:Runtime",

@@ -120,6 +120,9 @@ modular_py_test(
         "//conditions:default": [],
     }),  # FIXME: MOCO-2411
     imports = ["."],
+    per_test_tags = {
+        "test_mla_sparse_decode_graph_gpu.py": ["requires-device-graphs"],
+    },
     precompile_mefs = True,
     # Each sparse decode test compiles its own graphs (~120-220s each), so
     # split those CPU record actions to compile in parallel.
@@ -172,7 +175,10 @@ modular_py_test(
     imports = ["."],
     precompile_mefs = True,
     precompile_shards = 48,
-    tags = ["gpu"],
+    tags = [
+        "gpu",
+        "requires-device-graphs",
+    ],
     deps = [
         ":mla_sparse_test_utils",
         "//max/python/max:tree",
@@ -363,7 +369,10 @@ modular_py_test(
     imports = ["."],
     # No compilation here (init + execute only), so it's fast enough (~90s for
     # all cases) to run unsharded on a single GPU worker.
-    tags = ["gpu"],
+    tags = [
+        "gpu",
+        "requires-device-graphs",
+    ],
     target_compatible_with = ["//:b200_gpu"],
     deps = [
         ":mla_sparse_graphs",

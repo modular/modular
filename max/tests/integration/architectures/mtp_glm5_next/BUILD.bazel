@@ -122,6 +122,7 @@ modular_py_test(
     tags = [
         "gpu",
         "postsubmit",
+        "requires-device-graphs",
     ],
     deps = [
         "//max/python/max:tensor",

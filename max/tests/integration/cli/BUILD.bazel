@@ -137,6 +137,7 @@ modular_py_test(
     tags = [
         "gpu",
         "no-sandbox",
+        "requires-device-graphs",
         "requires-network",
     ],
     deps = [

@@ -1013,7 +1013,10 @@ modular_eager_py_test(
     },
     gpu_constraints = ["//:has_gpu"],
     precompile_mefs = True,
-    tags = ["gpu"],
+    tags = [
+        "gpu",
+        "requires-device-graphs",
+    ],
     target_compatible_with = select({
         "@platforms//os:macos": ["@platforms//:incompatible"],
         "//conditions:default": [],

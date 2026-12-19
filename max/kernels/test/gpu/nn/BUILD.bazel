@@ -13,6 +13,18 @@ _PDL_CONTRACT_GUARD_TESTS = [
     "test_conv3d_sm100_epilogue_pdl_race.mojo",
 ]
 
+# They capture device graphs, which the HAL DeviceContext cannot yet (DRIV-309).
+_REQUIRES_DEVICE_GRAPHS = [
+    "test_conv2d_im2col_graph_capture.mojo",
+    "test_conv3d_qslice_sm100_graph_replay.mojo",
+    "test_mla_decode_sparse_bf16_key_amd.mojo",
+    "test_mla_decode_sparse_rows_bf16_amd.mojo",
+    "test_mla_prefill_sparse_nvfp4_convert_once.mojo",
+    "test_mla_sparse_scale_overrides.mojo",
+    "test_topk_bitonic.mojo",
+    "test_topk_split_amd.mojo",
+]
+
 _EXTRA_CONSTRAINTS = {
     # The fused add, norm and FP8 quantize is built for SM100 only.
     "test_add_rms_norm_quantize_fp8_block.mojo": select({
@@ -1060,6 +1072,8 @@ _FILECHECK_TESTS = [
         main = src,
         tags = ["gpu"] + (
             ["postsubmit"] if src in _PDL_CONTRACT_GUARD_TESTS else []
+        ) + (
+            ["requires-device-graphs"] if src in _REQUIRES_DEVICE_GRAPHS else []
         ),
         target_compatible_with = ["//:has_gpu"] + _EXTRA_CONSTRAINTS.get(src, []),
         deps = [
@@ -3164,7 +3178,10 @@ mojo_test(
         "test.resources:gpu-memory": "8",
     },
     main = "test_mla_decode_sparse_rows_bf16_amd.mojo",
-    tags = ["gpu"],
+    tags = [
+        "gpu",
+        "requires-device-graphs",
+    ],
     target_compatible_with = ["//:has_gpu"] + select({
         "//:mi355_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],

@@ -99,7 +99,10 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3/dspark",
     ],
-    tags = ["gpu"],
+    tags = [
+        "gpu",
+        "requires-device-graphs",
+    ],
     target_compatible_with = REQUIRES_INTERNAL_KERNELS,
     deps = [
         ":_tiny_pair",

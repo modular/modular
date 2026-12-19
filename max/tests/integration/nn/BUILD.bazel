@@ -176,6 +176,9 @@ modular_py_test(
     per_test_shard_count = {
         "test_conv_gpu.py": 2,
     },
+    per_test_tags = {
+        "test_fp8_grouped_matmul_no_host_sync_gpu.py": ["requires-device-graphs"],
+    },
     precompile_mefs = True,
     precompile_shards = {
         "test_mx_dequant_gpu.py": 2,
@@ -462,6 +465,7 @@ modular_py_test(
     },
     tags = [
         "gpu",
+        "requires-device-graphs",
     ],
     # The op issues CDNA4-only MFMA. Its two-device case skips on one GPU.
     target_compatible_with = ["//:mi355_gpu"],
