@@ -20,10 +20,7 @@ _ENV = {
     "QAIC_COMPILER_LIB": "/opt/qti-aic/dev/lib/x86_64/libQAicCompiler.so",
 }
 
-_HAL_DEVICE_CONTEXT_ONLY = select({
-    "//plugins/dragonfly:hal_device_context_dragonfly": [],
-    "//conditions:default": ["@platforms//:incompatible"],
-})
+_HAL_DEVICE_CONTEXT_ONLY = ["//plugins/dragonfly:hal_device_context_dragonfly"]
 
 # The dragonfly port of the shared e2e test.
 [

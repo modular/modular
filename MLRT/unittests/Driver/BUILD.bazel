@@ -936,10 +936,7 @@ modular_cc_test(
         "MODULAR_DRIVER_PLUGINS": "Mock@$(rootpath //MLRT/test/Driver/HAL:MockPlugin.so)",
     },
     tags = ["ci-mojo-hal"],
-    target_compatible_with = select({
-        "//:hal_device_context_enabled": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:hal_device_context_enabled"],
     deps = [
         "//MLRT:Driver/DeviceContextAPI",
         "//MLRT:Driver/DeviceContextImpl",
@@ -962,10 +959,7 @@ modular_cc_test(
         "MODULAR_DRIVER_PLUGINS": "Mock@$(rootpath //MLRT/test/Driver/HAL:MockPlugin.so)",
     },
     tags = ["ci-mojo-hal"],
-    target_compatible_with = select({
-        "//:hal_device_context_enabled": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:hal_device_context_enabled"],
     deps = [
         "//MLRT:Driver/DeviceContextAPI",
         "//MLRT:Driver/DeviceContextImpl",
@@ -988,10 +982,7 @@ modular_cc_test(
         "MODULAR_DRIVER_PLUGINS": "Mock@$(rootpath //MLRT/test/Driver/HAL:MockPlugin.so)",
     },
     tags = ["ci-mojo-hal"],
-    target_compatible_with = select({
-        "//:hal_device_context_enabled": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:hal_device_context_enabled"],
     deps = [
         "//MLRT:Driver/DeviceContextAPI",
         "//MLRT:Driver/DeviceContextImpl",
@@ -1015,10 +1006,7 @@ modular_cc_test(
         "MODULAR_DRIVER_PLUGINS": "Mock@$(rootpath //MLRT/test/Driver/HAL:MockPlugin.so)",
     },
     tags = ["ci-mojo-hal"],
-    target_compatible_with = select({
-        "//:hal_device_context_enabled": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:hal_device_context_enabled"],
     deps = [
         "//MLRT:Driver/CAPI",
         "//MLRT:Driver/DeviceContextAPI",
@@ -1040,10 +1028,7 @@ modular_cc_test(
         "MODULAR_DRIVER_PLUGINS": "Mock@$(rootpath //MLRT/test/Driver/HAL:MockPlugin.so)",
     },
     tags = ["ci-mojo-hal"],
-    target_compatible_with = select({
-        "//:hal_device_context_enabled": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:hal_device_context_enabled"],
     deps = [
         "//MLRT:Driver/DeviceContextAPI",
         "//MLRT:Driver/DeviceContextImpl",
@@ -1067,10 +1052,7 @@ modular_cc_test(
         "MODULAR_DRIVER_PLUGINS": "Mock@$(rootpath //MLRT/test/Driver/HAL:MockPlugin.so)",
     },
     tags = ["ci-mojo-hal"],
-    target_compatible_with = select({
-        "//:hal_device_context_enabled": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:hal_device_context_enabled"],
     deps = [
         "//MLRT:Driver/CAPI",
         "//MLRT:Driver/DeviceContextAPI",
@@ -1236,10 +1218,7 @@ modular_cc_test(
     },
     gpu_constraints = ["//:has_gpu"],
     tags = ["gpu"],
-    target_compatible_with = select({
-        "@platforms//os:linux": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }) + select({
+    target_compatible_with = ["@platforms//os:linux"] + select({
         # Legacy-only target, skipped in the HAL lane; see HostMemoryInfoTest
         # above.
         "//:hal_device_context_enabled": ["@platforms//:incompatible"],

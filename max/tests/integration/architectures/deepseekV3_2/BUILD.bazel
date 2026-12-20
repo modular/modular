@@ -168,10 +168,7 @@ modular_py_test(
         # packed cache at 128 heads.
         "test.resources:gpu-memory": "4",
     },
-    gpu_constraints = ["//:has_gpu"] + select({
-        "//:b200_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    gpu_constraints = ["//:b200_gpu"],
     imports = ["."],
     precompile_mefs = True,
     precompile_shards = 48,
