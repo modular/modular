@@ -90,7 +90,7 @@ def test_cluster_splitk_candidates() raises:
 
 def test_topk_without_layout() raises:
     assert_equal(topk_cluster_det_cluster_size[Rubin.gpu_info()](1), 1)
-    assert_equal(_ctopk_max_rows[Rubin.gpu_info()](), 74 * 224 // 148)
+    assert_equal(_ctopk_max_rows[Rubin.gpu_info()](), 74 * 212 // 148)
 
 
 def main() raises:

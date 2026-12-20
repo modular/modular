@@ -643,8 +643,9 @@ comptime Rubin = CompilationTarget[
         _cuda_plugins_with[
             # Rubin is in the sm_10x family with B200 and B300 and keeps
             # their 228 KiB default shared memory per SM.
-            # TODO(HWABS-544): Confirm the SM count and shared memory on
-            # hardware.
+            # NVIDIA lists 224 SMs, but shipped boards enable 204 to 216; ours
+            # have 212. Kernels that need exact residency read the SM count at
+            # run time.
             GPUInfo.from_family(
                 family=NvidiaBlackwellFamily,
                 name="Rubin",
@@ -652,7 +653,7 @@ comptime Rubin = CompilationTarget[
                 arch_name="rubin",
                 compute=10.7,
                 version="sm_107a",
-                sm_count=224,
+                sm_count=212,
             )
         ],
         `> : !kgen.target`,
