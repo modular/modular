@@ -1092,9 +1092,14 @@ def test_the_driver_threads_the_block_state_to_both_steps() -> None:
 
 
 def _cpu_draw(
-    logits: TensorValue, *, seed: TensorValue, temperature: TensorValue
+    logits: TensorValue,
+    *,
+    seed: TensorValue,
+    temperature: TensorValue,
+    top_k: TensorValue,
+    top_p: TensorValue,
 ) -> tuple[TensorValue, TensorValue]:
-    """Stands in for the GPU-only Gumbel draw, which cannot stage on CPU."""
+    """Stands in for the GPU-only fused draw, which cannot stage on CPU."""
     dist = ops.softmax(logits.cast(DType.float32))
     return ops.squeeze(ops.argmax(dist, axis=-1), -1), dist
 

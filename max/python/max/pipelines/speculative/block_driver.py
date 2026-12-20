@@ -54,7 +54,7 @@ from max.nn._graph_ops import (
     _dspark_draft_sample,
     _is_amd_gpu,
     _is_sm10x_gpu,
-    gumbel_argmax_from_probs,
+    topk_fused_sampling_with_dist,
 )
 from max.nn._graph_ops.sampling import (
     AcceptanceSampler,
@@ -873,10 +873,11 @@ class ArgmaxDraftSampler(DraftSampler):
 class SampledDraftSampler(DraftSampler):
     """Samples each position and saves the proposal the verifier will use.
 
-    The request's top-k and top-p truncate the target distribution only.
+    Each position draws as a sequential draft's sampled step does: the
+    request's temperature, top-k and top-p applied to the draft's logits.
     Rejection sampling is exact for any proposal the draft actually samples
-    from. Drawing from the full tempered softmax and saving that same tensor
-    as ``q`` keeps the two consistent.
+    from, so saving the truncated distribution the kernel drew from as ``q``
+    keeps the two consistent.
 
     A watermark can replace both the draw and the saved proposal. Its sampling
     distribution can differ from the proposal used for acceptance. With
@@ -886,14 +887,19 @@ class SampledDraftSampler(DraftSampler):
 
     @staticmethod
     def _draw(
-        logits: TensorValue, *, seed: TensorValue, temperature: TensorValue
+        logits: TensorValue,
+        *,
+        seed: TensorValue,
+        temperature: TensorValue,
+        top_k: TensorValue,
+        top_p: TensorValue,
     ) -> tuple[TensorValue, TensorValue]:
-        """Draws one token per row from the tempered full softmax.
+        """Draws one token per row under the row's sampling parameters.
 
-        Returns the drawn column index and the float32 distribution it was
-        drawn from: the full softmax of ``logits / max(temperature, 1e-6)``,
-        rows summing to one. The Gumbel noise is keyed by ``seed``, one key
-        per row, so a row's draw depends only on its own seed, never on its
+        Returns the drawn column index and the float32 masked, renormalized
+        distribution it was drawn from, as
+        :func:`~max.nn._graph_ops.topk_fused_sampling_with_dist` returns
+        them. A row's draw depends only on its own ``seed``, never on its
         slot among co-launched rows.
 
         Args:
@@ -902,13 +908,17 @@ class SampledDraftSampler(DraftSampler):
                 list.
             seed: Per-row RNG keys, uint64 ``[rows]``.
             temperature: Per-row temperature, float32 ``[rows]``.
+            top_k: Per-row top-k, int64 ``[rows]``.
+            top_p: Per-row top-p, float32 ``[rows]``.
         """
-        tempered = logits.cast(DType.float32) / ops.max(
-            ops.unsqueeze(temperature, axis=-1),
-            ops.constant(1e-6, DType.float32, device=logits.device),
+        rows = [logits.shape[0]]
+        return topk_fused_sampling_with_dist(
+            logits,
+            top_k=top_k.rebind(rows),
+            temperature=temperature.rebind(rows),
+            top_p=top_p.rebind(rows),
+            seed=seed.rebind(rows),
         )
-        dist = ops.softmax(tempered).cast(DType.float32)
-        return gumbel_argmax_from_probs(dist, seed=seed), dist
 
     def __init__(
         self,
@@ -954,6 +964,8 @@ class SampledDraftSampler(DraftSampler):
             logits.rebind([self._rows, n, vocab]).reshape((-1, vocab)),
             seed=seeds,
             temperature=per_position(self._temperature),
+            top_k=per_position(self._top_k),
+            top_p=per_position(self._top_p),
         )
         tokens = tokens.reshape((self._rows, n))
         dists = dist.reshape((self._rows, n, vocab))
@@ -989,6 +1001,8 @@ class SampledDraftSampler(DraftSampler):
             logits.rebind([self._rows, logits.shape[1]]),
             seed=_draft_step_seed(self._seed, position),
             temperature=self._temperature,
+            top_k=self._top_k,
+            top_p=self._top_p,
         )
         if token_ids is not None:
             dist = _scatter_to_vocab(dist, token_ids, self._vocab_size)

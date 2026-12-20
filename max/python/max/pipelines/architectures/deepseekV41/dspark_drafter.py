@@ -407,7 +407,8 @@ class DSparkDrafter(Module[..., Tensor]):
         drafted: list[Tensor] = []
         biased: list[Tensor] = []
         for i in range(block_size):
-            step = logits[:, i] + self.markov_head.bias_float32(current)
+            _, bias = self.markov_head(current)
+            step = logits[:, i] + bias.cast(logits.dtype)
             biased.append(step)
             current = sample(step, i).cast(DType.int32)
             drafted.append(current)

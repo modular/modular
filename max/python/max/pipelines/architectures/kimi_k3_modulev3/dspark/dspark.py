@@ -423,27 +423,16 @@ class K3DSparkMarkovHead(Module[..., Tensor]):
             bias=False,
         )
 
-    def bias_float32(self, previous: Tensor) -> Tensor:
-        """``markov_w2(markov_w1[previous])`` accumulated in float32 on rank 0.
+    def forward(self, previous: Tensor) -> Tensor:
+        """``markov_w2(markov_w1[previous])`` on rank 0, in bfloat16.
 
         The weights are replicated, so the head runs once, on the first
-        device's copy, beside the chain that reads it. The table stays in the
-        checkpoint's bfloat16 and only the accumulator is float32: widening a
-        bfloat16 operand to float32 is exact, so each product is the one the
-        widened matmul forms, and the float32 output keeps the bias from
-        rounding to bf16, which would move every step's argmax near ties.
-        Reading 160 MiB instead of the 320 MiB of materialized float32 is the
-        whole cost of this launch, once per draft slot.
-
-        Summation order is not part of the contract: a bfloat16 table and its
-        exact float32 widening are the same real operands, so the two orders
-        agree to the last float32 ulp of the reduction, not bit for bit.
+        device's copy, beside the chain that reads it.
         """
         embed = self.markov_w1.weight.local_shards[0]
-        return F.matmul(
-            F.gather(embed, previous, axis=0),
-            self.markov_w2.weight.local_shards[0].T,
-            out_dtype=DType.float32,
+        return (
+            F.gather(embed, previous, axis=0)
+            @ self.markov_w2.weight.local_shards[0].T
         )
 
 
@@ -641,7 +630,8 @@ class K3DSpark(Module[..., Tensor]):
         drafted: list[Tensor] = []
         biased: list[Tensor] = []
         for slot in range(self.block_size):
-            step = logits[:, slot] + self.markov_head.bias_float32(current)
+            bias = self.markov_head(current)
+            step = logits[:, slot] + bias.cast(logits.dtype)
             biased.append(step)
             current = sample(step, slot).cast(DType.int32)
             drafted.append(current)
