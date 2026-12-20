@@ -499,8 +499,6 @@ def ldexp[
         # `scalef` computes x * 2^exp directly, without building 2^exp.
         return _ldexp_impl(x, exp.cast[dtype]())
 
-    # musl's `scalbn`, which its `ldexp` calls too:
-    # https://git.musl-libc.org/cgit/musl/tree/src/math/scalbn.c
     return _scalbn_impl(x, exp)
 
 
