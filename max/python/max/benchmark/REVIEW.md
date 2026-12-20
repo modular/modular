@@ -38,6 +38,11 @@ measured a different population, or cannot be compared with earlier runs.
   before and after then stop being comparable.
 - A failed or timed-out request, or a failed run, counted as a success or
   left out of the totals without being reported.
+- In `max/tests/tests/benchmark/`, an assertion on a metric value, a sampled
+  request, or a recorded setting weakened or removed while the code it checks
+  still exists.
+- In `max/tests/tests/benchmark/`, a check made conditional so it passes
+  without running.
 
 ## Not blocking
 

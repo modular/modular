@@ -6,8 +6,5 @@ agent_approval:
 
 # Benchmark harness test review
 
-## Blocking
-
-- An assertion on a metric value, a sampled request, or a recorded setting
-  weakened or removed while the code it checks still exists, or a check made
-  conditional so it passes without running.
+The rules for these tests are in `max/python/max/benchmark/REVIEW.md`,
+because some reviewers skip a `REVIEW.md` under a directory named `tests`.
