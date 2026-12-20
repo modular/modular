@@ -161,7 +161,7 @@ def test_memcmp_overflow() raises:
     var p1 = p1_allocation.unsafe_ptr()
     var p2_allocation = alloc[Byte]({length = 1}).into_managed()
     var p2 = p2_allocation.unsafe_ptr()
-    p1.unsafe_store(-120)
+    p1.unsafe_store(Byte(-120))
     p2.unsafe_store(120)
 
     var c = unsafe_memcmp(p1, p2, 1)
@@ -715,7 +715,7 @@ def test_memset() raises:
     var buf0 = buf0_allocation.unsafe_ptr()
     unsafe_memset(buf0, 1, 2)
     assert_equal(buf0.unsafe_load(0), 16843009)
-    unsafe_memset(buf0, -1, 2)
+    unsafe_memset(buf0, UInt8(-1), 2)
     assert_equal(buf0.unsafe_load(0), -1)
 
     var buf1_allocation = alloc[Int8]({length = 2}).into_managed()
