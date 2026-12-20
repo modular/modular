@@ -486,10 +486,10 @@ def ldexp[
     Returns:
         Vector containing elementwise result of ldexp on x and exp.
     """
-    comptime if dtype not in (DType.bfloat16, DType.float32, DType.float64):
-        # float32 has the range and precision to hold any result these types
-        # can represent, so only the cast rounds.
-        return ldexp(x.cast[.float32](), exp).cast[dtype]()
+    comptime if bit_width_of[dtype]() < 32:
+        # float32 holds any result of these types exactly, so only the
+        # narrowing rounds.
+        return _narrow_from_f32[dtype](_scalbn_impl(x.cast[.float32](), exp))
 
     comptime if (
         CompilationTarget.has_avx512f()
@@ -499,42 +499,9 @@ def ldexp[
         # `scalef` computes x * 2^exp directly, without building 2^exp.
         return _ldexp_impl(x, exp.cast[dtype]())
 
-    # 2^exp may not be a normal number, so scale in steps by normal powers of
-    # two, as musl's `scalbn` does, so that the result rounds only once.
-    comptime emax = FPUtils[dtype].exponent_bias()
-    comptime emin = 1 - emax
-    # If a step down rounds, the exponent left is below -mantissa_width - 1,
-    # so the result underflows to zero either way.
-    comptime step_down = emin + FPUtils[dtype].mantissa_width() + 1
-    comptime scale_up = _exp2_int[dtype](Int32(emax))
-    comptime scale_down = _exp2_int[dtype](Int32(step_down))
-
-    var y = x
-    var n = exp
-    comptime for _ in range(2):
-        var up = n.gt(Int32(emax))
-        y = up.select(y * scale_up, y)
-        n = up.select(n - Int32(emax), n)
-        var down = n.lt(Int32(emin))
-        y = down.select(y * scale_down, y)
-        n = down.select(n - Int32(step_down), n)
-    return y * _exp2_int[dtype](n.clamp(Int32(emin), Int32(emax)))
-
-
-@inline(.always)
-def _exp2_int[
-    dtype: DType, width: SIMDLength
-](n: SIMD[.int32, width]) -> SIMD[dtype, width]:
-    """Returns 2^n, built from its exponent bits.
-
-    `n` must be in the normal exponent range of `dtype`.
-    """
-    comptime integral_type = FPUtils[dtype].integral_type
-    var bits = (n + Int32(FPUtils[dtype].exponent_bias())).cast[integral_type]()
-    return SIMD[dtype, width](
-        from_bits=bits
-        << SIMD[integral_type, width](FPUtils[dtype].mantissa_width())
-    )
+    # musl's `scalbn`, which its `ldexp` calls too:
+    # https://git.musl-libc.org/cgit/musl/tree/src/math/scalbn.c
+    return _scalbn_impl(x, exp)
 
 
 # ===----------------------------------------------------------------------=== #
