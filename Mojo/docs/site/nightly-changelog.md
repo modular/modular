@@ -114,6 +114,11 @@ This version is still a work in progress.
 
 ## Fixed
 
+- [#8027](https://github.com/modular/modular/issues/8027) - `ldexp()` now
+  returns the right value when the result is subnormal, or when `x` is
+  subnormal and `exp` is large. It used to return 0, a wrong sign or a huge
+  wrong value.
+
 - Fixed `os.stat()`, `os.lstat()` and `os.listdir()` on Intel Macs. They
   misread file metadata and directory entries, so `os.path.isdir()` and
   `isfile()` returned `False`, `getsize()` returned 0, and `listdir()`

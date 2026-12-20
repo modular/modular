@@ -486,7 +486,54 @@ def ldexp[
     Returns:
         Vector containing elementwise result of ldexp on x and exp.
     """
-    return _ldexp_impl(x, exp.cast[dtype]())
+    comptime if dtype not in (DType.bfloat16, DType.float32, DType.float64):
+        # The float32 result is exact, so the cast rounds only once.
+        return ldexp(x.cast[.float32](), exp).cast[dtype]()
+
+    comptime if (
+        CompilationTarget.has_avx512f()
+        and dtype == .float32
+        and width >= simd_width_of[dtype]()
+    ):
+        # `scalef` already handles subnormal and out-of-range results.
+        return _ldexp_impl(x, exp.cast[dtype]())
+
+    # 2^exp may not be a normal number, so scale in steps by normal powers of
+    # two, as musl's `scalbn` does. Each step is exact and only the last
+    # multiply rounds.
+    comptime emax = FPUtils[dtype].exponent_bias()
+    comptime emin = 1 - emax
+    # Small enough that a step down keeps a normal value normal.
+    comptime step_down = emin + FPUtils[dtype].mantissa_width() + 1
+    comptime scale_up = _exp2_int[dtype](Int32(emax))
+    comptime scale_down = _exp2_int[dtype](Int32(step_down))
+
+    var y = x
+    var n = exp
+    comptime for _ in range(2):
+        var up = n.gt(Int32(emax))
+        y = up.select(y * scale_up, y)
+        n = up.select(n - Int32(emax), n)
+        var down = n.lt(Int32(emin))
+        y = down.select(y * scale_down, y)
+        n = down.select(n - Int32(step_down), n)
+    return y * _exp2_int[dtype](n.clamp(Int32(emin), Int32(emax)))
+
+
+@inline(.always)
+def _exp2_int[
+    dtype: DType, width: SIMDLength
+](n: SIMD[.int32, width]) -> SIMD[dtype, width]:
+    """Returns 2^n, built from its exponent bits.
+
+    `n` must be in the normal exponent range of `dtype`.
+    """
+    comptime integral_type = FPUtils[dtype].integral_type
+    var bits = (n + Int32(FPUtils[dtype].exponent_bias())).cast[integral_type]()
+    return SIMD[dtype, width](
+        from_bits=bits
+        << SIMD[integral_type, width](FPUtils[dtype].mantissa_width())
+    )
 
 
 # ===----------------------------------------------------------------------=== #
@@ -685,11 +732,9 @@ def _exp2_approx_f32[
         ],
     ](r)
 
-    # 5) exponent as int lanes (no extra clamp needed due to early float clamp)
-    var n = SIMD[.int32, width](vi)
-
-    # result: 2^x ≈ 2^n * p
-    return ldexp(p, n)
+    # 5) result: 2^x ≈ 2^vi * p. The early float clamp keeps vi in the range
+    # `_ldexp_impl` handles, so skip the range checks of `ldexp`.
+    return _ldexp_impl(p, vi)
 
 
 # ---------- e^x helpers ----------

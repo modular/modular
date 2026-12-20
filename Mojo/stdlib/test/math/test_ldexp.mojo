@@ -11,11 +11,11 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.math import frexp, ldexp
+from std.math import frexp, inf, isnan, ldexp, nan
 from std.ffi import external_call
 
 from std.testing import TestSuite
-from std.testing import assert_almost_equal, assert_equal
+from std.testing import assert_almost_equal, assert_equal, assert_true
 
 
 def test_ldexp() raises:
@@ -40,6 +40,67 @@ def test_ldexp_vector() raises:
         ldexp(SIMD[.float64, 32](1.5), SIMD[.int32, 32](4)),
         SIMD[.float64, 32](24),
     )
+
+
+def test_ldexp_subnormal() raises:
+    # Results that are subnormal, or that come from a subnormal `x`.
+    assert_equal(ldexp(Float64(1.0), -1022), Float64(2.2250738585072014e-308))
+    assert_equal(ldexp(Float64(1.0), -1023), Float64(1.1125369292536007e-308))
+    assert_equal(ldexp(Float64(1.0), -1030), Float64(8.691694759794e-311))
+    assert_equal(ldexp(Float64(1.0), -1074), Float64(5e-324))
+    assert_equal(ldexp(Float64(4e-320), 1060), Float64(0.494140625))
+    assert_equal(ldexp(Float64(5e-324), 2097), Float64(8.98846567431158e307))
+    assert_equal(ldexp(Float32(1.0), -127), Float32(5.877472e-39))
+    assert_equal(ldexp(Float32(1.0), -140), Float32(7.174648e-43))
+    assert_equal(ldexp(Float32(1.0), -149), Float32(1e-45))
+    assert_equal(
+        ldexp(BFloat16(1.0), -130),
+        BFloat16(1.0) / BFloat16(2**65) / BFloat16(2**65),
+    )
+    assert_equal(ldexp(Float16(1.0), -24), Float16(5.960464477539063e-08))
+    assert_equal(ldexp(Float16(5.960464477539063e-08), 39), Float16(32768))
+    # Halfway to the smallest subnormal rounds to even, once.
+    assert_equal(ldexp(Float64(1.0), -1075), 0)
+    assert_equal(ldexp(Float64(1.5), -1075), Float64(5e-324))
+    assert_equal(ldexp(Float64(3.0), -1075), Float64(1e-323))
+    assert_equal(
+        ldexp(SIMD[.float64, 4](1.0), SIMD[.int32, 4](0, -1023, 1023, -1074)),
+        SIMD[.float64, 4](
+            1.0, 1.1125369292536007e-308, 8.98846567431158e307, 5e-324
+        ),
+    )
+
+
+def test_ldexp_out_of_range() raises:
+    assert_equal(ldexp(Float64(1.0), 1024), inf[.float64]())
+    assert_equal(ldexp(Float64(-1.0), 5000), -inf[.float64]())
+    assert_equal(ldexp(Float64(1.0), -1076), 0)
+    assert_equal(ldexp(Float64(1.0), Int32.min), 0)
+    assert_equal(ldexp(Float64(1.0), Int32.max), inf[.float64]())
+    assert_equal(ldexp(Float32(1.0), 128), inf[.float32]())
+    assert_equal(ldexp(Float32(1.0), -151), 0)
+    assert_equal(ldexp(Float16(1.0), 16), inf[.float16]())
+    assert_equal(ldexp(Float16(1.0), -26), 0)
+    assert_equal(ldexp(inf[.float64](), -2000), inf[.float64]())
+    assert_equal(ldexp(Float64(0.0), 2000), 0)
+    assert_true(isnan(ldexp(nan[.float64](), 3)))
+    assert_true(isnan(ldexp(nan[.float32](), -300)))
+
+
+def test_ldexp_subnormal_matches_libm() raises:
+    var x = Float64(0.7853981633974483)
+    for e in range(-1080, -1015):
+        var exp = Int32(e)
+        assert_equal(
+            ldexp(x, exp),
+            external_call["ldexp", Float64](x, exp),
+            msg=String("exp=", exp),
+        )
+        assert_equal(
+            ldexp(x.cast[.float32](), exp + 925),
+            external_call["ldexpf", Float32](x.cast[.float32](), exp + 925),
+            msg=String("exp=", exp + 925),
+        )
 
 
 def ldexp_libm[
