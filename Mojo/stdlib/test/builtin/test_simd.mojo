@@ -61,6 +61,32 @@ def test_cast() raises:
         SIMD[.bool, 4](False, True, False, True),
     )
 
+    # A cast to bool compares with zero, so 2 and 256 cast to True. The
+    # black_box calls keep the casts from folding at compile time.
+    assert_equal(
+        black_box(SIMD[.int32, 4](0, 2, 256, -1)).cast[.bool](),
+        SIMD[.bool, 4](False, True, True, True),
+    )
+    assert_equal(
+        black_box(SIMD[.uint8, 4](0, 2, 128, 255)).cast[.bool](),
+        SIMD[.bool, 4](False, True, True, True),
+    )
+    var n = nan[DType.float32]()
+    assert_equal(
+        black_box(SIMD[.float32, 4](-0.0, 0.5, n, -12)).cast[.bool](),
+        SIMD[.bool, 4](False, True, True, True),
+    )
+    assert_equal(
+        black_box(SIMD[.bool, 4](False, True, False, True)).cast[.float32](),
+        SIMD[.float32, 4](0, 1, 0, 1),
+    )
+    assert_equal(
+        black_box(SIMD[.bool, 4](False, True, False, True)).cast[.int8](),
+        SIMD[.int8, 4](0, 1, 0, 1),
+    )
+    comptime folded = SIMD[.int32, 4](0, 2, 256, -1).cast[.bool]()
+    assert_equal(folded, SIMD[.bool, 4](False, True, True, True))
+
     var b: UInt16 = 128
     assert_equal(Int(b.cast[.uint8]()), 128)
     assert_equal(Int(b.cast[.uint16]()), 128)

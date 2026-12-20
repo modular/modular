@@ -2585,11 +2585,6 @@ struct SIMD[dtype: DType, length: SIMDLength](
                 target
             ]()
 
-        comptime if Self.dtype == DType.bool:
-            return self.select[target](1, 0)
-        elif target == DType.bool:
-            return self.ne(0)._refine[target]()
-
         comptime if Self.dtype in (DType._uint1, DType._uint2, DType._uint4):
             # `pop.cast` doesn't support some conversions from `ui1`, `ui2`, or `ui4`
             var uint = __mlir_op.`pop.cast`[
