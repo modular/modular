@@ -15,7 +15,7 @@
 # Tests for the Mojo "Types & Literals" cheat-sheet card.
 #
 # Not tested (compile-error claims or no portable runtime API to assert):
-#   - A negative literal requires an explicit unsigned scalar conversion.
+#   - a negative literal to an unsigned scalar is a compile error
 #   - "no implicit numeric conversion" is a compile error, not runtime
 #   - \u and \U reject surrogate code points (U+D800 to U+DFFF) at compile time
 #   - a float literal never becomes an integer type (compile error)
