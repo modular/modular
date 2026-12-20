@@ -473,7 +473,7 @@ def ldexp[
 
     The ldexp function multiplies a floating point value x by the number 2
     raised to the exp power. I.e. $ldexp(x,exp)$ calculate the value of $x *
-    2^{exp}$ and is used within the $erf$ function.
+    2^{exp}$, rounded once, including subnormal and overflowing results.
 
     Parameters:
         dtype: The `dtype` of the input and output SIMD vector.
@@ -487,7 +487,8 @@ def ldexp[
         Vector containing elementwise result of ldexp on x and exp.
     """
     comptime if dtype not in (DType.bfloat16, DType.float32, DType.float64):
-        # The float32 result is exact, so the cast rounds only once.
+        # float32 has the range and precision to hold any result these types
+        # can represent, so only the cast rounds.
         return ldexp(x.cast[.float32](), exp).cast[dtype]()
 
     comptime if (
@@ -495,15 +496,15 @@ def ldexp[
         and dtype == .float32
         and width >= simd_width_of[dtype]()
     ):
-        # `scalef` already handles subnormal and out-of-range results.
+        # `scalef` computes x * 2^exp directly, without building 2^exp.
         return _ldexp_impl(x, exp.cast[dtype]())
 
     # 2^exp may not be a normal number, so scale in steps by normal powers of
-    # two, as musl's `scalbn` does. Each step is exact and only the last
-    # multiply rounds.
+    # two, as musl's `scalbn` does, so that the result rounds only once.
     comptime emax = FPUtils[dtype].exponent_bias()
     comptime emin = 1 - emax
-    # Small enough that a step down keeps a normal value normal.
+    # If a step down rounds, the exponent left is below -mantissa_width - 1,
+    # so the result underflows to zero either way.
     comptime step_down = emin + FPUtils[dtype].mantissa_width() + 1
     comptime scale_up = _exp2_int[dtype](Int32(emax))
     comptime scale_down = _exp2_int[dtype](Int32(step_down))
@@ -732,8 +733,8 @@ def _exp2_approx_f32[
         ],
     ](r)
 
-    # 5) result: 2^x ≈ 2^vi * p. The early float clamp keeps vi in the range
-    # `_ldexp_impl` handles, so skip the range checks of `ldexp`.
+    # 5) result: 2^x ≈ 2^vi * p. `_ldexp_impl` is what `ldexp` used to call,
+    # so this fast path keeps its codegen without the range handling.
     return _ldexp_impl(p, vi)
 
 

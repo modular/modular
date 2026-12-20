@@ -115,8 +115,9 @@ This version is still a work in progress.
 ## Fixed
 
 - [#8027](https://github.com/modular/modular/issues/8027) - `ldexp()` now
-  returns the right value when the result is subnormal, or when `x` is
-  subnormal and `exp` is large. It used to return 0, a wrong sign or a huge
+  returns the right value when 2^exp is not a normal number: for subnormal
+  results, for a subnormal `x` with a large `exp`, and for results that
+  overflow, which now give `inf`. It used to return 0, a wrong sign or a
   wrong value.
 
 - Fixed `os.stat()`, `os.lstat()` and `os.listdir()` on Intel Macs. They
