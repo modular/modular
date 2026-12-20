@@ -1532,6 +1532,27 @@ class PipelineModel(
         )
 
 
+def _deployment_config(
+    config: PipelineConfig, arch: SupportedArchitecture
+) -> object:
+    """Returns the config class that sets *arch*'s parallelism under *config*.
+
+    A pipeline model that fuses another's graphs, such as speculative
+    decoding, names the architecture that owns the parallelism through
+    :meth:`PipelineModel.deployment_architecture`. Serving and export both
+    read the expert-parallel policy from the class this returns, so they
+    agree on it.
+
+    Args:
+        config: The resolved config.
+        arch: The architecture *config* runs.
+    """
+    model = arch.pipeline_model
+    if isinstance(model, type) and issubclass(model, PipelineModel):
+        return model.deployment_architecture(config, arch).config
+    return arch.config
+
+
 class PipelineModelWithKVCache(
     PipelineModel[BaseContextType, _ModelConfigT, _CompiledModelT]
 ):

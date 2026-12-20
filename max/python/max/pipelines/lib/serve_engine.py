@@ -59,7 +59,7 @@ from max.pipelines.modeling.types import InputModality, PipelineTask
 from .arch_lookup import SupportedArchitecture, checkpoint_format_spec
 from .config import PipelineConfig
 from .graph_specs import GraphRole
-from .interfaces.pipeline_model import PipelineModel
+from .interfaces.pipeline_model import PipelineModel, _deployment_config
 from .module_registration import (
     supports_data_parallel,
     supports_multi_device_replicas,
@@ -701,12 +701,8 @@ def _expert_parallel_gap(
             f"expert parallelism across nodes (ep={ep} over {devices} devices)"
             " is not configured by the Mach worker"
         )
-    model = arch.pipeline_model
-    if isinstance(model, type) and issubclass(model, PipelineModel):
-        # A speculative pairing runs its target's expert parallelism.
-        model_config = model.deployment_architecture(config, arch).config
-    else:
-        model_config = arch.config
+    # A speculative pairing runs its target's expert parallelism.
+    model_config = _deployment_config(config, arch)
     if not (
         isinstance(model_config, type)
         and issubclass(model_config, DeploymentConfig)
