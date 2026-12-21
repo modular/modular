@@ -37,7 +37,13 @@ from qaic_max.target import (
     NPU_ALL_THREADS,
 )
 
-from .matmul_hmx import get_matmul_params_generic
+from .matmul_hmx import (
+    MatmulParams,
+    get_matmul_params_generic,
+    get_matmul_params_packed,
+    packed_kc_ok,
+    packed_nc_ok,
+)
 from .matmul_universal import (
     DragonflyMatmulUniversal,
     MATMUL_GENERIC_KIND,
@@ -571,6 +577,7 @@ def matmul_universal_combined_kernel[
     b_mxfp6: Bool = False,
     b_mxfp6_fixed_grid: Bool = False,
     b_mxfp8: Bool = False,
+    b_packed_2d_dma: Bool = False,
 ](
     A_dev: Pointer[UInt8, MutUnsafeAnyOrigin],
     B_dev: Pointer[UInt8, MutUnsafeAnyOrigin],
@@ -636,6 +643,7 @@ def matmul_universal_combined_kernel[
         b_mxfp6_fixed_grid,
         False,  # b_mxfp4: grouped-matmul-only; this entry point never sets it
         b_mxfp8,
+        b_packed_2d_dma,
     ].run(
         A_dev,
         B_dev,
@@ -684,8 +692,14 @@ def _matmul_impl_inner[
     N: Int,
     epilogue: EpiType,
     ctx: DeviceContext,
+    packed_kc: Int = 0,
+    packed_nc: Int = 0,
 ) raises:
     """Unified inner dispatch: shape routing → compile → enqueue universal kernel.
+
+    With `b_packed`, `packed_kc` and `packed_nc` give the tile size `b` was
+    packed with. They must pass `packed_kc_ok` and `packed_nc_ok` and divide
+    the padded K and N, or the call raises.
     """
     # MXFP6 decode fast path: `gemv_mxfp6_kernel` consumes the compressed grid
     # directly, skipping the crouton padding and fp16 expansion the tiled
@@ -866,9 +880,31 @@ def _matmul_impl_inner[
     # below) always set `b_mxfp6_fixed_grid=True`, so the picker must respect
     # that decode's CHUNK_K-alignment precondition (see
     # `get_matmul_params_generic`'s docstring).
-    var p = get_matmul_params_generic[
-        dtype, mxfp6_fixed_grid=b_mxfp6 or b_mxfp8
-    ](M_pad, N_pad, K_pad)
+    var p: MatmulParams
+    comptime if b_packed:
+        if (
+            not packed_kc_ok(packed_kc)
+            or not packed_nc_ok(packed_nc)
+            or K_pad % packed_kc != 0
+            or N_pad % packed_nc != 0
+        ):
+            raise Error(
+                String(
+                    (
+                        "matmul: packed B needs kc a multiple of 32 up to 2048"
+                        " and nc a multiple of 32 up to 256, each dividing the"
+                        " padded K or N, got kc="
+                    ),
+                    packed_kc,
+                    " nc=",
+                    packed_nc,
+                )
+            )
+        p = get_matmul_params_packed(M_pad, N_pad, packed_kc, packed_nc)
+    else:
+        p = get_matmul_params_generic[
+            dtype, mxfp6_fixed_grid=b_mxfp6 or b_mxfp8
+        ](M_pad, N_pad, K_pad)
     var MC_m = Int32(p.MC)
     var KC_m = Int32(p.KC)
     var NC_m = Int32(p.NC)
@@ -879,11 +915,10 @@ def _matmul_impl_inner[
     var num_k_tiles = ceildiv(K_pad, p.KC)
 
     # F2 (caller-packed B): the caller supplied B already in tile-major crouton
-    # layout (b_packed=True). MATMUL_GENERIC_KIND reads B_dev directly — no
-    # in-kernel prepack, no DDR scratch. No live adapter caller sets this today
-    # (matmul_packed threads it through for future use / API symmetry; the
-    # grouped-matmul packed path calls DragonflyMatmulUniversal directly). Handled as
-    # a comptime branch so nothing below compiles for the packed instantiation.
+    # layout (b_packed=True), with the tile size in packed_kc/packed_nc.
+    # MATMUL_GENERIC_KIND reads B_dev directly — no in-kernel prepack, no DDR
+    # scratch. Handled as a comptime branch so nothing below compiles for the
+    # packed instantiation.
     comptime if b_packed:
 
         @__allow_legacy_any_origin_fields
@@ -909,6 +944,7 @@ def _matmul_impl_inner[
                 b_transposed,
                 True,  # b_packed: caller already packed B; read B_dev directly
                 False,  # b_auto_prepack
+                b_packed_2d_dma=True,
             ](
                 a_u8,
                 b_u8,
@@ -1575,17 +1611,21 @@ def matmul[
     k: Int32,
     n: Int32,
     ctx: DeviceContext,
+    packed_kc: Int = 0,
+    packed_nc: Int = 0,
 ) raises:
     """`C[m, n] = sum_k A[m, k] * B[k, n]` (or B^T if b_transposed=True).
 
     `tile_mode` is accepted for signature compatibility but ignored.
 
-    `b_packed=True` means `b` is already in HMX tile-major crouton layout (as
-    produced by `pre_pack_crouton_b*_npu_kernel`), so the per-call DMA+crouton
-    pack of B is skipped. All three backends (M-partition, N-partition, B-VTCM)
-    accept it. When `b_packed=False` and the shape routes to M-partition, B is
-    auto-packed once into crouton layout on device (for both B layouts) before
-    the matmul, so the thin M-partition k-loop always consumes pre-packed B.
+    `b_packed=True` means `b` is already in HMX tile-major crouton layout, in
+    tiles of `packed_kc` × `packed_nc` (see `matmul.packed`), so the per-call
+    DMA+crouton pack of B is skipped. The generic backend reads it with that
+    tile size. The tile size must pass `packed_kc_ok` and `packed_nc_ok` and
+    divide the padded K and N, or the call raises. When `b_packed=False` and
+    the shape routes to M-partition, B is auto-packed once into crouton layout
+    on device (for both B layouts) before the matmul, so the thin M-partition
+    k-loop always consumes pre-packed B.
 
     `b_mxfp6=True` means `b` is a caller-supplied tile-major grid of
     independently MXFP6-compressed (KC, NC) crouton tiles (see
@@ -1612,7 +1652,18 @@ def matmul[
         b_packed=b_packed,
         b_mxfp6=b_mxfp6,
         b_mxfp8=b_mxfp8,
-    ](c, a, b, Int(m), Int(k), Int(n), matmul_no_epilogue, ctx)
+    ](
+        c,
+        a,
+        b,
+        Int(m),
+        Int(k),
+        Int(n),
+        matmul_no_epilogue,
+        ctx,
+        packed_kc=packed_kc,
+        packed_nc=packed_nc,
+    )
 
 
 def matmul[
@@ -1636,6 +1687,8 @@ def matmul[
     n: Int32,
     epilogue: FuncType,
     ctx: DeviceContext,
+    packed_kc: Int = 0,
+    packed_nc: Int = 0,
 ) raises:
     """Overload of `matmul` that takes a fused elementwise epilogue closure.
 
@@ -1645,6 +1698,9 @@ def matmul[
 
     Closure signature:
         `def[w: SIMDLength, ot: DType](row: Int, col: Int, val: SIMD[ot, w]) -> SIMD[ot, w]`
+
+    With `b_packed`, `packed_kc` and `packed_nc` give the tile size `b` was
+    packed in, as in the overload without an epilogue.
     """
     comptime assert (
         dtype == .float16
@@ -1660,7 +1716,18 @@ def matmul[
         b_packed=b_packed,
         b_mxfp8=b_mxfp8,
         few_row_gemv=few_row_gemv,
-    ](c, a, b, Int(m), Int(k), Int(n), epilogue, ctx)
+    ](
+        c,
+        a,
+        b,
+        Int(m),
+        Int(k),
+        Int(n),
+        epilogue,
+        ctx,
+        packed_kc=packed_kc,
+        packed_nc=packed_nc,
+    )
 
 
 def rms_norm_matmul_mxfp8[

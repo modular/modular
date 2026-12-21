@@ -52,6 +52,7 @@ from .adapter import (
     matmul,
     rms_norm_matmul_mxfp8,
 )
+from .matmul_hmx import packed_kc_ok, packed_nc_ok
 from ..elemwise import gelu_gate_up_prod
 from ..gemv import gemv_gelu_gate_up
 from ..gemv_mxfp6 import gemv_mxfp6_gelu_gate_up
@@ -462,6 +463,124 @@ struct MatmulMxfp8:
             k,
             n,
             ctx,
+        )
+
+
+def check_packed_tile[kc: Int, nc: Int]():
+    """Fails compilation for a `matmul.packed` tile size the matmul can't
+    read.
+
+    The limits are `packed_kc_ok` and `packed_nc_ok`, which the matmul also
+    checks at run time.
+
+    Parameters:
+        kc: The K extent of one packed B tile.
+        nc: The N extent of one packed B tile.
+    """
+    comptime assert packed_kc_ok(
+        kc
+    ), "matmul.packed: kc must be a multiple of 32, at most 2048"
+    comptime assert packed_nc_ok(
+        nc
+    ), "matmul.packed: nc must be a multiple of 32, at most 256"
+
+
+@extensibility.register("matmul.packed", DRAGONFLY)
+struct MatmulPacked:
+    """`C = A @ B.T` with the `[N, K]` fp16 weight `B` packed into the HMX
+    tile grid.
+
+    `b` holds `B` as `kc` x `nc` tiles. Tile `(p, j)` covers K rows
+    `[p*kc, (p+1)*kc)` and N columns `[j*nc, (j+1)*nc)`, and starts at element
+    `(p * N/nc + j) * kc * nc`. Inside a tile, the 32 x 32 blocks are ordered
+    by N block and then by K block, and each block is in the HMX weight
+    layout: element `(k, n)` of a block is at `(k // 2) * 64 + n * 2 + k % 2`.
+    The shape of `b` is `[K/kc, N*kc]`, so axis 0 indexes K tiles and a slice
+    of axis 1 in steps of `nc*kc` selects whole N tiles.
+
+    The matmul reads the tiles as they are, and does not convert the layout
+    of `B` on each call.
+    """
+
+    @staticmethod
+    def execute[
+        kc: Int,
+        nc: Int,
+    ](
+        c: Some[Output & Tensor],
+        a: Some[Input & Tensor],
+        b: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(c), TileTensorable)
+        comptime assert conforms_to(type_of(a), TileTensorable)
+        comptime assert conforms_to(type_of(b), TileTensorable)
+        comptime assert type_of(c).rank == 2
+        comptime assert type_of(c).dtype == DType.float16
+        comptime assert type_of(a).rank == 2
+        comptime assert type_of(a).dtype == DType.float16
+        comptime assert type_of(b).rank == 2
+        comptime assert type_of(b).dtype == DType.float16
+        check_packed_tile[kc, nc]()
+        var m = Int(a.shape()[0].value())
+        var k = Int(a.shape()[1].value())
+        var n = Int(c.shape()[1].value())
+        if k % kc != 0 or n % nc != 0:
+            raise Error(
+                String(
+                    (
+                        "matmul.packed: K and N must be multiples of kc and nc,"
+                        " got K="
+                    ),
+                    k,
+                    " N=",
+                    n,
+                    " kc=",
+                    kc,
+                    " nc=",
+                    nc,
+                )
+            )
+        var b_rows = Int(b.shape()[0].value())
+        var b_cols = Int(b.shape()[1].value())
+        if b_rows != k // kc or b_cols != n * kc:
+            raise Error(
+                String(
+                    "matmul.packed: b must have shape [K/kc, N*kc] = [",
+                    k // kc,
+                    ", ",
+                    n * kc,
+                    "], got [",
+                    b_rows,
+                    ", ",
+                    b_cols,
+                    "]",
+                )
+            )
+
+        matmul[
+            num_cores=DRAGONFLY_NUM_CORES,
+            tile_mode=1,
+            b_transposed=True,
+            b_packed=True,
+        ](
+            c.to_tile_tensor[DType.float16]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr(),
+            a.to_tile_tensor[DType.float16]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            b.to_tile_tensor[DType.float16]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            Int32(m),
+            Int32(k),
+            Int32(n),
+            ctx,
+            packed_kc=kc,
+            packed_nc=nc,
         )
 
 
