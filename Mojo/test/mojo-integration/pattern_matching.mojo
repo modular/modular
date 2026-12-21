@@ -1158,6 +1158,38 @@ def test_mixed_product():
     print(classify_correlated_product(Optional[Int](1), 17, True))
 
 
+def count_failing_guard(mut count: Int) -> Bool:
+    count += 1
+    return False
+
+
+def test_guarded_reachability():
+    # CHECK-LABEL: == test_guarded_reachability
+    print("== test_guarded_reachability")
+    var count = 0
+    var flag = False
+    match flag:
+        case True:
+            print("true")
+        case False if count_failing_guard(count):
+            print("guarded")
+        case False:
+            # CHECK-NEXT: fallback
+            print("fallback")
+
+    var number = 7
+    match number:
+        case 0:
+            print("zero")
+        case 0 | _ if count_failing_guard(count):
+            print("guarded")
+        case _:
+            # CHECK-NEXT: literal fallback
+            print("literal fallback")
+    # CHECK-NEXT: guards: 2
+    print("guards:", count)
+
+
 def main():
     test_optional()
     test_guard()
@@ -1172,3 +1204,4 @@ def main():
     test_while_case()
     test_comptime_match()
     test_mixed_product()
+    test_guarded_reachability()

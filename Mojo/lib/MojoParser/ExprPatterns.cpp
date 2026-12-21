@@ -2928,6 +2928,8 @@ static bool coverCommands(MatchCoveringSpace &space,
 
   bool anyInterpreted = false;
   for (ArrayRef<const PatternCommand *> alt : alts) {
+    if (space.isFullyCovered())
+      break;
     bool altHit = false;
     bool ok = false;
     if (space.kind == MatchCoveringSpace::Kind::FiniteCtors ||
@@ -3141,20 +3143,34 @@ std::string PatternMatchBuilder::checkCaseExhaustivityAndUnreachability(
       continue;
     }
 
-    // Guards never shrink the remaining space.
-    if (entry.guardExpr)
-      continue;
-
     if (space->kind != MatchCoveringSpace::Kind::FiniteCtors &&
         space->kind != MatchCoveringSpace::Kind::OpenCtors &&
         space->kind != MatchCoveringSpace::Kind::Product &&
         space->kind != MatchCoveringSpace::Kind::LiteralSet)
       continue;
 
+    // A guarded pattern can be unreachable, but cannot cover later cases.
+    MatchCoveringSpace guardedSpace = *space;
+    SmallVector<bool, 8> guardedCtors;
+    SmallVector<bool, 8> guardedCells;
+    MatchCoveringSpace *caseSpace = space;
+    if (entry.guardExpr) {
+      if (space->remaining) {
+        guardedCtors.assign(space->remaining,
+                            space->remaining + space->numCtors);
+        guardedSpace.remaining = guardedCtors.data();
+      }
+      if (space->cells) {
+        guardedCells.assign(space->cells, space->cells + space->numCells);
+        guardedSpace.cells = guardedCells.data();
+      }
+      caseSpace = &guardedSpace;
+    }
+
     bool hitOpen = false;
     bool allAltsInterpreted = false;
-    if (!coverCommands(*space, entry.commandList, rootPath, allocator, hitOpen,
-                       allAltsInterpreted))
+    if (!coverCommands(*caseSpace, entry.commandList, rootPath, allocator,
+                       hitOpen, allAltsInterpreted))
       continue;
 
     if (!hitOpen && allAltsInterpreted) {
@@ -3186,10 +3202,10 @@ std::string PatternMatchBuilder::checkCaseExhaustivityAndUnreachability(
         }
       }
       emitWarning(entry.patternExpr->getLoc(),
-                  "case is unreachable; previous cases cover every "
-                  "value of the match subject")
+                  "case is unreachable; previous cases cover all "
+                  "values matched by this case")
           << entry.patternExpr->getRange();
-    } else if (hitOpen && space->isFullyCovered()) {
+    } else if (!entry.guardExpr && hitOpen && space->isFullyCovered()) {
       entry.isConcluding = true;
     }
   }
