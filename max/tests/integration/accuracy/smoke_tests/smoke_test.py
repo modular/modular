@@ -45,9 +45,11 @@ from typing import NamedTuple
 import click
 import yaml
 from eval_runner import (
+    DECISIONS_TASK,
     TEXT_TASK,
     VISION_TASK,
     build_eval_summary,
+    call_decisions,
     call_eval,
     get_gpu_name_and_count,
     print_samples,
@@ -57,6 +59,8 @@ from eval_runner import (
     write_github_output,
     write_results,
 )
+from huggingface_hub import hf_hub_download
+from huggingface_hub.errors import EntryNotFoundError, HFValidationError
 from inference_server_harness import (
     RunningServer,
     _inside_bazel,
@@ -67,6 +71,7 @@ from reasoning_parser_selection import get_reasoning_parser_arg
 from requests.structures import CaseInsensitiveDict
 
 URL = "http://127.0.0.1:8000/v1/chat/completions"
+DECISIONS_URL = "http://127.0.0.1:8000/v1/decisions"
 
 GPU_ARGS = {
     "nvidia": ["--device", "nvidia.com/gpu=all"],
@@ -103,11 +108,11 @@ MODEL_RECIPES = CaseInsensitiveDict({
     "RecursiveSI/flint": "max/pipelines/architectures/flint/recipes/flint_bf16_1x_b200.yaml",
     "deepseek-ai/DeepSeek-V4-Flash-0731__modulev3": "max/pipelines/architectures/deepseekV4_modulev3/recipes/flash_0731_fp8_tp2_b200.yaml",
     "deepseek-ai/DeepSeek-V4-Flash-0731__tp2": "max/pipelines/architectures/deepseekV4/recipes/flash_0731_fp8_tp2_b200.yaml",
-    "google/gemma-4-12B-it__device_graph_synthesis": "max/pipelines/architectures/gemma4/recipes/gemma4_12b_device_graph_synthesis.yaml",
+    "google/gemma-4-12B-it__device_graph_synthesis": "max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_12b_device_graph_synthesis.yaml",
     "google/gemma-4-12B-it__dspark": "max/pipelines/architectures/gemma4/recipes/gemma4_12b_dspark.yaml",
     "google/gemma-4-26B-A4B-it__modulev3": "max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_26b_a4b.yaml",
     "google/gemma-4-31B-it__cascade": "max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_31b.yaml",
-    "google/gemma-4-31B-it__device_graph_synthesis_tp2": "max/pipelines/architectures/gemma4/recipes/gemma4_31b_device_graph_synthesis_tp2.yaml",
+    "google/gemma-4-31B-it__device_graph_synthesis_tp2": "max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_31b_device_graph_synthesis_tp2.yaml",
     "google/gemma-4-31B-it__modulev3": "max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_31b.yaml",
     "nvidia/Gemma-4-26B-A4B-NVFP4__modulev3": "max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_26b_a4b_nvfp4.yaml",
     "meta-llama/Llama-3.1-8B-Instruct__dflash": "max/pipelines/architectures/llama3_modulev3/recipes/llama31_8b_dflash.yaml",
@@ -124,6 +129,7 @@ MODEL_RECIPES = CaseInsensitiveDict({
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4__modulev3_dspark": "max/pipelines/architectures/nemotron_h_modulev3/recipes/lightning_nvfp4_dspark.yaml",
     "XiaomiMiMo/MiMo-V2.6-Flash-RL": "max/pipelines/architectures/mimo_v2_modulev3/recipes/mimo_v2_6_flash_b200.yaml",
     "XiaomiMiMo/MiMo-V2.6-Flash-RL__dflash": "max/pipelines/architectures/mimo_v2_modulev3/recipes/mimo_v2_6_flash_dflash_b200.yaml",
+    "XiaomiMiMo/MiMo-V2.6-Pro-MOPD__dflash": "max/pipelines/architectures/mimo_v2_modulev3/recipes/mimo_v2_6_pro_dflash_b200.yaml",
     "thinkingmachines/Inkling-Small-NVFP4__mtp": "max/pipelines/architectures/inkling/recipes/inkling_small_nvfp4_mtp.yaml",
     "RadixArk/Qwen3.8-27B-NVFP4__dflash2": "max/pipelines/architectures/qwen3_5/recipes/qwen38_27b_nvfp4_dflash2.yaml",
     "RadixArk/Qwen3.8-27B-NVFP4__modulev3_mtp": "max/pipelines/architectures/qwen3_5_modulev3/recipes/qwen38_27b_nvfp4_mtp.yaml",
@@ -191,6 +197,7 @@ VARIANT_REPOS: Mapping[str, tuple[str, ...]] = {
     "google/gemma-4-26B-A4B-it__tuned": (
         "google/gemma-4-26B-A4B-it-assistant",
     ),
+    "google/gemma-4-31B-it__dflash": ("z-lab/gemma-4-31B-it-DFlash",),
     "google/gemma-4-31B-it__mtp": ("google/gemma-4-31B-it-assistant",),
     "google/gemma-4-31B-it__pp_mtp": ("google/gemma-4-31B-it-assistant",),
     "google/gemma-4-31B-it__tuned": ("google/gemma-4-31B-it-assistant",),
@@ -250,6 +257,7 @@ def is_vision_model(model: str) -> bool:
             "inkling",
             "liquidai/d1-",
             "minimax-m3",
+            "mimo-v2.6-pro",
             "muse-glimmer",
             "muse-spark",
             "qwen3-vl",
@@ -276,10 +284,31 @@ def is_cascade_row(model: str) -> bool:
     return model.casefold().endswith("__cascade")
 
 
+def is_decider_model(model: str) -> bool:
+    """Returns whether the model's cached checkpoint ships
+    ``decider_config.json``.
+
+    A decider answers ``/v1/decisions`` and generates no text. MAX Serve and
+    ``max export`` read the same file. The smoke test serves cached weights,
+    so the check reads the cache only.
+    """
+    try:
+        hf_hub_download(
+            model.split("__", 1)[0],
+            "decider_config.json",
+            local_files_only=True,
+        )
+    except (EntryNotFoundError, HFValidationError):
+        return False
+    return True
+
+
 def tasks_for(model: str, override: tuple[str, ...]) -> list[str]:
     """The eval tasks this run uses."""
     if override:
         return list(override)
+    if is_decider_model(model):
+        return [DECISIONS_TASK]
     if is_vision_model(model):
         return [VISION_TASK, TEXT_TASK]
     return [TEXT_TASK]
@@ -877,21 +906,27 @@ def smoke_test(
         write_github_output("startup_time", f"{started.startup_time:.2f}")
 
         for task in tasks:
-            test_single_request(
-                URL, served, task, disable_timeouts=disable_timeouts
-            )
-            result, samples = call_eval(
-                URL,
-                served,
-                task,
-                max_concurrent=max_concurrent,
-                num_questions=num_questions,
-                disable_timeouts=disable_timeouts,
-                metrics_url=metrics_url,
-                # Mach refreshes /metrics every 2s; wait so reads aren't stale.
-                metrics_delay_s=2 if framework == "mach-ci" else 0,
-                lm_eval_metadata=lm_eval_metadata,
-            )
+            if task == DECISIONS_TASK:
+                result, samples = call_decisions(
+                    DECISIONS_URL, served, disable_timeouts=disable_timeouts
+                )
+            else:
+                test_single_request(
+                    URL, served, task, disable_timeouts=disable_timeouts
+                )
+                result, samples = call_eval(
+                    URL,
+                    served,
+                    task,
+                    max_concurrent=max_concurrent,
+                    num_questions=num_questions,
+                    disable_timeouts=disable_timeouts,
+                    metrics_url=metrics_url,
+                    # Mach refreshes /metrics every 2s; wait so reads aren't
+                    # stale.
+                    metrics_delay_s=2 if framework == "mach-ci" else 0,
+                    lm_eval_metadata=lm_eval_metadata,
+                )
 
             if print_responses:
                 print_samples(samples, print_cot)

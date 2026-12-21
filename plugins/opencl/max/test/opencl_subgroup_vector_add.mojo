@@ -30,8 +30,8 @@ from std.testing import assert_equal
 from max.gpu import block_dim, block_idx
 from max.gpu.host import DeviceContext
 
-comptime _F32Ptr = Pointer[Float32, MutUntrackedOrigin]
-comptime _I32Ptr = Pointer[Int32, MutUntrackedOrigin]
+comptime _F32Ptr = Pointer[Float32, MutUnsafeUntrackedOrigin]
+comptime _I32Ptr = Pointer[Int32, MutUnsafeUntrackedOrigin]
 
 comptime _N = 1000
 # Sub-groups per work-group, so a block is `_SUBGROUPS * W` work-items.

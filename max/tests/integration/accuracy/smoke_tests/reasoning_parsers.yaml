@@ -27,6 +27,7 @@ architectures:
   KimiK25ForConditionalGeneration: {vllm: kimi_k2}
   KimiK3ForConditionalGeneration: {vllm: kimi_k3}
   LagunaForCausalLM: {vllm: poolside_v1}
+  MiMoV2ForCausalLM: {vllm: mimo}
   MiniMaxM3SparseForConditionalGeneration: {vllm: minimax_m3}
   # SGLang 1.0.0 cannot auto-detect this model's reasoning format.
   MuseGlimmerForConditionalGeneration: {vllm: muse_glimmer, sglang: muse}

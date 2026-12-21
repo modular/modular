@@ -35,13 +35,13 @@ comptime PRIVATE_FRONTIER_CAPACITY = 256
 
 
 def bfs_kernel(
-    src_ptrs: ImmPointer[UInt32, ImmUntrackedOrigin],
-    dst: ImmPointer[UInt32, ImmUntrackedOrigin],
-    level: MutPointer[UInt32, MutUntrackedOrigin],
-    prev_frontier: ImmPointer[UInt32, ImmUntrackedOrigin],
-    curr_frontier: MutPointer[UInt32, MutUntrackedOrigin],
+    src_ptrs: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    dst: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    level: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    prev_frontier: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    curr_frontier: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     num_prev_frontier_dev: Int32,
-    num_curr_frontier: MutPointer[UInt32, MutUntrackedOrigin],
+    num_curr_frontier: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     curr_level: UInt32,
 ):
     """BFS kernel with private frontier and grid-strided loop."""

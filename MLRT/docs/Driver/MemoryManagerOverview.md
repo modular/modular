@@ -252,7 +252,7 @@ We want to allocate a 1.8MB block on the pictured DeviceContext:
 - **`MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE`**: Maximum memory manager size
   in bytes (default: uses percentage). A value of 0 disables the memory manager.
 - **`MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE_PERCENT`**: Percentage of GPU
-  memory to use, after the driver has taken its memory (default: 90%). Ignored
+  memory to use, after the driver has taken its memory (default: 95%). Ignored
   when absolute size (above) is specified. Otherwise, a value of 0 disables the
   memory manager.
 - **`MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_CHUNK_PERCENT`**: Chunk size as

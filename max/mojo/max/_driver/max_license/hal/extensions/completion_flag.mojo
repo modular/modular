@@ -90,9 +90,10 @@ struct FlagConditionSet(Equatable, TrivialRegisterPassable):
 struct RawPluginCompletionFlag(HALSymbolGroup):
     """The `completion_flag` group of `M_driver_flag.h` (CUDA, HIP, Metal).
 
-    A flag is a 64-bit value the host signals and a queue waits on. It starts
-    at 0 and never decreases without a reset. A wait with a condition the
-    plugin doesn't report fails with `STATUS_UNSUPPORTED`.
+    A flag is a 64-bit value that the host or one queue signals and a queue
+    or the host reads. It starts at 0 and never decreases without a reset. A
+    wait with a condition the plugin doesn't report fails with
+    `STATUS_UNSUPPORTED`.
 
     A vendor set that lists this group also declares its comptime
     `FlagConditions` (GEQ at minimum) for `comptime assert` checks.
@@ -143,6 +144,13 @@ struct RawPluginCompletionFlag(HALSymbolGroup):
             flag: FlagHandle,
             value: UInt64,
             condition: UInt32,
+        ) thin abi(.c) -> PluginResultCode,
+        required=True,
+    ]
+    var queue_signal_flag: HALFunction[
+        "M_driver_queue_signal_flag",
+        def(
+            queue: QueueHandle, flag: FlagHandle, value: UInt64
         ) thin abi(.c) -> PluginResultCode,
         required=True,
     ]
@@ -258,6 +266,35 @@ struct RawPluginCompletionFlag(HALSymbolGroup):
             driver,
             self.queue_wait_flag.get()(queue, flag, value, cond.bit()),
             "wait on completion flag",
+        )
+
+    def queue_signal(
+        self,
+        driver: RawDriver,
+        queue: QueueHandle,
+        flag: FlagHandle,
+        value: UInt64,
+    ) raises HALError:
+        """Makes `queue` set `flag` to `value` after its earlier work completes.
+
+        A host load or queue wait that sees `value` also sees that work's
+        writes. Don't capture the signal for replay: a replay writes the same
+        value again, after the flag has moved past it.
+
+        Args:
+            driver: The driver, for status messages.
+            queue: The queue that signals.
+            flag: The flag to set. Only this queue signals it.
+            value: The new value, not lower than an earlier one. Keep it below
+                2^63: HIP compares flag values as signed.
+
+        Raises:
+            If the plugin refuses the signal.
+        """
+        raise_on_error(
+            driver,
+            self.queue_signal_flag.get()(queue, flag, value),
+            "queue signal completion flag",
         )
 
 

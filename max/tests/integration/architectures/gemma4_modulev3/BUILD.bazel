@@ -27,6 +27,7 @@ modular_py_library(
         "//max/python/max/engine",
         "//max/python/max/graph",
         "//max/python/max/nn",
+        "//max/python/max/nn:core",
         "//max/python/max/nn/kv_cache",
         "//max/python/max/pipelines/architectures/gemma4_modulev3",
         "//max/python/max/pipelines/kv_cache",
@@ -224,6 +225,22 @@ modular_py_test(
         "//max/python/max/pipelines/speculative",
         requirement("numpy"),
         requirement("torch"),
+    ],
+)
+
+# The real head's vocabulary gather, cast and softcap order, tied and untied.
+modular_py_test(
+    name = "test_logits_head",
+    size = "small",
+    srcs = ["test_logits_head.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/pipelines/architectures/gemma4_modulev3",
+        "//max/python/max/pipelines/lib",
     ],
 )
 

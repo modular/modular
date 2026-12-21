@@ -428,7 +428,7 @@ def _flat_row_view[
     type_of(cache).blocks_origin,
     ImmOrigin(row_lengths.origin),
     type_of(cache).lookup_table_origin,
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
 ]:
     """Views one layer of a leaf as a single-layer cache whose rows are flat.
 

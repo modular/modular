@@ -583,6 +583,10 @@ M_driver_status_t M_driver_queue::freeAsync(M_driver_memory_t memory) {
   // A non-owning handle wraps a buffer something else frees.
   if (!memory->owning)
     return context->free(memory);
+  // Rejects a buffer from another context before any work is encoded.
+  if (context->getBufferWithOffset(memory->mBuffer->contents()).buffer !=
+      memory->mBuffer)
+    return M_DRIVER_STATUS_BAD_MEMORY;
 
   NS::SharedPtr<NS::AutoreleasePool> autoreleasePool =
       NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
@@ -603,6 +607,7 @@ M_driver_status_t M_driver_queue::freeAsync(M_driver_memory_t memory) {
 
   // The blit waits for the work queued ahead of the free, which may still use
   // the buffer, so the buffer stays alive and resident until it completes.
+  // The ownership check above guarantees that the retire finds the buffer.
   context->retireBuffer(memory->mBuffer->contents(),
                         {{mRetireList, NS::RetainPtr(cmdBuffer)}});
   delete memory;
@@ -722,6 +727,38 @@ M_driver_queue::waitFlag(M_driver_flag_t flag, uint64_t value,
   wait.sharedView = event.get();
   wait.value = value;
   mDonatedWaits.push_back(std::move(wait));
+  mCommitSeq += 1;
+  return M_DRIVER_STATUS_SUCCESS;
+}
+
+M_driver_status_t M_driver_queue::signalFlag(M_driver_flag_t flag,
+                                             uint64_t value) {
+  // The command buffer retains the event, so a later reset or destroy cannot
+  // free it. A reset after this call leaves the signal on the old event.
+  NS::SharedPtr<MTL::SharedEvent> event = flag->currentEvent();
+  if (value < event->signaledValue())
+    return M_DRIVER_STATUS_INVALID_ARG;
+
+  NS::SharedPtr<NS::AutoreleasePool> autoreleasePool =
+      NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
+
+  std::lock_guard<std::mutex> lock(mMutex);
+
+  MTL::CommandBuffer *cmdBuffer = mCommandQueue->commandBuffer();
+  if (cmdBuffer == nullptr)
+    return context->device->driver->status.create(
+        "Failed to create command buffer for queue_signal_flag");
+
+  // Donated waits + the fence wait gather everything committed before us.
+  encodeDonatedWaits(cmdBuffer);
+  MTL::BlitCommandEncoder *blit = cmdBuffer->blitCommandEncoder();
+  if (blit == nullptr)
+    return context->device->driver->status.create(
+        "Failed to create blit encoder for queue_signal_flag");
+  blit->waitForFence(mOrderingFence.get());
+  blit->endEncoding();
+  cmdBuffer->encodeSignalEvent(event.get(), value);
+  commitWithTimeline(cmdBuffer);
   mCommitSeq += 1;
   return M_DRIVER_STATUS_SUCCESS;
 }
@@ -848,6 +885,14 @@ M_driver_queue_wait_flag(M_driver_queue_t queue, M_driver_flag_t flag,
   if (condition == 0 || (condition & (condition - 1)) != 0)
     return M_DRIVER_STATUS_INVALID_ARG;
   return queue->waitFlag(flag, value, condition);
+}
+
+M_driver_status_t M_driver_queue_signal_flag(M_driver_queue_t queue,
+                                             M_driver_flag_t flag,
+                                             uint64_t value) {
+  if (M_driver_status_t status = checkArgs(queue, flag))
+    return status;
+  return queue->signalFlag(flag, value);
 }
 
 M_driver_status_t M_driver_queue_synchronize(M_driver_queue_t queue) {

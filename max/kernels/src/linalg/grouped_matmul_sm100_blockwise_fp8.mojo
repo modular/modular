@@ -2961,7 +2961,7 @@ def grouped_matmul_sm100_blockwise_scaled_fp8_persistent[
         swizzle_mode=config.c_swizzle,
     ](ctx, c)
 
-    comptime b200_smem = B200.shared_memory_per_multiprocessor - 1024
+    comptime b200_smem = B200.gpu_info().shared_memory_per_multiprocessor - 1024
     comptime a_smem_bytes_per_stage = BM * BK * size_of[a_type]()
     comptime b_smem_bytes_per_stage = BN * BK * size_of[b_type]()
     comptime a_scales_smem_bytes_per_stage = max(
@@ -3071,7 +3071,7 @@ def grouped_matmul_sm100_blockwise_scaled_fp8_persistent[
 
     # TODO
     var grid_dim = (
-        B200.sm_count,
+        B200.gpu_info().sm_count,
         1,
         1,
     )
@@ -3186,7 +3186,7 @@ def grouped_matmul_dynamic_scaled_fp8[
 
     comptime assert (
         _is_sm10x_gpu(ctx.default_device_info)
-        or ctx.default_device_info == H100
+        or ctx.default_device_info == H100.gpu_info()
         or ctx.target.is_amd_gpu()
     ), "Only support SM100, SM90, or AMD GPUs"
     comptime assert (
@@ -3336,7 +3336,7 @@ def grouped_matmul_dynamic_scaled_fp8[
             comptime N = c.static_shape[1]
             comptime K = a.static_shape[1]
             comptime amd_tiled = (
-                ctx.default_device_info == MI355X
+                ctx.default_device_info == MI355X.gpu_info()
                 and a_scales_type == .float32
                 and b_scales_type == .float32
                 and N > 0

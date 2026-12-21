@@ -26,7 +26,7 @@
 # RUN: %t | FileCheck %s
 
 from std.compile import compile_info
-from max.gpu.host.info import _mi355x_target
+from max.gpu.host.info import MI355X
 
 
 @extern("my_add_one")
@@ -49,8 +49,8 @@ def main():
     # Use offload.
     var asm = compile_info[
         my_add_two,
-        emission_kind="llvm",
-        target=_mi355x_target,
+        emission_kind=.llvm,
+        target=MI355X,
     ]()
     print(asm)
     # CHECK: call void @my_add_one

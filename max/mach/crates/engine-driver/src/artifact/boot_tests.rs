@@ -24,7 +24,7 @@ use engine_core::{
             engine_config, graphs, mha_cache, speculative, temp_artifact, write_artifact,
         },
     },
-    ready_batch::{ExecutionResult, ReadyBatch},
+    ready_batch::{ExecutionResult, LogitRows, ReadyBatch},
     request::{Request, RequestId},
     test_util::FakeBridge,
     token::SampledToken,
@@ -100,68 +100,6 @@ fn peer_copy_without_peer_access_is_refused() {
     };
     assert_eq!(peer_copy_refusal(&no_prefix, 2, false, &isolated), None);
     assert_eq!(peer_copy_refusal(&on, 2, true, &isolated), None);
-}
-
-#[test]
-fn d64_capture_requires_consistent_device_geometry() {
-    let sm100 = Some(((10, 0), 148));
-    let sm103 = Some(((10, 3), 160));
-    let geometry = |api, version, count, cache_sm_count, common| {
-        d64_capture_geometry(api, || Ok((version, count)), cache_sm_count, common)
-    };
-    for (api, version, count, cache_sm_count, common, expected) in [
-        ("cuda", (10, 0), 148, 148, D64Seen::None, sm100),
-        (
-            "cuda",
-            (10, 3),
-            160,
-            160,
-            D64Seen::One(((10, 3), 160)),
-            sm103,
-        ),
-        ("hip", (10, 0), 148, 148, D64Seen::None, None),
-        ("cuda", (9, 0), 148, 148, D64Seen::None, None),
-        ("cuda", (10, 1), 148, 148, D64Seen::None, None),
-        ("cuda", (10, 0), 147, 148, D64Seen::Unqualified, None),
-    ] {
-        assert_eq!(
-            geometry(api, version, count, cache_sm_count, common),
-            Ok(expected),
-            "{api} {version:?}, {count} SMs, previous {common:?}"
-        );
-    }
-
-    for (api, version, previous) in [
-        ("cuda", (10, 0), D64Seen::Unqualified),
-        ("cuda", (9, 0), D64Seen::One(((10, 0), 148))),
-        ("cuda", (10, 3), D64Seen::One(((10, 0), 148))),
-        ("hip", (10, 0), D64Seen::One(((10, 0), 148))),
-    ] {
-        assert_eq!(
-            geometry(api, version, 148, 148, previous).unwrap_err(),
-            "has inconsistent depth-64 capture geometry",
-            "{api} {version:?}, previous {previous:?}"
-        );
-    }
-    assert_eq!(
-        geometry("cuda", (10, 0), 160, 148, D64Seen::None).unwrap_err(),
-        "has 160 SMs, cache uses 148"
-    );
-}
-
-/// A device off the modeled API is unqualified without reading its
-/// version, which its driver may not report.
-#[test]
-fn d64_capture_reads_the_version_only_on_the_modeled_api() {
-    let unreported = || Err::<((u32, u32), usize), _>("not supported".to_owned());
-    assert_eq!(
-        d64_capture_geometry("metal", unreported, 148, D64Seen::None),
-        Ok(None)
-    );
-    assert_eq!(
-        d64_capture_geometry("cuda", unreported, 148, D64Seen::None).unwrap_err(),
-        "cannot report its geometry: not supported"
-    );
 }
 
 fn role_settings(role: Option<DisaggRole>) -> Settings {
@@ -390,7 +328,7 @@ fn an_artifact_that_records_a_context_cap_keeps_mixed_batches() {
         serde_json::json!([{"name": "batch", "kind": "ragged_batch", "children": [
             {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
             {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-            {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"},
+            {"name": "logit_rows", "dtype": "int32", "shape": ["logit_rows"], "device": "cpu:0"},
         ]}]),
         None,
     );
@@ -404,7 +342,7 @@ fn an_artifact_that_records_a_context_cap_keeps_mixed_batches() {
         draft_query_len: 0,
     };
     let cache =
-        UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 256 << 20, 148).expect("layout");
+        UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 256 << 20).expect("layout");
     cache.allocate(&mut FakeBridge::new()).expect("arena");
     let cache = Arc::new(cache);
     let checkpoint = Checkpoint {
@@ -585,7 +523,7 @@ fn a_role_refuses_what_the_artifact_cannot_hand_off() {
     let plain = role_settings(None);
     for artifact in [&recurrent, &data_parallel, &expert_parallel] {
         assert_eq!(disagg_refusal(artifact, &plain), None);
-        assert_eq!(refusal(&artifact.engine_config, &plain, false), None);
+        assert_eq!(refusal(&artifact.engine_config, &plain, false, None), None);
     }
 }
 
@@ -714,12 +652,14 @@ fn engine() -> EngineConfig {
             enable_variable_logits: false,
             enable_penalties: false,
             enable_min_tokens: false,
+            label_scores: false,
         },
         speculative: None,
         prefill_context_parallel: None,
         prefix_caching: true,
         step_limits: None,
         pipeline_partition: None,
+        watermark: None,
     }
 }
 
@@ -753,7 +693,7 @@ fn plan_with_outputs(
         {"name": "batch", "kind": "ragged_batch", "children": [
             {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
             {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-            {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+            {"name": "return_n_logits", "dtype": "int64", "shape": ["return_n_logits"], "device": "cpu:0"}
         ]},
         {"name": "spec", "kind": "spec_decode", "children": spec}
     ]);
@@ -804,7 +744,7 @@ fn plan_of_tree(tree: &engine_batch::Node, outputs: Option<&engine_batch::Node>)
             engine_batch::Dim::Static(_) => None,
         })
         .collect();
-    DecoderPlan::new(
+    DecoderPlan::gathering(
         tree,
         outputs,
         &dims,
@@ -813,6 +753,7 @@ fn plan_of_tree(tree: &engine_batch::Node, outputs: Option<&engine_batch::Node>)
             n_devices: 1,
             compute: engine_batch::Compute::Gpus,
         },
+        Some(LogitRows::Last),
     )
     .expect("the plan")
 }
@@ -824,13 +765,18 @@ fn collective_plan_of(regions: Option<serde_json::Value>) -> Result<DecoderPlan,
         {"name": "batch", "kind": "ragged_batch", "children": [
             {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
             {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-            {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+            {"name": "return_n_logits", "dtype": "int64", "shape": ["return_n_logits"], "device": "cpu:0"}
         ]}
     )];
     groups.extend(regions);
     let tree: engine_batch::Node =
         serde_json::from_value(serde_json::Value::Array(groups)).expect("the decoder's inputs");
-    let dims = [("total_seq_len".to_owned(), 64), ("rows".to_owned(), 9)].into();
+    let dims = [
+        ("total_seq_len".to_owned(), 64),
+        ("rows".to_owned(), 9),
+        ("return_n_logits".to_owned(), 1),
+    ]
+    .into();
     DecoderPlan::new(
         &tree,
         None,
@@ -979,11 +925,14 @@ fn overlap_serves_a_speculative_artifact_whose_draft_samples() {
 
 /// The KV memory plan counts one widest step of a sampled draft's
 /// distributions, on the device they live on, beside the forward's own:
-/// the step in flight's, which the step behind it reads.
+/// the step in flight's, which the step behind it reads. It counts a
+/// watermark's state once per seat, since each seated request can hold the
+/// copy of a different step, the last one that ran it.
 #[test]
-fn the_memory_plan_counts_one_widest_step_of_draft_distributions() {
-    assert_eq!(draft_probs_layout(&spec_plan(false), 3), Ok(Vec::new()));
-    let layouts = draft_probs_layout(&spec_plan(true), 3).expect("a layout this path carries");
+fn the_memory_plan_counts_draft_distributions_once_and_watermark_state_per_seat() {
+    assert_eq!(carried_layouts(&spec_plan(false), 3), Ok(Vec::new()));
+    let plan = spec_plan(true);
+    let layouts = carried_layouts(&plan, 3).expect("a layout this path carries");
     let [layout] = layouts.as_slice() else {
         panic!("one store of a sampled draft's distributions: {layouts:?}");
     };
@@ -991,13 +940,31 @@ fn the_memory_plan_counts_one_widest_step_of_draft_distributions() {
     // `spec_plan` declares [batch_size, k, 32] float32, batch_size at most 64.
     assert_eq!(
         layout,
-        DraftProbsLayout {
+        CarriedLayout {
+            carry: Carry::DraftProbs,
+            slot: (plan.inputs.iter())
+                .position(|slot| slot.field == Field::DraftProbs)
+                .expect("the draft distributions input"),
             row_bytes: 3 * 32 * 4,
             max_rows: 64,
             device: 0,
         }
     );
     assert_eq!(layout.max_bytes(), 64 * 3 * 32 * 4);
+    let state = CarriedLayout {
+        carry: Carry::Watermark,
+        row_bytes: 8 * 4,
+        ..layout
+    };
+    let mut ledger = Ledger::new(1);
+    claim_held_carried(&mut ledger, &[layout, state], 5);
+    let claimed: Vec<_> = (ledger.claims().iter())
+        .map(|claim| (claim.device, claim.bytes))
+        .collect();
+    assert_eq!(
+        claimed,
+        [(Some(0), 64 * 3 * 32 * 4), (Some(0), 5 * 64 * 8 * 4)]
+    );
 }
 
 /// The feed reads the step in flight's three outputs as the helper
@@ -1009,42 +976,31 @@ fn a_feed_refuses_outputs_the_helper_does_not_declare() {
         plan_with_outputs(
             false,
             false,
-            Some(&outputs(accepted, tokens_device, "int64", drafts)),
+            Some(&outputs(accepted, tokens_device, "int32", drafts)),
         )
     };
     let rows = || serde_json::json!(["batch_size", "k"]);
-    for data_parallel in [false, true] {
-        assert_eq!(
-            check_feed_sources(&plan("int64", "gpu:0", &rows()), data_parallel),
-            Ok(false)
-        );
-        let narrow = check_feed_sources(&plan("int32", "gpu:0", &rows()), data_parallel)
-            .expect_err("the helper reads int64 accepted counts");
-        assert!(narrow.contains("num_accepted"), "{narrow}");
-        let elsewhere = check_feed_sources(&plan("int64", "gpu:1", &rows()), data_parallel)
-            .expect_err("the helper reads device 0");
-        assert!(elsewhere.contains("next_tokens"), "{elsewhere}");
-        let flat = check_feed_sources(
-            &plan("int64", "gpu:0", &serde_json::json!(["n"])),
-            data_parallel,
-        )
+    assert_eq!(check_feed_sources(&plan("int64", "gpu:0", &rows())), Ok(()));
+    let narrow = check_feed_sources(&plan("int32", "gpu:0", &rows()))
+        .expect_err("the helper reads int64 accepted counts");
+    assert!(narrow.contains("num_accepted"), "{narrow}");
+    let elsewhere = check_feed_sources(&plan("int64", "gpu:1", &rows()))
+        .expect_err("the helper reads device 0");
+    assert!(elsewhere.contains("next_tokens"), "{elsewhere}");
+    let flat = check_feed_sources(&plan("int64", "gpu:0", &serde_json::json!(["n"])))
         .expect_err("the helper reads a row of drafts");
-        assert!(flat.contains("rank-2"), "{flat}");
-        let unrecorded = check_feed_sources(&spec_plan(false), data_parallel)
-            .expect_err("a graph that records no outputs cannot be checked");
-        assert!(unrecorded.contains("num_accepted"), "{unrecorded}");
-    }
-    // Only the data-parallel build has an int32-draft variant, which
-    // widens the drafts itself.
-    let int32_drafts = plan_with_outputs(
+    assert!(flat.contains("rank-2"), "{flat}");
+    let unrecorded = check_feed_sources(&spec_plan(false))
+        .expect_err("a graph that records no outputs cannot be checked");
+    assert!(unrecorded.contains("num_accepted"), "{unrecorded}");
+    // Draft tokens leave the graph as int32; an int64 graph is refused.
+    let int64_drafts = plan_with_outputs(
         false,
         false,
-        Some(&outputs("int64", "gpu:0", "int32", &rows())),
+        Some(&outputs("int64", "gpu:0", "int64", &rows())),
     );
-    assert_eq!(check_feed_sources(&int32_drafts, true), Ok(true));
-    let tp = check_feed_sources(&int32_drafts, false)
-        .expect_err("the tensor-parallel build reads int64 drafts");
-    assert!(tp.contains("next_draft_tokens"), "{tp}");
+    let refused = check_feed_sources(&int64_drafts).expect_err("the helper reads int32 drafts");
+    assert!(refused.contains("next_draft_tokens"), "{refused}");
 }
 
 /// A fused speculative graph's three outputs: the accepted counts at
@@ -1060,7 +1016,7 @@ fn outputs(
         {"name": "spec", "kind": "spec_decode_outputs", "children": [
             {"name": "num_accepted", "dtype": accepted,
                 "shape": ["batch_size"], "device": "gpu:0"},
-            {"name": "next_tokens", "dtype": "int64",
+            {"name": "next_tokens", "dtype": "int32",
                 "shape": ["batch_size"], "device": tokens_device},
             {"name": "next_draft_tokens", "dtype": drafts,
                 "shape": shape, "device": "gpu:0"}
@@ -1079,8 +1035,8 @@ fn data_parallel_plan(devices: usize, replicas: usize, splits: bool, drafts: &st
             "device": "gpu:0"}),
         serde_json::json!({"name": "row_offsets", "dtype": "uint32", "shape": ["rows"],
             "device": "gpu:0"}),
-        serde_json::json!({"name": "return_n_logits", "dtype": "int64", "shape": [1],
-            "device": "cpu:0"}),
+        serde_json::json!({"name": "return_n_logits", "dtype": "int64",
+            "shape": ["return_n_logits"], "device": "cpu:0"}),
     ];
     if splits {
         batch.push(
@@ -1224,7 +1180,7 @@ fn a_data_parallel_decoder_takes_the_dp_feed_of_its_replica_split() {
         }),
         ..engine()
     };
-    let feed = spec_feed_geometry(&config(2), &data_parallel_plan(4, 2, true, "int64"), 4)
+    let feed = spec_feed_geometry(&config(2), &data_parallel_plan(4, 2, true, "int32"), 4)
         .expect("an even split that takes its row bounds");
     assert_eq!(feed, SpecFeed::artifact(2 + 4, 2, false));
     assert_eq!(check_destinations(&feed, Some(2 + 4)), Ok(()));
@@ -1239,10 +1195,10 @@ fn a_data_parallel_decoder_takes_the_dp_feed_of_its_replica_split() {
     spec_feed_geometry(&config(4), &data_parallel_plan(4, 4, true, "int32"), 4)
         .expect("the helper reads int32 drafts");
 
-    let unsplit = spec_feed_geometry(&config(2), &data_parallel_plan(4, 2, false, "int64"), 4)
+    let unsplit = spec_feed_geometry(&config(2), &data_parallel_plan(4, 2, false, "int32"), 4)
         .expect_err("no row bounds to slice by");
     assert!(unsplit.contains("replica row bounds"), "{unsplit}");
-    let uneven = spec_feed_geometry(&config(3), &data_parallel_plan(4, 3, true, "int64"), 4)
+    let uneven = spec_feed_geometry(&config(3), &data_parallel_plan(4, 3, true, "int32"), 4)
         .expect_err("three replicas over four devices");
     assert!(uneven.contains("evenly"), "{uneven}");
 }
@@ -1342,8 +1298,7 @@ fn feed_inputs(
         image_row_bytes: None,
         draft_query_len: 0,
     };
-    let cache = UnifiedKvCache::from_layout(&layout, &bounds, 256 << 20, FakeBridge::SM_COUNT)
-        .expect("the layout plans");
+    let cache = UnifiedKvCache::from_layout(&layout, &bounds, 256 << 20).expect("the layout plans");
     let mut rt = FakeBridge::new().with_host_pads();
     cache.allocate(&mut rt).expect("the fake arena allocates");
     let kv = UnifiedKv::new(cache);
@@ -1389,8 +1344,8 @@ fn the_feed_is_the_same_over_mha_mla_and_hybrid_trees() {
     let outputs: engine_batch::Node = serde_json::from_value(json!([
         {"name": "spec", "kind": "spec_decode_outputs", "children": [
             input("num_accepted", "int64", json!(["batch_size"]), "gpu:0"),
-            input("next_tokens", "int64", json!(["batch_size"]), "gpu:0"),
-            input("next_draft_tokens", "int64", json!(["batch_size", "k"]), "gpu:0"),
+            input("next_tokens", "int32", json!(["batch_size"]), "gpu:0"),
+            input("next_draft_tokens", "int32", json!(["batch_size", "k"]), "gpu:0"),
         ]}
     ]))
     .expect("the decoder's outputs");
@@ -1400,7 +1355,7 @@ fn the_feed_is_the_same_over_mha_mla_and_hybrid_trees() {
             json!({"name": "batch", "kind": "ragged_batch", "children": [
                 input("tokens", "int64", json!(["total_seq_len"]), "gpu:0"),
                 input("row_offsets", "uint32", json!(["rows"]), "gpu:0"),
-                input("return_n_logits", "int64", json!([1]), "cpu:0"),
+                input("return_n_logits", "int64", json!(["return_n_logits"]), "cpu:0"),
             ]}),
             json!({"name": "context", "kind": "batch_context", "children": [
                 input("length", "int32", json!([1]), "cpu:0"),
@@ -1431,8 +1386,8 @@ fn the_offered_count_and_the_feed_agree_on_the_scores_view() {
     let outputs: engine_batch::Node = serde_json::from_value(json!([
         {"name": "spec", "kind": "spec_decode_outputs", "children": [
             input("num_accepted", "int64", json!(["batch_size"]), "gpu:0"),
-            input("next_tokens", "int64", json!(["batch_size"]), "gpu:0"),
-            input("next_draft_tokens", "int64", json!(["batch_size", "k"]), "gpu:0"),
+            input("next_tokens", "int32", json!(["batch_size"]), "gpu:0"),
+            input("next_draft_tokens", "int32", json!(["batch_size", "k"]), "gpu:0"),
         ]}
     ]))
     .expect("the decoder's outputs");
@@ -1453,7 +1408,7 @@ fn the_offered_count_and_the_feed_agree_on_the_scores_view() {
             json!({"name": "batch", "kind": "ragged_batch", "children": [
                 input("tokens", "int64", json!(["total_seq_len"]), "gpu:0"),
                 input("row_offsets", "uint32", json!(["rows"]), "gpu:0"),
-                input("return_n_logits", "int64", json!([1]), "cpu:0"),
+                input("return_n_logits", "int64", json!(["return_n_logits"]), "cpu:0"),
             ]}),
             json!({"name": "context", "kind": "batch_context", "children": [
                 input("length", "int32", json!([1]), "cpu:0"),
@@ -1586,7 +1541,7 @@ fn fed_plan(positions: bool) -> DecoderPlan {
         {"name": "batch", "kind": "ragged_batch", "children": [
             {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
             {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-            {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+            {"name": "logit_rows", "dtype": "int32", "shape": ["logit_rows"], "device": "cpu:0"}
         ]},
         {"name": "kv", "kind": "paged_kv", "children": [[
             {"name": "kv_blocks", "dtype": "bfloat16", "shape": ["pages", 2, 32, 128, 8, 128],
@@ -1616,8 +1571,8 @@ fn fed_plan(positions: bool) -> DecoderPlan {
     let outputs: engine_batch::Node = serde_json::from_value(serde_json::json!([
         {"name": "spec", "kind": "spec_decode_outputs", "children": [
             {"name": "num_accepted", "dtype": "int64", "shape": ["batch_size"], "device": "gpu:0"},
-            {"name": "next_tokens", "dtype": "int64", "shape": ["batch_size"], "device": "gpu:0"},
-            {"name": "next_draft_tokens", "dtype": "int64", "shape": ["batch_size", "k"],
+            {"name": "next_tokens", "dtype": "int32", "shape": ["batch_size"], "device": "gpu:0"},
+            {"name": "next_draft_tokens", "dtype": "int32", "shape": ["batch_size", "k"],
              "device": "gpu:0"}
         ]}
     ]))
@@ -1704,7 +1659,7 @@ fn per_row_feed_artifact(test: &str) -> (PathBuf, PipelineArtifact, DecoderPlan)
         {"name": "batch", "kind": "ragged_batch", "children": [
             {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
             {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-            {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+            {"name": "return_n_logits", "dtype": "int64", "shape": ["return_n_logits"], "device": "cpu:0"}
         ]},
         {"name": "kv", "kind": "paged_kv", "children": [[
             {"name": "kv_blocks", "dtype": "bfloat16",
@@ -1726,9 +1681,9 @@ fn per_row_feed_artifact(test: &str) -> (PathBuf, PipelineArtifact, DecoderPlan)
         {"name": "spec", "kind": "spec_decode_outputs", "children": [
             {"name": "num_accepted", "dtype": "int64", "shape": ["batch_size"],
              "device": "gpu:0"},
-            {"name": "next_tokens", "dtype": "int64", "shape": ["batch_size"],
+            {"name": "next_tokens", "dtype": "int32", "shape": ["batch_size"],
              "device": "gpu:0"},
-            {"name": "next_draft_tokens", "dtype": "int64", "shape": ["batch_size", "k"],
+            {"name": "next_draft_tokens", "dtype": "int32", "shape": ["batch_size", "k"],
              "device": "gpu:0"},
             {"name": "next_draft_scores", "dtype": "float32", "shape": ["batch_size", "k"],
              "device": "gpu:0"},
@@ -1750,9 +1705,8 @@ fn per_row_feed_executor(
 ) -> (ModelExecutor, FakeBridge) {
     let mut rt = FakeBridge::new().with_execute_recording();
     let (_, bounds) = crate::artifact::executor::tests::test_artifact(&format!("{test}-bounds"));
-    let cache =
-        UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 512 << 20, FakeBridge::SM_COUNT)
-            .expect("the layout plans");
+    let cache = UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 512 << 20)
+        .expect("the layout plans");
     cache.allocate(&mut rt).expect("the fake arena allocates");
     let kv = UnifiedKv::new(cache);
     let inputs = crate::artifact::planned_input_set::PlannedInputSet::new(
@@ -2039,18 +1993,18 @@ fn a_dkv_tier_is_refused_without_prefix_caching() {
         kv_tier: Some(KvTier::Dkv(dkv_settings())),
         ..settings()
     };
-    assert_eq!(refusal(&engine(), &dkv, false), None);
+    assert_eq!(refusal(&engine(), &dkv, false, None), None);
     let uncached = Settings {
         enable_prefix_caching: false,
         ..dkv.clone()
     };
-    let refused = refusal(&engine(), &uncached, false).expect("no prefix caching");
+    let refused = refusal(&engine(), &uncached, false, None).expect("no prefix caching");
     assert!(refused.contains("dKV needs prefix caching"), "{refused}");
     let overlapped = Settings {
         overlap: true,
         ..dkv.clone()
     };
-    assert_eq!(refusal(&engine(), &overlapped, false), None);
+    assert_eq!(refusal(&engine(), &overlapped, false, None), None);
 }
 
 /// A CPU boot opens no GPU, so a KV tier, a `HiSparse` mirror and a P/D role
@@ -2065,7 +2019,7 @@ fn a_cpu_export_refuses_a_kv_tier_a_hisparse_mirror_and_a_pd_role() {
         }],
         ..engine()
     };
-    assert_eq!(refusal(&host, &settings(), false), None);
+    assert_eq!(refusal(&host, &settings(), false, None), None);
     for tier in [
         KvTier::Host(HostTierConfig::default()),
         KvTier::Dkv(dkv_settings()),
@@ -2074,20 +2028,21 @@ fn a_cpu_export_refuses_a_kv_tier_a_hisparse_mirror_and_a_pd_role() {
             kv_tier: Some(tier),
             ..settings()
         };
-        let refused = refusal(&host, &tiered, false).expect("a tier on a CPU export");
+        let refused = refusal(&host, &tiered, false, None).expect("a tier on a CPU export");
         assert!(refused.contains("--host-offload-max-gb"), "{refused}");
-        assert_eq!(refusal(&engine(), &tiered, false), None);
+        assert_eq!(refusal(&engine(), &tiered, false, None), None);
     }
     let mirrored = Settings {
         hisparse_host_bytes: Some(1 << 30),
         ..settings()
     };
-    let refused = refusal(&host, &mirrored, false).expect("a HiSparse mirror on a CPU export");
+    let refused =
+        refusal(&host, &mirrored, false, None).expect("a HiSparse mirror on a CPU export");
     assert!(refused.contains("--hisparse-host-gb"), "{refused}");
-    assert_eq!(refusal(&engine(), &mirrored, false), None);
+    assert_eq!(refusal(&engine(), &mirrored, false, None), None);
     for role in [DisaggRole::Export, DisaggRole::Import] {
-        let refused =
-            refusal(&host, &role_settings(Some(role)), false).expect("a role on a CPU export");
+        let refused = refusal(&host, &role_settings(Some(role)), false, None)
+            .expect("a role on a CPU export");
         assert!(refused.contains("--disagg-role"), "{refused}");
     }
 }
@@ -2105,7 +2060,7 @@ fn a_cpu_export_serves_on_one_device_and_one_replica() {
         devices: vec![cpu, cpu],
         ..engine()
     };
-    let refused = refusal(&two_cpus, &settings(), false).expect("two CPU devices");
+    let refused = refusal(&two_cpus, &settings(), false, None).expect("two CPU devices");
     assert!(refused.contains("single CPU device"), "{refused}");
     let replicated = EngineConfig {
         devices: vec![cpu],
@@ -2115,7 +2070,7 @@ fn a_cpu_export_serves_on_one_device_and_one_replica() {
         },
         ..engine()
     };
-    let refused = refusal(&replicated, &settings(), false).expect("two CPU replicas");
+    let refused = refusal(&replicated, &settings(), false, None).expect("two CPU replicas");
     assert!(refused.contains("data_parallel_degree 1"), "{refused}");
 }
 
@@ -2134,11 +2089,11 @@ fn idle_stepping_needs_an_expert_parallel_artifact() {
         ep_idle_step: true,
         ..settings()
     };
-    let refused = refusal(&engine(), &idle, false).expect("ep 1");
+    let refused = refusal(&engine(), &idle, false, None).expect("ep 1");
     assert!(refused.contains("--ep-idle-step"), "{refused}");
     let mut expert_parallel = engine();
     expert_parallel.parallel.ep = 2;
-    assert_eq!(refusal(&expert_parallel, &idle, false), None);
+    assert_eq!(refusal(&expert_parallel, &idle, false, None), None);
 }
 
 /// A P/D role keys its hand-off on the artifact's transfer records and
@@ -2152,38 +2107,86 @@ fn a_dkv_tier_beside_a_role_is_not_refused() {
             kv_tier: Some(KvTier::Dkv(dkv_settings())),
             ..role_settings(Some(role))
         };
-        assert_eq!(refusal(&artifact.engine_config, &settings, false), None);
+        assert_eq!(
+            refusal(&artifact.engine_config, &settings, false, None),
+            None
+        );
         assert_eq!(disagg_refusal(&artifact, &settings), None, "{role:?}");
-        assert!(dkv(&artifact, &settings).is_some(), "{role:?}");
+        assert!(
+            dkv(&artifact, &settings, Some("c0ffee")).is_some(),
+            "{role:?}"
+        );
     }
 }
 
-/// The tier is keyed on the served model and the export the engine
-/// serves, and on whether it encodes images.
+/// The tier is keyed on the served model, on the engine build, on the
+/// checkpoint, MAX build and KV caches of the export, and on whether it
+/// encodes images, but not on the graphs: another expert parallel node's
+/// export keys the same share. An engine whose image names no commit, or an
+/// export that names no checkpoint, keys on the export files.
 #[test]
 fn the_dkv_tier_keys_on_the_served_model_and_the_export() {
+    const COMMIT: Option<&str> = Some("0123456789abcdef0123456789abcdef01234567");
     use engine_core::pipeline_artifact::test_support;
-    let dir = test_support::write_artifact(
-        &test_support::temp_artifact("executor-dkv"),
-        &test_support::graphs(),
-        &serde_json::json!({}),
+    let load = |test: &str, decoder: &'static [u8]| {
+        let dir = test_support::write_artifact(
+            &test_support::temp_artifact(test),
+            &[("decoder", decoder), ("sampler", b"sampler mef")],
+            &serde_json::json!({}),
+        );
+        let artifact = PipelineArtifact::load(&dir).expect("load the artifact");
+        std::fs::remove_dir_all(&dir).expect("remove the artifact");
+        artifact
+    };
+    let artifact = load("executor-dkv", b"decoder mef, experts 0-63");
+    assert_eq!(
+        dkv(&artifact, &settings(), COMMIT),
+        None,
+        "no tier asked for"
     );
-    let artifact = PipelineArtifact::load(&dir).expect("load the artifact");
-    std::fs::remove_dir_all(&dir).expect("remove the artifact");
-    assert_eq!(dkv(&artifact, &settings()), None, "no tier asked for");
     let settings = Settings {
         model_id: "google/gemma-4-31B-it".into(),
         kv_tier: Some(KvTier::Dkv(dkv_settings())),
         ..settings()
     };
+    let parts = dkv(&artifact, &settings, COMMIT);
     assert_eq!(
-        dkv(&artifact, &settings),
+        parts,
         Some(DkvParts {
             settings: dkv_settings(),
             model_id: "google/gemma-4-31B-it".into(),
-            export_digest: artifact.export_digest(),
+            kv_share_digest: artifact
+                .kv_share_digest(COMMIT.expect("a commit"))
+                .expect("a named checkpoint"),
             images: false,
         })
+    );
+    let other_node = load("executor-dkv-node1", b"decoder mef, experts 64-127");
+    assert_ne!(artifact.export_digest(), other_node.export_digest());
+    assert_eq!(
+        dkv(&other_node, &settings, COMMIT),
+        parts,
+        "another node's experts"
+    );
+
+    let unstamped = dkv(&artifact, &settings, None).map(|parts| parts.kv_share_digest);
+    assert_eq!(
+        unstamped,
+        Some(artifact.export_digest()),
+        "an engine whose image names no commit keys on the export files"
+    );
+    assert_ne!(
+        dkv(&other_node, &settings, None).map(|parts| parts.kv_share_digest),
+        unstamped,
+        "so the nodes of an unstamped build do not share"
+    );
+
+    let mut unnamed = artifact.clone();
+    unnamed.metadata.model_sources.clear();
+    assert_eq!(
+        dkv(&unnamed, &settings, COMMIT).map(|parts| parts.kv_share_digest),
+        Some(unnamed.export_digest()),
+        "an export that names no checkpoint keys on its files"
     );
 }
 
@@ -2503,7 +2506,7 @@ fn capture_is_refused_only_for_what_the_inputs_say() {
 
 /// A decoder that takes MAX's `decoder_inputs` root, as every decoder
 /// registered by role does, reads its batch fields as `ragged_batch`
-/// ones, `return_n_logits` on the host among them: the host inputs the
+/// ones, `logit_rows` on the host among them: the host inputs the
 /// exporter records let it capture, and without that entry it is refused.
 #[test]
 fn a_decoder_inputs_root_captures_with_the_exported_host_inputs() {
@@ -2511,7 +2514,7 @@ fn a_decoder_inputs_root_captures_with_the_exported_host_inputs() {
         {"kind": "tuple", "children": [
             {"kind": "tuple", "children": [
                 {"kind": "node", "type": "decoder_inputs",
-                 "keys": ["tokens", "input_row_offsets", "return_n_logits"],
+                 "keys": ["tokens", "input_row_offsets", "logit_rows"],
                  "children": [{"kind": "leaf"}, {"kind": "leaf"}, {"kind": "leaf"}]}
             ]},
             {"kind": "dict", "keys": [], "children": []}
@@ -2540,7 +2543,7 @@ fn a_decoder_inputs_root_captures_with_the_exported_host_inputs() {
             serde_json::json!(["input_row_offsets_len"]),
             "gpu:0",
         ),
-        layout("int64", serde_json::json!([1]), "cpu:0"),
+        layout("int32", serde_json::json!(["logit_rows"]), "cpu:0"),
     ];
     let tree = engine_batch::tree::input_tree(&structure, &layouts)
         .expect("the input tree")
@@ -2553,14 +2556,11 @@ fn a_decoder_inputs_root_captures_with_the_exported_host_inputs() {
         capture_refusal(&engine, engine.speculative.as_ref(), &plan),
         None
     );
-    engine
-        .capture
-        .host_inputs
-        .remove("ragged_batch.return_n_logits");
+    engine.capture.host_inputs.remove("ragged_batch.logit_rows");
     let why = capture_refusal(&engine, engine.speculative.as_ref(), &plan)
         .expect("an unrecorded host input");
     assert!(
-        why.contains("return_n_logits (ragged_batch.return_n_logits)"),
+        why.contains("logit_rows (ragged_batch.logit_rows)"),
         "{why}"
     );
 }
@@ -2819,7 +2819,7 @@ fn lookback_plan(source: bool) -> DecoderPlan {
             {"name": "batch", "kind": "ragged_batch", "children": [
                 {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
                 {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-                {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+                {"name": "return_n_logits", "dtype": "int64", "shape": ["return_n_logits"], "device": "cpu:0"}
             ]},
             {"name": "spec", "kind": "spec_decode", "children": spec_leaves()},
             {"name": "context", "kind": "batch_context", "children": context}
@@ -2867,7 +2867,7 @@ fn plain_overlap_refuses_int32_tokens() {
                 {"name": "batch", "kind": "ragged_batch", "children": [
                     {"name": "tokens", "dtype": dtype, "shape": ["total_seq_len"], "device": "gpu:0"},
                     {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-                    {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+                    {"name": "logit_rows", "dtype": "int32", "shape": ["logit_rows"], "device": "cpu:0"}
                 ]}
             ]),
             None,
@@ -2891,7 +2891,7 @@ fn spec_overlap_refuses_int32_ids() {
                 {"name": "batch", "kind": "ragged_batch", "children": [
                     {"name": "tokens", "dtype": tokens, "shape": ["total_seq_len"], "device": "gpu:0"},
                     {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-                    {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+                    {"name": "return_n_logits", "dtype": "int64", "shape": ["return_n_logits"], "device": "cpu:0"}
                 ]},
                 {"name": "spec", "kind": "spec_decode", "children": leaves}
             ]),
@@ -2980,15 +2980,15 @@ fn step_limits_refuse_overlap() {
     for capture in [false, true] {
         for overlap in [false, true] {
             let settings = asked(capture, overlap);
-            assert_eq!(refusal(&free.engine_config, &settings, false), None);
+            assert_eq!(refusal(&free.engine_config, &settings, false, None), None);
         }
     }
     let engine = &limited.engine_config;
-    assert_eq!(refusal(engine, &asked(false, false), false), None);
+    assert_eq!(refusal(engine, &asked(false, false), false, None), None);
     // Graphs under step limits decode eagerly, so asking for capture is
     // not a refusal.
-    assert_eq!(refusal(engine, &asked(true, false), false), None);
-    let overlap = refusal(engine, &asked(false, true), false).expect("overlap is refused");
+    assert_eq!(refusal(engine, &asked(true, false), false, None), None);
+    let overlap = refusal(engine, &asked(false, true), false, None).expect("overlap is refused");
     assert!(overlap.contains("overlap"), "{overlap}");
 }
 
@@ -3321,7 +3321,7 @@ fn hisparse_plan(hot_widths: &[i64]) -> DecoderPlan {
         {"name": "batch", "kind": "ragged_batch", "children": [
             {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
             {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-            {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"},
+            {"name": "logit_rows", "dtype": "int32", "shape": ["logit_rows"], "device": "cpu:0"},
         ]},
         {"name": "hisparse", "kind": "hisparse", "children": [
             {"name": "host_table", "children": lut_tables},
@@ -3334,12 +3334,13 @@ fn hisparse_plan(hot_widths: &[i64]) -> DecoderPlan {
     let dims = [
         ("total_seq_len", 64),
         ("rows", 8),
+        ("logit_rows", 16),
         ("pages", 16),
         ("hisparse_mirror_bytes", 64),
     ]
     .map(|(name, size)| (name.to_owned(), size))
     .into();
-    DecoderPlan::new(
+    DecoderPlan::gathering(
         &tree,
         None,
         &dims,
@@ -3348,6 +3349,7 @@ fn hisparse_plan(hot_widths: &[i64]) -> DecoderPlan {
             n_devices: hot_widths.len(),
             compute: engine_batch::Compute::Gpus,
         },
+        Some(LogitRows::Last),
     )
     .expect("the plan")
 }
@@ -3375,7 +3377,7 @@ fn hisparse_hot_pages_come_from_the_hot_table() {
             serde_json::json!([{"name": "batch", "kind": "ragged_batch", "children": [
                 {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
                 {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-                {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"},
+                {"name": "logit_rows", "dtype": "int32", "shape": ["logit_rows"], "device": "cpu:0"},
             ]}]),
             None,
         ),
@@ -3383,4 +3385,72 @@ fn hisparse_hot_pages_come_from_the_hot_table() {
     )
     .expect_err("a mirror without tables");
     assert!(untabled.contains("takes no HiSparse tables"), "{untabled}");
+}
+
+/// A binomial-only flag is refused unless the artifact records the binomial
+/// profile, as `--watermark-thinking-enabled` is without any profile: either
+/// would otherwise boot and serve every request unmarked.
+#[test]
+fn binomial_flags_need_the_binomial_profile() {
+    use engine_batch::{Binding, Device, Dim, Field, Kind, Slot};
+    use engine_core::watermark::{
+        WatermarkProfileId,
+        binomial::{CAPACITY_DIM, Dims, Mode, Settings},
+    };
+
+    let config = |mode, delta, thinking_enabled| WatermarkConfig {
+        thinking_enabled,
+        binomial: Settings::new(mode, delta, !thinking_enabled).unwrap(),
+    };
+    // A binomial layout: per-step words and the carried state, one replica.
+    let width = i64::try_from(
+        Dims {
+            window: 4,
+            capacity: 4096,
+        }
+        .slot_words(),
+    )
+    .unwrap();
+    let mut slots: Vec<Slot> = [("binomial_words", "uint64"), ("state", "int32")]
+        .into_iter()
+        .map(|(name, dtype)| Slot {
+            path: format!("watermark.{name}.0"),
+            group: "watermark".into(),
+            group_path: "watermark".into(),
+            kind: Kind::Watermark,
+            field: Field::WatermarkInput,
+            name: name.into(),
+            index: vec![0],
+            device: Device::Gpu(0),
+            dtype: dtype.into(),
+            binding: Binding::Persistent,
+            max_shape: None,
+        })
+        .collect();
+    let shapes = vec![
+        vec![Dim::Symbolic("rows".into()), Dim::Static(8)],
+        vec![Dim::Symbolic("rows".into()), Dim::Static(width)],
+    ];
+    let dims = [("rows".to_owned(), 4), (CAPACITY_DIM.to_owned(), 4096)].into();
+    let binomial = WatermarkLayout::from_inputs(
+        &mut slots,
+        &shapes,
+        &dims,
+        1,
+        1,
+        Some(WatermarkProfileId::Binomial),
+    )
+    .unwrap()
+    .unwrap();
+
+    let defaults = config(Mode::PerRequest, 0.0, false);
+    assert!(check_watermark_flags(&defaults, None).is_ok());
+    let enforced = config(Mode::EnforceAll, 2.0, true);
+    assert!(check_watermark_flags(&enforced, Some(&binomial)).is_ok());
+    let why = check_watermark_flags(&config(Mode::EnforceAll, 2.0, false), None).unwrap_err();
+    assert!(why.contains("--watermark-mode"), "{why}");
+    let why = check_watermark_flags(&config(Mode::PerRequest, 0.5, false), None).unwrap_err();
+    assert!(why.contains("--watermark-delta"), "{why}");
+    let why = check_watermark_flags(&config(Mode::PerRequest, 0.0, true), None).unwrap_err();
+    assert!(why.contains("--watermark-thinking-enabled"), "{why}");
 }

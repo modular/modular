@@ -351,10 +351,10 @@ struct AttentionRDNA[
     var softmax: Self.SoftmaxType
 
     var k_smem_ptr: MutPointer[
-        Scalar[Self.k_t.dtype], MutUntrackedOrigin, address_space=.shared
+        Scalar[Self.k_t.dtype], MutUnsafeUntrackedOrigin, address_space=.shared
     ]
     var v_smem_ptr: MutPointer[
-        Scalar[Self.v_t.dtype], MutUntrackedOrigin, address_space=.shared
+        Scalar[Self.v_t.dtype], MutUnsafeUntrackedOrigin, address_space=.shared
     ]
 
     var q_buffer: Self.QRegisterBufferType

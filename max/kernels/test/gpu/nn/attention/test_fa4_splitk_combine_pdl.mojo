@@ -392,7 +392,7 @@ def _launch_matmul[
     else:
         var d = TileTensor(c_ptr, row_major((num_rows, Idx[MM_N])))
         var null_c_ptr: Optional[
-            MutPointer[Scalar[dtype], MutUntrackedOrigin]
+            MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin]
         ] = None
         var c_shape_only = TileTensor(
             null_c_ptr._unsafe_nullable(), row_major((num_rows, Idx[MM_N]))

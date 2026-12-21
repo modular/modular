@@ -34,6 +34,7 @@ from max.nn.legacy.comm.allreduce import Allreduce
 from max.nn.legacy.graph_groups import HiddenStates
 from max.nn.legacy.layer import LayerList, Module, Shardable
 from max.nn.legacy.linear import MLP, ColumnParallelLinear, Linear
+from max.nn.legacy.outputs import ReturnHiddenStates
 from max.nn.legacy.rotary_embedding import (
     Llama3RotaryEmbedding,
     RotaryEmbedding,
@@ -44,7 +45,6 @@ from max.nn.legacy.transformer.distributed_transformer import (
     forward_sharded_layers,
 )
 from max.nn.legacy.transformer.transformer import extract_hs
-from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.architectures.gemma4.layers.rms_norm import Gemma4RMSNorm
 from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
     ProportionalRotaryEmbedding,

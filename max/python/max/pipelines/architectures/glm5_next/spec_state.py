@@ -60,7 +60,6 @@ from max.pipelines.speculative.gated_delta_rollback import (
     fold_lengths,
     replica_accept_inputs,
 )
-from max.pipelines.speculative.ragged_token_merger import shape_to_scalar
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh
 from max.tensor.sharding.action import PerShard
@@ -76,7 +75,12 @@ from .glm5_next import (
 )
 from .layers.indexer import PooledIndexer, TailDeferral
 from .layers.indexer_inputs import KpoolTailReplayInputs
-from .layers.kda import KdaVerify, KimiDeltaAttention, verify_width_operand
+from .layers.kda import (
+    KdaVerify,
+    KimiDeltaAttention,
+    carries_prompt_row,
+    verify_width_operand,
+)
 from .layers.kda_replay import KdaReplayInputs
 from .layers.sparse_mla import Glm5NextSparseMLA
 from .state_cache import (
@@ -338,6 +342,7 @@ class Glm5NextSpecState:
         state: _StateInputs,
         num_draft_tokens: Dim,
         row_offsets: Tensor,
+        total_tokens: Sequence[Dim],
         mixed_step_split: Tensor | None = None,
     ) -> Iterator[None]:
         """Binds the target's state capture for the verify inside.
@@ -351,6 +356,10 @@ class Glm5NextSpecState:
             row_offsets: The verified window's offsets on the target's
                 mesh: the whole batch's on every device, or each replica's
                 own under data parallelism.
+            total_tokens: The window's token count on each device, which
+                decides with ``row_offsets`` whether the verify carries a
+                prompt row. Every KDA layer reads the one predicate: built
+                per layer, it would be host work on every prefill step.
             mixed_step_split: The step's host split record on the target's
                 mesh, which names a mixed verify's prompt rows; ``None`` for
                 none.
@@ -366,6 +375,14 @@ class Glm5NextSpecState:
             )
         self._start_verify(num_draft_tokens)
         assert self.verify_width is not None
+        prompt_row = [
+            carries_prompt_row(
+                self.verify_width.shape[0], total, offsets.shape[0] - 1
+            )
+            for total, offsets in zip(
+                total_tokens, row_offsets.local_shards, strict=True
+            )
+        ]
         ring_pool, ring_rows = state_leaf(
             list(state), VERIFY_RING_LEAF_ID, self.rows, head_sharded=True
         )
@@ -376,6 +393,7 @@ class Glm5NextSpecState:
             ring_rows=cast_per_device(ring_rows, DType.int32),
             verify_width=self.verify_width,
             captures=self.kda_captures,
+            carries_prompt_row=prompt_row,
             mixed_step_split=mixed_step_split,
         )
         tail = TailDeferral(
@@ -446,8 +464,10 @@ class Glm5NextSpecState:
         merged_offsets: TensorValue,
         merged_offsets_per_dev: Sequence[TensorValue],
         num_accepted: TensorValue,
+        num_draft_tokens: Sequence[TensorValue],
         device: DeviceRef,
         data_parallel_splits: TensorValue | None = None,
+        merged_drafts: TensorValue | None = None,
     ) -> None:
         """Lands the target's state leaves on the accepted prefix.
 
@@ -459,21 +479,34 @@ class Glm5NextSpecState:
             merged_offsets: Ragged offsets over the verified window.
             merged_offsets_per_dev: ``merged_offsets`` on each device.
             num_accepted: ``[batch]`` accepted draft tokens per request.
+            num_draft_tokens: The verify's draft width as a scalar: one on
+                ``device``, or one per device under data parallelism.
             device: The device the batch-wide tensors live on.
             data_parallel_splits: The first request of each replica, then the
                 batch size, on the host; given under data parallelism, where
                 each device rolls back only its own replica's requests.
+            merged_drafts: ``[batch]`` drafts each row merged, on
+                ``device``; ``None`` when every row merged the full width.
         """
         assert self.verify_width is not None, "roll_forward before capturing"
         assert self.num_draft_tokens is not None
         assert all(map(has_verify_ring, state)), "the cache declares no ring"
         if data_parallel_splits is None:
             fold_accepted, row_offsets = self._plan_batch(
-                merged_offsets, merged_offsets_per_dev, num_accepted, device
+                merged_offsets,
+                merged_offsets_per_dev,
+                num_accepted,
+                num_draft_tokens[0],
+                device,
+                merged_drafts,
             )
         else:
             fold_accepted, row_offsets = self._plan_replicas(
-                merged_offsets_per_dev, num_accepted, data_parallel_splits
+                merged_offsets_per_dev,
+                num_accepted,
+                num_draft_tokens,
+                data_parallel_splits,
+                merged_drafts,
             )
         rows = self.rows
         conv_pool, conv_rows = state_leaf(
@@ -505,7 +538,9 @@ class Glm5NextSpecState:
         merged_offsets: TensorValue,
         merged_offsets_per_dev: Sequence[TensorValue],
         num_accepted: TensorValue,
+        num_draft_tokens: TensorValue,
         device: DeviceRef,
+        merged_drafts: TensorValue | None,
     ) -> tuple[Tensor, Tensor]:
         """Plans the rollback of the whole batch, which every device holds.
 
@@ -513,8 +548,6 @@ class Glm5NextSpecState:
             The records to fold, on ``device``, and the verify's offsets on
             the mesh; it keeps the tail-seed plan for the draft's ring too.
         """
-        assert self.num_draft_tokens is not None
-        num_draft_tokens = shape_to_scalar(self.num_draft_tokens, device)
         # The tail seeds gather from the verify's per-token tensors, which
         # hold a mixed verify's prompt rows whole.
         row_indices, replay_offsets = accepted_row_plan(
@@ -523,6 +556,7 @@ class Glm5NextSpecState:
             num_draft_tokens,
             self.kda_captures[0][0].qkv.shape[0],
             device,
+            merged_drafts,
         )
         has_drafts = (num_draft_tokens > 0).cast(replay_offsets.dtype)
         self._plan = (
@@ -537,7 +571,12 @@ class Glm5NextSpecState:
         replicated = DeviceMapping.replicated(self.mesh)
         return (
             Tensor.from_graph_value(
-                fold_lengths(merged_offsets, num_accepted, num_draft_tokens)
+                fold_lengths(
+                    merged_offsets,
+                    num_accepted,
+                    num_draft_tokens,
+                    merged_drafts,
+                )
             ),
             Tensor.from_shard_values(merged_offsets_per_dev, replicated),
         )
@@ -546,7 +585,9 @@ class Glm5NextSpecState:
         self,
         merged_offsets_per_dev: Sequence[TensorValue],
         num_accepted: TensorValue,
+        num_draft_tokens_per_dev: Sequence[TensorValue],
         data_parallel_splits: TensorValue,
+        merged_drafts: TensorValue | None,
     ) -> tuple[Tensor, Tensor]:
         """Plans each data-parallel replica's rollback on its own device.
 
@@ -557,18 +598,28 @@ class Glm5NextSpecState:
             Each replica's records to fold and its verify offsets, one shard
             per device; it keeps the tail-seed plan for the draft's ring too.
         """
-        assert self.num_draft_tokens is not None
         # Broadcast, not copied device to device: a peer copy merges the
         # devices' capture sequences under device graph capture.
         accepted_per_dev = replicate(
             Tensor.from_graph_value(num_accepted), self.mesh
         ).local_shards
+        drafts_per_dev = (
+            None
+            if merged_drafts is None
+            else [
+                TensorValue(shard)
+                for shard in replicate(
+                    Tensor.from_graph_value(merged_drafts), self.mesh
+                ).local_shards
+            ]
+        )
         replicas = replica_accept_inputs(
             merged_offsets_per_dev,
             [TensorValue(shard) for shard in accepted_per_dev],
-            self.num_draft_tokens,
+            num_draft_tokens_per_dev,
             data_parallel_splits,
             prefix="glm5_next_rollback",
+            merged_drafts_per_dev=drafts_per_dev,
         )
         fold_accepted, row_offsets, seed_rows, seed_offsets = [], [], [], []
         for replica, captures in zip(replicas, self.kda_captures, strict=True):
@@ -578,6 +629,7 @@ class Glm5NextSpecState:
                 replica.num_draft_tokens,
                 captures[0].qkv.shape[0],
                 replica.device,
+                replica.merged_drafts,
                 batch_dim=replica.batch_dim,
             )
             has_drafts = (replica.num_draft_tokens > 0).cast(
@@ -588,6 +640,7 @@ class Glm5NextSpecState:
                     replica.merged_offsets,
                     replica.num_accepted,
                     replica.num_draft_tokens,
+                    replica.merged_drafts,
                     batch_dim=replica.batch_dim,
                 )
             )

@@ -346,12 +346,21 @@ struct RawDriver(Movable):
     # ===-------------------------------------------------------------------===#
 
     def create_queue(
-        self, context: ContextHandle
+        self, context: ContextHandle, *, priority_hint: Int32 = 0
     ) raises HALError -> QueueHandle:
         var queue = MaybeUninit[QueueHandle]()
-        var status = self._raw.base.queue_create.get()(
-            context, OutParam[QueueHandle](to=queue)
-        )
+        var status = STATUS_SUCCESS
+        var created_with_priority = False
+        if priority_hint != 0:
+            if case .some(group) = self._raw.queue_priority:
+                status = group.queue_create_with_priority.get()(
+                    context, priority_hint, OutParam[QueueHandle](to=queue)
+                )
+                created_with_priority = True
+        if not created_with_priority:
+            status = self._raw.base.queue_create.get()(
+                context, OutParam[QueueHandle](to=queue)
+            )
         if status != STATUS_SUCCESS:
             var err = self.get_status_message(status)
             raise HALError(
@@ -359,6 +368,28 @@ struct RawDriver(Movable):
                 message=String(t"failed to create queue: {err.message}"),
             )
         return queue.unsafe_assume_init()
+
+    def context_queue_priority_range(
+        self, context: ContextHandle
+    ) raises HALError -> Tuple[Int32, Int32]:
+        if case .some(group) = self._raw.queue_priority:
+            var least = MaybeUninit[Int32]()
+            var greatest = MaybeUninit[Int32]()
+            var status = group.context_queue_priority_range.get()(
+                context,
+                OutParam[Int32](to=least),
+                OutParam[Int32](to=greatest),
+            )
+            if status != STATUS_SUCCESS:
+                var err = self.get_status_message(status)
+                raise HALError(
+                    err.status,
+                    message=String(
+                        t"failed to query queue priority range: {err.message}"
+                    ),
+                )
+            return (least.unsafe_assume_init(), greatest.unsafe_assume_init())
+        return (Int32(0), Int32(0))
 
     def destroy_queue[
         ctx_origin: Origin, //
@@ -1172,11 +1203,11 @@ struct RawDriver(Movable):
 
     def api_name(self) raises HALError -> String:
         """Retrieves the plugin-reported API name (e.g. "CUDA", "Metal")."""
-        var value = MaybeUninit[OpaquePointer[ImmUntrackedOrigin]]()
+        var value = MaybeUninit[OpaquePointer[ImmUnsafeUntrackedOrigin]]()
         var status = self._raw.base.property.get()(
             self._driver_handle,
             "api".as_c_string_span(),
-            OutParam[OpaquePointer[ImmUntrackedOrigin]](to=value),
+            OutParam[OpaquePointer[ImmUnsafeUntrackedOrigin]](to=value),
         )
         if status != STATUS_SUCCESS:
             var err = self.get_status_message(status)

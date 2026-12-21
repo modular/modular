@@ -30,12 +30,16 @@ from max.nn.common_layers.quant_linear import (
     tensor_parallel_mlp,
 )
 from max.nn.kv_cache import KVCacheInputsPerDevice, KVCacheParams
-from max.nn.outputs import ReturnLogits
 from max.nn.sequential import ModuleList
-from max.pipelines.lib import ModuleV3Outputs
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
+)
 from max.pipelines.lib.role_contracts import (
-    DecoderInputs,
-    DecoderOutputs,
+    RowDecoderInputs,
     VisionInputs,
 )
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
@@ -122,7 +126,7 @@ class Qwen3VLDecoderLayer(Module[..., Tensor]):
         return h + self.mlp(self.post_attention_layernorm(h)).to(h.mapping)
 
 
-class Qwen3VLTextModel(Module[..., ModuleV3Outputs]):
+class Qwen3VLTextModel(Module[..., TailOutputs]):
     """The embedding, the layer stack, the final norm and the head.
 
     The first layers' outputs also take the deepstack image rows the tower
@@ -155,45 +159,28 @@ class Qwen3VLTextModel(Module[..., ModuleV3Outputs]):
             )
 
     def head(self, x: Tensor) -> Tensor:
-        """Returns the head's logits of ``x``, gathered on the first device."""
+        """Returns the head's logits of ``x``, gathered over the vocabulary."""
         if self.lm_head is None:
             logits = x @ self.embed_tokens.weight.T
         else:
             logits = self.lm_head(x)
-        return F.allgather(logits, tensor_axis=-1).local_shards[0]
-
-    def logits(self, h: Tensor) -> Tensor:
-        """Returns float32 logits of the normed ``h``, on the first device."""
-        return self.head(self.norm(h)).cast(DType.float32)
-
-    @staticmethod
-    def window_rows(input_row_offsets: Tensor, count: Tensor) -> Tensor:
-        """Returns the rows of each sequence's last ``count`` tokens."""
-        distance = F.range(
-            count,
-            0,
-            -1,
-            out_dim="return_n_logits_range",
-            dtype=DType.int64,
-            device=input_row_offsets.mesh,
-        )
-        return (input_row_offsets[1:].unsqueeze(-1) - distance).reshape([-1])
+        return F.allgather(logits, tensor_axis=-1)
 
     def forward(
         self,
         tokens: Tensor,
         input_row_offsets: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         kv_collection: PagedCacheValues,
         vision: VisionInputs[Tensor],
         position_ids: Tensor,
-    ) -> ModuleV3Outputs:
-        """Runs the decoder and returns the logits it was built to.
+    ) -> TailOutputs:
+        """Runs the decoder and returns the logits of the host's rows.
 
         Args:
             tokens: The ragged token ids, replicated on the mesh.
             input_row_offsets: The ragged row offsets, replicated.
-            return_n_logits: How many logits per sequence, on the host.
+            logit_rows: The rows of the batch's hidden states to project.
             kv_collection: The decoder's cache.
             vision: The image rows, each its merged embedding then its
                 deepstack embeddings, and their token positions.
@@ -231,30 +218,19 @@ class Qwen3VLTextModel(Module[..., ModuleV3Outputs]):
                 )
                 h = h + F_merge_multimodal_embeddings(zeros, deepstack, indices)
 
-        last = self.logits(F.gather(h, input_row_offsets[1:] - 1, axis=0))
-        logits: Tensor | None = None
-        offsets: Tensor | None = None
-        if config.return_logits == ReturnLogits.ALL:
-            logits = self.logits(h)
-            offsets = input_row_offsets.local_shards[0]
-        elif config.return_logits == ReturnLogits.VARIABLE:
-            count = return_n_logits[0]
-            window = self.window_rows(input_row_offsets, count)
-            logits = self.logits(F.gather(h, window, axis=0))
-            offsets = F.range(
-                0,
-                window.shape[0] + count,
-                count,
-                out_dim="logit_offsets",
-                dtype=DType.int64,
-                device=tokens.local_shards[0].device,
-            )
-        return ModuleV3Outputs(
-            next_token_logits=last, logits=logits, logit_offsets=offsets
+        return unified_tail(
+            h,
+            logit_rows,
+            TapRecorder(()),
+            LogitsHead(
+                norm=self.norm,
+                project=self.head,
+            ),
+            input_row_offsets=input_row_offsets,
         )
 
 
-class Qwen3VLDecoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
+class Qwen3VLDecoder(Module[[RowDecoderInputs[Tensor]], TailOutputs]):
     """The registered Qwen3-VL decoder.
 
     It takes the image rows the ``VISION`` module encodes and each token's
@@ -267,6 +243,7 @@ class Qwen3VLDecoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
     input_layout = (
         "tokens",
         "return_n_logits",
+        "logit_rows",
         "input_row_offsets",
         "vision",
         "token_positions",
@@ -292,12 +269,13 @@ class Qwen3VLDecoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
             DType.int64, [3, "total_seq_len"], device=DeviceRef.CPU()
         )
 
-    def forward(self, inputs: DecoderInputs[Tensor]) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs[Tensor]) -> TailOutputs:
         """Runs the decoder over the batch."""
         assert inputs.vision is not None
         assert inputs.token_positions is not None
         mesh = self.model.norm.weight.mesh
         tokens = _replicate(inputs.tokens, mesh)
+        input_row_offsets = _replicate(inputs.input_row_offsets, mesh)
         kv_collection = PagedCacheValues.from_upstream(
             tree.leaves(
                 self.kv_params.unflatten_kv_inputs(
@@ -309,8 +287,8 @@ class Qwen3VLDecoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
         )
         return self.model(
             tokens,
-            _replicate(inputs.input_row_offsets, mesh),
-            inputs.return_n_logits,
+            input_row_offsets,
+            inputs.logit_rows,
             kv_collection,
             inputs.vision,
             inputs.token_positions,

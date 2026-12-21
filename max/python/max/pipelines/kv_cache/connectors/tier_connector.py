@@ -376,6 +376,7 @@ class _Unit(NamedTuple):
     device_id: int
     data_ptr: int
     bytes: int
+    buffer_bytes: int
 
 
 class _Leaf(NamedTuple):
@@ -395,6 +396,9 @@ class _Leaf(NamedTuple):
                     # Per-block stride, not the buffer's full size -- every
                     # shard shares one page width (`KVCacheMemory` requires it).
                     bytes=mem.bytes_per_page,
+                    # The whole shard, so the copy engine never asks the
+                    # driver for the extent of a VMM-backed allocation.
+                    buffer_bytes=mem.total_num_pages * mem.bytes_per_page,
                 )
                 for b in mem.buffers
             ],

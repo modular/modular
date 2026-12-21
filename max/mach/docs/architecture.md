@@ -399,10 +399,10 @@ Feature-specific docs own the detailed contracts. At this level:
   window. See [block diffusion](design/block-diffusion-serving.md).
 - CUDA graph capture/replay reduces per-step launch overhead and is managed by
   the artifact executor's capture runner ([graph capture](graph-capture.md)).
-  A capture key is the KV tree's attention key at the shape: a depth-64 MHA
-  group whose artifact cache record carries its query head count keys the
-  dense split by it (`MhaLeaf::resolve_attn_key`), so a replay keeps the same
-  split as eager execution. Device-resident MLA metadata uses its schema's
+  A capture key is the KV tree's attention key at the shape, which the
+  attention kernels resolve (see
+  [attention dispatch](kv-cache.md#attention-dispatch)). Device-resident MLA
+  metadata uses its schema's
   record — `[batch, q_max_seq_len, num_partitions]`, then the mixed-step
   decode view where the export declares it — and separate host partition
   scalars, one count per view.

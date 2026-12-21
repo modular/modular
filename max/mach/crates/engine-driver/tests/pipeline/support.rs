@@ -229,9 +229,10 @@ struct BatchGeometry {
     microbatch_rows: usize,
     /// The seated cap (the pool's `max_batch_size`).
     seats: usize,
-    /// The agreed huge pages `M`; each huge page holds one little page of each
-    /// leaf (ratio 1), so `M` bounds every leaf's pages together.
+    /// Usable huge pages beyond the one pinned for each leaf.
     huge_pages: u32,
+    second_full_ratio: u32,
+    max_context: u32,
     admission_queue: usize,
     /// `--pp-active-seats`; zero uses the compiled seat count.
     active_seats: usize,
@@ -290,6 +291,8 @@ impl Default for BatchGeometry {
             microbatch_rows: 1,
             seats: 4,
             huge_pages: 64,
+            second_full_ratio: 1,
+            max_context: 128,
             admission_queue: 0,
             active_seats: 0,
             max_load_delay: None,
@@ -428,7 +431,7 @@ fn agreed_plan(geometry: &BatchGeometry) -> engine_kv::pool::Plan {
             ProposalLeaf {
                 name: "g1.full".into(),
                 window_tokens: None,
-                ratio: 1,
+                ratio: geometry.second_full_ratio,
                 replayed_window: false,
                 private_pages: false,
                 rows: ProposalRows::Paged,
@@ -467,7 +470,7 @@ fn agreed_plan(geometry: &BatchGeometry) -> engine_kv::pool::Plan {
         &proposals,
         &PoolShape {
             page_size: 16,
-            max_seq_len: 128,
+            max_seq_len: geometry.max_context,
             max_batch_size: u32::try_from(geometry.seats).unwrap(),
             prefix_caching: geometry.prefix_caching,
         },
@@ -705,7 +708,7 @@ impl Harness {
                     stages: geometry.stages as usize,
                     max_rows: geometry.max_rows,
                     max_tokens: geometry.max_tokens,
-                    max_context: 128,
+                    max_context: geometry.max_context as usize,
                     page_size: 16,
                     // Gemma 4's window and full leaves, or GLM's latent,
                     // indexer keys and indexer scales, which a self-drafting

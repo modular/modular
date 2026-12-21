@@ -13,9 +13,10 @@
 //! Bring-up of a pipeline replica that spans several hosts.
 //!
 //! Node 0, the leader, runs stage 0 and the coordinator. Every other node, a
-//! follower, runs a contiguous run of later stages, one per local GPU, after
-//! the stages of every lower rank. Each follower keeps one TCP connection to
-//! the leader for the life of the replica, carrying newline-delimited JSON:
+//! follower, runs a contiguous run of later stages, each on its own group of
+//! the node's GPUs, after the stages of every lower rank. Each follower keeps
+//! one TCP connection to the leader for the life of the replica, carrying
+//! newline-delimited JSON:
 //!
 //! 1. The follower joins with its rank, the node count, the pipeline
 //!    artifact's digest and its stage count.
@@ -23,7 +24,8 @@
 //!    and the stage bootstrap all stages share.
 //! 3. Each follower forwards its stages' KV plan proposals; the leader sends
 //!    back the agreed plan.
-//! 4. Each follower forwards its stages' worker endpoints and device UUIDs.
+//! 4. Each follower forwards its stages' worker endpoints and each stage's
+//!    device UUIDs.
 //!    The coordinator then dials those workers over gRPC, as it dials local
 //!    ones.
 //! 5. The leader ends the replica with `Shutdown` once the coordinator has
@@ -54,7 +56,7 @@ use tokio::{
 
 /// The rendezvous wire version. A follower that speaks another one is refused
 /// at its join.
-pub const RENDEZVOUS_PROTOCOL: u32 = 2;
+pub const RENDEZVOUS_PROTOCOL: u32 = 3;
 
 /// A bootstrap carries one NCCL ID per stage boundary, so it stays small; the
 /// bound only stops a peer that never sends a newline.
@@ -95,7 +97,7 @@ pub struct NodeInfo {
     /// The hex identity digest of the pipeline artifact the node loaded: every
     /// node serves the same artifact, wherever its copy lives.
     pub artifact_digest: String,
-    /// Stages the node runs: one per local GPU.
+    /// Stages the node runs: one per group of local GPUs a stage runs on.
     pub stages: u32,
 }
 
@@ -125,7 +127,7 @@ enum Message {
     Ready {
         stage: u32,
         endpoint: String,
-        device_uuid: String,
+        device_uuids: Vec<String>,
     },
     Failed {
         reason: String,
@@ -155,8 +157,8 @@ pub fn assign_stages(
     }
     if start != num_stages {
         return Err(format!(
-            "the nodes' GPUs {stages_per_node:?} give {start} stages, but the pipeline has \
-             {num_stages}: give each node one GPU per stage it runs"
+            "the nodes run {stages_per_node:?} stages, {start} in all, but the pipeline has \
+             {num_stages}: give each node a stage's GPUs for every stage it runs"
         ));
     }
     Ok(ranges)
@@ -279,7 +281,7 @@ pub enum FollowerEvent {
     Ready {
         stage: usize,
         endpoint: String,
-        device_uuid: String,
+        device_uuids: Vec<String>,
     },
     /// The follower reported a failure, closed its connection, fell silent or
     /// broke the protocol. The replica cannot continue.
@@ -555,12 +557,12 @@ async fn read_follower(
             Ok(Some(Message::Ready {
                 stage,
                 endpoint,
-                device_uuid,
+                device_uuids,
             })) => match owned_stage(stage, &stages) {
                 Ok(stage) => FollowerEvent::Ready {
                     stage,
                     endpoint,
-                    device_uuid,
+                    device_uuids,
                 },
                 Err(reason) => lost(reason),
             },
@@ -705,7 +707,7 @@ impl Leader {
         .await
     }
 
-    /// Forwards a stage's worker endpoint and device UUID.
+    /// Forwards a stage's worker endpoint and device UUIDs.
     ///
     /// # Errors
     /// The connection is gone.
@@ -713,12 +715,12 @@ impl Leader {
         &self,
         stage: usize,
         endpoint: String,
-        device_uuid: String,
+        device_uuids: Vec<String>,
     ) -> Result<(), String> {
         self.send(Message::Ready {
             stage: u32::try_from(stage).map_err(|e| e.to_string())?,
             endpoint,
-            device_uuid,
+            device_uuids,
         })
         .await
     }
@@ -800,7 +802,7 @@ mod tests {
         assert_eq!(assign_stages(&[2, 3, 3], 8), Ok(vec![0..2, 2..5, 5..8]));
         let short = assign_stages(&[8, 7], 16).unwrap_err();
         assert!(
-            short.contains("15 stages") && short.contains("16"),
+            short.contains("15 in all") && short.contains("16"),
             "{short}"
         );
         let empty = assign_stages(&[8, 0, 8], 16).unwrap_err();
@@ -860,6 +862,11 @@ mod tests {
                 .contains("unreadable node")
         );
         let declared = serde_json::to_value(&node).unwrap();
+        assert!(
+            joined_node(2, declared.clone())
+                .unwrap_err()
+                .contains("rendezvous protocol")
+        );
         assert_eq!(joined_node(RENDEZVOUS_PROTOCOL, declared), Ok(node));
     }
 
@@ -868,12 +875,12 @@ mod tests {
         let message = Message::Ready {
             stage: 9,
             endpoint: "http://[2600::c]:41000".into(),
-            device_uuid: "GPU-1".into(),
+            device_uuids: vec!["GPU-1".into(), "GPU-2".into()],
         };
         let text = serde_json::to_string(&message).unwrap();
         assert_eq!(
             text,
-            r#"{"ready":{"stage":9,"endpoint":"http://[2600::c]:41000","device_uuid":"GPU-1"}}"#
+            r#"{"ready":{"stage":9,"endpoint":"http://[2600::c]:41000","device_uuids":["GPU-1","GPU-2"]}}"#
         );
         assert_eq!(serde_json::from_str::<Message>(&text).unwrap(), message);
         assert_eq!(

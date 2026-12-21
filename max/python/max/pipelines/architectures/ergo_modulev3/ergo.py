@@ -30,9 +30,14 @@ from max.nn.common_layers.linear import ColumnParallelLinear
 from max.nn.common_layers.rotary_embedding import RotaryEmbedding
 from max.nn.embedding import Embedding
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
 from max.nn.sequential import ModuleList
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.output_tail import (
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
+)
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.tensor import Tensor, default_dtype
 from max.tensor.sharding import DeviceMapping
 
@@ -41,7 +46,7 @@ from .layers.transformer_block import ErgoTransformerBlock
 from .model_config import ErgoConfig
 
 
-class Ergo(Module[[DecoderInputs], DecoderOutputs]):
+class Ergo(Module[[RowDecoderInputs], TailOutputs]):
     """The Ergo decoder stack, embeddings and LM head.
 
     Attention heads, the dense MLP, the shared experts and the LM head are
@@ -57,16 +62,8 @@ class Ergo(Module[[DecoderInputs], DecoderOutputs]):
         super().__init__()
         if config.mesh is None:
             raise ValueError("Ergo needs a mesh: apply the runtime first")
-        if config.return_logits not in (
-            ReturnLogits.LAST_TOKEN,
-            ReturnLogits.ALL,
-        ):
-            raise NotImplementedError(
-                f"Ergo does not return {config.return_logits} logits."
-            )
         kv_params = config.kv_params
         assert isinstance(kv_params, MultiKVCacheParams)
-        self.return_logits = config.return_logits
         self.kv_params = kv_params
         self.mesh = config.mesh
         self.use_subgraphs = config.use_subgraphs
@@ -111,7 +108,7 @@ class Ergo(Module[[DecoderInputs], DecoderOutputs]):
             self.layers = ModuleList(layers)
         self._layer_types = list(config.layer_types)
 
-    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs) -> TailOutputs:
         """Runs the model and returns float32 logits."""
         # Each device owns a whole cache, so the cache inputs are replicated
         # over the mesh.
@@ -150,23 +147,21 @@ class Ergo(Module[[DecoderInputs], DecoderOutputs]):
                 input_row_offsets,
             )
 
-        # The logits are replicated after the vocabulary gather, and the
-        # sampler reads device 0's copy.
-        last_logits = self._logits(
-            F.gather(h, input_row_offsets[1:] - 1, axis=0)
-        ).local_shards[0]
-        if self.return_logits == ReturnLogits.ALL:
-            return DecoderOutputs(
-                next_token_logits=last_logits,
-                logits=self._logits(h).local_shards[0],
-                logit_offsets=input_row_offsets.local_shards[0],
-            )
-        return DecoderOutputs(next_token_logits=last_logits)
+        return unified_tail(
+            h,
+            inputs.logit_rows,
+            TapRecorder(()),
+            LogitsHead(norm=self._head_norm, project=self._logits),
+            input_row_offsets=input_row_offsets,
+        )
 
-    def _logits(self, h: Tensor) -> Tensor:
+    def _head_norm(self, rows: Tensor) -> Tensor:
+        """Returns ``rows`` normed, in bfloat16."""
+        return self.norm(rows).cast(DType.bfloat16)
+
+    def _logits(self, normed: Tensor) -> Tensor:
         # TODO(alycm): Return float32 logits, as the reference does, once a
         # tuned SM100 row covers this bfloat16-input, float32-output shape.
         # Until then a float32 output runs vendor BLAS, not the Mojo matmul.
-        normed = self.norm(h).cast(DType.bfloat16)
         logits = F.allgather(self.output(normed), tensor_axis=-1)
         return logits.cast(DType.float32)

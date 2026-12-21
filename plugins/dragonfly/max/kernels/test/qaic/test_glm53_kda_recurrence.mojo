@@ -20,6 +20,10 @@
 # each of 8 scattered rows of a 10-row pool (rows 4 and 9 untouched). The
 # golden is float64 on the kernel's fp32 inputs, so the error measured is the
 # kernel's fp32 arithmetic and its approximate exp.
+# `ragged` and `decode_b8` run again with `a_log`,
+# from the checkpoint `A_log` as `kda_decode` hands it over.
+# So does `ragged` at the 16 heads of TP4 and the 64 heads of TP1,
+# where each NSP holds one and four whole heads, not half of one.
 # Untouched pool rows must come back bit-exact.
 #
 # Run:
@@ -56,20 +60,31 @@ def _to_host[
     ctx.synchronize()
 
 
-def _run_case(
-    ctx: DeviceContext, golden: PythonObject, name: String
-) raises -> Bool:
+def _run_case[
+    a_log: Bool = False
+](ctx: DeviceContext, golden: PythonObject, name: String) raises -> Bool:
     var inputs: PythonObject
-    if name == "decode_b8":
-        var lengths = Python.list()
-        var slots = Python.list()
-        var rows: List[Int] = [3, 7, 1, 8, 0, 5, 2, 6]
-        for row in rows:
-            lengths.append(1)
-            slots.append(row)
-        inputs = golden.kda_recurrence_case(lengths, slots, 10, 1105)
-    else:
-        inputs = golden.kda_recurrence_named(name)
+    match name:
+        case "decode_b8":
+            var lengths = Python.list()
+            var slots = Python.list()
+            var rows: List[Int] = [3, 7, 1, 8, 0, 5, 2, 6]
+            for row in rows:
+                lengths.append(1)
+                slots.append(row)
+            inputs = golden.kda_recurrence_case(lengths, slots, 10, 1105)
+        case "ragged_h16" | "ragged_h64":
+            var heads = 16 if name == "ragged_h16" else 64
+            inputs = golden.kda_recurrence_case(
+                Python.list(1, 2, 61),
+                Python.list(2, 0, 1),
+                3,
+                1106,
+                False,
+                heads,
+            )
+        case _:
+            inputs = golden.kda_recurrence_named(name)
     var q = inputs["q"]
     var pool = inputs["pool"]
     var num_heads = Int(py=q.shape[1])
@@ -81,7 +96,8 @@ def _run_case(
     var v_d = _to_device[.float32](ctx, inputs["v"])
     var gate_d = _to_device[.float32](ctx, inputs["raw_gate"])
     var beta_d = _to_device[.float32](ctx, inputs["beta_logits"])
-    var decay_rate_d = _to_device[.float32](ctx, inputs["decay_rate"])
+    var rate_name = String("a_log") if a_log else String("decay_rate")
+    var decay_rate_d = _to_device[.float32](ctx, inputs[rate_name])
     var dt_bias_d = _to_device[.float32](ctx, inputs["dt_bias"])
     var cu_d = _to_device[.int32](ctx, inputs["cu_seqlens"])
     var pool_d = _to_device[.float32](ctx, pool)
@@ -89,7 +105,7 @@ def _run_case(
     var out_d = ctx.enqueue_create_buffer[.float32](Int(py=q.size))
     ctx.synchronize()
 
-    kda_recurrence(
+    kda_recurrence[a_log=a_log](
         q_d.unsafe_ptr().as_unsafe_any_origin(),
         k_d.unsafe_ptr().as_unsafe_any_origin(),
         v_d.unsafe_ptr().as_unsafe_any_origin(),
@@ -113,15 +129,16 @@ def _run_case(
     _to_host(ctx, out_d, out)
     _to_host(ctx, pool_d, pool_out)
 
+    var label = String(name, " a_log") if a_log else name
     var out_report = golden.rms_report(
-        String("kda_recurrence ", name, " output"),
+        String("kda_recurrence ", label, " output"),
         out,
         inputs["out_ref"],
         _REL_RMS,
         _MAX_ABS,
     )
     var pool_report = golden.rms_pool_report(
-        String("kda_recurrence ", name, " state_pool"),
+        String("kda_recurrence ", label, " state_pool"),
         pool_out,
         inputs["pool_ref"],
         pool,
@@ -142,6 +159,15 @@ def main() raises:
         var names: List[String] = ["T1", "T64", "T2048", "ragged", "decode_b8"]
         for name in names:
             if not _run_case(ctx, golden, name):
+                all_ok = False
+        var a_log_names: List[String] = [
+            "ragged",
+            "decode_b8",
+            "ragged_h16",
+            "ragged_h64",
+        ]
+        for name in a_log_names:
+            if not _run_case[a_log=True](ctx, golden, name):
                 all_ok = False
     print("kda_recurrence:", "PASS" if all_ok else "FAIL")
     if not all_ok:

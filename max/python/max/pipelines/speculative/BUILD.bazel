@@ -14,10 +14,11 @@ modular_py_library(
         exclude = ["test_*.py"],
     ),
     # lib imports the speculative package, so it cannot be a dep here without
-    # a cycle; sampleable_vocab.py imports it under TYPE_CHECKING and locally.
+    # a cycle; these imports are TYPE_CHECKING-only or function-local.
     ignore_unresolved_imports = [
         # The checker records symbol-level paths, not module roots.
         "max.pipelines.lib.PipelineConfig",
+        "max.pipelines.lib.output_tail.TailOutputs",
         "max.pipelines.lib.registry.PIPELINE_REGISTRY",
     ],
     test_docstring_examples = True,

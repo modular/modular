@@ -78,7 +78,7 @@ struct CacheBustingBuffer[dtype: DType](ImplicitlyCopyable):
         return (
             self._buf.unsafe_ptr()
             .unsafe_mut_cast[True]()
-            .unsafe_origin_cast[MutUntrackedOrigin]()
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         )
 
     @inline(.always)
@@ -90,7 +90,7 @@ struct CacheBustingBuffer[dtype: DType](ImplicitlyCopyable):
         return (
             (self._buf.unsafe_ptr().unsafe_offset(self.offset(iteration)))
             .unsafe_mut_cast[True]()
-            .unsafe_origin_cast[MutUntrackedOrigin]()
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         )
 
     @inline(.always)

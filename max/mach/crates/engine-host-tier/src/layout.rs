@@ -501,6 +501,7 @@ pub fn connector_inputs(
                             device_id: d.ordinal,
                             ptr: d.arena_base + usize_of(l.offset),
                             bytes: usize_of(l.page_bytes),
+                            len: usize_of(l.len),
                         })
                         .collect(),
                     shards: shards(l, replica),
@@ -608,7 +609,6 @@ impl HostTierStore {
                 &inputs.device_ids,
                 &inputs.device_to_stream,
                 onload_lanes,
-                &inputs.cache_ratios,
             )
             .map_err(|e| e.to_string())?,
         );
@@ -751,12 +751,13 @@ mod tests {
         assert_eq!(inputs.num_huge_blocks, 4);
         let unit = |r: usize, l: usize, d: usize| {
             let u = inputs.replicas[r][l].units[d];
-            (u.device_id, u.ptr, u.bytes)
+            (u.device_id, u.ptr, u.bytes, u.len)
         };
         // Replica-major: replica 1 is devices 2 and 3, each unit at its
-        // arena base plus the leaf's offset, one device's slice wide.
-        assert_eq!(unit(1, 1, 0), (2, 0x3000_0000 + 0x1_0000, 2048));
-        assert_eq!(unit(1, 1, 1), (3, 0x4000_0000 + 0x1_0000, 2048));
+        // arena base plus the leaf's offset, one device's slice wide, and
+        // spanning the leaf's whole unit.
+        assert_eq!(unit(1, 1, 0), (2, 0x3000_0000 + 0x1_0000, 2048, 512 * 2048));
+        assert_eq!(unit(1, 1, 1), (3, 0x4000_0000 + 0x1_0000, 2048, 512 * 2048));
         assert_eq!(inputs.replicas[0][0].shards, 2);
         // A replicated leaf still names every device (the copy engine fans
         // out to them) but its block is one copy.

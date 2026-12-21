@@ -85,6 +85,9 @@ FoldValue foldSIMDCmp(CmpPredicate cc, FoldValues operands,
   std::optional<int64_t> size =
       cast<SIMDType>(operands[0].getType()).getResolvedSize();
 
+  if (size && *size < 1)
+    return {};
+
   std::optional<KGENDType> inDType =
       cast<SIMDType>(operands[0].getType()).getResolvedDType();
   if (!inDType)
@@ -96,8 +99,7 @@ FoldValue foldSIMDCmp(CmpPredicate cc, FoldValues operands,
         {CmpPredicate::EQ, CmpPredicate::LE, CmpPredicate::GE}, cc);
     SmallVector<DTypeValue> vals(*size, {isTrue, KGENDType::kBool});
     MLIRContext *ctx = operands[0].getType().getContext();
-    return FoldValue(
-        SIMDAttr::get(vals, SIMDType::get(ctx, *size, KGENDType::kBool)));
+    return FoldValue(SIMDAttr::get(ctx, vals));
   }
 
   // Constant fold when both operands are SIMDAttr constants.
@@ -139,8 +141,7 @@ FoldValue foldSIMDCmp(CmpPredicate cc, FoldValues operands,
         SmallVector<DTypeValue> values(
             *size, DTypeValue(cc == foldTrue, KGENDType::kBool));
         MLIRContext *ctx = operands[0].getType().getContext();
-        return SIMDAttr::get(values,
-                             SIMDType::get(ctx, *size, KGENDType::kBool));
+        return SIMDAttr::get(ctx, values);
       }
       return {};
     };

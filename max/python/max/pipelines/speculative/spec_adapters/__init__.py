@@ -40,7 +40,7 @@ from max import tree
 from max.driver import Buffer, Device
 from max.graph import BufferType, TensorType, Value
 from max.nn.legacy.layer import Module
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import TapSpec
 from max.pipelines.context import TextContext
 
 from ..block_driver import BlockBatch, BlockProposer
@@ -181,7 +181,10 @@ def register_target_adapter(name: str, module: str) -> None:
     """Names the module that holds a custom target's :class:`TargetAdapter`.
 
     Spec decoding then finds the target's call under ``name``, which is an
-    architecture's name or a registered decoder's class name.
+    architecture's name or a registered decoder's class name. A registration
+    for an architecture MAX also adapts takes its place, so a package that
+    extends a built-in target, such as with a text watermark, serves it with
+    its own adapter.
 
     Args:
         name: The target's name.
@@ -192,9 +195,9 @@ def register_target_adapter(name: str, module: str) -> None:
 
 def _adapter_module(target_arch: str) -> str | None:
     """Returns the module of the target's adapter, or ``None``."""
-    if target_arch in _TARGET_ADAPTERS:
-        return _TARGET_ADAPTERS[target_arch]
-    return _REGISTERED_ADAPTERS.get(target_arch)
+    if target_arch in _REGISTERED_ADAPTERS:
+        return _REGISTERED_ADAPTERS[target_arch]
+    return _TARGET_ADAPTERS.get(target_arch)
 
 
 def _target_adapter(target_arch: str) -> TargetAdapter:
@@ -253,7 +256,7 @@ def verify_for(
     target_arch: str,
     target: Module,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
     method: str,
 ) -> VerifyFn:
@@ -263,14 +266,14 @@ def verify_for(
         target_arch: The target checkpoint's architecture name.
         target: The module the target's pipeline model built.
         target_config: The config it was built from.
-        hidden_states: The hidden states it was built to return.
+        tap: The hidden-state tap the target was built to return.
         draft_config: The config the draft was built from.
         method: The speculative method the driver builds, which selects
             the target's per-method adapter when it has one (the dfly
             verify, say, over the trunk's DSpark form).
     """
     return _adapter(target_arch, method).verify(
-        target, target_config, hidden_states, draft_config
+        target, target_config, tap, draft_config
     )
 
 
@@ -708,8 +711,23 @@ def block_proposer(
 ) -> BlockProposer[Any, Any] | None:
     """Returns the proposer of a draft that runs on its target's own state.
 
-    ``None`` for every other draft, which its method's proposer runs.
+    ``None`` for every other draft, which its method's proposer runs. The
+    route refuses the ``head`` score source unless the method wires a
+    checkpoint confidence head, so the rule lives here, not in each
+    proposer.
+
+    Raises:
+        ValueError: If the config asks for the ``head`` score source and the
+            method's drafter wires no confidence head.
     """
+    route_error = draft_score_source_route_error(
+        wired_head=wires_head_score(
+            target_arch, speculative.speculative_method or ""
+        ),
+        score_source=speculative.draft_score_source,
+    )
+    if route_error is not None:
+        raise ValueError(route_error)
     return _adapter(target_arch, speculative.speculative_method).block_proposer(
         verify, draft, draft_config, speculative
     )

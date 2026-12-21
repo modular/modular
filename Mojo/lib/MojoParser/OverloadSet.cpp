@@ -568,106 +568,6 @@ PValue OverloadSet::filterOverloadSetForParamBindings(
 
 /// Spill the operand at `operandIdx`, or the result slot for
 /// `kExprDestOperandIdx`, to memory so that it exposes an origin.
-static LogicalResult emitOperandNeedingOrigins(
-    const OperandNeedingReEmission::NeedingOrigins &needingOrigins,
-    size_t operandIdx, CallOperands &operands, IREmitter &emitter) {
-  ASTType expectedArgType = needingOrigins.expectedArgType;
-  // Handle the result slot if we have to materialize it into memory. If the
-  // destination can supply memory, for example a 'var' pattern, resolve it
-  // so that inference can use it. Otherwise make a temporary. Do not
-  // replace the destination: the call result must still go to it as an
-  // owned value.
-  if (operandIdx == OperandNeedingReEmission::kExprDestOperandIdx) {
-    if (operands.dest.getDefinedMLValueIfExists(expectedArgType, emitter))
-      return success();
-    ExprDest temporary(operands.dest.getContext());
-    operands.resultSlot = temporary.getMLValueForResult(
-        operands.getExprLoc(), expectedArgType, emitter);
-    if (!operands.resultSlot)
-      return failure();
-    return success();
-  }
-
-  // This is the implicit constructor's convention when the operand is
-  // spilled to feed a conversion rather than the call itself.
-  ArgConvention argConvention = needingOrigins.argConvention;
-
-  // If the argument is a DLValue, then we might have a getter/setter pair,
-  // but we are only going to use the getter.  In the case when the getter
-  // returns a reference, we can directly use that. Reference arguments
-  // cannot support writeback anyway.
-  //
-  // TODO: Explicit handling of DLValues shouldn't be needed here -
-  // emitMBValue (et al) already do this. The problem is that the code below
-  // isn't handling all the arg conventions correctly, notably ref and mut
-  // can bind to a mutable ref returned by getitem. We should generalize
-  // "needsRValue" to a full ArgConvention.
-  if (auto lv = operands[operandIdx].ir.getIfDLValue()) {
-    ExprDest loadDest(EC_RefBinding);
-    auto loaded = lv->emitLoad(loadDest, emitter);
-    if (!loaded)
-      return failure(); // Failed to emit the PValue/SValue to an MRValue.
-    operands.values[operandIdx].ir = loaded;
-
-    // If the getter returned a reference, then use that value, otherwise
-    // drop an RValue into a temporary and bind an immutable ref.
-    if (operands[operandIdx].ir.isMValue())
-      return success();
-  }
-
-  // Ref convention isn't supported, so if we still have something in the
-  // wrong address space, we need to emit a copy.
-  if (operands[operandIdx].ir.isMValue() &&
-      !operands[operandIdx].ir.getMValueType().isDefaultAddrSpace()) {
-    operands.values[operandIdx].ir = emitter.emitCopyFromNonDefaultAddressSpace(
-        operands[operandIdx], EC_CallArgValue);
-    if (!operands[operandIdx].ir)
-      return failure();
-  }
-
-  AnyValue newVal;
-  if (emitter.builder) {
-    // We emit this as an MBValue instead of an MRValue specifically so
-    // 'ref' arguments do not infer mutability from the temporary.
-    if (argConvention != ArgConvention::OwnedMem) {
-      newVal =
-          emitter.emitMBValue({operands[operandIdx]},
-                              ExprContext::EC_CallRefArgValue, expectedArgType);
-    } else {
-      // "var" variadic list arguments need ot turn into RValues though.
-      newVal =
-          emitter.emitMRValue({operands[operandIdx]},
-                              ExprContext::EC_CallRefArgValue, expectedArgType);
-    }
-    if (!newVal)
-      return failure(); // Failed to emit the PValue/SValue to an MBValue.
-
-  } else {
-    // In a comptime context, convert to expected type then drop in
-    // memory.
-    auto convertedArg = emitter.emitPValue(
-        operands[operandIdx], ExprContext::EC_CallRefArgValue, expectedArgType);
-    if (!convertedArg)
-      return failure(); // Failed to emit the PValue/SValue to an MRValue.
-    if (argConvention != ArgConvention::OwnedMem)
-      newVal = PMBValue::getFromPValue(convertedArg);
-    else
-      newVal = PMRValue::getFromPValue(convertedArg);
-  }
-  operands.values[operandIdx].ir = newVal;
-  return success();
-}
-
-/// This method is called when we have selected an overload candidate that
-/// matches the operand list, but some argument requires an origin and the
-/// argument doesn't have it. This could be because the argument is a computed
-/// lvalue or SRValue, but either way we need to spill it to memory to expose
-/// the origin.
-///
-/// The operands in question are listed by
-/// fitness.getOperandsNeedingReEmission(), and this method emits them and
-/// mutates the operand list so that overload resolution can be iterated and
-/// will succeed.
 static LogicalResult emitOperandsNeedingReEmission(
     const OperandsNeedingReEmissionList &operandsNeedingReEmission,
     CallOperands &operands, IREmitter &emitter) {
@@ -682,28 +582,63 @@ static LogicalResult emitOperandsNeedingReEmission(
     // If the operand is a positional argument it will be in the normal
     // operand list, otherwise it will be in the kwargs list.
     assert((operandIdx < operands.size() ||
-            operandIdx == OperandNeedingReEmission::kExprDestOperandIdx) &&
+            operandIdx == OperandNeedingReEmission::kExprDestOperandIdx ||
+            operandIdx == OperandNeedingReEmission::kDefaultIdx) &&
            "argument index incorrect");
 
     if (!operandsAlreadySpilled.insert(operandIdx).second)
       continue; // Ignore duplicates.
 
-    if (info.isLambdas()) {
-      assert(operandIdx != OperandNeedingReEmission::kExprDestOperandIdx);
-      auto ctx = info.getLambdas();
-      LambdaUValue lambdaUValue = operands[operandIdx].ir.getIfLambda();
-      operands.values[operandIdx].ir =
-          lambdaUValue.emitAsCValue(emitter, ctx.ctxSig, ctx.isThin);
-      // The lambda already reported why it could not be emitted.
-      if (!operands.values[operandIdx].ir)
+    // Handle the result slot if we have to materialize it into memory. If the
+    // destination can supply memory, for example a 'var' pattern, resolve it
+    // so that inference can use it. Otherwise make a temporary. Do not
+    // replace the destination: the call result must still go to it as an
+    // owned value.
+    if (operandIdx == OperandNeedingReEmission::kExprDestOperandIdx) {
+      ASTType expectedArgType = info.getNeedingOrigins().expectedArgType;
+      if (operands.dest.getDefinedMLValueIfExists(expectedArgType, emitter))
+        continue;
+      ExprDest temporary(operands.dest.getContext());
+      operands.resultSlot = temporary.getMLValueForResult(
+          operands.getExprLoc(), expectedArgType, emitter);
+      if (!operands.resultSlot)
         return failure();
-    } else if (info.isNeedingOrigins()) {
-      if (failed(emitOperandNeedingOrigins(info.getNeedingOrigins(), operandIdx,
-                                           operands, emitter)))
-        return failure();
-    } else {
-      llvm_unreachable("unrecognized remission kind");
+      continue;
     }
+
+    if (operandIdx == OperandNeedingReEmission::kDefaultIdx) {
+      assert(info.isNeedingOrigins() && info.defaultToEmit);
+      // The default value context allows materializing a comptime value that
+      // is not 'ImplicitlyCopyable'.
+      AnyValue newVal = info.reEmit(
+          {PValue(info.defaultToEmit->getDefaultValue()), operands.getExpr()},
+          ExprContext::EC_CallArgDefaultValue, emitter);
+      if (!newVal)
+        return failure();
+      // Pass the spilled default by keyword, so that the next inference binds
+      // the argument to it instead of to the default value.
+      //
+      // FIXME: Passing by keyword does not work for a positional-only argument.
+      // But passing the spilled default positionally is not a general fix.
+      // Consider:
+      //
+      //   def f(a: Int = 1, b: Span[Int, _] = make_list(), /): ...
+      //   f()
+      //
+      // A positional operand for `b` binds to `a`, because `a` is the first
+      // omitted positional argument.  To bind `b` positionally, `a` must also
+      // be materialized here.
+      operands.add(info.defaultToEmit->getName(), {newVal, operands.getExpr()},
+                   ArgUnpackStyle::kKeyword);
+      continue;
+    }
+
+    AnyValue newVal = info.reEmit(operands[operandIdx],
+                                  ExprContext::EC_CallRefArgValue, emitter);
+    // A lambda already reported why it could not be emitted.
+    if (!newVal)
+      return failure();
+    operands.values[operandIdx].ir = newVal;
   }
   return success();
 }

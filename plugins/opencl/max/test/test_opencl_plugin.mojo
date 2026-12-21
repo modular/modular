@@ -26,42 +26,42 @@ from max._plugin.opencl.targets import (
     INTEL_CPU,
     OpenCLTargetCollection,
     POCL_CPU,
-    _bmg_g21_target,
-    _intel_cpu_target,
-    _pocl_cpu_target,
+    INTEL_ARC_B580,
+    INTEL_CPU,
+    POCL_CPU,
 )
 
 
 def test_targets_name_opencl_plugin() raises:
     assert_equal(
-        stdlib_plugin[_bmg_g21_target._mlir_value](),
+        stdlib_plugin[INTEL_ARC_B580._mlir_value](),
         StringLiteral[OpenCLPlugin.name]().as_string_slice(),
     )
     assert_equal(
-        stdlib_plugin[_pocl_cpu_target._mlir_value](),
+        stdlib_plugin[POCL_CPU._mlir_value](),
         StringLiteral[OpenCLPlugin.name]().as_string_slice(),
     )
     assert_equal(
-        stdlib_plugin[_intel_cpu_target._mlir_value](),
+        stdlib_plugin[INTEL_CPU._mlir_value](),
         StringLiteral[OpenCLPlugin.name]().as_string_slice(),
     )
 
 
 def test_targets_select_opencl_plugin_hooks() raises:
-    comptime bmg = _bmg_g21_target
+    comptime bmg = INTEL_ARC_B580
     comptime assert bmg.stdlib_plugin == OpenCLPluginHooks[bmg]
-    comptime pocl = _pocl_cpu_target
+    comptime pocl = POCL_CPU
     comptime assert pocl.stdlib_plugin == OpenCLPluginHooks[pocl]
-    comptime intel_cpu = _intel_cpu_target
+    comptime intel_cpu = INTEL_CPU
     comptime assert intel_cpu.stdlib_plugin == OpenCLPluginHooks[intel_cpu]
 
 
 def test_targets_are_gpus() raises:
     # `.gpu` routes the stdlib's GPU primitives (ids, barriers, shared memory)
     # through this plugin's hooks.
-    comptime assert _bmg_g21_target.is_gpu()
-    comptime assert _pocl_cpu_target.is_gpu()
-    comptime assert _intel_cpu_target.is_gpu()
+    comptime assert INTEL_ARC_B580.is_gpu()
+    comptime assert POCL_CPU.is_gpu()
+    comptime assert INTEL_CPU.is_gpu()
 
 
 def test_normalize_target_arch() raises:
@@ -99,15 +99,15 @@ def _assert_resolves[name: StaticString, expected_arch: StaticString]() raises:
 def test_from_arch_resolves_names() raises:
     comptime assert (
         TargetAccelerator.FromArch["b580", TARGETS].gpu_info
-        == INTEL_ARC_B580.gpu_info
+        == INTEL_ARC_B580.gpu_info()
     )
     comptime assert (
         TargetAccelerator.FromArch["pocl-cpu", TARGETS].gpu_info
-        == POCL_CPU.gpu_info
+        == POCL_CPU.gpu_info()
     )
     comptime assert (
         TargetAccelerator.FromArch["intel-cpu", TARGETS].gpu_info
-        == INTEL_CPU.gpu_info
+        == INTEL_CPU.gpu_info()
     )
     _assert_resolves["bmg-g21", "bmg-g21"]()
     _assert_resolves["b580", "bmg-g21"]()

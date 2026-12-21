@@ -27,7 +27,7 @@ from max.driver import (
 )
 from max.dtype import DType
 from max.engine import InferenceSession
-from max.graph import Graph, TensorValue, ops
+from max.graph import DeviceRef, Graph, TensorValue, ops
 
 
 def run_graph(graph: Graph, *inputs: np.ndarray) -> list[np.ndarray]:
@@ -63,6 +63,29 @@ class FixedPicks:
             np.full(int(logits.shape[0]), self._picks[position], np.int64),
             DType.int64,
             logits.device,
+        )
+
+
+class RecordingSampler:
+    """Samples one fixed token per slot, recording the logits it read."""
+
+    def __init__(self, batch: int) -> None:
+        self._batch = batch
+        self.read: list[TensorValue] = []
+
+    def sample_all(self, logits: TensorValue) -> TensorValue:
+        raise NotImplementedError("the serial head samples slot by slot")
+
+    def sample_next(
+        self,
+        logits: TensorValue,
+        position: int,
+        token_ids: TensorValue | None = None,
+    ) -> TensorValue:
+        del position, token_ids
+        self.read.append(logits)
+        return ops.constant(
+            np.zeros(self._batch, np.int64), DType.int64, DeviceRef.CPU()
         )
 
 

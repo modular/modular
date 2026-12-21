@@ -60,7 +60,7 @@ from nn.attention.cpu.mha import (
 )
 from nn.fused_qk_rope import get_safetensors_idx, rope_value
 from nn.attention.gpu.mha import flash_attention as gpu_flash_attention
-from nn.attention.gpu.nvidia.common import ImmutTileTensor1D
+from nn.attention.mha_utils import ImmutTileTensor1D
 from nn.attention.mha_mask import MHAMask
 from nn.attention.mha_utils import (
     dispatch_mask,
@@ -3455,7 +3455,7 @@ def generic_get_paged_cache[
         blocks.origin,
         cache_lengths.origin,
         lookup_table.origin,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
     ],
 ):
     """Builds a paged KV cache collection from projected tiles of any
@@ -3764,7 +3764,7 @@ def paged_cache_rows[
         MutAnyOrigin,
         ImmAnyOrigin,
         ImmAnyOrigin,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
     ],
 ):
     """Builds the paged cache over batch rows `[first_row, first_row +
@@ -3831,8 +3831,9 @@ def generic_get_paged_cache[
         cache_lengths.origin,
         lookup_table.origin,
         # No scales on this (non-quantized) path: matches the constructor's
-        # default `scales=None`, whose untracked origin is MutUntrackedOrigin.
-        MutUntrackedOrigin,
+        # default `scales=None`, whose untracked origin is
+        # MutUnsafeUntrackedOrigin.
+        MutUnsafeUntrackedOrigin,
     ],
 ):
     # Thread the input tensors' origins into the collection so the borrow

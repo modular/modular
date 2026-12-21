@@ -536,10 +536,10 @@ def test_augmented_subscript(mut a: KeyedArray, x: Int):
 # ===----------------------------------------------------------------------=== #
 
 struct MyListInterior[T: Movable](Movable where False):
-    var data: Pointer[Self.T, UntrackedOrigin[mut=True]]
+    var data: Pointer[Self.T, UnsafeUntrackedOrigin[mut=True]]
 
     def __init__(out self):
-        self.data = Pointer[Self.T, UntrackedOrigin[mut=True]].unsafe_dangling()
+        self.data = Pointer[Self.T, UnsafeUntrackedOrigin[mut=True]].unsafe_dangling()
 
     def __deinit__(deinit self):
         pass # Explicit deinit so it isn't considered trivial and elided.

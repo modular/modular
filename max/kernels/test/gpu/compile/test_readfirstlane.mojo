@@ -32,9 +32,9 @@ def test_readfirstlane_scalar_types() raises:
     scalar type."""
 
     var ir_f32 = _compile_code[
-        readfirstlane_kernel[.float32, MutUntrackedOrigin],
+        readfirstlane_kernel[.float32, MutUnsafeUntrackedOrigin],
         target=MI355X_TARGET,
-        emission_kind="llvm",
+        emission_kind=.llvm,
     ]().asm
     assert_true(
         "llvm.amdgcn.readfirstlane.f32" in ir_f32,
@@ -42,9 +42,9 @@ def test_readfirstlane_scalar_types() raises:
     )
 
     var ir_u32 = _compile_code[
-        readfirstlane_kernel[.uint32, MutUntrackedOrigin],
+        readfirstlane_kernel[.uint32, MutUnsafeUntrackedOrigin],
         target=MI355X_TARGET,
-        emission_kind="llvm",
+        emission_kind=.llvm,
     ]().asm
     assert_true(
         "llvm.amdgcn.readfirstlane.i32" in ir_u32,
@@ -52,9 +52,9 @@ def test_readfirstlane_scalar_types() raises:
     )
 
     var ir_f16 = _compile_code[
-        readfirstlane_kernel[.float16, MutUntrackedOrigin],
+        readfirstlane_kernel[.float16, MutUnsafeUntrackedOrigin],
         target=MI355X_TARGET,
-        emission_kind="llvm",
+        emission_kind=.llvm,
     ]().asm
     assert_true(
         "llvm.amdgcn.readfirstlane.f16" in ir_f16,
@@ -62,9 +62,9 @@ def test_readfirstlane_scalar_types() raises:
     )
 
     var ir_f64 = _compile_code[
-        readfirstlane_kernel[.float64, MutUntrackedOrigin],
+        readfirstlane_kernel[.float64, MutUnsafeUntrackedOrigin],
         target=MI355X_TARGET,
-        emission_kind="llvm",
+        emission_kind=.llvm,
     ]().asm
     assert_true(
         "llvm.amdgcn.readfirstlane.f64" in ir_f64,
@@ -82,9 +82,9 @@ def test_readfirstlane_u64() raises:
         y[0] = readfirstlane(x)
 
     var ir = _compile_code[
-        readfirstlane_u64_kernel[MutUntrackedOrigin],
+        readfirstlane_u64_kernel[MutUnsafeUntrackedOrigin],
         target=MI355X_TARGET,
-        emission_kind="llvm",
+        emission_kind=.llvm,
     ]().asm
     assert_true(
         "llvm.amdgcn.readfirstlane.i64" in ir,
@@ -106,9 +106,9 @@ def test_warp_id_broadcast_single_readfirstlane() raises:
         y[0] = readfirstlane(res)
 
     var asm = _compile_code[
-        warp_id_broadcast_kernel[MutUntrackedOrigin],
+        warp_id_broadcast_kernel[MutUnsafeUntrackedOrigin],
         target=MI355X_TARGET,
-        emission_kind="asm",
+        emission_kind=.asm,
     ]().asm
     var count = asm.count("v_readfirstlane_b32")
     assert_true(

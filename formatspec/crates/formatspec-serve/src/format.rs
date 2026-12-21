@@ -776,7 +776,7 @@ mod tests {
         let error = ModelFormat::resolve("gemma9", "").expect_err("no such document");
         assert_eq!(
             error.to_string(),
-            "unknown format spec \"gemma9\"; available: beam, deepseek_v4, deepseek_v41, ergo, gemma4, glm5_3, hy_v4, inkling, laguna, lfm3, mimo_v2, minimax_m3, mistral_large4, muse, nemotron_3_5, qwen3_5, qwen3_8, qwen3_vl"
+            "unknown format spec \"gemma9\"; available: beam, deepseek_v4, deepseek_v41, ergo, gemma4, glm5_3, hy_v4, inkling, laguna, lfm3, mimo_v2, minimax_m3, minimax_m4, mistral_large4, muse, nemotron_3_5, qwen3_5, qwen3_8, qwen3_vl"
         );
     }
 

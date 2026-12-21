@@ -857,6 +857,19 @@ struct PropagateShapes {
       return KGEN::ParamIdenticalAttr::get(foldedOperands);
     }
 
+    // `get` drops non-deciding constants and folds a deciding one.
+    if (auto chain = dyn_cast<KGEN::PropositionChainAttr>(attr)) {
+      SmallVector<TypedAttr> foldedOperands;
+      for (TypedAttr operand : chain.getOperands()) {
+        TypedAttr folded = tryFoldExprAttr(operand);
+        if (auto constant = getRange(folded).getConstantValue())
+          folded = KGEN::SIMDAttr::getScalarBool(attr.getContext(),
+                                                 !constant->isZero());
+        foldedOperands.push_back(folded);
+      }
+      return KGEN::PropositionChainAttr::get(chain.getKind(), foldedOperands);
+    }
+
     auto exprAttr = dyn_cast<KGEN::ParamOperatorAttr>(attr);
     if (!exprAttr)
       return attr;

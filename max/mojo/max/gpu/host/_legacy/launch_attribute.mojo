@@ -407,7 +407,7 @@ struct AccessPolicyWindow(
         The CUDA driver may align the `base_ptr` and restrict the maximum size.
     """
 
-    var base_ptr: Optional[OpaquePointer[MutUntrackedOrigin]]
+    var base_ptr: Optional[OpaquePointer[MutUnsafeUntrackedOrigin]]
     """Starting address of the access policy window. Driver may align it."""
 
     var num_bytes: Int
@@ -456,11 +456,11 @@ struct AccessPolicyWindow(
             hit_prop: Access property for hit segments (default: NORMAL).
             miss_prop: Access property for miss segments (default: NORMAL).
         """
-        self.base_ptr = Optional[OpaquePointer[MutUntrackedOrigin]](
+        self.base_ptr = Optional[OpaquePointer[MutUnsafeUntrackedOrigin]](
             base_ptr.unsafe_bitcast[NoneType]()
             .unsafe_mut_cast[True]()
             .unsafe_address_space_cast[.generic]()
-            .unsafe_origin_cast[MutUntrackedOrigin]()
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         )
         self.num_bytes = count * size_of[T]()
         self.hit_ratio = hit_ratio

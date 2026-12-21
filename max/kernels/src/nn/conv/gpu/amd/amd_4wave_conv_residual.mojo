@@ -40,13 +40,13 @@ from layout import Idx, TensorEngine, TensorLayout, TileTensor, row_major
 
 from linalg.utils import (
     ElementwiseComputeFn,
-    ElementwiseEpilogueFn,
+    ElementwiseOutputEpilogueFn,
     no_compute_fn,
-    no_epilogue_fn,
+    no_output_epilogue_fn,
 )
 
 from nn.conv.gpu.amd.amd_4wave_conv import amd_4wave_conv
-from nn.conv.gpu.nvidia.sm100.conv_config import Conv2dProblemShape
+from nn.conv.conv_utils import Conv2dProblemShape
 
 
 # ----------------------------------------------------------------------
@@ -92,7 +92,9 @@ def _kpad_filter_frsc[
 
 @inline(.always)
 def amd_4wave_conv_fprop_with_residual[
-    EpilogueFnType: ElementwiseEpilogueFn = type_of(no_epilogue_fn),
+    EpilogueFnType: ElementwiseOutputEpilogueFn = type_of(
+        no_output_epilogue_fn
+    ),
     ComputeFnType: ElementwiseComputeFn = type_of(no_compute_fn),
     //,
     act_type: DType,
@@ -112,7 +114,7 @@ def amd_4wave_conv_fprop_with_residual[
     beta: Float32,
     problem: Conv2dProblemShape,
     ctx: DeviceContext,
-    epilogue_fn: EpilogueFnType = no_epilogue_fn,
+    epilogue_fn: EpilogueFnType = no_output_epilogue_fn,
     compute_fn: ComputeFnType = no_compute_fn,
 ) raises:
     """Launch AMD 4-wave Conv2D fprop with optional residual add.
@@ -154,9 +156,9 @@ def amd_4wave_conv_fprop_with_residual[
             lets a single call site target either SM100 or MI355X.
         ctx: Device context.
         epilogue_fn: Stores each output chunk at a 2D coordinate
-            `(m, n)` *after* the residual add, where
-            `m = b*H_out*W_out + h*W_out + w` and `n` is the output
-            channel. Used when `has_epilogue_fn` is set.
+            `(m, n)` of the 2D output view it receives, *after* the
+            residual add, where `m = b*H_out*W_out + h*W_out + w` and `n`
+            is the output channel. Used when `has_epilogue_fn` is set.
         compute_fn: Transforms each output chunk *before* the residual
             add. Use for bias / ReLU / SiLU / GELU fusion in the SM100
             ordering. Used when `has_compute_fn` is set.
@@ -371,7 +373,7 @@ def _launch_plain_conv[
     act_type: DType,
     filter_type: DType,
     out_type: DType,
-    EpilogueFnType: ElementwiseEpilogueFn,
+    EpilogueFnType: ElementwiseOutputEpilogueFn,
     ComputeFnType: ElementwiseComputeFn,
     //,
     *,

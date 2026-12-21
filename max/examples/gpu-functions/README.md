@@ -119,13 +119,13 @@ addition of each element in two vectors. Here's how it works in our
     ```mojo
     def vector_addition(
         lhs_tensor: ImmTileTensor[
-            float_dtype, type_of(layout), ImmUntrackedOrigin
+            float_dtype, type_of(layout), ImmUnsafeUntrackedOrigin
         ],
         rhs_tensor: ImmTileTensor[
-            float_dtype, type_of(layout), ImmUntrackedOrigin
+            float_dtype, type_of(layout), ImmUnsafeUntrackedOrigin
         ],
         out_tensor: MutTileTensor[
-            float_dtype, type_of(layout), MutUntrackedOrigin
+            float_dtype, type_of(layout), MutUnsafeUntrackedOrigin
         ],
         size_dev: Int32,
     ):
@@ -241,10 +241,10 @@ And here is the per-thread function to perform this on the GPU:
 ```mojo
 def color_to_grayscale(
     rgb_tensor: ImmTileTensor[
-        int_dtype, type_of(rgb_layout), ImmUntrackedOrigin
+        int_dtype, type_of(rgb_layout), ImmUnsafeUntrackedOrigin
     ],
     gray_tensor: MutTileTensor[
-        int_dtype, type_of(gray_layout), MutUntrackedOrigin
+        int_dtype, type_of(gray_layout), MutUnsafeUntrackedOrigin
     ],
 ):
     var row = global_idx.y
@@ -295,9 +295,9 @@ The GPU function for this looks like the following:
 
 ```mojo
 def naive_matrix_multiplication(
-    m: ImmTileTensor[float_dtype, type_of(m_layout), ImmUntrackedOrigin],
-    n: ImmTileTensor[float_dtype, type_of(n_layout), ImmUntrackedOrigin],
-    p: MutTileTensor[float_dtype, type_of(p_layout), MutUntrackedOrigin],
+    m: ImmTileTensor[float_dtype, type_of(m_layout), ImmUnsafeUntrackedOrigin],
+    n: ImmTileTensor[float_dtype, type_of(n_layout), ImmUnsafeUntrackedOrigin],
+    p: MutTileTensor[float_dtype, type_of(p_layout), MutUnsafeUntrackedOrigin],
 ):
     var row = global_idx.y
     var col = global_idx.x
@@ -337,7 +337,7 @@ The per-thread GPU function for this is as follows:
 
 ```mojo
 def mandelbrot(
-    tensor: MutTileTensor[int_dtype, type_of(layout), MutUntrackedOrigin],
+    tensor: MutTileTensor[int_dtype, type_of(layout), MutUnsafeUntrackedOrigin],
 ):
     var row = global_idx.y
     var col = global_idx.x

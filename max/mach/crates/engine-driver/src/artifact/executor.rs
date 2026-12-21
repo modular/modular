@@ -33,7 +33,8 @@ use engine_rt::{
     kv_leaves::UnifiedKv,
     spec_feed::{FeedLayout, FeedModel, derive_prev_to_curr_map, replica_bounds},
     step_chain::{
-        ChainStep, ContextOutputs, Outputs, Retired, Step, StepChain, fill_images, tokens_result,
+        ChainStep, ContextOutputs, Outputs, Retired, Step, StepChain, fill_images, scored_result,
+        tokens_result,
     },
     unified_warmup,
 };
@@ -306,7 +307,7 @@ impl ModelExecutor {
                 spec.decode_replays();
                 Some(spec.as_mut())
             }
-            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) => None,
+            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) | Tokens::LabelScores(_) => None,
         };
         let floor = forward::with_capture_target(inputs, &model.decoder, spec, |target| {
             forward::capture_decode(
@@ -355,7 +356,9 @@ impl ModelExecutor {
                 spec,
                 replayed: None,
             }),
-            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) => Box::new(forward),
+            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) | Tokens::LabelScores(_) => {
+                Box::new(forward)
+            }
         };
         let costs = crate::artifact::verify_cost_sweep::run(
             &probes,
@@ -371,18 +374,20 @@ impl ModelExecutor {
         costs
     }
 
-    /// Launches a sampled decoder's steps on the overlap chain behind the
-    /// step in flight, each fed from that step's sampled tokens by `feed`,
-    /// reading their tokens back into page-locked pads pre-sized for
-    /// `max_tokens` tokens.
-    pub(crate) fn overlap(
-        &mut self,
-        rt: &mut dyn RuntimeBridge,
-        feed: FeedModel,
-        max_tokens: usize,
-    ) {
+    /// Launches a sampled or label-scoring decoder's steps on the overlap
+    /// chain behind the step in flight, each fed from that step's sampled
+    /// tokens by `feed`, reading their tokens, or scores, back into
+    /// page-locked pads pre-sized for `max_rows` rows.
+    pub(crate) fn overlap(&mut self, rt: &mut dyn RuntimeBridge, feed: FeedModel, max_rows: usize) {
         let mut chain = StepChain::new();
-        chain.warmup_token_pads(rt, max_tokens);
+        if matches!(
+            self.parts.as_ref().map(|p| &p.sampler),
+            Some(Tokens::LabelScores(_))
+        ) {
+            chain.warmup_score_pads(rt, max_rows);
+        } else {
+            chain.warmup_token_pads(rt, max_rows);
+        }
         self.overlap = Some(Box::new(Chained {
             chain,
             feed,
@@ -566,6 +571,23 @@ impl ModelExecutor {
                     },
                 )?
             }
+            (Tokens::LabelScores(scorer), None) => {
+                let mut forward = forward;
+                let capture =
+                    (self.capture.as_mut()).map(|capture| capture as &mut dyn DecodeReplay);
+                (chained.chain).launch(
+                    rt,
+                    &batch,
+                    prev_step,
+                    Step {
+                        forward: &mut forward,
+                        feed,
+                        capture,
+                        outputs: Outputs::Scored(scorer.as_mut()),
+                        forward_batch: None,
+                    },
+                )?
+            }
             (Tokens::Speculative(spec), Some(steps)) => {
                 let in_flight = verify_rows_in_flight(&batch, prev.filter(|_| prev_step.is_some()));
                 // Built once the images are filled: the replay remaps their
@@ -629,7 +651,7 @@ impl ModelExecutor {
                 // that verifies them; a step that waits for its masks keeps
                 // them once it finishes.
                 if launched.finished() {
-                    let probs = launched.take_next_draft_probs();
+                    let probs = launched.take_carried();
                     forward.spec.keep_launched(rt, &batch, probs);
                 }
                 launched
@@ -982,7 +1004,7 @@ impl ModelExecutor {
         // block-diffusion warmup decode is the encoder's plain forward.
         let verify = match sampler {
             Tokens::Speculative(spec) => Some(spec.width()),
-            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) => None,
+            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) | Tokens::LabelScores(_) => None,
         };
         let cache = self.kv.cache();
         let replicas = cache.replicas().max(1);
@@ -992,21 +1014,9 @@ impl ModelExecutor {
         let cache_len = max_seq_len.saturating_sub(1 + verify.unwrap_or(0)).max(1);
         // The batch bound is global: spread it over the replicas.
         let steps = unified_warmup::decode_warmup_counts(rows, replicas);
-        // A sampler that does not know the forward's logits output (an
-        // artifact without an output tree) finds it in the first warmup
-        // forward's outputs, so the plain decode chain takes the first served
-        // step instead of running it synchronously to learn the name.
-        let mut probe = match sampler {
-            Tokens::Sampled(sampler) => Some(sampler),
-            Tokens::Speculative(_) | Tokens::BlockDiffusion(_) => None,
-        };
         let mut forward = |rt: &mut dyn RuntimeBridge, batch: &mut ReadyBatch| {
             inputs.update(rt, batch);
-            let mut outputs = rt.execute_model_with(batch.batch_id, &model.decoder, inputs.map());
-            if let Some(sampler) = probe.take() {
-                drop(sampler.label_logits(rt, &mut outputs));
-            }
-            drop(outputs);
+            drop(rt.execute_model_with(batch.batch_id, &model.decoder, inputs.map()));
             true
         };
         let ran = unified_warmup::stand_in_decode(
@@ -1104,7 +1114,7 @@ impl engine_core::Executor for ModelExecutor {
         let run = padded.as_deref().unwrap_or(&batch);
         let spec = match sampler {
             Tokens::Speculative(spec) => Some(spec.as_mut()),
-            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) => None,
+            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) | Tokens::LabelScores(_) => None,
         };
         forward::stage(rt, inputs, run, self.successor_replay, spec);
         // Only a sampled decode verify step opens a new bracket.
@@ -1159,12 +1169,15 @@ impl engine_core::Executor for ModelExecutor {
                 return result;
             }
             Tokens::BlockDiffusion(bd) => return bd_finish(rt, bd, batch),
+            Tokens::LabelScores(scorer) => {
+                phase!(Phase::ExecSample);
+                // The launched batch, whose rows the forward's logits follow.
+                scorer.score(rt, output, padded.as_deref().unwrap_or(&batch));
+                return scored_result(batch);
+            }
         };
         let mut tokens: SmallVec<[SampledToken; 32]> = {
             phase!(Phase::ExecSample);
-            if batch.has_label_scoring() {
-                sampler.score_labels(rt, output, &batch);
-            }
             let launched = sampler.sample(rt, output, padded.as_deref().unwrap_or(&batch));
             match &real {
                 // A pad row's token is dropped with the row.
@@ -1266,8 +1279,25 @@ impl engine_core::Executor for ModelExecutor {
                     Ok(Retired::Tokens(tokens)) => {
                         Ok(unpad(tokens_result(retired.batch, tokens), padded))
                     }
-                    Ok(Retired::Spec(_)) | Err(_) => Err(OverlapError(
+                    Ok(Retired::Spec(_) | Retired::Scored) | Err(_) => Err(OverlapError(
                         "a sampled step retired without its tokens".into(),
+                    )),
+                };
+            }
+            Tokens::LabelScores(scorer) => {
+                let capture =
+                    (self.capture.as_mut()).map(|capture| capture as &mut dyn DecodeReplay);
+                let retired = (chained.chain).retire(
+                    rt,
+                    launched,
+                    Outputs::Scored(scorer.as_mut()),
+                    capture,
+                    0,
+                )?;
+                return match retired.outputs {
+                    Ok(Retired::Scored) => Ok(unpad(scored_result(retired.batch), padded)),
+                    Ok(Retired::Tokens(_) | Retired::Spec(_)) | Err(_) => Err(OverlapError(
+                        "a label-scoring step retired without its scores".into(),
                     )),
                 };
             }
@@ -1303,7 +1333,7 @@ impl engine_core::Executor for ModelExecutor {
         let predecessor = fed_from.and_then(|from| steps.drafted.take_if(|p| p.seq == from));
         let outputs = match retired.outputs {
             Ok(Retired::Spec(outputs)) => Ok(outputs),
-            Ok(Retired::Tokens(_)) => Err(OverlapError(
+            Ok(Retired::Tokens(_) | Retired::Scored) => Err(OverlapError(
                 "spec context retire: a fused step without its outputs".into(),
             )),
             Err(e) => Err(OverlapError(format!("spec context retire: {e:?}"))),
@@ -1381,10 +1411,15 @@ impl engine_core::Executor for ModelExecutor {
                     (self.capture.as_mut()).map(|capture| capture as &mut dyn DecodeReplay);
                 (chained.chain).finish(rt, launched, Outputs::Sampled(sampler.as_mut()), capture)
             }
+            (Tokens::LabelScores(scorer), None) => {
+                let capture =
+                    (self.capture.as_mut()).map(|capture| capture as &mut dyn DecodeReplay);
+                (chained.chain).finish(rt, launched, Outputs::Scored(scorer.as_mut()), capture)
+            }
             (Tokens::Speculative(spec), Some(steps)) => {
                 (chained.chain).finish(rt, launched, Outputs::Fused(&steps.outputs), None)?;
                 let probs = (ChainStep::of_mut(launched))
-                    .map(ChainStep::take_next_draft_probs)
+                    .map(ChainStep::take_carried)
                     .unwrap_or_default();
                 spec.keep_launched(rt, &launched.batch, probs);
                 Ok(())
@@ -1404,7 +1439,7 @@ impl engine_core::Executor for ModelExecutor {
     fn spec_metrics_snapshot(&self) -> Option<engine_core::SpecMetricsSnapshot> {
         match &self.parts.as_ref()?.sampler {
             Tokens::Speculative(spec) => Some(spec.metrics_snapshot()),
-            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) => None,
+            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) | Tokens::LabelScores(_) => None,
         }
     }
 
@@ -1417,12 +1452,11 @@ impl engine_core::Executor for ModelExecutor {
             sampler: parts.map_or_else(SamplerCapabilities::none, |parts| match &parts.sampler {
                 Tokens::Sampled(sampler) => sampler.capabilities(),
                 Tokens::Speculative(spec) => spec.capabilities(),
-                // The denoiser replaces sampling: its argmax IS the output.
-                Tokens::BlockDiffusion(_) => SamplerCapabilities::none(),
+                // The denoiser replaces sampling: its argmax IS the output. The
+                // scorer samples nothing.
+                Tokens::BlockDiffusion(_) | Tokens::LabelScores(_) => SamplerCapabilities::none(),
             }),
-            // The fused speculative graph and the denoiser both sample
-            // themselves and leave no logits to score.
-            label_scoring: matches!(parts.map(|p| &p.sampler), Some(Tokens::Sampled(_))),
+            label_scoring: matches!(parts.map(|p| &p.sampler), Some(Tokens::LabelScores(_))),
             vision_cache: vision.map(|vision| Arc::clone(vision.cache())),
             device_images: vision.and_then(Vision::arena_layout),
             ..ExecutorFacts::default()
@@ -1487,7 +1521,7 @@ pub(crate) mod tests {
             KVCache, KVCacheLayout, PipelineArtifact, Proposer,
             test_support::{self, graphs, temp_artifact, write_artifact},
         },
-        ready_batch::{KVCacheInputs, KVClassInputs, SequenceInfo, SpecStepPlan},
+        ready_batch::{KVCacheInputs, KVClassInputs, LogitRows, SequenceInfo, SpecStepPlan},
         safetensors::WeightLoader,
         test_util::{FakeBridge, FakeTensorMeta},
     };
@@ -1514,7 +1548,7 @@ pub(crate) mod tests {
         let plan = capture.decode_plan();
         let spec = match sampler {
             Tokens::Speculative(spec) => Some(spec.as_mut()),
-            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) => None,
+            Tokens::Sampled(_) | Tokens::BlockDiffusion(_) | Tokens::LabelScores(_) => None,
         };
         forward::with_capture_target(inputs, &model.decoder, spec, |target| {
             capture.warmup(rt, target, &executor.kv, &plan);
@@ -1564,18 +1598,18 @@ pub(crate) mod tests {
         }
         let captured = executor.graph_captured_count();
         assert_eq!(captured > 0, hit);
-        for (name, id, n) in [
-            ("output0", 91000, 2),
-            ("output1", 91001, 2),
-            ("output2", 91002, 14),
+        for (name, id, n, dtype) in [
+            ("output0", 91000, 2, Dtype::Int64),
+            ("output1", 91001, 2, Dtype::Int32),
+            ("output2", 91002, 14, Dtype::Int32),
         ] {
             rt.set_map_lookup(name, id);
             rt.set_tensor_meta(
                 id,
                 FakeTensorMeta {
-                    dtype: Dtype::Int64,
+                    dtype,
                     num_elements: n,
-                    data: vec![0; n * 8],
+                    data: vec![0; n * dtype.size_bytes()],
                 },
             );
         }
@@ -1652,18 +1686,18 @@ pub(crate) mod tests {
         let vision = Vision::fake(Box::new(NoVisionMisses), weights("settle-encoder"), 64);
         let cache = Arc::clone(vision.cache());
         let mut executor = ModelExecutor::new(model, Some(vision), inputs, None, kv.clone(), false);
-        for (name, id, n) in [
-            ("output0", 91000, 2),
-            ("output1", 91001, 2),
-            ("output2", 91002, 14),
+        for (name, id, n, dtype) in [
+            ("output0", 91000, 2, Dtype::Int64),
+            ("output1", 91001, 2, Dtype::Int32),
+            ("output2", 91002, 14, Dtype::Int32),
         ] {
             rt.set_map_lookup(name, id);
             rt.set_tensor_meta(
                 id,
                 FakeTensorMeta {
-                    dtype: Dtype::Int64,
+                    dtype,
                     num_elements: n,
-                    data: vec![0; n * 8],
+                    data: vec![0; n * dtype.size_bytes()],
                 },
             );
         }
@@ -1784,7 +1818,7 @@ pub(crate) mod tests {
             {"name": "batch", "kind": "ragged_batch", "children": [
                 {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
                 {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-                {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+                {"name": "logit_rows", "dtype": "int32", "shape": ["logit_rows"], "device": "cpu:0"}
             ]},
             {"name": "kv", "kind": "paged_kv", "children": [[
                 {"name": "kv_blocks", "dtype": "bfloat16", "shape": ["pages", 2, 32, 128, 8, 128],
@@ -1851,7 +1885,9 @@ pub(crate) mod tests {
 
     /// The one-device plan of the decoder whose inputs are `tree`.
     fn decoder_plan(tree: &engine_batch::Node) -> DecoderPlan {
-        DecoderPlan::new(
+        // The fixtures gather each request's last row, as every decoder they
+        // mirror does.
+        DecoderPlan::gathering(
             tree,
             None,
             &dims(tree),
@@ -1860,6 +1896,7 @@ pub(crate) mod tests {
                 n_devices: 1,
                 compute: engine_batch::Compute::Gpus,
             },
+            Some(LogitRows::Last),
         )
         .expect("the plan")
     }
@@ -1892,8 +1929,7 @@ pub(crate) mod tests {
         } else {
             UnifiedKvCache::from_layout
         };
-        let cache =
-            planned(layout, bounds, pool_bytes, FakeBridge::SM_COUNT).expect("the layout plans");
+        let cache = planned(layout, bounds, pool_bytes).expect("the layout plans");
         cache.allocate(rt).expect("the fake arena allocates");
         UnifiedKv::new(cache)
     }
@@ -2147,21 +2183,32 @@ pub(crate) mod tests {
         ]
     }
 
-    /// The graph's outputs for a step: each row's accepted draft count, its
-    /// next token, and the drafts it proposes, row after row.
+    /// The graph's outputs for a step: each row's accepted draft count (int64),
+    /// its next token and the drafts it proposes (int32), row after row.
     fn serve_spec(rt: &FakeBridge, accepted: &[i64], tokens: &[i64], drafts: &[i64]) {
-        for (name, id, values) in [
-            ("output0", 9_100, accepted),
-            ("output1", 9_101, tokens),
-            ("output2", 9_102, drafts),
+        let int32 = |values: &[i64]| -> Vec<u8> {
+            (values.iter())
+                .flat_map(|v| i32::try_from(*v).expect("an i32 token").to_ne_bytes())
+                .collect()
+        };
+        for (name, id, dtype, num_elements, data) in [
+            (
+                "output0",
+                9_100,
+                Dtype::Int64,
+                accepted.len(),
+                accepted.iter().flat_map(|v| v.to_ne_bytes()).collect(),
+            ),
+            ("output1", 9_101, Dtype::Int32, tokens.len(), int32(tokens)),
+            ("output2", 9_102, Dtype::Int32, drafts.len(), int32(drafts)),
         ] {
             rt.set_map_lookup(name, id);
             rt.set_tensor_meta(
                 id,
                 FakeTensorMeta {
-                    dtype: Dtype::Int64,
-                    num_elements: values.len(),
-                    data: values.iter().flat_map(|v| v.to_ne_bytes()).collect(),
+                    dtype,
+                    num_elements,
+                    data,
                 },
             );
         }
@@ -2230,24 +2277,24 @@ pub(crate) mod tests {
             rt,
             "output1",
             9002,
-            Dtype::Int64,
+            Dtype::Int32,
             vec![rows_i64],
-            i64s(
+            i32s(
                 &(0..rows)
-                    .map(|row| 100 + i64::try_from(row).expect("row fits"))
+                    .map(|row| 100 + i32::try_from(row).expect("row fits"))
                     .collect::<Vec<_>>(),
             ),
         );
-        let drafts: Vec<i64> = (0..rows * width)
-            .map(|i| i64::try_from(i).expect("draft fits"))
+        let drafts: Vec<i32> = (0..rows * width)
+            .map(|i| i32::try_from(i).expect("draft fits"))
             .collect();
         script(
             rt,
             "output2",
             9003,
-            Dtype::Int64,
+            Dtype::Int32,
             vec![rows_i64, width_i64],
-            i64s(&drafts),
+            i32s(&drafts),
         );
         let scores: Vec<f32> = (0..rows)
             .flat_map(|row| {
@@ -2419,9 +2466,11 @@ pub(crate) mod tests {
         rt.set_tensor_meta(
             TOKENS,
             FakeTensorMeta {
-                dtype: Dtype::Int64,
+                dtype: Dtype::Int32,
                 num_elements: tokens.len(),
-                data: tokens.iter().flat_map(|t| t.to_ne_bytes()).collect(),
+                data: (tokens.iter())
+                    .flat_map(|t| i32::try_from(*t).expect("an i32 token").to_ne_bytes())
+                    .collect(),
             },
         );
     }
@@ -2630,54 +2679,6 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(rows, [16, 1]);
         assert_eq!(executor.kv.cache().stats().seated, 0);
-    }
-
-    /// A sampler that probes the forward for its logits output once, as the
-    /// one-time learning a probing `GPUSampler` does.
-    struct ProbingSampler(Arc<std::sync::atomic::AtomicUsize>);
-
-    impl Sampler for ProbingSampler {
-        fn sample(
-            &mut self,
-            _: &mut dyn RuntimeBridge,
-            _: &mut TensorMapHandle,
-            _: &engine_core::ReadyBatch,
-        ) -> SmallVec<[SampledToken; 32]> {
-            unreachable!("the warmup samples nothing")
-        }
-
-        fn label_logits(
-            &mut self,
-            _: &mut dyn RuntimeBridge,
-            _: &mut TensorMapHandle,
-        ) -> Option<engine_core::traits::LabelLogits> {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            None
-        }
-    }
-
-    /// The decode warmup shows the sampler its first forward's outputs, so
-    /// one that must probe for the logits output (an artifact without an
-    /// output tree) knows it before the first served step, which the plain
-    /// decode chain then takes instead of running it synchronously.
-    #[test]
-    fn the_decode_warmup_teaches_the_sampler_its_logits_output() {
-        let mut rt = FakeBridge::new().with_execute_recording();
-        let probes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let sampler = ProbingSampler(Arc::clone(&probes));
-        let mut executor = executor_over(
-            "model-executor-decode-warmup-probe",
-            &mut rt,
-            &paged_decoder(),
-            true,
-            |weights| Model::fake(ModelHandle::test_sentinel(3), Box::new(sampler), weights),
-        );
-        assert!(executor.warmup_decode(&mut rt));
-        assert_eq!(
-            probes.load(std::sync::atomic::Ordering::Relaxed),
-            1,
-            "one probe, of the first warmup forward's outputs"
-        );
     }
 
     /// A pool allocated at its final size runs the decode warmup on its null
@@ -2980,13 +2981,8 @@ pub(crate) mod tests {
         max_cache_length: usize,
     ) -> CaptureRunner {
         let cache = kv.cache();
-        let tree = engine_kv::KvTree::new(
-            layout,
-            cache.attention().expect("an attention cache"),
-            cache.sm_count(),
-            false,
-        )
-        .expect("the tree builds");
+        let tree = engine_kv::KvTree::new(layout, cache.attention().expect("an attention cache"))
+            .expect("the tree builds");
         CaptureRunner::new(tree, 1, max_rows, widths.to_vec(), None, max_cache_length)
     }
 
@@ -3681,7 +3677,7 @@ pub(crate) mod tests {
             ]},
         ]))
         .expect("the per-row output tree");
-        DecoderPlan::new(
+        DecoderPlan::gathering(
             &tree,
             Some(&outputs),
             &dims(&tree),
@@ -3690,6 +3686,7 @@ pub(crate) mod tests {
                 n_devices: 1,
                 compute: engine_batch::Compute::Gpus,
             },
+            Some(LogitRows::Last),
         )
         .expect("plan the per-row decoder")
     }
@@ -3731,13 +3728,8 @@ pub(crate) mod tests {
             image_row_bytes: None,
             draft_query_len: 0,
         };
-        let cache = UnifiedKvCache::from_layout(
-            &artifact.kv_cache,
-            &bounds,
-            256 << 20,
-            FakeBridge::SM_COUNT,
-        )
-        .expect("the layout plans");
+        let cache = UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 256 << 20)
+            .expect("the layout plans");
         cache.allocate(&mut rt).expect("the fake arena allocates");
         let kv = UnifiedKv::new(cache);
         let inputs = PlannedInputSet::new(16, 0, &plan, &mut rt, &kv, None, false)
@@ -3780,8 +3772,8 @@ pub(crate) mod tests {
         };
         for (name, id, dtype, data) in [
             ("output0", base, Dtype::Int64, i64s(accepted)),
-            ("output1", base + 1, Dtype::Int64, i64s(tokens)),
-            ("output2", base + 2, Dtype::Int64, i64s(drafts)),
+            ("output1", base + 1, Dtype::Int32, i32s(tokens)),
+            ("output2", base + 2, Dtype::Int32, i32s(drafts)),
             (
                 "output3",
                 base + 3,
@@ -4007,7 +3999,7 @@ pub(crate) mod tests {
                  "device": "gpu:0"},
                 {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"],
                  "device": "gpu:0"},
-                {"name": "return_n_logits", "dtype": "int64", "shape": [1],
+                {"name": "return_n_logits", "dtype": "int64", "shape": ["return_n_logits"],
                  "device": "cpu:0"},
                 {"name": "data_parallel_splits", "dtype": "int64", "shape": [5],
                  "device": "cpu:0"}
@@ -4031,7 +4023,7 @@ pub(crate) mod tests {
             ]},
         ]))
         .expect("the per-row output tree");
-        DecoderPlan::new(
+        DecoderPlan::gathering(
             &tree,
             Some(&outputs),
             &dims(&tree),
@@ -4040,6 +4032,7 @@ pub(crate) mod tests {
                 n_devices: 4,
                 compute: engine_batch::Compute::Gpus,
             },
+            Some(LogitRows::Last),
         )
         .expect("plan the dp4 per-row decoder")
     }
@@ -4092,13 +4085,8 @@ pub(crate) mod tests {
             image_row_bytes: None,
             draft_query_len: 0,
         };
-        let cache = UnifiedKvCache::from_layout(
-            &artifact.kv_cache,
-            &bounds,
-            256 << 20,
-            FakeBridge::SM_COUNT,
-        )
-        .expect("the layout plans");
+        let cache = UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 256 << 20)
+            .expect("the layout plans");
         cache.allocate(&mut rt).expect("the fake arena allocates");
         let kv = UnifiedKv::new(cache);
         let inputs = PlannedInputSet::new(16, 0, &plan, &mut rt, &kv, None, false)
@@ -4704,7 +4692,7 @@ pub(crate) mod tests {
             ]},
         ]))
         .expect("the per-row output tree");
-        DecoderPlan::new(
+        DecoderPlan::gathering(
             &tree,
             Some(&outputs),
             &dims(&tree),
@@ -4713,6 +4701,7 @@ pub(crate) mod tests {
                 n_devices: 1,
                 compute: engine_batch::Compute::Gpus,
             },
+            Some(LogitRows::Last),
         )
         .expect("plan the per-row positions decoder")
     }
@@ -4746,13 +4735,8 @@ pub(crate) mod tests {
             image_row_bytes: None,
             draft_query_len: 0,
         };
-        let cache = UnifiedKvCache::from_layout(
-            &artifact.kv_cache,
-            &bounds,
-            256 << 20,
-            FakeBridge::SM_COUNT,
-        )
-        .expect("the layout plans");
+        let cache = UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 256 << 20)
+            .expect("the layout plans");
         cache.allocate(&mut rt).expect("the fake arena allocates");
         let kv = UnifiedKv::new(cache);
         let inputs = PlannedInputSet::new(16, 0, &plan, &mut rt, &kv, None, false)
@@ -5160,7 +5144,7 @@ pub(crate) mod tests {
                  "device": "gpu:0"},
                 {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"],
                  "device": "gpu:0"},
-                {"name": "return_n_logits", "dtype": "int64", "shape": [1],
+                {"name": "return_n_logits", "dtype": "int64", "shape": ["return_n_logits"],
                  "device": "cpu:0"}
             ]},
             {"name": "kv", "kind": "paged_kv", "children": [kv_group]},
@@ -5188,13 +5172,8 @@ pub(crate) mod tests {
             image_row_bytes: None,
             draft_query_len: 0,
         };
-        let cache = UnifiedKvCache::from_layout(
-            &artifact.kv_cache,
-            &bounds,
-            256 << 20,
-            FakeBridge::SM_COUNT,
-        )
-        .expect("the MLA layout plans");
+        let cache = UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 256 << 20)
+            .expect("the MLA layout plans");
         cache.allocate(&mut rt).expect("the fake arena allocates");
         let kv = UnifiedKv::new(cache);
         let tree = mla_per_row_tree(k);
@@ -5211,8 +5190,6 @@ pub(crate) mod tests {
             engine_kv::KvTree::new(
                 &artifact.kv_cache,
                 executor.kv.cache().attention().expect("an attention cache"),
-                executor.kv.cache().sm_count(),
-                false,
             )
             .expect("the tree builds"),
             1,
@@ -5285,8 +5262,6 @@ pub(crate) mod tests {
         let tree = engine_kv::KvTree::new(
             &artifact.kv_cache,
             cache.attention().expect("an attention cache"),
-            cache.sm_count(),
-            false,
         )
         .expect("the tree builds");
         CaptureRunner::new(tree, 1, 16, vec![w, k], None, 512)

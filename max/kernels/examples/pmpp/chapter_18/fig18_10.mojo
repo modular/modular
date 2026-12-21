@@ -36,11 +36,11 @@ comptime BLOCK_SIZE = 256
 
 
 def bfs_kernel(
-    coo_src: ImmPointer[UInt32, ImmUntrackedOrigin],
-    coo_dst: ImmPointer[UInt32, ImmUntrackedOrigin],
+    coo_src: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    coo_dst: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     num_edges_dev: Int32,
-    level: MutPointer[UInt32, MutUntrackedOrigin],
-    new_vertex_visited: MutPointer[UInt32, MutUntrackedOrigin],
+    level: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    new_vertex_visited: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     curr_level: UInt32,
 ):
     """BFS kernel: edge-centric traversal using COO graph."""

@@ -40,15 +40,15 @@ def test_store_codegen_equivalence() raises:
 
     var subscript_asm = String(
         compile_info[
-            subscript_kernel[output_origin=MutUntrackedOrigin],
-            emission_kind="asm",
+            subscript_kernel[output_origin=MutUnsafeUntrackedOrigin],
+            emission_kind=.asm,
             target=get_gpu_target(),
         ]()
     )
     var coordinate_asm = String(
         compile_info[
-            coordinate_kernel[output_origin=MutUntrackedOrigin],
-            emission_kind="asm",
+            coordinate_kernel[output_origin=MutUnsafeUntrackedOrigin],
+            emission_kind=.asm,
             target=get_gpu_target(),
         ]()
     )
@@ -95,20 +95,20 @@ def test_load_codegen_equivalence() raises:
     var subscript_asm = String(
         compile_info[
             subscript_kernel[
-                input_origin=ImmUntrackedOrigin,
-                output_origin=MutUntrackedOrigin,
+                input_origin=ImmUnsafeUntrackedOrigin,
+                output_origin=MutUnsafeUntrackedOrigin,
             ],
-            emission_kind="asm",
+            emission_kind=.asm,
             target=get_gpu_target(),
         ]()
     )
     var coordinate_asm = String(
         compile_info[
             coordinate_kernel[
-                input_origin=ImmUntrackedOrigin,
-                output_origin=MutUntrackedOrigin,
+                input_origin=ImmUnsafeUntrackedOrigin,
+                output_origin=MutUnsafeUntrackedOrigin,
             ],
-            emission_kind="asm",
+            emission_kind=.asm,
             target=get_gpu_target(),
         ]()
     )
@@ -153,20 +153,20 @@ def test_aligned_load_codegen_equivalence() raises:
     var subscript_asm = String(
         compile_info[
             subscript_kernel[
-                input_origin=ImmUntrackedOrigin,
-                output_origin=MutUntrackedOrigin,
+                input_origin=ImmUnsafeUntrackedOrigin,
+                output_origin=MutUnsafeUntrackedOrigin,
             ],
-            emission_kind="asm",
+            emission_kind=.asm,
             target=get_gpu_target(),
         ]()
     )
     var coordinate_asm = String(
         compile_info[
             coordinate_kernel[
-                input_origin=ImmUntrackedOrigin,
-                output_origin=MutUntrackedOrigin,
+                input_origin=ImmUnsafeUntrackedOrigin,
+                output_origin=MutUnsafeUntrackedOrigin,
             ],
-            emission_kind="asm",
+            emission_kind=.asm,
             target=get_gpu_target(),
         ]()
     )

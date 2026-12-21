@@ -25,7 +25,7 @@ pub mod fields;
 pub mod plan;
 pub mod tree;
 
-pub use fields::{Field, Kind, Residency};
+pub use fields::{Field, Kind, LogitRows, Residency};
 pub use plan::{
     Binding, Compute, Device, PlanError, Slot, plan, plan_on, plan_outputs, plan_outputs_on,
     plan_unbounded,

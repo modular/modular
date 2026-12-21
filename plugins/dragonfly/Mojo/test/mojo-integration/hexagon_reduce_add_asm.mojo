@@ -21,14 +21,14 @@
 
 @export
 def reduce_add_f32x32(
-    p: ImmPointer[Float32, ImmUntrackedOrigin],
+    p: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
 ) abi("C") -> Float32:
     return p.unsafe_load[width=32](0).reduce_add()
 
 
 @export
 def reduce_add_f16x64(
-    p: ImmPointer[Float16, ImmUntrackedOrigin],
+    p: ImmPointer[Float16, ImmUnsafeUntrackedOrigin],
 ) abi("C") -> Float16:
     return p.unsafe_load[width=64](0).reduce_add()
 

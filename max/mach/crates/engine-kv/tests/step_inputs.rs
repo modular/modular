@@ -36,7 +36,7 @@ use engine_core::{
 use engine_kv::{
     LayoutBounds, UnifiedKvCache,
     artifact::derive_layout,
-    dispatch::{AttentionGeometry, compute_num_partitions},
+    dispatch::AttentionGeometry,
     pool::testing::{TestSpec, family_prompt},
 };
 
@@ -386,7 +386,7 @@ fn a_model_layout_adds_one_dispatch_record_per_paged_leaf() {
     let layout = test_support::windowed_full_hybrid();
     let (derived, attention) = derived_model(&layout, 1);
     let groups = attention.groups.clone();
-    let kv = UnifiedKvCache::from_derived(derived, Some(attention), 4 << 30, 148).unwrap();
+    let kv = UnifiedKvCache::from_derived(derived, Some(attention), 4 << 30).unwrap();
     let t = tokens(7, 3 * layout.page_size + 5);
     let n = u32::try_from(t.len()).unwrap();
     kv.admit(&KvAdmit {
@@ -420,68 +420,6 @@ fn a_model_layout_adds_one_dispatch_record_per_paged_leaf() {
     let f = &s.per_group_dispatch[0].fields;
     assert_eq!((f[0], f[1], f[3]), (1, i64::from(n), i64::from(n)));
     assert_eq!(s.max_lengths, [n, n]);
-}
-
-/// The split-K partition count is sized from the SM count the cache was built
-/// with, not from a constant: a B200 figure on an MI355X keyed graph capture
-/// on shapes decode never asked for.
-#[test]
-fn dispatch_records_take_the_sm_count_the_cache_was_built_with() {
-    const MI355X_CUS: usize = 256;
-    const B200_SMS: usize = 148;
-    let (derived, attention) = derived_model(&test_support::windowed_full_hybrid(), 1);
-    let kv_heads = attention.groups[0].kv_heads_per_device(1);
-    let kv = UnifiedKvCache::from_derived(derived, Some(attention), 16 << 30, MI355X_CUS).unwrap();
-    assert_eq!(kv.sm_count(), MI355X_CUS);
-
-    // Four rows over five split-K chunks: the windowed group's 8 KV heads give
-    // 148 / 32 = 4 partitions on a B200 and all five chunks, rounded up to 8,
-    // on an MI355X.
-    let batch = 4;
-    let n = 2561;
-    let mut rows = Vec::new();
-    for i in 1..=batch {
-        let t = tokens(i, n as usize);
-        kv.admit(&KvAdmit {
-            id: RequestId(i),
-            tokens: &t,
-            media: &[],
-            through: n,
-            replica: 0,
-            hint: None,
-        })
-        .unwrap();
-        kv.grow(RequestId(i), n, 0).unwrap();
-        rows.push(BatchRow {
-            id: RequestId(i),
-            cache_len: 0,
-            query_len: n,
-            phase: StepPhase::Prefill,
-            speculative: false,
-            discarded_tail: 0,
-        });
-    }
-    let s = kv.build_step(&BatchView {
-        forward: 1,
-        rows: &rows,
-        pad_to: rows.len(),
-        decode_width: 1,
-    });
-    let np = |sm_count| {
-        i64::try_from(compute_num_partitions(
-            rows.len(),
-            n as usize,
-            kv_heads,
-            sm_count,
-        ))
-        .unwrap()
-    };
-    assert_ne!(
-        np(B200_SMS),
-        np(MI355X_CUS),
-        "the shape must tell the two devices apart"
-    );
-    assert_eq!(s.per_group_dispatch[0].fields[2], np(MI355X_CUS));
 }
 
 /// One request of [`reused_tables_build_what_a_fresh_build_does`].
@@ -721,7 +659,7 @@ fn mixed_row_fixture(
         num_draft_tokens,
         draft_query_len: 0,
     });
-    let kv = UnifiedKvCache::from_derived(derived, Some(attention.clone()), 16 << 30, 148).unwrap();
+    let kv = UnifiedKvCache::from_derived(derived, Some(attention.clone()), 16 << 30).unwrap();
     // A prefill row with a cached prefix, and two decode rows.
     let rows = [
         BatchRow {

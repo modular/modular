@@ -17,8 +17,8 @@
 //! token 44, while reuse-versus-reuse stayed bitwise equal. The GPU evidence
 //! pins the split to cold-versus-warm; these tests pin, on the CPU, what the
 //! host-side step plan does in each run — over MiMo-V2.6-Flash's `ModuleV3`
-//! cache geometry, whose two groups are the `Ladder512` split-K policy the
-//! divergence was served with.
+//! cache geometry, whose two split K/V groups the divergence was served
+//! with.
 //!
 //! What they assert:
 //!
@@ -32,7 +32,9 @@
 //!   inputs: the whole `KvStepInputs` the executor wires into the graph,
 //!   cache lengths, batch shape, LUT width and contents, row tables,
 //!   workspace slots, real-row count, queued device ops and per-group
-//!   dispatch records including the split-K partition count. So the flip
+//!   dispatch records, whose reach is what the kernels size the split-K
+//!   count from (this CPU cache asks no kernels, so the count itself stays
+//!   one). So the flip
 //!   cannot come from the host-side step plan. The claim covers the
 //!   spec-off, non-verify steps these tests run: no verify-step plan is
 //!   built here, and neither a capture key nor a grammar `token_mask` is
@@ -58,7 +60,7 @@ use engine_core::{
     ready_batch::{ExecutionResult, ReadyBatch},
     request::{Request, RequestId},
 };
-use engine_kv::{LayoutBounds, UnifiedKvCache, test_util::TEST_SM_COUNT};
+use engine_kv::{LayoutBounds, UnifiedKvCache};
 use engine_sched::{DefaultSchedulingConfig, DefaultSchedulingPolicy, Scheduler, SchedulerConfig};
 use smallvec::smallvec;
 
@@ -235,7 +237,7 @@ fn scheduler() -> Scheduler {
         prefix_caching: true,
         ..LayoutBounds::for_test(config.max_seq_len, config.max_batch_size)
     };
-    let kv = UnifiedKvCache::from_layout(&mimo_layout(), &bounds, 4 << 30, TEST_SM_COUNT)
+    let kv = UnifiedKvCache::from_layout(&mimo_layout(), &bounds, 4 << 30)
         .expect("the MiMo pool plans at TP4");
     // Both set to the step budget: the per-row chunk ceiling
     // (`ring_prefill_width`) otherwise defaults to 2,048 and caps the chunks
@@ -348,7 +350,7 @@ fn the_rehit_tail_runs_one_step_and_decode_inputs_stay_identical() {
     // Every decode step must wire the graph identically in both runs: every
     // `KvStepInputs` field — cache lengths, batch shape, LUT width and
     // contents, row tables, workspace slots, queued ops, real-row count —
-    // plus the per-leaf dispatch records, split-K partition count included.
+    // plus the per-leaf dispatch records and the reach they carry.
     let cold_decode = decode(&cold);
     let warm_decode = decode(&warm);
     assert_eq!(cold_decode.len(), warm_decode.len());
@@ -363,20 +365,18 @@ fn the_rehit_tail_runs_one_step_and_decode_inputs_stay_identical() {
         cold_step.assert_identical_graph_inputs(warm_step);
     }
 
-    // The records themselves: the sliding group's 128-token window holds it
-    // at one partition however long the cache runs, and the full group's
-    // `Ladder512` count is a function of the reach alone — 24 splits at a
-    // 13,376-token reach on the test's 132 SMs — so both runs carry the same
-    // counts at the same generation position.
+    // The records themselves: both runs stage the same 13,376-token reach
+    // at the same generation position, which is all the kernels size the
+    // split from. This CPU cache asks no kernels, so it stages one partition.
     assert_eq!(
         cold_decode[0].dispatch.len(),
         2,
         "one record per KV group, sliding first"
     );
-    assert_eq!(cold_decode[0].dispatch[0], vec![1, 1, 1, 13_376]);
-    assert_eq!(cold_decode[0].dispatch[1], vec![1, 1, 24, 13_376]);
-    assert_eq!(warm_decode[0].dispatch[0], vec![1, 1, 1, 13_376]);
-    assert_eq!(warm_decode[0].dispatch[1], vec![1, 1, 24, 13_376]);
+    for group in 0..2 {
+        assert_eq!(cold_decode[0].dispatch[group], vec![1, 1, 1, 13_376]);
+        assert_eq!(warm_decode[0].dispatch[group], vec![1, 1, 1, 13_376]);
+    }
 }
 
 /// No prompt reaches a zero-tail warm step: the hit claim is capped at

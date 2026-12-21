@@ -42,7 +42,7 @@ def main():
     print(
         _compile_code[
             my_kernel,
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=get_gpu_target["metal:3"](),
         ]()
     )
@@ -50,7 +50,7 @@ def main():
     print(
         _compile_code[
             my_kernel_array,
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=get_gpu_target["metal:3"](),
         ]()
     )

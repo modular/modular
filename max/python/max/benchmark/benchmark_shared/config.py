@@ -41,6 +41,7 @@ from .datasets import (
     DistributionParameter,
     TurnSelector,
 )
+from .datasets.image_augmentation import DEFAULT_IMAGE_REUSE_POOL_SIZE
 from .goodput import GoodputTargets, goodput_tokens
 from .tasks import (
     PIXEL_GENERATION_TASKS,
@@ -988,7 +989,8 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
 
     warmup_concurrency: int = Field(
         default=128,
-        description="Maximum in-flight requests during prefix-cache priming (--warm-shared-prefix) and multi-turn session warmup (--warmup-multiturn).",
+        ge=1,
+        description="Maximum in-flight requests during prefix-cache priming (--warm-shared-prefix), image-pool priming (--image-reuse-fraction), and multi-turn session warmup (--warmup-multiturn).",
         json_schema_extra={"group": "Traffic Control"},
     )
 
@@ -1089,6 +1091,29 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
             "selected for images (used with --image-fraction). A longer "
             "session is cut to the drawn length; a shorter one is kept. "
             "Unset leaves image sessions as sampled."
+        ),
+        json_schema_extra={"group": "Multimodal"},
+    )
+    image_reuse_fraction: float = Field(
+        default=0.0,
+        ge=0.0,
+        le=1.0,
+        allow_inf_nan=False,
+        description=(
+            "Fraction (0.0-1.0) of the image-bearing requests or sessions "
+            "(see --image-fraction) whose images come from a shared pool, so "
+            "the same bytes reach the server in several sessions. Before it "
+            "measures, the benchmark sends each pooled image once to warm the "
+            "server's caches. 0 draws every image fresh."
+        ),
+        json_schema_extra={"group": "Multimodal"},
+    )
+    image_reuse_pool_size: int = Field(
+        default=DEFAULT_IMAGE_REUSE_POOL_SIZE,
+        ge=1,
+        description=(
+            "Number of distinct images in the pool that "
+            "--image-reuse-fraction draws from."
         ),
         json_schema_extra={"group": "Multimodal"},
     )

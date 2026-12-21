@@ -904,9 +904,7 @@ def MO_RebindOp : MO_ControlOp<"rebind", [
     types are assumed equal at runtime. Where that is not statically provable,
     runtime assertions must be inserted separately; this op does not add them.
 
-    Rebinds that declare parameters "rename" dimensions. Shape inference
-    removes them unless they name unknown (`?`) dims from third-party
-    dialects like PT.
+    Rebinds that declare parameters "rename" dimensions.
 
     Examples:
     ```mlir
@@ -1965,17 +1963,17 @@ def MO_SliceOp : MO_TensorOp<"slice", [
 
     Example:
     ```mlir
-      %input: !mo.tensor<[?, ?], f32>
+      %input: !mo.tensor<[10, 10], f32>
       %start: !mo.tensor<[2], si64> // [1, -6]
       %stop: !mo.tensor<[2], si32>  // [-3, 6]
       %step: !mo.tensor<[2], si64>  // [5, 1]
       // equivalent to this in numpy: `input[1:-3:5, -6:6:1]`
-      %res = mo.slice(%input, %start, %stop, %step) : (
+      %res = mo.slice<() -> D0, D1>(%input, %start, %stop, %step) : (
         !mo.tensor<[10, 10], f32>,
         !mo.tensor<[2], si64>,
         !mo.tensor<[2], si32>,
         !mo.tensor<[2], si64>
-      ) -> !mo.tensor<[?, ?], f32>
+      ) -> !mo.tensor<[D0, D1], f32>
     ```
   }];
   let arguments = (ins
@@ -3127,11 +3125,11 @@ def MO_TransposeOp : MO_TensorOp<"transpose", [
       %res = mo.transpose(%input, %perm) : (
         !mo.tensor<[2, 3], f32>, !mo.tensor<[2], si64>) -> !mo.tensor<[3, 2], f32>
 
-      %input : !mo.tensor<[?, 5, ?], f32>
+      %input : !mo.tensor<[M, 5, N], f32>
       %perm : !mo.tensor<[3], si32>
-      %res = mo.transpose(%input, %perm) : (
-        !mo.tensor<[?, 5, ?], f32>, !mo.tensor<[3], si32>
-      ) -> !mo.tensor<[?, ?, 5], f32>
+      %res = mo.transpose<() -> D0, D1, D2>(%input, %perm) : (
+        !mo.tensor<[M, 5, N], f32>, !mo.tensor<[3], si32>
+      ) -> !mo.tensor<[D0, D1, D2], f32>
     ```
   }];
 
@@ -3165,8 +3163,8 @@ def MO_TileOp : MO_TensorOp<"tile", [
     ```mlir
       %input : !mo.tensor<[2, 3], f32>
       %repeats : !mo.tensor<[2], si64>
-      %res = mo.tile(%input, %repeats) : (
-        !mo.tensor<[2, 3], f32>, !mo.tensor<[2], si64>) -> !mo.tensor<[?, ?], f32>
+      %res = mo.tile<() -> D0, D1>(%input, %repeats) : (
+        !mo.tensor<[2, 3], f32>, !mo.tensor<[2], si64>) -> !mo.tensor<[D0, D1], f32>
     ```
   }];
 
@@ -3725,7 +3723,7 @@ def MO_NonMaximumSuppressionOp : MO_TensorOp<"non_maximum_suppression", [
       %maxOutputBoxesPerClass : !mo.tensor<[], si64>
       %iouThreshold : !mo.tensor<[], si64>
       %scoreThreshold : !mo.tensor<[], si64>
-      %res = mo.non_maximum_suppression(%boxes, %scores, %maxOutputBoxesPerClass, %iouThreshold, %scoreThreshold) : (!mo.tensor<[1, 6, 4], f32>, !mo.tensor<[1, 1, 6], f32>, !mo.tensor<[], si64>, !mo.tensor<[], f32>, !mo.tensor<[], f32>) -> !mo.tensor<[?, ?], si64>
+      %res = mo.non_maximum_suppression<() -> N>(%boxes, %scores, %maxOutputBoxesPerClass, %iouThreshold, %scoreThreshold) : (!mo.tensor<[1, 6, 4], f32>, !mo.tensor<[1, 1, 6], f32>, !mo.tensor<[], si64>, !mo.tensor<[], f32>, !mo.tensor<[], f32>) -> !mo.tensor<[N, 3], si64>
     ```
   }];
   // TODO(#21506): Allow any ranked tensors as inputs.
@@ -3760,7 +3758,7 @@ def MO_ArgNonzeroOp : MO_TensorOp<"arg_nonzero", [
 
     ```mlir
       %0 = mo.constant <#M.dense_array<0, 1, 2, 3, 4, 5, 6, 7, 8> : tensor<3x3xsi32>> : !mo.tensor<[3, 3], si32>
-      %1 = mo.arg_nonzero(%0) : (!mo.tensor<[3, 3], si32>) -> !mo.tensor<[?, 2], si32>
+      %1 = mo.arg_nonzero<() -> NNZ>(%0) : (!mo.tensor<[3, 3], si32>) -> !mo.tensor<[NNZ, 2], si32>
     ```
     }];
 
@@ -3936,9 +3934,9 @@ def MO_RangeOp : MO_TensorOp<"range", [
       %limit : !mo.tensor<[], f32>
       %start = mo.constant <#M.dense_array<0.0> : tensor<f32>> : !mo.tensor<[], f32>
       %step = mo.constant <#M.dense_array<1.5> : tensor<f32>> : !mo.tensor<[], f32>
-      %res = mo.range(%start, %limit, %step) : (
+      %res = mo.range<() -> N>(%start, %limit, %step) : (
         !mo.tensor<[], f32>, !mo.tensor<[], f32>, !mo.tensor<[], f32>
-      ) -> !mo.tensor<[?], f32>
+      ) -> !mo.tensor<[N], f32>
 
       %startInt = mo.constant <#M.dense_array<1> : tensor<si32>> : !mo.tensor<[], si32>
       %stepInt = mo.constant <#M.dense_array<2> : tensor<si32>> : !mo.tensor<[], si32>
@@ -4520,7 +4518,7 @@ def MO_CustomOp : MO_TensorOp<"custom", [
 
     ```mlir
       %0 = mo.custom [symbol = "test_custom_op"](%arg0)
-        (!mo.tensor<[?], f32>) -> !mo.tensor<[?], f32>
+        (!mo.tensor<[N], f32>) -> !mo.tensor<[N], f32>
     ```
 
     Corresponding kernel definition:
@@ -4895,6 +4893,7 @@ class MO_DistributedOp<string name, list<Trait> traits = []> :
 }
 
 def MO_AllReduceSumOp : MO_DistributedOp<"distributed.allreduce.sum", [
+  MO_TakesSignalBuffers,
   AllTypesMatch<["inputs", "outputs"]>,
   MO_MultiDevice,
   MO_DistributedExpansion,
@@ -4929,6 +4928,7 @@ def MO_PureAllReduceSumOp : MO_TensorOp<"distributed.pure.allreduce.sum", [
   Pure,
   AllTypesMatch<["inputs", "outputs"]>,
   MO_MultiDevice,
+  DeclareOpInterfaceMethods<MO_SignalBufferOpInterface>,
 ]> {
   let summary = "Allreduce sum across N devices with compiler-managed signal "
                 "buffers.";
@@ -4953,6 +4953,52 @@ def MO_PureAllReduceSumOp : MO_TensorOp<"distributed.pure.allreduce.sum", [
     `(` operands `)` (` ` `[` `group_size` `=` $group_size^ `]`)? attr-dict `:`
     functional-type(operands, results)
   }];
+}
+
+def MO_SignalBuffersCreateOp : MO_Op<"signal_buffers.create", [
+  MO_PreservedDuringKernelLowering,
+]> {
+  let summary = "Creates the signal buffers collectives use, one per device.";
+  let description = [{
+    Creates one signal buffer on each device named by the result types.
+    Collective kernels coordinate through these buffers, which hold barrier
+    counters, a Lamport small-message region and scratch space that peer
+    devices read and write directly.
+
+    Only the compiler creates this op, when it supplies signal buffers to
+    collectives that take only tensors. Like a persistent `mo.buffer.create`,
+    the buffers are allocated and initialized once in the model's `init`
+    phase and reused across `execute` calls. Initialization zeroes each buffer
+    and fills its Lamport region with the `0x80000000` sentinel.
+
+    Example:
+    ```mlir
+    %sig:2 = mo.signal_buffers.create : !mo.buffer<[294387728], ui8, gpu:0>, !mo.buffer<[294387728], ui8, gpu:1>
+    ```
+  }];
+  let extraClassDeclaration = [{
+    // The buffer layout must match the `Signal` struct in
+    // max/kernels/src/comm/sync.mojo, which `Signals` in
+    // max/python/max/nn/legacy/comm/allreduce.py also mirrors. A wrong Lamport
+    // offset silently corrupts results rather than failing.
+    static constexpr int64_t kMaxGpus = 8;
+    static constexpr int64_t kLamportRegionOffset =
+        /*barrier domains=*/kMaxGpus * /*counter grids=*/3 *
+            /*blocks=*/1024 * kMaxGpus * sizeof(uint32_t) +
+        /*lamport_state=*/16;
+    static constexpr int64_t kLamportRegionBytes =
+        /*generations=*/3 * kMaxGpus * /*max message=*/1024 * 1024;
+    static constexpr int64_t kScratchBytes = 256 * 1024 * 1024;
+    static constexpr int64_t kNumBytes =
+        kLamportRegionOffset + kLamportRegionBytes + kScratchBytes;
+    // fp32 -0.0, which the Lamport kernels read as "not yet written".
+    static constexpr uint32_t kLamportSentinel = 0x80000000;
+  }];
+  let hasVerifier = 1;
+  let results = (outs
+    Res<Variadic<MO_Buffer>, "signal buffers", [MemAlloc]>:$buffers
+  );
+  let assemblyFormat = "attr-dict `:` qualified(type($buffers))";
 }
 
 def MO_BundledExpandOp : Op<MODialect, "bundled.expand", [
@@ -4989,6 +5035,7 @@ def MO_BundledExpandOp : Op<MODialect, "bundled.expand", [
 }
 
 def MO_BundledAllReduceSumOp : MO_TensorOp<"bundled.allreduce.sum", [
+  MO_TakesSignalBuffers,
   DeclareOpInterfaceMethods<MO_MutableOpInterface>,
   DeclareOpInterfaceMethods<MemoryEffectsOpInterface>,
   MO_BundledCollective,
@@ -5050,6 +5097,7 @@ def MO_BundledAllReduceSumOp : MO_TensorOp<"bundled.allreduce.sum", [
 //===----------------------------------------------------------------------===//
 
 def MO_BundledBroadcastOp : MO_TensorOp<"bundled.broadcast", [
+  MO_TakesSignalBuffers,
   DeclareOpInterfaceMethods<MO_MutableOpInterface>,
   DeclareOpInterfaceMethods<MemoryEffectsOpInterface>,
   MO_BundledCollective,
@@ -5090,6 +5138,7 @@ def MO_BundledBroadcastOp : MO_TensorOp<"bundled.broadcast", [
 //===----------------------------------------------------------------------===//
 
 def MO_BundledAllGatherOp : MO_TensorOp<"bundled.allgather", [
+  MO_TakesSignalBuffers,
   DeclareOpInterfaceMethods<MO_MutableOpInterface>,
   DeclareOpInterfaceMethods<MemoryEffectsOpInterface>,
   MO_BundledCollective,
@@ -5129,6 +5178,7 @@ def MO_BundledAllGatherOp : MO_TensorOp<"bundled.allgather", [
 }
 
 def MO_ReduceScatterSumOp : MO_DistributedOp<"distributed.reducescatter.sum", [
+  MO_TakesSignalBuffers,
   MO_MultiDevice,
 ]> {
   let summary = "ReduceScatter sum across N devices.";
@@ -5157,6 +5207,7 @@ def MO_ReduceScatterSumOp : MO_DistributedOp<"distributed.reducescatter.sum", [
 
 
 def MO_AllToAllOp : MO_DistributedOp<"distributed.all_to_all", [
+  MO_TakesSignalBuffers,
   MO_MultiDevice,
 ]> {
   let summary = "All-to-all across N devices.";
@@ -5195,6 +5246,7 @@ def MO_AllToAllOp : MO_DistributedOp<"distributed.all_to_all", [
 }
 
 def MO_DistributedScatterOp : MO_DistributedOp<"distributed.scatter", [
+  MO_TakesSignalBuffers,
   MO_MultiDevice,
 ]> {
   let summary = "Scatter different chunks from root GPU to device groups.";
@@ -5221,6 +5273,7 @@ def MO_DistributedScatterOp : MO_DistributedOp<"distributed.scatter", [
 }
 
 def MO_AllGatherOp : MO_DistributedOp<"distributed.allgather", [
+  MO_TakesSignalBuffers,
   MO_HasDeviceInterface,
   MO_MultiDevice,
   MO_DistributedExpansion,
@@ -5251,6 +5304,7 @@ def MO_AllGatherOp : MO_DistributedOp<"distributed.allgather", [
 }
 
 def MO_AllGatherConcatOp : MO_DistributedOp<"distributed.allgather.concat", [
+  MO_TakesSignalBuffers,
   MO_HasDeviceInterface,
   MO_MultiDevice,
 ]> {
@@ -5568,6 +5622,7 @@ def MO_EPCombineOp : MO_DistributedOp<"distributed.ep.combine", [
 // Not an MO_DistributedOp: it has a single root input rather than one per
 // device, so execution devices come from the outputs.
 def MO_DistributedBroadcastOp : MO_Op<"distributed.broadcast", [
+  MO_TakesSignalBuffers,
   DeclareOpInterfaceMethods<MO_MutableOpInterface>,
   DeclareOpInterfaceMethods<MemoryEffectsOpInterface>,
   MO_HasDeviceInterface,

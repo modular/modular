@@ -21,7 +21,7 @@ import pytest
 from max.driver import CPU, Accelerator, Buffer, accelerator_count
 from max.engine import InferenceSession, Model
 from max.graph import DeviceRef
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures.gemma4_modulev3 import gemma4_modulev3_arch
 from max.pipelines.context import LogProbabilities
 from max.pipelines.lib import ModelInputs, ModelOutputs
@@ -835,7 +835,7 @@ class _MixinState:
 
     _logprobs_device: CPU
     _logprobs_model: Model
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
+    logit_row_kind: LogitRows = LogitRows.LAST
 
 
 @pytest.mark.parametrize(
@@ -857,17 +857,18 @@ def test_vision_models_use_the_mixin(model_cls: type) -> None:
 
 
 @pytest.mark.parametrize(
-    ("return_logits", "batch_echo"),
+    ("logit_row_kind", "batch_echo"),
     [
-        (ReturnLogits.LAST_TOKEN, [False, False]),
-        (ReturnLogits.ALL, [True, False]),
+        (LogitRows.LAST, [False, False]),
+        (LogitRows.ALL, [True, False]),
+        (LogitRows.VERIFY, [False, False]),
     ],
 )
 def test_mixin_reads_per_device_row_offsets(
     cpu_device: CPU,
     cpu_session: InferenceSession,
     cpu_model: Model,
-    return_logits: ReturnLogits,
+    logit_row_kind: LogitRows,
     batch_echo: list[bool],
 ) -> None:
     """Reads row offsets given as one buffer per device."""
@@ -875,7 +876,7 @@ def test_mixin_reads_per_device_row_offsets(
         LogProbabilitiesMixin.compute_log_probabilities
     )
 
-    full_logits = return_logits == ReturnLogits.ALL
+    full_logits = logit_row_kind is LogitRows.ALL
     rng = np.random.default_rng(0)
     items = []
     for seq_len, echo in zip([3, 2], batch_echo, strict=True):
@@ -898,9 +899,24 @@ def test_mixin_reads_per_device_row_offsets(
         if packed.logits is None
         else Buffer.from_numpy(packed.logits)
     )
+    if logit_row_kind is LogitRows.VERIFY:
+        # Two rows per request; a zero filler ahead of the sampled row.
+        logits = Buffer.from_numpy(
+            np.concatenate(
+                [
+                    np.stack(
+                        [
+                            np.zeros_like(i.next_token_logits),
+                            i.next_token_logits,
+                        ]
+                    )
+                    for i in items
+                ]
+            )
+        )
 
     output = compute(
-        _MixinState(cpu_device, cpu_model, return_logits),
+        _MixinState(cpu_device, cpu_model, logit_row_kind),
         cpu_session,
         _PerDeviceOffsetsInputs(
             tokens=Buffer.from_numpy(packed.tokens.astype(np.uint32)),

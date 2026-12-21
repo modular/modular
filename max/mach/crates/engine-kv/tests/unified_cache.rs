@@ -31,7 +31,7 @@ use std::{
 use engine_core::{
     BatchRow, BatchView, CommitPhase, ImportOp, ImportResult, KvAdmit, KvAdmitCtx, KvDemand,
     KvDemandQuery, KvGrowError, KvOp, KvRefusal, KvRelease, LeafId, RequestId, StepPhase,
-    disagg::{DisaggCapabilities, KvTransferError},
+    disagg::{DisaggCapabilities, ImportOutcome, KvTransferError},
     pipeline_artifact::{KVCache, KVCacheLayout, KVPoolGroup, test_support},
 };
 use engine_kv::{
@@ -41,7 +41,7 @@ use engine_kv::{
         LeafId as PoolLeaf,
         testing::{TestSpec, family_prompt},
     },
-    test_util::{MemStore, TEST_SM_COUNT},
+    test_util::MemStore,
     transfer::{GroupPages, ImportTargets, PageOrigin},
 };
 
@@ -1614,7 +1614,7 @@ fn window_hybrid_cache(images: bool) -> UnifiedKvCache {
         image_row_bytes: images.then_some(5_120 * 2),
         ..LayoutBounds::for_test(512, 4)
     };
-    UnifiedKvCache::from_layout(&window_hybrid_layout(), &bounds, 1 << 40, TEST_SM_COUNT).unwrap()
+    UnifiedKvCache::from_layout(&window_hybrid_layout(), &bounds, 1 << 40).unwrap()
 }
 
 fn window_hybrid_layout() -> KVCacheLayout {
@@ -1643,7 +1643,7 @@ fn a_ring_beside_a_private_window_lays_out() {
         .map(|leaf| leaf.request_private)
         .collect();
     assert_eq!(private, [true, false, false]);
-    UnifiedKvCache::from_layout(&layout, &bounds, 1 << 40, TEST_SM_COUNT)
+    UnifiedKvCache::from_layout(&layout, &bounds, 1 << 40)
         .expect("a ring beside a private window lays out");
 }
 
@@ -1933,6 +1933,12 @@ struct PartialImport {
     /// Report the handle's first `n` slots of every group as restored.
     restored: Option<usize>,
     targets: Mutex<Vec<ImportTargets>>,
+    /// Refuse to post every read, as for a lease past its post margin.
+    refuse_start: bool,
+    /// Reads that landed, reported by the next poll.
+    landed: Mutex<Vec<RequestId>>,
+    /// Imports abandoned, in order.
+    aborted: Mutex<Vec<RequestId>>,
     held: Mutex<Vec<RequestId>>,
     let_go: AtomicBool,
 }
@@ -1952,6 +1958,11 @@ impl PartialImport {
             .last()
             .cloned()
             .expect("an import started")
+    }
+
+    /// `id`'s read lands, reported by the next poll.
+    fn land(&self, id: RequestId) {
+        self.landed.lock().unwrap().push(id);
     }
 }
 
@@ -1994,6 +2005,9 @@ impl KvTransferConnector for PartialImport {
     }
 
     fn start_import(&self, _id: RequestId, targets: &ImportTargets) -> Result<(), KvTransferError> {
+        if self.refuse_start {
+            return Err(KvTransferError::LeaseExpired);
+        }
         self.targets.lock().unwrap().push(targets.clone());
         Ok(())
     }
@@ -2027,7 +2041,9 @@ impl KvTransferConnector for PartialImport {
         }
     }
 
-    fn abort_import(&self, _id: RequestId) {}
+    fn abort_import(&self, id: RequestId) {
+        self.aborted.lock().unwrap().push(id);
+    }
 
     fn poll(&self) -> TransferPoll {
         let released = if self.let_go.load(Ordering::Relaxed) {
@@ -2035,8 +2051,13 @@ impl KvTransferConnector for PartialImport {
         } else {
             Vec::new()
         };
+        let imports = std::mem::take(&mut *self.landed.lock().unwrap())
+            .into_iter()
+            .map(|id| (id, ImportOutcome::Landed))
+            .collect();
         TransferPoll {
             released,
+            imports,
             ..TransferPoll::default()
         }
     }
@@ -2064,7 +2085,7 @@ fn import_zeros(partial: Option<(usize, Option<usize>)>) -> [usize; 2] {
         .plan_import(RequestId(1), b"handle", &wide, &[])
         .expect("plan");
     let imported = u32::try_from(imported).expect("fits");
-    kv.start_import(RequestId(1), &t, &[], imported, 0, false, &[], &[])
+    kv.start_import(RequestId(1), &t, &[], imported, 0, false, &[], &[], None)
         .expect("start");
     let _ = kv.build_step(&BatchView {
         forward: 1,
@@ -2139,6 +2160,7 @@ fn start_on(kv: &UnifiedKvCache, replica: u32, id: u64, t: &[u32], reuse: bool) 
         reuse,
         &[],
         &[],
+        None,
     )
     .expect("start")
 }
@@ -2232,6 +2254,363 @@ fn an_import_without_reuse_reads_today_s_targets() {
         assert_eq!(spans(&targets), spans(&cold));
         assert_eq!(targets.num_tokens, cold.num_tokens);
     }
+}
+
+/// A pool with recurrent leaves reuses its resident paged prefix too, with no
+/// rung at the hit: the first turn's one prefill forward ended inside a page,
+/// so it left none. The transfer reads only the paged suffix and every
+/// recurrent leaf's live row whole, the state after the imported tokens;
+/// nothing zeroes or restores those rows before the transfer writes them.
+#[test]
+fn a_recurrent_pool_import_reads_the_paged_suffix_and_the_live_rows() {
+    let ts = TestSpec::new()
+        .full("kv", 1)
+        .recurrent_pair("conv", 1, "state", 2)
+        .max_batch(3);
+    let transfer = Arc::new(PartialImport::suffix());
+    let kv = after_first_turn(&ts, 5, &transfer);
+    let rungs = kv.stats().rungs_published;
+    let t = prompt(1, 8, 5);
+    assert_eq!(start(&kv, 2, &t, true), 5 * PAGE as u32);
+    assert_eq!(kv.import_reused_tokens(RequestId(2)), 5 * PAGE as u32);
+    let targets = transfer.last_targets();
+    assert_eq!(targets.num_tokens, t.len() - 1);
+    assert_eq!(spans(&targets), [(5, 4), (0, 1), (0, 1)]);
+    let live: Vec<(LeafId, u32)> = (1..3)
+        .map(|g| {
+            let row = &targets.groups[g];
+            (LeafId(g as u16), row.pages[0] as u32)
+        })
+        .collect();
+    let ops = bare_step(&kv, 2);
+    assert!(
+        !ops.iter().any(|o| match *o {
+            KvOp::Zero { leaf, page }
+            | KvOp::Copy {
+                leaf, dst: page, ..
+            } => live.contains(&(leaf, page)),
+            KvOp::PeerCopy { .. } => false,
+        }),
+        "the transfer writes the live rows: {ops:?}"
+    );
+    assert_eq!(kv.stats().rungs_restored, 0);
+    assert_eq!(kv.stats().rungs_published, rungs);
+    invariants(&kv);
+}
+
+/// A [`MemStore`] that serves imports, as the in-process host tier does.
+fn import_store() -> MemStore {
+    MemStore {
+        serves_imports: true,
+        ..MemStore::default()
+    }
+}
+
+/// The `(leaf, page index)` of each block the last load posted to `tier`
+/// asked for, for a request over `tokens`.
+fn last_loaded_pages(tier: &LeafTier<MemStore>, tokens: &[u32]) -> Vec<(u16, u32)> {
+    let i64s: Vec<i64> = tokens.iter().map(|x| i64::from(*x)).collect();
+    let keys = page_hash::hash_pages_with_media(&i64s, PAGE, &[]);
+    let loads = tier.store().loads.lock().unwrap();
+    let mut out: Vec<(u16, u32)> = Vec::new();
+    for (leaf, blocks, _) in loads.last().expect("a load") {
+        for h in blocks {
+            let i = keys
+                .iter()
+                .position(|k| k.as_u64() == *h)
+                .expect("a key of the request");
+            out.push((leaf.0, u32::try_from(i).expect("fits")));
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+/// A decoder whose first turn of six pages went to its tier over `store` and
+/// left the device, with that tier and `transfer` attached.
+fn tiered_after_first_turn(
+    store: MemStore,
+    transfer: &Arc<PartialImport>,
+) -> (UnifiedKvCache, Arc<LeafTier<MemStore>>) {
+    let kv = cache(40);
+    let tier = mem_tier(store, 2);
+    kv.attach_tier(tier.clone());
+    let t = prompt(1, 6, 0);
+    let n = t.len() as u32;
+    kv.ask_and_admit(&admit(&t, 1, n))
+        .expect("admit the first turn");
+    prefill(&kv, 1, &t, n, 1);
+    drop(kv.release(RequestId(1), KvRelease::Finish));
+    kv.flush_saves();
+    assert!(kv.poll().landed.is_empty(), "the saves land");
+    kv.reset_prefix_cache();
+    kv.attach_transfer(Arc::clone(transfer) as Arc<dyn KvTransferConnector>);
+    (kv, tier)
+}
+
+/// Two DP replicas over `store`'s tier: the first turn of six pages ran on
+/// replica 1, went to the tier and left both devices; `transfer` attached.
+fn dp2_tiered_after_first_turn(
+    store: MemStore,
+    transfer: &Arc<PartialImport>,
+) -> (UnifiedKvCache, Arc<LeafTier<MemStore>>) {
+    let ts = spec();
+    let mut s = ts.spec();
+    s.dp_degree = 2;
+    let kv = UnifiedKvCache::for_test(s, ts.pool_bytes(60));
+    let tier = mem_tier(store, 2);
+    kv.attach_tier(tier.clone());
+    let t = prompt(1, 6, 0);
+    let n = t.len() as u32;
+    kv.ask_and_admit(&KvAdmit {
+        replica: 1,
+        ..admit(&t, 1, n)
+    })
+    .expect("admit the first turn");
+    prefill(&kv, 1, &t, n, 1);
+    drop(kv.release(RequestId(1), KvRelease::Finish));
+    kv.flush_saves();
+    assert!(kv.poll().landed.is_empty(), "the saves land");
+    kv.reset_prefix_cache();
+    kv.attach_transfer(Arc::clone(transfer) as Arc<dyn KvTransferConnector>);
+    (kv, tier)
+}
+
+/// Replica 1 runs a request over the first `pages` of family 1 and a 5-token
+/// tail as request `id`: the pages load from the tier, the tail is computed,
+/// and the pages stay resident there once it finishes, so a peer holds them.
+fn peer_holds(kv: &UnifiedKvCache, id: u64, pages: usize) {
+    let t = prompt(1, pages, 5);
+    let n = t.len() as u32;
+    kv.ask_and_admit(&KvAdmit {
+        replica: 1,
+        ..admit(&t, id, n)
+    })
+    .expect("admit on the peer");
+    assert_eq!(kv.poll().landed, vec![RequestId(id)], "the pages load");
+    let from = u32::try_from(pages * PAGE).expect("fits");
+    forward(kv, id, StepPhase::Prefill, id, &t, (from, n));
+    drop(kv.release(RequestId(id), KvRelease::Finish));
+    kv.flush_saves();
+    drop(kv.poll());
+    assert_eq!(kv.resident_prefix_pages(1, &t, &[]), pages as u32);
+}
+
+/// The page indices each lookup `tier` saw asked, per leaf, after the first
+/// `from`.
+fn asked_since(tier: &LeafTier<MemStore>, from: usize) -> Vec<Vec<Vec<u32>>> {
+    (tier.store().lookups.lock().unwrap()[from..].iter())
+        .map(|l| l.iter().map(|(_, pages)| pages.clone()).collect())
+        .collect()
+}
+
+/// A DP decoder's import beside a peer and a tier: the tier is probed once,
+/// over every page the hit may claim, and loads only the pages the peer
+/// lacks, which are copied in; the transfer reads past both. A peer that
+/// holds every page the tier holds leaves nothing to load, and the tier is
+/// still probed once.
+#[test]
+fn a_tier_hit_beside_a_peer_copy_loads_only_the_pages_the_peer_lacks() {
+    let t = prompt(1, 8, 5);
+    let all: Vec<u32> = (0..8).collect();
+    // The peer holds pages 0..3, the tier 0..6.
+    let transfer = Arc::new(PartialImport::suffix());
+    let (kv, tier) = dp2_tiered_after_first_turn(import_store(), &transfer);
+    peer_holds(&kv, 2, 3);
+    let seen = tier.store().lookups.lock().unwrap().len();
+    assert_eq!(start_on(&kv, 0, 3, &t, true), 6 * PAGE as u32);
+    assert_eq!(
+        asked_since(&tier, seen),
+        [[all.clone(), all.clone()]],
+        "one probe, over every page the hit may claim"
+    );
+    assert!(kv.import_loads_from_tier(RequestId(3)));
+    assert_eq!(
+        last_loaded_pages(&tier, &t),
+        [(0, 3), (0, 4), (0, 5), (1, 3), (1, 4), (1, 5)],
+        "only the pages the peer lacks load"
+    );
+    kv.with_engine(0, |e| {
+        assert_eq!(e.peer_copies_pending(), 6, "three pages of each leaf");
+    });
+    assert_eq!(spans(&transfer.last_targets()), [(6, 3), (6, 3)]);
+
+    // The peer holds every page the tier holds.
+    let transfer = Arc::new(PartialImport::suffix());
+    let (kv, tier) = dp2_tiered_after_first_turn(import_store(), &transfer);
+    peer_holds(&kv, 2, 6);
+    let seen = tier.store().lookups.lock().unwrap().len();
+    let loads = tier.store().loads.lock().unwrap().len();
+    assert_eq!(start_on(&kv, 0, 3, &t, true), 6 * PAGE as u32);
+    assert_eq!(asked_since(&tier, seen), [[all.clone(), all]]);
+    assert!(!kv.import_loads_from_tier(RequestId(3)));
+    assert_eq!(tier.store().loads.lock().unwrap().len(), loads, "no load");
+    kv.with_engine(0, |e| assert_eq!(e.peer_copies_pending(), 12));
+    assert_eq!(spans(&transfer.last_targets()), [(6, 3), (6, 3)]);
+}
+
+/// An import whose ask runs past the inline lookup bound skips the tier: it
+/// is not probed, nothing loads, and the transfer reads the whole prefix. At
+/// the bound the tier is asked. Two full leaves, so the bound is reached at
+/// half as many pages.
+#[test]
+fn an_import_asking_past_the_inline_bound_skips_the_tier() {
+    let half = engine_kv::INLINE_LOOKUP_HASHES / 2;
+    for (pages, asked) in [(half, true), (half + 1, false)] {
+        let ts = spec().max_batch(1).max_seq_len(40_000);
+        let kv = UnifiedKvCache::for_test(ts.spec(), ts.pool_bytes(2 * half as u64 + 40));
+        let tier = mem_tier(import_store(), 2);
+        kv.attach_tier(tier.clone());
+        let transfer = Arc::new(PartialImport::suffix());
+        kv.attach_transfer(Arc::clone(&transfer) as Arc<dyn KvTransferConnector>);
+        let t = prompt(1, pages, 5);
+        assert_eq!(start(&kv, 2, &t, true), 0, "nothing is resident");
+        let probes = tier.store().lookups.lock().unwrap();
+        assert_eq!(probes.len(), usize::from(asked), "{pages} pages");
+        if asked {
+            let hashes: usize = probes[0].iter().map(|(_, p)| p.len()).sum();
+            assert_eq!(hashes, engine_kv::INLINE_LOOKUP_HASHES);
+        }
+        assert!(!kv.import_loads_from_tier(RequestId(2)));
+        assert_eq!(
+            spans(&transfer.last_targets()),
+            [(0, pages + 1), (0, pages + 1)]
+        );
+    }
+}
+
+/// A decoder's host tier serves an import's prefix: the read is posted at the
+/// start beside the load, from past the planned load. The import completes
+/// once both landed, in either order, and the load's landing is the
+/// manager's own, never the scheduler's event.
+#[test]
+fn a_tier_hit_import_reads_beside_its_load_and_completes_once_both_land() {
+    for read_first in [true, false] {
+        let transfer = Arc::new(PartialImport::suffix());
+        let (kv, tier) = tiered_after_first_turn(import_store(), &transfer);
+        let t = prompt(1, 8, 5);
+        assert_eq!(start(&kv, 2, &t, true), 6 * PAGE as u32);
+        assert_eq!(
+            spans(&transfer.last_targets()),
+            [(6, 3), (6, 3)],
+            "the read is posted at the start"
+        );
+        assert!(kv.import_loads_from_tier(RequestId(2)));
+        assert!(kv.imports_in_flight() && kv.transfers_pending());
+        let loaded = last_loaded_pages(&tier, &t);
+        assert_eq!(loaded.len(), 12, "six pages of each leaf");
+        assert!(loaded.iter().all(|(_, p)| *p < 6));
+        if read_first {
+            transfer.land(RequestId(2));
+            assert!(
+                kv.poll_transfers().completed.is_empty(),
+                "the load is still in flight"
+            );
+        }
+        let events = kv.poll();
+        assert!(events.landed.is_empty() && events.failed.is_empty());
+        assert!(!kv.import_loads_from_tier(RequestId(2)));
+        if !read_first {
+            assert!(
+                kv.poll_transfers().completed.is_empty(),
+                "the read is still in flight"
+            );
+            transfer.land(RequestId(2));
+        }
+        assert_eq!(kv.poll_transfers().completed, [RequestId(2)]);
+        assert!(kv.poll_transfers().completed.is_empty(), "reported once");
+        assert_eq!(kv.import_reused_tokens(RequestId(2)), 6 * PAGE as u32);
+        assert!(transfer.aborted.lock().unwrap().is_empty());
+        invariants(&kv);
+    }
+}
+
+/// A load that fails fails the import into a local prefill, through the next
+/// transfer poll, and abandons its read: the read was posted past the load,
+/// and the connector reads only a suffix of the exporter's pages.
+#[test]
+fn a_failed_tier_load_fails_the_import() {
+    let transfer = Arc::new(PartialImport::suffix());
+    let store = MemStore {
+        short_loads: Mutex::new(Some(Vec::new())),
+        ..import_store()
+    };
+    let (kv, _tier) = tiered_after_first_turn(store, &transfer);
+    let t = prompt(1, 8, 5);
+    assert_eq!(start(&kv, 2, &t, true), 6 * PAGE as u32);
+    assert_eq!(spans(&transfer.last_targets()), [(6, 3), (6, 3)]);
+    let events = kv.poll();
+    assert!(
+        events.landed.is_empty() && events.failed.is_empty(),
+        "the import's load is not the scheduler's"
+    );
+    assert_eq!(*transfer.aborted.lock().unwrap(), [RequestId(2)]);
+    assert!(
+        kv.transfers_pending(),
+        "the failure waits for the next transfer poll"
+    );
+    assert_eq!(
+        kv.poll_transfers().failed,
+        [(RequestId(2), KvTransferError::TierLoadFailed)]
+    );
+    assert!(kv.poll_transfers().failed.is_empty(), "reported once");
+    drop(kv.release(RequestId(2), KvRelease::Cancel));
+    invariants(&kv);
+}
+
+/// A remote tier (the default, as dKV) is never asked for an import: the read
+/// is posted at the start, over the whole prompt the device lacks.
+#[test]
+fn an_import_does_not_ask_a_tier_that_does_not_serve_imports() {
+    let transfer = Arc::new(PartialImport::suffix());
+    let (kv, tier) = tiered_after_first_turn(MemStore::default(), &transfer);
+    let loads = tier.store().loads.lock().unwrap().len();
+    let t = prompt(1, 8, 5);
+    assert_eq!(start(&kv, 2, &t, true), 0);
+    assert_eq!(tier.store().loads.lock().unwrap().len(), loads);
+    assert!(!kv.import_loads_from_tier(RequestId(2)));
+    assert_eq!(spans(&transfer.last_targets()), [(0, 9), (0, 9)]);
+}
+
+/// A read that cannot be posted fails the start and releases the request;
+/// the tier load it started drains as an orphan and reports nothing.
+#[test]
+fn a_refused_read_releases_the_import_and_its_load_drains() {
+    let transfer = Arc::new(PartialImport {
+        refuse_start: true,
+        ..PartialImport::suffix()
+    });
+    let (kv, tier) = tiered_after_first_turn(import_store(), &transfer);
+    let loads = tier.store().loads.lock().unwrap().len();
+    let t = prompt(1, 8, 5);
+    let wide: Vec<i64> = t.iter().map(|&x| i64::from(x)).collect();
+    let imported = kv
+        .plan_import(RequestId(2), b"handle", &wide, &[])
+        .expect("plan");
+    let refused = kv.start_import(
+        RequestId(2),
+        &t,
+        &[],
+        imported as u32,
+        0,
+        true,
+        &[],
+        &[],
+        None,
+    );
+    assert_eq!(refused, Err(KvTransferError::LeaseExpired));
+    assert_eq!(
+        tier.store().loads.lock().unwrap().len(),
+        loads + 1,
+        "a load started"
+    );
+    assert!(!kv.holds(RequestId(2)));
+    assert!(!kv.import_loads_from_tier(RequestId(2)));
+    let events = kv.poll();
+    assert!(events.landed.is_empty() && events.failed.is_empty());
+    let polled = kv.poll_transfers();
+    assert!(polled.completed.is_empty() && polled.failed.is_empty());
+    invariants(&kv);
 }
 
 /// A canceled import gives up its seat at once. Its hit references ride the
@@ -2350,7 +2729,7 @@ fn a_restored_import_is_never_saved() {
         .plan_import(RequestId(1), b"handle", &wide, &[])
         .expect("plan");
     let imported = u32::try_from(imported).expect("fits");
-    kv.start_import(RequestId(1), &t, &[], imported, 0, false, &[], &[])
+    kv.start_import(RequestId(1), &t, &[], imported, 0, false, &[], &[], None)
         .expect("start");
     let landed = kv.import(ImportOp {
         id: RequestId(1),
@@ -2431,8 +2810,18 @@ fn an_import_started_beside_decode_rows_leaves_them_their_reserves() {
     let t = prompt(300, 10, 0);
     let through = t.len() as u32 - 1;
     assert!(kv.can_admit_import(&admit(&t, 9, through), None, false, &reserves));
-    kv.start_import(RequestId(9), &t, &[], through, 0, false, &reserves, &[])
-        .expect("the gate passed");
+    kv.start_import(
+        RequestId(9),
+        &t,
+        &[],
+        through,
+        0,
+        false,
+        &reserves,
+        &[],
+        None,
+    )
+    .expect("the gate passed");
     invariants(&kv);
     assert!(
         kv.can_satisfy(0, &reserves),

@@ -43,7 +43,7 @@ def main():
     var r = compile_info[
         kernel_entry,
         target=get_gpu_target(),
-        emission_kind="asm",
+        emission_kind=.asm,
     ]()
     print(r.asm)
 

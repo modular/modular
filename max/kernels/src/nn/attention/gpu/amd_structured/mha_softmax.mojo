@@ -307,7 +307,7 @@ struct OnlineSoftmax[att_dtype: DType = .float32](ImplicitlyCopyable):
         layout: TensorLayout,
         //,
     ](
-        mut dst: RegTile[Self.att_dtype, layout, MutUntrackedOrigin],
+        mut dst: RegTile[Self.att_dtype, layout, MutUnsafeUntrackedOrigin],
         scalar: Float32,
     ):
         """`dst -= scalar` per element: broadcast scalar across the
@@ -335,7 +335,7 @@ struct OnlineSoftmax[att_dtype: DType = .float32](ImplicitlyCopyable):
         layout: TensorLayout,
         //,
     ](
-        mut dst: RegTile[Self.att_dtype, layout, MutUntrackedOrigin],
+        mut dst: RegTile[Self.att_dtype, layout, MutUnsafeUntrackedOrigin],
         mul: Float32,
         sub: Float32,
     ):
@@ -427,7 +427,9 @@ struct OnlineSoftmax[att_dtype: DType = .float32](ImplicitlyCopyable):
         //,
     ](
         mut self,
-        mut att_block: RegTile[Self.att_dtype, layout, MutUntrackedOrigin],
+        mut att_block: RegTile[
+            Self.att_dtype, layout, MutUnsafeUntrackedOrigin
+        ],
     ):
         """Prologue tile-0 partial softmax setup.
 
@@ -457,7 +459,7 @@ struct OnlineSoftmax[att_dtype: DType = .float32](ImplicitlyCopyable):
         //,
     ](
         mut self,
-        att_block: RegTile[Self.att_dtype, layout, MutUntrackedOrigin],
+        att_block: RegTile[Self.att_dtype, layout, MutUnsafeUntrackedOrigin],
     ):
         """Running rowmax: `max_vec = max(max_vec_prev, col_max(att_block))`.
 
@@ -485,7 +487,9 @@ struct OnlineSoftmax[att_dtype: DType = .float32](ImplicitlyCopyable):
         //,
     ](
         mut self,
-        mut att_block: RegTile[Self.att_dtype, layout, MutUntrackedOrigin],
+        mut att_block: RegTile[
+            Self.att_dtype, layout, MutUnsafeUntrackedOrigin
+        ],
     ):
         """`att_block -= max_vec` per element. Prepares `att_block` for
         the subsequent `exp2_inplace_range` call.
@@ -507,7 +511,9 @@ struct OnlineSoftmax[att_dtype: DType = .float32](ImplicitlyCopyable):
         //,
     ](
         mut self,
-        mut att_block: RegTile[Self.att_dtype, layout, MutUntrackedOrigin],
+        mut att_block: RegTile[
+            Self.att_dtype, layout, MutUnsafeUntrackedOrigin
+        ],
         log2_scale: Float32,
     ):
         """Scale-folded `seed_tile0` for the FP32-in-place sequential
@@ -536,7 +542,7 @@ struct OnlineSoftmax[att_dtype: DType = .float32](ImplicitlyCopyable):
         //,
     ](
         mut self,
-        att_block: RegTile[Self.att_dtype, layout, MutUntrackedOrigin],
+        att_block: RegTile[Self.att_dtype, layout, MutUnsafeUntrackedOrigin],
         log2_scale: Float32,
     ):
         """Scale-folded `col_max_acc`: `max_vec = max(max_prev,
@@ -576,7 +582,9 @@ struct OnlineSoftmax[att_dtype: DType = .float32](ImplicitlyCopyable):
         //,
     ](
         mut self,
-        mut att_block: RegTile[Self.att_dtype, layout, MutUntrackedOrigin],
+        mut att_block: RegTile[
+            Self.att_dtype, layout, MutUnsafeUntrackedOrigin
+        ],
         log2_scale: Float32,
     ):
         """Scale-folded `sub_max`: `att = log2_scale*att - max_vec` via one
@@ -603,8 +611,8 @@ struct OnlineSoftmax[att_dtype: DType = .float32](ImplicitlyCopyable):
         att_full_dtype: DType
     ](
         mut self,
-        mut o_reg: RegTile[.float32, _, MutUntrackedOrigin],
-        mut att_bf16_full: RegTile[att_full_dtype, _, MutUntrackedOrigin],
+        mut o_reg: RegTile[.float32, _, MutUnsafeUntrackedOrigin],
+        mut att_bf16_full: RegTile[att_full_dtype, _, MutUnsafeUntrackedOrigin],
         threshold: Float32,
     ) -> Bool:
         """Lazy-rescale decision for main-loop C2/C6.
@@ -692,7 +700,7 @@ struct OnlineSoftmax[att_dtype: DType = .float32](ImplicitlyCopyable):
     @inline(.always)
     def rescale_output(
         mut self,
-        mut o_reg: RegTile[.float32, _, MutUntrackedOrigin],
+        mut o_reg: RegTile[.float32, _, MutUnsafeUntrackedOrigin],
     ):
         """`o_reg *= scale_vec` per element.
 
@@ -736,7 +744,7 @@ struct OnlineSoftmax[att_dtype: DType = .float32](ImplicitlyCopyable):
         //,
     ](
         mut self,
-        att_block: RegTile[Self.att_dtype, layout, MutUntrackedOrigin],
+        att_block: RegTile[Self.att_dtype, layout, MutUnsafeUntrackedOrigin],
     ):
         """Running denominator: `norm_vec += sum(att_block, axis=row)`.
 
@@ -754,7 +762,7 @@ struct OnlineSoftmax[att_dtype: DType = .float32](ImplicitlyCopyable):
     @inline(.always)
     def normalize_output(
         mut self,
-        mut o_reg: RegTile[.float32, _, MutUntrackedOrigin],
+        mut o_reg: RegTile[.float32, _, MutUnsafeUntrackedOrigin],
     ):
         """Final `o_reg /= norm_vec` in place.
 

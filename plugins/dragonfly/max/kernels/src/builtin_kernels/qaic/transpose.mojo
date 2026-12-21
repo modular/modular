@@ -92,7 +92,7 @@ def _copy_blocks(dst: MutPointer[Float16, _], src_addr: Int, num_bytes: Int):
     # ends below where it starts. Count the blocks; don't compare addresses.
     var num_blocks = ceildiv(src_addr % _BLOCK + num_bytes, _BLOCK)
     for i in range(num_blocks):
-        var block = ImmPointer[Float16, ImmUntrackedOrigin](
+        var block = ImmPointer[Float16, ImmUnsafeUntrackedOrigin](
             unsafe_from_address=addr + i * _BLOCK
         ).unsafe_load[width=_LANES, alignment=_BLOCK]()
         dst.unsafe_store[alignment=_BLOCK](i * _LANES, block)
@@ -208,7 +208,7 @@ def transpose_tiles(
                     var dst = (
                         output_addr + ((b * cols + c0 + j0 + g) * rows + r0) * 2
                     )
-                    MutPointer[Float16, MutUntrackedOrigin](
+                    MutPointer[Float16, MutUnsafeUntrackedOrigin](
                         unsafe_from_address=dst
                     ).unsafe_store[alignment=2](row)
         else:
@@ -240,7 +240,7 @@ def transpose_tiles(
                     var k = lanes + Int32((q0 + g) * _LANES - lead)
                     masked_store[size=_LANES, alignment=_BLOCK](
                         value=block,
-                        addr=MutPointer[Float16, MutUntrackedOrigin](
+                        addr=MutPointer[Float16, MutUnsafeUntrackedOrigin](
                             unsafe_from_address=first + (q0 + g) * _BLOCK
                         ),
                         mask=k.ge(Int32(0)) & k.lt(Int32(count_out)),
@@ -248,8 +248,8 @@ def transpose_tiles(
 
 
 def transpose_kernel(
-    output: MutPointer[Float16, MutUntrackedOrigin],
-    input: ImmPointer[Float16, ImmUntrackedOrigin],
+    output: MutPointer[Float16, MutUnsafeUntrackedOrigin],
+    input: ImmPointer[Float16, ImmUnsafeUntrackedOrigin],
     batch: Int,
     rows: Int,
     cols: Int,
@@ -314,10 +314,12 @@ struct Transpose:
 
         ctx.enqueue_function(
             ctx.compile_function[transpose_kernel](),
-            out_tile.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+            out_tile.unsafe_ptr().unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ](),
             in_tile.unsafe_ptr()
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             batch,
             rows,
             cols,

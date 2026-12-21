@@ -16,8 +16,11 @@
 Writes accumulated results from TMEM → Registers → SMEM → GMEM (via TMA).
 
 Usage:
-    var writer = TileWriter[config=..., ...](Pointer(to=c_tma_op))
-    writer.write(smem.c_tiles(), stage, coord, shape, elect)
+
+```mojo
+var writer = TileWriter[config=..., ...](Pointer(to=c_tma_op))
+writer.write(smem.c_tiles(), stage, coord, shape, elect)
+```
 """
 
 from std.collections import Array
@@ -105,7 +108,7 @@ comptime P5_SEND_MBX_INTS = 32
 comptime P5_SEND_MBX_STRIDE = 4
 
 comptime P5SendMailboxPtr = MutPointer[
-    Int32, MutUntrackedOrigin, address_space=AddressSpace.shared
+    Int32, MutUnsafeUntrackedOrigin, address_space=AddressSpace.shared
 ]
 
 
@@ -141,8 +144,8 @@ struct P3PeerSendConfig(ImplicitlyCopyable, Movable):
     dereferenced -- gated behind `p3_control >= 0`) and 0-valued scalars.
     """
 
-    var atomic_counter: MutPointer[Int32, MutUntrackedOrigin]
-    var src_info_ptr: ImmPointer[Int32, ImmUntrackedOrigin]
+    var atomic_counter: MutPointer[Int32, MutUnsafeUntrackedOrigin]
+    var src_info_ptr: ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
     # Per-ROW resolved destination cache, one UInt64 per absolute row, zeroed
     # once per launch by the caller.
     #
@@ -159,9 +162,9 @@ struct P3PeerSendConfig(ImplicitlyCopyable, Movable):
     # base pointer. A real base pointer is never 0 or 1. Two tiles racing on
     # the same row both compute the SAME value, so the store is idempotent and
     # needs no ordering.
-    var row_base_ptr: MutPointer[UInt64, MutUntrackedOrigin]
+    var row_base_ptr: MutPointer[UInt64, MutUnsafeUntrackedOrigin]
     var recv_buf_ptrs: StaticTuple[
-        MutPointer[UInt8, MutUntrackedOrigin], P3_MAX_RANKS
+        MutPointer[UInt8, MutUnsafeUntrackedOrigin], P3_MAX_RANKS
     ]
     var n_ranks: Int
     var p2p_world_size: Int
@@ -179,7 +182,7 @@ struct P3PeerSendConfig(ImplicitlyCopyable, Movable):
     # UInt64 per physical CTA -- [2*cta] = first peer store issued, [2*cta+1] =
     # last. Zeroed once per launch by the caller; `first` is written only while
     # still 0, `last` on every tile.
-    var send_stamp_ptr: MutPointer[UInt64, MutUntrackedOrigin]
+    var send_stamp_ptr: MutPointer[UInt64, MutUnsafeUntrackedOrigin]
     # `send_stamp_ptr` is `unsafe_dangling()` in every arm that does not supply
     # a buffer, and a dangling pointer is NOT a valid "uninitialized" sentinel,
     # so the writes need their own runtime enable -- the same shape as
@@ -189,7 +192,7 @@ struct P3PeerSendConfig(ImplicitlyCopyable, Movable):
     var send_stamp_on: Int
     # `-D P5_TRACE_EPI=true` (default OFF): per-CTA accumulator for the send
     # warps' own busy time, which nothing outside this file can see.
-    var trace_ptr: MutPointer[UInt64, MutUntrackedOrigin]
+    var trace_ptr: MutPointer[UInt64, MutUnsafeUntrackedOrigin]
     # Own runtime enable, for the same reason `send_stamp_on` has one: a
     # dangling pointer is not a valid "uninitialized" sentinel, and the arms
     # that share this instantiation pass no buffer.
@@ -202,12 +205,12 @@ struct P3PeerSendConfig(ImplicitlyCopyable, Movable):
     @staticmethod
     def disabled() -> Self:
         return Self(
-            MutPointer[Int32, MutUntrackedOrigin].unsafe_dangling(),
-            ImmPointer[Int32, ImmUntrackedOrigin].unsafe_dangling(),
-            MutPointer[UInt64, MutUntrackedOrigin].unsafe_dangling(),
-            StaticTuple[MutPointer[UInt8, MutUntrackedOrigin], P3_MAX_RANKS](
-                MutPointer[UInt8, MutUntrackedOrigin].unsafe_dangling()
-            ),
+            MutPointer[Int32, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+            ImmPointer[Int32, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
+            MutPointer[UInt64, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+            StaticTuple[
+                MutPointer[UInt8, MutUnsafeUntrackedOrigin], P3_MAX_RANKS
+            ](MutPointer[UInt8, MutUnsafeUntrackedOrigin].unsafe_dangling()),
             0,
             1,
             1,
@@ -215,9 +218,9 @@ struct P3PeerSendConfig(ImplicitlyCopyable, Movable):
             0,
             0,
             P5SendMailboxPtr.unsafe_dangling(),
-            MutPointer[UInt64, MutUntrackedOrigin].unsafe_dangling(),
+            MutPointer[UInt64, MutUnsafeUntrackedOrigin].unsafe_dangling(),
             0,
-            MutPointer[UInt64, MutUntrackedOrigin].unsafe_dangling(),
+            MutPointer[UInt64, MutUnsafeUntrackedOrigin].unsafe_dangling(),
             0,
             -1,
         )

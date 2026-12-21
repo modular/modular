@@ -46,8 +46,8 @@ comptime dtype = DType.int32
 def sum_kernel[
     size: Int, batch_size: Int
 ](
-    output: MutPointer[Int32, MutUntrackedOrigin],
-    a: ImmPointer[Int32, ImmUntrackedOrigin],
+    output: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    a: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
 ):
     """Efficient reduction of the vector a."""
     comptime KERNEL_TPB: Int = 512
@@ -93,8 +93,8 @@ def sum_kernel[
 
 
 struct SumKernelBenchmarkParams:
-    var out_ptr: MutPointer[Int32, MutUntrackedOrigin]
-    var a_ptr: ImmPointer[Int32, ImmUntrackedOrigin]
+    var out_ptr: MutPointer[Int32, MutUnsafeUntrackedOrigin]
+    var a_ptr: ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
 
     def __init__(
         out self,
@@ -103,8 +103,8 @@ struct SumKernelBenchmarkParams:
     ):
         # SAFETY: The caller keeps both buffers alive while it uses these
         # parameters, as `main()` does with `_ = out^` and `_ = a^`.
-        self.out_ptr = out_ptr.unsafe_origin_cast[MutUntrackedOrigin]()
-        self.a_ptr = a_ptr.unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.out_ptr = out_ptr.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+        self.a_ptr = a_ptr.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
 
 
 # Benchmark function for sum_kernel

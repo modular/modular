@@ -28,11 +28,11 @@ from max.nn import Linear, Module, ModuleList, as_subgraph
 from max.nn.attention_mask import MHAMaskVariant
 from max.nn.kernels import flash_attention_ragged_gpu
 from max.nn.norm import LayerNorm, RMSNorm
-from max.pipelines.lib import ModuleV3Outputs
+from max.pipelines.lib.output_tail import LogitRowsArg
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
 from max.tensor import Tensor
 
-from ..lfm3.lfm3 import Lfm3Base, Lfm3MLP
+from ..lfm3.lfm3 import Lfm3Base, Lfm3MLP, TailReads
 from ..lfm3.model_config import FULL_ATTENTION
 from .model_config import Lfm3VlConfig, Lfm3VlVisionConfig
 
@@ -279,19 +279,20 @@ class Lfm3VlLanguage(Lfm3Base):
     def forward(
         self,
         tokens: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         *inputs: Tensor,
-    ) -> ModuleV3Outputs:
+    ) -> TailReads:
         """Runs the decoder with image embeddings.
 
         Takes the image embeddings and their placeholder indices ahead of the
         cache inputs.
         """
-        del return_n_logits
         image_embeddings, image_token_indices, *kv_inputs = inputs
         embeds = self.embed(tokens, image_embeddings, image_token_indices)
-        return self.decode(embeds, input_row_offsets, tuple(kv_inputs))
+        return self.decode(
+            embeds, logit_rows, input_row_offsets, tuple(kv_inputs)
+        )
 
     def embed(
         self, tokens: Tensor, embeddings: Tensor, indices: Tensor

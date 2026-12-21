@@ -280,8 +280,8 @@ struct Conv2dColumnFprop[
         out_desc: TMADescriptor,
         out_h: Int32,
         out_w: Int32,
-        out_ptr: MutPointer[Scalar[Self.act_type], MutUntrackedOrigin],
-        src_ptr: MutPointer[Scalar[Self.act_type], MutUntrackedOrigin],
+        out_ptr: MutPointer[Scalar[Self.act_type], MutUnsafeUntrackedOrigin],
+        src_ptr: MutPointer[Scalar[Self.act_type], MutUnsafeUntrackedOrigin],
         beta: Float32,
         epilogue_fn: EpilogueFnType,
         compute_fn: ComputeFnType,
@@ -328,8 +328,8 @@ struct Conv2dColumnFprop[
         out_desc: TMADescriptor,
         out_h: Int,
         out_w: Int,
-        out_ptr: MutPointer[Scalar[Self.act_type], MutUntrackedOrigin],
-        src_ptr: MutPointer[Scalar[Self.act_type], MutUntrackedOrigin],
+        out_ptr: MutPointer[Scalar[Self.act_type], MutUnsafeUntrackedOrigin],
+        src_ptr: MutPointer[Scalar[Self.act_type], MutUnsafeUntrackedOrigin],
         beta: Float32,
         epilogue_fn: EpilogueFnType,
         compute_fn: ComputeFnType,
@@ -671,8 +671,8 @@ struct Conv2dColumnFprop[
         n0: Int,
         out_h: Int,
         out_w: Int,
-        out_ptr: MutPointer[Scalar[Self.act_type], MutUntrackedOrigin],
-        src_ptr: MutPointer[Scalar[Self.act_type], MutUntrackedOrigin],
+        out_ptr: MutPointer[Scalar[Self.act_type], MutUnsafeUntrackedOrigin],
+        src_ptr: MutPointer[Scalar[Self.act_type], MutUnsafeUntrackedOrigin],
         beta: Float32,
         epilogue_fn: EpilogueFnType,
         compute_fn: ComputeFnType,
@@ -932,14 +932,14 @@ def _launch_column[
     ](ctx, output).descriptor
 
     # `output.dtype == act_type` is asserted by the caller.
-    var out_ptr = rebind[MutPointer[Scalar[act_type], MutUntrackedOrigin]](
-        output.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    )
+    var out_ptr = rebind[
+        MutPointer[Scalar[act_type], MutUnsafeUntrackedOrigin]
+    ](output.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]())
     var src_ptr = out_ptr
     comptime if has_residual:
         # SAFETY: set when has_residual == True
         src_ptr = source_ptr.unsafe_value().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
 
     var ctas = K._grid_ctas(out_w)
@@ -1157,7 +1157,7 @@ def conv2d_column_dispatch[
         has_residual and has_compute_fn
     ), "the residual kernel has no compute epilogue"
     comptime if (
-        not (ctx.default_device_info == B200)
+        not (ctx.default_device_info == B200.gpu_info())
         or not filter_is_fcrs
         or input_type != output_type
         or input_type != filter_type

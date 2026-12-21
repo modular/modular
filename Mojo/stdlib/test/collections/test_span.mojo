@@ -20,6 +20,8 @@ from test_utils import (
     DelRecorder,
     MoveCounter,
     MoveOnly,
+    Pinned,
+    PinnedDelRecorder,
     check_niches,
     check_write_to,
 )
@@ -276,10 +278,10 @@ def test_fill_multibyte() raises:
         assert_equal(s[i], -1)
 
 
-def test_ref() raises:
+def test_unsafe_ptr() raises:
     var l: Array[Int, 3] = [1, 2, 3]
     var s = Span(l)
-    assert_true(s.as_ref() == Pointer(to=l.ptr()[]))
+    assert_true(s.unsafe_ptr() == Pointer(to=l.ptr()[]))
 
 
 def test_reversed() raises:
@@ -320,6 +322,10 @@ def test_swap_elements() raises:
 
     with assert_raises(contains="index out of bounds"):
         s2.swap_elements(0, 4)
+    with assert_raises(contains="index out of bounds"):
+        s2.swap_elements(0, 3)
+    with assert_raises(contains="index out of bounds"):
+        s2.swap_elements(3, 0)
 
 
 def test_merge() raises:
@@ -807,6 +813,49 @@ def test_unsafe_init_with_raises_destroys_written_elements() raises:
     assert_equal(destroyed_by_init_with(fail_at=0), List[Int]())
     assert_equal(destroyed_by_init_with(fail_at=2), [0, 1])
     assert_equal(destroyed_by_init_with(fail_at=3), [0, 1, 2])
+
+
+def test_unsafe_init_with_raising_closure_non_movable() raises:
+    var storage = Array[Pinned, 3].uninitialized()
+    var initialized = Span(storage).unsafe_init_with(
+        lambda (i) raises: Pinned(i * 10)
+    )
+
+    assert_equal(initialized[0].data, 0)
+    assert_equal(initialized[1].data, 10)
+    assert_equal(initialized[2].data, 20)
+
+
+def pinned_destroyed_by_init_with(fail_at: Int) raises -> List[Int]:
+    var destructor_recorder = List[Int]()
+    var ptr = Pointer(to=destructor_recorder).as_imm()
+
+    def init(i: Int) raises InitError {imm} -> PinnedDelRecorder[ptr.origin]:
+        if i == fail_at:
+            raise InitError(i)
+        return PinnedDelRecorder(i, ptr)
+
+    def forget(var element: MaybeUninit[PinnedDelRecorder[ptr.origin]]) {imm}:
+        element^.unsafe_forget()
+
+    var storage = Array[PinnedDelRecorder[ptr.origin], 4].uninitialized()
+    var raised_at = -1
+    try:
+        _ = Span(storage).unsafe_init_with(init)
+    except e:
+        raised_at = e.index
+    # The error destroyed the elements written before it, so no element
+    # holds a value.
+    storage^.deinit_with(forget)
+
+    assert_equal(raised_at, fail_at)
+    return destructor_recorder^
+
+
+def test_unsafe_init_with_raises_destroys_written_non_movable_elements() raises:
+    assert_equal(pinned_destroyed_by_init_with(fail_at=0), List[Int]())
+    assert_equal(pinned_destroyed_by_init_with(fail_at=2), [0, 1])
+    assert_equal(pinned_destroyed_by_init_with(fail_at=3), [0, 1, 2])
 
 
 def test_unsafe_init_copy_from() raises:

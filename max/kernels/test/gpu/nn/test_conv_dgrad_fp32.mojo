@@ -328,11 +328,11 @@ def run_case[
 
 
 def slow_copy(
-    dy_dst: MutPointer[Scalar[dt], MutUntrackedOrigin],
-    dy_src: MutPointer[Scalar[dt], MutUntrackedOrigin],
+    dy_dst: MutPointer[Scalar[dt], MutUnsafeUntrackedOrigin],
+    dy_src: MutPointer[Scalar[dt], MutUnsafeUntrackedOrigin],
     dy_length: Int32,
-    filt_dst: MutPointer[Scalar[dt], MutUntrackedOrigin],
-    filt_src: MutPointer[Scalar[dt], MutUntrackedOrigin],
+    filt_dst: MutPointer[Scalar[dt], MutUnsafeUntrackedOrigin],
+    filt_src: MutPointer[Scalar[dt], MutUnsafeUntrackedOrigin],
     filt_length: Int32,
     delay_us: Int32,
 ):

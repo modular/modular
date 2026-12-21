@@ -22,27 +22,31 @@ tensors the modules take from those shards.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from max import functional as F
 from max.dtype import DType
 from max.graph import BufferType, DimLike, TensorType
 from max.nn.common_layers.kv_cache import PagedCacheValues
-from max.nn.common_layers.lm_head import replica_logits
+from max.nn.common_layers.lm_head import masked_logits, replica_scorer
 from max.nn.common_layers.mesh_axis import DP
 from max.nn.common_layers.multi_latent_attention import (
     MLAPrefillMetadata,
 )
 from max.nn.ep import init as ep_init
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.lib.data_parallel import (
+    gather_last_tokens,
     replica_context_lengths,
     replica_mapping,
 )
-from max.pipelines.lib.utils import (
-    _split_replicated_row_values,
-    split_replicated_batch,
+from max.pipelines.lib.output_tail import (
+    finish_logits,
+    gather_per_shard,
+    gather_vocabulary,
 )
+from max.pipelines.lib.utils import split_replicated_batch
 from max.pipelines.speculative._tensor_compat import (
     as_graph_values,
     as_tensors,
@@ -51,6 +55,10 @@ from max.pipelines.speculative.block_driver import (
     BlockBatch,
 )
 from max.pipelines.speculative.config import SpeculativeConfig
+from max.pipelines.speculative.draft_prefix import (
+    merged_offsets_on_mesh,
+    verify_rows,
+)
 from max.pipelines.speculative.driver import (
     CarryDimNames,
     DecodeKVSwap,
@@ -60,11 +68,7 @@ from max.pipelines.speculative.driver import (
     ReuseSpec,
     SequentialBatch,
     TensorAdapter,
-    gather_variable_rows,
-    gather_verify_prefix,
     replica_size,
-    replica_variable_rows,
-    replica_verify_prefix,
 )
 from max.pipelines.speculative.spec_adapters import (
     HISPARSE_INPUTS,
@@ -74,7 +78,10 @@ from max.pipelines.speculative.spec_adapters.target_adapter import (
     TargetAdapter,
     always_takes_prefill_rows,
 )
-from max.pipelines.speculative.spec_target import Verified
+from max.pipelines.speculative.spec_target import (
+    NORMALIZED_FINAL_TAP,
+    Verified,
+)
 from max.tensor import Tensor
 from max.tensor.sharding import (
     DeviceMapping,
@@ -91,11 +98,7 @@ from .layers.prefill_context_parallel import (
 from .layers.sparse_mla import Selection
 from .model_config import sparse_selection_width
 from .nextn import Glm5_1NextN
-from .text_model import (
-    gather_last_tokens,
-    hisparse_inputs_from_values,
-    project_to_logits,
-)
+from .text_model import hisparse_inputs_from_values
 
 if TYPE_CHECKING:
     from max.pipelines.speculative.driver import SequentialProposer
@@ -168,21 +171,52 @@ def _replica_live_ends(batch: _Batch) -> Tensor | None:
     return as_tensors(batch.merged_live_ends)
 
 
+def _verify_rows(
+    batch: _Batch,
+    offsets: Tensor,
+    mesh: DeviceMesh,
+    name: str,
+    local_offsets: Tensor | None = None,
+) -> Tensor:
+    """Returns the rows a verify scores, one frame per replica under DP.
+
+    ``offsets`` is the whole batch's, in the frame the live ends are in.
+    ``local_offsets`` are each replica's own, which a step without per-row
+    counts builds its frames from.
+    """
+    splits = None
+    if batch.data_parallel_degree > 1:
+        assert batch.distributed is not None
+        splits = batch.distributed.data_parallel_splits
+    return verify_rows(
+        offsets,
+        batch.return_n_logits,
+        lengths=(
+            None
+            if batch.verify_lengths is None
+            else as_tensors(batch.verify_lengths)
+        ),
+        live_ends=_replica_live_ends(batch),
+        splits=splits,
+        degree=batch.data_parallel_degree,
+        mesh=mesh,
+        name=name,
+        local_offsets=local_offsets,
+        broadcast_range=True,
+    )
+
+
 class Glm5_1Target:
     """The GLM-5.x decoder's verify, and its output layout.
 
-    Verification reads VARIABLE logits and every token's normalized hidden
-    state, and skips the last-token logits nothing reads.
+    Verification reads the verify rows' logits and every token's normalized
+    hidden state.
     """
 
     takes_distributed_inputs = True
 
     def __init__(self, target: Glm5_1Decoder) -> None:
         self.target = target
-        language_model = target.language_model
-        language_model.return_logits = ReturnLogits.VARIABLE
-        language_model.return_hidden_states = ReturnHiddenStates.ALL_NORMALIZED
-        language_model.emit_last_token_logits = False
 
     def __call__(self, batch: SequentialBatch | BlockBatch) -> Verified[Any]:
         """Verifies the batch's drafts against the target."""
@@ -224,16 +258,16 @@ class Glm5_1Target:
             if HISPARSE_INPUTS in batch.extra
             else None
         )
-        *heads, hidden = language_model(
+        offsets = merged_offsets_on_mesh(batch.merged_offsets_per_dev, mesh)
+        run = language_model.trunk(
             batch.merged_tokens,
             PagedCacheValues.from_upstream(batch.kv_collections, kv_mapping),
             PagedCacheValues.from_upstream(
                 batch.passthrough_kv[_INDEXER_KV], kv_mapping
             ),
-            batch.return_n_logits,
-            # The target broadcasts the merged tokens and offsets itself, and
-            # under data parallelism splits them over its replicas.
-            batch.merged_offsets,
+            # Under data parallelism the trunk splits the offsets over its
+            # replicas.
+            offsets,
             _context_lengths(batch, mesh),
             data_parallel_splits,
             merged_offsets_i64,
@@ -242,26 +276,36 @@ class Glm5_1Target:
             # A later pipeline stage starts from the previous stage's hidden
             # states over the merged window instead of embedding its tokens.
             boundary=batch.extra.get(STAGE_BOUNDARY),
-            verify_lengths=(
-                as_tensors(batch.verify_lengths)
-                if batch.verify_lengths is not None
-                else None
-            ),
-            live_ends=_replica_live_ends(batch),
         )
+        assert run.hand_off is None, (
+            "the fused MTP graph needs a last-stage target"
+        )
+        # Without per-row counts a data-parallel replica builds its frame
+        # from the trunk's local offsets.
+        tail = language_model.tail(
+            run.h,
+            _verify_rows(
+                batch,
+                offsets,
+                mesh,
+                "verify_rows_flat",
+                local_offsets=run.row_offsets,
+            ),
+            run.row_offsets,
+        )
+        (hidden,) = tail.hidden_states
         # Under data parallelism each device's shard is its replica's rows,
-        # the layout the proposer's step 0 reads, and the heads are each
-        # replica's logits on its first device. Otherwise they are the
-        # logits and their offsets, which the verify does not read.
+        # the layout the proposer's step 0 reads. A data-parallel tail also
+        # hands each replica's logits on its first device.
         if batch.data_parallel_degree > 1:
-            assert len(heads) == batch.data_parallel_degree
+            replica_logits = list(tail.replica_logits)
+            assert len(replica_logits) == batch.data_parallel_degree
             return Verified(
-                logits=heads[0],
-                replica_logits=heads,
+                logits=replica_logits[0],
+                replica_logits=replica_logits,
                 hidden=list(hidden.local_shards),
             )
-        logits, _offsets = heads
-        return Verified(logits=logits, hidden=list(hidden.local_shards))
+        return Verified(logits=tail.logits, hidden=list(hidden.local_shards))
 
 
 class Glm5_1MTPProposer(TensorAdapter):
@@ -280,7 +324,7 @@ class Glm5_1MTPProposer(TensorAdapter):
     draft_cache = DraftCache.OWN
     split_prefix = "mtp"
     carry_dim_names = CarryDimNames(prefix="mtp_step", per_device=True)
-    step_hidden_mode = ReturnHiddenStates.ALL
+    step_hidden_tap = TapSpec((-1,), rows=LogitRows.ALL, per_device=True)
     uses_thinking_phase = True
     supports_zero_draft_rows = False
     reads_verify_lengths = True
@@ -314,7 +358,7 @@ class Glm5_1MTPProposer(TensorAdapter):
         self, batch: _Batch, tokens: Tensor, target_hidden: list[Tensor]
     ) -> Proposed[Tensor]:
         """Runs the draft over the prompt's target hidden states."""
-        h, topk, offsets = self._decode(
+        h, topk, local_offsets = self._decode(
             batch,
             tokens,
             target_hidden,
@@ -333,42 +377,27 @@ class Glm5_1MTPProposer(TensorAdapter):
             assert isinstance(topk, Tensor), type(topk)
             reuse = list(topk.local_shards)
         # A per-row window holds only the row's first k_r drafts, so the
-        # fixed-stride tail gather would read rows no draft of its own owns.
+        # rows come from the verify's builder, not a fixed-stride gather.
+        rows = gather_per_shard(
+            h,
+            _verify_rows(
+                batch,
+                Tensor.from_shard_values(
+                    batch.query_offsets_per_dev,
+                    DeviceMapping.replicated(self.mesh),
+                ),
+                self.mesh,
+                "mtp_prefill_rows",
+                local_offsets=local_offsets,
+            ),
+            degree=batch.data_parallel_degree,
+        )
         if batch.data_parallel_degree > 1:
-            if batch.verify_lengths is not None:
-                assert batch.distributed is not None
-                replica_rows = replica_verify_prefix(
-                    h,
-                    offsets,
-                    as_tensors(batch.verify_lengths),
-                    batch.distributed.data_parallel_splits,
-                    batch.return_n_logits,
-                    self.mesh,
-                    batch.data_parallel_degree,
-                    live_ends=self._local_live_ends(batch),
-                )
-            else:
-                replica_rows = replica_variable_rows(
-                    h, offsets, batch.return_n_logits, self.mesh
-                )
             return Proposed(
                 logits=None,
-                replica_logits=self._replica_project(replica_rows),
+                replica_logits=self._replica_project(rows),
                 hidden=list(h.local_shards),
                 reuse=reuse,
-            )
-        if batch.verify_lengths is not None:
-            rows, _ = gather_verify_prefix(
-                h,
-                offsets,
-                as_tensors(batch.verify_lengths),
-                batch.return_n_logits,
-                self.mesh,
-                live_ends=self._local_live_ends(batch),
-            )
-        else:
-            rows, _ = gather_variable_rows(
-                h, offsets, batch.return_n_logits, self.mesh
             )
         return Proposed(
             logits=self._project(rows),
@@ -420,40 +449,24 @@ class Glm5_1MTPProposer(TensorAdapter):
             return _replica_rows(self.mesh)
         return DeviceMapping.replicated(self.mesh)
 
-    def _local_live_ends(self, batch: _Batch) -> Tensor | None:
-        """Each replica's merged live ends, rebased like its offsets."""
-        live_ends = _replica_live_ends(batch)
-        if live_ends is None:
-            return None
-        assert batch.distributed is not None
-        return _split_replicated_row_values(
-            F.distributed_broadcast(live_ends, self.mesh),
-            Tensor.from_shard_values(
-                batch.query_offsets_per_dev,
-                DeviceMapping.replicated(self.mesh),
-            ),
-            batch.distributed.data_parallel_splits,
-            self._rows(batch),
-            replica_size(self.mesh),
-            prefix="mtp_prefill_live_ends",
-        )
-
     def _replica_project(self, rows: Tensor) -> list[Tensor]:
-        return replica_logits(
-            self.draft.shared_head_norm(rows),
+        return replica_scorer(
             self.language_model.lm_head.weight,
+            self.draft.shared_head_norm,
             self.draft.config.unpadded_vocab_size,
-        )
+        )(rows)
 
     def _project(self, h: Tensor) -> Tensor:
         config = self.draft.config
-        return project_to_logits(
-            h,
-            self.draft.shared_head_norm,
-            self.language_model.lm_head,
-            config.mesh,
-            config.vocab_size,
-            config.unpadded_vocab_size,
+        return finish_logits(
+            gather_vocabulary(
+                self.language_model.lm_head(self.draft.shared_head_norm(h))
+            ),
+            convert=partial(
+                masked_logits,
+                vocab_size=config.vocab_size,
+                unpadded_vocab_size=config.unpadded_vocab_size,
+            ),
         )
 
     def _decode(
@@ -581,7 +594,7 @@ class Glm5_1MTPProposer(TensorAdapter):
 def verify(
     target: Any,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> VerifyFn:
     """Returns the verify of a GLM-5.x decoder.
@@ -592,10 +605,10 @@ def verify(
             without expert parallelism.
     """
     del target_config, draft_config
-    if hidden_states != ReturnHiddenStates.ALL_NORMALIZED:
+    if tap != NORMALIZED_FINAL_TAP:
         raise ValueError(
             "A GLM-5.x target verifies only for a draft that reads"
-            f" its normalized hidden states. Got {hidden_states.value}."
+            f" its normalized hidden states. Got {tap}."
         )
     assert isinstance(target, Glm5_1Decoder)
     config = target.config

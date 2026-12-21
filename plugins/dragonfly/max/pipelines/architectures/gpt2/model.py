@@ -30,9 +30,11 @@ from typing import Any
 import numpy as np
 from max import functional as F
 from max import tree
-from max.driver import CPU, Buffer
+from max.driver import CPU, Buffer, Device
 from max.dtype import DType
+from max.engine import InferenceSession
 from max.graph import BufferType, DeviceRef, TensorType, TensorValue, ops
+from max.graph.weights import Weights, WeightsAdapter
 from max.nn import Embedding, LayerNorm, Linear, Module, ModuleList
 from max.nn.attention_mask import MHAMaskVariant
 from max.nn.kernels import flash_attention_ragged, rope_split_store_ragged
@@ -42,17 +44,21 @@ from max.nn.kv_cache import (
     KVCacheParamInterface,
     PagedCacheValues,
 )
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import TextContext
 from max.pipelines.lib import (
+    KVCacheConfig,
     ModelInputs,
     ModuleV3Outputs,
     ModuleV3PipelineModelWithKVCache,
+    PipelineConfig,
 )
 from max.pipelines.lib.graph_specs import GraphSpec
 from max.pipelines.lib.interfaces.batch_processor import (
     ModuleV3SingleReplicaBatchProcessor,
     single_replica_context_batch,
 )
+from max.pipelines.lib.memory_plan import MemoryPlan
 from max.tensor import Tensor
 
 from .model_config import GPT2Config
@@ -406,11 +412,40 @@ class GPT2PipelineModel(ModuleV3PipelineModelWithKVCache[TextContext]):
     model_config_cls = GPT2Config
     batch_processor_cls = GPT2BatchProcessor
 
+    def __init__(
+        self,
+        pipeline_config: PipelineConfig,
+        session: InferenceSession,
+        devices: list[Device],
+        kv_cache_config: KVCacheConfig,
+        weights: Weights,
+        *,
+        memory_plan: MemoryPlan,
+        adapter: WeightsAdapter | None = None,
+        logit_row_kind: LogitRows = LogitRows.LAST,
+        taps: tuple[TapSpec, ...] = (),
+        max_batch_size: int = 1,
+    ) -> None:
+        # A bad config must fail before the base class compiles the graph.
+        if taps or logit_row_kind is not LogitRows.LAST:
+            raise ValueError("gpt2 returns last-token logits and no taps")
+        super().__init__(
+            pipeline_config,
+            session,
+            devices,
+            kv_cache_config,
+            weights,
+            memory_plan=memory_plan,
+            adapter=adapter,
+            logit_row_kind=logit_row_kind,
+            taps=taps,
+            max_batch_size=max_batch_size,
+        )
+
     def _create_model_config(self, state_dict: dict[str, Any]) -> GPT2Config:
         config = GPT2Config.initialize(
             self.pipeline_config, max_seq_len=self.max_seq_len
         )
-        config.return_logits = self.return_logits
         return config
 
     def _instantiate_module(self, model_config: GPT2Config) -> GPT2:

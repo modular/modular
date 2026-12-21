@@ -83,7 +83,7 @@ from max.graph import (
     ops,
 )
 
-from .checkpoints import checkpoint_operands
+from .checkpoints import checkpoint_operands, layer_checkpoint_operands
 
 
 class GatedDeltaReplayInputs(NamedTuple):
@@ -167,6 +167,7 @@ def gated_delta_conv1d_fwd(
     silu: bool = False,
     checkpoint_tokens: TensorValue | None = None,
     checkpoint_rows: TensorValue | None = None,
+    checkpoint_layer: TensorValue | None = None,
 ) -> TensorValue:
     """Applies a depthwise causal 1D convolution to ragged sequences.
 
@@ -178,12 +179,13 @@ def gated_delta_conv1d_fwd(
     ``slot_idx[batch_item]`` directly. The op returns no updated state: the
     pool is mutated in place.
 
-    With ``checkpoint_tokens`` and ``checkpoint_rows`` (see
-    :mod:`~max.nn._graph_ops.state_space.checkpoints`) the op also writes,
-    for each requested ``t``, the window the row would leave had it ended at
-    token ``t`` into the checkpoint's pool slot: the ``kernel_size - 1``
-    inputs before ``t``, oldest first, carrying the stored window forward
-    when ``t < kernel_size - 1``. Any ``t`` with ``0 < t < len_b`` works;
+    With ``checkpoint_tokens``, ``checkpoint_rows`` and ``checkpoint_layer``
+    (see :mod:`~max.nn._graph_ops.state_space.checkpoints`) the op also
+    writes, for each requested ``t``, the window the row would leave had it
+    ended at token ``t`` into the checkpoint's pool slot: the
+    ``kernel_size - 1`` inputs before ``t``, oldest first, carrying the
+    stored window forward when ``t < kernel_size - 1``. Any ``t`` with
+    ``0 < t < len_b`` works;
     the op traps on the device on any other. The output and the rows' own
     windows are unchanged. A checkpoint slot must be no row's ``slot_idx``
     slot nor another checkpoint's slot.
@@ -207,16 +209,19 @@ def gated_delta_conv1d_fwd(
             caller needs no separate SiLU launch. Defaults to ``False``.
         checkpoint_tokens: The int32 ``[batch_size, C]`` token offsets of
             each row's checkpoints, relative to the row's first token in
-            this call, ``-1`` for none. Needs ``checkpoint_rows``.
-        checkpoint_rows: The uint32 ``[batch_size, C]`` pool slots that take
-            the checkpoint windows. Needs ``checkpoint_tokens``.
+            this call, ``-1`` for none. Needs the other two.
+        checkpoint_rows: The leaf's whole uint32 ``[num_layers, batch_size,
+            C]`` table of pool slots that take the checkpoint windows, read
+            at ``checkpoint_layer``. Needs the other two.
+        checkpoint_layer: The uint32 scalar CPU layer row of
+            ``checkpoint_rows`` this call reads. Needs the other two.
 
     Returns:
         The float32 conv output, ``[total_seq_len, conv_dim]``.
 
     Raises:
-        ValueError: If only one checkpoint operand is given, or the two
-            are not int32 and uint32 ``[batch_size, C]`` tensors.
+        ValueError: If only some checkpoint operands are given, or any
+            breaks its dtype, shape or device.
 
     The following example convolves a ragged batch of two sequences, of
     lengths 3 and 2, on a GPU. The sequences read and update conv-state
@@ -334,10 +339,11 @@ def gated_delta_conv1d_fwd(
         else slot_idx.cast(DType.uint32)
     )
 
-    checkpoint_inputs = checkpoint_operands(
+    checkpoint_inputs = layer_checkpoint_operands(
         "gated_delta_conv1d_fwd",
         checkpoint_tokens,
         checkpoint_rows,
+        checkpoint_layer,
         slot_idx.shape[0],
     )
 
@@ -368,6 +374,8 @@ def gated_delta_conv1d_verify_fwd(
     *,
     rollback: bool,
     silu: bool = False,
+    checkpoint_tokens: TensorValue | None = None,
+    checkpoint_rows: TensorValue | None = None,
 ) -> tuple[TensorValue, TensorValue]:
     """Runs :func:`gated_delta_conv1d_fwd` in a speculative verify graph.
 
@@ -380,6 +388,14 @@ def gated_delta_conv1d_verify_fwd(
     the copy for the rollback to replay. A longer row, as a prompt chunk mixed
     into the batch, is not copied: the forward writes its window at its last
     real token instead. Every other launch leaves the copy unwritten.
+
+    With ``checkpoint_tokens`` and ``checkpoint_rows`` (see
+    :mod:`~max.nn._graph_ops.state_space.checkpoints`) the forward launch
+    also writes each prompt row's checkpoint windows, as
+    :func:`gated_delta_conv1d_fwd` does. At a width of zero any ``t`` with
+    ``0 < t < len_b`` works; at ``K > 0`` a row of at most ``K + 1`` tokens
+    takes none and a longer row needs ``0 < t < len_b - K``. The op traps
+    on the device on any other request.
 
     Args:
         qkv_input_ragged: The ``[total_seq_len, conv_dim]`` conv input.
@@ -395,16 +411,43 @@ def gated_delta_conv1d_verify_fwd(
         silu: Whether the forward launch applies SiLU to its output, as
             :func:`gated_delta_conv1d_fwd` does. The copy is always the raw
             input. Defaults to ``False``.
+        checkpoint_tokens: The int32 ``[batch_size, C]`` token offsets of
+            each row's checkpoints, ``-1`` for none. Only the forward launch
+            takes them. Needs ``checkpoint_rows``.
+        checkpoint_rows: The uint32 ``[batch_size, C]`` pool slots that take
+            the checkpoint windows. Needs ``checkpoint_tokens``.
 
     Returns:
         A tuple of the float32 conv output, ``[total_seq_len, conv_dim]``,
         and the copy of the input, ``[batch_size * (1 + K), conv_dim]`` in
         the dtype of ``qkv_input_ragged``.
+
+    Raises:
+        ValueError: If only one checkpoint operand is given, the two are not
+            int32 and uint32 ``[batch_size, C]`` tensors, or checkpoints are
+            asked for on the rollback launch.
     """
     device = qkv_input_ragged.device
     conv_dim = qkv_input_ragged.shape[1]
-    results = ops.inplace_custom(
+    checkpoint_inputs = checkpoint_operands(
         "gated_delta_conv1d_verify_fwd",
+        checkpoint_tokens,
+        checkpoint_rows,
+        slot_idx.shape[0],
+    )
+    if checkpoint_inputs and rollback:
+        raise ValueError(
+            "gated_delta_conv1d_verify_fwd: only the forward launch takes"
+            " checkpoints"
+        )
+    parameters = (
+        _conv_parameters({}, silu)
+        if checkpoint_inputs
+        else _conv_parameters({"rollback": rollback}, silu)
+    )
+    results = ops.inplace_custom(
+        "gated_delta_conv1d_verify_fwd"
+        + ("_checkpoint" if checkpoint_inputs else ""),
         device,
         [
             qkv_input_ragged,
@@ -413,6 +456,7 @@ def gated_delta_conv1d_verify_fwd(
             _as_uint32(slot_idx),
             _as_uint32(input_row_offsets),
             verify_width,
+            *checkpoint_inputs,
         ],
         [
             TensorType(
@@ -427,7 +471,7 @@ def gated_delta_conv1d_verify_fwd(
                 device,
             ),
         ],
-        parameters=_conv_parameters({"rollback": rollback}, silu),
+        parameters=parameters,
     )
     return cast(TensorValue, results[0]), cast(TensorValue, results[1])
 
@@ -439,6 +483,9 @@ def gated_delta_recurrence_fwd(
     recurrent_state: BufferValue,
     slot_idx: TensorValue,
     input_row_offsets: TensorValue,
+    *,
+    checkpoint_tokens: TensorValue | None = None,
+    checkpoint_rows: TensorValue | None = None,
 ) -> TensorValue:
     """Applies the gated delta recurrence to ragged sequences.
 
@@ -451,6 +498,17 @@ def gated_delta_recurrence_fwd(
     ``slot_idx[batch_item]`` directly. The op returns no updated state: the
     pool is mutated in place.
 
+    With ``checkpoint_tokens`` and ``checkpoint_rows`` (see
+    :mod:`~max.nn._graph_ops.state_space.checkpoints`) the op also writes,
+    for each requested ``t``, the row's state after its first ``t`` tokens
+    into the checkpoint's pool slot, rounded to the pool dtype as the final
+    state is: what the row's slot would hold had the call ended at ``t``.
+    Any ``t`` with ``0 < t < len_b`` works; the op traps on the device on
+    any other. The row goes on from the rounded state, so past a checkpoint
+    its outputs and final state are those of a call cut there and resumed
+    from the checkpoint. A checkpoint slot must be no row's ``slot_idx``
+    slot nor another checkpoint's slot.
+
     Args:
         qkv_conv_output: The ``[total_seq_len, conv_dim]`` output of
             :func:`gated_delta_conv1d_fwd`.
@@ -461,9 +519,18 @@ def gated_delta_recurrence_fwd(
             uint32 when another dtype.
         input_row_offsets: The ``[batch_size + 1]`` ragged offsets, cast to
             uint32 when another dtype.
+        checkpoint_tokens: The int32 ``[batch_size, C]`` token offsets of
+            each row's checkpoints, relative to the row's first token in
+            this call, ``-1`` for none. Needs ``checkpoint_rows``.
+        checkpoint_rows: The uint32 ``[batch_size, C]`` pool slots that take
+            the checkpoint states. Needs ``checkpoint_tokens``.
 
     Returns:
         The float32 recurrence output, ``[total_seq_len, nv * VD]``.
+
+    Raises:
+        ValueError: If only one checkpoint operand is given, or the two
+            are not int32 and uint32 ``[batch_size, C]`` tensors.
     """
     device = qkv_conv_output.device
     total_seq_len = qkv_conv_output.shape[0]
@@ -488,8 +555,16 @@ def gated_delta_recurrence_fwd(
         else slot_idx.cast(DType.uint32)
     )
 
-    results = ops.inplace_custom(
+    checkpoint_inputs = checkpoint_operands(
         "gated_delta_recurrence_fwd",
+        checkpoint_tokens,
+        checkpoint_rows,
+        slot_idx.shape[0],
+    )
+
+    results = ops.inplace_custom(
+        "gated_delta_recurrence_fwd"
+        + ("_checkpoint" if checkpoint_inputs else ""),
         device,
         [
             qkv_conv_output,
@@ -498,6 +573,7 @@ def gated_delta_recurrence_fwd(
             recurrent_state,
             slot_idx_uint32,
             offsets_uint32,
+            *checkpoint_inputs,
         ],
         [recurrence_output_type],
     )

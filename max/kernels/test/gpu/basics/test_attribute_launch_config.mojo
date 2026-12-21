@@ -50,7 +50,7 @@ comptime N = NUM_BLOCKS * BLOCK_SIZE
 comptime LARGE_SMEM_BYTES = 64 * 1024
 
 
-def produce(dst: MutPointer[Int32, MutUntrackedOrigin], value: Int32):
+def produce(dst: MutPointer[Int32, MutUnsafeUntrackedOrigin], value: Int32):
     # The previous iteration's `consume` reads `dst`, so wait for it.
     wait_on_dependent_grids()
     var i = Int(block_idx.x * BLOCK_SIZE + thread_idx.x)
@@ -59,8 +59,8 @@ def produce(dst: MutPointer[Int32, MutUntrackedOrigin], value: Int32):
 
 
 def consume(
-    dst: MutPointer[Int32, MutUntrackedOrigin],
-    src: MutPointer[Int32, MutUntrackedOrigin],
+    dst: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    src: MutPointer[Int32, MutUnsafeUntrackedOrigin],
 ):
     wait_on_dependent_grids()
     var i = Int(block_idx.x * BLOCK_SIZE + thread_idx.x)
@@ -73,8 +73,8 @@ def noop():
 
 
 def cluster_large_smem(
-    dst: MutPointer[Int32, MutUntrackedOrigin],
-    ranks: MutPointer[Int32, MutUntrackedOrigin],
+    dst: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    ranks: MutPointer[Int32, MutUnsafeUntrackedOrigin],
 ):
     comptime last = LARGE_SMEM_BYTES // size_of[Int32]() - BLOCK_SIZE
     wait_on_dependent_grids()
@@ -92,7 +92,7 @@ def cluster_large_smem(
 
 def apply_closure[
     F: ImplicitlyCopyable & RegisterPassable & def(Int32) -> Int32
-](dst: MutPointer[Int32, MutUntrackedOrigin], f: F):
+](dst: MutPointer[Int32, MutUnsafeUntrackedOrigin], f: F):
     wait_on_dependent_grids()
     var i = Int(block_idx.x * BLOCK_SIZE + thread_idx.x)
     dst[i] = f(Int32(i))

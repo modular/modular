@@ -19,13 +19,11 @@
 
 using M::Target::CUDA::cudaErrorStatus;
 
-DriverResult<M_driver_queue_t> M_driver_queue::create(M_driver_context &ctx) {
+DriverResult<M_driver_queue_t> M_driver_queue::create(M_driver_context &ctx,
+                                                      int priority) {
   ScopedContext scope(ctx.primaryCtx, ctx.device.driver.rawCuda);
   RETURN_IF_ERROR(scope.status, tl::unexpected(status));
   CUDALoader &cuda = ctx.device.driver.rawCuda;
-
-  // Default priority is 0 (lowest); compatible with CUDA specs.
-  int constexpr priority = 0;
 
   // CUDA blocking streams are a legacy feature; interpretation of "blocking"
   // is w.r.t. the default stream and does not mean "synchronous".
@@ -305,5 +303,19 @@ M_driver_queue::waitFlag(M_driver_flag_t flag, uint64_t value,
           cuCondition);
       r != CUDA_SUCCESS)
     return cudaErrorStatus(&context.device.driver, r, "cuStreamWaitValue64");
+  return M_DRIVER_STATUS_SUCCESS;
+}
+
+M_driver_status_t M_driver_queue::signalFlag(M_driver_flag_t flag,
+                                             uint64_t value) {
+  ScopedContext scope(context.primaryCtx, context.device.driver.rawCuda);
+  QUICK_RETURN_IF_ERROR(scope.status);
+  // Flags 0 keep the memory barrier that makes earlier work's writes visible
+  // before the value. CU_STREAM_WRITE_VALUE_NO_MEMORY_BARRIER would drop it.
+  if (CUresult r = context.device.driver.rawCuda.cuStreamWriteValue64(
+          stream, static_cast<CUdeviceptr>(flag->deviceAddress()), value,
+          /*flags=*/0);
+      r != CUDA_SUCCESS)
+    return cudaErrorStatus(&context.device.driver, r, "cuStreamWriteValue64");
   return M_DRIVER_STATUS_SUCCESS;
 }

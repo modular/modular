@@ -19,8 +19,8 @@ from max.nn.kv_cache import PagedCacheValues
 from max.nn.legacy.identity import Identity
 from max.nn.legacy.layer import Module
 from max.nn.legacy.linear import Linear
+from max.nn.legacy.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.legacy.transformer import DecoderOutputs, TransformerBlock
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines.speculative.draft_contracts import (
     DraftPhase,
     EagleDraftInputs,

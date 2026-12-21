@@ -38,8 +38,8 @@ comptime _TARGET = TargetAccelerator.FromArch[
     _accelerator_arch(), TARGETS
 ].target
 
-comptime _F32Ptr = Pointer[Float32, MutUntrackedOrigin]
-comptime _I32Ptr = Pointer[Int32, MutUntrackedOrigin]
+comptime _F32Ptr = Pointer[Float32, MutUnsafeUntrackedOrigin]
+comptime _I32Ptr = Pointer[Int32, MutUnsafeUntrackedOrigin]
 
 comptime _TABLE: Array[Int32, 8] = [3, 1, 4, 1, 5, 9, 2, 6]
 
@@ -63,10 +63,10 @@ def _emit[
     func: func_type,
     kernel: StaticString,
 ]() raises -> _Emissions:
-    var llvm = compile_info[func, emission_kind="llvm", target=_TARGET]()
-    var opt = compile_info[func, emission_kind="llvm-opt", target=_TARGET]()
-    var asm = compile_info[func, emission_kind="asm", target=_TARGET]()
-    var obj = compile_info[func, emission_kind="object", target=_TARGET]()
+    var llvm = compile_info[func, emission_kind=.llvm, target=_TARGET]()
+    var opt = compile_info[func, emission_kind=.llvm_opt, target=_TARGET]()
+    var asm = compile_info[func, emission_kind=.asm, target=_TARGET]()
+    var obj = compile_info[func, emission_kind=.object, target=_TARGET]()
 
     var bytes = obj.asm.as_bytes()
     assert_true(len(bytes) > 4, "empty SPIR-V object")

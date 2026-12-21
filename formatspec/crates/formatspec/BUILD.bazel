@@ -27,6 +27,7 @@ rust_library(
         "//max/python/max/pipelines/architectures/qwen3_5:formatspec.json",
         "//max/python/max/pipelines/architectures/qwen3vl_moe:formatspec.json",
         "specs/minimax_m3.json",
+        "specs/minimax_m4.json",
     ],
     edition = "2024",
     tags = ["maybe-unused"],

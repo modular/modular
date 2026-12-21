@@ -183,10 +183,10 @@ def test_expert_load[
 
     var format_handler = token_fmt_type(output_tensor)
     var expert_load = ExpertLoadTally(
-        MutPointer[UInt64, MutUntrackedOrigin](
+        MutPointer[UInt64, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(tally_buf.unsafe_ptr())
         ),
-        ImmPointer[Int32, ImmUntrackedOrigin](
+        ImmPointer[Int32, ImmUnsafeUntrackedOrigin](
             unsafe_from_address=Int(layer_idx_buf.unsafe_ptr())
         ),
     )
@@ -223,8 +223,10 @@ def test_expert_load[
     ]
     var func_wait = ctx.compile_function[dispatch_wait]()
 
-    var recv_buf_ptrs: Array[Pointer[UInt8, MutUntrackedOrigin], 1] = [recv_buf]
-    var recv_count_ptrs: Array[Pointer[UInt64, MutUntrackedOrigin], 1] = [
+    var recv_buf_ptrs: Array[Pointer[UInt8, MutUnsafeUntrackedOrigin], 1] = [
+        recv_buf
+    ]
+    var recv_count_ptrs: Array[Pointer[UInt64, MutUnsafeUntrackedOrigin], 1] = [
         recv_count
     ]
 

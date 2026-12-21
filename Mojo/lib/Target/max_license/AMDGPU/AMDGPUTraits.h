@@ -14,8 +14,6 @@
 #ifndef KGEN_TARGET_AMDGPU_AMDGPUTRAITS_H
 #define KGEN_TARGET_AMDGPU_AMDGPUTRAITS_H
 
-#include "Support/SymbolExport.h"
-
 #include "Target/TargetTraits.h"
 
 #include "llvm/TargetParser/Triple.h"
@@ -50,7 +48,7 @@ struct AMDGPUTraits final : TargetTraits {
 
 /// Returns the AMDGPU traits. The AMDGPU backend and lowering return it from
 /// `traits()`.
-MODULAR_CXX_EXPORT const AMDGPUTraits &getAMDGPUTraits();
+const AMDGPUTraits &getAMDGPUTraits();
 
 } // namespace M::KGEN
 

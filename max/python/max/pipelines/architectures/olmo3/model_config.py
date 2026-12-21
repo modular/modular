@@ -22,7 +22,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParamInterface, MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import TapSpec
 from max.nn.rope_scaling import YarnScalingParams
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
@@ -151,13 +151,13 @@ class Olmo3Config(
     interleaved_rope_weights: bool
     """True if the rope weights are in interleaved complex format."""
 
-    return_logits: ReturnLogits
-    """Whether to return the last token, all logits, or a variable number of logits."""
-
     kv_params: KVCacheParamInterface
     """KV cache parameters (sliding-window and full-attention groups)."""
 
     quantization_encoding: SupportedEncoding | None = None
+
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the decoder returns, one output each."""
 
     @classmethod
     def construct_kv_params(
@@ -341,7 +341,6 @@ class Olmo3Config(
             interleaved_rope_weights=interleaved_rope_weights,
             kv_params=kv_params,
             tie_word_embeddings=False,
-            return_logits=ReturnLogits.LAST_TOKEN,
             quantization_encoding=quantization_encoding,
         )
 
@@ -368,7 +367,7 @@ class Olmo3Config(
         return replace(
             self,
             tie_word_embeddings=tie_word_embeddings,
-            return_logits=outputs.return_logits,
+            taps=outputs.taps,
         )
 
     @staticmethod

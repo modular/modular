@@ -61,7 +61,7 @@ struct EpilogueStore[
     comptime _shape_types = TypeList.Splat[Trait=CoordLike, 2, Scalar[.int]]()
     comptime __shape_types = Self._shape_types.values
 
-    var c: Pointer[Scalar[Self._dtype], MutUntrackedOrigin]
+    var c: Pointer[Scalar[Self._dtype], MutUnsafeUntrackedOrigin]
     var dims: DynamicCoord[.int, 2]
     var epilogue: Self.EpiType
 
@@ -81,7 +81,7 @@ struct EpilogueStore[
             cols: The number of output columns, which is also the row pitch.
             epilogue: Computes each vector's stored value from its result.
         """
-        self.c = c.unsafe_origin_cast[MutUntrackedOrigin]()
+        self.c = c.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         self.dims = DynamicCoord[.int, 2](rows, cols)
         self.epilogue = epilogue^
 

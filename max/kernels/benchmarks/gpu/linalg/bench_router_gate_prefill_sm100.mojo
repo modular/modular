@@ -43,8 +43,8 @@ comptime TOPK = 4
 
 
 def cast_bf16_to_f32(
-    src: MutPointer[Scalar[DType.bfloat16], MutUntrackedOrigin],
-    dst: MutPointer[Scalar[DType.float32], MutUntrackedOrigin],
+    src: MutPointer[Scalar[DType.bfloat16], MutUnsafeUntrackedOrigin],
+    dst: MutPointer[Scalar[DType.float32], MutUnsafeUntrackedOrigin],
     n: Int32,
 ):
     var i = (block_idx.x * block_dim.x + thread_idx.x) * 8

@@ -395,7 +395,7 @@ def main() raises:
         ]([257], [901], "prefill+global+long_prefix", ctx)
 
         # TODO: Investigate MI355
-        comptime if ctx.default_device_info == B200:
+        comptime if ctx.default_device_info == B200.gpu_info():
             execute_rel_logits_flash_attention_test[
                 window=512,
                 num_q_heads=32,
@@ -454,7 +454,7 @@ def main() raises:
 
         # Blackwell consumer (GB10) takes the FA2 route, which seeds the
         # per-token sink in its own prefill and decode kernels.
-        comptime if ctx.default_device_info == B200 or (
+        comptime if ctx.default_device_info == B200.gpu_info() or (
             ctx.default_device_info.compute >= 12.0
             and ctx.default_device_info.compute < 13.0
         ):
@@ -469,6 +469,35 @@ def main() raises:
                 extent=1024,
                 token_sink=True,
             ]([1150, 37], [0, 0], "group6+prefill+window+sink", ctx)
+
+            # Global prefill rows reaching keys `extent` or more back: the key
+            # tiles behind the biased band run unmasked.
+            execute_rel_logits_flash_attention_test[
+                window=0,
+                num_q_heads=12,
+                kv_params=KVCacheStaticParams(num_heads=2, head_size=128),
+                page_size=128,
+                extent=1024,
+                token_sink=True,
+            ]([1500, 700], [2000, 0], "group6+prefill+global+sink+far", ctx)
+
+            execute_rel_logits_flash_attention_test[
+                window=0,
+                num_q_heads=12,
+                kv_params=KVCacheStaticParams(num_heads=2, head_size=128),
+                page_size=128,
+                extent=200,
+            ]([900, 3], [517, 1300], "group6+prefill+global+extent200", ctx)
+
+            # Production marks global layers with a negative window.
+            execute_rel_logits_flash_attention_test[
+                window=-1,
+                num_q_heads=12,
+                kv_params=KVCacheStaticParams(num_heads=2, head_size=128),
+                page_size=128,
+                extent=1024,
+                token_sink=True,
+            ]([1500, 700], [2000, 0], "group6+prefill+window-1+sink+far", ctx)
 
             execute_rel_logits_flash_attention_test[
                 window=1024,

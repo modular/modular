@@ -1247,7 +1247,7 @@ mod tests {
             {"name": "batch", "kind": "ragged_batch", "children": [
                 {"name": "tokens", "dtype": "int64", "shape": ["n"], "device": "gpu:0"},
                 {"name": "row_offsets", "dtype": "uint32", "shape": ["r"], "device": "gpu:0"},
-                {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+                {"name": "logit_rows", "dtype": "int32", "shape": ["logit_rows"], "device": "cpu:0"}
             ]}
         ]))
         .unwrap();

@@ -835,10 +835,10 @@ def _decompress_mxfp6_b_tile_generic[
     cannot call the comptime-parameterized
     `decompress_tensor_mxfp6_to_fp16_multi_thread_kernel` (its N/K params must
     be compile-time constants) — this is that function's per-tile, runtime-dim
-    equivalent: each fiber's full chunks are split round-robin across the 4 HVX
-    threads, and thread 0 handles the fiber's <=1 partial chunk. A fiber's
-    partial-chunk remainder is always exactly one of {0, 1024, 2048, 3072}
-    elements, because `kc` is always a multiple of HMX_K=32 (so `kc*32 mod
+    equivalent: (fiber, full chunk) pairs are dealt round-robin across the
+    HVX threads, and each fiber's <=1 partial chunk goes to thread
+    `fiber % NUM_HVX`. A fiber's partial-chunk remainder is always exactly one
+    of {0, 1024, 2048, 3072} elements, because `kc` is always a multiple of HMX_K=32 (so `kc*32 mod
     4096` is `(kc mod 128) * 32`, and `kc mod 128` ∈ {0, 32, 64, 96}) — the
     three explicit branches below cover every reachable case. The remainder
     set is width-independent (all three formats pack 4096 elements per chunk),
@@ -875,17 +875,25 @@ def _decompress_mxfp6_b_tile_generic[
             fiber_bytes = get_compressed_k_d32_size(nc, kc)
     var num_full_chunks, remainder = divmod(k_d32, ELEMS_PER_CHUNK)
 
-    for fiber in range(nc // 32):
+    var num_fibers = nc // 32
+    # Full chunks go round-robin over (fiber, chunk), so a tile of one-chunk
+    # fibers (K = 128) still spreads over every thread.
+    for i in range(Int(thread_id), num_fibers * num_full_chunks, NUM_HVX):
+        var fiber, c = divmod(i, num_full_chunks)
         var src = Bc_compressed.unsafe_offset(fiber * fiber_bytes)
         var dst = Bc_crouton.unsafe_bitcast[Float16]().unsafe_offset(
             fiber * k_d32
         )
-        for c in range(Int(thread_id), num_full_chunks, NUM_HVX):
-            _decompress_mx_chunk[b_mxfp4, b_mxfp8, False, ELEMS_PER_CHUNK](
-                dst.unsafe_offset(c * ELEMS_PER_CHUNK),
-                src.unsafe_offset(c * CHUNK_BYTES),
-            )
-        if remainder != 0 and thread_id == UInt32(0):
+        _decompress_mx_chunk[b_mxfp4, b_mxfp8, False, ELEMS_PER_CHUNK](
+            dst.unsafe_offset(c * ELEMS_PER_CHUNK),
+            src.unsafe_offset(c * CHUNK_BYTES),
+        )
+    for fiber in range(num_fibers):
+        var src = Bc_compressed.unsafe_offset(fiber * fiber_bytes)
+        var dst = Bc_crouton.unsafe_bitcast[Float16]().unsafe_offset(
+            fiber * k_d32
+        )
+        if remainder != 0 and fiber % NUM_HVX == Int(thread_id):
             var psrc = src.unsafe_offset(num_full_chunks * CHUNK_BYTES)
             var pdst = dst.unsafe_offset(num_full_chunks * ELEMS_PER_CHUNK)
             if remainder == 1024:

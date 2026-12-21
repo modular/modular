@@ -607,6 +607,34 @@ def test_optional_iter_owned_bounds() raises:
     assert_equal(it.bounds()[0], 0)
 
 
+def test_or_else_lazy() raises:
+    var calls = 0
+
+    def fallback() {mut calls} -> Int:
+        calls += 1
+        return 2
+
+    assert_equal(Optional(1).or_else(fallback), 1)
+    assert_equal(calls, 0)
+    assert_equal(Optional[Int]().or_else(fallback), 2)
+    assert_equal(calls, 1)
+    assert_equal(Optional[Int]().or_else(lambda: 3), 3)
+
+
+def test_or_else_lazy_linear_type() raises:
+    var kept = Optional(ExplicitDelOnly(5)).or_else(lambda: ExplicitDelOnly(9))
+    var kept_data = kept.data
+    kept^.destroy()
+    assert_equal(kept_data, 5)
+
+    var fallback = Optional[ExplicitDelOnly]().or_else(
+        lambda: ExplicitDelOnly(9)
+    )
+    var fallback_data = fallback.data
+    fallback^.destroy()
+    assert_equal(fallback_data, 9)
+
+
 def double(var x: Int) -> Float64:
     return Float64(x) * 2.0
 

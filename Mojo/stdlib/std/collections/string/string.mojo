@@ -235,7 +235,7 @@ struct String(
     # form when '_capacity_or_data.is_inline()' is true. The inline form
     # clobbers these fields (except the top byte of the capacity field) with
     # the string data.
-    var _ptr_or_data: Pointer[UInt8, MutUntrackedOrigin]
+    var _ptr_or_data: Pointer[UInt8, MutUnsafeUntrackedOrigin]
     """The underlying storage for the string data."""
     var _len_or_data: Int
     """The number of bytes in the string data."""
@@ -418,7 +418,7 @@ struct String(
         # `unsafe_from_address` would reject as a null address.
         var zero = 0
         self._ptr_or_data = Pointer(to=zero).unsafe_bitcast[
-            Pointer[UInt8, MutUntrackedOrigin]
+            Pointer[UInt8, MutUnsafeUntrackedOrigin]
         ]()[]
         self._len_or_data = 0
         self._capacity_or_data = Self._flag_is_inline
@@ -455,7 +455,7 @@ struct String(
         # the string.
         self._ptr_or_data = data._slice._data.unsafe_mut_cast[
             True
-        ]().unsafe_origin_cast[MutUntrackedOrigin]()
+        ]().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         # Always use static constant representation initially, defer inlining
         # decision until mutation to avoid unnecessary unsafe_memcpy.
         self._capacity_or_data = 0
@@ -473,7 +473,7 @@ struct String(
         self._ptr_or_data = (
             data.ptr()
             .unsafe_mut_cast[True]()
-            .unsafe_origin_cast[MutUntrackedOrigin]()
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         )
         # Always use static constant representation initially, defer inlining
         # decision until mutation to avoid unnecessary unsafe_memcpy.
@@ -876,7 +876,7 @@ struct String(
                 )
 
     @staticmethod
-    def _alloc(capacity: Int) -> Pointer[Byte, MutUntrackedOrigin]:
+    def _alloc(capacity: Int) -> Pointer[Byte, MutUnsafeUntrackedOrigin]:
         """Allocates space for a new out-of-line string buffer."""
         var ptr = alloc(
             Layout[Byte](length=capacity + Self._ref_count_size)

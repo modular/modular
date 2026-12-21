@@ -150,8 +150,8 @@ def _assert_sync_free(asm: String, what: String) raises:
 
 
 def pointer_tileops_kernel(
-    dst: Pointer[Float32, MutUntrackedOrigin, address_space=.global],
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global],
+    dst: Pointer[Float32, MutUnsafeUntrackedOrigin, address_space=.global],
+    src: Pointer[Float32, ImmUnsafeUntrackedOrigin, address_space=.global],
 ):
     var regs = OwnedGPUTensor[.float32, .local](row_major[4, 8]())
     tiled_load(
@@ -167,7 +167,7 @@ def pointer_tileops_kernel(
 
 
 def cp_async_atom_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
+    src: Pointer[Float32, ImmUnsafeUntrackedOrigin, address_space=.global]
 ):
     var smem = OwnedGPUTensor[.float32, .shared](row_major[1, 4]())
     CpAsync[.float32, 16]()(
@@ -176,7 +176,7 @@ def cp_async_atom_kernel(
 
 
 def cp_async_bulk_atom_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
+    src: Pointer[Float32, ImmUnsafeUntrackedOrigin, address_space=.global]
 ):
     # The test binary also elaborates kernels for the host, where the
     # instruction's sm_100 check fails.
@@ -194,7 +194,7 @@ def tmem_tileops_kernel(addr: UInt32):
     comptime if _is_sm_100x_or_newer():
         # Engine is a defaulted parameter, so a TMemStorage cannot infer it.
         var tile = TileTensor[Engine=TMemEngine](
-            TMemStorage[.float32, MutUntrackedOrigin](addr), AccumLayout
+            TMemStorage[.float32, MutUnsafeUntrackedOrigin](addr), AccumLayout
         )
         var regs = OwnedGPUTensor[.float32, .local](row_major[1, 32]())
         tiled_load[threads=128](
@@ -208,7 +208,7 @@ def tmem_tileops_kernel(addr: UInt32):
 def tmem_load_waited_kernel(addr: UInt32):
     comptime if _is_sm_100x_or_newer():
         var tile = TileTensor[Engine=TMemEngine](
-            TMemStorage[.float32, MutUntrackedOrigin](addr), AccumLayout
+            TMemStorage[.float32, MutUnsafeUntrackedOrigin](addr), AccumLayout
         )
         var regs = OwnedGPUTensor[.float32, .local](row_major[1, 32]())
         comptime A = TMemLoad[.float32, 16]
@@ -219,7 +219,7 @@ def tmem_load_waited_kernel(addr: UInt32):
 def tmem_store_waited_kernel(addr: UInt32):
     comptime if _is_sm_100x_or_newer():
         var tile = TileTensor[Engine=TMemEngine](
-            TMemStorage[.float32, MutUntrackedOrigin](addr), AccumLayout
+            TMemStorage[.float32, MutUnsafeUntrackedOrigin](addr), AccumLayout
         )
         var regs = OwnedGPUTensor[.float32, .local](row_major[1, 32]())
         comptime A = TMemStore[.float32, 16]
@@ -228,7 +228,7 @@ def tmem_store_waited_kernel(addr: UInt32):
 
 
 def cp_async_committed_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
+    src: Pointer[Float32, ImmUnsafeUntrackedOrigin, address_space=.global]
 ):
     var smem = OwnedGPUTensor[.float32, .shared](row_major[1, 4]())
     comptime A = CpAsync[.float32, 16]
@@ -237,7 +237,7 @@ def cp_async_committed_kernel(
 
 
 def cp_async_waited_all_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
+    src: Pointer[Float32, ImmUnsafeUntrackedOrigin, address_space=.global]
 ):
     var smem = OwnedGPUTensor[.float32, .shared](row_major[1, 4]())
     comptime A = CpAsync[.float32, 16]
@@ -246,7 +246,7 @@ def cp_async_waited_all_kernel(
 
 
 def cp_async_waited_group_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
+    src: Pointer[Float32, ImmUnsafeUntrackedOrigin, address_space=.global]
 ):
     var smem = OwnedGPUTensor[.float32, .shared](row_major[1, 4]())
     comptime A = CpAsync[.float32, 16]
@@ -255,7 +255,7 @@ def cp_async_waited_group_kernel(
 
 
 def cp_async_sealed_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
+    src: Pointer[Float32, ImmUnsafeUntrackedOrigin, address_space=.global]
 ):
     comptime if _is_sm_100x_or_newer():
         var smem = OwnedGPUTensor[.float32, .shared](row_major[1, 4]())
@@ -268,7 +268,7 @@ def cp_async_sealed_kernel(
 
 
 def cp_async_bulk_armed_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
+    src: Pointer[Float32, ImmUnsafeUntrackedOrigin, address_space=.global]
 ):
     comptime if _is_sm_100x_or_newer():
         var smem = OwnedGPUTensor[.float32, .shared](row_major[1, 64]())
@@ -281,7 +281,7 @@ def cp_async_bulk_armed_kernel(
 
 
 def cp_async_bulk_waited_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
+    src: Pointer[Float32, ImmUnsafeUntrackedOrigin, address_space=.global]
 ):
     comptime if _is_sm_100x_or_newer():
         var smem = OwnedGPUTensor[.float32, .shared](row_major[1, 64]())
@@ -343,7 +343,7 @@ def _assert_caught[
 
 def _assert_caught_copy[
     kernel: def(
-        Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
+        Pointer[Float32, ImmUnsafeUntrackedOrigin, address_space=.global]
     ) thin -> None
 ](expected: SyncInstruction) raises:
     var found = _sync_issued(

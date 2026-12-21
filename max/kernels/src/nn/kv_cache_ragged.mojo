@@ -70,7 +70,7 @@ from nn.attention.gpu.mha import (
     MHADecodeDispatchMetadata,
     flash_attention as gpu_flash_attention,
 )
-from nn.attention.gpu.nvidia.common import (
+from nn.attention.mha_utils import (
     ImmutTileTensor1D,
     immut_tile_tensor_1d,
 )
@@ -2328,7 +2328,7 @@ def _matmul_common[
         length=TOTAL_SEQ_LEN * N
     )
     var c_ptr: Optional[
-        MutPointer[Scalar[output_dtype], MutUntrackedOrigin]
+        MutPointer[Scalar[output_dtype], MutUnsafeUntrackedOrigin]
     ] = None
 
     comptime if context.target.is_cpu():
@@ -2370,7 +2370,9 @@ def _qmatmul_common[
 
     var TOTAL_SEQ_LEN = Int(hidden_state.dim[0]())
     comptime N = weight.static_shape[0]
-    var c_ptr: Optional[MutPointer[Scalar[dtype], MutUntrackedOrigin]] = None
+    var c_ptr: Optional[
+        MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin]
+    ] = None
 
     # The epilogue owns all stores; C remains a null output view.
     var c_nd = TileTensor(
@@ -3309,13 +3311,13 @@ def _unfused_qkv_matmul_ragged_paged_gguf_quantized_impl[
         DType.float32,
         kv_collection.kv_params,
         kv_collection.page_size,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         kv_collection.blocks_tt_type.Engine,
         kv_collection.cache_lengths_origin,
         kv_collection.CacheType.cache_lengths_engine,
         kv_collection.lookup_table_origin,
         kv_collection.CacheType.lookup_table_engine,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         kv_collection.CacheType.scales_engine,
     ]
     var k_cache_reg = rebind[cache_t](k_cache)
@@ -4690,13 +4692,13 @@ def kv_cache_row_offsets_ragged_paged_kernel[
     CacheLengthsLayoutType: TensorLayout,
 ](
     cache_row_offsets: TileTensor[
-        mut=True, .uint32, CacheRowOffsetsLayoutType, MutUntrackedOrigin
+        mut=True, .uint32, CacheRowOffsetsLayoutType, MutUnsafeUntrackedOrigin
     ],
     input_row_offsets: TileTensor[
-        .uint32, InputRowOffsetsLayoutType, ImmUntrackedOrigin
+        .uint32, InputRowOffsetsLayoutType, ImmUnsafeUntrackedOrigin
     ],
     cache_lengths: TileTensor[
-        .uint32, CacheLengthsLayoutType, ImmUntrackedOrigin
+        .uint32, CacheLengthsLayoutType, ImmUnsafeUntrackedOrigin
     ],
 ):
     """Computes cumulative valid-cache row offsets for one batch index in a ragged prefill batch.

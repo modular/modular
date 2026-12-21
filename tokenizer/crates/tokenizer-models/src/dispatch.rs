@@ -346,8 +346,8 @@ impl FamilyTokenizer {
 pub enum ChatEncodeError {
     /// A message the encoder cannot read: the request's fault.
     Malformed(String),
-    /// An encode error code: 5 when the chat template refused the request
-    /// (see [`crate::take_template_rejection`]), 3 for a failure of ours.
+    /// An encode error code: 5 when the request was refused (see
+    /// [`crate::take_request_rejection`]), 3 for a failure of ours.
     Code(i32),
 }
 
@@ -718,7 +718,7 @@ fn route_with(
     }
     if family == Family::Universal && mode == BuildMode::RequireOptimized {
         return Err(format!(
-            "optimized tokenizer requested but {model} matches no fast-path family (Kimi K2/K2.5/K2.7/K3, DeepSeek V3/V4-Flash/V4.1, Gemma 4, Nemotron-3.5-Lightning, Mistral Large 4, Llama 3.1/3.2/3.3, Qwen 3.5/3.6/3.8, MiMo-V2.6-Flash, GLM-5.3, Hy4-preview, Hy4 VL, Muse Spark)"
+            "optimized tokenizer requested but {model} matches no fast-path family (Kimi K2/K2.5/K2.7/K3, DeepSeek V3/V4-Flash/V4.1, Gemma 4, Nemotron-3.5-Lightning, Mistral Large 4, Llama 3.1/3.2/3.3, Qwen 3.5/3.6/3.8, MiMo-V2.6-Flash/Pro, GLM-5.3, Hy4-preview, Hy4 VL, Muse Spark)"
         ));
     }
     let flavored = Flavored::of(family, model);
@@ -2106,19 +2106,21 @@ mod tests {
         }
     }
 
-    /// Only Flash: Pro ships this vocab under another template, V2-Flash ships Qwen 3's
+    /// Flash and Pro, whose tokenizers and renders are the same; V2-Flash ships Qwen 3's
     /// added tokens, and the distill is a Qwen 3.5 vocab.
     #[test]
-    fn detect_mimo_v26_flash_and_its_quants_only() {
+    fn detect_mimo_v26_flash_and_pro_and_their_quants_only() {
         for name in [
             "XiaomiMiMo/MiMo-V2.6-Flash-RL",
             "ProCreations/MiMo-V2.6-Flash-RL-NVFP4",
             "mimo-v2.6-flash",
+            "XiaomiMiMo/MiMo-V2.6-Pro-RL",
+            "XiaomiMiMo/MiMo-V2.6-Pro-MOPD",
         ] {
             assert_eq!(Family::detect(name), Family::MimoV2, "{name}");
         }
         for name in [
-            "XiaomiMiMo/MiMo-V2.6-Pro-RL",
+            "XiaomiMiMo/MiMo-V2.6-Pro-Ultraspeed",
             "XiaomiMiMo/MiMo-V2-Flash",
             "XiaomiMiMo/MiMo-V2.6-Distill-Qwen-9B",
             "XiaomiMiMo/MiMo-7B-RL",
@@ -2135,6 +2137,145 @@ mod tests {
         assert_eq!(tok.id_upper_bound(), 151_675);
         let vocab = tok.vocabulary().expect("mimo publishes its table");
         assert_eq!(vocab.len(), 151_675);
+    }
+
+    /// MiMo-V2.6-Pro's chat template is not Flash's byte for byte, so the fast path renders
+    /// Pro's own, built unpinned, and no divergence flags a change to it. Pro's differs from
+    /// Flash's by one blank line between `{%- endmacro -%}` and `{%- if tools ... -%}`, which
+    /// both trim; this pins that it renders every kind of turn to Flash's ids.
+    ///
+    /// `testdata/checkpoint_templates/mimo-v2.6-pro.jinja` is `chat_template.jinja` of
+    /// `XiaomiMiMo/MiMo-V2.6-Pro-MOPD` at e94b6b4e3b4fb80f7093c87a4c4e26b093dfc66a, which
+    /// `XiaomiMiMo/MiMo-V2.6-Pro-RL` at c8cea722e6b03e0358b9e0ae3684b6d9c6fa01e8 ships byte
+    /// for byte (sha256 11ea52e156de38a458e6b7720ad45915d65b97d4ec979a09f55e3c9bd1b4d059).
+    #[test]
+    fn mimo_v26_pro_renders_its_own_template_as_flash_renders_the_vendored_one() {
+        use serde_json::{Map as JsonMap, Value as JsonValue, json};
+
+        use crate::chat_message::{FunctionCallInput, Message, ToolCallInput};
+
+        const PRO: &str = include_str!("../testdata/checkpoint_templates/mimo-v2.6-pro.jinja");
+        let (spec, label) = Flavored::MimoV2.template().expect("mimo has a template");
+        let flash_template = crate::testing::vendored_template(spec, label);
+        assert_ne!(
+            PRO, flash_template,
+            "Pro's template is not Flash's byte for byte"
+        );
+        assert!(!spec.template_spec(label).matches(PRO));
+
+        let encoder =
+            |template: &str| match build(Flavored::MimoV2, Some(template), Config::default()) {
+                Ok(FamilyTokenizer::MimoV2(encoder)) => encoder,
+                Ok(_) => panic!("built another family"),
+                Err(why) => panic!("the MiMo encoder does not build: {why}"),
+            };
+        let mut flash = encoder(flash_template);
+        let mut pro = None;
+        for name in [
+            "XiaomiMiMo/MiMo-V2.6-Pro-RL",
+            "XiaomiMiMo/MiMo-V2.6-Pro-MOPD",
+        ] {
+            let lookup = |_: &str| Some(PRO.to_owned());
+            for mode in [BuildMode::Auto, BuildMode::RequireOptimized] {
+                let route = route_with_template(name, mode, &lookup).expect("routes");
+                assert_eq!(route.family, Family::MimoV2, "{name} {mode:?}");
+                assert_eq!(route.template_divergence, None, "{name} {mode:?}");
+                assert_eq!(route.without_template, None, "{name} {mode:?}");
+            }
+            let served = served_template(Flavored::of(Family::MimoV2, name), Some(PRO.to_owned()))
+                .expect("the fast path serves Pro's template")
+                .expect("mimo renders a template");
+            assert_eq!(served, PRO, "{name} serves the checkpoint's own template");
+            pro = Some(encoder(&served));
+        }
+        let mut pro = pro.expect("built Pro's encoder");
+
+        let weather = json!({
+            "type": "function",
+            "function": {
+                "name": "get_weather",
+                "description": "Current weather for a city.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"city": {"type": "string"}, "days": {"type": "integer"}},
+                    "required": ["city"],
+                },
+            },
+        });
+        let tools = [weather];
+        let call = |city: &str| ToolCallInput {
+            id: Some(format!("call_{city}")),
+            function: FunctionCallInput {
+                name: Some("get_weather".to_owned()),
+                arguments: json!({"city": city, "days": 3}),
+            },
+        };
+        let mut calling = Message::new("assistant", "Checking both.");
+        calling.reasoning_content = Some("Two cities, two calls.".to_owned());
+        calling.tool_calls = Some(vec![call("Paris"), call("Oslo")]);
+        let result = |city: &str, text: &str| Message {
+            tool_call_id: Some(format!("call_{city}")),
+            ..Message::new("tool", text)
+        };
+        let mut reasoned = Message::new("assistant", "4.");
+        reasoned.reasoning_content = Some("2 + 2 = 4".to_owned());
+        let mut later = Message::new("assistant", "6.");
+        later.reasoning_content = Some("3 + 3 = 6".to_owned());
+
+        let system_turn = vec![
+            Message::new("system", "Be brief."),
+            Message::new("user", "hi"),
+        ];
+        let tool_calls = vec![
+            Message::new("system", "You forecast weather."),
+            Message::new("user", "Weather in Paris and Oslo?"),
+            calling,
+            result("Paris", "sunny, 21C"),
+            result("Oslo", "rain, 9C"),
+        ];
+        let multi_turn = vec![
+            Message::new("user", "2 + 2?"),
+            reasoned,
+            Message::new("user", "3 + 3?"),
+            later,
+            Message::new("user", "And 4 + 4?"),
+        ];
+        let no_thinking = json!({"enable_thinking": false});
+        let no_thinking = no_thinking.as_object();
+        let mut check = |case: &str,
+                         messages: &[Message],
+                         tools: Option<&[JsonValue]>,
+                         kwargs: Option<&JsonMap<String, JsonValue>>,
+                         prompt: bool| {
+            let expected = flash
+                .encode_messages(messages, tools, prompt, kwargs)
+                .expect("Flash's template renders");
+            let got = pro
+                .encode_messages(messages, tools, prompt, kwargs)
+                .expect("Pro's template renders");
+            let text = |ids: &[u32]| tokenizer_core::mimo_v2::mimo_v2().decode_with(ids, false);
+            assert_eq!(text(&got), text(&expected), "{case}");
+            assert_eq!(got, expected, "{case}");
+        };
+        check("system", &system_turn, None, None, true);
+        check("tools", &system_turn[1..], Some(&tools), None, true);
+        check("tool calls", &tool_calls, Some(&tools), None, true);
+        check(
+            "tool calls, no prompt",
+            &tool_calls,
+            Some(&tools),
+            None,
+            false,
+        );
+        check("thinking off", &system_turn, None, no_thinking, true);
+        check(
+            "tools, thinking off",
+            &tool_calls,
+            Some(&tools),
+            no_thinking,
+            true,
+        );
+        check("multi-turn reasoning", &multi_turn, None, None, true);
     }
 
     /// Hy4-preview, its FP8 checkpoint and fixtures cut from it; a later Hy4 release

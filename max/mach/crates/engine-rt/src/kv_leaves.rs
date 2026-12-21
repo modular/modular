@@ -650,8 +650,8 @@ pub(crate) mod test_models {
         pool_bytes: u64,
     ) -> (UnifiedKv, FakeBridge) {
         let mut rt = FakeBridge::new();
-        let cache = UnifiedKvCache::from_layout(layout, bounds, pool_bytes, FakeBridge::SM_COUNT)
-            .expect("the fixture plans");
+        let cache =
+            UnifiedKvCache::from_layout(layout, bounds, pool_bytes).expect("the fixture plans");
         cache.allocate(&mut rt).expect("the fake arena allocates");
         (UnifiedKv::new(cache), rt)
     }
@@ -689,9 +689,8 @@ mod tests {
             super::test_models::bounds(),
         );
         let mut rt = FakeBridge::new();
-        let stand_in =
-            UnifiedKvCache::stand_in_from_layout(&layout, &bounds, POOL, FakeBridge::SM_COUNT)
-                .expect("the fixture plans");
+        let stand_in = UnifiedKvCache::stand_in_from_layout(&layout, &bounds, POOL)
+            .expect("the fixture plans");
         stand_in
             .allocate(&mut rt)
             .expect("the fake arena allocates");
@@ -759,7 +758,7 @@ mod tests {
             image_row_bytes: None,
             draft_query_len: 0,
         };
-        let cache = UnifiedKvCache::stand_in_from_layout(&layout, &bounds, 64 << 20, 148)
+        let cache = UnifiedKvCache::stand_in_from_layout(&layout, &bounds, 64 << 20)
             .expect("the layout plans");
         let kv = UnifiedKv::new(cache);
         let staged = kv.staged_row_leaves();
@@ -794,13 +793,8 @@ mod tests {
         };
         let mut rt = FakeBridge::new();
         rt.set_growable_page_bytes(&[4096]);
-        let stand_in = UnifiedKvCache::growable_stand_in_from_layout(
-            &layout,
-            &bounds,
-            64 << 20,
-            FakeBridge::SM_COUNT,
-        )
-        .expect("the layout plans");
+        let stand_in = UnifiedKvCache::growable_stand_in_from_layout(&layout, &bounds, 64 << 20)
+            .expect("the layout plans");
         stand_in.allocate(&mut rt).expect("the fake reservation");
         let kv = UnifiedKv::new(stand_in.clone());
         let held = kv.clone();
@@ -823,7 +817,7 @@ mod tests {
             "a stand-in is sized once"
         );
         // A plain stand-in is not sized in place.
-        let plain = UnifiedKvCache::stand_in_from_layout(&layout, &bounds, 64 << 20, 148)
+        let plain = UnifiedKvCache::stand_in_from_layout(&layout, &bounds, 64 << 20)
             .expect("the layout plans");
         plain.allocate(&mut rt).expect("the fake arena");
         assert!(

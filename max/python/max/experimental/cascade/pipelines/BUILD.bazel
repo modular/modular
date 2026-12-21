@@ -23,6 +23,7 @@ modular_py_library(
         requirement("numpy"),
         requirement("pillow"),
         requirement("pydantic"),
+        requirement("regex"),
         requirement("scipy"),
         "//max/python/max/experimental/cascade/core",
         "//max/python/max/experimental/cascade/interfaces",

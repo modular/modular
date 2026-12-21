@@ -20,7 +20,6 @@ The sparse consumer uses the selected-token specialization of the MSA backend.
 import extensibility
 
 from extensibility import Input, MutableInput, Output, Tensor, TileTensorable
-from max.gpu import WARP_SIZE
 from max.gpu.host import DeviceContext
 
 from ..._device import DRAGONFLY
@@ -221,11 +220,9 @@ struct QaicQsaAttentionRaggedPaged:
         comptime selection_width = type_of(
             token_indices.to_tile_tensor[DType.int32]()
         ).static_shape[1]
-        comptime threads = warps * WARP_SIZE
         comptime assert group > 0, "QSA query/KV group must be positive"
         comptime assert warps > 0, "QSA warp count must be positive"
         comptime assert unroll > 0, "QSA gather unroll must be positive"
-        comptime assert threads > 0, "QSA thread count must be positive"
         comptime assert (
             num_kv_heads > 0 and head_dim > 0
         ), "attention.qsa.ragged.paged on QAIC requires a static cache geometry"

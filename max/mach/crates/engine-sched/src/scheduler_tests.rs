@@ -25,6 +25,7 @@ use engine_core::{
     pipeline_artifact::{KVCacheLayout, test_support::kv_layout},
     ready_batch::{ExecutionResult, ReadyBatch, SpecStepPlan},
     request::{PrefixCachePolicy, Request, RequestId},
+    watermark::{RowWatermark, WatermarkSession, dual_key},
 };
 use engine_kv::{
     LayoutBounds, UnifiedKvCache,
@@ -6693,19 +6694,35 @@ fn a_successor_replay_prompt_requeues_with_its_boundary_token() {
 }
 
 /// A label-scoring prompt's next chunk rides the step behind its chunk in
-/// flight: the scores are read at the retire of the chunk that ends it.
+/// flight. Each scoring step returns an empty window: a chunk commits only
+/// its own tokens, and the chunk that ends the prompt ends the request.
 #[test]
 fn a_label_scoring_prompt_requeues_its_next_chunk() {
+    let scored = |batch: ReadyBatch| {
+        let rows = batch.batch_size();
+        ExecutionResult {
+            batch,
+            sampled_tokens: std::iter::repeat_with(SmallVec::new).take(rows).collect(),
+            ..Default::default()
+        }
+    };
     let mut sched = requeue_sched(false);
     let prompt = prompt_of(80);
     let mut req = make_req(1, &prompt);
     req.label_scoring = Some(Arc::new(engine_core::LabelScoring::new(vec![9])));
     sched.enqueue(req);
-    let _first = sched.construct_batch().expect("the first chunk");
+    let first = sched.construct_batch().expect("the first chunk");
     let second = sched
         .construct_batch()
         .expect("the next chunk behind the first, in flight");
     assert_eq!(prompt_row(&second), (1, 32, prompt[32..64].to_vec()));
+    sched.advance(&scored(first));
+    assert_eq!(processed(&sched, 1), 32);
+    let third = sched.construct_batch().expect("the last chunk");
+    assert_eq!(prompt_row(&third), (1, 64, prompt[64..].to_vec()));
+    sched.advance(&scored(second));
+    sched.advance(&scored(third));
+    assert!(!sched.has_work(), "the prompt's end ends the request");
 }
 
 /// On a spec engine whose executor takes prompt continuations, a lone
@@ -7631,13 +7648,8 @@ fn device_vision_sched(budget: usize) -> (Scheduler, UnifiedKvCache) {
         image_row_bytes: Some(512 * 2),
         ..bounds(&config)
     };
-    let cache = UnifiedKvCache::from_layout(
-        &chunked_model(),
-        &bounds,
-        1 << 26,
-        engine_kv::test_util::TEST_SM_COUNT,
-    )
-    .expect("the device-vision pool plans");
+    let cache = UnifiedKvCache::from_layout(&chunked_model(), &bounds, 1 << 26)
+        .expect("the device-vision pool plans");
     (
         sched_new(config, Arc::new(cache.clone()), Some(policy)),
         cache,
@@ -9116,6 +9128,77 @@ fn a_gate_flip_inside_a_verify_window_commits_what_the_device_fed() {
     commit_spec(&mut sched, n, &[&[50, 51, 52]]);
     assert!(sched.gate_is_enforcing(RequestId(1)));
     assert_eq!(generated_of(&sched)[before..], [50, 51, 52]);
+}
+
+#[test]
+fn a_mask_timeout_cannot_open_a_watermark_with_a_discarded_delimiter() {
+    let mut sched = make_sched(spec_config_with_mef(2, true));
+    sched.set_overlap_active(true);
+    let mut req = make_req(1, &[10, 11]);
+    req.watermark = Some(WatermarkSession::DualKey(dual_key::Session {
+        marker: Some(999),
+    }));
+    sched.enqueue(req);
+    advance_to_decode(&mut sched, 1);
+    sched
+        .grammar_constraints
+        .insert(RequestId(1), seq_constraint(&[50, 51, 52]));
+    let first = sched.construct_batch().unwrap();
+    publish_with_nothing_in_flight(&mut sched, &first);
+    let late = sched.construct_batch().expect("overlapped verify");
+    late.grammar_mask_gate.as_ref().unwrap().abandon();
+    commit_spec(&mut sched, first, &[&[50]]);
+    assert_eq!(sched.publish_grammar_masks(), Some(false));
+    commit_spec(&mut sched, late, &[&[999]]);
+    let replay = sched
+        .construct_batch()
+        .expect("retry without the delimiter");
+    let row = &replay.sequences[0];
+    assert!(matches!(
+        row.watermark.as_deref(),
+        Some(RowWatermark::DualKey(dual_key::Row {
+            start: Some(dual_key::Start::Waiting),
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn a_discarded_grammar_step_restores_only_committed_watermark_history() {
+    for overlap in [false, true] {
+        let mut sched = make_sched(spec_config_with_mef(2, true));
+        sched.set_overlap_active(overlap);
+        let mut req = make_req(1, &[10, 11]);
+        req.watermark = Some(WatermarkSession::DualKey(dual_key::Session::default()));
+        sched.enqueue(req);
+        advance_to_decode(&mut sched, 1);
+        let mut constraint = seq_constraint(&[50, 51, 52]);
+        constraint.state = GateState::Suspended;
+        constraint.gate = suspended_gate(50);
+        sched.grammar_constraints.insert(RequestId(1), constraint);
+        let first = sched.construct_batch().unwrap();
+        assert_eq!(sched.publish_grammar_masks(), Some(true));
+        let next = overlap.then(|| sched.construct_batch().expect("overlapped step"));
+        commit_spec(&mut sched, first, &[&[40, 50, 51]]);
+        if let Some(next) = next {
+            sched.publish_grammar_masks();
+            commit_spec(&mut sched, next, &[&[999]]);
+        }
+        let replay = sched
+            .construct_batch()
+            .expect("resume from the committed prefix");
+        let row = &replay.sequences[0];
+        assert!(row.is_prefilling);
+        let history = generated_of(&sched);
+        assert!(history.ends_with(&[40, 50]));
+        let Some(RowWatermark::DualKey(watermark)) = row.watermark.as_deref() else {
+            panic!("expected a dual-key row");
+        };
+        assert_eq!(
+            watermark.start,
+            Some(dual_key::Start::History(Arc::from(history)))
+        );
+    }
 }
 
 #[test]

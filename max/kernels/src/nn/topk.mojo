@@ -41,7 +41,7 @@ from max.gpu.primitives.grid_controls import (
 from max.gpu.host import DeviceAttribute, DeviceContext, FuncAttribute
 from max.gpu.host.info import is_cpu
 from max.gpu.memory import external_memory
-from std.sys.info import current_accelerator, is_apple_gpu
+from std.sys.info import is_apple_gpu
 from std.random import Random
 from layout import (
     ComptimeInt,
@@ -60,6 +60,7 @@ from std.memory import unsafe_stack_allocation
 from nn.gather_scatter import normalize_neg_index
 from nn.reshape import reshape
 from nn.sampling import topk_topp_sampling_from_prob
+from nn.sampling.spec_glue import rejection_residual
 from max.runtime.tracing import Trace, TraceLevel, trace_arg
 
 from std.utils.numerics import max_or_inf, min_or_neg_inf
@@ -3222,10 +3223,8 @@ def _gumbel_argmax_fused_kernel[
         not from_probs and dtype == DType.float32
     ), "subtract requires float32 rows and replaces the from_probs transform"
     comptime assert not multi_block or (
-        current_accelerator().is_amd_gpu()
-        and (from_probs or subtract)
-        and dtype == DType.float32
-    ), "multi-block Gumbel requires AMD FP32 from-probs"
+        (from_probs or subtract) and dtype == DType.float32
+    ), "multi-block Gumbel requires FP32 from-probs"
 
     comptime EPS = Float32(1e-20)
     comptime LOG2 = Float32(0.6931471806)
@@ -3306,16 +3305,8 @@ def _gumbel_argmax_fused_kernel[
             comptime if subtract:
                 # `max(p - q, 0)` in registers: the exact value the
                 # materialized residual tensor would hold, never written.
-                var proposal: SIMD[.float32, simd_width]
-                if fallback_id >= 0:
-                    proposal = SIMD[.float32, simd_width](0.0)
-                    comptime for lane in range(simd_width):
-                        proposal[lane] = Float32(
-                            1.0
-                        ) if fallback_id == i * simd_width + lane else Float32(
-                            0.0
-                        )
-                else:
+                var proposal = SIMD[.float32, simd_width](0)
+                if fallback_id < 0:
                     if case .some(q_ptr) = sub_row:
                         if N % simd_width == 0:
                             proposal = q_ptr.unsafe_load[
@@ -3325,10 +3316,13 @@ def _gumbel_argmax_fused_kernel[
                             proposal = q_ptr.unsafe_load[
                                 width=simd_width, alignment=align_of[dtype]()
                             ](i * simd_width).cast[.float32]()
-                    else:
-                        proposal = SIMD[.float32, simd_width](0.0)
                 noised_logits = LOG2 * log2(
-                    max(input_val.cast[.float32]() - proposal, Float32(0.0))
+                    rejection_residual[simd_width](
+                        input_val.cast[.float32](),
+                        proposal,
+                        i * simd_width,
+                        fallback_id,
+                    )
                 )
             else:
                 comptime if from_probs:
@@ -3365,18 +3359,18 @@ def _gumbel_argmax_fused_kernel[
                 )
                 var noised_logit: Float32
                 comptime if subtract:
-                    var proposal: Float32
-                    if fallback_id >= 0:
-                        proposal = Float32(1.0) if fallback_id == (
-                            N - N_res
-                        ) + tid else Float32(0.0)
-                    else:
+                    var token = N - N_res + tid
+                    var proposal = Float32(0)
+                    if fallback_id < 0:
                         if case .some(q_ptr) = sub_row:
-                            proposal = q_ptr[(N - N_res) + tid].cast[.float32]()
-                        else:
-                            proposal = Float32(0.0)
+                            # SAFETY: tid is within the final N_res tokens of this row.
+                            proposal = q_ptr[unsafe_offset=token].cast[
+                                .float32
+                            ]()
                     noised_logit = LOG2 * log2(
-                        max(input_val - proposal, Float32(0.0))
+                        rejection_residual[1](
+                            input_val, proposal, token, fallback_id
+                        )
                     )
                 else:
                     comptime if from_probs:
@@ -3577,14 +3571,15 @@ def gumbel_sampling_fused_gpu[
                 )
 
         comptime split_capable = (
-            ctx.target.is_amd_gpu()
-            and (from_probs or subtract)
-            and dtype == DType.float32
+            (from_probs or subtract) and dtype == DType.float32
         )
+        # On B200 the split's extra launch and serial merge only pay off from
+        # about this width; narrower rows are faster in one block.
+        comptime min_split_vocab = 32768 if ctx.target.is_amd_gpu() else 131072
         comptime if split_capable:
             var vocab = Int(input.dim(1))
             var blocks_per_row = hw_info.sm_count // batch_size
-            if vocab >= 32768 and blocks_per_row > 1:
+            if vocab >= min_split_vocab and blocks_per_row > 1:
                 var partials_buf = ctx.enqueue_create_buffer[.uint8](
                     batch_size * blocks_per_row * _GUMBEL_PARTIAL_BYTES
                 )

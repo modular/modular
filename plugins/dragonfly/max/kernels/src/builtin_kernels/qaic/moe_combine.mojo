@@ -266,7 +266,7 @@ struct DenseExpertRows(ExpertRows, TrivialRegisterPassable):
     """Expert outputs already in token-major order: `[tokens, top_k, hidden]`.
     """
 
-    var base: Pointer[UInt8, MutUntrackedOrigin]
+    var base: Pointer[UInt8, MutUnsafeUntrackedOrigin]
     var token_bytes: Int
     """Bytes of one token's `top_k` rows."""
 
@@ -305,7 +305,7 @@ def combine_impl[
     combine_pipeline[dtype=dtype, acc_dtype=acc_dtype, num_cores=num_cores](
         DenseExpertRows(
             expert_out_ddr.unsafe_bitcast[UInt8]().unsafe_origin_cast[
-                MutUntrackedOrigin
+                MutUnsafeUntrackedOrigin
             ](),
             top_k * hidden * elem_size,
         ),

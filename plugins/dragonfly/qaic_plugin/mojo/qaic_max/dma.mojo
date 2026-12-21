@@ -11,6 +11,8 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.sys import size_of
+
 from .qshim import (
     AicJitPtr,
     QShim2DUdmaDescAttrs,
@@ -35,33 +37,46 @@ enum DMAPointerSource(Equatable, TrivialRegisterPassable, Writable):
     """An `AicJitPtr` kernel argument."""
 
 
-struct DMAPointer[source: DMAPointerSource = .jit_ptr](TrivialRegisterPassable):
-    """A UDMA source or destination address in the qshim `AicJitPtr` ABI.
+trait DMAAddress:
+    """A UDMA address whose source the launch checks."""
+
+    comptime pointer_source: DMAPointerSource
+    """Where the address came from."""
+
+
+struct DMAPointer[T: AnyType = UInt8, source: DMAPointerSource = .jit_ptr](
+    DMAAddress, TrivialRegisterPassable
+):
+    """A UDMA source or destination address in the qshim `AicJitPtr` ABI,
+    to elements of `T`.
 
     Converts implicitly from a device pointer, so `DMAOps` callers can pass
-    either. A kernel can declare a `DMAPointer[.jit_ptr]` parameter, which a
-    device buffer fills with its full 64-bit address: the launch maps the
-    buffer as HSV39 where the part supports it.
+    either. A kernel can declare a `DMAPointer[T]` parameter, which a device
+    buffer fills with its full 64-bit address: the launch maps the buffer as
+    HSV39 where the part supports it.
 
     Parameters:
+        T: The element type.
         source: Where the address came from.
     """
+
+    comptime pointer_source = Self.source
 
     var addr: AicJitPtr
     """The device address."""
 
     @implicit
     @inline(.always)
-    def __init__(out self: DMAPointer[.pointer], p: Pointer[UInt8, _]):
+    def __init__(out self: DMAPointer[Self.T, .pointer], p: Pointer[Self.T, _]):
         """Converts a device pointer.
 
         Args:
             p: The pointer to convert.
         """
-        self.addr = to_aic_jit_ptr(p)
+        self.addr = to_aic_jit_ptr(p.unsafe_bitcast[UInt8]())
 
     @inline(.always)
-    def __init__(out self: DMAPointer[.jit_ptr], *, jit_ptr: AicJitPtr):
+    def __init__(out self: DMAPointer[Self.T, .jit_ptr], *, jit_ptr: AicJitPtr):
         """Wraps an `AicJitPtr` kernel argument.
 
         Not implicit, since any `UInt64` would then pass as an address.
@@ -71,19 +86,34 @@ struct DMAPointer[source: DMAPointerSource = .jit_ptr](TrivialRegisterPassable):
         """
         self.addr = jit_ptr
 
+    @doc_hidden
     @inline(.always)
-    def offset(self, bytes: Int) -> Self:
-        """Returns the address `bytes` past this one.
+    def __init__(out self, *, unsafe_addr: AicJitPtr):
+        self.addr = unsafe_addr
+
+    @inline(.always)
+    def unsafe_offset(self, offset: Int) -> Self:
+        """Returns the address `offset` elements of `T` past this one.
 
         Args:
-            bytes: The non-negative byte offset.
+            offset: The non-negative element offset.
 
         Returns:
             The offset address.
         """
-        var result = self
-        result.addr += AicJitPtr(bytes)
-        return result
+        return {unsafe_addr = self.addr + AicJitPtr(offset * size_of[Self.T]())}
+
+    @inline(.always)
+    def unsafe_bitcast[U: AnyType](self) -> DMAPointer[U, Self.source]:
+        """Returns the same address, to elements of `U`.
+
+        Parameters:
+            U: The new element type.
+
+        Returns:
+            The address as a `DMAPointer` to `U`.
+        """
+        return {unsafe_addr = self.addr}
 
 
 struct DMAOps:
@@ -127,9 +157,9 @@ struct DMAOps:
     @inline(.always)
     def submit_linear(
         thread_id: UInt32,
-        src: DMAPointer[_],
+        src: DMAPointer[_, _],
         size: UInt32,
-        dst: DMAPointer[_],
+        dst: DMAPointer[_, _],
         requires_handle: Bool,
         order: UInt32,
     ) -> UInt32:
@@ -150,12 +180,16 @@ struct DMAOps:
     @inline(.always)
     def submit_linear_copy(
         thread_id: UInt32,
-        src: DMAPointer[_],
+        src: DMAPointer[_, _],
         size_bytes: Int,
-        dst: DMAPointer[_],
+        dst: DMAPointer[_, _],
         order: UInt32,
+        requires_handle: Bool = True,
     ) -> UInt32:
-        """Submits a logical linear copy in descriptor-sized chunks."""
+        """Submits a logical linear copy in descriptor-sized chunks.
+
+        With `requires_handle=False` no descriptor asks for a handle: use it
+        for all but the last copy of a burst."""
         # Whole vectors, so every descriptor of a split copy keeps the
         # copy's own alignment.
         var max_chunk = Int(UINT16_MAX_U32) // HVX_VECTOR_SIZE * HVX_VECTOR_SIZE
@@ -168,10 +202,10 @@ struct DMAOps:
             var is_last = bytes_done + chunk >= size_bytes
             handle = Self.submit_linear(
                 thread_id,
-                src.offset(bytes_done),
+                src.unsafe_bitcast[UInt8]().unsafe_offset(bytes_done),
                 UInt32(chunk),
-                dst.offset(bytes_done),
-                is_last,
+                dst.unsafe_bitcast[UInt8]().unsafe_offset(bytes_done),
+                is_last and requires_handle,
                 Self._descriptor_order(order, is_last, has_multiple_submits),
             )
             bytes_done += chunk
@@ -179,10 +213,30 @@ struct DMAOps:
         return handle
 
     @staticmethod
+    @inline(.always)
+    def submit_linear_burst(
+        thread_id: UInt32,
+        src: DMAPointer[_, _],
+        size_bytes: Int,
+        dst: DMAPointer[_, _],
+        is_last: Bool,
+    ) -> UInt32:
+        """Submits one copy of a burst: only the last takes a handle and orders
+        after the earlier ones, so waiting on it covers the whole burst."""
+        return Self.submit_linear_copy(
+            thread_id,
+            src,
+            size_bytes,
+            dst,
+            UInt32(1) if is_last else UInt32(0),
+            is_last,
+        )
+
+    @staticmethod
     def submit_2d_unsafe(
         thread_id: UInt32,
-        src: DMAPointer[_],
-        dst: DMAPointer[_],
+        src: DMAPointer[_, _],
+        dst: DMAPointer[_, _],
         height: UInt32,
         width_bytes: UInt32,
         dst_stride_bytes: UInt32,
@@ -217,8 +271,8 @@ struct DMAOps:
     @staticmethod
     def submit_2d_tall(
         thread_id: UInt32,
-        src: DMAPointer[_],
-        dst: DMAPointer[_],
+        src: DMAPointer[_, _],
+        dst: DMAPointer[_, _],
         height: UInt32,
         width_bytes: UInt32,
         dst_stride_bytes: UInt32,
@@ -244,8 +298,12 @@ struct DMAOps:
 
             handle = Self.submit_2d_unsafe(
                 thread_id,
-                src.offset(Int(row * src_stride_bytes)),
-                dst.offset(Int(row * dst_stride_bytes)),
+                src.unsafe_bitcast[UInt8]().unsafe_offset(
+                    Int(row * src_stride_bytes)
+                ),
+                dst.unsafe_bitcast[UInt8]().unsafe_offset(
+                    Int(row * dst_stride_bytes)
+                ),
                 rows_this_submit,
                 width_bytes,
                 dst_stride_bytes,
@@ -261,8 +319,8 @@ struct DMAOps:
     @staticmethod
     def submit_2d_linear_fallback(
         thread_id: UInt32,
-        src: DMAPointer[_],
-        dst: DMAPointer[_],
+        src: DMAPointer[_, _],
+        dst: DMAPointer[_, _],
         height: UInt32,
         width_bytes: UInt32,
         dst_stride_bytes: UInt32,
@@ -298,9 +356,13 @@ struct DMAOps:
 
                 handle = Self.submit_linear(
                     thread_id,
-                    src.offset(row * Int(src_stride_bytes) + Int(bytes_done)),
+                    src.unsafe_bitcast[UInt8]().unsafe_offset(
+                        row * Int(src_stride_bytes) + Int(bytes_done)
+                    ),
                     chunk,
-                    dst.offset(row * Int(dst_stride_bytes) + Int(bytes_done)),
+                    dst.unsafe_bitcast[UInt8]().unsafe_offset(
+                        row * Int(dst_stride_bytes) + Int(bytes_done)
+                    ),
                     is_last and requires_handle,
                     submit_order,
                 )
@@ -312,8 +374,8 @@ struct DMAOps:
     @staticmethod
     def submit_2d_region(
         thread_id: UInt32,
-        src_ptr: DMAPointer[_],
-        dst_ptr: DMAPointer[_],
+        src_ptr: DMAPointer[_, _],
+        dst_ptr: DMAPointer[_, _],
         height: UInt32,
         width: UInt32,
         dest_stride: UInt32,
@@ -377,8 +439,8 @@ struct DMAOps:
     @staticmethod
     def submit_2d(
         thread_id: UInt32,
-        src_ptr: DMAPointer[_],
-        dst_ptr: DMAPointer[_],
+        src_ptr: DMAPointer[_, _],
+        dst_ptr: DMAPointer[_, _],
         height: UInt32,
         width: UInt32,
         dest_stride: UInt32,

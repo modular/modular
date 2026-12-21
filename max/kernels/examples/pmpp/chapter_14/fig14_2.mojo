@@ -20,8 +20,8 @@ from std.random import random_ui64
 
 
 def sort_kernel(
-    data: MutPointer[UInt32, MutUntrackedOrigin],
-    hasChanged: MutPointer[UInt32, MutUntrackedOrigin],
+    data: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    hasChanged: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     N_dev: Int32,
     isOddStep_dev: Int32,
     block_dim_x_dev: Int32,

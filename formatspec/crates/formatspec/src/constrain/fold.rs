@@ -32,6 +32,7 @@ use crate::{
     reasoning::{InitialReasoningState, ReasoningMode, exit_markers},
     spec::{
         ArgumentSyntax, FormatSpec, GlmXmlDialect, JsonKeyOrder, Marker, ReasoningDef, Section,
+        ValueSeam,
     },
     value::ref_index,
 };
@@ -1880,9 +1881,11 @@ enum StyleEncoding<'a> {
     Json,
     /// `python_literals`: the spec's template renders a value with
     /// `| string`, so the backend also lets a top-level value spell `None`,
-    /// `True` and `False`.
+    /// `True` and `False`. `value_seam`: what the template writes around a
+    /// value, which the reader takes back off.
     ParameterTags {
         python_literals: bool,
+        value_seam: ValueSeam,
     },
     KeyValue {
         delim_token: u32,
@@ -1975,6 +1978,7 @@ fn id_span_style(
         ArgumentSyntax::Json => Ok(StyleEncoding::Json),
         ArgumentSyntax::ParameterTags => Ok(StyleEncoding::ParameterTags {
             python_literals: spec.python_literal_values(),
+            value_seam: spec.value_seam(),
         }),
         ArgumentSyntax::KeyValue => {
             let delim = id_span
@@ -2006,6 +2010,7 @@ fn text_style(spec: &FormatSpec) -> Result<StyleEncoding<'static>, PlanError> {
     match spec.argument_syntax() {
         ArgumentSyntax::ParameterTags => Ok(StyleEncoding::ParameterTags {
             python_literals: spec.python_literal_values(),
+            value_seam: spec.value_seam(),
         }),
         ArgumentSyntax::Json => Err(RejectReason::UnsupportedLayout.into()),
         ArgumentSyntax::KeyValue => Err(InternalError::RenderFailed(
@@ -2236,11 +2241,25 @@ fn json_schema_node(
     if matches!(
         style,
         StyleEncoding::ParameterTags {
-            python_literals: true
+            python_literals: true,
+            ..
         }
     ) && matches!(root, Root::Object)
     {
         node["xml_python_literals"] = json!(true);
+    }
+    // The backend frames a value with one optional whitespace character on
+    // each side, for a reader that strips it. A reader that keeps every byte
+    // would read that whitespace into a value whose pattern, format, length
+    // or literal it breaks, so the backend frames such a value with none.
+    if matches!(
+        style,
+        StyleEncoding::ParameterTags {
+            value_seam: ValueSeam::Empty,
+            ..
+        }
+    ) {
+        node["xml_value_framing_kept"] = json!(true);
     }
     if matches!(style, StyleEncoding::NamespaceXml { .. }) {
         // MiniMax-M3's template leaves a `null` argument out of the call, so
@@ -3849,7 +3868,10 @@ mod tests {
         let node = |python_literals, root| {
             json_schema_node(
                 Some(&schema),
-                StyleEncoding::ParameterTags { python_literals },
+                StyleEncoding::ParameterTags {
+                    python_literals,
+                    value_seam: ValueSeam::OneWhitespace,
+                },
                 JsonWhitespace::Compact,
                 root,
             )
@@ -3875,15 +3897,36 @@ mod tests {
         assert!(matches!(
             text_style(&qwen),
             Ok(StyleEncoding::ParameterTags {
-                python_literals: true
+                python_literals: true,
+                ..
             })
         ));
         assert!(matches!(
             text_style(&mimo),
             Ok(StyleEncoding::ParameterTags {
-                python_literals: false
+                python_literals: false,
+                ..
             })
         ));
+    }
+
+    /// The backend frames a `parameter_tags` value with whitespace a Qwen
+    /// reader strips. MiMo-V2's reader keeps every byte, so its node asks for
+    /// values framed with none, and Qwen 3.5's node is unchanged.
+    #[test]
+    fn the_spec_value_seam_decides_whether_values_are_framed_with_whitespace() {
+        let schema = json!({"type": "object", "properties": {"s": {"type": "string"}}});
+        let node = |document| {
+            let spec = crate::spec_from_json(document).expect("the shipped spec is valid");
+            let style = text_style(&spec).expect("parameter_tags has a text style");
+            json_schema_node(Some(&schema), style, JsonWhitespace::Compact, Root::Object)
+        };
+        assert_eq!(node(crate::specs::MIMO_V2)["xml_value_framing_kept"], true);
+        assert!(
+            node(crate::specs::QWEN3_5)
+                .get("xml_value_framing_kept")
+                .is_none()
+        );
     }
 
     fn minimax_spec() -> FormatSpec {
@@ -3985,6 +4028,7 @@ mod tests {
             StyleEncoding::Json,
             StyleEncoding::ParameterTags {
                 python_literals: false,
+                value_seam: ValueSeam::OneWhitespace,
             },
             StyleEncoding::GlmXml(GlmXmlDialect::Glm, None),
             StyleEncoding::KeyValue {

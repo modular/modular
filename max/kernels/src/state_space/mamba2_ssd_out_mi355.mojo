@@ -86,14 +86,14 @@ comptime Acc = SIMD[DType.float32, 4]
 comptime F4 = SIMD[DType.float32, 4]
 
 comptime LPtr = Pointer[
-    _, MutUntrackedOrigin, address_space=AddressSpace.shared
+    _, MutUnsafeUntrackedOrigin, address_space=AddressSpace.shared
 ]
 comptime Lds = LPtr[UInt8]
 comptime GPtr = Pointer[
-    _, ImmUntrackedOrigin, address_space=AddressSpace.global
+    _, ImmUnsafeUntrackedOrigin, address_space=AddressSpace.global
 ]
 comptime GMutPtr = Pointer[
-    _, MutUntrackedOrigin, address_space=AddressSpace.global
+    _, MutUnsafeUntrackedOrigin, address_space=AddressSpace.global
 ]
 comptime LdsAtomic = Atomic[UInt32, scope="workgroup"]
 
@@ -210,6 +210,17 @@ struct Table(Movable):
         var used = Int(
             self.info.unsafe_offset(3 * self.slots + batch - 1)[]
         ) + Int(self.info.unsafe_offset(3 * self.slots + 2 * batch - 1)[])
+        var per = self.heads // 2 * self.halves
+        var g = Int(grid_dim.x)
+        return max((used * per - Int(block_idx.x) + g - 1) // g, 0)
+
+    @always_inline
+    def state_items(self, batch: Int) -> Int:
+        """This workgroup's trips over the state slots' items: the used
+        slots and the partial chunks of in-forward checkpoints after them
+        (the chunk table's entry at `3 * slots + 2 * batch`; see
+        `ssd_chunk_map`)."""
+        var used = Int(self.info.unsafe_offset(3 * self.slots + 2 * batch)[])
         var per = self.heads // 2 * self.halves
         var g = Int(grid_dim.x)
         return max((used * per - Int(block_idx.x) + g - 1) // g, 0)

@@ -28,8 +28,7 @@ from layout.atoms.b200.cp_async import CpAsyncBulk, TmaEngine
 """
 
 from layout import ImmTileTensor, MutTileTensor
-from layout.atoms import Arrives, HasBarrier, TransferAtom, vector_map
-from layout.atoms.engine_ids import ENGINE_TMA
+from layout.atoms import Arrives, HasBarrier, TransferAtom, run_map
 from layout.atoms.mbarrier import (
     MBarrierExpectTx,
     MBarrierRef,
@@ -58,9 +57,6 @@ struct TmaEngine(HasBarrier):
     """The Tensor Memory Accelerator, which runs bulk copies. Its copies
     complete out of order, as transaction bytes on an mbarrier."""
 
-    comptime ID = ENGINE_TMA
-    """This engine's id in the atom catalogs' rows."""
-
     comptime in_order = False
     """Copies may complete in any order."""
 
@@ -78,8 +74,7 @@ struct CpAsyncBulk[dt: DType, bytes: Int, barrier_origin: MutOrigin](
 
     Parameters:
         dt: The element type.
-        bytes: The bytes one issue copies, a multiple of 16 and a power of
-            two.
+        bytes: The bytes one issue copies, a multiple of 16.
         barrier_origin: The origin of the barrier.
     """
 
@@ -95,11 +90,11 @@ struct CpAsyncBulk[dt: DType, bytes: Int, barrier_origin: MutOrigin](
     """The engine of the memory the instruction reads."""
     comptime DstEngine = DefaultEngine[element_width=1]
     """The engine of the memory the instruction writes."""
-    comptime src_map = vector_map(
+    comptime src_map = run_map(
         Self.bytes // size_of[Self.dt](), size_of[Self.dt](), align=16
     )
     """Where each index reads the source: any 16-byte aligned address."""
-    comptime dst_map = vector_map(
+    comptime dst_map = run_map(
         Self.bytes // size_of[Self.dt](), size_of[Self.dt](), align=16
     )
     """Where each index writes the destination: any 16-byte aligned
@@ -135,8 +130,8 @@ struct CpAsyncBulk[dt: DType, bytes: Int, barrier_origin: MutOrigin](
         """
         comptime assert T == Self.dt, "CpAsyncBulk: operand dtype"
         comptime assert (
-            Self.bytes % 16 == 0 and Self.bytes & (Self.bytes - 1) == 0
-        ), "CpAsyncBulk: bytes is a power of two and a multiple of 16"
+            Self.bytes % 16 == 0
+        ), "CpAsyncBulk: bytes is a multiple of 16"
         comptime assert (
             type_of(dst).address_space == .shared
         ), "CpAsyncBulk: dst is shared"

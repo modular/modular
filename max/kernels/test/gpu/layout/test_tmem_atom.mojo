@@ -47,7 +47,7 @@ comptime AccumLayout = TileLayout(
     stride=coord[1, TMEM_NUM_LANES],
 )
 comptime AccumTile = TileTensor[
-    .float32, type_of(AccumLayout), MutUntrackedOrigin, Engine=TMemEngine
+    .float32, type_of(AccumLayout), MutUnsafeUntrackedOrigin, Engine=TMemEngine
 ]
 
 
@@ -67,7 +67,8 @@ def tmem_atom_kernel[
     barrier()
 
     var tile = AccumTile(
-        TMemStorage[.float32, MutUntrackedOrigin](smem_addr[]), AccumLayout
+        TMemStorage[.float32, MutUnsafeUntrackedOrigin](smem_addr[]),
+        AccumLayout,
     )
     var row = tile[Int(warp_id()) * WARP_SIZE :, :][:1, :]
     var lane = Int(warp_id()) * WARP_SIZE + Int(lane_id())
@@ -102,7 +103,7 @@ def tmem_atom_kernel[
 
 def test_codegen_issues_the_atom_shape() raises:
     var asm = _compile_code[
-        tmem_atom_kernel[output_origin=MutUntrackedOrigin],
+        tmem_atom_kernel[output_origin=MutUnsafeUntrackedOrigin],
         target=get_gpu_target["sm_100a"](),
     ]().asm
     # Each direction is two issues of the atom's `x16` instruction, never

@@ -22,7 +22,7 @@
 from std.sys import get_defined_string
 
 from max.gpu.host import default_accelerator
-from max.gpu.host.info import TargetAccelerator, get_gpu_info
+from max.gpu.host.info import TargetAccelerator, get_gpu_target
 
 from max._plugin._overlay import TARGETS
 
@@ -37,7 +37,7 @@ def main() raises:
         comptime assert not default_accelerator().is_apple_gpu()
     elif expect == "error_gpu_info_from_name":
         # CHECK-INVALID-GPUInfo_from_name: GPU architecture 'wombat42' is not supported.
-        comptime info = get_gpu_info["wombat42"]()
+        comptime info = get_gpu_target["wombat42"]().gpu_info()
         comptime assert info.name == "wombat42"
     elif expect == "error_default_accelerator":
         # CHECK-INVALID-default_accelerator: GPU architecture 'wombat42' is not supported.

@@ -1026,7 +1026,8 @@ struct MLA_SM100_Decode_Config:
     var rope_swizzle_mode: TensorMapSwizzle  # BF16 rope: SWIZZLE_128B
     comptime MMA_K = 16
     comptime sm100_smem_carveout = (
-        B200.shared_memory_per_multiprocessor - SM100_RESERVED_SMEM_BYTES
+        B200.gpu_info().shared_memory_per_multiprocessor
+        - SM100_RESERVED_SMEM_BYTES
     )
     comptime sm100_tmem_cols = 512
     comptime mbar_size = size_of[DType.int64]()  # 8

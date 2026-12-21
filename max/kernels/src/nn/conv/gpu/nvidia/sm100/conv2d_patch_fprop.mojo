@@ -233,8 +233,8 @@ struct Conv2dPatchFprop[
         out_desc: TMADescriptor,
         out_h: Int32,
         out_channels: Int32,
-        out_ptr: MutPointer[Scalar[Self.act_type], MutUntrackedOrigin],
-        src_ptr: MutPointer[Scalar[Self.act_type], MutUntrackedOrigin],
+        out_ptr: MutPointer[Scalar[Self.act_type], MutUnsafeUntrackedOrigin],
+        src_ptr: MutPointer[Scalar[Self.act_type], MutUnsafeUntrackedOrigin],
         beta: Float32,
         epilogue_fn: EpilogueFnType,
         compute_fn: ComputeFnType,
@@ -281,8 +281,8 @@ struct Conv2dPatchFprop[
         out_desc: TMADescriptor,
         out_h: Int,
         out_channels: Int,
-        out_ptr: MutPointer[Scalar[Self.act_type], MutUntrackedOrigin],
-        src_ptr: MutPointer[Scalar[Self.act_type], MutUntrackedOrigin],
+        out_ptr: MutPointer[Scalar[Self.act_type], MutUnsafeUntrackedOrigin],
+        src_ptr: MutPointer[Scalar[Self.act_type], MutUnsafeUntrackedOrigin],
         beta: Float32,
         epilogue_fn: EpilogueFnType,
         compute_fn: ComputeFnType,
@@ -534,8 +534,8 @@ struct Conv2dPatchFprop[
         n0: Int,
         out_h: Int,
         out_channels: Int,
-        out_ptr: MutPointer[Scalar[Self.act_type], MutUntrackedOrigin],
-        src_ptr: MutPointer[Scalar[Self.act_type], MutUntrackedOrigin],
+        out_ptr: MutPointer[Scalar[Self.act_type], MutUnsafeUntrackedOrigin],
+        src_ptr: MutPointer[Scalar[Self.act_type], MutUnsafeUntrackedOrigin],
         beta: Float32,
         epilogue_fn: EpilogueFnType,
         compute_fn: ComputeFnType,
@@ -677,7 +677,7 @@ def _pack_patch_filter[
     pdl_level: PDLLevel,
 ](
     src: TileTensor[dtype, SrcLayoutType, src_origin, Engine=SrcEngine],
-    dst_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    dst_ptr: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     F: Int32,
 ):
     """Packs an FCRS filter `[F, C, R, S]` into the two `[F, R * krow]`
@@ -853,9 +853,9 @@ def conv2d_patch_fprop[
         __desc_shape=coord[K.OROWS, K.PAIRS, K.CHUNK],
     ](ctx, out_view).descriptor
 
-    var out_ptr = rebind[MutPointer[Scalar[.float32], MutUntrackedOrigin]](
-        output.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    )
+    var out_ptr = rebind[
+        MutPointer[Scalar[.float32], MutUnsafeUntrackedOrigin]
+    ](output.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]())
     comptime kernel = K.run[EpilogueFnType, ComputeFnType]
     ctx.enqueue_function[kernel](
         act_desc,
@@ -931,7 +931,7 @@ def conv2d_patch_dispatch[
     comptime assert filter.flat_rank == 4, "filter must be rank 4 (FCRS)"
     comptime assert output.flat_rank == 4, "output must be rank 4 (NHWC)"
     comptime if (
-        not (ctx.default_device_info == B200)
+        not (ctx.default_device_info == B200.gpu_info())
         or input.dtype != .float32
         or filter.dtype != .float32
         or output.dtype != .float32

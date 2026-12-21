@@ -37,9 +37,6 @@ from max.engine import InferenceSession
 from max.graph import Graph
 from max.nn.legacy.rotary_embedding import RotaryEmbedding, YarnRotaryEmbedding
 from max.nn.rope_scaling import YarnScalingParams
-from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
-    ProportionalScalingParams,
-)
 from max.pipelines.architectures.laguna.layers.rotary_embedding import (
     LagunaRotaryEmbedding,
     LagunaYarnPartialRotaryEmbedding,
@@ -192,9 +189,7 @@ def _sliding_attention_rope() -> LagunaRotaryEmbedding:
         max_seq_len=MAX_SEQ_LEN,
         head_dim=HEAD_DIM,
         interleaved=False,
-        scaling_params=ProportionalScalingParams(
-            partial_rotary_factor=float(params["partial_rotary_factor"])
-        ),
+        partial_rotary_factor=float(params["partial_rotary_factor"]),
     )
 
 

@@ -98,6 +98,9 @@ modular_py_test(
     deps = [
         "//max/python/max/experimental/cascade/interfaces",
         "//max/python/max/experimental/cascade/pipelines",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/modeling",
     ],
 )
 
@@ -255,6 +258,7 @@ modular_py_test(
         "//max/python/max/experimental/cascade/workers",
         "//max/python/max/pipelines/architectures",
         "//max/python/max/pipelines/architectures/gemma4_modulev3",
+        "//max/python/max/pipelines/architectures/inkling2",
         "//max/python/max/pipelines/architectures/laguna",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",

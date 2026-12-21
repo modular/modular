@@ -405,9 +405,6 @@ impl RuntimeBridge for FakeRuntimeBridge {
     ) -> ModelHandle {
         ModelHandle::null()
     }
-    fn gpu_sm_count(&self) -> usize {
-        132
-    }
     fn free_gpu_memory_bytes_on(&self, _index: usize) -> usize {
         0
     }
@@ -1472,7 +1469,7 @@ fn an_engine_without_prefix_caching_has_none_to_reset() {
     // keeps a prefix cache whatever the schedule says.
     let bounds = engine_kv::LayoutBounds::for_test(128, 1);
     let kv = Arc::new(
-        engine_kv::UnifiedKvCache::from_layout(&reset_layout(), &bounds, 64 << 20, 1)
+        engine_kv::UnifiedKvCache::from_layout(&reset_layout(), &bounds, 64 << 20)
             .expect("the pool plans"),
     );
     let mut parts = reset_parts()(Box::new(FakeOverlapExecutor::new().0));

@@ -23,6 +23,7 @@ from extensibility import (
     TileTensorable,
 )
 
+from std.math import ceildiv
 from std.sys.defines import get_defined_bool
 from std.utils import StaticTuple
 
@@ -126,6 +127,7 @@ from .hc_site import (
     HC_DECODE_MAX_ROWS,
     HcSiteScratch,
     HcsPrefetch,
+    hc_once_for,
     hcs_prefetch_begin,
     hcs_prefetch_wait,
     WF_DENSE_MX8,
@@ -147,6 +149,8 @@ from .hc_site import (
 from .launch_slice import (
     enqueue_layer_extents,
     page_window,
+    prefix_window_len,
+    row_prefix_rows,
     row_window,
     window_slot,
     windows_shrink_map,
@@ -171,7 +175,9 @@ from .moe_layer import (
     moe_router_prefetch_wait,
     moe_shared_prefetch_begin,
     moe_shared_prefetch_wait,
+    QWEN4_EXP_MOE_MAX_ROWS,
     qwen4_exp_moe_max_rows,
+    qwen4_exp_write_row_ids,
 )
 from ..ffn_mega_moe.ffn_layer_gemv import (
     FFN_W_MXFP4,
@@ -227,11 +233,14 @@ comptime _NINT: Int = 25
 (`kv_bias`, `idx_bias`, `scales_bias`, `pool_bias`), after `pool_stride`."""
 comptime _FLAG_I: Int = 19
 """The `hca_flags` / prefill knob word among the ints."""
+comptime _FREQS_PTR: Int = 12
+comptime _IDX_ROTARY_PTR: Int = 16
 comptime _KV_PTR: Int = 18
 comptime _IDX_PTR: Int = 21
 comptime _POOLED_PTR: Int = 27
 comptime _SCALES_PTR: Int = 43
-"""The window-able view slots among the pointer arguments."""
+"""The window-able slots among the pointer arguments: the two rotary tables
+(prefix windows, no bias) and the cache views."""
 comptime _ARENA_PTR: Int = 2
 """The slot the launcher fills with the arena."""
 comptime _WIDTH: Int = 2051
@@ -309,6 +318,12 @@ comptime PHASE_DECODE: Int = 0
 comptime PHASE_PREFILL_A: Int = 1
 comptime PHASE_PREFILL_B: Int = 2
 comptime PHASE_PREFILL_C: Int = 3
+comptime _P_A: Int = 1
+comptime _P_MIX: Int = 2
+comptime _P_TAIL: Int = 4
+comptime _P_ALL: Int = 7
+"""Parts of `_decode_body`: site A's read, the mixer through site A's write,
+and site B's read, the MoE and site B's write."""
 
 
 # ---------------------------------------------------------------------------
@@ -383,6 +398,11 @@ struct QsaDecodeScratch:
     var moe_out: Int
     var router_idx: Int
     var hc_b: Int
+    var row_ids: Int
+    var xa_all: Int
+    var inject_a_all: Int
+    var xb_all: Int
+    var inject_b_all: Int
 
     def __init__(
         out self,
@@ -401,6 +421,7 @@ struct QsaDecodeScratch:
         ncols: Int,
         shared_mxfp6: Bool = False,
         moe_impl1: Bool = False,
+        all_rows: Int = 0,
     ):
         self.hc_a = MoeLayerScratch(
             rows_cap,
@@ -428,13 +449,23 @@ struct QsaDecodeScratch:
         )
         var s = Scratch()
         s.bytes = self.r.end
-        self.mid_hs = s.take(rows_cap * hc * hidden, 2)
-        self.moe_out = s.take(rows_cap * hidden, 2)
-        self.router_idx = s.take(rows_cap * top_k, 4)
+        # With `all_rows`, the regions the HC sites read and write over every
+        # row of the launch are sized for all of them.
+        var all = max(all_rows, rows_cap)
+        self.mid_hs = s.take(all * hc * hidden, 2)
+        self.moe_out = s.take(all * hidden, 2)
+        self.router_idx = s.take(all * top_k, 4)
         self.hc_b = s.bytes
-        self.total = HcSiteScratch(
-            self.hc_b, rows_cap, hidden, hc, lowrank
-        ).total
+        s.bytes = HcSiteScratch(self.hc_b, rows_cap, hidden, hc, lowrank).total
+        # A row group past the first reads its sequence rows from here, with
+        # the closing entry at `[batch]`.
+        self.row_ids = s.take(rows_cap + 1, 4)
+        var extra = all if all_rows > rows_cap else 0
+        self.xa_all = s.take(extra * hidden, 2)
+        self.inject_a_all = s.take(extra * hc, 2)
+        self.xb_all = s.take(extra * hidden, 2)
+        self.inject_b_all = s.take(extra * hc, 2)
+        self.total = s.bytes
 
 
 struct QsaPrefillScratch:
@@ -789,32 +820,32 @@ def _attention_stage[
         Int(q) % HVX_VECTOR_SIZE == 0,
         "qsa layer op: attention q must be HVX aligned",
     )
-    var q_p = ImmPointer[Float16, ImmUntrackedOrigin](
+    var q_p = ImmPointer[Float16, ImmUnsafeUntrackedOrigin](
         unsafe_from_address=Int(q)
     )
-    var kv_p = ImmPointer[Float16, ImmUntrackedOrigin](
+    var kv_p = ImmPointer[Float16, ImmUnsafeUntrackedOrigin](
         unsafe_from_address=Int(kv_blocks)
     )
-    var out_p = MutPointer[Float16, MutUntrackedOrigin](
+    var out_p = MutPointer[Float16, MutUnsafeUntrackedOrigin](
         unsafe_from_address=Int(output)
     )
-    var offs_p = ImmPointer[UInt32, ImmUntrackedOrigin](
+    var offs_p = ImmPointer[UInt32, ImmUnsafeUntrackedOrigin](
         unsafe_from_address=Int(row_offsets)
     )
-    var lut_p = ImmPointer[UInt32, ImmUntrackedOrigin](
+    var lut_p = ImmPointer[UInt32, ImmUnsafeUntrackedOrigin](
         unsafe_from_address=Int(lut)
     )
-    var sel_p = ImmPointer[Int32, ImmUntrackedOrigin](
+    var sel_p = ImmPointer[Int32, ImmUnsafeUntrackedOrigin](
         unsafe_from_address=Int(selection)
     )
-    var cnt_p = ImmPointer[Int32, ImmUntrackedOrigin](
+    var cnt_p = ImmPointer[Int32, ImmUnsafeUntrackedOrigin](
         unsafe_from_address=Int(counts)
     )
     if pf3:
-        var cl_p = ImmPointer[UInt32, ImmUntrackedOrigin](
+        var cl_p = ImmPointer[UInt32, ImmUnsafeUntrackedOrigin](
             unsafe_from_address=Int(cache_lengths)
         )
-        var sb_p = ImmPointer[UInt32, ImmUntrackedOrigin](
+        var sb_p = ImmPointer[UInt32, ImmUnsafeUntrackedOrigin](
             unsafe_from_address=Int(sel_bits)
         )
         if pf3l:
@@ -834,7 +865,7 @@ def _attention_stage[
                 UInt32(layer_idx),
                 batch,
                 scale,
-                ImmPointer[Float16, ImmUntrackedOrigin](
+                ImmPointer[Float16, ImmUnsafeUntrackedOrigin](
                     unsafe_from_address=Int(gate_proj)
                 ),
             )
@@ -856,7 +887,7 @@ def _attention_stage[
                 UInt32(layer_idx),
                 batch,
                 scale,
-                ImmPointer[Float16, ImmUntrackedOrigin](
+                ImmPointer[Float16, ImmUnsafeUntrackedOrigin](
                     unsafe_from_address=Int(gate_proj)
                 ),
             )
@@ -1645,6 +1676,60 @@ def _qsa_mixer[
 
 
 @always_inline
+def _decode_scratch[
+    TOP_K: Int,
+    n_q: Int,
+    head_dim: Int,
+    idx_heads: Int,
+    idx_dim: Int,
+    moe_impl: Int,
+    lwf: Int,
+](
+    hidden: Int,
+    hc: Int,
+    lowrank: Int,
+    E: Int,
+    moe_dim: Int,
+    shared_dim: Int,
+    max_blocks: Int,
+) -> QsaDecodeScratch:
+    """The one decode-arena layout: launch sizing and the bodies share it."""
+    return QsaDecodeScratch(
+        qwen4_exp_moe_max_rows[TOP_K],
+        TOP_K,
+        hidden,
+        hc,
+        lowrank,
+        E,
+        moe_dim,
+        shared_dim,
+        n_q,
+        head_dim,
+        idx_heads,
+        idx_dim,
+        max_blocks + _SPARE_BLOCKS,
+        moe_impl == 1 or (lwf & WF_SHARED_MX8) != 0,
+        moe_impl == 1,
+        QWEN4_EXP_MOE_MAX_ROWS if hc_once_for[lwf] else 0,
+    )
+
+
+@always_inline
+def _advance_row_group(mut a: QsaArgs, rows: Int):
+    """Moves every per-row operand of `a` past a group of `rows` rows."""
+    a.hs += rows * a.hc * a.hidden * 2
+    a.out_hs += rows * a.hc * a.hidden * 2
+    a.cache_lengths += rows * 4
+    a.kv_lut += rows * a.lut_stride * 4
+    a.idx_lut += rows * a.idx_lut_stride * 4
+    a.idx_cache_lengths += rows * 4
+    a.positions += rows * 4
+    a.key_counts += rows * 4
+    a.pool_rows += rows * 4
+    a.rope_base += rows * 4
+
+
+@always_inline
 def _decode_body[
     num_cores: Int,
     n_q: Int,
@@ -1664,10 +1749,11 @@ def _decode_body[
     moe_impl: Int = 0,
     w_e: Int = FFN_W_MXFP6,
     lwf: Int = 0,
-](a: QsaArgs):
-    """The decode kernel's body (`tokens == batch`). `lwf`: the loop's `w_fmt`
-    slice (`WF_DENSE_MX8` / `WF_SHARED_MX8`, see the GDN decode kernel); 0
-    compiles to exactly the fp16 body."""
+    hc_once: Bool = False,
+](a: QsaArgs, first: Bool, last: Bool, part: Int, row0: Int):
+    """The decode body for one row group (`tokens == batch`); `lwf` is the
+    `w_fmt` slice (see the GDN kernel). `part` masks `_P_A`, `_P_MIX` and
+    `_P_TAIL`; with `hc_once` they are three calls over all rows or a group."""
     comptime MR = qwen4_exp_moe_max_rows[TOP_K]
     comptime dense_mx = (lwf & WF_DENSE_MX8) != 0
     comptime shared_mx8 = (lwf & WF_SHARED_MX8) != 0
@@ -1675,149 +1761,161 @@ def _decode_body[
     comptime hcs_pf_on = dense_mx and ar_stage != 0
     var hcs_pf = HcsPrefetch.none()
     var rows = a.tokens
-    var sc = QsaDecodeScratch(
-        MR,
-        TOP_K,
-        a.hidden,
-        a.hc,
-        a.lowrank,
-        a.E,
-        a.moe_dim,
-        a.shared_dim,
-        n_q,
-        head_dim,
-        idx_heads,
-        idx_dim,
-        a.max_blocks + _SPARE_BLOCKS,
-        moe_impl == 1 or shared_mx8,
-        moe_impl == 1,
-    )
+    var sc = _decode_scratch[
+        TOP_K, n_q, head_dim, idx_heads, idx_dim, moe_impl, lwf
+    ](a.hidden, a.hc, a.lowrank, a.E, a.moe_dim, a.shared_dim, a.max_blocks)
     var arena = _u8(a.arena)
     var sa = HcSiteScratch(sc.hc_a, MR, a.hidden, a.hc, a.lowrank)
     var sb = HcSiteScratch(sc.hc_b, MR, a.hidden, a.hc, a.lowrank)
-    var x_a = region[Float16](arena, sa.x)
-    var inject_a = region[Float16](arena, sa.inject)
-    var x_b = region[Float16](arena, sb.x)
-    var inject_b = region[Float16](arena, sb.inject)
+    var x_a = region[Float16](
+        arena, sc.xa_all if hc_once else sa.x
+    ).unsafe_offset(row0 * a.hidden)
+    var inject_a = region[Float16](
+        arena, sc.inject_a_all if hc_once else sa.inject
+    ).unsafe_offset(row0 * a.hc)
+    var x_b = region[Float16](arena, sc.xb_all if hc_once else sb.x)
+    var inject_b = region[Float16](
+        arena, sc.inject_b_all if hc_once else sb.inject
+    )
     var attn_out = region[Float16](arena, sc.r.attn_out)
-    var mid_hs = region[Float16](arena, sc.mid_hs)
+    var mid_hs = region[Float16](arena, sc.mid_hs).unsafe_offset(
+        row0 * a.hc * a.hidden
+    )
     var moe_out = region[Float16](arena, sc.moe_out)
     var router_idx = region[Int32](arena, sc.router_idx)
     var hs = _f16(a.hs)
-    prefetch_code_first()
-    glm53_stamp_open(arena.unsafe_offset(sc.total))
+    var do_a = (part & _P_A) != 0
+    var do_mix = (part & _P_MIX) != 0
+    var pf = last or not hc_once
+    if do_a:
+        prefetch_code_first()
+    if first and do_a:
+        glm53_stamp_open(arena.unsafe_offset(sc.total))
 
-    # 1. Site A read; ends with a global barrier. With `HCA_RESIDENT_VALID` the
-    # previous layer's kernel left this layer's `W_down` rows in
-    # `NEXT_HCA_DOWN_SLOT` (next-layer prefetch, as in `gdn_layer.mojo`).
-    hc_read_decode_body[
-        num_cores,
-        HC_DECODE_MAX_ROWS,
-        hc_eps,
-        stamp_base=ST_QL_HC_A_NORM,
-        down_resident=a_resident,
-        down_slot=NEXT_HCA_DOWN_SLOT,
-        mxfp8=dense_mx,
-    ](
-        x_a,
-        inject_a,
-        hs,
-        _f16(a.hc_norm),
-        _f16(a.hc_down).unsafe_bitcast[UInt8](),
-        _f16(a.hc_up).unsafe_bitcast[UInt8](),
-        _f16(a.hc_inject),
-        arena,
-        sa,
-        rows,
-        a.hidden,
-        a.hc,
-        a.lowrank,
-        0,
-        False,
-        (a.hca_flags & HCA_RESIDENT_VALID) != 0,
-    )
-    glm53_stamp(ST_QL_HC_A_READ)
-    prefetch_code_rest()
-    # 2. The mixer through `o_proj`, then its allreduce in place.
-    _qsa_mixer[
-        False,
-        num_cores,
-        n_q,
-        head_dim,
-        rotary_dim,
-        idx_heads,
-        idx_dim,
-        idx_rotary,
-        ratio,
-        MR,
-        norm_eps,
-        idx_eps,
-        scale,
-        score_scale,
-        _dbg_stage[ar_stage],
-        dense_mx,
-    ](a, sc.r, x_a, arena)
-    comptime if _dbg_stage[ar_stage] != 0:
-        glm53_stamp_close()
-        return
-    comptime if ar_stage != 0:
-        # The MoE's router slice streams into `ROUTER_SLOT` on the DMA thread
-        # across the allreduce (the mixer is done with that VTCM); the deferred
-        # wait follows it, ordered by the barrier after site A's write.
-        var router_handle: UInt32 = 0
-        var shared_handles = Array[UInt32, 5](fill=0)
-        comptime if moe_impl == 1:
-            router_handle = moe_router_prefetch_begin[num_cores](
-                _f16(a.router_w), a.E, a.hidden
-            )
-        comptime if moe_impl == 1 and shared_mx8:
-            shared_handles = moe_shared_prefetch_begin[FFN_W_MXFP8, num_cores](
-                _f16(a.sh_gate).unsafe_bitcast[UInt8](),
-                _f16(a.sh_down).unsafe_bitcast[UInt8](),
-                a.hidden,
-                a.shared_dim,
-            )
-        comptime if hcs_pf_on:
-            hcs_pf = hcs_prefetch_begin(
-                _f16(a.mb_down).unsafe_bitcast[UInt8](),
-                _f16(a.mb_up).unsafe_bitcast[UInt8](),
-                rows,
-                a.hidden,
-            )
-        qwen4_exp_allreduce_phase[num_cores, stamp_base=ST_QL_AR_A](
-            attn_out,
-            rows * a.hidden * 2,
-            a.n_ranks,
-            _u8(a.data),
-            _u8(a.tcm),
-            _u32(a.signals),
+    if do_a:
+        # 1. Site A read; ends with a global barrier. With `HCA_RESIDENT_VALID` the
+        # previous layer's kernel left this layer's `W_down` rows in
+        # `NEXT_HCA_DOWN_SLOT` (next-layer prefetch, as in `gdn_layer.mojo`).
+        hc_read_decode_body[
+            num_cores,
+            HC_DECODE_MAX_ROWS,
+            hc_eps,
+            stamp_base=ST_QL_HC_A_NORM,
+            down_resident=a_resident,
+            down_slot=NEXT_HCA_DOWN_SLOT,
+            mxfp8=dense_mx,
+        ](
+            x_a,
+            inject_a,
+            hs,
+            _f16(a.hc_norm),
+            _f16(a.hc_down).unsafe_bitcast[UInt8](),
+            _f16(a.hc_up).unsafe_bitcast[UInt8](),
+            _f16(a.hc_inject),
+            arena,
+            sa,
+            rows,
+            a.hidden,
+            a.hc,
+            a.lowrank,
+            0,
+            False,
+            (a.hca_flags & HCA_RESIDENT_VALID) != 0,
         )
-        comptime if hcs_pf_on:
-            hcs_prefetch_wait(hcs_pf)
-        comptime if moe_impl == 1:
-            moe_router_prefetch_wait[num_cores](router_handle, a.E)
-        comptime if moe_impl == 1 and shared_mx8:
-            moe_shared_prefetch_wait[FFN_W_MXFP8, num_cores](
-                shared_handles, a.hidden, a.shared_dim
+        glm53_stamp(ST_QL_HC_A_READ)
+        prefetch_code_rest()
+    if do_mix:
+        # 2. The mixer through `o_proj`, then its allreduce in place.
+        _qsa_mixer[
+            False,
+            num_cores,
+            n_q,
+            head_dim,
+            rotary_dim,
+            idx_heads,
+            idx_dim,
+            idx_rotary,
+            ratio,
+            MR,
+            norm_eps,
+            idx_eps,
+            scale,
+            score_scale,
+            _dbg_stage[ar_stage],
+            dense_mx,
+        ](a, sc.r, x_a, arena)
+        comptime if _dbg_stage[ar_stage] != 0:
+            if last:
+                glm53_stamp_close()
+            return
+        comptime if ar_stage != 0:
+            # The MoE's router slice streams into `ROUTER_SLOT` on the DMA thread
+            # across the allreduce (the mixer is done with that VTCM); the deferred
+            # wait follows it, ordered by the barrier after site A's write.
+            var router_handle: UInt32 = 0
+            var shared_handles = Array[UInt32, 5](fill=0)
+            comptime if moe_impl == 1:
+                if pf:
+                    router_handle = moe_router_prefetch_begin[num_cores](
+                        _f16(a.router_w), a.E, a.hidden
+                    )
+            comptime if moe_impl == 1 and shared_mx8:
+                if pf:
+                    shared_handles = moe_shared_prefetch_begin[
+                        FFN_W_MXFP8, num_cores
+                    ](
+                        _f16(a.sh_gate).unsafe_bitcast[UInt8](),
+                        _f16(a.sh_down).unsafe_bitcast[UInt8](),
+                        a.hidden,
+                        a.shared_dim,
+                    )
+            comptime if hcs_pf_on:
+                if pf:
+                    hcs_pf = hcs_prefetch_begin(
+                        _f16(a.mb_down).unsafe_bitcast[UInt8](),
+                        _f16(a.mb_up).unsafe_bitcast[UInt8](),
+                        rows,
+                        a.hidden,
+                    )
+            qwen4_exp_allreduce_phase[num_cores, stamp_base=ST_QL_AR_A](
+                attn_out,
+                rows * a.hidden * 2,
+                a.n_ranks,
+                _u8(a.data),
+                _u8(a.tcm),
+                _u32(a.signals),
             )
-    else:
+            comptime if hcs_pf_on:
+                hcs_prefetch_wait(hcs_pf)
+            comptime if moe_impl == 1:
+                if pf:
+                    moe_router_prefetch_wait[num_cores](router_handle, a.E)
+            comptime if moe_impl == 1 and shared_mx8:
+                if pf:
+                    moe_shared_prefetch_wait[FFN_W_MXFP8, num_cores](
+                        shared_handles, a.hidden, a.shared_dim
+                    )
+        else:
+            global_barrier[num_cores]()
+            glm53_stamp(ST_QL_AR_A)
+            glm53_stamp(ST_QL_AR_A + 1)
+            glm53_stamp(ST_QL_AR_A + 2)
+        comptime if ar_stage == 5:
+            # Debug: the allreduced mixer output, `[T, hidden]`.
+            _dbg_dump(attn_out, a.hidden, rows, _f16(a.out_hs), a.hc * a.hidden)
+            if last:
+                glm53_stamp_close()
+            return
+        # 3. Site A write, site B read, the MoE (its own allreduce), site B write.
+        prefetch_code_more(1)
+        hc_write_body[num_cores](
+            mid_hs, hs, attn_out, inject_a, rows, a.hidden, a.hc
+        )
+        glm53_stamp(ST_QL_HC_A_WRITE)
         global_barrier[num_cores]()
-        glm53_stamp(ST_QL_AR_A)
-        glm53_stamp(ST_QL_AR_A + 1)
-        glm53_stamp(ST_QL_AR_A + 2)
-    comptime if ar_stage == 5:
-        # Debug: the allreduced mixer output, `[T, hidden]`.
-        _dbg_dump(attn_out, a.hidden, rows, _f16(a.out_hs), a.hc * a.hidden)
-        glm53_stamp_close()
+        glm53_stamp(ST_QL_BAR_HC_A_WRITE)
+    if (part & _P_TAIL) == 0:
         return
-    # 3. Site A write, site B read, the MoE (its own allreduce), site B write.
-    prefetch_code_more(1)
-    hc_write_body[num_cores](
-        mid_hs, hs, attn_out, inject_a, rows, a.hidden, a.hc
-    )
-    glm53_stamp(ST_QL_HC_A_WRITE)
-    global_barrier[num_cores]()
-    glm53_stamp(ST_QL_BAR_HC_A_WRITE)
     hc_read_decode_body[
         num_cores,
         HC_DECODE_MAX_ROWS,
@@ -1891,9 +1989,24 @@ def _decode_body[
     comptime if ar_stage == 0:
         global_barrier[num_cores]()
     glm53_stamp(ST_QL_BAR_MOE)
-    hc_write_body[num_cores](
-        _f16(a.out_hs), mid_hs, moe_out, inject_b, rows, a.hidden, a.hc
-    )
+    # Groups of at most `MR` rows, as the per-group flow writes them.
+    var w0 = 0
+    while w0 < rows:
+        var wn = min(MR, rows - w0)
+        # Each call carves per-thread VTCM by its row count, so a ragged last
+        # call's slices overlap the previous call's: finish that call first.
+        if w0 > 0:
+            core_barrier()
+        hc_write_body[num_cores](
+            _f16(a.out_hs).unsafe_offset(w0 * a.hc * a.hidden),
+            mid_hs.unsafe_offset(w0 * a.hc * a.hidden),
+            moe_out.unsafe_offset(w0 * a.hidden),
+            inject_b.unsafe_offset(w0 * a.hc),
+            wn,
+            a.hidden,
+            a.hc,
+        )
+        w0 += wn
     glm53_stamp(ST_QL_HC_B_WRITE)
     # The next launch reads the slot without a wait.
     comptime if HCA_NEXT_RESIDENT:
@@ -1901,7 +2014,8 @@ def _decode_body[
             hc_down_prefetch_wait[num_cores, NEXT_HCA_DOWN_SLOT](
                 next_handle, a.lowrank, a.hc * a.hidden
             )
-    glm53_stamp_close()
+    if last:
+        glm53_stamp_close()
 
 
 @always_inline
@@ -2298,31 +2412,110 @@ def _qsa_layer_body[
     moe_impl: Int = 0,
     w_e: Int = FFN_W_MXFP6,
     lwf: Int = 0,
-](a: QsaArgs):
+](var a: QsaArgs):
     """Picks the phase's body at compile time, so each kernel instance holds
     only its own stages (and its own `_msa_selected_entry` specialisation).
     `moe_impl` only applies to the decode body (prefill is untouched)."""
     comptime if PHASE == PHASE_DECODE:
-        _decode_body[
-            num_cores,
-            n_q,
-            head_dim,
-            rotary_dim,
-            idx_heads,
-            idx_dim,
-            idx_rotary,
-            ratio,
-            TOP_K,
-            norm_eps,
-            idx_eps,
-            hc_eps,
-            scale,
-            score_scale,
-            ar_stage,
-            moe_impl,
-            w_e,
-            lwf,
-        ](a)
+        # Row groups reuse the arena: `a` advances past each group and, from
+        # the second, `row_offsets` is the arena's identity table. With
+        # `hc_once_for[lwf]` the HC sites run once over all rows.
+        comptime MR = qwen4_exp_moe_max_rows[TOP_K]
+        comptime shared_mx8 = (lwf & WF_SHARED_MX8) != 0
+        comptime hc_once = hc_once_for[lwf]
+        var tokens = a.tokens
+        var flags = a.hca_flags
+        var hs_base = a.hs
+        var out_hs_base = a.out_hs
+        var groups = ceildiv(tokens, MR)
+        # A debug stage stops each mixer call early: no tail step then.
+        comptime dbg_stop = _dbg_stage[ar_stage] != 0 or ar_stage == 5
+        var steps = groups
+        comptime if hc_once:
+            steps = groups + 1 if dbg_stop else groups + 2
+        var row_ids = (
+            a.arena
+            + _decode_scratch[
+                TOP_K, n_q, head_dim, idx_heads, idx_dim, moe_impl, lwf
+            ](
+                a.hidden,
+                a.hc,
+                a.lowrank,
+                a.E,
+                a.moe_dim,
+                a.shared_dim,
+                a.max_blocks,
+            ).row_ids
+        )
+        for step in range(steps):
+            var g = step
+            var part = _P_ALL
+            comptime if hc_once:
+                g = max(step - 1, 0)
+                part = _P_MIX
+                if step == 0:
+                    part = _P_A
+                elif step == groups + 1:
+                    part = _P_TAIL
+                    g = 0
+            var n = min(MR, tokens - g * MR)
+            var first = g == 0
+            var last = g + 1 == groups
+            a.tokens = n
+            a.batch = n
+            comptime if hc_once:
+                if part == _P_A:
+                    a.tokens = tokens
+                    a.batch = tokens
+                    last = False
+                elif part == _P_TAIL:
+                    a.tokens = tokens
+                    a.batch = tokens
+                    a.hs = hs_base
+                    a.out_hs = out_hs_base
+                    first = False
+                    last = True
+            a.hca_flags = flags
+            if g > 0:
+                a.hca_flags &= ~HCA_RESIDENT_VALID
+            if g + 1 < groups:
+                a.hca_flags &= ~HCA_PREFETCH_NEXT
+            _decode_body[
+                num_cores,
+                n_q,
+                head_dim,
+                rotary_dim,
+                idx_heads,
+                idx_dim,
+                idx_rotary,
+                ratio,
+                TOP_K,
+                norm_eps,
+                idx_eps,
+                hc_eps,
+                scale,
+                score_scale,
+                ar_stage,
+                moe_impl,
+                w_e,
+                lwf,
+                hc_once,
+            ](a, first, last, part, g * MR if part == _P_MIX else 0)
+            comptime if hc_once:
+                if part == _P_MIX and g + 1 < groups:
+                    if g == 0:
+                        qwen4_exp_write_row_ids(_u32(row_ids), MR)
+                        global_barrier[num_cores]()
+                    a.row_offsets = row_ids
+                    _advance_row_group(a, MR)
+            else:
+                if g + 1 < groups:
+                    global_barrier[num_cores]()
+                    if g == 0:
+                        qwen4_exp_write_row_ids(_u32(row_ids), MR)
+                        global_barrier[num_cores]()
+                    a.row_offsets = row_ids
+                    _advance_row_group(a, MR)
     elif PHASE == PHASE_PREFILL_A:
         _prefill_a_body[
             num_cores,
@@ -2773,10 +2966,12 @@ struct KvWindows(TrivialRegisterPassable):
     var scales_len: Int
     var pool_delta: Int
     var pool_len: Int
+    var freqs_len: Int
+    var idx_rotary_len: Int
 
     @staticmethod
     def whole() -> Self:
-        return Self(0, 0, 0, 0, 0, 0, 0, 0)
+        return Self(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 
     def active(self) -> Bool:
         return (
@@ -2784,6 +2979,8 @@ struct KvWindows(TrivialRegisterPassable):
             or self.idx_len > 0
             or self.scales_len > 0
             or self.pool_len > 0
+            or self.freqs_len > 0
+            or self.idx_rotary_len > 0
         )
 
 
@@ -2916,7 +3113,35 @@ def _qsa_windows[
         sc_s[1],
         pool_s[0],
         pool_s[1],
+        0,
+        0,
     )
+
+
+def _qsa_rope_windows(
+    ctx: DeviceContext,
+    name: StaticString,
+    w: KvWindows,
+    freqs: Pointer[NoneType, MutUnsafeAnyOrigin],
+    idx_rotary: Pointer[NoneType, MutUnsafeAnyOrigin],
+    need: Int,
+    freqs_view: Tuple[Int, Int],
+    idx_rotary_view: Tuple[Int, Int],
+) raises -> KvWindows:
+    """`w` plus prefix windows over the rotary tables `(rows, row_bytes)`:
+    a launch maps rows up to `need` (its `_launch_keys`), whatever
+    `max_length` is. Text requests only: the query positions are then
+    `cache + row offset`, so none passes `need`."""
+    var f_rows = row_prefix_rows(name, need, freqs_view[0])
+    var i_rows = row_prefix_rows(name, need, idx_rotary_view[0])
+    var out = w
+    out.freqs_len = prefix_window_len(
+        ctx, freqs, f_rows, freqs_view[0], freqs_view[1]
+    )
+    out.idx_rotary_len = prefix_window_len(
+        ctx, idx_rotary, i_rows, idx_rotary_view[0], idx_rotary_view[1]
+    )
+    return out
 
 
 def _qsa_layer_launch[
@@ -2982,6 +3207,8 @@ def _qsa_layer_launch[
         lengths[_SCALES_PTR] = UInt64(windows.scales_len)
         deltas[_POOLED_PTR] = UInt64(windows.pool_delta)
         lengths[_POOLED_PTR] = UInt64(windows.pool_len)
+        lengths[_FREQS_PTR] = UInt64(windows.freqs_len)
+        lengths[_IDX_ROTARY_PTR] = UInt64(windows.idx_rotary_len)
         var shrinks = windows_shrink_map(ctx, ptrs, deltas, lengths)
         comptime if map_kv >= 2:
             print(
@@ -3017,33 +3244,21 @@ def _qsa_layer_launch[
         or lengths[_IDX_PTR] != 0
         or lengths[_SCALES_PTR] != 0
         or lengths[_POOLED_PTR] != 0
+        or lengths[_FREQS_PTR] != 0
+        or lengths[_IDX_ROTARY_PTR] != 0
     )
     var kv_bias = Int(deltas[_KV_PTR])
     var idx_bias = Int(deltas[_IDX_PTR])
     var scales_bias = Int(deltas[_SCALES_PTR])
     var pool_bias = Int(deltas[_POOLED_PTR])
-    if tokens == batch and tokens <= qwen4_exp_moe_max_rows[TOP_K]:
+    if tokens == batch and tokens <= QWEN4_EXP_MOE_MAX_ROWS:
         var rows_cap = qwen4_exp_moe_max_rows[TOP_K]
         var arena = dragonfly_layer_decode_arena(
             ctx,
             "QSA",
-            QsaDecodeScratch(
-                rows_cap,
-                TOP_K,
-                hidden,
-                hc,
-                lowrank,
-                E,
-                moe_dim,
-                shared_dim,
-                n_q,
-                head_dim,
-                idx_heads,
-                idx_dim,
-                ncols,
-                moe_impl == 1 or (lwf & WF_SHARED_MX8) != 0,
-                moe_impl == 1,
-            ).total
+            _decode_scratch[
+                TOP_K, n_q, head_dim, idx_heads, idx_dim, moe_impl, lwf
+            ](hidden, hc, lowrank, E, moe_dim, shared_dim, max_blocks).total
             # The stamps' slot region follows the scratch (decode kernel only).
             + (GLM53_TRACE_BYTES if DRAGONFLY_LAYER_STAMP else 0),
         )
@@ -3496,6 +3711,7 @@ struct Qwen4ExpQsaLayer:
         sp_last: Int = 0,
         sp_hc: Int = 0,
         map_kv: Int = 0,
+        rope_window: Int = 0,
     ](
         out_hs: Some[Output & Tensor],
         hs: Some[Input & Tensor],
@@ -3550,6 +3766,9 @@ struct Qwen4ExpQsaLayer:
         ctx: DeviceContext,
     ) raises:
         comptime name = "qwen4_exp.qsa_layer"
+        comptime assert (
+            map_kv != 0 or rope_window == 0
+        ), "rope_window needs map_kv: the windows are built under it"
         comptime assert conforms_to(type_of(out_hs), TileTensorable)
         comptime assert conforms_to(type_of(hs), TileTensorable)
         comptime assert conforms_to(type_of(hc_norm), TileTensorable)
@@ -3890,7 +4109,7 @@ struct Qwen4ExpQsaLayer:
                 raise Error(name, ": the attention projections do not fit")
         # The row cap and the collective's slot cap are the decode launch's;
         # prefill checks the same shapes at one row.
-        var decode = tokens == batch and tokens <= qwen4_exp_moe_max_rows[top_k]
+        var decode = tokens == batch and tokens <= QWEN4_EXP_MOE_MAX_ROWS
         check_moe_half[
             name,
             top_k,
@@ -4028,6 +4247,23 @@ struct Qwen4ExpQsaLayer:
                     * 2,
                 ),
             )
+            comptime if rope_window != 0:
+                windows = _qsa_rope_windows(
+                    ctx,
+                    name,
+                    windows,
+                    _pm(freqs),
+                    _pm(idx_rotary_table),
+                    launch_keys,
+                    (
+                        Int(freqs.shape()[0].value()),
+                        Int(freqs.shape()[1].value()) * 2,
+                    ),
+                    (
+                        Int(idx_rotary_table.shape()[0].value()),
+                        Int(idx_rotary_table.shape()[1].value()) * 2,
+                    ),
+                )
         _qsa_layer_launch[
             n_q,
             head_dim,

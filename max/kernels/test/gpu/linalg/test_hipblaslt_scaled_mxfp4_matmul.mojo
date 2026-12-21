@@ -32,11 +32,11 @@ from linalg.fp4_utils import MXFP4_SF_VECTOR_SIZE
 def block_scaled_matmul_ref[
     output_dtype: DType
 ](
-    a_ptr: ImmPointer[UInt8, ImmUntrackedOrigin],
-    b_ptr: ImmPointer[UInt8, ImmUntrackedOrigin],
-    a_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmUntrackedOrigin],
-    b_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmUntrackedOrigin],
-    c_ptr: MutPointer[Scalar[output_dtype], MutUntrackedOrigin],
+    a_ptr: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+    b_ptr: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+    a_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmUnsafeUntrackedOrigin],
+    b_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmUnsafeUntrackedOrigin],
+    c_ptr: MutPointer[Scalar[output_dtype], MutUnsafeUntrackedOrigin],
     M_dev: Int32,
     N_dev: Int32,
     K_dev: Int32,

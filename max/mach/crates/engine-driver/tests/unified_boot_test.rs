@@ -138,6 +138,7 @@ fn parts_over(
             block_diffusion_canvas_length: 0,
             reasoning_token_ids: None,
             diffusion: None,
+            watermark: None,
         },
         rt: Box::new(bridge),
         executor,

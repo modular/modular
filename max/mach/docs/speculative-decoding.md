@@ -250,11 +250,6 @@ Hy4-flash with its DFly drafter at TP4 ([Hy4-flash](models/hy4-flash.md#dfly)).
   [the pipeline artifact
   boot](overlap-scheduling.md#the-pipeline-artifact-boot)).
 
-  Each `AttnKey` in the `MultiAttnKey` carries a per-leaf `d64_split` code. The
-  runner resolves that code at the verify and draft query widths using the same
-  staged cache bound. A nonzero code adds a `d64N` suffix to the displayed leaf,
-  where `N` is the code. Zero adds no suffix.
-
 - **Per-replica distributions.** A graph that keeps its draft distributions
   per data-parallel replica takes one input and returns one output per
   replica, in replica order; the executor keeps a store per replica, sized to
@@ -311,6 +306,136 @@ point masses, so the target's distribution stays exact and only that step
 accepts less often. See the
 [DeepSeek-V4.1 model page](models/deepseek-v4.1-flash.md) for its
 sampled-drafting route.
+
+### Text watermark
+
+At load time, Mach reads the profile from the artifact's
+`engine_config.watermark` record and plans the decoder's `watermark` group for
+it. The profile checks the inputs on every replica and declares which tensors
+hold constants, the carried state or per-step data. The driver uploads the
+constants before sizing the KV cache and stages per-step data with the other
+decoder inputs.
+
+The scheduler signals restarts. The profile decides which requests qualify,
+what to restore on restart and how to pack each row. See
+[the profile interface](../crates/engine-core/src/watermark.rs) and
+[the dual-key implementation](../crates/engine-core/src/watermark/dual_key.rs).
+
+The two profiles differ in where keys come from and how a restart restores
+state, so each has its own section.
+
+#### Dual-key profile
+
+A pipeline artifact exported with `speculative.watermark: true` records the
+`synthid_dual_key` profile. An engine serving it watermarks the text of the
+requests that ask for it (`watermark_request_enabled`). No engine flag turns
+the watermark on or off: to serve without it, export without it, so a
+deployment never pays for a watermark it does not use. The export needs
+sampled draft proposals. The fused graph applies the watermark to each
+sampled draft and to each emitted token, under two keys the engine loads from
+`MACH_WATERMARK_DRAFT_KEY` and `MACH_WATERMARK_TARGET_KEY`. Mach refuses to
+boot with a missing key, a key shorter than 129 bits, or two equal keys and
+never logs a key. This profile accepts the deployment switch only. It rejects
+the per-request `watermark` object.
+
+- **Per-request state.** The state goes from step to step as the
+  [draft distributions](#sampled-draft-proposals) do. The graph takes each
+  row's state as an input and returns the next as `next_watermark_state`, on
+  each data-parallel replica's first device, where the replica drafts and
+  verifies its rows. The executor keeps a copy of each step's output and fills
+  the next step's input by request. Unlike the distributions, a copy stays
+  while a seated request reads it, so a request that sits out a step keeps
+  its state. Each batch lists the seated requests that hold state, and the
+  executor drops the rows of the others. The memory ledger claims one full
+  step copy per seated request, the worst case. A request starts its state
+  on its first sample.
+  Intermediate prefill chunks skip watermarking. On a restart after
+  preemption or a discarded grammar step, the profile restores the segment
+  length and the suffix of committed tokens that fits the exported preset.
+- **Reasoning span.** Unless `--watermark-thinking-enabled`, a request that may
+  reason is watermarked from the token after its first reasoning span close. A
+  prompt that ends with the span close starts at once. The artifact names the
+  delimiters. An accepted closing delimiter ends the current block so the
+  next draft starts with the watermark active. A rejected delimiter leaves
+  the request waiting unless the replacement token also closes the span.
+- **Greedy rows** (temperature 0 or top-k 1) are never watermarked.
+- **Overlap.** The device stream runs steps in order. A second step can read
+  the state the first step returns before the first step commits on the host.
+- **Disaggregated inference.** Set the keys on the decoder
+  (`--disagg-role import` or `both`). An export-only engine samples no text,
+  so it loads no keys, binds the watermark inputs with every row inactive,
+  and claims no memory for the state.
+  The prefill leg exports only KV. The decoder checks the last prompt token
+  for the reasoning delimiter and starts the state on its first decode
+  step. Only generated tokens enter the watermark history. The keys and
+  history stay on the decoder.
+- **Startup checks.** Mach refuses an artifact whose `watermark` group and
+  `engine_config.watermark` record disagree, and
+  `--watermark-thinking-enabled` on a diffusion bundle.
+
+#### Binomial profile
+
+The `binomial` profile watermarks with each request's own key and payload,
+packed into eight configuration words, so it needs no deployment keys. See
+[the binomial implementation](../crates/engine-core/src/watermark/binomial.rs).
+Mach checks each request's `watermark` object with the reference's rules
+before it seats the request, and refuses a bad one with `INVALID_ARGUMENT`
+whose message never quotes a key or payload:
+
+- **Fields.** `version` (only `v1`), `message` (1 to 64 bits of `0` and `1`,
+  required), `hash_key` or a 1 to 16 digit hex `key` (one is required),
+  `delta` (finite, at least 0, within `float32`), `reasoning`,
+  `context_window` (if sent, equal to the exported window) and `enabled`.
+  `enabled: false` with any other field is refused.
+- **Modes.** `--watermark-mode per_request` (the default) watermarks only a
+  request that asks; `default_enabled` watermarks every request that does not
+  opt out; `enforce_all` refuses an opt-out. A default mode needs
+  `--watermark-delta > 0`, the strength for a request that sends no `delta`.
+  Either flag refuses to boot on an artifact without the binomial profile,
+  which would otherwise serve every request unmarked.
+- **Reasoning.** A request's `reasoning` field decides whether its reasoning
+  span is watermarked. Without it, the span is watermarked only under
+  `--watermark-thinking-enabled`. Skipping the span needs an artifact whose
+  tokenizer records single-token reasoning markers; `reasoning: false`
+  without them is refused.
+- **Greedy rows** (temperature 0 or top-k 1) pass the checks and are not
+  watermarked.
+
+An artifact that records the `binomial` profile binds two inputs:
+
+| Input            | Shape                   | Binding  |
+|------------------|-------------------------|----------|
+| `binomial_words` | `[rows, 8]` `uint64`    | Per step |
+| `state`          | `[rows, S]` int32       | Carried  |
+
+A request's state row is `S = 2 + W + B + 2C` 32-bit words: a header, the
+count of recorded contexts, a `W`-token ring, `B` chain heads, then a hash and
+a link per context. A request keeps every context it marks, up to `C`, the
+artifact's `watermark_capacity` dim, which an export sets to its max length.
+`B` is about `C / 4`, a power of two. Mach reads the context window `W` from
+`S` and refuses a width that leaves `W` outside 1 to 255. At a 262,144-token
+capacity a row is about 2.4 MB, held once per seated request and once per
+batch row of a step. A row without a watermark stages zero words.
+
+- **Carried state.** The state goes from step to step with its request, as
+  the dual-key profile's does. A row that starts its state over takes the
+  non-zero parts of the row its profile built on the host: the header and
+  token ring on a first sample, plus the chain heads and the recorded hashes
+  and links on a restart. The executor queues those copies on the input's
+  stream after the zero fill and before the step reads it. Every other row
+  continues its kept copy and costs no host transfer.
+- **Start.** The first sample, including a disaggregated import, fills the
+  ring with the last `W` prompt tokens and records whether the prompt ends
+  inside a reasoning span. The index starts empty.
+- **Restart.** After preemption or a discarded step, the profile replays the
+  prompt and the committed output on the host. It fills the ring with the
+  last `W` tokens, sets the reasoning state, and indexes the first `C`
+  distinct context hashes of generated positions, skipping reasoning spans
+  when the request asks. The context hash is `MurmurHash3_x86_32` with seed
+  zero over the low 32 bits of each token. Rejected drafts and in-flight
+  steps never enter the replay.
+- **Redaction.** `Debug` output of a session or a row omits the
+  configuration words, which hold the key and the payload.
 
 ### Logit penalties
 
@@ -671,6 +796,21 @@ export` artifact route reads the scores from the drafter's own head logits,
 with no sidecar score-source record, because a pipeline artifact carries no
 `draft_score_source` field
 ([Gemma 4 31B](models/gemma-4-31b.md#per-row-verify)).
+
+Hy4-FP8's DFly2 drafter scores head-free off the target's head logits over its
+corrected block states, the drafter carrying no `lm_head` of its own, and
+serves per-row verify from its `max export` artifact
+([Hy4-FP8](models/hy4.md#per-row-verify)).
+
+DeepSeek-V4.1-Flash's DFly2 drafter scores head-free too, off the target's
+own head logits for each drafted slot; its per-row export needs a
+`decoder_replay: false` overlay
+([DeepSeek-V4.1-Flash](models/deepseek-v4.1-flash.md#dfly2-drafter)).
+
+GLM-5.3-Flash's DFly2 drafter serves per-row verify from its `max export`
+artifact too, scoring head-free through the target's `lm_head` over the
+drafter's normed hidden states
+([GLM-5.3-Flash](models/glm-5.3-flash.md#dfly2-drafter)).
 
 Per row shares the step's verify budget of `R * w` drafts per replica;
 it does not add a budget of its own. A row with fewer than K stored

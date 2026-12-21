@@ -72,6 +72,22 @@ pub struct Slot {
     pub max_shape: Option<Vec<i64>>,
 }
 
+impl Slot {
+    /// Sizes a per-step input of an open group once its owner has identified it.
+    ///
+    /// # Errors
+    /// A dimension has no bound in the artifact.
+    pub fn bind_device_view(
+        &mut self,
+        shape: &[Dim],
+        dims: &BTreeMap<String, i64>,
+    ) -> Result<(), PlanError> {
+        self.max_shape = Some(max_shape(&self.path, shape, dims)?);
+        self.binding = Binding::DeviceView;
+        Ok(())
+    }
+}
+
 /// A leaf, or a group, the engine cannot feed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlanError {
@@ -282,7 +298,7 @@ impl<'a> Planner<'a> {
         };
         let max_shape = match (binding, self.side) {
             (Binding::DeviceView | Binding::HostScalar, Side::Inputs(Some(dims))) => {
-                Some(max_shape(path, tensor, dims)?)
+                Some(max_shape(path, &tensor.shape, dims)?)
             }
             _ => None,
         };
@@ -322,11 +338,10 @@ impl<'a> Planner<'a> {
 
 fn max_shape(
     path: &str,
-    tensor: &Tensor,
+    shape: &[Dim],
     dims: &BTreeMap<String, i64>,
 ) -> Result<Vec<i64>, PlanError> {
-    tensor
-        .shape
+    shape
         .iter()
         .map(|dim| match dim {
             Dim::Static(size) => Ok(*size),

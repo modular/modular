@@ -31,7 +31,11 @@ from max.graph import (
 )
 from max.nn import Embedding, Module, ModuleList
 from max.nn.common_layers.linear import ColumnParallelLinear
-from max.nn.kv_cache import KVCacheInputsPerDevice, MHAKVCacheParams
+from max.nn.kv_cache import (
+    KVCacheInputsPerDevice,
+    MHAKVCacheParams,
+)
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.mimo_v2_modulev3 import spec_adapters
 from max.pipelines.architectures.mimo_v2_modulev3.dflash.model_config import (
     DFlashMiMoV2Config,
@@ -46,6 +50,7 @@ from max.pipelines.architectures.mimo_v2_modulev3.mimo_v2 import (
     MiMoV2Decoder,
     MiMoV2RMSNorm,
 )
+from max.pipelines.lib.output_tail import LogitsHead, no_norm
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     route_verifies_per_row,
 )
@@ -56,6 +61,7 @@ from max.pipelines.speculative.block_driver import (
     BlockBatch,
 )
 from max.pipelines.speculative.draft_prefix import merge_draft_prefixes
+from max.pipelines.speculative.spec_target import Verified
 from max.tensor import Tensor, default_device
 from max.tensor.compilation import CompiledCallable
 from max.tensor.realization_context import ensure_context
@@ -112,23 +118,27 @@ class _MarkedTarget(MiMoV2Decoder):
         self.layers = ModuleList()
         self.ropes = {}
         self._layer_groups = []
-        self._target_layers = set()
+        self._spec_taps = ()
         self.embed_tokens = _MarkedEmbed()
         # The EP buffers take their mesh from the norm's weight, as the
         # real target's do.
         with default_device(mesh):
             self.norm = MiMoV2RMSNorm(1)
 
-    def _logits(self, h: Tensor) -> Tensor:
-        # The caller passes arange, so each row's token id is its index.
-        return h.cast(DType.float32)
+    def _head(self) -> LogitsHead:
+        # The caller passes arange, so each row's token id is its index and
+        # the head keeps the marks.
+        def project(rows: Tensor) -> Tensor:
+            return rows.cast(DType.float32)
 
-    def _replica_logits(self, rows: Tensor) -> list[Tensor]:
         # Each replica's rows keep their marks, on the replica's device.
-        return [shard.cast(DType.float32) for shard in rows.local_shards]
+        def replica(rows: Tensor) -> list[Tensor]:
+            return [shard.cast(DType.float32) for shard in rows.local_shards]
+
+        return LogitsHead(norm=no_norm, project=project, replica=replica)
 
 
-def _verify_logits(
+def _verified(
     target: _MarkedTarget,
     tokens_value: TensorValue,
     offsets_value: TensorValue,
@@ -140,7 +150,7 @@ def _verify_logits(
     merged_live_ends: TensorValue | None = None,
     data_parallel_degree: int = 1,
     host_merged_offsets: TensorValue | None = None,
-) -> Tensor:
+) -> Verified[list[Tensor], Tensor]:
     """Runs the adapter's verify over one batch of graph values."""
     kv = [_kv(blocks, tokens_value)]
     batch = BlockBatch(
@@ -172,7 +182,11 @@ def _verify_logits(
     block_target = spec_adapters.MiMoV2BlockTarget(
         target, vocab_size=1, sampleable_vocab_size=1
     )
-    verified = block_target._verify(as_tensors(batch))
+    return block_target._verify(as_tensors(batch))
+
+
+def _verify_logits(verified: Verified[list[Tensor], Tensor]) -> Tensor:
+    """The verify's logits, joined by replica."""
     if verified.replica_logits is None:
         return verified.logits
     return F.concat(verified.replica_logits, axis=0)
@@ -194,13 +208,15 @@ class _Verify(Module[..., Tensor]):
         verify_lengths: Tensor,
     ) -> Tensor:
         return _verify_logits(
-            self.target,
-            merged_tokens.__tensorvalue__(),
-            merged_offsets.__tensorvalue__(),
-            draft_tokens.__tensorvalue__(),
-            kv_blocks.__buffervalue__(),
-            return_n_logits.__tensorvalue__(),
-            verify_lengths.__tensorvalue__(),
+            _verified(
+                self.target,
+                merged_tokens.__tensorvalue__(),
+                merged_offsets.__tensorvalue__(),
+                draft_tokens.__tensorvalue__(),
+                kv_blocks.__buffervalue__(),
+                return_n_logits.__tensorvalue__(),
+                verify_lengths.__tensorvalue__(),
+            )
         )
 
 
@@ -232,13 +248,15 @@ class _FixedTailVerify(Module[..., Tensor]):
         return_n_logits: Tensor,
     ) -> Tensor:
         return _verify_logits(
-            self.target,
-            merged_tokens.__tensorvalue__(),
-            merged_offsets.__tensorvalue__(),
-            draft_tokens.__tensorvalue__(),
-            kv_blocks.__buffervalue__(),
-            return_n_logits.__tensorvalue__(),
-            None,
+            _verified(
+                self.target,
+                merged_tokens.__tensorvalue__(),
+                merged_offsets.__tensorvalue__(),
+                draft_tokens.__tensorvalue__(),
+                kv_blocks.__buffervalue__(),
+                return_n_logits.__tensorvalue__(),
+                None,
+            )
         )
 
 
@@ -274,15 +292,17 @@ class _AnchoredVerify(Module[..., Tensor]):
             splits,
         )
         return _verify_logits(
-            self.target,
-            merged_tokens.rebind(["merged_seq_len"]),
-            merged_offsets.rebind(["input_row_offsets_len"]),
-            drafts,
-            kv_blocks.__buffervalue__(),
-            return_n_logits.__tensorvalue__(),
-            lengths,
-            splits,
-            live_ends,
+            _verified(
+                self.target,
+                merged_tokens.rebind(["merged_seq_len"]),
+                merged_offsets.rebind(["input_row_offsets_len"]),
+                drafts,
+                kv_blocks.__buffervalue__(),
+                return_n_logits.__tensorvalue__(),
+                lengths,
+                splits,
+                live_ends,
+            )
         )
 
 
@@ -446,17 +466,19 @@ class _DPVerify(Module[..., Tensor]):
             splits,
         )
         return _verify_logits(
-            self.target,
-            merged_tokens.rebind(["merged_seq_len"]),
-            merged_offsets.rebind(["input_row_offsets_len"]),
-            drafts,
-            kv_blocks.__buffervalue__(),
-            return_n_logits.__tensorvalue__(),
-            lengths,
-            splits,
-            live_ends,
-            data_parallel_degree=_DP,
-            host_merged_offsets=host_merged_offsets.__tensorvalue__(),
+            _verified(
+                self.target,
+                merged_tokens.rebind(["merged_seq_len"]),
+                merged_offsets.rebind(["input_row_offsets_len"]),
+                drafts,
+                kv_blocks.__buffervalue__(),
+                return_n_logits.__tensorvalue__(),
+                lengths,
+                splits,
+                live_ends,
+                data_parallel_degree=_DP,
+                host_merged_offsets=host_merged_offsets.__tensorvalue__(),
+            )
         )
 
 
@@ -638,3 +660,20 @@ def test_the_dflash_route_stays_out_of_gen_mef() -> None:
     assert not route_verifies_per_row(
         "MiMoV2ForCausalLM", "dflash", prefer_module_v3=True
     )
+
+
+def test_mimo_v2_refuses_a_verify_tap_under_dp_attention() -> None:
+    """The replica frames are cut as last rows, so a DP build refuses a
+    verify-rows tap before it builds any layer."""
+    config = Mock(
+        devices=[object(), object()],
+        data_parallel_degree=2,
+        ep_config=object(),
+        fused_sliding_qkv=False,
+        fused_full_qkv=False,
+        logit_row_kind=LogitRows.LAST,
+        taps=(TapSpec((0,), rows=LogitRows.VERIFY),),
+        target_layer_ids=[0],
+    )
+    with pytest.raises(ValueError, match="verify-rows tap"):
+        MiMoV2Decoder(config)

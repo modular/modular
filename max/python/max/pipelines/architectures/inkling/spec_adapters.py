@@ -27,12 +27,14 @@ from max import functional as F
 from max.graph import DeviceRef, DimLike
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.kv_cache import RecurrentStateInputsPerDevice
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
+from max.pipelines.lib.output_tail import TapRecorder, unified_tail
 from max.pipelines.speculative._tensor_compat import (
     as_graph_values,
     as_tensors,
 )
 from max.pipelines.speculative.block_driver import BlockBatch
+from max.pipelines.speculative.draft_prefix import verify_rows
 from max.pipelines.speculative.driver import (
     CarryDimNames,
     DecodeKVSwap,
@@ -48,7 +50,10 @@ from max.pipelines.speculative.spec_adapters.target_adapter import (
     TargetAdapter,
     always_takes_prefill_rows,
 )
-from max.pipelines.speculative.spec_target import Verified
+from max.pipelines.speculative.spec_target import (
+    NORMALIZED_FINAL_TAP,
+    Verified,
+)
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh
 
@@ -117,7 +122,7 @@ def _accepted_positions(batch: _Batch) -> Tensor:
 def verify(
     target: Any,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> VerifyFn:
     """Returns the verify of a ModuleV3 Inkling model.
@@ -127,10 +132,10 @@ def verify(
             normalized layer, which the MTP depths read.
     """
     del target_config, draft_config
-    if hidden_states != ReturnHiddenStates.ALL_NORMALIZED:
+    if tap != NORMALIZED_FINAL_TAP:
         raise ValueError(
             "An Inkling target verifies only for drafts that read its last"
-            f" normalized layer. Got {hidden_states.value}."
+            f" normalized layer. Got {tap.name}."
         )
     assert isinstance(target, InklingDecoder)
     return _Verify(target.model)
@@ -174,8 +179,15 @@ class _Verify:
         )
         # The verify reads only the logits over its window, so it skips the
         # last-token projection.
-        logits, _ = model.variable_logits(h, offsets, batch.return_n_logits)
-        return Verified(logits=logits, hidden=list(model.norm(h).local_shards))
+        tail = unified_tail(
+            h,
+            verify_rows(offsets, batch.return_n_logits),
+            TapRecorder(()),
+            model.logits_head(),
+        )
+        return Verified(
+            logits=tail.logits, hidden=list(model.norm(h).local_shards)
+        )
 
 
 def sequential_proposer(
@@ -200,7 +212,7 @@ class InklingMTPProposer(TensorAdapter):
     split_prefix = "mtp"
     carry_dim_names = CarryDimNames(prefix="mtp_step")
     # A depth returns each device's hidden states, never allgathered.
-    step_hidden_mode = ReturnHiddenStates.ALL
+    step_hidden_tap = TapSpec((-1,), rows=LogitRows.ALL, per_device=True)
     uses_thinking_phase = True
     supports_zero_draft_rows = False
 
@@ -236,10 +248,13 @@ class InklingMTPProposer(TensorAdapter):
         # Every row's hidden state, and the logits of each request's last
         # ``return_n_logits`` rows, which the driver gathers at the accepted
         # position.
-        logits, _ = self.model.variable_logits(
-            h, offsets, batch.return_n_logits
+        tail = unified_tail(
+            h,
+            verify_rows(offsets, batch.return_n_logits),
+            TapRecorder(()),
+            self.model.logits_head(),
         )
-        return Proposed(logits=logits, hidden=list(h.local_shards))
+        return Proposed(logits=tail.logits, hidden=list(h.local_shards))
 
     def step(
         self, batch: _Batch, draft_input: DraftStepInput[Tensor], index: int
@@ -256,7 +271,8 @@ class InklingMTPProposer(TensorAdapter):
             offsets,
             F.rebind(_replicate(positions + index, self.mesh), [rows]),
         )
-        logits = self.model.project_logits(F.gather(h, offsets[1:] - 1, axis=0))
+        head = self.model.logits_head()
+        logits = head.finish(head(F.gather(h, offsets[1:] - 1, axis=0)))
         return Proposed(logits=logits, hidden=list(h.local_shards))
 
     def _replicated(self, values: list[Tensor]) -> Tensor:

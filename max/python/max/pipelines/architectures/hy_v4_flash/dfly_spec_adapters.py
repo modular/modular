@@ -45,7 +45,7 @@ from max.nn.kv_cache import (
 )
 from max.nn.kv_cache import PagedCacheValues as GraphPagedCacheValues
 from max.nn.legacy.graph_groups import BatchContext
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import TapSpec
 from max.pipelines.context import TextContext
 from max.pipelines.lib.registration_runtime import ConstantInputs
 from max.pipelines.speculative._tensor_compat import (
@@ -64,17 +64,17 @@ from max.pipelines.speculative.dfly import (
     serial_corrected_head,
     source_rows,
 )
-from max.pipelines.speculative.driver import (
-    SequentialBatch,
-    gather_variable_rows,
-)
+from max.pipelines.speculative.draft_prefix import verify_rows
+from max.pipelines.speculative.driver import SequentialBatch
 from max.pipelines.speculative.spec_adapters.target_adapter import (
     TargetAdapter,
+    always_takes_prefill_rows,
 )
 from max.pipelines.speculative.spec_target import (
     TapBlockTarget,
     TrunkRun,
     Verified,
+    require_tap,
 )
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh
@@ -141,8 +141,14 @@ def _cache(
 
 
 def _first_device(t: Tensor) -> TensorValue:
-    """The graph value of a first-device tensor."""
-    value: TensorValue = as_graph_values(t)
+    """The graph value of a tensor's first-device copy.
+
+    The head allgathers the logits, so a tensor-parallel model hands back one
+    copy per device, which ``as_graph_values`` refuses.
+    """
+    value: TensorValue = as_graph_values(
+        t.local_shards[0] if t.is_distributed else t
+    )
     return value
 
 
@@ -178,10 +184,10 @@ class HYV4FlashBlockTarget(
         assert isinstance(batch, BlockBatch)
         run = self.run_trunk(batch)
         model = self.model
-        mesh = model.embed_tokens.weight.mesh
         hidden = model.head(run.stream)
         n = as_tensors(batch.return_n_logits)
-        rows, _ = gather_variable_rows(hidden, run.pre, n, mesh)
+        indices = verify_rows(run.pre, n, broadcast_range=True)
+        rows = F.gather(hidden, indices, axis=0)
         return Verified(
             logits=_first_device(model.logits(rows)),
             hidden=self.hidden_payload(hidden, run),
@@ -300,7 +306,7 @@ class HYV4FlashDFlyProposer(DFlyProposer[HYV4FlashDFly, HYV4FlashTextModel]):
         accepted: Accepted,
         sampler: DraftSampler,
         state: object = None,
-    ) -> TensorValue:
+    ) -> TensorValue | tuple[TensorValue, TensorValue]:
         """Draws each draft from the slot after it, one slot at a time."""
         del batch, state
         return serial_corrected_head(
@@ -319,13 +325,23 @@ class HYV4FlashDFlyProposer(DFlyProposer[HYV4FlashDFly, HYV4FlashTextModel]):
 def verify(
     target: Any,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> HYV4FlashBlockTarget:
     """Returns the verify of a Hy4-flash target for its DFly drafter."""
-    del target_config, hidden_states
+    del target_config
     assert isinstance(target, HYV4FlashDecoder)
     assert isinstance(draft_config, HYV4FlashDFlyConfig)
+    require_tap(
+        tap,
+        layers=tuple(draft_config.target_index_layers),
+        final_norm=False,
+        per_device=True,
+        message=(
+            "A Hy4-flash target verifies only for a block drafter, which"
+            " reads its index layers."
+        ),
+    )
     return HYV4FlashBlockTarget(
         target.language_model, draft_config.target_index_layers
     )
@@ -412,4 +428,5 @@ ADAPTER = TargetAdapter(
     trailing_input_tree=trailing_input_tree,
     trailing_buffers=trailing_buffers,
     extra=extra,
+    verify_takes_prefill_rows=always_takes_prefill_rows,
 )

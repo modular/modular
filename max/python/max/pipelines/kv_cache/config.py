@@ -282,25 +282,19 @@ class KVConnectorConfig(ConfigFileModel):
         description=(
             "Place new blocks with the same request placement key in one "
             "dkv storage region per TP shard. Existing blocks keep their "
-            "original placement. Not available in open-source MAX."
+            "original placement."
         ),
     )
-    """Whether the dkv connector groups new placements by request key.
-
-    Not available in open-source MAX.
-    """
+    """Whether the dkv connector groups new placements by request key."""
 
     block_store_endpoint: str | None = Field(
         default=None,
         description=(
             "Endpoint for the co-located dKV service that the ``dkv`` "
-            "connector uses. Not available in open-source MAX."
+            "connector uses."
         ),
     )
-    """Endpoint for the co-located dKV service.
-
-    Not available in open-source MAX.
-    """
+    """Endpoint for the co-located dKV service."""
 
 
 class KVCacheConfig(ConfigModel):

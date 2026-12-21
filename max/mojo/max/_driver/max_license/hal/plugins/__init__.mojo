@@ -50,7 +50,12 @@ from ..status import (
     HALError,
 )
 
-from .base import RawPluginBase, RawPluginCurrentContext, RawPluginHostFunc
+from .base import (
+    RawPluginBase,
+    RawPluginCurrentContext,
+    RawPluginHostFunc,
+    RawPluginQueuePriority,
+)
 
 # ===-----------------------------------------------------------------------===#
 # Shared plugin structs across FFI
@@ -134,7 +139,7 @@ struct M_driver_queue_execute_config[attr_origin: ImmOrigin]:
 
 @fieldwise_init
 struct M_driver_bundle_compilation_options(TrivialRegisterPassable):
-    var debug_level: ImmPointer[Int8, ImmUntrackedOrigin]
+    var debug_level: ImmPointer[Int8, ImmUnsafeUntrackedOrigin]
     var debug_level_len: UInt64
     var optimization_level: Int32
 
@@ -259,9 +264,9 @@ comptime MemoryViewHandle = ImmPointer[M_driver_memory_view, _]
 # ===-----------------------------------------------------------------------===#
 
 # A handle to memory the raw HAL plugin owns. This means ownership
-# lives outside of Mojo, so leans on UntrackedOrigin.
+# lives outside of Mojo, so leans on UnsafeUntrackedOrigin.
 comptime ExternalHandle[mut: Bool = False, //, T: AnyType] = Pointer[
-    T, UntrackedOrigin[mut=mut]
+    T, UnsafeUntrackedOrigin[mut=mut]
 ]
 
 # A handle to a Mojo-owned value passed by pointer into a plugin FFI call.
@@ -396,7 +401,7 @@ struct OptionalGroup[G: HALSymbolGroup](
 @no_inline
 def _resolve_hal_symbol(
     lib: OwnedDLHandle, name: StaticString, so_path: StringSpan, required: Bool
-) raises HALError -> Optional[Pointer[NoneType, MutUntrackedOrigin]]:
+) raises HALError -> Optional[Pointer[NoneType, MutUnsafeUntrackedOrigin]]:
     """Looks up a plugin symbol, raising if a required one is missing.
 
     Args:
@@ -500,6 +505,7 @@ struct RawPlugin(Movable):
     var base: RawPluginBase
     var current_context: OptionalReg[RawPluginCurrentContext]
     var host_func: OptionalReg[RawPluginHostFunc]
+    var queue_priority: OptionalReg[RawPluginQueuePriority]
 
     def __init__(
         out self, var lib: OwnedDLHandle, *, name: String, so_path: String
@@ -516,6 +522,9 @@ struct RawPlugin(Movable):
             self._lib, so_path
         )
         self.host_func = load_optional[RawPluginHostFunc](self._lib, so_path)
+        self.queue_priority = load_optional[RawPluginQueuePriority](
+            self._lib, so_path
+        )
 
     def _create_init_driver(mut self) raises HALError -> DriverHandle:
         """Creates the plugin's driver, following the `M_driver_create`

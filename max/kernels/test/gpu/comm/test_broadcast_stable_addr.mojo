@@ -65,8 +65,8 @@ comptime test_gpu_counts = (2, 4)
 def _slot_over(mut slot: DeviceBuffer[.uint64]) -> StableAddr:
     return StableAddr(
         slot.unsafe_ptr()
-        .unsafe_bitcast[Pointer[NoneType, MutUntrackedOrigin]]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_bitcast[Pointer[NoneType, MutUnsafeUntrackedOrigin]]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     )
 
 

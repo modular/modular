@@ -3,7 +3,7 @@
 load("@cc_compatibility_proxy//:proxy.bzl", _upstream_cc_test = "cc_test")
 load("@rules_mojo//mojo/private:transitions.bzl", "python_version_transition")  # buildifier: disable=bzl-visibility
 load("//bazel:config.bzl", "ALLOW_UNUSED_TAG")
-load("//bazel/internal:config.bzl", "GPU_TEST_ENV", "RUNTIME_SANITIZER_DATA", "env_for_available_tools", "get_default_exec_properties", "get_default_test_env", "runtime_sanitizer_env", "validate_gpu_tags")  # buildifier: disable=bzl-visibility
+load("//bazel/internal:config.bzl", "GPU_TEST_ENV", "RUNTIME_SANITIZER_DATA", "device_graph_constraints", "env_for_available_tools", "get_default_exec_properties", "get_default_test_env", "runtime_sanitizer_env", "validate_gpu_tags")  # buildifier: disable=bzl-visibility
 load(":modular_cc_binary.bzl", "modular_cc_binary")
 load(":mojo_test_environment.bzl", "mojo_test_environment")
 
@@ -57,6 +57,7 @@ def modular_cc_test(
         fail("A test with no deps does nothing")
 
     validate_gpu_tags(tags, target_compatible_with + gpu_constraints)
+    target_compatible_with = target_compatible_with + device_graph_constraints(tags)
 
     extra_toolchains = ["//bazel/internal:current_gpu_toolchain"]
     extra_data = RUNTIME_SANITIZER_DATA + [

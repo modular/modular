@@ -38,7 +38,7 @@ def number_over_callback_in_list() -> List[Variant[Callback, Int]]:
 
 
 # Store a callback, then 42 in the same allocation; a later read must give 42.
-def overwrite_function_with_integer() -> Pointer[Int, MutUntrackedOrigin]:
+def overwrite_function_with_integer() -> Pointer[Int, MutUnsafeUntrackedOrigin]:
     var allocation = alloc[Callback]({length = 1}).unsafe_leak()
     allocation.unsafe_write(Callback(increment))
     var integers = allocation.unsafe_bitcast[Int]()

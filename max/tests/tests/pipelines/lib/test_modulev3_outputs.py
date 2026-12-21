@@ -19,6 +19,7 @@ from typing import Any
 import numpy as np
 from max.driver import CPU, Buffer
 from max.dtype import DType
+from max.nn.outputs import LogitRows
 from max.pipelines.lib import (
     ModelInputs,
     ModelOutputs,
@@ -38,7 +39,9 @@ class _Model(ModuleV3PipelineModelWithKVCache[Any]):
 def _map(outputs_fn: Any) -> ModelOutputs:
     run = compile(outputs_fn)(TensorLayout(DType.float32, ["n", 2], CPU()))
     x = Tensor.from_dlpack(np.arange(6, dtype=np.float32).reshape(3, 2))
-    return object.__new__(_Model)._to_model_outputs(run(x))
+    model = object.__new__(_Model)
+    model.logit_row_kind = LogitRows.LAST
+    return model._to_model_outputs(run(x))
 
 
 def _numpy(buffer: Buffer | None) -> np.ndarray:
@@ -53,8 +56,7 @@ def test_next_token_logits_also_serve_as_logits() -> None:
         _numpy(outputs.next_token_logits), np.arange(1, 7).reshape(3, 2)
     )
     assert outputs.logits is outputs.next_token_logits
-    assert outputs.logit_offsets is None
-    assert outputs.hidden_states is None
+    assert outputs.hidden_states == ()
 
 
 def test_each_field_maps_by_name() -> None:
@@ -71,8 +73,7 @@ def test_each_field_maps_by_name() -> None:
     base = np.arange(6).reshape(3, 2)
     np.testing.assert_array_equal(_numpy(outputs.next_token_logits), base + 1)
     np.testing.assert_array_equal(_numpy(outputs.logits), base + 2)
-    np.testing.assert_array_equal(_numpy(outputs.logit_offsets), base + 3)
-    np.testing.assert_array_equal(_numpy(outputs.hidden_states), base + 4)
+    np.testing.assert_array_equal(_numpy(outputs.hidden_states[0]), base + 4)
 
 
 def test_hidden_states_without_all_logits() -> None:
@@ -81,7 +82,6 @@ def test_hidden_states_without_all_logits() -> None:
     )
 
     assert outputs.logits is outputs.next_token_logits
-    assert outputs.logit_offsets is None
     np.testing.assert_array_equal(
-        _numpy(outputs.hidden_states), np.arange(0, 12, 2).reshape(3, 2)
+        _numpy(outputs.hidden_states[0]), np.arange(0, 12, 2).reshape(3, 2)
     )

@@ -19,6 +19,7 @@
 
 use std::{borrow::Cow, sync::Arc, time::Duration};
 
+pub use engine_batch::LogitRows;
 use smallvec::SmallVec;
 
 use crate::{
@@ -436,6 +437,9 @@ pub struct SequenceInfo {
     /// prompt's last: the one row a scorer reads. Earlier prefill chunks and
     /// every decode row, including a resumed recompute, carry `None`.
     pub label_scoring: Option<Arc<LabelScoring>>,
+    /// The profile's controls and any state needed to start this slot.
+    /// Share the payload so cloning a batch does not copy recovery data.
+    pub watermark: Option<Arc<crate::watermark::RowWatermark>>,
 }
 
 impl SequenceInfo {
@@ -491,6 +495,7 @@ impl Default for SequenceInfo {
             diffusion: None,
             mrope: None,
             label_scoring: None,
+            watermark: None,
         }
     }
 }
@@ -613,6 +618,11 @@ pub struct ReadyBatch {
     /// decoder takes the M-RoPE position input; empty everywhere else,
     /// keeping other models' batches byte-identical.
     pub decoder_position_ids: Vec<i64>,
+    /// The seated requests that hold watermark state, sorted. The executor
+    /// carries the state of these requests from step to step and drops any
+    /// other's. `None` on a batch the scheduler did not build, which drops
+    /// nothing.
+    pub watermarked: Option<Arc<[RequestId]>>,
 }
 
 impl Default for ReadyBatch {
@@ -635,6 +645,7 @@ impl Default for ReadyBatch {
             spec_plan: SpecStepPlan::Plain,
             vision: None,
             decoder_position_ids: Vec::new(),
+            watermarked: None,
         }
     }
 }
@@ -728,13 +739,6 @@ impl ReadyBatch {
             .map(|pair| pair[1] - pair[0])
             .max()
             .unwrap_or(self.batch_size())
-    }
-
-    /// Whether any row asks to be scored. Executors gate every label-scoring
-    /// cost on it, so a batch without one pays an O(rows) scan and nothing else.
-    #[must_use]
-    pub fn has_label_scoring(&self) -> bool {
-        self.sequences.iter().any(|s| s.label_scoring.is_some())
     }
 
     /// Batch type derived from the sequences. No stored field that can
@@ -897,6 +901,79 @@ impl ReadyBatch {
         } else {
             i64::try_from(self.batch_size()).expect("batch size fits in i64")
         }
+    }
+
+    /// One request's token rows, its `row_offsets` range.
+    ///
+    /// # Panics
+    /// If the batch has no offset for the request.
+    fn request_rows(&self, i: usize) -> (usize, usize) {
+        let offset = |at: usize| {
+            let offset = self.row_offsets.get(at).copied();
+            usize::try_from(offset.expect("the scheduler offsets every request's rows"))
+                .expect("row offset fits usize")
+        };
+        (offset(i), offset(i + 1))
+    }
+
+    /// Each replica's request range, or the whole batch's without data
+    /// parallelism.
+    fn frames(&self) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+        let splits = &self.data_parallel_splits;
+        let whole = splits.is_empty().then(|| 0..self.sequences.len());
+        whole
+            .into_iter()
+            .chain(splits.windows(2).map(|w| w[0]..w[1]))
+    }
+
+    /// Appends one frame's rows, each request's last `count`, in the frame's
+    /// local row space.
+    fn push_frame_rows(&self, rows: &mut Vec<i32>, frame: &std::ops::Range<usize>, count: usize) {
+        if frame.is_empty() {
+            return;
+        }
+        let base = self.request_rows(frame.start).0;
+        for (first, end) in frame.clone().map(|i| self.request_rows(i)) {
+            // A request shorter than the width repeats its own last row, not
+            // the previous request's.
+            let at = |back: usize| end.checked_sub(back).filter(|&at| at >= first);
+            rows.extend((1..=count).rev().map(|back| {
+                i32::try_from(at(back).unwrap_or(end - 1) - base).expect("row index fits i32")
+            }));
+        }
+    }
+
+    /// Fills `rows` with the forward's `logit_rows` input for `kind`: each
+    /// request's last row, or its last `count` rows, in each replica frame's
+    /// local row space, every frame padded to the widest by repeating its
+    /// last index, `-1` when it is empty. Refilling the caller's buffer lets
+    /// a step reuse one allocation.
+    fn logit_rows_into(&self, kind: StagedRows, count: usize, rows: &mut Vec<i32>) {
+        let count = match kind {
+            StagedRows::Last => 1,
+            StagedRows::Verify => count,
+        };
+        rows.clear();
+        let width = (self.frames())
+            .map(|frame| frame.len() * count)
+            .max()
+            .unwrap_or(0);
+        for frame in self.frames() {
+            let start = rows.len();
+            self.push_frame_rows(rows, &frame, count);
+            let fill = rows[start..].last().copied().unwrap_or(-1);
+            rows.resize(start + width, fill);
+        }
+    }
+
+    /// True iff every request feeds one token row. Every request feeds at
+    /// least one, so the offsets' span alone says so.
+    fn one_row_per_request(&self) -> bool {
+        let offset = |at: usize| self.row_offsets.get(at).copied();
+        let span = offset(self.batch_size()).zip(offset(0));
+        span.and_then(|(end, start)| end.checked_sub(start))
+            .and_then(|rows| usize::try_from(rows).ok())
+            == Some(self.batch_size())
     }
 
     /// True iff every sequence in the batch is prefilling and the batch
@@ -1166,7 +1243,8 @@ pub struct ExecutionResult {
     /// `sampled_tokens[i]` corresponds to `batch.sequences[i]`
     /// positionally. Each inner vector contains one or more tokens
     /// (multiple for speculative decoding; exactly one for standard
-    /// decode).
+    /// decode), or none for a row of a label-scoring step, which samples
+    /// no token.
     pub sampled_tokens: SmallVec<[SmallVec<[SampledToken; 4]>; 32]>,
     /// Per-row next-round draft tokens produced by a speculative step
     /// (shape `[batch_size, k]`), for the scheduler to store into
@@ -1192,6 +1270,80 @@ pub struct ExecutionResult {
     pub step_timing: Option<crate::verify_cost::StepTiming>,
 }
 
+/// Why no path serves an `all` head.
+pub const UNSERVED_ALL_ROWS: &str =
+    "every logit row (echo), which needs each request's last-row slice";
+
+/// The row kinds Mach stages a `logit_rows` input for. `all` is no member:
+/// its head returns every row, which no path serves, so the conversion
+/// refuses it where the plan is built and the staging path cannot meet it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StagedRows {
+    Last,
+    Verify,
+}
+
+impl TryFrom<LogitRows> for StagedRows {
+    type Error = &'static str;
+
+    fn try_from(kind: LogitRows) -> Result<Self, Self::Error> {
+        match kind {
+            LogitRows::Last => Ok(Self::Last),
+            LogitRows::Verify => Ok(Self::Verify),
+            LogitRows::All => Err(UNSERVED_ALL_ROWS),
+        }
+    }
+}
+
+/// The forward's `logit_rows` input, kept across steps. While every request
+/// feeds one row, the rows depend only on the batch size and the replica
+/// splits, so a decode step that keeps both reuses the last step's rows.
+#[derive(Debug, Default)]
+pub struct LogitRowsBuffer {
+    rows: Vec<i32>,
+    /// Whether `rows` holds one row per request for `batch_size` requests
+    /// split at `splits`.
+    one_row: bool,
+    batch_size: usize,
+    splits: SmallVec<[usize; 3]>,
+}
+
+impl LogitRowsBuffer {
+    /// An empty buffer that holds `rows` indices without reallocating.
+    #[must_use]
+    pub fn with_capacity(rows: usize) -> Self {
+        Self {
+            rows: Vec::with_capacity(rows),
+            ..Self::default()
+        }
+    }
+
+    /// `batch`'s rows for `kind`, as [`ReadyBatch::logit_rows_into`] builds
+    /// them, rebuilt only when they can differ from the last step's.
+    pub fn fill(&mut self, batch: &ReadyBatch, kind: StagedRows, count: usize) -> &[i32] {
+        let one_row = (kind == StagedRows::Last || count == 1) && batch.one_row_per_request();
+        let unchanged = one_row
+            && self.one_row
+            && self.batch_size == batch.batch_size()
+            && self.splits == batch.data_parallel_splits;
+        if !unchanged {
+            batch.logit_rows_into(kind, count, &mut self.rows);
+            self.one_row = one_row;
+            self.batch_size = batch.batch_size();
+            self.splits.clear();
+            self.splits.extend_from_slice(&batch.data_parallel_splits);
+        }
+        &self.rows
+    }
+
+    /// The indices the buffer holds without reallocating.
+    #[cfg(any(test, feature = "test-util"))]
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.rows.capacity()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use smallvec::smallvec;
@@ -1199,16 +1351,13 @@ mod tests {
     use super::*;
     use crate::request::RequestId;
 
-    #[test]
-    fn a_batch_scores_labels_only_when_a_row_carries_a_handle() {
-        let mut batch = ReadyBatch::default();
-        batch.sequences.push(SequenceInfo::default());
-        assert!(!batch.has_label_scoring());
-        batch.sequences.push(SequenceInfo {
-            label_scoring: Some(Arc::new(LabelScoring::new(vec![1]))),
-            ..SequenceInfo::default()
-        });
-        assert!(batch.has_label_scoring());
+    impl ReadyBatch {
+        /// [`Self::logit_rows_into`] in a fresh buffer.
+        fn logit_rows(&self, kind: StagedRows, count: usize) -> Vec<i32> {
+            let mut rows = Vec::new();
+            self.logit_rows_into(kind, count, &mut rows);
+            rows
+        }
     }
 
     /// `ReadyBatch` is moved by value through every construct and a debug
@@ -1217,7 +1366,7 @@ mod tests {
     #[test]
     fn ready_batch_stays_small_enough_to_move_by_value() {
         let size = std::mem::size_of::<ReadyBatch>();
-        assert!(size <= 32 * 1024, "ReadyBatch is {size} bytes");
+        assert!(size <= 33 * 1024, "ReadyBatch is {size} bytes");
     }
 
     #[test]
@@ -1608,6 +1757,92 @@ mod tests {
         assert_eq!(
             b.decoder_position_ids,
             vec![10, 11, 12, 7, 10, 11, 12, 7, 10, 11, 12, 7],
+        );
+    }
+
+    /// LAST and VERIFY rows (a short request repeats its own last row), one
+    /// padded frame per replica in the frame's local row space.
+    #[test]
+    fn logit_rows_match_the_host_builders_rows() {
+        let batch = |lens: &[usize], offsets: &[u32], splits: &[usize]| {
+            let mut b = ReadyBatch::default();
+            for (id, len) in lens.iter().enumerate() {
+                b.sequences.push(seq_with(id as u64 + 1, *len, 0, true));
+            }
+            b.row_offsets = offsets.iter().copied().collect();
+            b.data_parallel_splits = splits.iter().copied().collect();
+            b
+        };
+        let b = batch(&[1, 2, 1], &[0, 1, 3, 4], &[0, 1, 3]);
+        assert_eq!(b.logit_rows(StagedRows::Last, 1), [0, 0, 1, 2]);
+        let mut b = batch(&[2, 3, 1], &[0, 2, 5, 6], &[0, 1, 3]);
+        assert_eq!(b.logit_rows(StagedRows::Last, 1), [1, 1, 2, 3]);
+        assert_eq!(
+            b.logit_rows(StagedRows::Verify, 2),
+            [0, 1, 1, 1, 1, 2, 3, 3]
+        );
+        b.data_parallel_splits.clear();
+        assert_eq!(b.logit_rows(StagedRows::Last, 1), [1, 4, 5]);
+        assert_eq!(b.logit_rows(StagedRows::Verify, 2), [0, 1, 3, 4, 5, 5]);
+        assert_eq!(
+            b.logit_rows(StagedRows::Verify, 3),
+            [1, 0, 1, 2, 3, 4, 5, 5, 5]
+        );
+        // A later short request repeats its own last row, not the previous
+        // request's.
+        let b = batch(&[3, 1], &[0, 3, 4], &[]);
+        assert_eq!(b.logit_rows(StagedRows::Verify, 2), [1, 2, 3, 3]);
+    }
+
+    /// An empty replica's frame pads with `-1` placeholders, which the graph
+    /// drops before it gathers.
+    #[test]
+    fn logit_rows_pad_an_empty_replica_frame_with_placeholders() {
+        let mut b = ReadyBatch::default();
+        b.sequences.push(seq_with(1, 2, 0, true));
+        b.row_offsets = smallvec![0, 2];
+        b.data_parallel_splits = smallvec![0, 0, 1];
+        assert_eq!(b.logit_rows(StagedRows::Last, 1), [-1, 1]);
+        assert_eq!(b.logit_rows(StagedRows::Verify, 2), [-1, -1, 0, 1]);
+    }
+
+    /// While every request feeds one row, a step with the last step's batch
+    /// size and splits reuses its rows; any other step rebuilds them.
+    #[test]
+    fn the_row_buffer_rebuilds_only_rows_a_step_can_change() {
+        let batch = |lens: &[u32], splits: &[usize]| {
+            let mut b = ReadyBatch::default();
+            b.row_offsets.push(0);
+            for (id, len) in lens.iter().enumerate() {
+                b.sequences
+                    .push(seq_with(id as u64 + 1, *len as usize, 0, false));
+                b.row_offsets.push(b.row_offsets[id] + len);
+            }
+            b.data_parallel_splits = splits.iter().copied().collect();
+            b
+        };
+        let mut buffer = LogitRowsBuffer::default();
+        let decode = batch(&[1, 1, 1], &[0, 1, 3]);
+        assert_eq!(buffer.fill(&decode, StagedRows::Last, 1), [0, 0, 0, 1]);
+        buffer.rows[0] = 9;
+        assert_eq!(buffer.fill(&decode, StagedRows::Last, 1), [9, 0, 0, 1]);
+        assert_eq!(
+            buffer.fill(&decode, StagedRows::Verify, 2),
+            [0, 0, 0, 0, 0, 0, 1, 1]
+        );
+        let moved = batch(&[1, 1, 1], &[0, 2, 3]);
+        assert_eq!(buffer.fill(&moved, StagedRows::Last, 1), [0, 1, 0, 0]);
+        assert_eq!(
+            buffer.fill(&batch(&[1, 1], &[]), StagedRows::Last, 1),
+            [0, 1]
+        );
+        assert_eq!(
+            buffer.fill(&batch(&[2, 1], &[]), StagedRows::Last, 1),
+            [1, 2]
+        );
+        assert_eq!(
+            buffer.fill(&batch(&[1, 1], &[]), StagedRows::Last, 1),
+            [0, 1]
         );
     }
 

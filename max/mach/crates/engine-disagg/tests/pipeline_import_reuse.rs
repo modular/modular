@@ -349,7 +349,17 @@ impl Pipeline {
         self.transport.reads.lock().unwrap().clear();
         let reused = self
             .kv
-            .start_import(rid, &to_u32(prompt), &[], n as u32, 0, reuse, &[], &[])
+            .start_import(
+                rid,
+                &to_u32(prompt),
+                &[],
+                n as u32,
+                0,
+                reuse,
+                &[],
+                &[],
+                None,
+            )
             .expect("the import starts");
         (reused, self.transport.reads.lock().unwrap().clone())
     }

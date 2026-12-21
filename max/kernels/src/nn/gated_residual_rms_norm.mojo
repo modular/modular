@@ -37,7 +37,6 @@ of `Kernels/moka/kernels/moka_norm/gated_split_plan.mojo`.
 """
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
-from std.collections.optional import OptionalReg
 from std.math import ceildiv, fma, max, rsqrt, sqrt
 from std.memory import MutOpaquePointer, bitcast
 from std.sys import inlined_assembly
@@ -103,8 +102,8 @@ comptime POISONS = 5
 1 swaps alpha and beta, 2 skips the branch scale, 3 drops the norm weight's
 offset, 4 normalizes the stream by the branch's sum, 5 skips the last row."""
 
-comptime In[T: DType] = Pointer[Scalar[T], ImmUntrackedOrigin]
-comptime Out[T: DType] = Pointer[Scalar[T], MutUntrackedOrigin]
+comptime In[T: DType] = Pointer[Scalar[T], ImmUnsafeUntrackedOrigin]
+comptime Out[T: DType] = Pointer[Scalar[T], MutUnsafeUntrackedOrigin]
 comptime Piece = SIMD[DType.bfloat16, VEC]
 comptime Wide = SIMD[DType.float32, VEC]
 
@@ -498,7 +497,7 @@ def _gated_residual_split[scale: Bool](a: GatedResidualArgs):
     @__address_space(.shared)
     var bars_storage = Array[SharedMemBarrier, 4](uninitialized=True)
     var bars = bars_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     @__address_space(.shared)
     var mail1_storage = Array[Float32, WIDE_WARPS](uninitialized=True)
@@ -585,6 +584,6 @@ def gated_residual_rms_norm_split[
         a,
         grid_dim=rows * SPLIT,
         block_dim=SPLIT_THREADS,
-        cluster_dim=OptionalReg(Dim(SPLIT, 1, 1)),
+        cluster_dim=Optional(Dim(SPLIT, 1, 1)),
         attributes=pdl_launch_attributes(PDLLevel.ON),
     )

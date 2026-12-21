@@ -33,11 +33,15 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
     spec_decode_cache_slack,
 )
+from max.nn.outputs import TapSpec
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
 from max.pipelines.lib.data_parallel import check_data_parallel_experts
-from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
+from max.pipelines.lib.interfaces.arch_config import (
+    ModelOutputConfig,
+    TapLayers,
+)
 from max.pipelines.lib.pipeline_parallel import (
     PartitionSpec,
     PipelineStage,
@@ -417,6 +421,7 @@ class DeepseekV3_2Config(DeepseekV3Config, ExpertParallelDeploymentConfig):
     """Configuration for DeepseekV3.2 models (ModuleV3)."""
 
     takes_batch_context_lengths: ClassVar[bool] = True
+    tap_layers: ClassVar[TapLayers] = TapLayers.FINAL
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "float8_e4m3fn"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {"float8_e4m3fn"}
@@ -503,6 +508,9 @@ class DeepseekV3_2Config(DeepseekV3Config, ExpertParallelDeploymentConfig):
     """Whether the last of several pipeline stages also builds the token
     embedding: its fused graph runs the NextN layer, which embeds each
     position's successor token."""
+
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the deployment declared, in output order."""
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -692,13 +700,13 @@ class DeepseekV3_2Config(DeepseekV3Config, ExpertParallelDeploymentConfig):
     ) -> Self:
         """Returns the config completed with the checkpoint's quantization.
 
-        The decoder returns only the last token's logits, whatever
-        ``outputs`` asks for.
+        It records the deployment's declared taps and the rows its head
+        projects.
 
         Raises:
             KeyError: If a ``noaux_tc`` router has no correction bias.
         """
-        del outputs
+        taps = outputs.taps
         quant_config = None
         if self.dtype in (
             DType.float8_e4m3fn,
@@ -725,6 +733,8 @@ class DeepseekV3_2Config(DeepseekV3Config, ExpertParallelDeploymentConfig):
             self,
             quant_config=quant_config,
             correction_bias_dtype=correction_bias_dtype,
+            logit_row_kind=outputs.logit_row_kind,
+            taps=taps,
         )
 
     def expert_parallel_config(self, runtime: ModuleRuntime) -> EPConfig:

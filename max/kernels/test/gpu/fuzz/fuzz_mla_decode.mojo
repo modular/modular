@@ -405,7 +405,7 @@ def run_one_case(
         MutAnyOrigin,
         ImmOrigin(origin_of(cache_lengths_device)),
         ImmOrigin(origin_of(lookup_table_device)),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
     ]
     comptime BlocksLayout = Collection.blocks_tt_layout
     var blocks_shape = Coord[*BlocksLayout.shape_types]()
@@ -737,7 +737,7 @@ def run_schedule_case(
         MutAnyOrigin,
         ImmOrigin(origin_of(cache_lengths_device)),
         ImmOrigin(origin_of(lookup_table_device)),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
     ]
     comptime BlocksLayout = Collection.blocks_tt_layout
     var blocks_shape = Coord[*BlocksLayout.shape_types]()

@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import numpy as np
 import numpy.typing as npt
-from max.driver import CPU, Buffer
+from max import functional as F
+from max.driver import Buffer
 from max.dtype import DType
 from max.engine import InferenceSession, Model
 from max.graph import (
@@ -34,17 +35,14 @@ from max.pipelines.speculative.block_driver import (
     BlockBatch,
     BlockDriver,
     DraftSampler,
+    batch_verify_width_scalar,
 )
-from max.pipelines.speculative.driver import gather_verify_prefix
-from max.pipelines.speculative.ragged_token_merger import (
-    RaggedTokenMerger,
-    shape_to_scalar,
-)
+from max.pipelines.speculative.draft_prefix import verify_rows
+from max.pipelines.speculative.ragged_token_merger import RaggedTokenMerger
 from max.pipelines.speculative.spec_input_types import SpecDecodeInputTypeSpec
 from max.pipelines.speculative.spec_target import Verified
 from max.tensor import Tensor
 from max.tensor.realization_context import ensure_context
-from max.tensor.sharding import DeviceMesh
 from spec_step_stubs import outputs_to_numpy, stub_kv_leaf
 
 VOCAB = 64
@@ -104,8 +102,8 @@ class _PerRowProposer:
     ) -> TensorValue:
         self.accepted = accepted
         self.host_offsets = batch.host_merged_offsets
-        self.verify_width = shape_to_scalar(
-            batch.verify_width, DeviceRef.CPU()
+        self.verify_width = batch_verify_width_scalar(
+            batch, DeviceRef.CPU()
         ).broadcast_to([1])
         self.merged_counts = batch.verify_lengths
         self.prompt_chunk = batch.prompt_chunk
@@ -128,7 +126,6 @@ def _per_row_driver(
     reads the batch field the driver rebinds.
     """
     cpu = DeviceRef.CPU()
-    mesh = DeviceMesh((CPU(),), (1,), ("tp",))
 
     def verify(batch: BlockBatch) -> Verified[None]:
         logits = batch.extra["logits"]
@@ -138,15 +135,16 @@ def _per_row_driver(
         # The adapter's own gather: K + 1 slots per row off the merged
         # window, whatever the staged scalar says.
         with ensure_context():
-            rows, _ = gather_verify_prefix(
-                Tensor.from_graph_value(logits),
+            rows = verify_rows(
                 Tensor.from_graph_value(batch.merged_offsets),
-                Tensor.from_graph_value(batch.verify_lengths),
                 Tensor.from_graph_value(batch.return_n_logits),
-                mesh,
+                lengths=Tensor.from_graph_value(batch.verify_lengths),
                 live_ends=Tensor.from_graph_value(batch.merged_live_ends),
             )
-        gathered = rows.local_shards[0].graph_values[0]
+            gathered_rows = F.gather(
+                Tensor.from_graph_value(logits), rows, axis=0
+            )
+        gathered = gathered_rows.graph_values[0]
         assert isinstance(gathered, TensorValue)
         return Verified(logits=gathered, hidden=None)
 

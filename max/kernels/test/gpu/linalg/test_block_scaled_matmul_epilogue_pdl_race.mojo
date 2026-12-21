@@ -61,11 +61,11 @@ comptime sf_type = MXFP8_SF_DTYPE
 
 
 def late_producer(
-    src: MutPointer[Scalar[bf16], MutUntrackedOrigin],
-    dst: MutPointer[Scalar[bf16], MutUntrackedOrigin],
+    src: MutPointer[Scalar[bf16], MutUnsafeUntrackedOrigin],
+    dst: MutPointer[Scalar[bf16], MutUnsafeUntrackedOrigin],
     length: Int32,
-    gate_src: MutPointer[Scalar[bf16], MutUntrackedOrigin],
-    gate_dst: MutPointer[Scalar[bf16], MutUntrackedOrigin],
+    gate_src: MutPointer[Scalar[bf16], MutUnsafeUntrackedOrigin],
+    gate_dst: MutPointer[Scalar[bf16], MutUnsafeUntrackedOrigin],
     delay_us: Int32,
 ):
     """Releases the dependent grid at entry, then writes `dst` and the gate late.

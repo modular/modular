@@ -391,15 +391,15 @@ comptime if conforms_to(Ext, SupportsHostPointerV1):
 ```
 
 A capability can be split across several groups, so that a plugin can export
-only the parts it supports. Completion flags (`M_driver_flag.h`) are an
-example. The `completion_flag` group creates, signals, and waits on a flag,
-`completion_flag_reset` adds an in-place reset, and `completion_flag_address`
-adds the flag's device address (CUDA and HIP only). A wait takes its condition
-at run time, and the plugin rejects any condition it doesn't support. To catch
-an unsupported condition at compile time instead, assert it against the
-extension set's `FlagConditions`. In this example, `flag` was created with the
-group's `create` method, and `stream` is a `Stream` on the same device, so
-`wait_flag` uses the flag group from that device's plugin:
+only the parts it supports. Completion flags (`M_driver_flag.h`) are an example.
+The `completion_flag` group creates a flag, signals it from the host or a queue,
+and waits on it. `completion_flag_reset` adds an in-place reset, and
+`completion_flag_address` adds the flag's device address (CUDA and HIP only). A
+wait takes its condition at run time, and the plugin rejects any condition it
+doesn't support. To catch an unsupported condition at compile time instead,
+assert it against the extension set's `FlagConditions`. In this example, `flag`
+was created with the group's `create` method, and `stream` is a `Stream` on the
+same device, so `wait_flag` uses the flag group from that device's plugin:
 
 ```mojo
 comptime Ext = type_of(device.extensions())

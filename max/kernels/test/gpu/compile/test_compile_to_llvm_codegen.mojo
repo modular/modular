@@ -33,7 +33,8 @@ def test_array_offset():
     # CHECK: getelementptr inbounds [4 x i8], ptr addrspace(3) %1, i{{[0-9]+}} %{{.*}}
     print(
         _compile_code[
-            kernel[MutUntrackedOrigin, ImmUntrackedOrigin], emission_kind="llvm"
+            kernel[MutUnsafeUntrackedOrigin, ImmUnsafeUntrackedOrigin],
+            emission_kind=.llvm,
         ]()
     )
 
@@ -50,8 +51,8 @@ def test_case_thread_id_nvidia():
     # CHECK-COUNT-1: call i32 @llvm.nvvm.read.ptx.sreg.tid.x()
     print(
         _compile_code[
-            kernel[MutUntrackedOrigin],
-            emission_kind="llvm",
+            kernel[MutUnsafeUntrackedOrigin],
+            emission_kind=.llvm,
             target=get_gpu_target["sm_80"](),
         ]()
     )
@@ -69,8 +70,8 @@ def test_case_thread_id_mi355x():
     # CHECK-COUNT-1: call i32 @llvm.amdgcn.workitem.id.x()
     print(
         _compile_code[
-            kernel[MutUntrackedOrigin],
-            emission_kind="llvm",
+            kernel[MutUnsafeUntrackedOrigin],
+            emission_kind=.llvm,
             target=get_gpu_target["mi355x"](),
         ]()
     )
@@ -96,7 +97,9 @@ def test_dynamic_shared_mem():
         ]()
         output[] = dynamic_sram_ptr_1[0] + dynamic_sram_ptr_2[1]
 
-    print(_compile_code[kernel[MutUntrackedOrigin], emission_kind="llvm"]())
+    print(
+        _compile_code[kernel[MutUnsafeUntrackedOrigin], emission_kind=.llvm]()
+    )
 
 
 def main():

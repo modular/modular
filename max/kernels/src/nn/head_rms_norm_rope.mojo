@@ -50,8 +50,8 @@ comptime POISONS = 4
 1 drops Q's scale, 2 stores K one position late, 3 ropes with the lane's own
 half for its partner, 4 skips the last token."""
 
-comptime In[T: DType] = Pointer[Scalar[T], ImmUntrackedOrigin]
-comptime Out[T: DType] = Pointer[Scalar[T], MutUntrackedOrigin]
+comptime In[T: DType] = Pointer[Scalar[T], ImmUnsafeUntrackedOrigin]
+comptime Out[T: DType] = Pointer[Scalar[T], MutUnsafeUntrackedOrigin]
 comptime Piece = SIMD[DType.bfloat16, VEC]
 
 

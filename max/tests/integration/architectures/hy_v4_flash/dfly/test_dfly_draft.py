@@ -35,7 +35,7 @@ from max.graph.type import Shape
 from max.graph.weights import WeightData, Weights
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
 from max.nn.legacy.graph_groups import StaticBuffers
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures import register_all_models
 from max.pipelines.architectures.hy_v4_flash import dfly_spec_adapters
 from max.pipelines.architectures.hy_v4_flash.dfly import (
@@ -158,8 +158,8 @@ def _load_context(
         memory_plan=MemoryPlan(
             planned_max_batch_size=1, footprint=0, planned_max_length=None
         ),
-        return_logits=ReturnLogits.LAST_TOKEN,
-        return_hidden_states=ReturnHiddenStates.NONE,
+        logit_row_kind=LogitRows.LAST,
+        taps=(),
         kv_params=MultiKVCacheParams.from_params({DSA_LATENT: _target_leaf()}),
     )
 
@@ -204,8 +204,11 @@ def test_the_target_pairs_with_the_drafter_its_checkpoint_ships() -> None:
     registration = draft.draft
     assert registration is not None
     reads = registration.target_hidden_states(_speculative(None), _config())
-    assert reads.mode == ReturnHiddenStates.SELECTED_LAYERS
-    assert reads.layer_ids == _config().target_index_layers
+    assert reads.tap == TapSpec(
+        _config().target_index_layers,
+        rows=LogitRows.ALL,
+        per_device=True,
+    )
 
 
 def test_configure_narrows_the_published_block_to_the_served_width() -> None:

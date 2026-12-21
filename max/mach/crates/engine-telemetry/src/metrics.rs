@@ -108,6 +108,8 @@ macro_rules! instruments {
         }
 
         impl $name {
+            const NAMES: &'static [&'static str] = &[$($metric),*];
+
             fn new(meter: &Meter) -> Self {
                 Self {
                     $($field: meter
@@ -229,6 +231,29 @@ impl Metrics {
             phase: phase_export.map(|export| PhaseMetrics::new(&meter, export, phases)),
         }
     }
+}
+
+/// Whether an instrument of [`Metrics`] is named `name`, with every `.` read as
+/// `_`. The phase timers are not counted.
+pub(crate) fn declares(name: &str) -> bool {
+    let name = name.replace('.', "_");
+    [
+        RequestMetrics::NAMES,
+        SchedulerMetrics::NAMES,
+        BatchMetrics::NAMES,
+        CacheMetrics::NAMES,
+        SpecDecodeMetrics::NAMES,
+        GrammarMetrics::NAMES,
+        GraphCaptureMetrics::NAMES,
+        VisionMetrics::NAMES,
+        MediaMetrics::NAMES,
+        DkvConnectorMetrics::NAMES,
+        DkvTierMetrics::NAMES,
+        DisaggMetrics::NAMES,
+    ]
+    .concat()
+    .iter()
+    .any(|declared| declared.replace('.', "_") == name)
 }
 
 /// First log2-microsecond bucket of the two `slow_calls` thresholds: bucket `i`
@@ -483,7 +508,8 @@ instruments! {
              `over_budget_after_lookup` (once the arrival-time lookup \
              priced it, before any compute), `queue_overflow` \
              (accepted, then refused when the waiting list overflowed), \
-             `never_fits` (more pages than the pool holds).",
+             `never_fits` (more pages than the pool holds), \
+             `grow_shortfall` (a seated request ran out of pages).",
         pipeline_predicted_load_delay_ms: f64_histogram("max.pipeline.predicted_load_delay",
             unit: "ms", bounds: latency_ms_boundaries())
             "A pipeline request's predicted load delay as it reaches \
@@ -594,7 +620,7 @@ instruments! {
         import_tokens: u64_counter("max.disagg.import_tokens", unit: "tokens")
             "Prompt tokens transferred on landed imports.",
         import_reused_tokens: u64_counter("max.disagg.import_reused_tokens", unit: "tokens")
-            "Prompt tokens reused from decoder-resident KV on landed imports.",
+            "Prompt tokens of landed imports not read from the exporter: held on the decoder, copied from a peer or loaded from its host/disk tier.",
         import_reuse_decisions: u64_counter("max.disagg.import_reuse_decision")
             "Started imports by prefix-reuse decision.",
         import_refusals: u64_counter("max.disagg.import_refusals")
@@ -1992,6 +2018,8 @@ labels! {
         QueueOverflow = "queue_overflow",
         /// Its worst case needs more pages than the pool holds.
         NeverFits = "never_fits",
+        /// A seated request could not grow within its reservation.
+        GrowShortfall = "grow_shortfall",
         /// At submission, before a response stream exists: the work already
         /// ahead put it past the load-delay budget.
         OverBudget = "over_budget",
@@ -2831,6 +2859,8 @@ labels! {
         /// Bring-up ran before the unified KV pool was sized, so there was no cache
         /// to attach the tier to.
         NoUnifiedCache = "no-unified-cache",
+        /// A pipeline stage of several devices, which does not load from dKV.
+        StageDevices = "stage-devices",
     }
 }
 

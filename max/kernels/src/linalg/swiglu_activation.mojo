@@ -14,10 +14,19 @@
 
 Kernels that fuse a gated activation take it as a comptime thin function, so
 each activation compiles to its own specialization. `get_swiglu_activation`
-builds one from a name and its f32 scalar constants.
+builds one from a name and its f32 scalar constants. `fused_silu_kernel`
+applies an activation to a `[gate | up]` input whose token count is only known
+on device.
 """
 
 from std.math import clamp, exp, recip, tanh
+from std.sys.info import simd_width_of
+from std.utils.index import StaticTuple
+from std.utils.numerics import get_accum_type
+
+from layout import TensorLayout, TileTensor
+from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, thread_idx
+from max.gpu.primitives.grid_controls import PDL
 
 
 comptime swiglu_activation_type = def(Float32, Float32) thin -> Float32
@@ -243,3 +252,121 @@ def apply_swiglu_activation[
             gate[i].cast[.float32](), up[i].cast[.float32]()
         ).cast[dtype]()
     return out
+
+
+@__llvm_metadata(
+    MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(num_threads))
+)
+@__name(t"ep_fused_silu_{input_dtype}_{output_dtype}")
+def fused_silu_kernel[
+    output_dtype: DType,
+    input_dtype: DType,
+    output_layout: TensorLayout,
+    input_layout: TensorLayout,
+    row_offsets_layout: TensorLayout,
+    num_threads: Int,
+    num_sms: Int,
+    activation: swiglu_activation_type = swiglu[0.0],
+    interleaved: Bool = False,
+](
+    output_tensor: TileTensor[
+        output_dtype, output_layout, MutUnsafeUntrackedOrigin
+    ],
+    input_tensor: TileTensor[
+        input_dtype, input_layout, ImmUnsafeUntrackedOrigin
+    ],
+    row_offsets: TileTensor[
+        .uint32, row_offsets_layout, ImmUnsafeUntrackedOrigin
+    ],
+):
+    """Performs the gated activation for all MLPs in an MoE FFN or EP module.
+
+    Reads the dynamic token count from the tail of `row_offsets` so it can run
+    when the number of active tokens is only known on device (for example after
+    EP dispatch).
+
+    Parameters:
+        output_dtype: Element type of the `output_tensor` (e.g.
+            `.bfloat16`).
+        input_dtype: Element type of the `input_tensor`; its accumulation type
+            must be floating-point.
+        output_layout: Layout of the `output_tensor` `TileTensor`.
+        input_layout: Layout of the `input_tensor` `TileTensor`.
+        row_offsets_layout: Layout of the 1D `row_offsets` `TileTensor`.
+        num_threads: Number of threads per block; sets the
+            `MAX_THREADS_PER_BLOCK` launch metadata.
+        num_sms: Number of streaming multiprocessors (SMs) used to scatter
+            processing across thread blocks.
+        activation: Gated activation applied to each `(gate, up)` pair,
+            selected at compile time (defaults to `swiglu`).
+        interleaved: Whether each `input_tensor` row is laid out as
+            `[gate_0, up_0, gate_1, up_1, ...]` instead of `[gate | up]`
+            (defaults to False).
+
+    Args:
+        output_tensor: The output tensor to store the result.
+        input_tensor: The input tensor to perform the gated activation on.
+        row_offsets: The row offsets whose last entry gives the active token
+            count.
+    """
+    comptime accum_dtype = get_accum_type[input_dtype]()
+    comptime assert (
+        accum_dtype.is_floating_point()
+    ), "accum_dtype must be floating point"
+    comptime assert (
+        output_tensor.flat_rank >= 2
+    ), "output_tensor must be at least 2D"
+    comptime assert (
+        input_tensor.flat_rank >= 2
+    ), "input_tensor must be at least 2D"
+    comptime assert row_offsets.flat_rank == 1, "row_offsets must be 1D"
+    comptime input_dim = input_tensor.static_shape[1]
+    comptime output_dim = output_tensor.static_shape[1]
+    comptime simd_width = simd_width_of[input_dtype]()
+
+    # This should also make sure the input and output tensors has static shape.
+    comptime assert (
+        input_dim == output_dim * 2
+    ), "Input dimension must be twice the output dimension."
+    comptime assert (
+        output_dim % simd_width == 0
+    ), "Output dimension must be divisible by the SIMD width."
+
+    var tid = thread_idx.x
+    var bid = block_idx.x
+    var gid = tid + bid * num_threads
+
+    with PDL():
+        var num_tokens = row_offsets[row_offsets.static_shape[0] - 1]
+        var num_elem = num_tokens * UInt32(output_dim)
+
+        for i in range(
+            gid,
+            Int(num_elem // UInt32(simd_width)),
+            num_threads * num_sms,
+        ):
+            var m, k = divmod((i * simd_width), output_dim)
+
+            var gate_proj: SIMD[accum_dtype, simd_width]
+            var up_proj: SIMD[accum_dtype, simd_width]
+            comptime if interleaved:
+                var gate_up = (
+                    input_tensor.load[width=2 * simd_width]((m, 2 * k))
+                    .cast[accum_dtype]()
+                    .deinterleave()
+                )
+                gate_proj = rebind[SIMD[accum_dtype, simd_width]](gate_up[0])
+                up_proj = rebind[SIMD[accum_dtype, simd_width]](gate_up[1])
+            else:
+                gate_proj = input_tensor.load[width=simd_width]((m, k)).cast[
+                    accum_dtype
+                ]()
+                up_proj = input_tensor.load[width=simd_width](
+                    (m, k + output_dim)
+                ).cast[accum_dtype]()
+
+            var output_val = apply_swiglu_activation[activation](
+                gate_proj, up_proj
+            )
+
+            output_tensor.store((m, k), output_val.cast[output_dtype]())

@@ -51,6 +51,15 @@ class YarnScalingParams:
 
 
 @dataclass
+class ProportionalScalingParams:
+    """Scaling parameters for proportional RoPE frequency scaling."""
+
+    partial_rotary_factor: float
+    """The fraction of ``head_dim`` that is rotated. If less than 1.0, only
+    the first fraction of ``head_dim`` receives inverse frequencies."""
+
+
+@dataclass
 class DeepseekYarnRopeScalingParams:
     """Scaling parameters for Deepseek's YaRN-based RoPE frequency interpolation."""
 

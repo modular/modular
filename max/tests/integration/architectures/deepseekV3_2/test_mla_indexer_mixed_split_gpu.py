@@ -71,14 +71,17 @@ from max.pipelines.kv_cache.paged_kv_cache._mixed_step_split import (
     mixed_step_decode_width,
     mixed_step_split_record,
 )
-from test_common.graph_utils import is_b100_b200
+from test_common.graph_utils import is_b100_b200, is_gfx950
 from test_common.simple_kv_cache import (
     block_ids_for_batch,
     paged_kv_cache_inputs,
 )
 from torch.utils.dlpack import from_dlpack
 
-NUM_HEADS = 8
+# The gfx950 tensor-core scorer, the only one that pools keys there, needs a
+# multiple of 32 heads; the SM100 tensor-core scorer takes 8.
+SM100_NUM_HEADS = 8
+GFX950_NUM_HEADS = 32
 INDEX_HEAD_DIM = 128
 KV_LORA_RANK = 512
 QK_ROPE_HEAD_DIM = 64
@@ -149,6 +152,8 @@ class Arm:
     writes_logical: bool = True
     kpool: int = 1
     """Tokens a key row pools; above 1 the op selects pools."""
+    sm100_only: bool = False
+    """Whether the arm's op or MLA cache layout exists on SM100 only."""
 
     @property
     def writes_physical(self) -> bool:
@@ -164,12 +169,17 @@ class Arm:
 PAGED = Arm("paged", None)
 ARMS: tuple[Arm, ...] = (
     Arm("remap", DType.float8_e4m3fn),
-    Arm("remap_nvfp4", DType.uint8),
+    Arm("remap_nvfp4", DType.uint8, sm100_only=True),
     Arm("physical", DType.float8_e4m3fn, writes_logical=False),
     PAGED,
     # GLM-5.3-Flash's pooled indexer, whose rows each pool KPOOL tokens.
     Arm("paged_pooled", None, kpool=KPOOL),
 )
+
+
+def _num_heads() -> int:
+    """Returns the indexer's head count for the target under test."""
+    return GFX950_NUM_HEADS if is_gfx950() else SM100_NUM_HEADS
 
 
 def _indexer_params() -> MLAKVCacheParams:
@@ -180,7 +190,7 @@ def _indexer_params() -> MLAKVCacheParams:
         num_layers=1,
         page_size=PAGE_SIZE,
         devices=[DeviceRef.GPU()],
-        num_q_heads=NUM_HEADS,
+        num_q_heads=_num_heads(),
         kvcache_quant_config=KVCacheQuantizationConfig(
             scale_dtype=DType.float32,
             quantization_granularity=INDEX_HEAD_DIM,
@@ -198,7 +208,7 @@ def _mla_params(arm: Arm) -> MLAKVCacheParams:
         num_layers=1,
         page_size=PAGE_SIZE,
         devices=[DeviceRef.GPU()],
-        num_q_heads=NUM_HEADS,
+        num_q_heads=_num_heads(),
         kvcache_quant_config=KVCacheQuantizationConfig(
             scale_dtype=DType.float8_e4m3fn,
             quantization_granularity=16,
@@ -221,10 +231,10 @@ def _graph(arm: Arm) -> Graph:
     input_types = [
         TensorType(
             DType.float8_e4m3fn,
-            ["total_q", NUM_HEADS, INDEX_HEAD_DIM],
+            ["total_q", _num_heads(), INDEX_HEAD_DIM],
             gpu,
         ),
-        TensorType(DType.float32, ["total_q", NUM_HEADS], gpu),
+        TensorType(DType.float32, ["total_q", _num_heads()], gpu),
         TensorType(DType.uint32, ["rows_p1"], gpu),
         *indexer_leaves,
         *mla_leaves,
@@ -291,10 +301,10 @@ def _own_group_graph() -> Graph:
     input_types = [
         TensorType(
             DType.float8_e4m3fn,
-            ["total_q", NUM_HEADS, INDEX_HEAD_DIM],
+            ["total_q", _num_heads(), INDEX_HEAD_DIM],
             gpu,
         ),
-        TensorType(DType.float32, ["total_q", NUM_HEADS], gpu),
+        TensorType(DType.float32, ["total_q", _num_heads()], gpu),
         TensorType(DType.uint32, ["rows_p1"], gpu),
         *indexer_leaves,
     ]
@@ -345,7 +355,7 @@ def _row_keys(row: RowKind) -> torch.Tensor:
 def _row_queries(row: RowKind) -> torch.Tensor:
     """Returns a row's queries, one unit vector at the first head."""
     q = torch.zeros(
-        (POOL[row].tokens, NUM_HEADS, INDEX_HEAD_DIM),
+        (POOL[row].tokens, _num_heads(), INDEX_HEAD_DIM),
         dtype=torch.float8_e4m3fn,
     )
     q[:, 0, 0] = 1.0
@@ -354,7 +364,7 @@ def _row_queries(row: RowKind) -> torch.Tensor:
 
 def _row_query_scales(row: RowKind) -> torch.Tensor:
     """Returns a row's per-head query scales."""
-    return torch.ones((POOL[row].tokens, NUM_HEADS), dtype=torch.float32)
+    return torch.ones((POOL[row].tokens, _num_heads()), dtype=torch.float32)
 
 
 def _index_pool(
@@ -642,10 +652,14 @@ def models() -> dict[str, Model]:
     The CPU record action covers the graphs compiled before a test first
     touches the device, so every graph loads here.
     """
-    if not is_b100_b200():
-        pytest.skip("the MLA indexer graphs run on NVIDIA SM100 only")
+    if not (is_b100_b200() or is_gfx950()):
+        pytest.skip("the MLA indexer graphs run on SM100 and gfx950 only")
     session = InferenceSession(devices=[Accelerator()])
-    loaded = {arm.name: session.load(_graph(arm)) for arm in ARMS}
+    loaded = {
+        arm.name: session.load(_graph(arm))
+        for arm in ARMS
+        if is_b100_b200() or not arm.sm100_only
+    }
     loaded[OWN_GROUP] = session.load(_own_group_graph())
     return loaded
 
@@ -653,6 +667,8 @@ def models() -> dict[str, Model]:
 @pytest.fixture(scope="module", params=ARMS, ids=[arm.name for arm in ARMS])
 def step(models: dict[str, Model], request: pytest.FixtureRequest) -> Step:
     """Builds one arm's shared page pool and queries."""
+    if request.param.name not in models:
+        pytest.skip(f"the {request.param.name} arm is SM100 only")
     return _step(request.param)
 
 

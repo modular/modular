@@ -78,6 +78,7 @@ pub fn spec_from_json(json: &str) -> Result<FormatSpec, SpecJsonError> {
         .terminators(doc.terminators.into_iter().map(Into::into).collect())
         .json_whitespace(doc.json_whitespace.into())
         .parses_calls_without_tools(doc.parses_calls_without_tools)
+        .parses_section_opener_without_namespace(doc.parses_section_opener_without_namespace)
         .json_key_order(doc.json_key_order.into())
         .content_in_tool_turn_excludes(doc.content_in_tool_turn_excludes);
     if let Some(reasoning) = doc.reasoning {
@@ -110,6 +111,8 @@ struct SpecJson {
     json_whitespace: WhitespaceJson,
     #[serde(default)]
     parses_calls_without_tools: bool,
+    #[serde(default)]
+    parses_section_opener_without_namespace: bool,
     #[serde(default)]
     json_key_order: KeyOrderJson,
     #[serde(default)]
@@ -945,6 +948,24 @@ mod tests {
         let mut doc = base_text();
         doc["parses_calls_without_tools"] = json!(true);
         assert!(parse(doc).unwrap().parses_calls_without_tools());
+    }
+
+    /// A document that says nothing reads a bare section opener as text, so
+    /// no shipped document's parse or spec id moves unless it sets the field.
+    #[test]
+    fn parses_section_opener_without_namespace_defaults_off() {
+        assert!(
+            !parse(base_text())
+                .unwrap()
+                .parses_section_opener_without_namespace()
+        );
+        let mut doc = base_text();
+        doc["parses_section_opener_without_namespace"] = json!(true);
+        assert!(
+            parse(doc)
+                .unwrap()
+                .parses_section_opener_without_namespace()
+        );
     }
 
     /// A document that says nothing forbids nothing, so no shipped document's

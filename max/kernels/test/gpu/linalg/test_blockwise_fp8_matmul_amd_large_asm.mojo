@@ -107,23 +107,27 @@ def dispatch_m2048(
     comptime F8 = Scalar[DType.float8_e4m3fn]
     blockwise_scaled_fp8_matmul_amd[transpose_b=True](
         TileTensor(
-            Pointer[BFloat16, MutUntrackedOrigin](unsafe_from_address=c),
+            Pointer[BFloat16, MutUnsafeUntrackedOrigin](unsafe_from_address=c),
             row_major[2048, 2048](),
         ),
         TileTensor(
-            Pointer[F8, ImmUntrackedOrigin](unsafe_from_address=a),
+            Pointer[F8, ImmUnsafeUntrackedOrigin](unsafe_from_address=a),
             row_major[2048, 2048](),
         ),
         TileTensor(
-            Pointer[F8, ImmUntrackedOrigin](unsafe_from_address=b),
+            Pointer[F8, ImmUnsafeUntrackedOrigin](unsafe_from_address=b),
             row_major[2048, 2048](),
         ),
         TileTensor(
-            Pointer[Float32, ImmUntrackedOrigin](unsafe_from_address=a_scales),
+            Pointer[Float32, ImmUnsafeUntrackedOrigin](
+                unsafe_from_address=a_scales
+            ),
             row_major[16, 2048](),
         ),
         TileTensor(
-            Pointer[Float32, ImmUntrackedOrigin](unsafe_from_address=b_scales),
+            Pointer[Float32, ImmUnsafeUntrackedOrigin](
+                unsafe_from_address=b_scales
+            ),
             row_major[16, 16](),
         ),
         ctx,
@@ -131,7 +135,7 @@ def dispatch_m2048(
 
 
 def main() raises:
-    var host_ir = compile_info[dispatch_m2048, emission_kind="llvm"]().asm
+    var host_ir = compile_info[dispatch_m2048, emission_kind=.llvm]().asm
     assert_true(
         "blockwise_scaled_fp8_matmul_amd_large_N2048_K2048" in host_ir,
         "the default dispatch at M = 2048 does not launch the large-M kernel",

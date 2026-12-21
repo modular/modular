@@ -272,10 +272,12 @@ fn an_import_without_reuse_is_gated_on_its_whole_prompt() {
     );
 }
 
-/// A pool with recurrent state lands an import's whole prompt, its coupled
-/// checkpoint with it, so asking for reuse discounts nothing at the gate.
+/// A pool with recurrent state reuses the paged prefix too: the transfer
+/// writes the live rows, so the gate discounts the held prefix with reuse
+/// and prices the whole prompt without it, as for a pool without recurrent
+/// leaves.
 #[test]
-fn an_import_into_a_recurrent_pool_is_gated_on_its_whole_prompt() {
+fn an_import_into_a_recurrent_pool_is_gated_on_its_suffix() {
     let ts = TestSpec::new()
         .full("kv", 1)
         .recurrent("state", 1)
@@ -285,11 +287,204 @@ fn an_import_into_a_recurrent_pool_is_gated_on_its_whole_prompt() {
     let (mut s, t) = second_turn_beside_the_first(&ts, 16);
     let a = whole(r(2), &t);
     assert!(s.eng.admit_fits(&a, &AdmitCtx::default()));
-    assert!(!s.eng.admit_fits(&a, &AdmitCtx::import(true)));
+    assert!(s.eng.admit_fits(&a, &AdmitCtx::import(true)));
+    assert!(!s.eng.admit_fits(&a, &AdmitCtx::import(false)));
     assert_eq!(
-        s.eng.try_admit(&a, AdmitCtx::import(true)),
+        s.eng.try_admit(&a, AdmitCtx::import(false)),
         Err(Refusal::NoRoom)
     );
+    let got = s
+        .eng
+        .try_admit(&a, AdmitCtx::import(true))
+        .expect("the gate passed");
+    assert_eq!(got.cached_tokens, 5 * PAGE as u32);
+    s.sync();
+    s.check().expect("invariants");
+}
+
+// ---- recurrent pools ------------------------------------------------------------
+
+const CONV: LeafId = LeafId(1);
+const STATE: LeafId = LeafId(2);
+
+/// kv 1 MiB beside a coupled conv and state pair: a rung period of three
+/// pages.
+fn recurrent() -> TestSpec {
+    TestSpec::new()
+        .full("kv", 1)
+        .recurrent_pair("conv", 1, "state", 2)
+        .max_batch(4)
+}
+
+/// Whether the chain of `t` holds a rung at `depth` pages.
+fn rung_at(s: &Sim, t: &[u32], depth: u32) -> bool {
+    let keys = s.eng.chain_keys(t, &[], depth);
+    s.eng
+        .chain()
+        .lookup(keys[depth as usize - 1])
+        .is_some_and(|n| s.eng.chain().node(n).local_page(STATE).is_some())
+}
+
+/// A finished ten-page request in one prefill forward: its KV pages are
+/// cached, and its only rung sits at the aligned prompt end, ten pages.
+fn ten_pages_cached() -> (Sim, Vec<u32>) {
+    let mut s = Sim::new(&recurrent(), 40);
+    let first = prompt(1, 10, 0);
+    run_and_finish(&mut s, r(1), &first, first.len() as u32);
+    for depth in 1..10 {
+        assert!(!rung_at(&s, &first, depth), "no rung at {depth}");
+    }
+    assert!(rung_at(&s, &first, 10));
+    (s, first)
+}
+
+/// An import into a recurrent pool claims the paged prefix it holds, eight
+/// pages with no rung among them: the transfer writes the live rows, so the
+/// hit need not end on a rung. The live rows are neither zeroed nor
+/// restored, and no rung page is referenced.
+#[test]
+fn a_recurrent_pool_import_reuses_the_paged_prefix_without_a_rung() {
+    let (mut s, _) = ten_pages_cached();
+    let restored = s.eng.stats().rungs_restored;
+    // N = 8 pages + 4 tokens: E = 9, and the eight cached pages hit.
+    let t = prompt(1, 8, 5);
+    let seen = s.ops_seen.len();
+    let a = import(&mut s, r(2), &t, true);
+    assert_eq!(a.cached_tokens, 8 * PAGE as u32);
+    let req = s.eng.request(r(2)).unwrap();
+    assert_eq!(req.hit_pages, 8);
+    let rec = &req.rec[0];
+    assert_eq!((rec.depth_tokens, rec.retired_tokens), (132, 132));
+    assert!(rec.restore_from.is_none() && rec.fallback.is_none());
+    assert!(rec.successor.is_none() && rec.pending.is_empty());
+    let live = rec.live.clone();
+    assert!(live.iter().all(|id| !id.is_null()));
+    for p in 0..9 {
+        assert_eq!(is_cached_page(&s, r(2), &t, KV, p), p < 8, "slot {p}");
+    }
+    assert!(
+        !s.ops_seen[seen..].iter().any(|op| match op {
+            super::ops::Op::Zero { leaf, id } => [CONV, STATE].contains(leaf) && live.contains(id),
+            super::ops::Op::Copy { leaf, dst, .. } => {
+                [CONV, STATE].contains(leaf) && live.contains(dst)
+            }
+            super::ops::Op::PeerCopy { .. } => false,
+        }),
+        "the transfer writes the live rows"
+    );
+    assert_eq!(s.eng.stats().rungs_restored, restored);
+    // Of the recurrent leaves the request references its live rows alone:
+    // no rung is claimed.
+    let mut held = Vec::new();
+    s.eng.rec_refs(s.eng.request(r(2)).unwrap(), |leaf, id| {
+        held.push((leaf, id));
+    });
+    assert_eq!(held, [(CONV, live[0]), (STATE, live[1])]);
+    // Without reuse the same pool lands the whole prompt.
+    let (mut s, _) = ten_pages_cached();
+    assert_eq!(import(&mut s, r(2), &t, false).cached_tokens, 0);
+}
+
+/// After a reusing import lands, the row decodes and finishes: every rung it
+/// publishes holds the state at its own depth (`Sim::check` compares each
+/// cached page with what its key promises), none sits inside the imported
+/// prompt, and a later turn resumes only from a rung this decoder wrote.
+#[test]
+fn a_recurrent_reusing_import_publishes_only_rungs_it_computed() {
+    let (mut s, _) = ten_pages_cached();
+    let t = prompt(1, 8, 5);
+    let through = t.len() as u32 - 1;
+    let a = s.import_landed(r(2), &t, through, true).unwrap();
+    assert_eq!(a.cached_tokens, 8 * PAGE as u32);
+    s.check()
+        .expect("the landed pages publish with their content");
+    assert!(
+        !rung_at(&s, &t, 8),
+        "nothing checkpoints the imported depth"
+    );
+    // The prompt's last token, then decode to the ninth page boundary.
+    s.decode(r(2), 1).unwrap();
+    s.decode(r(2), 9 * PAGE as u32 - through - 1).unwrap();
+    let reply = s.reqs[&r(2)].tokens.clone();
+    assert_eq!(reply.len(), 9 * PAGE);
+    assert!(rung_at(&s, &reply, 9), "a decode rung at its own boundary");
+    s.check()
+        .expect("the decode rung holds the state at nine pages");
+    s.decode(r(2), 3).unwrap();
+    let reply = s.reqs[&r(2)].tokens.clone();
+    s.release(r(2), Release::Finish).unwrap();
+    s.drop_all_leases();
+    s.check().expect("invariants after release");
+    for depth in 1..=8 {
+        assert!(!rung_at(&s, &reply, depth), "no rung at {depth}");
+    }
+
+    // The next turn resumes from the decode rung, the state the decoder
+    // computed at nine pages.
+    let mut next = reply.clone();
+    next.extend(super::testing::gen_tokens(77, 2 * PAGE));
+    let got = s
+        .admit(r(3), &next, &[], next.len() as u32)
+        .expect("admit the next turn");
+    assert!(
+        got.cached_tokens == 9 * PAGE as u32 || got.cached_tokens == reply.len() as u32,
+        "a rung or the exact-end tail, got {}",
+        got.cached_tokens
+    );
+    s.check().expect("the hit agrees with the reference model");
+    s.prefill(r(3), next.len() as u32).unwrap();
+    s.release(r(3), Release::Finish).unwrap();
+    s.drop_all_leases();
+    s.check().expect("invariants");
+
+    // A prompt that shares the imported pages and leaves the reply before
+    // the ninth page finds no rung inside them: its hit is 0, not the eight
+    // pages the import reused.
+    let mut branch = t[..through as usize].to_vec();
+    branch.extend(super::testing::gen_tokens(78, 2 * PAGE));
+    let got = s
+        .admit(r(4), &branch, &[], branch.len() as u32)
+        .expect("admit the branch");
+    assert_eq!(got.cached_tokens, 0);
+    s.check().expect("the hit agrees with the reference model");
+}
+
+/// A group the hand-off leaves unwritten (a drafter's) is zeroed below the
+/// slot the transfer writes from, except the reused prefix, and the zero
+/// never reaches a live recurrent row.
+#[test]
+fn a_recurrent_reusing_import_zeroes_only_its_unwritten_landing_slots() {
+    let ts = TestSpec::new()
+        .full("kv", 1)
+        .recurrent_pair("conv", 1, "state", 2)
+        .full("draft", 1)
+        .max_batch(4);
+    let draft = LeafId(3);
+    let mut s = Sim::new(&ts, 40);
+    let first = prompt(1, 10, 0);
+    run_and_finish(&mut s, r(1), &first, first.len() as u32);
+    let t = prompt(1, 8, 5);
+    let a = import(&mut s, r(2), &t, true);
+    assert_eq!(a.cached_tokens, 8 * PAGE as u32);
+    let seen = s.ops_seen.len();
+    s.eng.zero_leaf_pages(r(2), draft, usize::MAX);
+    s.sync();
+    let req = s.eng.request(r(2)).unwrap();
+    let pages = &req.slots[draft.index()].pages;
+    let zeroed: Vec<LittleId> = s.ops_seen[seen..]
+        .iter()
+        .filter_map(|op| match op {
+            super::ops::Op::Zero { leaf, id } if *leaf == draft => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(zeroed, [pages[8]], "the reused slots 0..8 stay cached");
+    assert!(
+        !s.ops_seen[seen..].iter().any(
+            |op| matches!(op, super::ops::Op::Zero { leaf, .. } if [CONV, STATE].contains(leaf))
+        )
+    );
+    s.check().expect("invariants");
 }
 
 /// A full leaf of eight pages to a huge page beside a private window leaf

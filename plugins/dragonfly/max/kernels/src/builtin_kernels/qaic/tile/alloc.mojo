@@ -31,7 +31,7 @@ def alloc[
 ) -> MutTileTensor[
     dtype,
     Layout[shape_types, stride_types],
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
     address_space=.shared,
 ]:
     """Allocates storage for a layout and returns its mutable shared view.
@@ -56,10 +56,10 @@ def alloc[
     )
     var shared_storage = storage.unsafe_address_space_cast[
         .shared
-    ]().unsafe_origin_cast[MutUntrackedOrigin]()
+    ]().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     return MutTileTensor[
         dtype,
         Layout[shape_types, stride_types],
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.shared,
     ](ptr=shared_storage, layout=layout)

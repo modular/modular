@@ -16065,3 +16065,206 @@ diff --git a/cpp/json_schema_converter.cc b/cpp/json_schema_converter.cc
      }
      case GenerationContext::Framing::kQuotedJSON:
        return "\"\\\"" + escaped + "\\\"\"";
+diff --git a/cpp/json_schema_converter.cc b/cpp/json_schema_converter.cc
+--- a/cpp/json_schema_converter.cc
++++ b/cpp/json_schema_converter.cc
+@@ -7104,7 +7104,8 @@ std::string JSONSchemaToEBNF(
+     const std::string& xml_tag_prefix,
+     bool xml_require_paired_tags,
+     bool xml_python_literals,
+-    bool xml_nullable_members_optional
++    bool xml_nullable_members_optional,
++    bool xml_value_framing_kept
+ ) {
+   picojson::value schema_value;
+   std::string err = picojson::parse(schema_value, schema);
+@@ -7130,7 +7131,8 @@ std::string JSONSchemaToEBNF(
+       xml_tag_prefix,
+       xml_require_paired_tags,
+       xml_python_literals,
+-      xml_nullable_members_optional
++      xml_nullable_members_optional,
++      xml_value_framing_kept
+   );
+ }
+ 
+@@ -7154,7 +7156,8 @@ std::string JSONSchemaToEBNF(
+     const std::string& xml_tag_prefix,
+     bool xml_require_paired_tags,
+     bool xml_python_literals,
+-    bool xml_nullable_members_optional
++    bool xml_nullable_members_optional,
++    bool xml_value_framing_kept
+ ) {
+   // The bare-key options are a group: a format either renders keys bare (and
+   // sets all three) or does not (and sets none).
+@@ -7265,7 +7268,8 @@ std::string JSONSchemaToEBNF(
+           reject_unsupported,
+           xml_require_paired_tags,
+           xml_python_literals,
+-          xml_nullable_members_optional
++          xml_nullable_members_optional,
++          xml_value_framing_kept
+       );
+       return converter.Convert(spec);
+     }
+diff --git a/cpp/json_schema_converter.h b/cpp/json_schema_converter.h
+--- a/cpp/json_schema_converter.h
++++ b/cpp/json_schema_converter.h
+@@ -918,7 +918,10 @@ std::string JSONSchemaToEBNF(
+     // object may omit a required member whose schema admits null. See
+     // XMLToolCallingConverter.
+     bool xml_python_literals = false,
+-    bool xml_nullable_members_optional = false
++    bool xml_nullable_members_optional = false,
++    // Whether the reader keeps a qwen_xml value's framing whitespace, so a
++    // bounded value is framed with none.
++    bool xml_value_framing_kept = false
+ );
+ 
+ /*!
+@@ -978,7 +981,10 @@ std::string JSONSchemaToEBNF(
+     // object may omit a required member whose schema admits null. See
+     // XMLToolCallingConverter.
+     bool xml_python_literals = false,
+-    bool xml_nullable_members_optional = false
++    bool xml_nullable_members_optional = false,
++    // Whether the reader keeps a qwen_xml value's framing whitespace, so a
++    // bounded value is framed with none.
++    bool xml_value_framing_kept = false
+ );
+ 
+ /*!
+diff --git a/cpp/json_schema_converter_ext.cc b/cpp/json_schema_converter_ext.cc
+--- a/cpp/json_schema_converter_ext.cc
++++ b/cpp/json_schema_converter_ext.cc
+@@ -379,7 +379,8 @@ XMLToolCallingConverter::XMLToolCallingConverter(
+     bool reject_unsupported,
+     bool xml_require_paired_tags,
+     bool xml_python_literals,
+-    bool xml_nullable_members_optional
++    bool xml_nullable_members_optional,
++    bool xml_value_framing_kept
+ )
+     : JSONSchemaConverter(
+           indent,
+@@ -396,7 +397,15 @@ XMLToolCallingConverter::XMLToolCallingConverter(
+       json_format_(json_format),
+       nested_object_level_(0),
+       json_leaf_ref_resolver_(ref_resolver),
+-      xml_wrapper_(kKeyWrapperMap.at(json_format)),
++      xml_wrapper_([&] {
++        XMLWrapper wrapper = kKeyWrapperMap.at(json_format);
++        // A template that writes no framing has a reader that keeps every byte
++        // between the tags (MiMo-V2's).
++        if (xml_value_framing_kept) {
++          wrapper.value_framing_stripped = false;
++        }
++        return wrapper;
++      }()),
+       xml_marker_token_ids_(std::move(xml_marker_token_ids)),
+       xml_tag_prefix_(std::move(xml_tag_prefix)),
+       reject_unsupported_(reject_unsupported),
+diff --git a/cpp/json_schema_converter_ext.h b/cpp/json_schema_converter_ext.h
+--- a/cpp/json_schema_converter_ext.h
++++ b/cpp/json_schema_converter_ext.h
+@@ -46,7 +46,8 @@ class XMLToolCallingConverter : public JSONSchemaConverter {
+       bool reject_unsupported = false,
+       bool xml_require_paired_tags = false,
+       bool xml_python_literals = false,
+-      bool xml_nullable_members_optional = false
++      bool xml_nullable_members_optional = false,
++      bool xml_value_framing_kept = false
+   );
+ 
+   /*! \brief Convert SchemaSpec to EBNF with XML format for root object. Note that this function is
+diff --git a/cpp/structural_tag.cc b/cpp/structural_tag.cc
+--- a/cpp/structural_tag.cc
++++ b/cpp/structural_tag.cc
+@@ -139,6 +139,9 @@ picojson::value JSONSchemaFormat::ToJSON() const {
+   if (xml_nullable_members_optional) {
+     obj["xml_nullable_members_optional"] = picojson::value(true);
+   }
++  if (xml_value_framing_kept) {
++    obj["xml_value_framing_kept"] = picojson::value(true);
++  }
+   return picojson::value(std::move(obj));
+ }
+ 
+@@ -736,9 +739,11 @@ Result<JSONSchemaFormat, ISTError> StructuralTagParser::ParseJSONSchemaFormat(
+ 
+   bool xml_python_literals = false;
+   bool xml_nullable_members_optional = false;
++  bool xml_value_framing_kept = false;
+   for (auto [name, field] : {std::make_pair("xml_python_literals", &xml_python_literals),
+                              std::make_pair("xml_nullable_members_optional",
+-                                            &xml_nullable_members_optional)}) {
++                                            &xml_nullable_members_optional),
++                             std::make_pair("xml_value_framing_kept", &xml_value_framing_kept)}) {
+     auto it = obj.find(name);
+     if (it == obj.end() || it->second.is<picojson::null>()) continue;
+     if (!it->second.is<bool>()) {
+@@ -751,6 +756,10 @@ Result<JSONSchemaFormat, ISTError> StructuralTagParser::ParseJSONSchemaFormat(
+   if (xml_python_literals && style != "qwen_xml") {
+     return ResultErr<ISTError>("xml_python_literals is supported only with style \"qwen_xml\"");
+   }
++  // Every other XML style's reader already keeps the framing.
++  if (xml_value_framing_kept && style != "qwen_xml") {
++    return ResultErr<ISTError>("xml_value_framing_kept is supported only with style \"qwen_xml\"");
++  }
+ 
+   std::string xml_tag_prefix;
+   auto xml_tag_prefix_it = obj.find("xml_tag_prefix");
+@@ -780,7 +789,8 @@ Result<JSONSchemaFormat, ISTError> StructuralTagParser::ParseJSONSchemaFormat(
+       std::move(xml_tag_prefix),
+       xml_require_paired_tags,
+       xml_python_literals,
+-      xml_nullable_members_optional
++      xml_nullable_members_optional,
++      xml_value_framing_kept
+   );
+ }
+ 
+@@ -2188,7 +2198,8 @@ Result<int, ISTError> StructuralTagGrammarConverter::VisitSub(const JSONSchemaFo
+       format.xml_tag_prefix,
+       format.xml_require_paired_tags,
+       format.xml_python_literals,
+-      format.xml_nullable_members_optional
++      format.xml_nullable_members_optional,
++      format.xml_value_framing_kept
+   );
+   auto sub_grammar = Grammar::FromEBNF(ebnf);
+   auto added_root_rule_id = SubGrammarAdder().Apply(&grammar_builder_, sub_grammar);
+diff --git a/cpp/structural_tag.h b/cpp/structural_tag.h
+--- a/cpp/structural_tag.h
++++ b/cpp/structural_tag.h
+@@ -112,6 +112,9 @@ struct JSONSchemaFormat {
+   // omitted.
+   bool xml_python_literals = false;
+   bool xml_nullable_members_optional = false;
++  // Whether the reader keeps a value's framing whitespace (qwen_xml only), so a
++  // bounded value is framed with none.
++  bool xml_value_framing_kept = false;
+   int32_t resolved_string_value_delimiter_token_id_ = -1;
+   std::vector<int32_t> resolved_string_value_forbidden_token_ids_;
+   // Structural XML markers resolved to atomic token ids, in XMLWrapper order
+@@ -139,7 +142,8 @@ struct JSONSchemaFormat {
+       std::string xml_tag_prefix = "",
+       bool xml_require_paired_tags = false,
+       bool xml_python_literals = false,
+-      bool xml_nullable_members_optional = false
++      bool xml_nullable_members_optional = false,
++      bool xml_value_framing_kept = false
+   )
+       : json_schema(std::move(json_schema)),
+         style(std::move(style)),
+@@ -159,7 +163,8 @@ struct JSONSchemaFormat {
+         xml_tag_prefix(std::move(xml_tag_prefix)),
+         xml_require_paired_tags(xml_require_paired_tags),
+         xml_python_literals(xml_python_literals),
+-        xml_nullable_members_optional(xml_nullable_members_optional) {}
++        xml_nullable_members_optional(xml_nullable_members_optional),
++        xml_value_framing_kept(xml_value_framing_kept) {}
+   picojson::value ToJSON() const;
+ };
+ 

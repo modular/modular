@@ -361,37 +361,37 @@ struct BlockScaledMmaOp_PreB[
     var _a_reg: TileTensor[
         .uint8,
         type_of(Self._a_reg_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
     var _b_reg: TileTensor[
         .uint8,
         type_of(Self._b_reg_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
     var _c_reg: TileTensor[
         .float32,
         type_of(Self._c_reg_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
     var _a_scale_packed: TileTensor[
         .int32,
         type_of(Self._a_scale_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
     var _b_scale_packed: TileTensor[
         .int32,
         type_of(Self._b_scale_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
     var _scale_group_reg: TileTensor[
         .uint8,
         type_of(Self._scale_group_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
 
@@ -1087,8 +1087,8 @@ struct BlockScaledMatmulAMD_PreB[
         m_tile_idx: Int,
         # `Pointer` is non-nullable, so unfused instantiations pass a dummy
         # address rather than a null; it is never dereferenced there.
-        sfc_ptr: MutPointer[UInt8, MutUntrackedOrigin] = MutPointer[
-            UInt8, MutUntrackedOrigin
+        sfc_ptr: MutPointer[UInt8, MutUnsafeUntrackedOrigin] = MutPointer[
+            UInt8, MutUnsafeUntrackedOrigin
         ](unsafe_from_address=16),
         sfc_row_base: Int = 0,
         sfc_expert_slot: Int = 0,
@@ -1286,8 +1286,8 @@ struct BlockScaledMatmulAMD_PreB[
         m_tile_idx: Int,
         epilogue_fn: EpilogueFnType,
         compute_fn: ComputeFnType,
-        sfc_ptr: MutPointer[UInt8, MutUntrackedOrigin] = MutPointer[
-            UInt8, MutUntrackedOrigin
+        sfc_ptr: MutPointer[UInt8, MutUnsafeUntrackedOrigin] = MutPointer[
+            UInt8, MutUnsafeUntrackedOrigin
         ](unsafe_from_address=16),
         sfc_row_base: Int = 0,
         sfc_expert_slot: Int = 0,
@@ -1359,7 +1359,7 @@ struct BlockScaledMatmulAMD_PreB[
         comptime assert (
             Self.num_a_slots * Self.BM * Self.A_SMEM_ROW_BYTES
             + scale_stage_rows * Self.MmaOpType.SCALE_ATOM_BYTES
-            <= MI355X.shared_memory_per_multiprocessor
+            <= MI355X.gpu_info().shared_memory_per_multiprocessor
         ), (
             "preb LDS budget exceeded; reduce scale_group, num_a_slots or the"
             " tile"

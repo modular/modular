@@ -157,7 +157,7 @@ struct OwnedPointer[T: AnyType](
     def __init__(
         out self,
         *,
-        unsafe_from_raw_pointer: Pointer[Self.T, MutUntrackedOrigin],
+        unsafe_from_raw_pointer: Pointer[Self.T, MutUnsafeUntrackedOrigin],
     ):
         """Constructs a new `OwnedPointer` by taking ownership of the provided `Pointer`.
 
@@ -194,7 +194,9 @@ struct OwnedPointer[T: AnyType](
         """
         var ptr = unsafe_from_opaque_pointer.unsafe_bitcast[Self.T]()
         self = Self(
-            unsafe_from_raw_pointer=ptr.unsafe_origin_cast[MutUntrackedOrigin]()
+            unsafe_from_raw_pointer=ptr.unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ]()
         )
 
     def __deinit__(deinit self) where conforms_to(Self.T, Deinitable):

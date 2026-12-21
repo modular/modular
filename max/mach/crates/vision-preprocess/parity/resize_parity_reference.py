@@ -81,7 +81,7 @@ def main(path: str) -> int:
         inp = synth(w, h)
         # The exact MAX gemma4 resize (PIL BICUBIC, which antialiases on
         # downscale), from
-        # max/python/max/pipelines/architectures/gemma4/processing_utils.py.
+        # max/python/max/pipelines/architectures/gemma4_modulev3/processing_utils.py.
         ref = np.asarray(
             Image.fromarray(inp).resize((tw, th), Image.Resampling.BICUBIC)
         ).astype(np.float64)

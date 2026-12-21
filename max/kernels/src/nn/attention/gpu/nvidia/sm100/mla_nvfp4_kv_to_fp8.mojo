@@ -90,9 +90,9 @@ comptime _I32Ptr = MutPointer[Scalar[DType.int32], MutAnyOrigin]
 struct NVFP4PrefillWorkspaceView(TrivialRegisterPassable):
     """Borrows conversion storage; its owner must outlive every graph replay."""
 
-    var fp8: MutPointer[Scalar[DType.float8_e4m3fn], MutUntrackedOrigin]
-    var page_slots: MutPointer[UInt32, MutUntrackedOrigin]
-    var indices: MutPointer[Int32, MutUntrackedOrigin]
+    var fp8: MutPointer[Scalar[DType.float8_e4m3fn], MutUnsafeUntrackedOrigin]
+    var page_slots: MutPointer[UInt32, MutUnsafeUntrackedOrigin]
+    var indices: MutPointer[Int32, MutUnsafeUntrackedOrigin]
     var fp8_capacity: Int
     var page_slots_capacity: Int
     var indices_capacity: Int
@@ -118,11 +118,15 @@ struct NVFP4PrefillWorkspace(Movable):
 
     def view(mut self) -> NVFP4PrefillWorkspaceView:
         return NVFP4PrefillWorkspaceView(
-            self.fp8.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-            self.page_slots.unsafe_ptr().unsafe_origin_cast[
-                MutUntrackedOrigin
+            self.fp8.unsafe_ptr().unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
             ](),
-            self.indices.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+            self.page_slots.unsafe_ptr().unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ](),
+            self.indices.unsafe_ptr().unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ](),
             len(self.fp8),
             len(self.page_slots),
             len(self.indices),
@@ -454,7 +458,7 @@ def mla_prefill_sparse_nvfp4_via_fp8[
         type_of(scratch_blocks).origin,
         type_of(lengths_ptr).origin,
         type_of(lengths_ptr).origin,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
     ]
     var scratch = ScratchCollection(
         rebind[ScratchCollection.blocks_tt_type](scratch_blocks),

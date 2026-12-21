@@ -322,8 +322,7 @@ mod tests {
         let spec = engine.speculative.as_ref().expect("speculative");
         let kv_cache = kv.cache();
         let attention = kv_cache.attention().expect("attention");
-        let tree =
-            KvTree::new(&artifact.kv_cache, attention, kv_cache.sm_count(), false).expect("tree");
+        let tree = KvTree::new(&artifact.kv_cache, attention).expect("tree");
         let mut widths = spec.verify_widths.clone();
         // The ladder floors the plan on per-replica rows: at and above the floor every
         // union width plus the mixed width captures; below it only K and the mixed width.
@@ -719,7 +718,6 @@ mod tests {
             &artifact.kv_cache,
             &layout_bounds(artifact),
             256 << 20,
-            148,
         )
         .expect("the stand-in plans");
         cache.allocate(rt).expect("the fake arena allocates");
@@ -736,9 +734,8 @@ mod tests {
     ) -> UnifiedKv {
         let stand_in = stand_in_kv(artifact, rt);
         let pool = stand_in.cache().min_pool_bytes().expect("a stand-in");
-        let cache =
-            UnifiedKvCache::from_layout(&artifact.kv_cache, &layout_bounds(artifact), pool, 148)
-                .expect("the tiny pool plans");
+        let cache = UnifiedKvCache::from_layout(&artifact.kv_cache, &layout_bounds(artifact), pool)
+            .expect("the tiny pool plans");
         cache.allocate(rt).expect("the fake arena allocates");
         UnifiedKv::new(cache)
     }

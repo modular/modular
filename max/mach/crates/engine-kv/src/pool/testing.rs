@@ -921,6 +921,148 @@ impl Sim {
         Ok(a)
     }
 
+    /// A disaggregated import of `tokens[..through]` admitted with `reuse`
+    /// (`Engine::try_admit` with `AdmitCtx::import`), its transfer landed and
+    /// committed ([`Self::land_import`]). The request then decodes from
+    /// `through` like any other.
+    pub fn import_landed(
+        &mut self,
+        id: ReqId,
+        tokens: &[u32],
+        through: u32,
+        reuse: bool,
+    ) -> Result<Admitted, Refusal> {
+        let a = self.eng.try_admit(
+            &Admit {
+                id,
+                tokens,
+                media: &[],
+                through,
+                presence: None,
+                peer: None,
+            },
+            AdmitCtx::import(reuse),
+        )?;
+        self.sync();
+        self.land_import(id, tokens, through);
+        Ok(a)
+    }
+
+    /// A reusing import of `tokens[..through]` whose admission asks the
+    /// attached tier for the pages of its prefix the device lacks, as the
+    /// adapter does (`Engine::import_tier_query`, the pages `peer` holds
+    /// withheld). A load it plans is in flight until [`Self::finish_loads`]
+    /// (or a short or failed variant); the caller pins `peer`'s sources.
+    pub fn import_from_tier(
+        &mut self,
+        id: ReqId,
+        tokens: &[u32],
+        through: u32,
+        peer: Option<&PeerPresence>,
+    ) -> Result<Admitted, Refusal> {
+        let imported = &tokens[..through as usize];
+        let query = self
+            .eng
+            .import_tier_query(&self.eng.keys_of(imported, &[]), imported.len());
+        // One probe over every page asked, the peer's pages withheld from
+        // its answer, as the manager derives it.
+        let all = self.tier.lookup(&query);
+        let presence = match peer {
+            Some(peer) => all.withheld(&query, peer),
+            None => Some(all),
+        };
+        let a = self.eng.try_admit(
+            &Admit {
+                id,
+                tokens,
+                media: &[],
+                through,
+                presence: presence.as_ref(),
+                peer,
+            },
+            AdmitCtx::import(true),
+        )?;
+        if let Some(l) = &a.load {
+            self.inflight_loads.push(l.clone());
+        }
+        self.sync();
+        Ok(a)
+    }
+
+    /// The transfer of seated import `id` lands, as the adapter posts it: the
+    /// device model gets what the exporter's pages hold — each paged slot
+    /// from the request's hit on, and every recurrent leaf's live row, the
+    /// state after `through` tokens — and the landed pages commit. Panics if
+    /// a slot the read covers holds no page: the read would leave it
+    /// unwritten.
+    pub fn land_import(&mut self, id: ReqId, tokens: &[u32], through: u32) {
+        let page = self.page();
+        let keys = self.eng.chain_keys(tokens, &[], through / page);
+        let req = self.eng.request(id).expect("the import is seated");
+        let hit = req.hit_pages;
+        let mut writes: Vec<(LeafId, LittleId, Tag)> = Vec::new();
+        for l in &self.eng.plan().leaves {
+            let first = match l.class.kind() {
+                LeafKind::Full => 0,
+                LeafKind::Window { tokens: w } => super::window_start_page(w, through, page),
+                _ => continue,
+            };
+            let from = if l.class.private_pages() {
+                first
+            } else {
+                first.max(hit)
+            };
+            let slots = &req.slots[l.id.index()].pages;
+            for p in from..through.div_ceil(page) {
+                let dst = slots
+                    .get(p as usize)
+                    .copied()
+                    .filter(|i| !i.is_null())
+                    .unwrap_or_else(|| panic!("{:?} slot {p} has no landing page", l.id));
+                let tag = if (p + 1) * page <= through {
+                    Tag::Page(keys[p as usize])
+                } else {
+                    Tag::Partial
+                };
+                writes.push((l.id, dst, tag));
+            }
+        }
+        let key = if through.is_multiple_of(page) && through > 0 {
+            keys[(through / page - 1) as usize]
+        } else {
+            PageKey::UNCOMMITTED
+        };
+        for (g, group) in self.eng.rec_groups.iter().enumerate() {
+            for (leaf, live) in group.iter().zip(&req.rec[g].live) {
+                writes.push((
+                    *leaf,
+                    *live,
+                    Tag::State {
+                        tokens: through,
+                        key,
+                    },
+                ));
+            }
+        }
+        for (leaf, dst, tag) in writes {
+            self.mem.write(leaf, dst, tag);
+        }
+        self.eng.commit(id, tokens, through);
+        self.sync();
+        self.reqs.insert(
+            id,
+            SimReq {
+                tokens: tokens.to_vec(),
+                prompt_len: tokens.len(),
+                media: Vec::new(),
+                stamped: through,
+                retired: through,
+                inflight: VecDeque::new(),
+                spec: false,
+            },
+        );
+    }
+
     fn execute(&mut self, id: ReqId, forward: u64, start: u32, end: u32) {
         let page = self.page();
         let Some(st) = self.reqs.get(&id) else { return };

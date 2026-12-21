@@ -87,9 +87,9 @@ def CUDA(stream: DeviceStream) raises -> CUstream:
     comptime if use_legacy_backend():
         return rebind_var[CUstream](_legacy_CUDA(stream._impl))
     else:
-        return unsafe_cast[Type=_CUstream_st, origin=UntrackedOrigin[mut=True]](
-            Optional(stream._native_stream())
-        )
+        return unsafe_cast[
+            Type=_CUstream_st, origin=UnsafeUntrackedOrigin[mut=True]
+        ](Optional(stream._native_stream()))
 
 
 def CUDA_MODULE(func: DeviceFunction) raises -> CUmodule:
@@ -110,7 +110,7 @@ def CUDA_MODULE(func: DeviceFunction) raises -> CUmodule:
     else:
         # The CUDA plugin answers the function's `"native_handle"` property
         # with the module (`Target/lib/CUDA/M_driver_function.cpp`).
-        return Pointer[_CUmod_st, MutUntrackedOrigin](
+        return Pointer[_CUmod_st, MutUnsafeUntrackedOrigin](
             unsafe_from_address=_hal_native_module(func, "cuda")
         )
 
@@ -149,7 +149,7 @@ def HIP(stream: DeviceStream) raises -> hipStream_t:
         return rebind_var[hipStream_t](_legacy_HIP(stream._impl))
     else:
         return unsafe_cast[
-            Type=_ihipStream_t, origin=UntrackedOrigin[mut=True]
+            Type=_ihipStream_t, origin=UnsafeUntrackedOrigin[mut=True]
         ](Optional(stream._native_stream()))
 
 
@@ -164,12 +164,12 @@ def HIP_MODULE(func: DeviceFunction) raises -> hipModule_t:
 
     Raises:
         If the function is not a HIP function, or its plugin exposes no
-            module handle. The HIP plugin exposes none.
+            module handle.
     """
     comptime if use_legacy_backend():
         return rebind_var[hipModule_t](_legacy_HIP_MODULE(func._impl))
     else:
-        return Pointer[_ihipModule_t, MutUntrackedOrigin](
+        return Pointer[_ihipModule_t, MutUnsafeUntrackedOrigin](
             unsafe_from_address=_hal_native_module(func, "hip")
         )
 

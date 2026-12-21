@@ -370,7 +370,9 @@ def initialize_tensor_from_cpu_example() raises:
     comptime size: Int = rows * cols
 
     def kernel(
-        tensor: MutTileTensor[dtype, type_of(input_layout), MutUntrackedOrigin],
+        tensor: MutTileTensor[
+            dtype, type_of(input_layout), MutUnsafeUntrackedOrigin
+        ],
     ):
         comptime assert tensor.flat_rank == 2
         if global_idx.y < Int(tensor.dim[0]()) and global_idx.x < Int(
@@ -413,9 +415,9 @@ def initialize_tensor_from_cpu_example() raises:
             )
 ```
 
-The kernel takes a `MutTileTensor` with the `MutUntrackedOrigin` origin, because
-`enqueue_function()` can't infer the origin of a kernel argument. The tensor
-converts to that origin when you pass it. The kernel runs after
+The kernel takes a `MutTileTensor` with the `MutUnsafeUntrackedOrigin` origin,
+because `enqueue_function()` can't infer the origin of a kernel argument. The
+tensor converts to that origin when you pass it. The kernel runs after
 `enqueue_function()` returns, so the example uses `dev_buf` after the final
 `synchronize()` call to keep the buffer alive until the queued work finishes.
 For details, see
@@ -1030,7 +1032,9 @@ def tile_copier_example() raises:
     comptime simd_width = 4
 
     def kernel(
-        tensor: MutTileTensor[dtype, type_of(input_layout), MutUntrackedOrigin],
+        tensor: MutTileTensor[
+            dtype, type_of(input_layout), MutUnsafeUntrackedOrigin
+        ],
     ):
         comptime assert tensor.flat_rank == 2
         var global_tile = tensor.tile[block_size, block_size](

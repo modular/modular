@@ -35,7 +35,7 @@ comptime BLOCK_SIZE = 128
 comptime N = NUM_BLOCKS * BLOCK_SIZE
 
 
-def produce(dst: MutPointer[Int32, MutUntrackedOrigin], value: Int32):
+def produce(dst: MutPointer[Int32, MutUnsafeUntrackedOrigin], value: Int32):
     # The previous iteration's `consume` reads `dst`, so wait for it.
     wait_on_dependent_grids()
     var i = block_idx.x * BLOCK_SIZE + thread_idx.x
@@ -44,8 +44,8 @@ def produce(dst: MutPointer[Int32, MutUntrackedOrigin], value: Int32):
 
 
 def consume(
-    dst: MutPointer[Int32, MutUntrackedOrigin],
-    src: ImmPointer[Int32, ImmUntrackedOrigin],
+    dst: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    src: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
 ):
     wait_on_dependent_grids()
     var i = block_idx.x * BLOCK_SIZE + thread_idx.x
@@ -57,7 +57,7 @@ def consume(
 # that reports PDL wrongly fails the test.
 comptime _HAS_PDL = (
     DeviceContext[].target.is_nvidia_gpu()
-    and DeviceContext[].default_device_info.compute >= H100.compute
+    and DeviceContext[].default_device_info.compute >= H100.gpu_info().compute
 )
 
 

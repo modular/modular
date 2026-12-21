@@ -19,7 +19,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use clap::{ArgMatches, CommandFactory as _, parser::ValueSource};
 use engine_core::{
-    RequestImage, SamplerConfig,
+    RequestImage, SamplerConfig, WatermarkConfig,
     disagg::DisaggConfig,
     pipeline_artifact::{EngineConfig, PipelineArtifact, VisionMetadata},
     vision_plan::VisionPlan,
@@ -112,6 +112,9 @@ const HONORED: &[&str] = &[
     "min_p",
     "thinking_temperature",
     "seed",
+    "watermark_thinking_enabled",
+    "watermark_mode",
+    "watermark_delta",
     "address",
     "metrics_address",
     "kernel_trace_level",
@@ -381,6 +384,17 @@ fn artifact_settings(
     }
     let mixed_verify_width = cli.num_speculative_tokens_mixed_batch;
     let overlap = overlap(cli, &artifact.engine_config, block_diffusion);
+    // A binomial request that sends no `reasoning` skips its reasoning span
+    // unless the deployment watermarks reasoning, as the dual-key profile does.
+    let watermark = WatermarkConfig {
+        thinking_enabled: cli.watermark_thinking_enabled,
+        binomial: engine_core::watermark::binomial::Settings::new(
+            cli.watermark_mode,
+            cli.watermark_delta,
+            !cli.watermark_thinking_enabled,
+        )
+        .map_err(|e| format!("engine-cli: {e}"))?,
+    };
     Ok(engine_driver::artifact::Settings {
         weights_path,
         draft_weights_path: (!cli.spec_model_path.is_empty()).then(|| cli.spec_model_path.clone()),
@@ -425,6 +439,7 @@ fn artifact_settings(
         synthetic_acceptance_length: cli.synthetic_acceptance_length,
         hisparse_host_bytes: crate::hisparse_host_bytes(cli),
         disagg,
+        watermark,
     })
 }
 

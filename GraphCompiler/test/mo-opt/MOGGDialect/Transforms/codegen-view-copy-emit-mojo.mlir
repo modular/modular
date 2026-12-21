@@ -5,12 +5,16 @@
 // verification is disabled; every pass still verifies its output.
 
 // A view copy calls the registered `view_copy_impl` with the destination
-// first, then the view and the context.
+// first, then the view and the context. Each tensor's alignment comes from
+// the spec tracked for it.
 // CHECK-LABEL: def copy_broadcast(
 // CHECK-SAME:  [[CTX:[a-z_0-9]+]]: {{[^,]*}}DeviceContext) raises:
-// CHECK:       var [[OUT:var[_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32, 2, True, extensibility.IO.Output
-// CHECK:       var [[VIEW:var[_0-9]+]] = builtin_primitives.primitives.mogg_tensor_create_broadcast[
-// CHECK-NEXT:  builtin_primitives.primitives.view_copy_impl[_trace_name = "mo.broadcast_to"]([[OUT]], [[VIEW]], [[CTX]])
+// CHECK:       var [[IN:var[_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32](
+// CHECK:       var [[OUT:var[_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32](
+// CHECK-NEXT:  comptime [[OUT_SPEC:param[_0-9]+]] = {{.*}}StaticTensorSpec[
+// CHECK:       var [[VIEW:var[_0-9]+]] = builtin_primitives.primitives.mogg_tensor_create_broadcast[{{.*}}]([[IN]],
+// CHECK-NEXT:  comptime [[VIEW_SPEC:param[_0-9]+]] = {{.*}}StaticTensorSpec[
+// CHECK:       builtin_primitives.primitives.view_copy_impl[z_alignment = [[OUT_SPEC]].alignment, x_alignment = [[VIEW_SPEC]].alignment, _trace_name = "mo.broadcast_to"]([[OUT]], [[VIEW]], [[CTX]])
 
 mogg.func @copy_broadcast private (%pi: !mogg.pointer, %po: !mogg.pointer, %ctx: !mogg.context) attributes {abi = #mogg.abi<MOGG>, constantResources = [], device = "gpu", fusionInfo = #mogg.fusion<#mogg.fusion_leaf<"mo.broadcast_to">>} {
   %s_in = mogg.shape.create() <shape = #mosh<ape[8]> : !mosh.ape>

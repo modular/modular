@@ -25,6 +25,7 @@ from std.builtin.rebind import downcast
 from std.collections.string.string_span import _get_kgen_string
 from std.ffi import _external_call_const, external_call
 
+from std._gpu.host.info import GPUInfo, HasGPUInfo, _NoGPUInfo
 from std._plugin.selector import TargetPluginSelector
 from std._plugin import StdPlugin, PluginHooks, TargetDeviceKind
 from std._plugin._triple_default import _default_std_plugin
@@ -770,6 +771,24 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
                 return True
             case .other(_, _):
                 return False
+
+    # TODO(MOCO-5022): Make this a @staticmethod once side effect bug is fixed
+    @inline(.nodebug)
+    def gpu_info(self) -> GPUInfo:
+        """Returns the `GPUInfo` of the devices this target describes.
+
+        Returns:
+            The target's `GPUInfo`.
+
+        Constraints:
+            The target must be an accelerator. A CPU target has no `GPUInfo`,
+            so this fails to compile for it.
+        """
+        # The info comes from the target's plugin list. That is an
+        # implementation detail, and callers must not depend on it.
+        return materialize[
+            Self._FirstConformingPlugin[HasGPUInfo, Default=_NoGPUInfo].gpu_info
+        ]()
 
     # NOTE: Uses a sentinel instead of Optional to avoid recursive elaboration.
     # TODO(MOCO-5022): Make these @staticmethod's once side effect bug is fixed

@@ -25,9 +25,14 @@ from max.nn.common_layers.quant_linear import QuantizedMLP, tensor_parallel_mlp
 from max.nn.common_layers.quant_moe import TensorParallelMoE
 from max.nn.common_layers.rotary_embedding import RotaryEmbedding
 from max.nn.kv_cache import KVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.sequential import ModuleList
-from max.pipelines.lib import ModuleV3Outputs
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
+)
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMesh
 
@@ -118,24 +123,21 @@ class Qwen3DecoderLayer(Module[..., Tensor]):
         return h + self.mlp(self.post_attention_layernorm(h)).to(h.mapping)
 
 
-class Qwen3TextModel(Module[..., ModuleV3Outputs]):
+class Qwen3TextModel(Module[..., TailOutputs]):
     """The embedding, the layer stack, the final norm and the head."""
 
     def __init__(self, config: Qwen3Config) -> None:
         self.config = config
-        self.target_layer_ids = tuple(config.target_layer_ids or ())
-        if (
-            config.return_hidden_states == ReturnHiddenStates.SELECTED_LAYERS
-            and (
-                not self.target_layer_ids
-                or not set(self.target_layer_ids)
-                <= set(range(config.num_hidden_layers))
-            )
+        self.taps = config.taps
+        if any(
+            layer >= config.num_hidden_layers
+            for tap in self.taps
+            for layer in tap.layers
         ):
             raise ValueError(
-                "Qwen3 returns selected layers only for target_layer_ids in"
+                "Qwen3 taps name layers in"
                 f" [0, {config.num_hidden_layers}); got"
-                f" {list(self.target_layer_ids)}."
+                f" {[layer for tap in self.taps for layer in tap.layers]}."
             )
         self.rope = build_rotary_embedding(
             config.kv_params.head_dim,
@@ -169,46 +171,30 @@ class Qwen3TextModel(Module[..., ModuleV3Outputs]):
             )
 
     def head(self, x: Tensor) -> Tensor:
-        """Returns the head's logits of ``x``, gathered on the first device."""
+        """Returns the logits of the normed ``x``, gathered on every device."""
         if self.lm_head is None:
             logits = x @ self.embed_tokens.weight.T
         else:
             logits = self.lm_head(x)
-        return F.allgather(logits, tensor_axis=-1).local_shards[0]
+        return F.allgather(logits, tensor_axis=-1)
 
-    def logits(self, h: Tensor) -> Tensor:
-        """Returns float32 logits of the normed ``h``, on the first device."""
-        return self.head(self.norm(h)).cast(DType.float32)
-
-    @staticmethod
-    def window_rows(input_row_offsets: Tensor, count: Tensor) -> Tensor:
-        """Returns the rows of each sequence's last ``count`` tokens."""
-        distance = F.range(
-            count,
-            0,
-            -1,
-            out_dim="return_n_logits_range",
-            dtype=DType.int64,
-            device=input_row_offsets.mesh,
+    def logits_head(self) -> LogitsHead:
+        """Returns the head that gathers the normed rows' logits."""
+        return LogitsHead(
+            norm=self.norm,
+            project=self.head,
         )
-        return (input_row_offsets[1:].unsqueeze(-1) - distance).reshape([-1])
 
     def forward(
         self,
         tokens: Tensor,
         input_row_offsets: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         kv_collection: PagedCacheValues,
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         """Runs the decoder and returns the logits it was built to."""
-        config = self.config
         h = self.embed_tokens(tokens)
-        capture = (
-            set(self.target_layer_ids)
-            if config.return_hidden_states == ReturnHiddenStates.SELECTED_LAYERS
-            else set()
-        )
-        captures: list[Tensor] = []
+        recorder = TapRecorder(self.taps)
         for index, layer in enumerate(self.layers):
             h = layer(
                 h,
@@ -216,48 +202,12 @@ class Qwen3TextModel(Module[..., ModuleV3Outputs]):
                 F.constant(index, DType.uint32, device=CPU()),
                 input_row_offsets,
             )
-            if index in capture:
-                captures.append(h)
+            recorder(index, h)
 
-        last_h = F.gather(h, input_row_offsets[1:] - 1, axis=0)
-        last = self.logits(last_h)
-        logits: Tensor | None = None
-        offsets: Tensor | None = None
-        if config.return_logits == ReturnLogits.ALL:
-            logits = self.logits(h)
-            offsets = input_row_offsets.local_shards[0]
-        elif config.return_logits == ReturnLogits.VARIABLE:
-            count = return_n_logits[0]
-            window = self.window_rows(input_row_offsets, count)
-            logits = self.logits(F.gather(h, window, axis=0))
-            offsets = F.range(
-                0,
-                window.shape[0] + count,
-                count,
-                out_dim="logit_offsets",
-                dtype=DType.int64,
-                device=tokens.local_shards[0].device,
-            )
-
-        hidden_states: Tensor | None = None
-        if config.return_hidden_states == ReturnHiddenStates.LAST:
-            hidden_states = last_h
-        elif config.return_hidden_states == ReturnHiddenStates.ALL:
-            hidden_states = h
-        elif config.return_hidden_states == ReturnHiddenStates.ALL_NORMALIZED:
-            hidden_states = self.norm(h)
-        elif config.return_hidden_states == ReturnHiddenStates.SELECTED_LAYERS:
-            hidden_states = (
-                captures[0]
-                if len(captures) == 1
-                else F.concat(captures, axis=-1)
-            )
-
-        return ModuleV3Outputs(
-            next_token_logits=last,
-            logits=logits,
-            logit_offsets=offsets,
-            hidden_states=(
-                None if hidden_states is None else hidden_states.local_shards[0]
-            ),
+        return unified_tail(
+            h,
+            logit_rows,
+            recorder,
+            self.logits_head(),
+            input_row_offsets=input_row_offsets,
         )

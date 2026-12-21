@@ -119,7 +119,7 @@ fn named() -> ContextOutputs {
         num_accepted: "num_accepted".to_owned(),
         next_tokens: "next_tokens".to_owned(),
         next_draft_tokens: "next_draft_tokens".to_owned(),
-        next_draft_probs: Vec::new(),
+        carried: Vec::new(),
         draft_scores: None,
         verify_lengths: None,
     }
@@ -252,7 +252,7 @@ fn a_context_step_reads_its_named_outputs_back_behind_its_event() {
 fn an_eager_step_copies_out_what_it_holds_and_drops_its_forward_map() {
     let mut rt = bridge();
     let names = ContextOutputs {
-        next_draft_probs: vec!["next_draft_probs".to_owned()],
+        carried: vec!["next_draft_probs".to_owned()],
         ..named()
     };
     serve(&rt, &names, 2, 3);
@@ -881,7 +881,7 @@ fn a_data_parallel_feed_refuses_bounds_for_another_replica_split() {
 fn a_step_hands_over_its_draft_distributions_without_reading_them_back() {
     let mut rt = bridge();
     let names = ContextOutputs {
-        next_draft_probs: vec![
+        carried: vec![
             "next_draft_probs".to_owned(),
             "next_draft_probs_1".to_owned(),
         ],
@@ -910,19 +910,16 @@ fn a_step_hands_over_its_draft_distributions_without_reading_them_back() {
         .launch(&mut rt, &batch, None, fused(&mut forward, &names, None))
         .expect("every named output returned");
     assert_eq!(rt.host_pad_addrs().len(), 2, "no pad for the distributions");
-    let probs = launched.take_next_draft_probs();
+    let probs = launched.take_carried();
     assert_eq!(probs.len(), 2, "one per replica");
     assert!(probs.iter().all(|probs| !probs.is_null()));
-    assert!(
-        launched.take_next_draft_probs().is_empty(),
-        "handed over once"
-    );
+    assert!(launched.take_carried().is_empty(), "handed over once");
     chain.retire_spec(&mut rt, launched, 2, 3).expect("parses");
 
     let mut argmax = chain
         .launch(&mut rt, &batch, None, fused(&mut forward, &named(), None))
         .expect("launches");
-    assert!(argmax.take_next_draft_probs().is_empty());
+    assert!(argmax.take_carried().is_empty());
     chain.retire_spec(&mut rt, argmax, 2, 3).expect("parses");
 }
 
@@ -1213,9 +1210,6 @@ fn warm_pads_cover_two_per_row_scores_steps_in_flight() {
 struct FakeSampler {
     model: engine_core::ModelHandle,
     inputs: TensorMapHandle,
-    /// The logits tensor a scoring step reads, its row width and sampleable
-    /// prefix.
-    scoring: Option<(u32, usize, usize)>,
     /// The forward's logits output, by name, when the sampler chains onto
     /// an eager forward in flight, as the artifact's sampler does.
     chains: Option<&'static str>,
@@ -1229,7 +1223,6 @@ impl FakeSampler {
         Self {
             model: engine_core::ModelHandle::test_sentinel(8),
             inputs: TensorMapHandle::test_sentinel(2),
-            scoring: None,
             chains: None,
         }
     }
@@ -1269,30 +1262,19 @@ impl Sampler for FakeSampler {
             "input0",
         ))
     }
-
-    fn label_logits(
-        &mut self,
-        _: &mut dyn RuntimeBridge,
-        _: &mut TensorMapHandle,
-    ) -> Option<engine_core::traits::LabelLogits> {
-        let (logits, vocab_size, sampleable_vocab) = self.scoring?;
-        Some(engine_core::traits::LabelLogits {
-            logits: TensorHandle::test_sentinel(logits),
-            vocab_size,
-            sampleable_vocab,
-        })
-    }
 }
 
-/// Scripts the sampler's `output0` as int64 `tokens` under tensor `id`.
+/// Scripts the sampler's `output0` as int32 `tokens` under tensor `id`.
 fn serve_tokens(rt: &FakeBridge, id: u32, tokens: &[i64]) {
     rt.set_map_lookup("output0", id);
     rt.set_tensor_meta(
         id,
         FakeTensorMeta {
-            dtype: Dtype::Int64,
+            dtype: Dtype::Int32,
             num_elements: tokens.len(),
-            data: tokens.iter().flat_map(|v| v.to_ne_bytes()).collect(),
+            data: (tokens.iter())
+                .flat_map(|v| i32::try_from(*v).expect("an i32 token").to_ne_bytes())
+                .collect(),
         },
     );
 }
@@ -1850,63 +1832,54 @@ fn the_chain_refuses_to_retire_a_step_it_did_not_launch() {
     assert!(matches!(refused, Err(OverlapError(_))));
 }
 
-/// A scoring step copies its raw logits to the host behind its forward and
-/// ahead of its sampler, which may edit them in place, and scores them at
-/// retire.
+/// A label-scoring step dispatches its scorer over the forward's logits,
+/// reads the scores back behind it, and publishes them at retire, sampling
+/// no token.
 #[test]
-fn a_scoring_step_reads_its_logits_back_behind_the_forward_and_scores_at_retire() {
+fn a_scoring_step_reads_its_scores_back_and_publishes_them_at_retire() {
     let mut rt = bridge();
     let mut chain = StepChain::new();
+    chain.warmup_score_pads(&mut rt, 2);
     let mut forward = FakeForward::new();
-    let mut sampler = FakeSampler {
-        scoring: Some((9_100, 4, 3)),
-        ..FakeSampler::new()
-    };
+    let mut scorer = LabelScorer::new(&mut rt, "/scorer.mef", "output1");
+    rt.set_map_lookup("output1", 9_100);
+    rt.set_map_lookup(SCORES_OUTPUT, 9_200);
     rt.set_tensor_meta(
-        9_100,
+        9_200,
         FakeTensorMeta {
             dtype: Dtype::Float32,
             num_elements: 4,
-            data: [0.0f32, 1.0, 2.0, 9.0]
+            data: [-0.5f32, -1.5, 7.0, 7.0]
                 .iter()
                 .flat_map(|v| v.to_ne_bytes())
                 .collect(),
         },
     );
-    serve_tokens(&rt, 9_001, &[5]);
-    let mut batch = rows(&[1], &[]);
-    let scoring = std::sync::Arc::new(engine_core::LabelScoring::new(vec![0, 2]));
+    let mut batch = rows(&[1, 2], &[]);
+    let scoring = std::sync::Arc::new(engine_core::LabelScoring::new(vec![3, 4]));
     batch.sequences[0].label_scoring = Some(std::sync::Arc::clone(&scoring));
     let launched = chain
         .launch(
             &mut rt,
             &batch,
             None,
-            sampled(&mut forward, &mut sampler, None),
+            Step {
+                forward: &mut forward,
+                feed: None,
+                capture: None,
+                outputs: Outputs::Scored(&mut scorer),
+                forward_batch: None,
+            },
         )
         .expect("launches")
         .into_launched(batch);
-    assert_eq!(
-        rt.host_pad_addrs().len(),
-        2,
-        "the logits pad and the tokens pad"
-    );
-    assert_eq!(
-        rt.copy_tensor_to_host_calls(),
-        0,
-        "the launch waits for nothing"
-    );
-    assert!(scoring.result().is_none(), "scored at retire");
-    assert_eq!(tokens(&mut chain, &mut rt, launched), [5]);
-    let scores = (scoring.result().expect("published").clone()).expect("usable logits");
-    // log_softmax over the 3 sampleable ids: the padding id takes no mass.
-    let lse = (0.0_f64.exp() + 1.0_f64.exp() + 2.0_f64.exp()).ln();
-    for (score, logit) in scores.iter().zip([0.0, 2.0]) {
-        assert!(
-            (f64::from(*score) - (logit - lse)).abs() < 1e-5,
-            "{scores:?}"
-        );
-    }
+    assert_eq!(rt.host_pad_addrs().len(), 2, "the scores take a warm pad");
+    assert!(scoring.result().is_none(), "published at retire");
+    let retired = chain
+        .retire(&mut rt, launched, Outputs::Scored(&mut scorer), None, 0)
+        .expect("retires");
+    assert!(matches!(retired.outputs, Ok(Retired::Scored)));
+    assert_eq!(scoring.result(), Some(&Ok(vec![-0.5, -1.5])));
 }
 
 /// Warmup sizes the two token pads two sampled steps in flight take, so

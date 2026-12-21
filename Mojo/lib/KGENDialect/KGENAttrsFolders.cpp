@@ -20,6 +20,7 @@
 #include "Mojo/KGENDialect/FoldUtils.h"
 #include "Mojo/KGENDialect/KGENAttrs.h"
 #include "Mojo/KGENDialect/KGENOps.h"
+#include "Mojo/KGENDialect/KGENParameters.h"
 #include "Mojo/KGENDialect/KGENUtils.h"
 #include "Mojo/KGENDialect/ParameterEvaluator.h"
 #include "Support/MDialect/MTypeInterfaces.h"
@@ -336,6 +337,87 @@ FailureOr<TypedAttr> ParamIdenticalAttr::evaluateWithContext(
 }
 
 //===----------------------------------------------------------------------===//
+// TypeTreeRecAttr
+//===----------------------------------------------------------------------===//
+
+/// Returns true if `value`, or an element of it if it is a pack, can be a type.
+/// Only a metatype or a type that is itself a parameter can hold a type.
+static bool mayHoldType(TypedAttr value) {
+  Type type = SugarAttr::strip(value.getType());
+  if (auto list = dyn_cast<ParamListType>(type))
+    type = SugarAttr::strip(list.getElementType());
+  if (isa<ParamType>(type))
+    return true;
+  auto paramType = dyn_cast<ParameterTypeInterface>(type);
+  return paramType && paramType.isMetaType();
+}
+
+FailureOr<TypedAttr> TypeTreeRecAttr::evaluateWithContext(
+    ParameterEvaluationContext &context) const {
+  auto step = sugarDynCast<GeneratorAttr>(getStep());
+  if (!step)
+    return failure();
+
+  FailureOr<ResolvedStructHandle> resolved =
+      context.resolveStructOp(getNode(), /*acceptAsync=*/false);
+  if (failed(resolved))
+    return failure();
+  if (!resolved->decl)
+    return TypedAttr();
+
+  SmallVector<TypedAttr> results;
+  for (TypedAttr param : resolved->paramValues) {
+    ArrayRef<TypedAttr> values = param;
+    if (auto list = sugarDynCast<ParamListAttr>(param))
+      values = list.getValues();
+    for (TypedAttr value : values) {
+      if (failed(context.resolveStructOp(value, /*acceptAsync=*/false))) {
+        if (ParameterAttr::isSimpleConstant(value) || !mayHoldType(value))
+          continue;
+        return failure();
+      }
+
+      TypedAttr conforms = TypeConformsToTraitAttr::get(value, getTrait());
+      if (auto expr = dyn_cast<ContextuallyEvaluatedAttrInterface>(conforms)) {
+        FailureOr<TypedAttr> evaluated = context.evaluateExpression(expr);
+        if (failed(evaluated) || !*evaluated)
+          return evaluated;
+        conforms = *evaluated;
+      }
+      if (isTriviallyFalseProposition(conforms))
+        continue;
+      if (!isTriviallyTrueProposition(conforms))
+        return failure();
+
+      auto childRec =
+          cast<ContextuallyEvaluatedAttrInterface>(TypeTreeRecAttr::get(
+              getContext(), getType(), getTrait(), step, value));
+      FailureOr<TypedAttr> result = context.evaluateExpression(childRec);
+      if (failed(result) || !*result)
+        return result;
+      results.push_back(*result);
+    }
+  }
+
+  // A child's declared trait can be wider than the trait `step` accepts.
+  Type nodeType = IndexDepthAdjuster(-1).replace(step.getInputParamTypes()[0]);
+  TypedAttr node = UpcastAttr::get(nodeType, getNode());
+  auto resultList = ParamListAttr::get(results, ParamListType::get(getType()));
+  GeneratorAttr spGen = step.getSpecializedGenerator(
+      ParamsBindingArrayAttr::get(getContext(), {node, resultList}), &context);
+  // Null asks the caller to retry, or reports an error already emitted. Only a
+  // materialization context can act on that.
+  if (!spGen) {
+    if (context.isMaterializationContext())
+      return TypedAttr();
+    return failure();
+  }
+  if (!spGen.isFullyBound())
+    return failure();
+  return spGen.getInstantiatedValue();
+}
+
+//===----------------------------------------------------------------------===//
 // TypeConformsToTraitAttr
 //===----------------------------------------------------------------------===//
 
@@ -419,7 +501,7 @@ computeStructFieldOffset(ArrayRef<Type> fieldTypes, int64_t fieldIndex,
     std::optional<int64_t> curFieldAlign =
         DataLayoutInterface::getTypeABIAlign(target, fieldTypes[i]);
     std::optional<int64_t> curFieldSize =
-        getStructFieldSize(target, fieldTypes[i]);
+        DataLayoutInterface::getTypeAllocSize(target, fieldTypes[i]);
     if (!curFieldAlign || !curFieldSize) {
       emitError("could not determine size or alignment for field type");
       return failure();
@@ -611,8 +693,8 @@ FailureOr<TypedAttr> GetNumAnnotationsAttr::evaluateWithContext(
   if (failed(annotationsOr))
     return failure();
 
-  return TypedAttr(SIMDAttr::get(
-      annotationsOr->size(), SIMDType::get(getContext(), 1, KGENDType::index)));
+  return TypedAttr(
+      SIMDAttr::getScalarIndex(getContext(), annotationsOr->size()));
 }
 
 FailureOr<TypedAttr> StructFieldNamesAttr::evaluateWithContext(

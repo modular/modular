@@ -47,6 +47,7 @@ set_virtual_device_count(2)
 from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import DeviceRef
+from max.nn.outputs import LogitRows
 from max.nn.quant_config import QuantConfig
 from max.pipelines.architectures.deepseekV4_modulev3.model_config import (
     DeepseekV4Config,
@@ -201,10 +202,13 @@ def test_the_weight_stacks_and_casts_run_in_init(tmp_path: Path) -> None:
             zeros[key] = Buffer.zeros(list(shape), parameter.dtype)
         weights[name] = zeros[key]
 
-    staged, registry = _DecoderGraph(decoder).stage(
+    staged, registry = _DecoderGraph(
+        decoder, derived_rows=LogitRows.LAST
+    ).stage(
         decoder_input_types(
             config.kv_params,
             config.devices[0],
+            derived_rows=LogitRows.LAST,
             input_layout=RegisteredDeepseekV4Decoder.input_layout,
         ),
         weights=weights,

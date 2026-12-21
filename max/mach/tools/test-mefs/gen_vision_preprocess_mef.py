@@ -32,10 +32,10 @@ from unittest.mock import Mock
 from max.driver import CPU
 from max.dtype import DType
 from max.engine import InferenceSession
-from max.pipelines.architectures.gemma4.model import Gemma3_MultiModalModel
-from max.pipelines.architectures.gemma4.model_config import (
-    Gemma4ForConditionalGenerationConfig,
+from max.pipelines.architectures.gemma4_modulev3.model_config import (
+    Gemma4Config,
 )
+from max.pipelines.architectures.gemma4_modulev3.modules import Gemma4Vision
 from max.pipelines.architectures.glm5_next.arch import glm5_next_arch
 from max.pipelines.architectures.qwen3_5.model import Qwen3_5Model
 from max.pipelines.lib.graph_specs import (
@@ -57,11 +57,7 @@ def _gemma4(checkpoint: Path) -> tuple[Any, Any]:
             model_path=str(checkpoint), huggingface_model_revision=None
         )
     )
-    config = Mock(
-        spec=Gemma4ForConditionalGenerationConfig,
-        vision_config=SimpleNamespace(),
-        unquantized_dtype=DType.bfloat16,
-    )
+    config = Mock(spec=Gemma4Config, unquantized_dtype=DType.bfloat16)
     return pipeline_config, config
 
 
@@ -118,8 +114,8 @@ def _glm5_next(checkpoint: Path) -> tuple[Any, Any]:
 _GLM5_NEXT: Any = glm5_next_arch.pipeline_model
 
 SPECS: dict[str, Callable[[Path], GraphSpec | None]] = {
-    "gemma4_vision_preprocess": lambda d: (
-        Gemma3_MultiModalModel.vision_preprocess_spec_for(*_gemma4(d))
+    "gemma4_vision_preprocess": lambda d: Gemma4Vision.vision_preprocess_spec(
+        *_gemma4(d)
     ),
     "qwen3_5_vision_preprocess": lambda d: (
         Qwen3_5Model.vision_preprocess_spec_for(*_qwen3_5(d))

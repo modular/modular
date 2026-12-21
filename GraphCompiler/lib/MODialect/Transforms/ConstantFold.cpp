@@ -74,7 +74,7 @@ using RuntimeTensor = std::pair<ElementsAttr, TensorShape>;
 
 struct ModelResult {
   /// Subgraph output op to its replacement constants, with runtime shapes so
-  /// unknown dims can be resolved.
+  /// parametric dims can be resolved.
   llvm::DenseMap<Operation *, SmallVector<RuntimeTensor>> constants;
   /// Subgraph parameter name to its folded value.
   llvm::DenseMap<StringAttr, int64_t> parameters;
@@ -540,6 +540,27 @@ M::MO::constantSubgraphs(MO::GraphOp graph,
   return subgraphs;
 }
 
+/// Returns `shape` as a rank-1 `si64` tensor, since a graph can't output a
+/// shape. A foldable shape comes from a shape-like tensor or a literal shape,
+/// so its rank is known without running the subgraph.
+static Value shapeOutputAsTensor(OpBuilder &builder, Location loc,
+                                 Value shape) {
+  MLIRContext *ctx = builder.getContext();
+  TypedAttr rank;
+  if (auto fromTensor = shape.getDefiningOp<Shape::FromTensorOp>()) {
+    rank = cast<TensorType>(fromTensor.getInput().getType()).getDim(0);
+  } else if (auto toValue = shape.getDefiningOp<MOSH::ParamToValueOp>()) {
+    if (auto literal = dyn_cast<MOSH::ShapeAttr>(toValue.getValue()))
+      rank = MOSH::ShapeAttr::getDim(ctx, literal.getRank());
+  }
+  ASSERT_STREAM(rank, << "a foldable shape has a known rank");
+  return Shape::ToTensorOp::create(
+      builder, loc,
+      TensorType::get(MOSH::ShapeAttr::get({rank}, MOSH::ShapeType::get(ctx)),
+                      DType::si64),
+      shape);
+}
+
 /// Clones `subgraphs` into a new GraphOp in `module` that outputs their
 /// results. Large constants become inputs of the new graph.
 static SubgraphsInfo cloneSubgraphs(OpBuilder builder, GraphOp orig,
@@ -604,26 +625,12 @@ static SubgraphsInfo cloneSubgraphs(OpBuilder builder, GraphOp orig,
     builder.clone(*oldOp, oldToNew);
   }
   llvm::SmallVector<Value> newOutputs;
-  llvm::SetVector<KGEN::ParamDeclAttr> outputParams;
   for (const Subgraph &subgraph : subgraphs) {
     for (auto op : subgraph.outputs) {
       for (auto result : op->getResults()) {
         Value newOutput = oldToNew.lookup<Value>(result);
-        if (llvm::isa<MOSH::ShapeType>(newOutput.getType())) {
-          // Shapes can't be outputs; emit a rank-1 tensor of unknown size.
-          newOutput = Shape::ToTensorOp::create(
-              builder, loc,
-              TensorType::get(
-                  MOSH::ShapeAttr::get(
-                      SmallVector<TypedAttr>(
-                          {KGEN::UnknownAttr::get(builder.getIndexType())}),
-                      MOSH::ShapeType::get(ctx)),
-                  DType::si64),
-              newOutput);
-        }
-        newOutput.getType().walk([&](KGEN::ParamDeclRefAttr ref) {
-          outputParams.insert(KGEN::ParamDeclAttr::get(ref));
-        });
+        if (llvm::isa<MOSH::ShapeType>(newOutput.getType()))
+          newOutput = shapeOutputAsTensor(builder, loc, newOutput);
         newOutputs.push_back(newOutput);
       }
     }

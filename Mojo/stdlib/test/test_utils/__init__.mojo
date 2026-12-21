@@ -41,6 +41,7 @@ from .types import (
     ObservableMoveOnly,
     ExplicitDelOnly,
     Pinned,
+    PinnedDelRecorder,
     PinnedExplicitDelOnly,
     TriviallyCopyableMoveCounter,
 )

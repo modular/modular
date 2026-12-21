@@ -91,6 +91,15 @@ and length bounds and the speculative method from the artifact. It runs
 `ep_init` before it sizes the KV pool. For MTP, add
 `--enable-prefix-caching`.
 
+With `--enable-in-flight-batching`, the MTP verify takes prefill rows at
+every B200 layout: the split KDA prefill runs them at 16 and 8 heads (TP4 and
+TP8), and the fused kernel at 32 and 64 heads (TP2 and DP). An MI355X (gfx950)
+replica takes them through the gfx950 chunk pipeline. This was run on two
+MI355X GPUs at TP2/EP2 (32 heads a device) with the FP8 checkpoint and its MTP
+layer at K = 5; the 64-head layout is graph-checked only. On that setup the
+flag's mixed warmup claims 0.9 GB more a device at boot, and the KV pool is
+one huge page smaller.
+
 The artifact records that the architecture captures its decode and each
 sparse MLA cache's form. A sparse MLA cache over a BF16 latent, or an FP8
 latent of plain or scaled form, sizes its own split from the top-k stride, so
@@ -272,6 +281,14 @@ snapshot beside the target's:
 The drafter rides the same devices as the target, and its rows name the
 target's own cache, so the engine sizes no pool for it.
 
+A per-row verify export adds `--per-row-verify --num-speculative-tokens 1,3,5`.
+The graph scores each of a row's K = 5 drafts head-free, the top-token
+log-odds of the target's `lm_head` over the drafter's normed hidden states, and
+verifies, per row, a prefix of them picked on the device from the scores the
+previous step wrote back. The export sets no adaptive minimum batch size; where
+a lane states no max batch, export at the benchmark concurrency. See
+[per-row verify](../speculative-decoding.md#per-row-verify).
+
 ## Images and video
 
 The artifact's `vision_preprocess` graph readies an image on the host, as
@@ -354,7 +371,11 @@ widest stage's slots, and the self-drafting last stage runs the fused MTP graph
 without the expert-parallel tail, so the MTP layer's slot is written over the
 prompt. The stages pair with a DP8/EP8 MTP decoder of the same checkpoint, a
 `.m` artifact, under `--disagg-pipeline-artifact`: the recipe is
-`max_private/glm5_3/recipes/glm53flash-nvfp4-pp8-dp8-mach-di.yaml`.
+`max_private/glm5_3/recipes/glm53flash-nvfp4-pp8-dp8-mach-di.yaml`. With
+`--disagg-import-reuse` a decoder keeps the MLA and indexer pages it already
+holds for a conversation's prefix and reads only the rest; the three KDA rows
+always travel whole, so the reused prefix need not end on a rung (see
+[disaggregation](../internal/disaggregation.md#which-pages-move)).
 
 The first stage serves images with the artifact's own vision graphs, and the
 coordinator prepares them with its preprocessing graphs and

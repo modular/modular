@@ -270,7 +270,7 @@ struct PreShuffledBGroupedGEMM[
         max_padded_M: Int32,
         # Destination for the fused epilogue's E8M0 scales, and the
         # per-expert slot stride (0 = plain row-major).
-        c_scales_ptr: Pointer[UInt8, MutUntrackedOrigin],
+        c_scales_ptr: Pointer[UInt8, MutUnsafeUntrackedOrigin],
         c_scales_max_padded_m: UInt32,
     ):
         var _num_active_experts = Int(num_active_experts)
@@ -535,7 +535,7 @@ struct PreShuffledBGroupedGEMM[
         max_padded_M: Int32,
         # Destination for the fused epilogue's E8M0 scales, and the
         # per-expert slot stride (0 = plain row-major).
-        c_scales_ptr: Pointer[UInt8, MutUntrackedOrigin],
+        c_scales_ptr: Pointer[UInt8, MutUnsafeUntrackedOrigin],
         c_scales_max_padded_m: UInt32,
     ):
         var _max_padded_M = Int(max_padded_M)
@@ -661,7 +661,7 @@ struct PreShuffledBGroupedGEMM[
         static_grid_z: Bool = False,
         fuse_swiglu_mxfp8: Bool = False,
         activation: swiglu_activation_type = swiglu[0.0],
-        c_scales_origin: MutOrigin = MutUntrackedOrigin,
+        c_scales_origin: MutOrigin = MutUnsafeUntrackedOrigin,
     ](
         c: TileTensor[mut=True, ...],
         a: TileTensor[.uint8, ...],
@@ -758,7 +758,7 @@ struct PreShuffledBGroupedGEMM[
                 expert_ids,
                 Int32(num_active_experts),
                 Int32(max_padded_M),
-                c_scales_ptr.unsafe_origin_cast[MutUntrackedOrigin](),
+                c_scales_ptr.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
                 c_scales_max_padded_m,
                 execution_config=GridBlockLaunchConfig(
                     grid_dim=(Self.total_wg, 1, 1),
@@ -819,7 +819,7 @@ struct PreShuffledBGroupedGEMM[
                 expert_ids,
                 Int32(num_active_experts),
                 Int32(max_padded_M),
-                c_scales_ptr.unsafe_origin_cast[MutUntrackedOrigin](),
+                c_scales_ptr.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
                 c_scales_max_padded_m,
                 execution_config=GridBlockLaunchConfig(
                     grid_dim=(
@@ -1275,7 +1275,7 @@ def block_scaled_grouped_matmul_amd_preb[
     fp6_format: Int = 0,
     fuse_swiglu_mxfp8: Bool = False,
     activation: swiglu_activation_type = swiglu[0.0],
-    c_scales_origin: MutOrigin = MutUntrackedOrigin,
+    c_scales_origin: MutOrigin = MutUnsafeUntrackedOrigin,
 ](
     c: TileTensor[mut=True, ...],
     a: TileTensor[.uint8, ...],
@@ -1393,7 +1393,7 @@ def block_scaled_grouped_matmul_amd_preb[
     # TODO: drop once we generalize the persistent grid + cu_count derivation
     # across other AMD CDNA parts.
     comptime assert (
-        ctx.default_device_info == MI355X
+        ctx.default_device_info == MI355X.gpu_info()
     ), "preb path currently only supports MI355X"
 
     comptime _K_GRANULE = 256 if LB == 32 else 512

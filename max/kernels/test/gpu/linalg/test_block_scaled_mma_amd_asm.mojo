@@ -48,10 +48,10 @@ def _single_mfma_kernel[
     matrix_format: CDNA4F8F6F4MatrixFormat,
     accum_width: Int,
 ](
-    a_in: ImmPointer[UInt8, ImmUntrackedOrigin],
-    b_in: ImmPointer[UInt8, ImmUntrackedOrigin],
-    scales: ImmPointer[Int32, ImmUntrackedOrigin],
-    dst: MutPointer[Float32, MutUntrackedOrigin],
+    a_in: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+    b_in: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+    scales: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
+    dst: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     comptime fragment_width = matrix_format.simd_width()
     var lane = Int(lane_id())

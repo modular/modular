@@ -136,7 +136,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=8,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -155,7 +155,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=8,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -174,7 +174,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=8,
             num_consumer=1,
             partitioned_multicast=True,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -193,7 +193,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=7,
             num_consumer=1,
             partitioned_multicast=True,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -212,7 +212,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=8,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -231,7 +231,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=8,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -250,7 +250,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=8,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -269,7 +269,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=8,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -288,7 +288,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=9,
             num_consumer=1,
             partitioned_multicast=True,
-            grid_shape=(4, H100.sm_count // 4),
+            grid_shape=(4, H100.gpu_info().sm_count // 4),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -307,7 +307,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=12,
             num_consumer=1,
             partitioned_multicast=True,
-            grid_shape=(4, H100.sm_count // 4),
+            grid_shape=(4, H100.gpu_info().sm_count // 4),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -326,7 +326,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=8,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(4, H100.sm_count // 4),
+            grid_shape=(4, H100.gpu_info().sm_count // 4),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -345,7 +345,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=8,
             num_consumer=2,
             partitioned_multicast=True,
-            grid_shape=(8, H100.sm_count // 8),
+            grid_shape=(8, H100.gpu_info().sm_count // 8),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -364,7 +364,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=7,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(16, H100.sm_count // 16),
+            grid_shape=(16, H100.gpu_info().sm_count // 16),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -383,7 +383,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=8,
             num_consumer=2,
             partitioned_multicast=True,
-            grid_shape=(4, H100.sm_count // 4),
+            grid_shape=(4, H100.gpu_info().sm_count // 4),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -402,7 +402,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=6,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if True else None,
             raster_order=OptionalReg[RasterOrder](
@@ -421,7 +421,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=6,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if True else None,
             raster_order=OptionalReg[RasterOrder](
@@ -440,7 +440,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=6,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if True else None,
             raster_order=OptionalReg[RasterOrder](
@@ -459,7 +459,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=6,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if True else None,
             raster_order=OptionalReg[RasterOrder](
@@ -478,7 +478,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=6,
             num_consumer=1,
             partitioned_multicast=True,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if True else None,
             raster_order=OptionalReg[RasterOrder](
@@ -497,7 +497,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=6,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if True else None,
             raster_order=OptionalReg[RasterOrder](
@@ -516,7 +516,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=9,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -535,7 +535,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=12,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -554,7 +554,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=9,
             num_consumer=1,
             partitioned_multicast=True,
-            grid_shape=(8, H100.sm_count // 8),
+            grid_shape=(8, H100.gpu_info().sm_count // 8),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -573,7 +573,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=9,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(1, H100.sm_count // 1),
+            grid_shape=(1, H100.gpu_info().sm_count // 1),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -592,7 +592,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=11,
             num_consumer=1,
             partitioned_multicast=True,
-            grid_shape=(16, H100.sm_count // 16),
+            grid_shape=(16, H100.gpu_info().sm_count // 16),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -611,7 +611,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=11,
             num_consumer=1,
             partitioned_multicast=True,
-            grid_shape=(8, H100.sm_count // 8),
+            grid_shape=(8, H100.gpu_info().sm_count // 8),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -630,7 +630,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=8,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(2, H100.sm_count // 2),
+            grid_shape=(2, H100.gpu_info().sm_count // 2),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -649,7 +649,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=8,
             num_consumer=2,
             partitioned_multicast=True,
-            grid_shape=(16, H100.sm_count // 16),
+            grid_shape=(16, H100.gpu_info().sm_count // 16),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -668,7 +668,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -687,7 +687,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -706,7 +706,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -725,7 +725,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -744,7 +744,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=6,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -763,7 +763,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=6,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -782,7 +782,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=6,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -801,7 +801,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=6,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -820,7 +820,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=6,
             num_consumer=1,
             partitioned_multicast=True,
-            grid_shape=(16, H100.sm_count // 16),
+            grid_shape=(16, H100.gpu_info().sm_count // 16),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -839,7 +839,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=5,
             num_consumer=1,
             partitioned_multicast=True,
-            grid_shape=(1, H100.sm_count // 1),
+            grid_shape=(1, H100.gpu_info().sm_count // 1),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -858,7 +858,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=6,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(6, H100.sm_count // 6),
+            grid_shape=(6, H100.gpu_info().sm_count // 6),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -877,7 +877,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=6,
             num_consumer=1,
             partitioned_multicast=True,
-            grid_shape=(1, H100.sm_count // 1),
+            grid_shape=(1, H100.gpu_info().sm_count // 1),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -896,7 +896,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=5,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(16, H100.sm_count // 16),
+            grid_shape=(16, H100.gpu_info().sm_count // 16),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -915,7 +915,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=5,
             num_consumer=2,
             partitioned_multicast=True,
-            grid_shape=(2, H100.sm_count // 2),
+            grid_shape=(2, H100.gpu_info().sm_count // 2),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -934,7 +934,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=6,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -953,7 +953,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=6,
             num_consumer=1,
             partitioned_multicast=True,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -972,7 +972,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=1,
             partitioned_multicast=True,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -991,7 +991,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -1010,7 +1010,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -1029,7 +1029,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -1048,7 +1048,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -1067,7 +1067,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -1086,7 +1086,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=6,
             num_consumer=1,
             partitioned_multicast=True,
-            grid_shape=(6, H100.sm_count // 6),
+            grid_shape=(6, H100.gpu_info().sm_count // 6),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -1105,7 +1105,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(2, H100.sm_count // 2),
+            grid_shape=(2, H100.gpu_info().sm_count // 2),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -1124,7 +1124,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=True,
-            grid_shape=(16, H100.sm_count // 16),
+            grid_shape=(16, H100.gpu_info().sm_count // 16),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -1143,7 +1143,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=True,
-            grid_shape=(4, H100.sm_count // 4),
+            grid_shape=(4, H100.gpu_info().sm_count // 4),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -1162,7 +1162,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=True,
-            grid_shape=(1, H100.sm_count // 1),
+            grid_shape=(1, H100.gpu_info().sm_count // 1),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -1181,7 +1181,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=5,
             num_consumer=2,
             partitioned_multicast=True,
-            grid_shape=(2, H100.sm_count // 2),
+            grid_shape=(2, H100.gpu_info().sm_count // 2),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -1200,7 +1200,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=8,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -1220,7 +1220,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=8,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(132, H100.sm_count // 132),
+            grid_shape=(132, H100.gpu_info().sm_count // 132),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -1360,7 +1360,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=8,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(128, H100.sm_count // 128),
+            grid_shape=(128, H100.gpu_info().sm_count // 128),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -1792,7 +1792,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=9,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(128, H100.sm_count // 128),
+            grid_shape=(128, H100.gpu_info().sm_count // 128),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -1936,7 +1936,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=10,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(128, H100.sm_count // 128),
+            grid_shape=(128, H100.gpu_info().sm_count // 128),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2056,7 +2056,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(128, H100.sm_count // 128),
+            grid_shape=(128, H100.gpu_info().sm_count // 128),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2080,7 +2080,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=5,
             num_consumer=2,
             partitioned_multicast=True,
-            grid_shape=(128, H100.sm_count // 128),
+            grid_shape=(128, H100.gpu_info().sm_count // 128),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2104,7 +2104,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=True,
-            grid_shape=(128, H100.sm_count // 128),
+            grid_shape=(128, H100.gpu_info().sm_count // 128),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2224,7 +2224,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(10, H100.sm_count // 10),
+            grid_shape=(10, H100.gpu_info().sm_count // 10),
             schedule=MatmulSchedule(2),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2244,7 +2244,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=7,
             num_consumer=1,
             partitioned_multicast=True,
-            grid_shape=(1, H100.sm_count // 1),
+            grid_shape=(1, H100.gpu_info().sm_count // 1),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if True else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2264,7 +2264,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=12,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(1, H100.sm_count // 1),
+            grid_shape=(1, H100.gpu_info().sm_count // 1),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if True else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2284,7 +2284,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(1, H100.sm_count // 1),
+            grid_shape=(1, H100.gpu_info().sm_count // 1),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if True else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2304,7 +2304,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=6,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(1, H100.sm_count // 1),
+            grid_shape=(1, H100.gpu_info().sm_count // 1),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if True else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2324,7 +2324,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=7,
             num_consumer=1,
             partitioned_multicast=True,
-            grid_shape=(1, H100.sm_count // 1),
+            grid_shape=(1, H100.gpu_info().sm_count // 1),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if True else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2344,7 +2344,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=12,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(1, H100.sm_count // 1),
+            grid_shape=(1, H100.gpu_info().sm_count // 1),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if True else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2364,7 +2364,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(1, H100.sm_count // 1),
+            grid_shape=(1, H100.gpu_info().sm_count // 1),
             schedule=MatmulSchedule(3),
             splits=OptionalReg[Int](2) if True else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2384,7 +2384,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=6,
             num_consumer=1,
             partitioned_multicast=False,
-            grid_shape=(1, H100.sm_count // 1),
+            grid_shape=(1, H100.gpu_info().sm_count // 1),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if True else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2404,7 +2404,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=7,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(2, H100.sm_count // 2),
+            grid_shape=(2, H100.gpu_info().sm_count // 2),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2424,7 +2424,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=6,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(2, H100.sm_count // 2),
+            grid_shape=(2, H100.gpu_info().sm_count // 2),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2444,7 +2444,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=5,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(2, H100.sm_count // 2),
+            grid_shape=(2, H100.gpu_info().sm_count // 2),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2464,7 +2464,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=7,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(8, H100.sm_count // 8),
+            grid_shape=(8, H100.gpu_info().sm_count // 8),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2484,7 +2484,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=6,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(2, H100.sm_count // 2),
+            grid_shape=(2, H100.gpu_info().sm_count // 2),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2504,7 +2504,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=5,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(16, H100.sm_count // 16),
+            grid_shape=(16, H100.gpu_info().sm_count // 16),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2524,7 +2524,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=7,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(8, H100.sm_count // 8),
+            grid_shape=(8, H100.gpu_info().sm_count // 8),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2544,7 +2544,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=5,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(1, H100.sm_count // 1),
+            grid_shape=(1, H100.gpu_info().sm_count // 1),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2564,7 +2564,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(4, H100.sm_count // 4),
+            grid_shape=(4, H100.gpu_info().sm_count // 4),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2584,7 +2584,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=5,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(2, H100.sm_count // 2),
+            grid_shape=(2, H100.gpu_info().sm_count // 2),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2604,7 +2604,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(1, H100.sm_count // 1),
+            grid_shape=(1, H100.gpu_info().sm_count // 1),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2624,7 +2624,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(1, H100.sm_count // 1),
+            grid_shape=(1, H100.gpu_info().sm_count // 1),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2644,7 +2644,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(16, H100.sm_count // 16),
+            grid_shape=(16, H100.gpu_info().sm_count // 16),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2664,7 +2664,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=5,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(2, H100.sm_count // 2),
+            grid_shape=(2, H100.gpu_info().sm_count // 2),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2684,7 +2684,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=6,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(2, H100.sm_count // 2),
+            grid_shape=(2, H100.gpu_info().sm_count // 2),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2704,7 +2704,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(16, H100.sm_count // 16),
+            grid_shape=(16, H100.gpu_info().sm_count // 16),
             schedule=MatmulSchedule(2),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2724,7 +2724,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(16, H100.sm_count // 16),
+            grid_shape=(16, H100.gpu_info().sm_count // 16),
             schedule=MatmulSchedule(2),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2744,7 +2744,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(16, H100.sm_count // 16),
+            grid_shape=(16, H100.gpu_info().sm_count // 16),
             schedule=MatmulSchedule(2),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2764,7 +2764,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(8, H100.sm_count // 8),
+            grid_shape=(8, H100.gpu_info().sm_count // 8),
             schedule=MatmulSchedule(2),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2784,7 +2784,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(8, H100.sm_count // 8),
+            grid_shape=(8, H100.gpu_info().sm_count // 8),
             schedule=MatmulSchedule(2),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2804,7 +2804,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(8, H100.sm_count // 8),
+            grid_shape=(8, H100.gpu_info().sm_count // 8),
             schedule=MatmulSchedule(2),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2824,7 +2824,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(4, H100.sm_count // 4),
+            grid_shape=(4, H100.gpu_info().sm_count // 4),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2844,7 +2844,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(6, H100.sm_count // 6),
+            grid_shape=(6, H100.gpu_info().sm_count // 6),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2864,7 +2864,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(8, H100.sm_count // 8),
+            grid_shape=(8, H100.gpu_info().sm_count // 8),
             schedule=MatmulSchedule(2),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2884,7 +2884,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(8, H100.sm_count // 8),
+            grid_shape=(8, H100.gpu_info().sm_count // 8),
             schedule=MatmulSchedule(2),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2904,7 +2904,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(1, H100.sm_count // 1),
+            grid_shape=(1, H100.gpu_info().sm_count // 1),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2924,7 +2924,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(1, H100.sm_count // 1),
+            grid_shape=(1, H100.gpu_info().sm_count // 1),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2944,7 +2944,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(16, H100.sm_count // 16),
+            grid_shape=(16, H100.gpu_info().sm_count // 16),
             schedule=MatmulSchedule(2),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2964,7 +2964,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(16, H100.sm_count // 16),
+            grid_shape=(16, H100.gpu_info().sm_count // 16),
             schedule=MatmulSchedule(2),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -2984,7 +2984,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(1, H100.sm_count // 1),
+            grid_shape=(1, H100.gpu_info().sm_count // 1),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -3004,7 +3004,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(4, H100.sm_count // 4),
+            grid_shape=(4, H100.gpu_info().sm_count // 4),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -3024,7 +3024,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(1, H100.sm_count // 1),
+            grid_shape=(1, H100.gpu_info().sm_count // 1),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -3044,7 +3044,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(6, H100.sm_count // 6),
+            grid_shape=(6, H100.gpu_info().sm_count // 6),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -3064,7 +3064,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(1, H100.sm_count // 1),
+            grid_shape=(1, H100.gpu_info().sm_count // 1),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -3084,7 +3084,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(8, H100.sm_count // 8),
+            grid_shape=(8, H100.gpu_info().sm_count // 8),
             schedule=MatmulSchedule(2),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -3104,7 +3104,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(8, H100.sm_count // 8),
+            grid_shape=(8, H100.gpu_info().sm_count // 8),
             schedule=MatmulSchedule(2),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -3124,7 +3124,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(8, H100.sm_count // 8),
+            grid_shape=(8, H100.gpu_info().sm_count // 8),
             schedule=MatmulSchedule(2),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -3144,7 +3144,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(8, H100.sm_count // 8),
+            grid_shape=(8, H100.gpu_info().sm_count // 8),
             schedule=MatmulSchedule(2),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -3164,7 +3164,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(1, H100.sm_count // 1),
+            grid_shape=(1, H100.gpu_info().sm_count // 1),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -3184,7 +3184,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(16, H100.sm_count // 16),
+            grid_shape=(16, H100.gpu_info().sm_count // 16),
             schedule=MatmulSchedule(2),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -3204,7 +3204,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(1, H100.sm_count // 1),
+            grid_shape=(1, H100.gpu_info().sm_count // 1),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -3224,7 +3224,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(8, H100.sm_count // 8),
+            grid_shape=(8, H100.gpu_info().sm_count // 8),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -3244,7 +3244,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(6, H100.sm_count // 6),
+            grid_shape=(6, H100.gpu_info().sm_count // 6),
             schedule=MatmulSchedule(2),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -3264,7 +3264,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(8, H100.sm_count // 8),
+            grid_shape=(8, H100.gpu_info().sm_count // 8),
             schedule=MatmulSchedule(2),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -3284,7 +3284,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(8, H100.sm_count // 8),
+            grid_shape=(8, H100.gpu_info().sm_count // 8),
             schedule=MatmulSchedule(2),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -3304,7 +3304,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(6, H100.sm_count // 6),
+            grid_shape=(6, H100.gpu_info().sm_count // 6),
             schedule=MatmulSchedule(2),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -3324,7 +3324,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(8, H100.sm_count // 8),
+            grid_shape=(8, H100.gpu_info().sm_count // 8),
             schedule=MatmulSchedule(2),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -3344,7 +3344,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(4, H100.sm_count // 4),
+            grid_shape=(4, H100.gpu_info().sm_count // 4),
             schedule=MatmulSchedule(0),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -3364,7 +3364,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(16, H100.sm_count // 16),
+            grid_shape=(16, H100.gpu_info().sm_count // 16),
             schedule=MatmulSchedule(2),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](
@@ -3384,7 +3384,7 @@ def _get_tuning_list_bf16[
             num_pipeline_stages=4,
             num_consumer=2,
             partitioned_multicast=False,
-            grid_shape=(8, H100.sm_count // 8),
+            grid_shape=(8, H100.gpu_info().sm_count // 8),
             schedule=MatmulSchedule(2),
             splits=OptionalReg[Int](2) if False else None,
             raster_order=OptionalReg[RasterOrder](

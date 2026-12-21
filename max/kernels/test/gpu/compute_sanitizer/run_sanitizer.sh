@@ -134,7 +134,7 @@ case "$TOOL" in
   # every byte of it as uninitialized. The zeroing starts the shadow
   # initialized; the lane still gates on the reads MAX performs.
   #
-  # The PDL tests below assert that a dependent kernel starts before its
+  # The PDL tests below need a dependent kernel to start before its
   # producer ends. The sanitizer serializes launches, so they raise under every
   # tool, and initcheck is the lane that gates on a raise (see below).
   initcheck) EXTRA=""; POOL="--//:gpu_disable_memory_manager"
@@ -144,6 +144,7 @@ case "$TOOL" in
                         --mojocopt=-D --mojocopt=VENDOR_CUDNN_ZERO_OUTPUT=true)
              set -- "$@" \
                -//max/kernels/test/gpu/nn:attention/test_fa4_splitk_combine_pdl.mojo.test \
+               -//max/kernels/test/gpu/nn:attention/test_mha_sm100_pdl_row_offsets.mojo.test \
                -//max/kernels/test/gpu/nn:test_mha_fallback_pdl_wait.mojo.test \
                -//max/kernels/test/gpu/nn:test_mla_decode_combine_pdl.mojo.test \
                -//max/kernels/test/gpu/nn:test_moe_routing_pdl.mojo.test ;;

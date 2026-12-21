@@ -57,8 +57,8 @@ comptime UNWRITTEN = Float32(-1)
 
 
 def late_producer(
-    payload: MutPointer[Float32, MutUntrackedOrigin],
-    table: MutPointer[Int32, MutUntrackedOrigin],
+    payload: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    table: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     delay_us: Int32,
 ):
     """Releases the dependent grid, sleeps, then publishes its outputs."""
@@ -80,11 +80,11 @@ def late_producer(
 def consumer[
     readonly: Bool
 ](
-    weights: MutPointer[Float32, MutUntrackedOrigin],
-    payload: MutPointer[Float32, MutUntrackedOrigin],
-    table: MutPointer[Int32, MutUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
-    early_slot: MutPointer[Int32, MutUntrackedOrigin],
+    weights: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    payload: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    table: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    early_slot: MutPointer[Int32, MutUnsafeUntrackedOrigin],
 ):
     """Reads the model weight before the wait, the producer's data after it."""
     var weight = weights.unsafe_offset(Int(thread_idx.x)).unsafe_load()

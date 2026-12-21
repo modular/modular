@@ -54,8 +54,12 @@ def test_rank_1() raises:
     ctx.enqueue_copy(inp_dev, inp_host)
     ctx.synchronize()
 
-    var inp_ptr = inp_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    var out_ptr = out_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var inp_ptr = inp_dev.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
+    var out_ptr = out_dev.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
 
     def body[
         width: Int, alignment: Int = 1
@@ -110,8 +114,12 @@ def test_rank_2() raises:
     ctx.enqueue_copy(inp_dev, inp_host)
     ctx.synchronize()
 
-    var inp_ptr = inp_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    var out_ptr = out_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var inp_ptr = inp_dev.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
+    var out_ptr = out_dev.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
 
     def body[
         width: Int, alignment: Int = 1
@@ -223,8 +231,12 @@ def test_nested_capture_rank_1() raises:
     ctx.enqueue_copy(inp_dev, inp_host)
     ctx.synchronize()
 
-    var inp_ptr = inp_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    var out_ptr = out_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var inp_ptr = inp_dev.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
+    var out_ptr = out_dev.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
 
     # Inner: pure compute, returns a SIMD value. Mirrors the user-body
     # shape that the refactored `foreach` accepts.
@@ -318,11 +330,11 @@ def test_named_adapter_captures() raises:
 
     var adapter = _ScaleAdapter(
         inp_dev.unsafe_ptr()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         .as_unsafe_any_origin(),
         multiplier,
         out_dev.unsafe_ptr()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         .as_unsafe_any_origin(),
     )
     elementwise[simd_width=1](adapter, StdCoord(N), ctx)

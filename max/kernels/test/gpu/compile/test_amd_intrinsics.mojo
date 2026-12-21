@@ -29,16 +29,16 @@ def implicitarg_ptr_kernel[y_origin: MutOrigin](y: MutPointer[UInt8, y_origin]):
 
 def test_sendmsg() raises:
     var ir = _compile_code[
-        sendmsg_kernel, target=MI355X_TARGET, emission_kind="llvm"
+        sendmsg_kernel, target=MI355X_TARGET, emission_kind=.llvm
     ]().asm
     assert_true("llvm.amdgcn.s.sendmsg" in ir, "expected s.sendmsg intrinsic")
 
 
 def test_implicitarg_ptr() raises:
     var ir = _compile_code[
-        implicitarg_ptr_kernel[MutUntrackedOrigin],
+        implicitarg_ptr_kernel[MutUnsafeUntrackedOrigin],
         target=MI355X_TARGET,
-        emission_kind="llvm",
+        emission_kind=.llvm,
     ]().asm
     assert_true(
         "llvm.amdgcn.implicitarg.ptr" in ir,

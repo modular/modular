@@ -78,11 +78,11 @@ comptime test_gpu_counts = (2, 4)
 
 def _source_of(
     mut buf: DeviceBuffer[dtype],
-) -> Pointer[NoneType, MutUntrackedOrigin]:
+) -> Pointer[NoneType, MutUnsafeUntrackedOrigin]:
     return (
         buf.unsafe_ptr()
         .unsafe_bitcast[NoneType]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     )
 
 

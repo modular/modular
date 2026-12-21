@@ -1191,7 +1191,7 @@ def _cublasLt_matmul[
                     .unsafe_bitcast[NoneType]()
                     .as_imm()
                     .as_unsafe_any_origin(),
-                    size_of[OpaquePointer[UntrackedOrigin[mut=True]]](),
+                    size_of[OpaquePointer[UnsafeUntrackedOrigin[mut=True]]](),
                 ),
                 msg=(
                     "failed to set cublasLtMatmulDescAttribute for Matrix A"
@@ -1206,7 +1206,7 @@ def _cublasLt_matmul[
                     .unsafe_bitcast[NoneType]()
                     .as_imm()
                     .as_unsafe_any_origin(),
-                    size_of[OpaquePointer[UntrackedOrigin[mut=True]]](),
+                    size_of[OpaquePointer[UnsafeUntrackedOrigin[mut=True]]](),
                 ),
                 msg=(
                     "failed to set cublasLtMatmulDescAttribute for Matrix B"
@@ -1586,7 +1586,7 @@ def _hipblasLt_matmul[
                 operationDesc,
                 sfa_attr,
                 Pointer(to=sfa_ptr).unsafe_bitcast[NoneType](),
-                size_of[OpaquePointer[UntrackedOrigin[mut=True]]](),
+                size_of[OpaquePointer[UnsafeUntrackedOrigin[mut=True]]](),
             )
         )
         _check_hipblas_error(
@@ -1594,7 +1594,7 @@ def _hipblasLt_matmul[
                 operationDesc,
                 sfb_attr,
                 Pointer(to=sfb_ptr).unsafe_bitcast[NoneType](),
-                size_of[OpaquePointer[UntrackedOrigin[mut=True]]](),
+                size_of[OpaquePointer[UnsafeUntrackedOrigin[mut=True]]](),
             )
         )
 

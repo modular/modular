@@ -600,3 +600,29 @@ kgen.generator @get_source_name_of_concrete_func() {
   %0 = kgen.param.constant: string = <#kgen.get_source_name<#kgen.gen<#kgen.func.symbol<@concrete>> : !kgen.generator<() -> ()>>>
   hlcf.return
 }
+
+// -----
+
+// A chain operand that the evaluation reaches fails the whole chain. Here `a`
+// does not decide the `and`, so the `apply` runs and its assertion fires.
+
+// expected-note @below {{function instantiation failed}}
+kgen.generator @chain_no_impl() -> !kgen.scalar<bool> {
+  // expected-note @below {{constraint failed: bad}}
+  kgen.param.assert <false>, "bad"
+  %0 = kgen.param.constant: scalar<bool> = <true>
+  hlcf.return %0 : !kgen.scalar<bool>
+}
+
+// expected-note @below {{function instantiation failed}}
+kgen.generator @reached_chain<a: scalar<bool>>() {
+  kgen.param.constant: scalar<bool> = <#kgen.prop_chain<and, [a, apply(:() -> !kgen.scalar<bool> @chain_no_impl)]>>
+  hlcf.return
+}
+
+// expected-error @below {{function instantiation failed}}
+kgen.generator export @call_reached_chain() {
+  // expected-note @below {{call expansion failed with parameter value(s): ("a": True)}}
+  kgen.call @reached_chain<:scalar<bool> true>() : () -> ()
+  hlcf.return
+}

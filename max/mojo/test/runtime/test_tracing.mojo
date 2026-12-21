@@ -15,12 +15,14 @@
 
 from std.os import abort
 
-from std.runtime._asyncrt import create_task
+from std.runtime._asyncrt import StaticForkJoin
 from max.runtime.tracing import Trace, TraceLevel
 
 
 def test_tracing[level: TraceLevel, enabled: Bool]() raises:
-    __async def test_tracing_add[enabled: Bool, lhs: Int](rhs: Int) -> Int:
+    var sums = List[Int](length=2, fill=0)
+
+    def test_tracing_add[lane: Int]() {mut sums}:
         comptime s1 = "ENABLED: trace event 2" if enabled else StaticString(
             "DISABLED: trace event 2"
         )
@@ -29,16 +31,9 @@ def test_tracing[level: TraceLevel, enabled: Bool]() raises:
         )
         try:
             with Trace[level](s1, s2):
-                return lhs + rhs
+                sums[lane] = (lane + 1) + (10 if lane == 0 else 20)
         except e:
             abort(String(e))
-
-    __async def test_tracing_add_two_of_them[
-        enabled: Bool
-    ](a: Int, b: Int) -> Int:
-        var t0 = create_task(test_tracing_add[enabled, 1](a))
-        var t1 = create_task(test_tracing_add[enabled, 2](b))
-        return __await t0 + __await t1
 
     comptime s1 = "ENABLED: trace event 1" if enabled else StaticString(
         "DISABLED: trace event 1"
@@ -47,8 +42,10 @@ def test_tracing[level: TraceLevel, enabled: Bool]() raises:
         "DISABLED: detail event 1"
     )
     with Trace[level](s1, s2):
-        var task = create_task(test_tracing_add_two_of_them[enabled](10, 20))
-        _ = task.wait()
+        var group = StaticForkJoin[2](test_tracing_add)
+        group.start[0]()
+        group.start[1]()
+        group.wait()
 
 
 def main() raises:

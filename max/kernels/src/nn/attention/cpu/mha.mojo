@@ -60,7 +60,7 @@ from std.memory.alloc import (
     ManagedAllocation,
     Layout as AllocLayout,
 )
-from nn.attention.gpu.nvidia.common import ImmutTileTensor1D
+from nn.attention.mha_utils import ImmutTileTensor1D
 from nn.attention.mha_mask import MHAMask
 from max.runtime.asyncrt import parallelism_level
 from max.runtime.tracing import Trace, TraceLevel, trace_arg
@@ -612,7 +612,7 @@ struct _FlashAttention[
             # tracking cannot express that each chunk is loaded before it is
             # overwritten.
             var untracked_qk_row_ptr = qk_row_ptr.unsafe_origin_cast[
-                MutUntrackedOrigin
+                MutUnsafeUntrackedOrigin
             ]()
             var qk_row = TileTensor(
                 untracked_qk_row_ptr, row_major(Int64(kv_seq_cnt))

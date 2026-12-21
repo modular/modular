@@ -72,6 +72,7 @@ pub mod verify_width;
 pub mod vision_compat;
 pub mod vision_embedding_cache;
 pub mod vision_plan;
+pub mod watermark;
 
 pub use async_exec::{
     ArenaCopy, AsyncExecToken, DeviceEventToken, DeviceFence, FenceState, HostCopy, HostPadToken,
@@ -86,8 +87,8 @@ pub use capi_handle::{
 pub use config::{
     DCP_POSITION_INTERLEAVE, Dcp, DcpSlot, DispatchMetadataField, DispatchMetadataSchema,
     DkvLoadBounds, EP_NUM_GROUPS, HostStagingAlloc, HostTierConfig, KVCacheConfig,
-    KVCacheConfigError, KvAttn, KvQuant, KvStorage, MetadataResidency, PageCaching,
-    PartitionPolicy, SamplerConfig, SamplerConfigError, SamplerOverrides,
+    KVCacheConfigError, KvAttn, KvQuant, KvStorage, MetadataResidency, PageCaching, SamplerConfig,
+    SamplerConfigError, SamplerOverrides,
 };
 pub use diffusion::{
     AudioOut, AudioSampleFormat, AudioVideoGeometry, AudioVideoOutputStore, AudioVideoStream,
@@ -120,7 +121,7 @@ pub use kv_manager::{
     LeafId, LeafLut, LeafRole, LeafRows, ReplicaPages, SparseLuts, StepPhase, TransferPoll,
 };
 pub use kv_step_adapt::{paged_group_leaves, paged_leaf_of_group};
-pub use label_scoring::{LabelScoring, LabelScoringError};
+pub use label_scoring::{LabelScoring, LabelScoringError, MAX_SCORE_LABELS};
 pub use media_ingest::{
     ClipItemPreprocessor, ExternalEmbedding, FrameItemPreprocessor, ImageItemPreprocessor,
     MediaIngestError, MediaInput, MediaModality, PreparedClipItem, PreparedImageItem,
@@ -157,4 +158,7 @@ pub use verify_cost::{
 pub use vision_embedding_cache::{
     CachedEmbedding, EmbeddingBytes, PinnedOutput, PinnedRows, VisionCacheLease,
     VisionEmbeddingCache,
+};
+pub use watermark::{
+    RowWatermark, WatermarkConfig, WatermarkProfile, WatermarkProfileId, WatermarkSession,
 };

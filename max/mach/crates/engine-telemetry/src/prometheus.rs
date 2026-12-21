@@ -18,6 +18,7 @@
 //! `GET /metrics` with the registry contents in Prometheus text format.
 
 use std::{
+    collections::HashSet,
     convert::Infallible,
     error::Error,
     fmt::Write as _,
@@ -33,7 +34,7 @@ use hyper::{
     Method, Request, Response, StatusCode, body::Bytes, server::conn::http1, service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
-use opentelemetry_sdk::metrics::SdkMeterProvider;
+use opentelemetry_sdk::metrics::{Aggregation, Instrument, SdkMeterProvider, Stream};
 use prometheus::{Encoder, Registry, TextEncoder};
 use tokio::net::TcpListener;
 use tracing::{debug, warn};
@@ -64,18 +65,24 @@ const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// How often the background task refreshes the cached `/metrics` snapshot.
 const METRICS_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 
+/// Gathers `registry` now and encodes it in the Prometheus text format.
+///
+/// # Errors
+///
+/// Returns an error if a metric family cannot be encoded.
+pub fn encode(registry: &Registry) -> Result<String, prometheus::Error> {
+    TextEncoder::new().encode_to_string(&registry.gather())
+}
+
 /// Gather and encode the registry off the async executor.
 async fn snapshot(registry: &Registry) -> Option<Bytes> {
     let registry = registry.clone();
-    tokio::task::spawn_blocking(move || {
-        let encoder = TextEncoder::new();
-        let metric_families = registry.gather();
-        let mut buffer = Vec::new();
-        if let Err(e) = encoder.encode(&metric_families, &mut buffer) {
+    tokio::task::spawn_blocking(move || match encode(&registry) {
+        Ok(text) => Some(Bytes::from(text)),
+        Err(e) => {
             warn!("engine-telemetry: failed to encode metrics: {e}");
-            return None;
+            None
         }
-        Some(Bytes::from(buffer))
     })
     .await
     .ok()
@@ -94,6 +101,39 @@ static REGISTRY: OnceLock<Registry> = OnceLock::new();
 /// the `OnceLock::set` race. Without it two concurrent first installs could set
 /// [`REGISTRY`] from one provider and the global meter provider from the other.
 static INSTALL: Mutex<()> = Mutex::new(());
+
+/// How the meter provider pushes metrics over OTLP.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum OtlpMetrics {
+    /// Under the `otel` feature, push over gRPC to the endpoint the
+    /// `OTEL_EXPORTER_OTLP_*` variables name. Without it, push nothing.
+    #[default]
+    Grpc,
+    /// Push over OTLP/HTTP. `None` takes the endpoint and headers from the
+    /// `OTEL_EXPORTER_OTLP_*` variables. `Some` pushes to that endpoint and
+    /// sends none of their headers. Needs the `otel` feature.
+    Http(Option<String>),
+    /// Push nothing.
+    Off,
+}
+
+// TODO(MXSERV-1389): this setup, and the OTLP/HTTP push its `Http` variant
+// selects, exist for the cascade worker, which runs the engine inside the
+// max serve process. Revisit once every `max serve` start runs on Mach.
+/// What [`install_meter_provider_with`] installs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MeterSetup {
+    /// How metrics are pushed over OTLP.
+    pub otlp: OtlpMetrics,
+    /// Metrics the engine neither serves nor pushes, compared with every `.`
+    /// read as `_`. Each must name an instrument of [`crate::metrics`].
+    pub drop_metrics: Vec<String>,
+    /// Attributes added to the resource of every metric the provider pushes.
+    pub resource: Vec<(String, String)>,
+}
+
+/// The setup of the installed provider.
+static INSTALLED: OnceLock<MeterSetup> = OnceLock::new();
 
 /// The installed registry, if [`install_meter_provider`] has run.
 #[must_use]
@@ -291,6 +331,32 @@ fn status_response(status: StatusCode, body: &'static str) -> Response<Full<Byte
 /// Returns an error if the Prometheus (or, under `otel`, the OTLP metric)
 /// exporter cannot be built.
 pub fn install_meter_provider() -> Result<Registry, Box<dyn Error + Send + Sync>> {
+    install(None)
+}
+
+/// [`install_meter_provider`], with `setup` choosing how metrics are pushed
+/// over OTLP and which metrics are dropped.
+///
+/// # Errors
+///
+/// Returns an error if an exporter cannot be built, if `setup` pushes over
+/// OTLP/HTTP in a build without the `otel` feature, if `setup` drops a metric
+/// the engine does not declare, or if a provider is already installed with a
+/// different `setup`.
+pub fn install_meter_provider_with(
+    setup: &MeterSetup,
+) -> Result<Registry, Box<dyn Error + Send + Sync>> {
+    install(Some(setup))
+}
+
+fn install(setup: Option<&MeterSetup>) -> Result<Registry, Box<dyn Error + Send + Sync>> {
+    if let Some(unknown) = setup
+        .into_iter()
+        .flat_map(|setup| &setup.drop_metrics)
+        .find(|name| !crate::metrics::declares(name))
+    {
+        return Err(format!("cannot drop {unknown:?}: the engine declares no such metric").into());
+    }
     // Inside a test scope the provider is already built, over the scope's own
     // registry; installing the global one would bind every other test to it.
     if let Some(ctx) = crate::context::current() {
@@ -298,29 +364,61 @@ pub fn install_meter_provider() -> Result<Registry, Box<dyn Error + Send + Sync>
     }
     let _installing = INSTALL.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(registry) = REGISTRY.get() {
+        if let (Some(wanted), Some(installed)) = (setup, INSTALLED.get())
+            && wanted != installed
+        {
+            return Err(format!(
+                "the meter provider is already installed with {installed:?}, not {wanted:?}"
+            )
+            .into());
+        }
         return Ok(registry.clone());
     }
+    let setup = setup.cloned().unwrap_or_default();
 
     let registry = Registry::new();
     let exporter = opentelemetry_prometheus::exporter()
         .with_registry(registry.clone())
         .build()?;
 
-    let builder = SdkMeterProvider::builder()
+    let mut builder = SdkMeterProvider::builder()
         .with_reader(exporter)
-        .with_resource(crate::resource());
+        .with_resource(crate::resource_with(setup.resource.iter().map(
+            |(key, value)| opentelemetry::KeyValue::new(key.clone(), value.clone()),
+        )));
+    if !setup.drop_metrics.is_empty() {
+        let dropped: HashSet<String> = setup
+            .drop_metrics
+            .iter()
+            .map(|n| n.replace('.', "_"))
+            .collect();
+        builder = builder.with_view(move |instrument: &Instrument| {
+            dropped
+                .contains(&instrument.name().replace('.', "_"))
+                .then(|| {
+                    Stream::builder()
+                        .with_aggregation(Aggregation::Drop)
+                        .build()
+                        .ok()
+                })
+                .flatten()
+        });
+    }
 
     #[cfg(feature = "otel")]
-    let builder = if let Some(reader) = crate::otel::otlp_metric_reader()? {
-        builder.with_reader(reader)
-    } else {
-        builder
-    };
+    if let Some(reader) = crate::otel::otlp_metric_reader(&setup.otlp)? {
+        builder = builder.with_reader(reader);
+    }
+    #[cfg(not(feature = "otel"))]
+    if let OtlpMetrics::Http(_) = &setup.otlp {
+        return Err("cannot push metrics over OTLP/HTTP: this build has no `otel` feature".into());
+    }
 
     let provider = builder.build();
     opentelemetry::global::set_meter_provider(provider.clone());
     let _ = PROVIDER.set(provider);
     let _ = REGISTRY.set(registry.clone());
+    let _ = INSTALLED.set(setup);
     // The digest's window is the lifetime of the metrics it summarizes, so its
     // clock starts with the provider rather than at first request.
     crate::digest::mark_process_start();

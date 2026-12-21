@@ -319,7 +319,6 @@ def test_launch_failure_skips_metadata_and_cache_step(
     pipeline._sampler_without_bitmask = Mock()
     pipeline._sampler_device = Mock()
     pipeline._pinned_new_tokens = Mock()
-    pipeline._identity_logit_offsets = Mock()
     pipeline.vocab_size = 128
     pipeline_model = Mock(
         execute=Mock(side_effect=RuntimeError("launch failed"))

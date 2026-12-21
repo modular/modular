@@ -272,7 +272,7 @@ impl WorkerService {
             || config.leaf_ratios.is_empty()
             || config.leaf_ratios.contains(&0)
             || config.huge_pages == 0
-            || config.device_uuids.len() != 1
+            || config.device_uuids.is_empty()
         {
             return Err("invalid pipeline worker configuration".into());
         }

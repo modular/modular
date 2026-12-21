@@ -404,6 +404,30 @@ async fn a_penalized_request_is_refused_as_not_supported() {
     harness.shutdown().await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_pipeline_cannot_silently_ignore_watermark_parameters() {
+    let harness =
+        Harness::start_with_geometry(2, false, false, false, 64, vec![], BatchGeometry::default())
+            .await;
+    let error = harness
+        .engine
+        .submit(Submission {
+            tokens: &[5],
+            tracker: None,
+            kind: SubmitKind::Text(TextSubmit {
+                max_new_tokens: 1,
+                watermark: Some(engine_core::watermark::WatermarkRequest::Parameters(
+                    Box::default(),
+                )),
+                ..TextSubmit::default()
+            }),
+        })
+        .expect_err("the tail has no watermark profile");
+    assert!(matches!(error, EngineError::RequestNotSupported(_)));
+    assert!(harness.plans[0].lock().unwrap().is_empty());
+    harness.shutdown().await;
+}
+
 /// The tail's sampling parameters carry no `min_p`, so a sampled request that
 /// sets one is refused. A greedy request is admitted: argmax ignores `min_p`.
 #[tokio::test(flavor = "current_thread")]
@@ -4037,4 +4061,118 @@ async fn an_export_binds_its_images_on_every_stage() {
     )
     .await;
     harness.shutdown().await;
+}
+
+/// A request whose next chunk cannot get its reserved pages fails alone:
+/// its neighbors finish, the replica keeps serving, the refusal is counted,
+/// and its pages return once every stage has retired its chunks. With
+/// `overlap`, the failing grow comes while an earlier chunk is still at the
+/// tail.
+async fn a_short_grow_fails_only_its_request(overlap: bool) {
+    let telemetry = engine_telemetry::test_scope::TestTelemetry::install();
+    let registry = telemetry.registry().clone();
+    engine_telemetry::metrics::set_model("pipeline-grow-shortfall");
+    let shortfalls = || -> f64 {
+        registry
+            .gather()
+            .iter()
+            .filter(|f| f.name() == "max_pipeline_admission_refusals_total")
+            .flat_map(|f| f.get_metric().iter())
+            .filter(|m| {
+                m.get_label()
+                    .iter()
+                    .any(|l| l.name() == "reason" && l.value() == "grow_shortfall")
+            })
+            .map(|m| m.get_counter().value())
+            .sum()
+    };
+    let harness = Harness::start_with_geometry(
+        if overlap { 4 } else { 1 },
+        false,
+        false,
+        false,
+        64,
+        vec![9],
+        BatchGeometry {
+            huge_pages: 7,
+            second_full_ratio: 4,
+            max_context: 48,
+            max_tokens: 16,
+            full_attention: true,
+            prefix_caching: true,
+            prefill_only: true,
+            overlap_prompt_chunks: overlap,
+            ..BatchGeometry::default()
+        },
+    )
+    .await;
+    let submit = |prompt: &[i64]| {
+        harness
+            .engine
+            .submit(Submission::text(prompt, 1, true))
+            .unwrap()
+    };
+    // The pinned page has three usable slots. The fourth prefix opens
+    // another huge page that becomes evictable when the request finishes.
+    for id in 1..=4 {
+        let stream = submit(&[id; 16]);
+        assert_eq!(tokens(&stream).await, vec![id + 1]);
+    }
+    assert!(shortfalls().abs() < f64::EPSILON);
+    // With overlap, the tail holds the first request's second chunk. Its
+    // first chunk commits and frees a window slot, so the third chunk grows
+    // while the second is still in flight.
+    harness
+        .tail_hold_step
+        .store(usize::from(overlap), Ordering::Release);
+    harness.tail_hold.store(1, Ordering::Release);
+    let first = submit(&[10; 48]);
+    // With overlap the neighbors are submitted back to back, so all three are
+    // seated before the first request's later chunks take their pages.
+    if !overlap {
+        until(
+            || harness.tail_hold.load(Ordering::Acquire) == 2,
+            "first chunk",
+        )
+        .await;
+    }
+    let other = submit(&[8; 16]);
+    let hit = submit(&[4; 32]);
+    if overlap {
+        until(
+            || harness.tail_hold.load(Ordering::Acquire) == 2 && first.is_done(),
+            "the short grow with the second chunk still at the tail",
+        )
+        .await;
+    } else {
+        until(
+            || harness.engine.capacity_snapshot().unwrap().active == 3 || hit.is_done(),
+            "prefix admission",
+        )
+        .await;
+    }
+    harness.tail_hold.store(3, Ordering::Release);
+    assert!(tokens(&first).await.is_empty());
+    assert!(matches!(
+        first.error(),
+        Some(StreamError::KvAdmissionExhausted)
+    ));
+    assert_eq!(tokens(&other).await, vec![9]);
+    assert_eq!(tokens(&hit).await, vec![5]);
+    assert!((shortfalls() - 1.0).abs() < f64::EPSILON);
+    // The failed request's pages are free again.
+    let again = submit(&[11; 48]);
+    assert_eq!(tokens(&again).await, vec![12]);
+    assert!(harness.engine.is_serving());
+    harness.shutdown().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_short_grow_fails_only_its_request_between_chunks() {
+    a_short_grow_fails_only_its_request(false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_short_grow_fails_only_its_request_with_chunks_in_flight() {
+    a_short_grow_fails_only_its_request(true).await;
 }

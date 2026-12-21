@@ -10,15 +10,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //===----------------------------------------------------------------------===//
-//! [`GPUSampler`] coverage over [`FakeBridge`]: label scoring and the host
-//! and device input wiring.
+//! [`GPUSampler`] coverage over [`FakeBridge`]: the logits lookup and the
+//! host and device input wiring.
 
 #![allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
 
 use std::sync::Arc;
 
 use engine_core::{
-    Dtype, LabelScoring, LabelScoringError, SampledToken, TensorMapHandle,
+    Dtype, SampledToken, TensorMapHandle,
     ready_batch::{ReadyBatch, SequenceInfo},
     request::RequestId,
     test_util::{FakeBridge, FakeTensorMeta},
@@ -58,7 +58,7 @@ fn f32_row_max_at(cols: usize, max_idx: usize) -> Vec<u8> {
 
 /// A device sampler over rows of `vocab_size` logits, `sampleable_vocab` of
 /// them real ids.
-fn label_sampler(
+fn device_sampler(
     bridge: &mut FakeBridge,
     vocab_size: usize,
     sampleable_vocab: usize,
@@ -78,11 +78,12 @@ fn label_sampler(
 /// `GPUSampler`'s logits-key fallback order (`LOGITS_NAME_CANDIDATES`).
 const LOGITS_KEYS: [&str; 4] = ["output0", "next_token_logits", "logits", "output1"];
 
-/// The logits keys `sampler.label_logits` probes on one call.
+/// The logits keys one dispatch of `sampler` probes, and whether it found
+/// them and dispatched.
 fn probes_of_one_lookup(bridge: &mut FakeBridge, sampler: &mut GPUSampler) -> (bool, Vec<String>) {
     let before = bridge.get_tensor_from_map_probes().len();
     let found = sampler
-        .label_logits(bridge, &mut TensorMapHandle::null())
+        .dispatch_async_from(bridge, &mut TensorMapHandle::null(), &batch_of_one())
         .is_some();
     (
         found,
@@ -91,7 +92,7 @@ fn probes_of_one_lookup(bridge: &mut FakeBridge, sampler: &mut GPUSampler) -> (b
 }
 
 fn bridge_with_logits_under(name: &str) -> FakeBridge {
-    let bridge = FakeBridge::new();
+    let bridge = FakeBridge::new().with_execute_recording();
     bridge.set_map_lookup(name, 42);
     bridge.set_tensor_meta(
         42,
@@ -107,7 +108,7 @@ fn bridge_with_logits_under(name: &str) -> FakeBridge {
 #[test]
 fn the_logits_lookup_probes_every_key_in_order_when_all_are_missing() {
     let mut bridge = FakeBridge::new();
-    let mut sampler = label_sampler(&mut bridge, 8, 8);
+    let mut sampler = device_sampler(&mut bridge, 8, 8);
     let (found, probes) = probes_of_one_lookup(&mut bridge, &mut sampler);
     assert!(!found);
     assert_eq!(probes, LOGITS_KEYS);
@@ -116,7 +117,7 @@ fn the_logits_lookup_probes_every_key_in_order_when_all_are_missing() {
 #[test]
 fn the_logits_lookup_stops_at_the_first_hit() {
     let mut bridge = bridge_with_logits_under("logits");
-    let mut sampler = label_sampler(&mut bridge, 8, 8);
+    let mut sampler = device_sampler(&mut bridge, 8, 8);
     let (found, probes) = probes_of_one_lookup(&mut bridge, &mut sampler);
     assert!(found);
     assert_eq!(probes, LOGITS_KEYS[..3]);
@@ -125,162 +126,13 @@ fn the_logits_lookup_stops_at_the_first_hit() {
 #[test]
 fn the_logits_lookup_probes_the_last_hit_first() {
     let mut bridge = bridge_with_logits_under("next_token_logits");
-    let mut sampler = label_sampler(&mut bridge, 8, 8);
+    let mut sampler = device_sampler(&mut bridge, 8, 8);
     let (found, first) = probes_of_one_lookup(&mut bridge, &mut sampler);
     assert!(found);
     assert_eq!(first, LOGITS_KEYS[..2]);
     let (found, second) = probes_of_one_lookup(&mut bridge, &mut sampler);
     assert!(found);
     assert_eq!(second, ["next_token_logits"]);
-}
-
-/// A two-row batch whose first row asks for `ids` to be scored.
-fn scoring_batch(ids: &[i64]) -> (ReadyBatch, Arc<LabelScoring>) {
-    let handle = Arc::new(LabelScoring::new(ids.to_vec()));
-    let mut batch = batch_of_one();
-    batch.sequences[0].label_scoring = Some(Arc::clone(&handle));
-    batch.sequences.push(SequenceInfo {
-        id: RequestId(2),
-        ..Default::default()
-    });
-    (batch, handle)
-}
-
-/// Row 0 is `ln([1, 2, 4, 8, 16, 32])` over the six real ids, so id `j` scores
-/// `ln(2^j / 63)`; a huge logit sits in the padding tail, which must take no
-/// mass. Row 1 is another sequence's, unscored.
-fn scoring_logits() -> Vec<f32> {
-    let mut logits: Vec<f32> = (0..6).map(|j| (2.0_f32.powi(j)).ln()).collect();
-    logits.extend([99.0, 99.0]);
-    logits.extend([0.0; 8]);
-    logits
-}
-
-#[test]
-fn label_scores_are_full_vocab_log_probs_for_f32_and_bf16_logits() {
-    let want = |j: u32| (f64::from(2_u32.pow(j)) / 63.0).ln();
-    for (dtype, data) in [
-        (Dtype::Float32, f32_row(&scoring_logits())),
-        (
-            Dtype::Bfloat16,
-            // Rounded to bf16: the scores shift by its precision, so this case
-            // checks the decode and the tolerance, not the f32 value.
-            scoring_logits()
-                .iter()
-                .flat_map(|v| ((v.to_bits() >> 16) as u16).to_ne_bytes())
-                .collect(),
-        ),
-    ] {
-        let mut bridge = FakeBridge::new();
-        bridge.set_map_lookup("output0", 1);
-        bridge.set_tensor_meta(
-            1,
-            FakeTensorMeta {
-                dtype,
-                num_elements: 16,
-                data,
-            },
-        );
-        let mut sampler = label_sampler(&mut bridge, 8, 6);
-        let (batch, handle) = scoring_batch(&[1, 5]);
-
-        sampler.score_labels(&mut bridge, &mut TensorMapHandle::null(), &batch);
-
-        let scores = handle.result().unwrap().as_ref().unwrap();
-        let tolerance = if dtype == Dtype::Float32 { 1e-5 } else { 5e-2 };
-        assert!(
-            (f64::from(scores[0]) - want(1)).abs() < tolerance,
-            "{scores:?}"
-        );
-        assert!(
-            (f64::from(scores[1]) - want(5)).abs() < tolerance,
-            "{scores:?}"
-        );
-    }
-}
-
-/// f16 bit patterns for the exact logits [0, 1, 2, 3, 4, 5] and 128.0 for
-/// the padding tail: values whose bf16 reading is a different number
-/// entirely ([0, 2^-7, 2, 32, 512, 2048]).
-const F16_LOGITS: [u16; 8] = [
-    0x0000, // 0.0
-    0x3C00, // 1.0
-    0x4000, // 2.0
-    0x4200, // 3.0
-    0x4400, // 4.0
-    0x4500, // 5.0
-    0x5800, // 128.0
-    0x5800,
-];
-
-fn f16_row(patterns: &[u16]) -> Vec<u8> {
-    patterns.iter().flat_map(|p| p.to_ne_bytes()).collect()
-}
-
-/// Label scoring's f16 arm decodes IEEE halves: the scores are the exact
-/// log-probabilities of the logits [0, 1, 2, 3, 4, 5], where the same
-/// bits read as bf16 ([0, 2^-7, 2, 32, 512, 2048]) score differently on
-/// every id.
-#[test]
-fn label_scores_decode_f16_logits() {
-    let total: f64 = (0..=5).map(f64::from).map(f64::exp).sum();
-    let want = |j: usize| f64::from(u32::try_from(j).expect("a logit index")) - total.ln();
-    let mut bridge = FakeBridge::new();
-    bridge.set_map_lookup("output0", 1);
-    bridge.set_tensor_meta(
-        1,
-        FakeTensorMeta {
-            dtype: Dtype::Float16,
-            num_elements: 16,
-            // Row 0: the logits plus a padding tail that takes no mass.
-            // Row 1: another sequence's, unscored.
-            data: f16_row(&[F16_LOGITS.to_vec(), vec![0_u16; 8]].concat()),
-        },
-    );
-    let mut sampler = label_sampler(&mut bridge, 8, 6);
-    let (batch, handle) = scoring_batch(&[1, 5]);
-
-    sampler.score_labels(&mut bridge, &mut TensorMapHandle::null(), &batch);
-
-    let scores = handle.result().unwrap().as_ref().unwrap();
-    assert!((f64::from(scores[0]) - want(1)).abs() < 1e-5, "{scores:?}");
-    assert!((f64::from(scores[1]) - want(5)).abs() < 1e-5, "{scores:?}");
-}
-
-/// Scoring reads the logits with one host copy of its own.
-#[test]
-fn scoring_costs_one_host_copy() {
-    let mut bridge = FakeBridge::new();
-    bridge.set_map_lookup("output0", 1);
-    bridge.set_tensor_meta(
-        1,
-        FakeTensorMeta {
-            dtype: Dtype::Float32,
-            num_elements: 16,
-            data: f32_row(&scoring_logits()),
-        },
-    );
-    let mut sampler = label_sampler(&mut bridge, 8, 6);
-    let (batch, _) = scoring_batch(&[0]);
-    let copies_before = bridge.copy_tensor_to_host_calls();
-
-    sampler.score_labels(&mut bridge, &mut TensorMapHandle::null(), &batch);
-
-    assert_eq!(bridge.copy_tensor_to_host_calls(), copies_before + 1);
-}
-
-#[test]
-fn a_missing_logits_tensor_fails_the_scoring_row() {
-    let mut bridge = FakeBridge::new();
-    let mut sampler = label_sampler(&mut bridge, 8, 6);
-    let (batch, handle) = scoring_batch(&[1]);
-
-    sampler.score_labels(&mut bridge, &mut TensorMapHandle::null(), &batch);
-
-    assert_eq!(
-        handle.result(),
-        Some(&Err(LabelScoringError::UnusableLogits))
-    );
 }
 
 fn f32_row(vals: &[f32]) -> Vec<u8> {
@@ -345,16 +197,16 @@ fn a_host_sampler_samples_every_batch_size_from_waited_host_logits() {
     );
     bridge.set_map_lookup("output0", tokens_id);
     let token_bytes = |n: usize| -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(n * 8);
+        let mut bytes = Vec::with_capacity(n * 4);
         for i in 0..n {
-            bytes.extend_from_slice(&i64::try_from(i).unwrap().to_ne_bytes());
+            bytes.extend_from_slice(&i32::try_from(i).unwrap().to_ne_bytes());
         }
         bytes
     };
     bridge.set_tensor_meta(
         tokens_id,
         FakeTensorMeta {
-            dtype: Dtype::Int64,
+            dtype: Dtype::Int32,
             num_elements: 64,
             data: token_bytes(64),
         },
@@ -525,9 +377,9 @@ fn a_host_sampler_rewires_penalties_on_consecutive_steps_at_one_size() {
     bridge.set_tensor_meta(
         tokens_id,
         FakeTensorMeta {
-            dtype: Dtype::Int64,
+            dtype: Dtype::Int32,
             num_elements: 2,
-            data: vec![0; 2 * 8],
+            data: vec![0; 2 * 4],
         },
     );
     let mut sampler = GPUSampler::new(

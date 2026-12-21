@@ -69,6 +69,17 @@ pub struct EngineConfig {
     /// whole decoder.
     #[serde(default)]
     pub pipeline_partition: Option<Vec<usize>>,
+    /// The text watermark the graphs apply; `None` for graphs without one.
+    /// An engine serving the artifact runs the profile it names.
+    #[serde(default)]
+    pub watermark: Option<EngineWatermarkConfig>,
+}
+
+/// The `engine_config.watermark` record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EngineWatermarkConfig {
+    pub profile: crate::watermark::WatermarkProfileId,
 }
 
 /// One stage of a pipeline artifact's decoder: its position, and the
@@ -332,6 +343,10 @@ pub struct EngineSamplingConfig {
     /// The sampler takes MAX's `min_tokens_mask`, which keeps a request's EOS
     /// ids from being sampled before its `min_new_tokens`.
     pub enable_min_tokens: bool,
+    /// The sampler graph returns each row's candidate-label log-probabilities
+    /// instead of a token, from the logits and the `[rows, labels]` candidate
+    /// ids; it takes none of the inputs above.
+    pub label_scores: bool,
 }
 
 /// How a fused graph's draft proposes tokens.
@@ -719,11 +734,13 @@ impl EngineConfig {
 
 impl PipelineArtifact {
     /// The sampler graph `engine_config` selects: `sampler_bitmask` when the
-    /// export took structured-output bitmasks, else `sampler`.
+    /// export took structured-output bitmasks, else `sampler`. A label-scoring
+    /// sampler takes the logits and the candidate ids, the one layout its
+    /// export writes, so only a token sampler's inputs are checked.
     ///
     /// # Errors
-    /// No such graph, or one whose inputs are not the layout `engine_config`
-    /// implies.
+    /// No such graph, or a token sampler whose inputs are not the layout
+    /// `engine_config` implies.
     pub fn sampler(&self) -> Result<&CompiledGraph, String> {
         let dir = self.dir.display();
         let sampling = &self.engine_config.sampling;
@@ -739,6 +756,9 @@ impl PipelineArtifact {
                 role.as_str()
             )
         })?;
+        if sampling.label_scores {
+            return Ok(sampler);
+        }
         check_sampler_inputs(
             &sampler.inputs,
             sampling.needs_bitmask_constraints,
@@ -746,6 +766,8 @@ impl PipelineArtifact {
             sampling.enable_min_tokens,
         )
         .map_err(|e| format!("pipeline artifact {dir}: {e}"))?;
+        check_sampler_tokens(&sampler.outputs)
+            .map_err(|e| format!("pipeline artifact {dir}: {e}"))?;
         Ok(sampler)
     }
 }
@@ -822,6 +844,20 @@ fn check_sampler_inputs(
         }
     }
     Ok(())
+}
+
+/// Refuse a sampler graph whose tokens are not int32. The engine reads every
+/// sampled token as int32, so a sampler that returns another dtype would boot
+/// and then yield only unusable tokens.
+fn check_sampler_tokens(outputs: &[Layout]) -> Result<(), String> {
+    match outputs.first() {
+        Some(tokens) if tokens.dtype != "int32" => Err(format!(
+            "the sampler graph returns its tokens as {}, but the engine reads int32; \
+             re-export the artifact",
+            tokens.dtype
+        )),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -990,7 +1026,8 @@ mod tests {
             "parallel": {"dcp": 1, "dcp_interleave": 1, "dp": 4, "ep": 4, "pcp": 1, "tp": 1},
             "prefill_token_budget": null,
             "sampling": {"enable_min_tokens": false, "enable_penalties": true,
-                         "enable_variable_logits": false, "needs_bitmask_constraints": true},
+                         "enable_variable_logits": false, "label_scores": false,
+                         "needs_bitmask_constraints": true},
             "speculative": {"acceptance_mode": "stochastic", "draft_proposal": "sampled",
                 "draft_query_len": 7, "mixed_verify_width": 7, "num_speculative_tokens": 7,
                 "proposer": "block", "reasoning_parser": null,
@@ -1164,6 +1201,30 @@ mod tests {
         test_support::set_in_layouts(&dir, "sampler_bitmask", &layouts);
         let err = sampler(&dir).expect_err("a misread sampler must refuse");
         assert!(err.contains("input 9"), "{err}");
+        std::fs::remove_dir_all(&dir).expect("remove artifact");
+    }
+
+    /// A sampler that returns int64 tokens is refused at load rather than
+    /// served.
+    #[test]
+    fn refuses_a_sampler_whose_tokens_are_not_int32() {
+        let sampler = |dir: &Path| {
+            PipelineArtifact::load(dir)
+                .expect("load artifact")
+                .sampler()
+                .map(|_| ())
+        };
+        let dir = write_artifact(
+            &temp_artifact("int64-tokens"),
+            &graphs(),
+            &serde_json::json!({}),
+        );
+        test_support::set_out_layouts(&dir, "sampler", &[test_support::layout("int64", 1, false)]);
+        let err = sampler(&dir).expect_err("int64 tokens must refuse");
+        assert!(err.contains("returns its tokens as int64"), "{err}");
+
+        test_support::set_out_layouts(&dir, "sampler", &[test_support::layout("int32", 1, false)]);
+        sampler(&dir).expect("int32 tokens serve");
         std::fs::remove_dir_all(&dir).expect("remove artifact");
     }
 

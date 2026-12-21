@@ -145,6 +145,29 @@ def test_malformed_numbers_rejected() raises:
             _ = atof(text)
 
 
+def test_double_sign_rejected() raises:
+    """Test that a number with two signs raises, whatever their order."""
+    var double_signed: List[String] = [
+        "+-1",
+        "-+1",
+        "--1",
+        "++1",
+        "+-inf",
+        "+-nan",
+        "+-.5",
+        "+-2.5e3",
+    ]
+    for text in double_signed:
+        with assert_raises(contains="String is not convertible to float"):
+            _ = atof(text)
+
+    # A single sign still works.
+    assert_equal(atof("+1"), 1.0)
+    assert_equal(atof(" +1.5 "), 1.5)
+    assert_true(isinf(atof("+inf")))
+    assert_true(isnan(atof("+nan")))
+
+
 def test_error_cases() raises:
     """Test error cases."""
     with assert_raises(

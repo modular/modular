@@ -40,12 +40,15 @@ from max.gpu import WARP_SIZE, lane_id
 from max.gpu.host import DeviceBuffer, default_accelerator
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from layout import (
+    ComptimeInt,
     Coord,
     DefaultEngine,
+    TensorEngine,
     TensorLayout,
     TileTensor,
     row_major,
 )
+from layout.layout import Layout as InternalLayout
 from layout.tile_iterator import TileTensorIter
 from layout.swizzle import make_ldmatrix_swizzle
 from nn.attention.mha_mask import (
@@ -55,6 +58,7 @@ from nn.attention.mha_mask import (
     MaskName,
     MHAMask,
     NullMask,
+    SlidingWindowBandMask,
     SlidingWindowCausalMask,
     SlidingWindowNonCausalMask,
 )
@@ -74,7 +78,13 @@ from nn.attention.operand_masks import SegmentMask as OperandSegmentMask
 
 
 comptime is_sm90 = "sm_90" in _accelerator_arch()
-comptime is_sm100 = "sm_100" in _accelerator_arch() or "sm_103" in _accelerator_arch()
+# `_accelerator_arch()`, not `CompilationTarget.current()`: host code reads
+# these flags too, and there the compilation target is the CPU.
+comptime is_sm100 = (
+    "sm_100" in _accelerator_arch()
+    or "sm_103" in _accelerator_arch()
+    or "sm_107" in _accelerator_arch()
+)
 comptime is_sm90or100 = is_sm90 or is_sm100
 
 # Programmatic Dependent Launch level for the split-K decode producer/consumer
@@ -890,6 +900,13 @@ def dispatch_mask[
                     mask_operands
                 )
             )
+        case "sliding_window_band":
+            comptime assert (
+                local_window_size > 0
+            ), "You must specify local_window_size for SlidingWindowBandMask"
+            return outer_wrapper(
+                SlidingWindowBandMask[local_window_size].make(mask_operands)
+            )
         case "chunked_causal":
             comptime assert (
                 local_window_size > 0
@@ -1350,3 +1367,56 @@ struct SplitKPartition[
     @inline(.always)
     def o_partial_pointer(self) -> Self.OPartialPointerType:
         return self.o_partial
+
+
+# TileTensor type alias for 1D row-major tensors with dynamic size, used for
+# kv_input_row_offsets and sink_weights dispatch params.
+comptime _1d_row_major_tt_layout = InternalLayout[
+    shape_types=Coord[Int64].Ts,
+    stride_types=Coord[ComptimeInt[1]].Ts,
+]
+comptime ImmutTileTensor1D[
+    dtype: DType, *, Engine: TensorEngine = DefaultEngine[element_width=1]
+] = TileTensor[dtype, _1d_row_major_tt_layout, ImmAnyOrigin, Engine=Engine]
+
+
+def immut_tile_tensor_1d[
+    mut: Bool, dtype: DType, origin: Origin[mut=mut], //
+](ptr: Pointer[Scalar[dtype], origin], size: Int) -> ImmutTileTensor1D[dtype]:
+    """Views `size` contiguous elements at `ptr` as an `ImmutTileTensor1D`.
+
+    Parameters:
+        mut: Mutability of `ptr`'s origin (inferred).
+        dtype: Element type of the viewed memory (inferred).
+        origin: Origin of `ptr` (inferred).
+
+    Args:
+        ptr: Pointer to the first element.
+        size: Number of elements.
+
+    Returns:
+        An immutable, untracked-origin 1-D view over the elements.
+    """
+    return ImmutTileTensor1D[dtype](
+        ptr.as_imm().unsafe_origin_cast[ImmAnyOrigin](),
+        _1d_row_major_tt_layout(Coord(Int64(size)), Coord(ComptimeInt[1]())),
+    )
+
+
+def immut_tile_tensor_1d[
+    dtype: DType, //
+](tensor: TileTensor[dtype, address_space=.generic, ...]) -> ImmutTileTensor1D[
+    dtype
+]:
+    """Views the contiguous elements of `tensor` as an `ImmutTileTensor1D`.
+
+    Parameters:
+        dtype: Element type of the tensor (inferred).
+
+    Args:
+        tensor: Tensor whose elements are viewed as one flat dimension.
+
+    Returns:
+        An immutable, untracked-origin 1-D view over the elements.
+    """
+    return immut_tile_tensor_1d(tensor.unsafe_ptr(), tensor.num_elements())

@@ -124,9 +124,9 @@ def global_pipeline_kernel[
     transpose_b: Bool,
     masked_a: Bool,
 ](
-    a_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    b_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    out_ptr: MutPointer[Scalar[accum_type], MutUntrackedOrigin],
+    a_ptr: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    b_ptr: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    out_ptr: MutPointer[Scalar[accum_type], MutUnsafeUntrackedOrigin],
     M_arg: Int32,
 ):
     var M = Int(M_arg)
@@ -232,9 +232,9 @@ def _stage_tiles[
 
 
 def smem_pipeline_kernel(
-    a_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    b_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    out_ptr: MutPointer[Scalar[accum_type], MutUntrackedOrigin],
+    a_ptr: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    b_ptr: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    out_ptr: MutPointer[Scalar[accum_type], MutUnsafeUntrackedOrigin],
 ):
     """QK-style: both operands already in shared memory, static trip count.
     A is `(BM, depth)` and B is `(BN, depth)`, both row-major in global
@@ -299,8 +299,8 @@ def _p_value(thread: Int, i: Int, j: Int) -> Scalar[accum_type]:
 
 
 def local_a_kernel(
-    b_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    out_ptr: MutPointer[Scalar[accum_type], MutUntrackedOrigin],
+    b_ptr: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    out_ptr: MutPointer[Scalar[accum_type], MutUnsafeUntrackedOrigin],
 ):
     """PV-style: A operand is an fp32 register tile, B comes from shared.
     B is `(BN, BN)` row-major in global memory.

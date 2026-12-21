@@ -73,7 +73,7 @@ def main() raises:
         compile_info[
             add_simd_1d,
             compile_options="hexagon-autohvx=true",
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=hexagon_target_v68,
         ]()
     )
@@ -84,7 +84,7 @@ def main() raises:
         compile_info[
             add_simd_1d,
             compile_options="hexagon-autohvx=true",
-            emission_kind="asm",
+            emission_kind=.asm,
             target=hexagon_target_v68,
         ]()
     )
@@ -96,7 +96,7 @@ def main() raises:
         compile_info[
             add_simd_1d,
             compile_options="hexagon-autohvx=true",
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=hexagon_target_v81,
         ]()
     )
@@ -107,7 +107,7 @@ def main() raises:
         compile_info[
             add_simd_1d,
             compile_options="hexagon-autohvx=true",
-            emission_kind="asm",
+            emission_kind=.asm,
             target=hexagon_target_v81,
         ]()
     )

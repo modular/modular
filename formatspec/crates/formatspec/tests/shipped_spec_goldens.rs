@@ -669,6 +669,24 @@ const MINIMAX_M3_CASES: &[Case] = &[
         ),
     ),
     ("terminated", ReasoningIntent::Off, "Done.[e~["),
+    // M4's document reads this as a call; M3's reads it as text.
+    (
+        "bare_section_opener",
+        ReasoningIntent::Off,
+        concat!(
+            "<tool_call>\n",
+            ns!(),
+            "<invoke name=\"get_weather\">",
+            ns!(),
+            "<city>Paris",
+            ns!(),
+            "</city>",
+            ns!(),
+            "</invoke>\n",
+            ns!(),
+            "</tool_call>"
+        ),
+    ),
 ];
 
 /// GLM-5.3's markers, spelled as the template writes them.
@@ -1545,7 +1563,7 @@ fn cases(key: &str) -> &'static [Case] {
         "qwen3_vl" => QWEN3_VL_CASES,
         "mimo_v2" => MIMO_V2_CASES,
         "nemotron_3_5" => NEMOTRON_3_5_CASES,
-        "minimax_m3" => MINIMAX_M3_CASES,
+        "minimax_m3" | "minimax_m4" => MINIMAX_M3_CASES,
         "muse" => MUSE_CASES,
         "deepseek_v41" => DEEPSEEK_V41_CASES,
         "deepseek_v4" => DEEPSEEK_V4_CASES,

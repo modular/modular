@@ -37,10 +37,10 @@ def test_strided_load() raises:
         in _compile_code[
             strided_load_kernel[
                 width=4,
-                output_origin=MutUntrackedOrigin,
-                ptr_origin=ImmUntrackedOrigin,
+                output_origin=MutUnsafeUntrackedOrigin,
+                ptr_origin=ImmUnsafeUntrackedOrigin,
             ],
-            emission_kind="llvm",
+            emission_kind=.llvm,
         ]()
     )
 

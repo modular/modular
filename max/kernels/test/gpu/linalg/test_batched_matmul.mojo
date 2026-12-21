@@ -659,7 +659,7 @@ def test_pdl_chain[
 
 
 def late_fill_kernel(
-    dst: MutPointer[Scalar[DType.bfloat16], MutUntrackedOrigin],
+    dst: MutPointer[Scalar[DType.bfloat16], MutUnsafeUntrackedOrigin],
     n: Int32,
     delay_seconds: Float64,
 ):
@@ -682,8 +682,8 @@ def late_fill_kernel(
 
 
 def copy_without_wait_kernel(
-    src: MutPointer[Scalar[DType.bfloat16], MutUntrackedOrigin],
-    dst: MutPointer[Scalar[DType.bfloat16], MutUntrackedOrigin],
+    src: MutPointer[Scalar[DType.bfloat16], MutUnsafeUntrackedOrigin],
+    dst: MutPointer[Scalar[DType.bfloat16], MutUnsafeUntrackedOrigin],
     n: Int32,
 ):
     """Negative control: a PDL consumer that never calls

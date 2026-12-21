@@ -104,7 +104,8 @@ fn initialize() -> PipelineInitializeRequest {
         artifact_digest: vec![1; 32],
         stage_id: 0,
         num_stages: 1,
-        device_uuids: vec!["cpu".into()],
+        // A stage runs on every device its supervisor gave it.
+        device_uuids: vec!["cpu-0".into(), "cpu-1".into()],
         leaf_ratios: vec![1, 10],
         huge_pages: 16,
     }
@@ -287,6 +288,14 @@ async fn initialization_rejects_identity_and_plan_rejects_geometry() {
     wrong.identity.as_mut().unwrap().epoch += 1;
     assert_eq!(
         client.initialize(wrong).await.unwrap_err().code(),
+        tonic::Code::FailedPrecondition
+    );
+    // The coordinator and the stage name the stage's devices in one order:
+    // the first holds the stage's boundary.
+    let mut reordered = initialize();
+    reordered.device_uuids.reverse();
+    assert_eq!(
+        client.initialize(reordered).await.unwrap_err().code(),
         tonic::Code::FailedPrecondition
     );
     client.initialize(initialize()).await.unwrap();

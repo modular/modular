@@ -11,6 +11,7 @@
         "dispatch": {
           "head_dim": 256,
           "kind": "mha",
+          "kv_dtype": 0,
           "num_kv_heads": 2,
           "page_size": 128,
           "window_size": 1024
@@ -45,6 +46,7 @@
         "dispatch": {
           "head_dim": 512,
           "kind": "mha",
+          "kv_dtype": 0,
           "num_kv_heads": 2,
           "page_size": 128
         },

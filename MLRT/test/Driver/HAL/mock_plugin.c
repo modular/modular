@@ -20,6 +20,7 @@
 ///     MOCK_VERSION_MAJOR and MOCK_VERSION_MINOR name
 ///   - status_message returns standard strings for all predefined codes
 ///   - no device pair is peer-accessible; enabling peer access is refused
+///   - every peer property is 0
 ///   - trace capture is refused
 ///   - memory alloc returns malloc'd blocks; free calls free()
 ///   - queue/event/bundle/function operations succeed silently
@@ -404,6 +405,23 @@ M_driver_status_t M_driver_device_can_access_peer(M_driver_device_t device,
   if (!out_can_access)
     return M_DRIVER_STATUS_INVALID_ARG;
   *out_can_access = false;
+  return M_DRIVER_STATUS_SUCCESS;
+}
+
+M_DRIVER_API_EXPORT
+M_driver_status_t M_driver_device_peer_property(M_driver_device_t device,
+                                                M_driver_device_t peer,
+                                                const char *property_name,
+                                                int64_t *value) {
+  mock_maybe_stall(__func__);
+  if (!device || !peer)
+    return M_DRIVER_STATUS_BAD_DEVICE;
+  if (!property_name || !value || device == peer)
+    return M_DRIVER_STATUS_INVALID_ARG;
+  if (strcmp(property_name, M_DRIVER_PEER_PROPERTY_ACCESS) != 0 &&
+      strcmp(property_name, M_DRIVER_PEER_PROPERTY_NATIVE_ATOMICS) != 0)
+    return M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME;
+  *value = 0;
   return M_DRIVER_STATUS_SUCCESS;
 }
 

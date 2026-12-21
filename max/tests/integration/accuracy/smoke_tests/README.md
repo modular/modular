@@ -41,9 +41,14 @@ nightly.
 ## Task overrides
 
 By default the harness runs `gsm8k_cot_llama` (plus `chartqa` for vision
-models), which is what automated CI uses. To run an eval that isn't in that
-automated CI set — say a long-context sweep — pass `--override-tasks <task>`,
-which selects the tasks you name instead of the model-derived ones. Some tasks
+models), which is what automated CI uses. A decision model, whose checkpoint
+ships `decider_config.json`, generates no text, so it runs the `decisions`
+check instead: a few support tickets with clear answers, asked at
+`/v1/decisions` and scored by the most likely option.
+
+To run an eval that isn't in that automated CI set — say a long-context
+sweep — pass `--override-tasks <task>`, which selects the tasks you name
+instead of the model-derived ones. Some tasks
 are parameterized at runtime via `--lm-eval-metadata '<json>'`, which is
 forwarded verbatim to lm-eval's `--metadata`; for example, babilong's context
 length is set with `--lm-eval-metadata '{"max_seq_lengths": "16k"}'`.

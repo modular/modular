@@ -172,8 +172,12 @@ def test_npu_multithread_closure() raises:
     ctx.enqueue_copy(output_dev, sentinel)
     ctx.synchronize()
 
-    var inp = input_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    var out = output_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var inp = input_dev.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
+    var out = output_dev.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
     var size: Int32 = Int32(N)
 
     def kernel() {var inp, var out, var size}:

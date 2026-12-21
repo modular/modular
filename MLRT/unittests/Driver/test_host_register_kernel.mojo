@@ -32,7 +32,9 @@ def _check(status: Int32, what: StaticString) raises:
 
 
 def _scale_and_add(
-    data: Pointer[Float32, MutUntrackedOrigin], addend: Float32, len_dev: Int32
+    data: Pointer[Float32, MutUnsafeUntrackedOrigin],
+    addend: Float32,
+    len_dev: Int32,
 ):
     var tid = global_idx.x
     if tid >= Int(len_dev):
@@ -76,10 +78,10 @@ def main() raises:
     if address == 0:
         raise Error("M_DriverMappingPointer returned a null address")
 
-    var whole = Pointer[Float32, MutUntrackedOrigin](
+    var whole = Pointer[Float32, MutUnsafeUntrackedOrigin](
         unsafe_from_address=address
     )
-    var second_half = Pointer[Float32, MutUntrackedOrigin](
+    var second_half = Pointer[Float32, MutUnsafeUntrackedOrigin](
         unsafe_from_address=address + _HALF * size_of[Float32]()
     )
     var kernel = ctx.compile_function[_scale_and_add]()

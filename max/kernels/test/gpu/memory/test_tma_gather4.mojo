@@ -217,7 +217,7 @@ comptime _PagedCollection[
     blocks_origin,
     ImmOrigin(cache_origin),
     ImmOrigin(lookup_origin),
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
 ]
 
 

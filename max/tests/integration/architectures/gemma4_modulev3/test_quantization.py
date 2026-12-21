@@ -27,12 +27,10 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import SafetensorWeights
 from max.nn.kv_cache import MHAKVCacheParams, MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.nn.quant_config import QuantConfig
+from max.nn.rope_scaling import ProportionalScalingParams
 from max.pipelines.architectures.gemma4_modulev3.gemma4 import Gemma4TextModel
-from max.pipelines.architectures.gemma4_modulev3.layers.rotary_embedding import (
-    ProportionalScalingParams,
-)
 from max.pipelines.architectures.gemma4_modulev3.model_config import (
     Gemma4ForConditionalGenerationConfig,
     Gemma4TextConfig,
@@ -201,7 +199,7 @@ def _make_model_config(
     quant_config: QuantConfig | None,
 ) -> Gemma4ForConditionalGenerationConfig:
     text_config = _make_text_config(devices, quant_config)
-    text_config.return_logits = ReturnLogits.LAST_TOKEN
+    text_config.logit_row_kind = LogitRows.LAST
     return Gemma4ForConditionalGenerationConfig(
         devices=devices,
         # uint8 = packed float4_e2m1fnx2, as the pipeline resolves it.

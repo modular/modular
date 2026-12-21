@@ -30,23 +30,23 @@ union Outer(ImplicitlyCopyable, Writable):
 
 struct Node(ImplicitlyCopyable, Movable):
     var value: Int
-    var pointer: Pointer[Int, MutUntrackedOrigin]
+    var pointer: Pointer[Int, MutUnsafeUntrackedOrigin]
 
     def __init__(out self, value: Int):
         self.value = value
-        self.pointer = Pointer[Int, MutUntrackedOrigin](
+        self.pointer = Pointer[Int, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(Pointer(to=self.value))
         )
 
     def __init__(out self, *, copy: Self):
         self.value = copy.value
-        self.pointer = Pointer[Int, MutUntrackedOrigin](
+        self.pointer = Pointer[Int, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(Pointer(to=self.value))
         )
 
     def __init__(out self, *, deinit move: Self):
         self.value = move.value
-        self.pointer = Pointer[Int, MutUntrackedOrigin](
+        self.pointer = Pointer[Int, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(Pointer(to=self.value))
         )
 

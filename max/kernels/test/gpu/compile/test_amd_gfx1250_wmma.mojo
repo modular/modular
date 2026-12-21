@@ -412,10 +412,10 @@ def _wmma_kernel[
     a_reuse: Bool,
     b_reuse: Bool,
 ](
-    a_src: ImmPointer[Scalar[a_dtype], ImmUntrackedOrigin],
-    b_src: ImmPointer[Scalar[b_dtype], ImmUntrackedOrigin],
-    c_src: ImmPointer[Scalar[c_dtype], ImmUntrackedOrigin],
-    d_dst: MutPointer[Scalar[d_dtype], MutUntrackedOrigin],
+    a_src: ImmPointer[Scalar[a_dtype], ImmUnsafeUntrackedOrigin],
+    b_src: ImmPointer[Scalar[b_dtype], ImmUnsafeUntrackedOrigin],
+    c_src: ImmPointer[Scalar[c_dtype], ImmUnsafeUntrackedOrigin],
+    d_dst: MutPointer[Scalar[d_dtype], MutUnsafeUntrackedOrigin],
 ):
     # The fragments come from memory so the WMMA cannot be constant-folded out
     # of the compiled kernel.
@@ -434,8 +434,8 @@ def _wmma_kernel[
 
 
 def _mma_kernel(
-    src: ImmPointer[Scalar[DType.bfloat16], ImmUntrackedOrigin],
-    dst: MutPointer[Scalar[DType.float32], MutUntrackedOrigin],
+    src: ImmPointer[Scalar[DType.bfloat16], ImmUnsafeUntrackedOrigin],
+    dst: MutPointer[Scalar[DType.float32], MutUnsafeUntrackedOrigin],
 ):
     var a = src.unsafe_load[
         width=16, alignment=align_of[SIMD[DType.bfloat16, 16]]()
@@ -539,7 +539,7 @@ def _check_combo[
     var label = String(t"{opcode} with a_reuse={a_reuse}, b_reuse={b_reuse}")
 
     var ir = _compile_code[
-        kernel, target=MI455X_TARGET, emission_kind="llvm"
+        kernel, target=MI455X_TARGET, emission_kind=.llvm
     ]().asm
     assert_true(
         intrinsic_name in ir,
@@ -547,7 +547,7 @@ def _check_combo[
     )
 
     var asm = _compile_code[
-        kernel, target=MI455X_TARGET, emission_kind="asm"
+        kernel, target=MI455X_TARGET, emission_kind=.asm
     ]().asm
     var count = asm.count(opcode)
     assert_true(
@@ -749,12 +749,12 @@ def _wmma_scale_kernel[
     a_dtype: DType = DType.int32,
     b_dtype: DType = DType.int32,
 ](
-    a_src: ImmPointer[Scalar[a_dtype], ImmUntrackedOrigin],
-    b_src: ImmPointer[Scalar[b_dtype], ImmUntrackedOrigin],
-    c_src: ImmPointer[Scalar[DType.float32], ImmUntrackedOrigin],
+    a_src: ImmPointer[Scalar[a_dtype], ImmUnsafeUntrackedOrigin],
+    b_src: ImmPointer[Scalar[b_dtype], ImmUnsafeUntrackedOrigin],
+    c_src: ImmPointer[Scalar[DType.float32], ImmUnsafeUntrackedOrigin],
     a_scale: Scalar[DType.int64 if scale16 else DType.int32],
     b_scale: Scalar[DType.int64 if scale16 else DType.int32],
-    d_dst: MutPointer[Scalar[DType.float32], MutUntrackedOrigin],
+    d_dst: MutPointer[Scalar[DType.float32], MutUnsafeUntrackedOrigin],
 ):
     # The fragments come from memory so the WMMA cannot be constant-folded out
     # of the compiled kernel. They arrive as int32 bits unless a case names a
@@ -849,7 +849,7 @@ def _check_scale_combo[
     )
 
     var ir = _compile_code[
-        kernel, target=MI455X_TARGET, emission_kind="llvm"
+        kernel, target=MI455X_TARGET, emission_kind=.llvm
     ]().asm
     assert_true(
         intrinsic_name in ir,
@@ -857,7 +857,7 @@ def _check_scale_combo[
     )
 
     var asm = _compile_code[
-        kernel, target=MI455X_TARGET, emission_kind="asm"
+        kernel, target=MI455X_TARGET, emission_kind=.asm
     ]().asm
     var count = asm.count(opcode)
     assert_true(
@@ -1092,7 +1092,7 @@ def test_generic_mma_lowers_to_wmma() raises:
     comptime ASM_OPCODE = "v_wmma_f32_16x16x32_bf16"
 
     var ir = _compile_code[
-        _mma_kernel, target=MI455X_TARGET, emission_kind="llvm"
+        _mma_kernel, target=MI455X_TARGET, emission_kind=.llvm
     ]().asm
     assert_true(
         INTRINSIC_NAME in ir,
@@ -1100,7 +1100,7 @@ def test_generic_mma_lowers_to_wmma() raises:
     )
 
     var asm = _compile_code[
-        _mma_kernel, target=MI455X_TARGET, emission_kind="asm"
+        _mma_kernel, target=MI455X_TARGET, emission_kind=.asm
     ]().asm
     assert_true(
         asm.count(ASM_OPCODE) == 1,

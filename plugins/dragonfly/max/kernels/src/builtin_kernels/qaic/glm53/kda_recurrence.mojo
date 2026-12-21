@@ -34,6 +34,8 @@ out[v]    = q_factor * sum_k S[k, v] q[k]
 
 with `decay_rate = exp(A_log)`, a per-head constant the model computes once
 when it loads the weights.
+With `a_log` the operand is `A_log` itself, and the kernel takes its `exp`,
+as the stock `kda_decode` op hands it over.
 
 Prefill and decode are the same loop: every sequence of the ragged batch is
 walked token by token from its pool row, so a T-token prefill runs exactly the
@@ -62,7 +64,7 @@ resident in VTCM, fp32.
 import extensibility
 from extensibility import Input, MutableInput, Output, Tensor, TileTensorable
 
-from std.math import ceildiv, iota, sqrt
+from std.math import ceildiv, exp, iota, sqrt
 from std.memory import bitcast
 from std.sys.intrinsics import llvm_intrinsic
 from std.utils import StaticTuple
@@ -381,7 +383,7 @@ def _recurrence_columns[
 
 
 def kda_recurrence_kernel[
-    num_cores: Int
+    num_cores: Int, a_log: Bool
 ](
     q: Pointer[Float32, MutUnsafeAnyOrigin],
     k: Pointer[Float32, MutUnsafeAnyOrigin],
@@ -637,6 +639,9 @@ def kda_recurrence_kernel[
                     var my_tokens = split_range(
                         Int(tid), n, NUM_COMPUTE_THREADS
                     )
+                    var head_rate = decay_rate_v.unsafe_load(h)
+                    comptime if a_log:
+                        head_rate = exp(head_rate)
                     _prepare_tokens(
                         q_v,
                         k_v,
@@ -644,7 +649,7 @@ def kda_recurrence_kernel[
                         dt_bias_v,
                         beta_v,
                         scalars_v,
-                        decay_rate_v.unsafe_load(h),
+                        head_rate,
                         query_scale,
                         my_tokens[0],
                         my_tokens[1],
@@ -760,7 +765,7 @@ def kda_recurrence_kernel[
 
 
 def kda_recurrence[
-    num_cores: Int = DRAGONFLY_NUM_CORES
+    num_cores: Int = DRAGONFLY_NUM_CORES, a_log: Bool = False
 ](
     q: Pointer[Float32, MutUnsafeAnyOrigin],
     k: Pointer[Float32, MutUnsafeAnyOrigin],
@@ -778,10 +783,13 @@ def kda_recurrence[
     batch: Int,
     ctx: DeviceContext,
 ) raises:
-    """Launches `kda_recurrence_kernel` over `num_cores` NSPs."""
+    """Launches `kda_recurrence_kernel` over `num_cores` NSPs.
+
+    With `a_log`, `decay_rate` holds `A_log`, and the kernel takes its `exp`.
+    """
     if head_dim % _LANES != 0:
         raise Error("kda_recurrence: head_dim must be a multiple of ", _LANES)
-    comptime func = kda_recurrence_kernel[num_cores]
+    comptime func = kda_recurrence_kernel[num_cores, a_log]
     var compiled = ctx.compile_function[func]()
     ctx.enqueue_function(
         NPUExecutionConfiguration(num_cores=num_cores),
@@ -996,6 +1004,166 @@ struct Glm53KdaRecurrence:
             state_pool_ptr,
             state_indices_ptr,
             output_ptr,
+            num_heads,
+            head_dim,
+            batch,
+            ctx,
+        )
+
+
+@extensibility.register("kda_decode", DRAGONFLY)
+struct KdaDecode:
+    """The stock `kda_decode` op, on `kda_recurrence` with `a_log`.
+
+    The operands are those of the GPU `kda_decode`.
+    `q`, `k`, `v`, `raw_gate`, `beta_logits`, and `output`
+    carry a leading unit axis,
+    which leaves the memory layout of the `attention.glm53.kda.recurrence`
+    operands unchanged.
+    Only the form GLM-5.3-Flash runs is supported:
+    the bounded gate, beta logits, a `K_FIRST` pool, activated inputs,
+    fp32 throughout, and as many key heads as value heads.
+    `pin_fma` is accepted and ignored, since HVX has no fp32 fma.
+    """
+
+    @staticmethod
+    def execute[
+        gate_mode: StaticString = "original",
+        beta_mode: StaticString = "logits",
+        state_layout: StaticString = "K_FIRST",
+        pin_fma: Bool = False,
+        input_mode: StaticString = "activated",
+        activation_dtype: DType = .float32,
+    ](
+        output: Some[Output & Tensor],
+        q: Some[Input & Tensor],
+        k: Some[Input & Tensor],
+        v: Some[Input & Tensor],
+        raw_gate: Some[Input & Tensor],
+        beta_logits: Some[Input & Tensor],
+        a_log: Some[Input & Tensor],
+        dt_bias: Some[Input & Tensor],
+        cu_seqlens: Some[Input & Tensor],
+        state_pool: Some[MutableInput & Tensor],
+        state_indices: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert gate_mode == "safe", (
+            "kda_decode on QAIC: only gate_mode 'safe' is compiled, got "
+            + gate_mode
+        )
+        comptime assert beta_mode == "logits", (
+            "kda_decode on QAIC: only beta_mode 'logits' is compiled, got "
+            + beta_mode
+        )
+        comptime assert state_layout == "K_FIRST", (
+            "kda_decode on QAIC: only state_layout 'K_FIRST' is compiled, got "
+            + state_layout
+        )
+        comptime assert input_mode == "activated", (
+            "kda_decode on QAIC: only input_mode 'activated' is compiled, got "
+            + input_mode
+        )
+        comptime assert conforms_to(type_of(output), TileTensorable)
+        comptime assert conforms_to(type_of(q), TileTensorable)
+        comptime assert conforms_to(type_of(k), TileTensorable)
+        comptime assert conforms_to(type_of(v), TileTensorable)
+        comptime assert conforms_to(type_of(raw_gate), TileTensorable)
+        comptime assert conforms_to(type_of(beta_logits), TileTensorable)
+        comptime assert conforms_to(type_of(a_log), TileTensorable)
+        comptime assert conforms_to(type_of(dt_bias), TileTensorable)
+        comptime assert conforms_to(type_of(cu_seqlens), TileTensorable)
+        comptime assert conforms_to(type_of(state_pool), TileTensorable)
+        comptime assert conforms_to(type_of(state_indices), TileTensorable)
+        comptime assert type_of(output).dtype == .float32
+        comptime assert type_of(q).dtype == .float32
+        comptime assert type_of(k).dtype == .float32
+        comptime assert type_of(v).dtype == .float32
+        comptime assert type_of(raw_gate).dtype == .float32
+        comptime assert type_of(beta_logits).dtype == .float32
+        comptime assert type_of(a_log).dtype == .float32
+        comptime assert type_of(dt_bias).dtype == .float32
+        comptime assert type_of(cu_seqlens).dtype == .int32
+        comptime assert (
+            type_of(state_pool).dtype == .float32
+        ), "kda_decode on QAIC: only a float32 state pool is compiled"
+        comptime assert type_of(state_indices).dtype == .int32
+        comptime assert type_of(output).rank == 4
+        comptime assert type_of(q).rank == 4
+        comptime assert type_of(k).rank == 4
+        comptime assert type_of(v).rank == 4
+        comptime assert type_of(raw_gate).rank == 4
+        comptime assert type_of(beta_logits).rank == 3
+        comptime assert type_of(a_log).rank == 1
+        comptime assert type_of(dt_bias).rank == 2
+        comptime assert type_of(cu_seqlens).rank == 1
+        comptime assert type_of(state_pool).rank == 4
+        comptime assert type_of(state_indices).rank == 1
+        comptime if not ctx.target.is_accelerator():
+            raise Error(
+                "kda_decode: unsupported target ",
+                ctx.target.device_kind_label(),
+            )
+        # The Python op checks the stock shape contract,
+        # and these are the limits of the kernel within it.
+        var num_heads = Int(q.shape()[2].value())
+        var head_dim = Int(q.shape()[3].value())
+        if (
+            Int(v.shape()[2].value()) != num_heads
+            or Int(v.shape()[3].value()) != head_dim
+        ):
+            raise Error(
+                "kda_decode on QAIC: needs as many value heads as key heads,"
+                " and value_head_dim equal to key_head_dim"
+            )
+        var batch = Int(state_indices.shape()[0].value())
+        if Int(cu_seqlens.shape()[0].value()) != batch + 1:
+            raise Error("kda_decode on QAIC: cu_seqlens must be [batch + 1]")
+        kda_recurrence[a_log=True](
+            q.to_tile_tensor[.float32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            k.to_tile_tensor[.float32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            v.to_tile_tensor[.float32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            raw_gate.to_tile_tensor[.float32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            beta_logits.to_tile_tensor[.float32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            a_log.to_tile_tensor[.float32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            dt_bias.to_tile_tensor[.float32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            cu_seqlens.to_tile_tensor[.int32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            state_pool.to_tile_tensor[.float32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            state_indices.to_tile_tensor[.int32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            output.to_tile_tensor[.float32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
             num_heads,
             head_dim,
             batch,

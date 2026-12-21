@@ -151,6 +151,7 @@ def _core_mlir(
             )
             for value in graph.inputs
         ]
+        verify_width = kda.verify_width_operand(RING_LEN - 1)
         out = kda.kda_core(
             q=i[0],
             k=i[1],
@@ -175,11 +176,16 @@ def _core_mlir(
             gate_mode=gate_mode,
             ring_pool=i[17] if verify else None,
             ring_rows=i[15] if verify else None,
-            verify_width=(
-                kda.verify_width_operand(RING_LEN - 1) if verify else None
-            ),
+            verify_width=verify_width if verify else None,
             capture=kda.CaptureSink([]) if verify else None,
             mixed_step_split=i[18] if split_record else None,
+            carries_prompt_row=(
+                kda.carries_prompt_row(
+                    verify_width.shape[0], i[0].shape[0], i[16].shape[0] - 1
+                )
+                if verify
+                else None
+            ),
         )
         graph.output(TensorValue(out))
     return str(graph)
@@ -428,7 +434,8 @@ def test_nvidia_verify_without_the_conv_op_keeps_the_conv_launch(
     [
         ("sm_100a", 8, True),
         ("sm_100a", 16, True),
-        ("sm_100a", HEADS, False),
+        ("sm_100a", HEADS, True),
+        ("sm_100a", 64, True),
         ("sm_90a", 8, False),
     ],
 )
@@ -438,8 +445,9 @@ def test_a_mixed_verify_takes_the_sm100_prefill(
     """A verify that carries a prompt row leaves the K-group ring, which takes
     none, for the mixed conv and the mixed ring: the decode rows run the ring
     on float32 operands and the prompt rows the SM100 prefill on bf16 ones.
-    That prefill is built for 8 and 16 heads a device; at any other count, or
-    without tcgen05, the layer builds no such branch."""
+    The prefill takes every head count on tcgen05, the split kernel at 8 and
+    16 heads a device and the fused kernel at any other count; without
+    tcgen05 the layer builds no such branch."""
     _patch_accelerator(monkeypatch, "cuda", architecture)
     mlir = _core_mlir(verify=True, heads=heads)
     assert _ops(mlir, "kda_verify_ring_kgroup_conv") == 1
@@ -656,3 +664,66 @@ def test_chunk_workspace_bound_is_tight_for_one_long_sequence(
     )
     bound = kda_chunk_workspace_bytes(total_heads, HEAD_DIM, tokens, 1)
     assert allocated <= bound <= 1.2 * allocated
+
+
+def test_gfx950_verify_commits_a_prompt_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gfx950 chunk pipeline commits a prompt row riding a verify."""
+    _patch_accelerator(monkeypatch, "hip", "gfx950")
+    assert kimi_delta.kda_verify_commits_prompt_rows(
+        HEAD_DIM, "safe", DType.float32
+    )
+
+
+@pytest.mark.parametrize(
+    ("api", "architecture", "gate_mode", "pool_dtype"),
+    [
+        # The chunk pipeline runs on gfx950 alone, and serves the bounded gate
+        # over a float32 pool alone.
+        ("hip", "gfx942", "safe", DType.float32),
+        ("hip", "gfx950", "original", DType.float32),
+        ("hip", "gfx950", "safe", DType.bfloat16),
+        ("cuda", "sm_90a", "safe", DType.float32),
+    ],
+)
+def test_no_prompt_row_off_the_gfx950_chunk_pipeline(
+    monkeypatch: pytest.MonkeyPatch,
+    api: str,
+    architecture: str,
+    gate_mode: KdaGateMode,
+    pool_dtype: DType,
+) -> None:
+    """A mixed verify elsewhere has no route that commits a prompt row."""
+    _patch_accelerator(monkeypatch, api, architecture)
+    assert not kimi_delta.kda_verify_commits_prompt_rows(
+        HEAD_DIM, gate_mode, pool_dtype
+    )
+
+
+@pytest.mark.parametrize(
+    ("api", "architecture", "gate_mode", "pool_dtype", "flag"),
+    [
+        ("hip", "gfx950", "safe", DType.float32, True),
+        # gfx950 alone compiles the long-rows route, for the bounded gate over
+        # a float32 pool alone.
+        ("hip", "gfx942", "safe", DType.float32, False),
+        ("hip", "gfx950", "original", DType.float32, False),
+        ("hip", "gfx950", "safe", DType.bfloat16, False),
+    ],
+)
+def test_the_verify_ring_asks_for_long_rows(
+    monkeypatch: pytest.MonkeyPatch,
+    api: str,
+    architecture: str,
+    gate_mode: KdaGateMode,
+    pool_dtype: DType,
+    flag: bool,
+) -> None:
+    """The layer routes a mixed verify's prompt rows to the chunk pipeline."""
+    _patch_accelerator(monkeypatch, api, architecture)
+    (line,) = _op_lines(
+        _core_mlir(gate_mode=gate_mode, pool_dtype=pool_dtype, verify=True),
+        "kda_verify_ring",
+    )
+    assert ("chunk_long_rows = true" in line) is flag, line

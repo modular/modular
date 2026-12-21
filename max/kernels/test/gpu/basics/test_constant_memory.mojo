@@ -22,13 +22,15 @@ from std.testing import assert_equal, assert_true
 def test_constant_memory_compile(ctx: DeviceContext) raises:
     def _alloc[
         n: Int
-    ]() -> MutPointer[Float32, MutUntrackedOrigin, address_space=.constant]:
+    ]() -> MutPointer[
+        Float32, MutUnsafeUntrackedOrigin, address_space=.constant
+    ]:
         return unsafe_stack_allocation[n, Float32, address_space=.constant]()
 
     assert_true(".const .align 4 .b8 " in _compile_code[_alloc[20]]())
     assert_true(
         "internal addrspace(4) global [20 x float]"
-        in _compile_code[_alloc[20], emission_kind="llvm"]()
+        in _compile_code[_alloc[20], emission_kind=.llvm]()
     )
 
 
@@ -37,7 +39,9 @@ def test_constant_mem(ctx: DeviceContext) raises:
 
     def _fill_impl[
         n: Int
-    ]() -> MutPointer[Float32, MutUntrackedOrigin, address_space=.constant]:
+    ]() -> MutPointer[
+        Float32, MutUnsafeUntrackedOrigin, address_space=.constant
+    ]:
         var ptr = unsafe_stack_allocation[n, Float32, address_space=.constant]()
 
         comptime for i in range(n):
@@ -66,7 +70,9 @@ def test_constant_mem_via_func(ctx: DeviceContext) raises:
 
     def _fill_impl[
         n: Int
-    ]() -> MutPointer[Float32, MutUntrackedOrigin, address_space=.constant]:
+    ]() -> MutPointer[
+        Float32, MutUnsafeUntrackedOrigin, address_space=.constant
+    ]:
         var ptr = unsafe_stack_allocation[n, Float32, address_space=.constant]()
 
         comptime for i in range(n):
@@ -75,7 +81,7 @@ def test_constant_mem_via_func(ctx: DeviceContext) raises:
 
     def static_constant_kernel[
         get_constant_memory: def() thin -> MutPointer[
-            Float32, MutUntrackedOrigin, address_space=.constant
+            Float32, MutUnsafeUntrackedOrigin, address_space=.constant
         ],
         data_origin: MutOrigin,
     ](data: MutPointer[Float32, data_origin]):
@@ -144,7 +150,7 @@ def test_external_constant_mem(ctx: DeviceContext) raises:
                 "static_constant",
                 constant_memory_ptr.unsafe_bitcast[
                     NoneType
-                ]().unsafe_origin_cast[MutUntrackedOrigin](),
+                ]().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
                 constant_memory.byte_length(),
             )
         ],

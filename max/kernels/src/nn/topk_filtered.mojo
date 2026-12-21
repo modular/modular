@@ -35,7 +35,7 @@ from std.sys import align_of, is_nvidia_gpu, size_of
 from std.bit import count_trailing_zeros, pop_count
 
 from std.atomic import Atomic, Ordering
-from shmem.ep_comm import BLOCK_SCOPE
+from max.gpu.sync import BLOCK_SCOPE
 from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,
     WARP_SIZE,
@@ -384,7 +384,7 @@ def _filtered_select[
 
     var row = row_idx * N
     # The histogram and the keys are two regions of one buffer.
-    var hist = smem.unsafe_origin_cast[MutUntrackedOrigin]()
+    var hist = smem.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     var keys = hist.unsafe_offset(nbins).unsafe_bitcast[UInt64]()
     # [0] split bin, [1] keys strictly above it, [2] keys in it, [3] kept-key
     # cursor, [4] output cursor, [5] tie-list cursor, [6] threshold column,

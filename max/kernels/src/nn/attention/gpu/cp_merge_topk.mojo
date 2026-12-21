@@ -62,7 +62,7 @@ from max.gpu.primitives.warp import shuffle_idx
 from max.gpu.host import DeviceContext
 from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from max.gpu.sync import barrier
-from shmem.ep_comm import BLOCK_SCOPE
+from max.gpu.sync import BLOCK_SCOPE
 
 from kv_cache.context_parallel import CPRankPtr
 
@@ -149,10 +149,10 @@ def _select_digit[
 def _cp_merge_topk_kernel[
     dcp: Int, top_k: Int, halves: Int
 ](
-    local_rows: ImmPointer[Int32, ImmUntrackedOrigin],
-    scores: ImmPointer[BFloat16, ImmUntrackedOrigin],
+    local_rows: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
+    scores: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
     cp_rank: CPRankPtr,
-    out_selection: MutPointer[Int32, MutUntrackedOrigin],
+    out_selection: MutPointer[Int32, MutUnsafeUntrackedOrigin],
 ):
     """Merges one token row; see `cp_merge_topk`."""
     comptime N = dcp * top_k
@@ -175,7 +175,7 @@ def _cp_merge_topk_kernel[
     @__address_space(.shared)
     var hist_storage = Array[UInt32, _BINS](uninitialized=True)
     var hist = hist_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     # Per-warp totals of the walk's reductions: `[0, NW)` the threshold ties
     # in lower ranks' columns, `[NW, 2 * NW)` this rank's own tie counts,
@@ -426,10 +426,12 @@ def cp_merge_topk[
         return
     comptime kernel = _cp_merge_topk_kernel[dcp, top_k, halves]
     ctx.enqueue_function[kernel](
-        local_rows.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
-        scores.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
-        cp_rank.unsafe_origin_cast[ImmUntrackedOrigin](),
-        out_selection.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        local_rows.unsafe_ptr().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        scores.unsafe_ptr().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        cp_rank.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        out_selection.unsafe_ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ](),
         execution_config=pdl_launch_config(
             grid_dim=rows,
             block_dim=_MERGE_THREADS,

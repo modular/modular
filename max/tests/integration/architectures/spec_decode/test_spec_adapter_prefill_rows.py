@@ -46,12 +46,14 @@ PREFILL_ROW_PAIRS = {
     ("Qwen3_5ForConditionalGeneration_ModuleV3", "dflash2"),
     ("DeepseekV41ForCausalLM", "dspark"),
     ("DeepseekV41ForCausalLM", "dfly"),
+    ("Glm5NextForConditionalGeneration_ModuleV3", "mtp"),
     ("GlmMoeDsaForCausalLM", "mtp"),
     ("MistralLarge4ForConditionalGeneration_ModuleV3", "dspark"),
     ("NemotronHForCausalLM_ModuleV3", "dspark"),
     ("MiMoV2ForCausalLM", "dflash"),
     ("LagunaForCausalLM_ModuleV3", "dflash"),
     ("HYV4VLForConditionalGeneration_ModuleV3", "dfly"),
+    ("HYV4FlashForConditionalGeneration_ModuleV3", "dfly"),
     ("LlamaForCausalLM", "eagle"),
     ("KimiK25ForConditionalGeneration", "dflash"),
     ("InklingForConditionalGeneration", "mtp"),
@@ -209,9 +211,9 @@ def test_a_glm_dcp_target_takes_prefill_rows(dcp: int, dp: int) -> None:
     [
         (8, -5.0, DType.float32, True, True),
         (4, -5.0, DType.float32, True, True),
-        (2, -5.0, DType.float32, True, False),
+        (2, -5.0, DType.float32, True, True),
         # Data parallelism: every head on one device.
-        (1, -5.0, DType.float32, True, False),
+        (1, -5.0, DType.float32, True, True),
         (8, -5.0, DType.float32, False, False),
         # The K-group verify, the only one with a mixed branch, serves the
         # bounded gate over a float32 pool only.
@@ -227,8 +229,8 @@ def test_glm_5_3_flash_takes_prefill_rows_where_the_sm100_prefill_runs(
     tcgen05: bool,
     takes: bool,
 ) -> None:
-    """Its KDA layers commit a prompt row on the SM100 prefill, which is built
-    for 8 and 16 heads a device: TP8 and TP4 of 64 heads, on tcgen05."""
+    """Its KDA layers commit a prompt row on the SM100 prefill at every head
+    count a device runs: TP8, TP4, TP2 and DP of 64 heads, on tcgen05."""
     monkeypatch.setattr(kimi_delta, "accelerator_api", lambda: "cuda")
     monkeypatch.setattr(kimi_delta, "has_blackwell_tcgen05", lambda: tcgen05)
     config = SimpleNamespace(
@@ -288,3 +290,44 @@ def test_kimi_k3_takes_prefill_rows_where_the_gfx950_chunk_pipeline_runs(
     assert (
         spec_adapters.verify_takes_prefill_rows(arch, "dspark", config) is takes
     )
+
+
+@pytest.mark.parametrize(
+    ("api", "gpu", "lower_bound", "pool_dtype", "takes"),
+    [
+        # Every layout: the answer reads no head count.
+        ("hip", "gfx950", -5.0, DType.float32, True),
+        # The chunk pipeline takes a float32 pool and the bounded gate only.
+        ("hip", "gfx950", -5.0, DType.bfloat16, False),
+        ("hip", "gfx950", None, DType.float32, False),
+        ("hip", "gfx942", -5.0, DType.float32, False),
+        ("cuda", "sm_90a", -5.0, DType.float32, False),
+    ],
+)
+def test_glm_5_3_flash_takes_prefill_rows_where_the_gfx950_chunk_pipeline_runs(
+    monkeypatch: pytest.MonkeyPatch,
+    api: str,
+    gpu: str,
+    lower_bound: float | None,
+    pool_dtype: DType,
+    takes: bool,
+) -> None:
+    """Its KDA layers commit a prompt row on the gfx950 chunk pipeline too.
+
+    The MTP adapter declares both prompt-row facts there; DFly's target never
+    does, so its mixed step verifies nothing.
+    """
+    monkeypatch.setattr(kimi_delta, "accelerator_api", lambda: api)
+    monkeypatch.setattr(
+        kimi_delta, "accelerator_architecture_name", lambda: gpu
+    )
+    config = SimpleNamespace(
+        linear_head_dim=128,
+        linear_lower_bound=lower_bound,
+        state_pool_dtype=pool_dtype,
+    )
+    arch = "Glm5NextForConditionalGeneration_ModuleV3"
+    assert spec_adapters.verify_takes_prefill_rows(arch, "mtp", config) is takes
+    assert spec_adapters.verify_commits_long_rows(arch, "mtp")
+    assert not spec_adapters.verify_takes_prefill_rows(arch, "dfly", config)
+    assert not spec_adapters.verify_commits_long_rows(arch, "dfly")

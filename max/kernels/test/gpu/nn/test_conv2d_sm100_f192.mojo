@@ -74,9 +74,9 @@ def ref_conv_krsc[
     FLayout: TensorLayout,
     OLayout: TensorLayout,
 ](
-    act: ImmTileTensor[dt, ALayout, ImmUntrackedOrigin],
-    filt: ImmTileTensor[dt, FLayout, ImmUntrackedOrigin],
-    dst: MutTileTensor[dt, OLayout, MutUntrackedOrigin],
+    act: ImmTileTensor[dt, ALayout, ImmUnsafeUntrackedOrigin],
+    filt: ImmTileTensor[dt, FLayout, ImmUnsafeUntrackedOrigin],
+    dst: MutTileTensor[dt, OLayout, MutUnsafeUntrackedOrigin],
     pad: Int32,
 ):
     """One thread per (output pixel, channel): fp32 FMA over the 3x3xC window

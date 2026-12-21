@@ -580,7 +580,8 @@ pub struct Stats {
     pub rungs_in_forward: u64,
     pub rungs_in_forward_skipped: u64,
     /// Prefill forwards of a plan that checkpoints inside them that started
-    /// inside a page with a rung due, which the old cut lands instead.
+    /// off its checkpoint granularity with a rung due, which the old cut
+    /// lands instead.
     pub in_forward_cut_fallbacks: u64,
     pub rungs_restored: u64,
     /// `rungs_restored` by why the rung was published, indexed as

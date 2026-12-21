@@ -38,7 +38,7 @@ import extensibility
 
 from max.algorithm import elementwise
 from max.gpu.host import DeviceContext
-from std.math import ceildiv, gcd, sqrt
+from std.math import align_up, ceildiv, gcd, sqrt
 
 from extensibility import Input, MutableInput, Output, Tensor, TileTensorable
 from layout import Coord, coord_to_index_list
@@ -46,6 +46,7 @@ from layout import Coord, coord_to_index_list
 from qaic_max import NPUExecutionConfiguration
 
 from qaic_max.target import (
+    HVX_VECTOR_SIZE,
     hvx_mask,
     npu_core_idx,
     npu_num_cores,
@@ -54,6 +55,7 @@ from qaic_max.target import (
 )
 from std.utils.index import IndexList
 from std.utils.numerics import FPUtils
+from std.os import abort
 
 from ._device import DRAGONFLY
 from .softmax.reduce import reduce_add
@@ -130,6 +132,33 @@ def mxint8_block(head_dim: Int) -> Int:
     block below 32.
     """
     return gcd(MXINT8_BLOCK_MAX, head_dim)
+
+
+@inline(.always)
+def mxint8_row_bytes[head_dim: Int]() -> Int:
+    """Returns the bytes of one fused MXINT8 K or V row: the `head_dim` int8
+    codes, then their `head_dim / mxint8_block` fp16 scales."""
+    return head_dim + 2 * (head_dim // mxint8_block[head_dim]())
+
+
+@inline(.always)
+def mxint8_row_stride(head_dim: Int, block: Int) -> Int:
+    """Returns the bytes between two cache rows: the payload (codes plus
+    scales) padded to 32 B so pages tile with state pages."""
+    return align_up(head_dim + 2 * (head_dim // block), 32)
+
+
+@inline(.always)
+def mxint8_row_stride[head_dim: Int]() -> Int:
+    """Returns `mxint8_row_stride` of a `head_dim` row at its block."""
+    return mxint8_row_stride(head_dim, mxint8_block[head_dim]())
+
+
+@inline(.always)
+def mxint8_row_pitch[head_dim: Int]() -> Int:
+    """Returns the VTCM pitch of a fused row: `mxint8_row_bytes` rounded up
+    to an HVX vector, so every row's codes and scales load aligned."""
+    return align_up(mxint8_row_bytes[head_dim](), HVX_VECTOR_SIZE)
 
 
 # PER-HEAD int8-KV A/B selector (edit + recompile). When
@@ -698,6 +727,7 @@ def rope_split_store_paged_ragged_rows_device[
     *,
     num_cores: Int,
     interleaved: Bool,
+    mx_block: Int = 0,
 ](
     qkv: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     freqs: Pointer[Scalar[freq_dtype], MutUnsafeAnyOrigin],
@@ -733,6 +763,10 @@ def rope_split_store_paged_ragged_rows_device[
             this many cores, or to every core the device has if that is
             fewer.
         interleaved: Whether RoPE pairs neighbouring channels.
+        mx_block: Zero stores fp16; else the MXINT8 block of an int8 cache,
+            whose rows (`kv_blocks` addressed as int8) are `head_size` codes
+            then `head_size / mx_block` fp16 scales, `mxint8_row_stride` apart.
+            `head_size` must be at most `_MAX_HEAD_DIM`; a larger one aborts.
 
     Args:
         qkv: The `[total_seq_len, combined_dim]` Q | K | V rows.
@@ -778,6 +812,15 @@ def rope_split_store_paged_ragged_rows_device[
     if start >= end:
         return
 
+    # The roped K row of a fused store; fp16 stores need no scratch.
+    comptime if mx_block > 0:
+        if head_size > _MAX_HEAD_DIM:
+            abort("fused rope store: head_size above _MAX_HEAD_DIM")
+    var nrm = Array[Scalar[dtype], _MAX_HEAD_DIM if mx_block > 0 else 1](
+        uninitialized=True
+    )
+    var sp = nrm.unsafe_ptr().as_unsafe_any_origin()
+
     var token, head = divmod(start, num_q_heads)
     for _ in range(start, end):
         var bi = _batch_of(row_offsets, batch_size, token)
@@ -811,23 +854,66 @@ def rope_split_store_paged_ragged_rows_device[
                 + tok_in_block * kv_row
                 + head * head_size
             )
-            _rope_one_head[interleaved=interleaved, W=VW](
-                qkv,
-                token * combined_dim + k_col0 + head * head_size,
-                kv_blocks,
-                k_kv_off + row_off,
-                freqs,
-                freq_row,
-                head_size,
-                head_size,
-            )
-            _copy_vec[W=VW](
-                qkv,
-                token * combined_dim + v_col0 + head * head_size,
-                kv_blocks,
-                v_kv_off + row_off,
-                head_size,
-            )
+            comptime if mx_block > 0:
+                var blocks_i8 = kv_blocks.unsafe_bitcast[Int8]()
+                var rb = mxint8_row_stride(head_size, mx_block)
+                var kv_rowb = num_kv_heads * rb
+                var k_at = (
+                    block_idx * (2 * num_layers * page_size * kv_rowb)
+                    + (layer_idx * page_size + tok_in_block) * kv_rowb
+                    + head * rb
+                )
+                var v_at = k_at + num_layers * page_size * kv_rowb
+                _rope_one_head[interleaved=interleaved, W=VW](
+                    qkv,
+                    token * combined_dim + k_col0 + head * head_size,
+                    sp,
+                    0,
+                    freqs,
+                    freq_row,
+                    head_size,
+                    head_size,
+                )
+                _quant_store_i8_mxblock[BS=mx_block](
+                    sp,
+                    0,
+                    blocks_i8,
+                    k_at,
+                    blocks_i8.unsafe_offset(k_at + head_size).unsafe_bitcast[
+                        Float16
+                    ](),
+                    0,
+                    head_size,
+                )
+                _quant_store_i8_mxblock[BS=mx_block](
+                    qkv,
+                    token * combined_dim + v_col0 + head * head_size,
+                    blocks_i8,
+                    v_at,
+                    blocks_i8.unsafe_offset(v_at + head_size).unsafe_bitcast[
+                        Float16
+                    ](),
+                    0,
+                    head_size,
+                )
+            else:
+                _rope_one_head[interleaved=interleaved, W=VW](
+                    qkv,
+                    token * combined_dim + k_col0 + head * head_size,
+                    kv_blocks,
+                    k_kv_off + row_off,
+                    freqs,
+                    freq_row,
+                    head_size,
+                    head_size,
+                )
+                _copy_vec[W=VW](
+                    qkv,
+                    token * combined_dim + v_col0 + head * head_size,
+                    kv_blocks,
+                    v_kv_off + row_off,
+                    head_size,
+                )
 
         head += 1
         if head == num_q_heads:

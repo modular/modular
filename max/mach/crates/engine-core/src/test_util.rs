@@ -779,8 +779,6 @@ pub struct FakeBridge {
     /// Host regions registered so far, so a fake copy engine can land a
     /// device-to-host copy into one.
     host_region_mem: std::sync::Arc<Mutex<Vec<FakeHostRegionMem>>>,
-    /// What [`gpu_sm_count`] reports: [`Self::SM_COUNT`].
-    gpu_sm_count: usize,
     /// Opt-in: record `execute_model_with` calls and return a sentinel output
     /// map instead of panicking. Off by default so an unexpected GPU call in
     /// components that never execute still fails loudly.
@@ -965,7 +963,6 @@ impl Default for FakeBridge {
         Self {
             state: std::sync::Arc::new(Mutex::new(State::default())),
             host_region_mem: std::sync::Arc::default(),
-            gpu_sm_count: Self::SM_COUNT,
             record_execute: false,
             record_graph: false,
             record_scalar_values: false,
@@ -1004,10 +1001,6 @@ impl Default for FakeBridge {
 }
 
 impl FakeBridge {
-    /// Multiprocessors the fake device reports (an H100's). A cache that
-    /// allocates on this bridge sizes its split-K dispatch for this count.
-    pub const SM_COUNT: usize = 132;
-
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -2827,10 +2820,6 @@ impl crate::traits::RuntimeBridge for FakeBridge {
             .submodel_tensors
             .get(&(model_name.unwrap_or_default().to_owned(), side))
             .cloned()
-    }
-
-    fn gpu_sm_count(&self) -> usize {
-        self.gpu_sm_count
     }
 
     fn model_input_count(&self, _compiled: &CompiledModelHandle) -> Option<usize> {
