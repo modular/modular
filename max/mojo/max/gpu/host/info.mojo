@@ -150,13 +150,12 @@ Returns:
 
 
 def get_gpu_target[
-    # TODO: Ideally this is an Optional[StaticString] but blocked by MOCO-1039
-    target_arch: StaticString = _accelerator_arch(),
+    target_arch: StaticString,
 ]() -> CompilationTarget[_mlir_value=_gpu_mlir_target[target_arch]()]:
     """Gets the GPU target information for the specified architecture.
 
     Parameters:
-        target_arch: GPU architecture name (defaults to current accelerator architecture).
+        target_arch: GPU architecture name.
 
     Returns:
         Target type information for the specified GPU architecture.

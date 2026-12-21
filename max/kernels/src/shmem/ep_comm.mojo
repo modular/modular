@@ -80,7 +80,7 @@ from max.gpu.primitives.grid_controls import (
     wait_on_dependent_grids,
 )
 from max.gpu.sync import barrier, named_barrier, s_waitcnt
-from max.gpu.host import get_gpu_target, DeviceBuffer, DeviceContext
+from max.gpu.host import default_accelerator, DeviceBuffer, DeviceContext
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu.memory import (
     external_memory,
@@ -1137,7 +1137,7 @@ def get_device_alignment() -> Int:
     Returns:
         The alignment in bytes of the native SIMD byte vector for the target GPU.
     """
-    comptime gpu_target = get_gpu_target()
+    comptime gpu_target = default_accelerator()
     comptime gpu_simd_width = simd_width_of[DType.uint8, target=gpu_target]()
     comptime gpu_alignment = align_of[
         SIMD[.uint8, gpu_simd_width], target=gpu_target

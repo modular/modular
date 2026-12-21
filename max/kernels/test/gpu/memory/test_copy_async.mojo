@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host import default_accelerator
 from max.gpu.host.info import A100, H100
 from max.gpu.host.compile import _compile_code
 from max.gpu.memory import CacheEviction, async_copy
@@ -58,7 +58,7 @@ def _verify_mbarrier_global_rejected(asm: StringSpan) raises -> None:
 def test_mbarrier_sm80() raises:
     print("test_mbarrier_sm80")
     var asm = _compile_code[
-        test_mbarrier[MutUnsafeUntrackedOrigin], target=get_gpu_target()
+        test_mbarrier[MutUnsafeUntrackedOrigin], target=default_accelerator()
     ]().asm
     _verify_mbarrier(asm)
 
@@ -76,7 +76,7 @@ def test_mbarrier_global_rejected_sm80() raises:
     print("test_mbarrier_global_rejected_sm80")
     var asm = _compile_code[
         test_mbarrier_global_rejected[MutUnsafeUntrackedOrigin],
-        target=get_gpu_target(),
+        target=default_accelerator(),
     ]().asm
     _verify_mbarrier_global_rejected(asm)
 
@@ -105,7 +105,8 @@ def _verify_mbarrier_init(asm: StringSpan) raises -> None:
 def test_mbarrier_init_sm80() raises:
     print("test_mbarrier_init_sm80")
     var asm = _compile_code[
-        test_mbarrier_init[MutUnsafeUntrackedOrigin], target=get_gpu_target()
+        test_mbarrier_init[MutUnsafeUntrackedOrigin],
+        target=default_accelerator(),
     ]().asm
 
     _verify_mbarrier_init(asm)
@@ -136,7 +137,7 @@ def test_mbarrier_test_wait_sm80() raises:
     print("test_mbarrier_test_wait_sm80")
     var asm = _compile_code[
         test_mbarrier_test_wait[MutUnsafeUntrackedOrigin],
-        target=get_gpu_target(),
+        target=default_accelerator(),
     ]().asm
     _verify_mbarrier_test_wait(asm)
 
@@ -168,7 +169,7 @@ def _verify_async_copy(asm: StringSpan) raises -> None:
 def test_async_copy_sm80() raises:
     print("test_async_copy_sm80")
     var asm = _compile_code[
-        test_async_copy[ImmUnsafeUntrackedOrigin], target=get_gpu_target()
+        test_async_copy[ImmUnsafeUntrackedOrigin], target=default_accelerator()
     ]().asm
     _verify_async_copy(asm)
 
@@ -201,7 +202,7 @@ def test_async_copy_l2_prefetch_sm80() raises:
     print("test_async_l2_prefetch_sm80")
     var asm = _compile_code[
         test_async_copy_l2_prefetch[ImmUnsafeUntrackedOrigin],
-        target=get_gpu_target(),
+        target=default_accelerator(),
     ]().asm
     _verify_async_copy_l2_prefetch(asm)
 
@@ -283,7 +284,7 @@ def test_async_copy_with_zero_fill() raises:
     print("test_async_copy_zero_fill")
     var asm = _compile_code[
         test_async_copy_with_zero_fill_kernel[ImmUnsafeUntrackedOrigin],
-        target=get_gpu_target(),
+        target=default_accelerator(),
     ]().asm
     _verify_test_async_copy_with_zero_fill(asm)
 
@@ -325,7 +326,7 @@ def test_async_copy_with_non_zero_fill() raises:
     print("test_async_copy_with_non_zero_fill")
     var asm = _compile_code[
         async_copy_with_non_zero_fill_kernel[ImmUnsafeUntrackedOrigin],
-        target=get_gpu_target(),
+        target=default_accelerator(),
     ]().asm
     _verify_async_copy_with_non_zero_fill(asm)
 

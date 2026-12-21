@@ -60,7 +60,7 @@ from comm.allreduce import (
 from comm.allreduce_lamport_rmsnorm import lamport_allreduce_rmsnorm
 from comm.device_query import dispatch_select_comm_config, get_sm_version
 from internal_utils import human_readable_size
-from max.gpu.host import DeviceBuffer, DeviceContext, get_gpu_target
+from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 from max.gpu.primitives.grid_controls import PDLLevel
 from std.memory import bitcast
 from std.testing import assert_equal, assert_true
@@ -126,7 +126,7 @@ def lamport_allreduce_test[
     NUM_ITERS generations.
     """
     comptime assert ngpus in (2, 4, 8), "ngpus must be 2, 4, or 8"
-    comptime simd_width = simd_width_of[dtype, get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, default_accelerator()]()
 
     var in_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var out_dev = List[DeviceBuffer[dtype]](capacity=ngpus)

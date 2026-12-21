@@ -16,7 +16,7 @@
 from std.sys import get_defined_bool, simd_width_of, size_of
 
 from max.algorithm import elementwise
-from max.gpu.host import DeviceContext, get_gpu_target
+from max.gpu.host import DeviceContext, default_accelerator
 from max.gpu.host.info import B200
 from layout import Coord, TileTensor, row_major
 
@@ -49,7 +49,7 @@ def _epilogue_simd_size[c_type: DType]() -> Int:
         >= B200.gpu_info().compute
     )
     return 32 // size_of[c_type]() if use_32b_simd else (
-        simd_width_of[c_type, target=get_gpu_target()]()
+        simd_width_of[c_type, target=default_accelerator()]()
     )
 
 

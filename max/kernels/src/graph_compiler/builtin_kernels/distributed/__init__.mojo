@@ -80,7 +80,7 @@ from comm.scatter import scatter
 from comm import MAX_GPUS, Signal
 from comm.sync import MAX_NUM_BLOCKS_UPPER_BOUND
 import comm.vendor.ccl as vendor_ccl
-from max.gpu.host import DeviceContext, DeviceContextArray, get_gpu_target
+from max.gpu.host import DeviceContext, DeviceContextArray, default_accelerator
 from max.gpu.primitives.grid_controls import PDLLevel
 from layout.tile_tensor import row_major
 from layout import Coord, TileTensor, row_major
@@ -1533,7 +1533,7 @@ struct DistributedAllReduceRMSNorm:
                     # row norm widens a narrower one in registers instead.
                     comptime norm_threads = 256
                     comptime norm_simd_width = simd_width_of[
-                        dtype, target=get_gpu_target()
+                        dtype, target=default_accelerator()
                     ]()
                     var cols = Int(gamma_tensor.dim[0]())
                     var rows = sum_buf.num_elements() // cols
