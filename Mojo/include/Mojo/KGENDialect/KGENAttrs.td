@@ -3612,7 +3612,8 @@ def KGEN_CastToBuiltinAttr : KGEN_ExprAttr<"CastToBuiltin", "cast_to_builtin"> {
 // SIMDAttr
 //===----------------------------------------------------------------------===//
 
-def KGEN_SIMDAttr : KGEN_ExprAttr<"SIMD", "simd"> {
+def KGEN_SIMDAttr : KGEN_ExprAttr<"SIMD", "simd",
+    [DeclareAttrInterfaceMethods<ParameterAttrInterface, ["isLessThan"]>]> {
   let summary = "A SIMD vector attribute.";
   let description = [{
     The `#kgen.simd` attribute represents a constant SIMD vector value. It

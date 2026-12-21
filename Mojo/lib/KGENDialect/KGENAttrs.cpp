@@ -6164,6 +6164,19 @@ LogicalResult SIMDAttr::verify(function_ref<InFlightDiagnostic()> emitError,
 /// Value is a constant by definition.
 bool SIMDAttr::isConstant() const { return true; }
 
+bool SIMDAttr::isLessThan(Attribute rhs) const {
+  auto other = ::cast<SIMDAttr>(rhs);
+  if (getType() != other.getType())
+    return ParameterAttr::compareSubElements(getType(), other.getType());
+
+  // Lane data isn't an MLIR sub-element. Compare it with the same width
+  // independence as DTypeValue equality, including for target-sized indices.
+  for (auto [a, b] : llvm::zip_equal(getValues(), other.getValues()))
+    if (int cmp = APSInt::compareValues(a.getData(), b.getData()))
+      return cmp < 0;
+  return false;
+}
+
 /// Returns `intVal` as a value of the dtype of `type`.
 static DTypeValue getIntScalar(uint64_t intVal, SIMDType type) {
   KGENDType dtype = *type.getResolvedDType();
