@@ -2254,13 +2254,16 @@ fn check_destinations(feed: &SpecFeed, destinations: Option<usize>) -> Result<()
 /// shape's cache bound.
 ///
 /// The helper always slices its rows by the replica bounds, which bump each
-/// device's lengths by its own replica's rows ([`check_replicas`]).
+/// device's lengths by its own replica's rows ([`check_replicas`]). It takes
+/// the decoder's signal buffers, when the decoder has them, to broadcast the
+/// bump to every device at once.
 ///
 /// # Errors
 /// A decoder the feed cannot write: it takes item positions the host
 /// computes from lengths a step behind, lacks the staged token, draft and
 /// cache-length inputs the feed's destinations are, splits its rows other
-/// than the DP build does, or emits outputs the feed cannot read.
+/// than the DP build does, takes signal buffers on only some of its devices,
+/// or emits outputs the feed cannot read.
 fn spec_feed_geometry(
     engine: &EngineConfig,
     plan: &DecoderPlan,
@@ -2302,13 +2305,23 @@ fn spec_feed_geometry(
         .speculative
         .as_ref()
         .is_some_and(|spec| spec.per_row_verify);
+    // A decoder with signal buffers on several devices gets a feed that
+    // broadcasts the bump over them, which the export built from the same
+    // buffers. One device has no peer to broadcast to.
+    let signals = if devices > 1 { count(Field::Signal) } else { 0 };
+    if signals != 0 && signals != devices {
+        return Err(format!(
+            "its decoder takes {signals} signal buffers over {devices} devices"
+        ));
+    }
     // The artifact's `destinations` parameter is the base count: the flag
     // lands the scores view itself, so the count asks for no scores view.
     Ok(SpecFeed::artifact(
         crate::artifact::planned_input_set::feed_destination_count(true, lengths, positions, false),
         replicas,
         per_row,
-    ))
+    )
+    .with_signals(signals))
 }
 
 /// Whether a data-parallel decoder splits its rows the way the DP build

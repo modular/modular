@@ -167,6 +167,7 @@ from .overlap_helpers import (
     artifact_helper_builds,
     attention_cache_count,
     compile_helpers,
+    feed_signal_bytes,
 )
 from .pipeline_modules import PipelineModules
 from .sampling_defaults import SamplingDefaults
@@ -547,8 +548,9 @@ def pipeline_overlap_helpers(
     """Compiles the overlap feed a serving engine loads, by role.
 
     The feed is sized from the pipeline's devices, its data-parallel
-    degree, the attention caches in its KV tree, and whether its forward
-    takes 3-axis positions. A speculative pipeline's feed also lands the
+    degree, the attention caches in its KV tree, whether its forward
+    takes 3-axis positions, and the signal buffers its ``spec_decoder``
+    graph takes, which the feed broadcasts over. A speculative pipeline's feed also lands the
     int32 drafts its ``spec_decoder`` graph returns and, when it verifies a
     per-row prefix, their scores; a sampled decoder's lands tokens only.
 
@@ -585,6 +587,11 @@ def pipeline_overlap_helpers(
         dp=pipeline_config.model.data_parallel_degree,
         positions=_takes_mrope_positions(forward),
         drafts=spec_decoder is not None,
+        signal_bytes=feed_signal_bytes(
+            spec_decoder, len(pipeline_model.devices)
+        )
+        if spec_decoder is not None
+        else 0,
     )
     return compile_helpers(
         pipeline_model.devices,

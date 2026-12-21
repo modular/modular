@@ -153,7 +153,7 @@ struct Input {
 enum Store {
     /// Wired once at load. `Some` when this set owns the buffer (a signal
     /// buffer); the EP counters belong to the EP handshake.
-    Fixed(#[allow(dead_code)] Option<TensorHandle>),
+    Fixed(Option<TensorHandle>),
     /// A view of the unified KV arena, wired at load and again when the
     /// arena moves ([`PlannedInputSet::rewire_kv`]).
     Kv(KvView),
@@ -1077,6 +1077,18 @@ impl PlannedInputSet {
         wired.clear();
     }
 
+    /// The decoder's signal buffers in slot order, which is device order:
+    /// the ones a broadcasting overlap feed takes after its replica bounds.
+    pub(crate) fn feed_signals(&self) -> Vec<&TensorHandle> {
+        (self.inputs.iter())
+            .filter(|input| input.field == Field::Signal)
+            .filter_map(|input| match &input.store {
+                Store::Fixed(tensor) => tensor.as_ref(),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The staged buffers the overlap feed writes through: the token input
     /// and a fused graph's draft input on device 0, then the draft scores a
     /// per-row verify's plan declares, then each cache-length input
@@ -1654,6 +1666,10 @@ impl ShapeTarget for PlannedForward<'_> {
 impl OverlapForward for PlannedForward<'_> {
     fn feed_destinations(&self) -> Option<Vec<&TensorHandle>> {
         self.inputs.feed_destinations()
+    }
+
+    fn feed_signals(&self) -> Vec<&TensorHandle> {
+        self.inputs.feed_signals()
     }
 
     fn launch(
