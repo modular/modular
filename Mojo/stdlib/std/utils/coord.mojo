@@ -485,7 +485,7 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
     @inline(.nodebug)
     def reverse(
         var self,
-    ) -> Coord[*Self.Ts.reverse()]:
+    ) -> Coord[*Self.Ts.Reverse()]:
         """Reverses the order of elements in this `Coord`.
 
         Returns:
@@ -1741,7 +1741,7 @@ struct _RegTuple[*Ts: CoordLike](
     @inline(.nodebug)
     def reverse(
         self,
-        out result: _RegTuple[*Self.Ts.reverse()],
+        out result: _RegTuple[*Self.Ts.Reverse()],
     ):
         """Returns a new tuple with the elements in reverse order.
 

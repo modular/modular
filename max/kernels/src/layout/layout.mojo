@@ -463,8 +463,8 @@ struct Layout[
     """
 
     comptime _TransposedLayout: TensorLayout = Layout[
-        shape_types=Self.shape_types.reverse(),
-        stride_types=Self.stride_types.reverse(),
+        shape_types=Self.shape_types.Reverse(),
+        stride_types=Self.stride_types.Reverse(),
     ]
     """The layout returned by `transpose`: shape and stride reversed."""
 
@@ -667,7 +667,7 @@ struct Layout[
     @inline(.nodebug)
     def reverse(
         self,
-    ) -> Layout[Self.shape_types.reverse(), Self.stride_types.reverse(),]:
+    ) -> Layout[Self.shape_types.Reverse(), Self.stride_types.Reverse(),]:
         """Reverse the order of dimensions in the layout.
 
         Turns row-major into column-major ordering where the stride-1
@@ -945,10 +945,10 @@ comptime _AnyTuple[*element_types: CoordLike] = (
 
 comptime _RowMajor[*element_types: CoordLike] = TypeList[
     _UnwrapSingleTuple[*element_types]
-    .reverse()
+    .Reverse()
     .reduce_idx[
         TypeList.Of[Trait=CoordLike]().values,
-        _RowMajorMapperIdx[_UnwrapSingleTuple[*element_types].reverse(), ...],
+        _RowMajorMapperIdx[_UnwrapSingleTuple[*element_types].Reverse(), ...],
     ]
 ]()
 """Row-major (C-order) strides for a flat shape variadic. For nested

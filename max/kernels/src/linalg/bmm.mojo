@@ -184,7 +184,7 @@ comptime _shape_types_to_3d[
     TypeList.Of[
         _shape_types_to_3d_get_first_dim[
             DType.int64,
-            *_slice_types[shape_types.reverse(), shape_types.length - 2](),
+            *_slice_types[shape_types.Reverse(), shape_types.length - 2](),
         ]
     ].values,
     _slice_types[shape_types, 2]().values,

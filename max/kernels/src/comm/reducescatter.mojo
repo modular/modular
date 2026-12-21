@@ -462,8 +462,8 @@ def _reducescatter_kernel[
                 )
                 comptime SlicedRevTile = SlicedTile.ViewType[
                     Layout[
-                        SlicedTile.LayoutType._shape_types.reverse(),
-                        SlicedTile.LayoutType._stride_types.reverse(),
+                        SlicedTile.LayoutType._shape_types.Reverse(),
+                        SlicedTile.LayoutType._stride_types.Reverse(),
                     ]
                 ]
 
@@ -489,8 +489,8 @@ def _reducescatter_kernel[
                 )
                 comptime SlicedRevTile = SlicedTile.ViewType[
                     Layout[
-                        SlicedTile.LayoutType._shape_types.reverse(),
-                        SlicedTile.LayoutType._stride_types.reverse(),
+                        SlicedTile.LayoutType._shape_types.Reverse(),
+                        SlicedTile.LayoutType._stride_types.Reverse(),
                     ]
                 ]
 

@@ -570,8 +570,13 @@ struct TypeList[
     comptime _ReverseTabulator[idx: Int]: Self.Trait = Self.__getitem_param__[
         Self.length - 1 - idx
     ]
-    comptime reverse = TypeList.Tabulate[Self.length, Self._ReverseTabulator[_]]
+    comptime Reverse = TypeList.Tabulate[Self.length, Self._ReverseTabulator[_]]
     """Returns this type list in reverse order."""
+
+    @doc_hidden
+    @deprecated(use=Reverse)
+    comptime reverse = Self.Reverse
+    """Alias for `Reverse`."""
 
     comptime _SliceTabulator[
         start: Int,
@@ -1171,7 +1176,7 @@ struct _VariadicListIter[
                   passed as an 'var' argument.
     """
 
-    comptime variadic_list_type = VariadicList[
+    comptime VariadicListType = VariadicList[
         origin=Self.elt_origin,
         Self.T,
         Self.is_owned,
@@ -1180,12 +1185,12 @@ struct _VariadicListIter[
     comptime Element = Self.T
 
     var index: Int
-    var src: Pointer[Self.variadic_list_type, Self.list_origin]
+    var src: Pointer[Self.VariadicListType, Self.list_origin]
 
     def __init__(
         out self,
         index: Int,
-        ref[Self.list_origin] list: Self.variadic_list_type,
+        ref[Self.list_origin] list: Self.VariadicListType,
     ):
         self.index = index
         self.src = Pointer(to=list)
