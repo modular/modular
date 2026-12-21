@@ -152,8 +152,8 @@ trait IndexerTopk:
         in_dtype: DType, RB: RowBound
     ](
         ctx: DeviceContext,
-        scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-        out_idxs: MutPointer[Int32, MutAnyOrigin],
+        scores: ImmPointer[Scalar[in_dtype], _],
+        out_idxs: MutPointer[Int32, _],
         n: Int,
         k: Int,
         rows: Int,
@@ -202,8 +202,8 @@ struct BlockSplitTopk[deterministic: Bool = True](IndexerTopk):
         in_dtype: DType, RB: RowBound
     ](
         ctx: DeviceContext,
-        scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-        out_idxs: MutPointer[Int32, MutAnyOrigin],
+        scores: ImmPointer[Scalar[in_dtype], _],
+        out_idxs: MutPointer[Int32, _],
         n: Int,
         k: Int,
         rows: Int,
@@ -618,12 +618,12 @@ struct BlockTopKScoreHook[block_size: Int](IndexerScoreHook):
         )
         persistent_topk_block_split(
             ctx,
-            self.block_max.as_imm().as_unsafe_any_origin(),
-            ids.as_unsafe_any_origin(),
+            self.block_max.as_imm(),
+            ids,
             Int(self.num_blocks),
             k,
             rows,
-            Optional(RowBoundsPtr(self.live.as_imm().as_unsafe_any_origin())),
+            Optional(RowBoundsPtr(self.live.as_imm())),
         )
         ctx.enqueue_function[_drop_dead_kept_blocks_kernel](
             self.block_max.as_imm().as_unsafe_any_origin(),
@@ -837,7 +837,7 @@ struct _IndexerSink[R: SparseIndexRemap, write_logical: Bool](TopkSink):
     @inline(.always)
     def __init__(
         out self,
-        logical: MutPointer[Int32, MutAnyOrigin],
+        logical: MutPointer[Int32, _],
         remap: Self.R,
         batch: Int,
     ):
@@ -993,7 +993,7 @@ struct _IndexerRowBound[
 
     @inline(.always)
     def row(
-        self, row: Int, out_idxs: MutPointer[Int32, MutAnyOrigin]
+        self, row: Int, out_idxs: MutPointer[Int32, _]
     ) -> Tuple[Int, Self.Sink]:
         """Returns the live key count of launch row `row` and its sink.
 
@@ -1171,7 +1171,7 @@ struct _CPIndexerRowBound[
 
     @inline(.always)
     def row(
-        self, row: Int, out_idxs: MutPointer[Int32, MutAnyOrigin]
+        self, row: Int, out_idxs: MutPointer[Int32, _]
     ) -> Tuple[Int, Self.Sink]:
         """Returns the local live key count of launch row `row` and its sink.
 
@@ -2461,10 +2461,8 @@ def _mla_indexer_paged_impl[
             )
             Topk.select(
                 ctx,
-                scores_buf.unsafe_ptr().as_imm().as_unsafe_any_origin(),
-                output_indices.unsafe_ptr()
-                .unsafe_offset(chunk_begin * top_k)
-                .as_unsafe_any_origin(),
+                scores_buf.unsafe_ptr().as_imm(),
+                output_indices.unsafe_ptr().unsafe_offset(chunk_begin * top_k),
                 max_num_keys,
                 top_k,
                 chunk_rows,
@@ -2482,10 +2480,8 @@ def _mla_indexer_paged_impl[
             )
             Topk.select(
                 ctx,
-                scores_buf.unsafe_ptr().as_imm().as_unsafe_any_origin(),
-                output_indices.unsafe_ptr()
-                .unsafe_offset(chunk_begin * top_k)
-                .as_unsafe_any_origin(),
+                scores_buf.unsafe_ptr().as_imm(),
+                output_indices.unsafe_ptr().unsafe_offset(chunk_begin * top_k),
                 max_num_keys,
                 top_k,
                 chunk_rows,

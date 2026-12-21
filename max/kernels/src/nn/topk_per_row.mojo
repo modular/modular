@@ -112,7 +112,7 @@ struct _PerRowBound[dtype: DType, with_values: Bool, scalar_k: Bool](RowBound):
 
     @inline(.always)
     def row(
-        self, row: Int, out_idxs: MutPointer[Int32, MutAnyOrigin]
+        self, row: Int, out_idxs: MutPointer[Int32, _]
     ) -> Tuple[Int, Self.Sink]:
         """Returns the row's column count and its sink.
 
@@ -151,10 +151,10 @@ def topk_per_row_gpu[
     dtype: DType, //
 ](
     ctx: DeviceContext,
-    scores: ImmPointer[Scalar[dtype], ImmAnyOrigin],
-    k: ImmPointer[Int64, ImmAnyOrigin],
-    out_vals: MutPointer[Scalar[dtype], MutAnyOrigin],
-    out_idxs: MutPointer[Int64, MutAnyOrigin],
+    scores: ImmPointer[Scalar[dtype], _],
+    k: ImmPointer[Int64, _],
+    out_vals: MutPointer[Scalar[dtype], _],
+    out_idxs: MutPointer[Int64, _],
     rows: Int,
     n: Int,
     max_k: Int,
@@ -203,8 +203,8 @@ def topk_row_ids_gpu[
     dtype: DType, //
 ](
     ctx: DeviceContext,
-    scores: ImmPointer[Scalar[dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Scalar[DType.int64], MutAnyOrigin],
+    scores: ImmPointer[Scalar[dtype], _],
+    out_idxs: MutPointer[Scalar[DType.int64], _],
     rows: Int,
     n: Int,
     k: Int,

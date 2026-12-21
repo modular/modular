@@ -190,9 +190,7 @@ comptime _Raw = SIMD[.uint32, _DTOPK_VEC // 2]
 
 
 @inline(.always)
-def _dtopk_load_raw(
-    row: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin], col: Int
-) -> _Raw:
+def _dtopk_load_raw(row: ImmPointer[BFloat16, _], col: Int) -> _Raw:
     """Columns `[col, col + 8)` as read, one 16 B load; see `_dtopk_load`."""
     return bitcast[.uint32, _DTOPK_VEC // 2](
         row.unsafe_load[width=_DTOPK_VEC, alignment=16](col)
@@ -200,9 +198,7 @@ def _dtopk_load_raw(
 
 
 @inline(.always)
-def _dtopk_load(
-    row: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin], col: Int
-) -> _Group:
+def _dtopk_load(row: ImmPointer[BFloat16, _], col: Int) -> _Group:
     """`phi16` of columns `[col, col + 8)`, one 16 B load.
 
     `col` is a multiple of 8 below the row's live bound, and the row stride
@@ -597,7 +593,7 @@ def _topk_cluster_det_impl[
     POISON: Int = 0,
     BY_COLUMN: Bool = False,
 ](
-    in_scores: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    in_scores: ImmPointer[BFloat16, _],
     sink: S,
     N: Int,
     K: Int,
@@ -1147,8 +1143,8 @@ def topk_cluster_det[
     RB: RowBound
 ](
     ctx: DeviceContext,
-    in_scores: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
-    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    in_scores: ImmPointer[BFloat16, _],
+    out_idxs: MutPointer[Int32, _],
     N: Int,
     K: Int,
     total_seq_len: Int,
@@ -1202,13 +1198,9 @@ def topk_cluster_det[
             PERSISTENT_TOPK_MAX_N,
             " columns",
         )
-    # The alignment helper is shared with the top-k kernel host and takes its
-    # scores as any-origin pointers; this entry point keeps the untracked form.
-    _assert_scores_16b_aligned(
-        rebind[ImmPointer[BFloat16, ImmAnyOrigin]](in_scores),
-        N,
-        total_seq_len,
-    )
+    _assert_scores_16b_aligned(in_scores, N, total_seq_len)
+    var scores_k = in_scores.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
+    var out_k = out_idxs.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
     # A thread's slice must fit the entry's column offset.
     var use_compact = compact and N <= _DTOPK_BLOCK * (
@@ -1224,8 +1216,8 @@ def topk_cluster_det[
         ctx.enqueue_function[
             _topk_cluster_det_bounded_kernel[CS, RB, COMPACT, BY_COLUMN]
         ](
-            in_scores,
-            out_idxs,
+            scores_k,
+            out_k,
             Int32(N),
             Int32(K),
             row_bounds,

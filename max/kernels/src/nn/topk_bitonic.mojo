@@ -77,7 +77,7 @@ struct PlainSink(TopkSink):
     """Flat `[rows, K]` output buffer."""
 
     @inline(.always)
-    def __init__(out self, out_idxs: MutPointer[Int32, MutAnyOrigin]):
+    def __init__(out self, out_idxs: MutPointer[Int32, _]):
         """Wraps an output buffer.
 
         Args:
@@ -109,7 +109,7 @@ trait RowBound(DevicePassable, TrivialRegisterPassable):
     """Sink type the kernels write the row's selections through."""
 
     def row(
-        self, row: Int, out_idxs: MutPointer[Int32, MutAnyOrigin]
+        self, row: Int, out_idxs: MutPointer[Int32, _]
     ) -> Tuple[Int, Self.Sink]:
         """Returns the live leading column count of `row` and its sink.
 
@@ -138,7 +138,7 @@ struct RowBoundsPtr(RowBound):
     """Device pointer to one int32 bound per row."""
 
     @inline(.always)
-    def __init__(out self, bounds: ImmPointer[Int32, ImmAnyOrigin]):
+    def __init__(out self, bounds: ImmPointer[Int32, _]):
         """Wraps a device buffer of per-row bounds.
 
         Args:
@@ -148,7 +148,7 @@ struct RowBoundsPtr(RowBound):
 
     @inline(.always)
     def row(
-        self, row: Int, out_idxs: MutPointer[Int32, MutAnyOrigin]
+        self, row: Int, out_idxs: MutPointer[Int32, _]
     ) -> Tuple[Int, PlainSink]:
         """Returns `bounds[row]` and a plain sink.
 
@@ -261,7 +261,7 @@ def _widen_score[in_dtype: DType](v: Scalar[in_dtype]) -> Float32:
 def _load4_scores[
     in_dtype: DType, //
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
     base: Int,
     index_base: Int,
     local0: Int,
@@ -754,8 +754,8 @@ def _sort_columns_asc[
 def _persistent_topk_2048_kernel[
     in_dtype: DType, tiebreak: Bool = False, by_column: Bool = False
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
 ):
@@ -773,8 +773,8 @@ def _persistent_topk_2048_bounded_kernel[
     tiebreak: Bool = False,
     by_column: Bool = False,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
     row_bounds: RB,
@@ -801,7 +801,7 @@ def _persistent_topk_2048_impl[
     tiebreak: Bool = False,
     by_column: Bool = False,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
     sink: S,
     N: Int32,
     K: Int32,
@@ -921,8 +921,8 @@ def _persistent_topk_2048_impl[
 def _streaming_topk_kernel[
     in_dtype: DType
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
 ):
@@ -1424,7 +1424,7 @@ def _phi_of[
 def _load_scan_group[
     in_dtype: DType, //, scan_items: Int
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
     off: Int,
     local0: Int,
     count: Int,
@@ -1479,7 +1479,7 @@ def _load_scan_group[
 def _phi4[
     in_dtype: DType, //, phi_dtype: DType
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
     off: Int,
     local0: Int,
     count: Int,
@@ -1735,7 +1735,7 @@ struct _TagOut(_ResOut):
     """One int32 per score, at the score's offset."""
 
     @inline(.always)
-    def __init__(out self, tags: ImmPointer[Int32, ImmAnyOrigin]):
+    def __init__(out self, tags: ImmPointer[Int32, _]):
         """Wraps the tag buffer.
 
         Args:
@@ -1797,8 +1797,8 @@ struct _ScoredOut(_ResOut):
     @inline(.always)
     def __init__(
         out self,
-        cols: MutPointer[Int32, MutAnyOrigin],
-        scores: MutPointer[Float32, MutAnyOrigin],
+        cols: MutPointer[Int32, _],
+        scores: MutPointer[Float32, _],
         col0: Int,
     ):
         """Wraps the candidate buffers.
@@ -1861,8 +1861,8 @@ def _histsel_topk_kernel[
     scan_items: Int = _HSEL_SCAN_ITEMS,
     by_column: Bool = False,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
     trace_buf: TraceBufT,
@@ -1904,8 +1904,8 @@ def _histsel_topk_bounded_kernel[
     by_column: Bool = False,
     RB: RowBound = RowBoundsPtr,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
     row_bounds: RB,
@@ -1958,7 +1958,7 @@ def _histsel_topk_impl[
     scan_items: Int = _HSEL_SCAN_ITEMS,
     by_column: Bool = False,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
     sink: S,
     N: Int32,
     K: Int32,
@@ -3012,8 +3012,8 @@ def _histsel_resident_kernel[
     phi_dtype: DType = _hsel_phi_dtype[in_dtype](),
     by_column: Bool = False,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
     trace_buf: TraceBufT,
@@ -3063,8 +3063,8 @@ def _histsel_resident_bounded_kernel[
     by_column: Bool = False,
     RB: RowBound = RowBoundsPtr,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
     row_bounds: RB,
@@ -3119,7 +3119,7 @@ def _histsel_resident_impl[
     range_digit: Bool = False,
     by_column: Bool = False,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
     sink: S,
     N: Int32,
     K: Int32,
@@ -4151,9 +4151,9 @@ def _histsel_resident_impl[
 def _split_partial_kernel[
     in_dtype: DType
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    part_v: MutPointer[Float32, MutAnyOrigin],
-    part_i: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    part_v: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    part_i: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N_dev: Int32,
     slice_len_dev: Int32,
     S_dev: Int32,
@@ -4203,9 +4203,6 @@ def _split_partial_kernel[
     ]()
 
     var e0 = tid * 4
-    var e1 = tid * 4 + 1
-    var e2 = tid * 4 + 2
-    var e3 = tid * 4 + 3
 
     var neg_inf = min_or_neg_inf[.float32]()
     champ_v.unsafe_store[width=_PTOPK_ITEMS, alignment=_V4_ALIGN](
@@ -4302,10 +4299,10 @@ def _split_partial_kernel[
 
 @__name(t"reduce_partials_topk")
 def _reduce_partials_kernel(
-    in_v: ImmPointer[Float32, ImmAnyOrigin],
-    in_i: ImmPointer[Int32, ImmAnyOrigin],
-    out_v: MutPointer[Float32, MutAnyOrigin],
-    out_i: MutPointer[Int32, MutAnyOrigin],
+    in_v: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    in_i: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
+    out_v: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    out_i: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     count_in_dev: Int32,
     count_out_dev: Int32,
     g_dev: Int32,
@@ -4356,26 +4353,20 @@ def _reduce_partials_kernel(
     ]()
 
     var e0 = tid * 4
-    var e1 = tid * 4 + 1
-    var e2 = tid * 4 + 2
-    var e3 = tid * 4 + 3
 
     var first = grp * g
     var n_parts = min(g, count_in - first)
 
     # Seed the champion with the group's first partial.
     var base0 = (row * count_in + first) * _TILE
-    # Seeded to keep definite-assignment happy; the half-cleaner overwrites all
-    # four before the merge reads them.
-    var neg_inf = min_or_neg_inf[.float32]()
-    var v0 = neg_inf
-    var v1 = neg_inf
-    var v2 = neg_inf
-    var v3 = neg_inf
-    var i0 = Int32(-1)
-    var i1 = Int32(-1)
-    var i2 = Int32(-1)
-    var i3 = Int32(-1)
+    var v0: Float32
+    var v1: Float32
+    var v2: Float32
+    var v3: Float32
+    var i0: Int32
+    var i1: Int32
+    var i2: Int32
+    var i3: Int32
     with PDL():
         champ_v.unsafe_store[width=_PTOPK_ITEMS, alignment=_V4_ALIGN](
             e0,
@@ -4446,9 +4437,9 @@ def _reduce_partials_kernel(
 
 @__name(t"merge_partials_topk")
 def _merge_partials_kernel(
-    part_v: ImmPointer[Float32, ImmAnyOrigin],
-    part_i: ImmPointer[Int32, ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    part_v: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    part_i: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     count_dev: Int32,
     K_dev: Int32,
 ):
@@ -4501,17 +4492,14 @@ def _merge_partials_kernel(
 
     # Seed the champion with partial 0.
     var base0 = (row * count) * _TILE
-    # Seeded to keep definite-assignment happy; the half-cleaner below
-    # overwrites all four before the merge reads them.
-    var neg_inf = min_or_neg_inf[.float32]()
-    var v0 = neg_inf
-    var v1 = neg_inf
-    var v2 = neg_inf
-    var v3 = neg_inf
-    var i0 = Int32(-1)
-    var i1 = Int32(-1)
-    var i2 = Int32(-1)
-    var i3 = Int32(-1)
+    var v0: Float32
+    var v1: Float32
+    var v2: Float32
+    var v3: Float32
+    var i0: Int32
+    var i1: Int32
+    var i2: Int32
+    var i3: Int32
     with PDL():
         champ_v.unsafe_store[width=_PTOPK_ITEMS, alignment=_V4_ALIGN](
             e0,
@@ -4664,9 +4652,9 @@ struct _SplitCandSink[in_dtype: DType](TopkSink):
     @inline(.always)
     def __init__(
         out self,
-        cols: MutPointer[Int32, MutAnyOrigin],
-        scores: MutPointer[Scalar[Self.in_dtype], MutAnyOrigin],
-        src: ImmPointer[Scalar[Self.in_dtype], ImmAnyOrigin],
+        cols: MutPointer[Int32, _],
+        scores: MutPointer[Scalar[Self.in_dtype], _],
+        src: ImmPointer[Scalar[Self.in_dtype], _],
         col0: Int,
     ):
         """Wraps the candidate buffers for one slice.
@@ -4709,9 +4697,7 @@ struct _SplitMergeSink[Inner: TopkSink](TopkSink):
     """The row's output sink."""
 
     @inline(.always)
-    def __init__(
-        out self, cols: ImmPointer[Int32, ImmAnyOrigin], inner: Self.Inner
-    ):
+    def __init__(out self, cols: ImmPointer[Int32, _], inner: Self.Inner):
         """Wraps a row's candidate columns and its output sink.
 
         Args:
@@ -4744,10 +4730,10 @@ struct _SplitMergeSink[Inner: TopkSink](TopkSink):
 def _hsplit_slice_kernel[
     in_dtype: DType, RB: RowBound
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
-    cand_cols: MutPointer[Int32, MutAnyOrigin],
-    cand_scores: MutPointer[Scalar[in_dtype], MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    cand_cols: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    cand_scores: MutPointer[Scalar[in_dtype], MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
     slices: Int32,
@@ -4793,7 +4779,7 @@ def _hsplit_slice_kernel[
                 NullTrace(),
                 _ScoredOut(
                     cand_cols,
-                    rebind[MutPointer[Float32, MutAnyOrigin]](cand_scores),
+                    cand_scores.unsafe_bitcast[Float32](),
                     c0,
                 ),
             )
@@ -4826,9 +4812,9 @@ def _hsplit_slice_kernel[
 def _hsplit_merge_kernel[
     in_dtype: DType, RB: RowBound, resident: Bool
 ](
-    cand_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    cand_cols: ImmPointer[Int32, ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    cand_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    cand_cols: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
     slices: Int32,
@@ -4911,10 +4897,10 @@ def _histsel_split_topk[
     in_dtype: DType, //, RB: RowBound
 ](
     ctx: DeviceContext,
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
-    cand_cols: MutPointer[Int32, MutAnyOrigin],
-    cand_scores: MutPointer[Scalar[in_dtype], MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
+    out_idxs: MutPointer[Int32, _],
+    cand_cols: MutPointer[Int32, _],
+    cand_scores: MutPointer[Scalar[in_dtype], _],
     N: Int,
     K: Int,
     rows: Int,
@@ -4926,11 +4912,15 @@ def _histsel_split_topk[
 
     `cand_cols` and `cand_scores` hold `rows * slices * K` entries each.
     """
+    var scores_k = in_scores.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
+    var out_k = out_idxs.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+    var cols_k = cand_cols.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+    var cscores_k = cand_scores.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     ctx.enqueue_function[_hsplit_slice_kernel[in_dtype, RB]](
-        in_scores,
-        out_idxs,
-        cand_cols,
-        cand_scores,
+        scores_k,
+        out_k,
+        cols_k,
+        cscores_k,
         Int32(N),
         Int32(K),
         Int32(slices),
@@ -4942,13 +4932,17 @@ def _histsel_split_topk[
             pdl_level=PDLLevel.ON,
         ),
     )
-    var c_scores = cand_scores.as_imm().as_unsafe_any_origin()
-    var c_cols = cand_cols.as_imm().as_unsafe_any_origin()
+    var c_scores = cand_scores.as_imm().unsafe_origin_cast[
+        ImmUnsafeUntrackedOrigin
+    ]()
+    var c_cols = cand_cols.as_imm().unsafe_origin_cast[
+        ImmUnsafeUntrackedOrigin
+    ]()
     if slices * K <= _HSEL_RES_MAX_WIDE:
         ctx.enqueue_function[_hsplit_merge_kernel[in_dtype, RB, True]](
             c_scores,
             c_cols,
-            out_idxs,
+            out_k,
             Int32(N),
             Int32(K),
             Int32(slices),
@@ -4964,7 +4958,7 @@ def _histsel_split_topk[
     ctx.enqueue_function[_hsplit_merge_kernel[in_dtype, RB, False]](
         c_scores,
         c_cols,
-        out_idxs,
+        out_k,
         Int32(N),
         Int32(K),
         Int32(slices),
@@ -4987,11 +4981,7 @@ def _histsel_split_topk[
 @inline(.always)
 def _assert_scores_16b_aligned[
     in_dtype: DType, //
-](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    N: Int,
-    total_seq_len: Int,
-):
+](in_scores: ImmPointer[Scalar[in_dtype], _], N: Int, total_seq_len: Int,):
     # `N == 0` is reachable -- a `kpool` batch of empty caches sizes the score
     # matrix at zero columns -- and a zero-byte allocation has no alignment.
     debug_assert(
@@ -5012,8 +5002,8 @@ def persistent_topk_block[
     by_column: Bool = False,
 ](
     ctx: DeviceContext,
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
+    out_idxs: MutPointer[Int32, _],
     N: Int,
     K: Int,
     total_seq_len: Int,
@@ -5070,6 +5060,8 @@ def persistent_topk_block[
             here; wider rows go through `persistent_topk_block_split`.
     """
     _assert_scores_16b_aligned(in_scores, N, total_seq_len)
+    var scores_k = in_scores.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
+    var out_k = out_idxs.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     if N <= PERSISTENT_TOPK_MAX_N:
         if case .some(row_bounds) = row_bounds:
             ctx.enqueue_function[
@@ -5077,8 +5069,8 @@ def persistent_topk_block[
                     in_dtype, RB, tiebreak=tiebreak, by_column=by_column
                 ]
             ](
-                in_scores,
-                out_idxs,
+                scores_k,
+                out_k,
                 Int32(N),
                 Int32(K),
                 row_bounds,
@@ -5094,8 +5086,8 @@ def persistent_topk_block[
                     in_dtype, tiebreak=tiebreak, by_column=by_column
                 ]
             ](
-                in_scores,
-                out_idxs,
+                scores_k,
+                out_k,
                 Int32(N),
                 Int32(K),
                 execution_config=pdl_launch_config(
@@ -5114,8 +5106,8 @@ def persistent_topk_block[
                 )
             )
         ctx.enqueue_function[_streaming_topk_kernel[in_dtype]](
-            in_scores,
-            out_idxs,
+            scores_k,
+            out_k,
             Int32(N),
             Int32(K),
             execution_config=pdl_launch_config(
@@ -5225,7 +5217,7 @@ comptime _APPLE_TOPK_BINS: Int = 1 << _APPLE_TOPK_DIGIT_BITS
 def _apple_topk_impl[
     in_dtype: DType, S: TopkSink, //, by_column: Bool = False
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
     sink: S,
     N: Int,
     K: Int,
@@ -5372,8 +5364,8 @@ def _apple_topk_impl[
 def _apple_topk_kernel[
     in_dtype: DType, by_column: Bool = False
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
 ):
@@ -5386,8 +5378,8 @@ def _apple_topk_kernel[
 def _apple_topk_bounded_kernel[
     in_dtype: DType, RB: RowBound, by_column: Bool = False
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
     row_bounds: RB,
@@ -5403,13 +5395,15 @@ def _apple_topk_launch[
     in_dtype: DType, //, RB: RowBound, by_column: Bool = False
 ](
     ctx: DeviceContext,
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
+    out_idxs: MutPointer[Int32, _],
     N: Int,
     K: Int,
     total_seq_len: Int,
     row_bounds: Optional[RB],
 ) raises:
+    var scores_k = in_scores.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
+    var out_k = out_idxs.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     if total_seq_len == 0:
         return
     if K > _PTOPK_TOTAL:
@@ -5420,8 +5414,8 @@ def _apple_topk_launch[
         ctx.enqueue_function[
             _apple_topk_bounded_kernel[in_dtype, RB, by_column]
         ](
-            in_scores,
-            out_idxs,
+            scores_k,
+            out_k,
             Int32(N),
             Int32(K),
             rb,
@@ -5430,8 +5424,8 @@ def _apple_topk_launch[
         )
     else:
         ctx.enqueue_function[_apple_topk_kernel[in_dtype, by_column]](
-            in_scores,
-            out_idxs,
+            scores_k,
+            out_k,
             Int32(N),
             Int32(K),
             grid_dim=total_seq_len,
@@ -5450,8 +5444,8 @@ def _persistent_topk_block_split[
     RB: RowBound = RowBoundsPtr,
 ](
     ctx: DeviceContext,
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
+    out_idxs: MutPointer[Int32, _],
     N: Int,
     K: Int,
     total_seq_len: Int,
@@ -5562,6 +5556,8 @@ def _persistent_topk_block_split[
             histogram-select family) and on the 2048 single-block path.
     """
     _assert_scores_16b_aligned(in_scores, N, total_seq_len)
+    var scores_k = in_scores.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
+    var out_k = out_idxs.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     # The reproducible contract without a rank writes one slot order on every
     # route: ascending column.
     comptime by_column = (not ordered) and deterministic
@@ -5627,12 +5623,8 @@ def _persistent_topk_block_split[
                 if cs > 0:
                     topk_cluster_det(
                         ctx,
-                        rebind[ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin]](
-                            in_scores
-                        ),
-                        rebind[MutPointer[Int32, MutUnsafeUntrackedOrigin]](
-                            out_idxs
-                        ),
+                        in_scores.unsafe_bitcast[BFloat16](),
+                        out_idxs,
                         N,
                         K,
                         total_seq_len,
@@ -5655,7 +5647,6 @@ def _persistent_topk_block_split[
         # wider the payload the more that is true, which is why the width below is
         # chosen by `N` rather than fixed at the widest that fits.
         @inline(.always)
-        @__allow_legacy_any_origin_fields
         def launch_resident[res_vecs: Int]() raises {imm}:
             comptime if not ordered:
                 # With no rank to feed there is no reason to hand over a superset
@@ -5679,8 +5670,8 @@ def _persistent_topk_block_split[
                             by_column=by_column,
                         ]
                     ](
-                        in_scores,
-                        out_idxs,
+                        scores_k,
+                        out_k,
                         Int32(N),
                         Int32(K),
                         row_bounds,
@@ -5705,8 +5696,8 @@ def _persistent_topk_block_split[
                         by_column=by_column,
                     ]
                 ](
-                    in_scores,
-                    out_idxs,
+                    scores_k,
+                    out_k,
                     Int32(N),
                     Int32(K),
                     NullTrace(),
@@ -5738,8 +5729,8 @@ def _persistent_topk_block_split[
                             phi_dtype=phi_dtype,
                         ]
                     ](
-                        in_scores,
-                        out_idxs,
+                        scores_k,
+                        out_k,
                         Int32(N),
                         Int32(K),
                         row_bounds,
@@ -5760,8 +5751,8 @@ def _persistent_topk_block_split[
                         phi_dtype=phi_dtype,
                     ]
                 ](
-                    in_scores,
-                    out_idxs,
+                    scores_k,
+                    out_k,
                     Int32(N),
                     Int32(K),
                     NullTrace(),
@@ -5788,8 +5779,8 @@ def _persistent_topk_block_split[
                         phi_dtype=phi_dtype,
                     ]
                 ](
-                    in_scores,
-                    out_idxs,
+                    scores_k,
+                    out_k,
                     Int32(N),
                     Int32(K),
                     row_bounds,
@@ -5811,8 +5802,8 @@ def _persistent_topk_block_split[
                     phi_dtype=phi_dtype,
                 ]
             ](
-                in_scores,
-                out_idxs,
+                scores_k,
+                out_k,
                 Int32(N),
                 Int32(K),
                 NullTrace(),
@@ -5884,8 +5875,8 @@ def _persistent_topk_block_split[
                                 ctx,
                                 in_scores,
                                 out_idxs,
-                                cols.unsafe_ptr().as_unsafe_any_origin(),
-                                scores.unsafe_ptr().as_unsafe_any_origin(),
+                                cols.unsafe_ptr(),
+                                scores.unsafe_ptr(),
                                 N,
                                 K,
                                 total_seq_len,
@@ -5912,8 +5903,8 @@ def _persistent_topk_block_split[
                             phi_dtype=phi_dtype,
                         ]
                     ](
-                        in_scores,
-                        out_idxs,
+                        scores_k,
+                        out_k,
                         Int32(N),
                         Int32(K),
                         row_bounds,
@@ -5940,8 +5931,8 @@ def _persistent_topk_block_split[
                         phi_dtype=phi_dtype,
                     ]
                 ](
-                    in_scores,
-                    out_idxs,
+                    scores_k,
+                    out_k,
                     Int32(N),
                     Int32(K),
                     NullTrace(),
@@ -5968,8 +5959,8 @@ def _persistent_topk_block_split[
                         phi_dtype=phi_dtype,
                     ]
                 ](
-                    in_scores,
-                    out_idxs,
+                    scores_k,
+                    out_k,
                     Int32(N),
                     Int32(K),
                     row_bounds,
@@ -5995,8 +5986,8 @@ def _persistent_topk_block_split[
                     phi_dtype=phi_dtype,
                 ]
             ](
-                in_scores,
-                out_idxs,
+                scores_k,
+                out_k,
                 Int32(N),
                 Int32(K),
                 NullTrace(),
@@ -6022,8 +6013,8 @@ def _persistent_topk_block_split[
                     phi_dtype=phi_dtype,
                 ]
             ](
-                in_scores,
-                out_idxs,
+                scores_k,
+                out_k,
                 Int32(N),
                 Int32(K),
                 row_bounds,
@@ -6047,8 +6038,8 @@ def _persistent_topk_block_split[
                 phi_dtype=phi_dtype,
             ]
         ](
-            in_scores,
-            out_idxs,
+            scores_k,
+            out_k,
             Int32(N),
             Int32(K),
             NullTrace(),
@@ -6082,11 +6073,15 @@ def _persistent_topk_block_split[
     # Phase 1: fan the streaming fold across `rows * S` blocks into buffer A.
     var buf_a_v = ctx.enqueue_create_buffer[.float32](part_count)
     var buf_a_i = ctx.enqueue_create_buffer[.int32](part_count)
-    var a_v = rebind[MutPointer[Float32, MutAnyOrigin]](buf_a_v.unsafe_ptr())
-    var a_i = rebind[MutPointer[Int32, MutAnyOrigin]](buf_a_i.unsafe_ptr())
+    var a_v = buf_a_v.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
+    var a_i = buf_a_i.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
 
     ctx.enqueue_function[_split_partial_kernel[in_dtype]](
-        in_scores,
+        scores_k,
         a_v,
         a_i,
         Int32(N),
@@ -6119,14 +6114,18 @@ def _persistent_topk_block_split[
     var buf_b_i = ctx.enqueue_create_buffer[.int32](
         part_count if do_reduce else 1
     )
-    var dst_v = rebind[MutPointer[Float32, MutAnyOrigin]](buf_b_v.unsafe_ptr())
-    var dst_i = rebind[MutPointer[Int32, MutAnyOrigin]](buf_b_i.unsafe_ptr())
+    var dst_v = buf_b_v.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
+    var dst_i = buf_b_i.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
 
     while count > _MERGE_FANIN:
         var count_out = ceildiv(count, _MERGE_FANIN)
         ctx.enqueue_function[_reduce_partials_kernel](
-            rebind[ImmPointer[Float32, ImmAnyOrigin]](src_v),
-            rebind[ImmPointer[Int32, ImmAnyOrigin]](src_i),
+            src_v.as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+            src_i.as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             dst_v,
             dst_i,
             Int32(count),
@@ -6147,9 +6146,9 @@ def _persistent_topk_block_split[
         count = count_out
 
     ctx.enqueue_function[_merge_partials_kernel](
-        rebind[ImmPointer[Float32, ImmAnyOrigin]](src_v),
-        rebind[ImmPointer[Int32, ImmAnyOrigin]](src_i),
-        out_idxs,
+        src_v.as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        src_i.as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        out_k,
         Int32(count),
         Int32(K),
         execution_config=pdl_launch_config(
@@ -6176,8 +6175,8 @@ def persistent_topk_block_split[
     RB: RowBound = RowBoundsPtr,
 ](
     ctx: DeviceContext,
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
+    out_idxs: MutPointer[Int32, _],
     N: Int,
     K: Int,
     total_seq_len: Int,
