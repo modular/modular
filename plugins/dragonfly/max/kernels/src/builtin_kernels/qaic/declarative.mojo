@@ -58,6 +58,7 @@ from extensibility import (
 )
 from max.gpu.host import Dim, GridBlockExecutionConfig
 from std.math import align_up
+from std.utils.coord import Coord
 
 from qaic_max import NPUExecutionConfiguration
 
@@ -1073,9 +1074,9 @@ struct MatmulOp:
     """Computes `mo.matmul`: `c = a @ b`, or `a @ b^T` with `transpose_b`, in
     fp16, for an unpacked `b`.
 
-    When the graph gives `a` and `b` static shapes, such as a decode bucket's,
-    the kernel holds only the body that runs; otherwise it holds every body
-    and chooses on the device.
+    When the graph gives `a` and `b` static dims, such as a decode bucket's
+    shape or the weights' K and N, the kernel holds only the bodies that those
+    dims let run, and chooses among them on the device.
 
     At large M, the cores pack B once into the workspace, a grid they all read,
     in place of croutonizing B for every output tile. The graph compiler plans
@@ -1145,25 +1146,17 @@ struct MatmulOp:
             and type_of(a).rank == 2
             and type_of(b).rank == 2
         ), "mo.matmul: rank 2 only"
-        var m, k = _rows_and_length(a)
-        var _, n = _rows_and_length(c)
-        # A dynamic dim reads as -1 and an empty one as 0; neither picks a body.
-        comptime A = type_of(a).LayoutType
-        comptime B = type_of(b).LayoutType
-        comptime static_m = A.static_shape[0]
-        comptime static_k = A.static_shape[1]
-        comptime static_n = B.static_shape[0 if transpose_b else 1]
+        # A static dim of the graph reaches `matmul_device` as a `ComptimeInt`.
+        # With all three static the body is chosen at compile time; otherwise
+        # the constants only let the compiler prune the bodies it holds.
+        var a_shape = a.shape()
+        comptime n_axis = 0 if transpose_b else 1
+        var shape = Coord(a_shape[0], a_shape[1], b.shape()[n_axis])
         comptime T = Pointer[Scalar[dtype], MutUnsafeAnyOrigin]
         # TODO(HWB-505): Drop the mutable casts of `a` and `b` and the unsafe
         # origins once `matmul_device` takes untracked-origin pointers,
         # immutable for its inputs and mutable for `workspace`.
-        matmul_device[
-            num_cores=DRAGONFLY_NUM_CORES,
-            b_transposed=transpose_b,
-            static_M=static_m if static_m > 0 else -1,
-            static_K=static_k if static_k > 0 else -1,
-            static_N=static_n if static_n > 0 else -1,
-        ](
+        matmul_device[num_cores=DRAGONFLY_NUM_CORES, b_transposed=transpose_b](
             c,
             rebind[T](
                 a.to_tile_tensor()
@@ -1177,9 +1170,7 @@ struct MatmulOp:
                 .unsafe_mut_cast[True]()
                 .as_unsafe_any_origin()
             ),
-            m,
-            k,
-            n,
+            shape,
             workspace_to_tile_tensor[DType.uint8](workspace, workspace.size())
             .unsafe_ptr()
             .as_unsafe_any_origin(),
