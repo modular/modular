@@ -59,6 +59,8 @@ _EXTRA_DEPS = {
 }
 
 _EXTRA_CONSTRAINTS = {
+    # tcgen05.mma B reuse (.collector::b) exists only on Rubin.
+    "test_tma_pair_mma_b_reuse_sm107.mojo": ["//:rubin_gpu"],
     "test_amd_matmul_asm.mojo": ["//:amd_gpu"],
     "test_apple_gpu_matmul.mojo": ["//:apple_gpu"],
     # Apple M5 W4A16 (NVFP4) — covers all three dispatch paths (fused in-register
