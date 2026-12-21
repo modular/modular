@@ -4950,6 +4950,9 @@ mod tests {
         let mut rt = rt.with_execute_recording();
         crate::artifact::test_fixtures::install_collective_init_outputs(&rt, 2);
         let regions = engine_rt::collective_init::run_collective_init(&mut rt, "init.mef", 2)
+            .expect("the group's setup")
+            .expect("a group with regions")
+            .wrap_regions(&mut rt)
             .expect("the group's regions");
         // Wrapped device-major: data, signal, tcm on device 0, then device 1.
         let wrapped: Vec<u32> = (rt.wrap_device_memory_calls().iter())
@@ -4982,6 +4985,9 @@ mod tests {
         let mut rt = rt.with_execute_recording();
         crate::artifact::test_fixtures::install_collective_init_outputs(&rt, 1);
         let regions = engine_rt::collective_init::run_collective_init(&mut rt, "init.mef", 1)
+            .expect("the group's setup")
+            .expect("a group with regions")
+            .wrap_regions(&mut rt)
             .expect("the group's regions");
         let set = PlannedInputSet::new(8, 0, &plan, &mut rt, &kv, None, false).expect("set");
         let Err(why) = set.with_collective_regions(&mut rt, &plan, regions) else {

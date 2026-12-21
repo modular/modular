@@ -1821,22 +1821,38 @@ pub(crate) fn ep_handshake(
         .map_err(|e| format!("its EP init handshake failed: {e}"))
 }
 
-/// The regions of the collective group the decoder's collectives read, from
-/// running the artifact's `collective_init` graph once, or `None` when the
-/// decoder declares no `collective_regions` inputs.
+/// Runs the artifact's `collective_init` graph once when it records one, so
+/// the decoder's collective group exists before its first collective, and
+/// returns the group's regions for a decoder that declares
+/// `collective_regions` inputs; `None` for one that declares none.
 fn collective_regions(
     rt: &mut dyn engine_core::RuntimeBridge,
     artifact: &PipelineArtifact,
     plan: &DecoderPlan,
     devices: usize,
 ) -> Result<Option<CollectiveRegions>, String> {
-    if plan.input(Field::CollectiveRegionData).is_none() {
+    let reads_regions = plan.input(Field::CollectiveRegionData).is_some();
+    let Some(init) = artifact.graph(GraphRole::CollectiveInit) else {
+        return if reads_regions {
+            Err(
+                "its decoder reads collective regions, but it records no collective_init graph"
+                    .into(),
+            )
+        } else {
+            Ok(None)
+        };
+    };
+    let group = run_collective_init(rt, &init.path()?, devices)
+        .map_err(|e| format!("its collective init failed: {e}"))?;
+    if !reads_regions {
         return Ok(None);
     }
-    let init = artifact
-        .graph(GraphRole::CollectiveInit)
-        .ok_or("its decoder reads collective regions, but it records no collective_init graph")?;
-    run_collective_init(rt, &init.path()?, devices)
+    let group = group.ok_or(
+        "its decoder reads collective regions, but its collective_init set up no group with \
+         regions on these devices",
+    )?;
+    group
+        .wrap_regions(rt)
         .map(Some)
         .map_err(|e| format!("its collective init failed: {e}"))
 }

@@ -12,13 +12,16 @@
 //===----------------------------------------------------------------------===//
 //! One-time collective-group setup (`max/mach/docs/collective-regions.md`).
 //!
+//! The `collective_init` graph sets up the collective group of the
+//! decoder's devices, so the group exists before the decoder's first
+//! collective. Mach runs it exactly once at boot whenever the artifact
+//! records it, and reads back each device's region addresses and sizes.
+//!
 //! A decoder whose collectives read their group's memory as graph inputs
 //! cannot have the engine allocate it: the group allocates its regions
-//! itself, inside the `collective_init` graph. Mach runs that graph exactly
-//! once at boot, reads back each device's region addresses and sizes, and
-//! wraps each region as a device tensor the decoder's `collective_regions`
-//! inputs bind to for the process's life. The group owns the memory; nothing
-//! here frees it.
+//! itself. For such a decoder, Mach wraps each region as a device tensor the
+//! decoder's `collective_regions` inputs bind to for the process's life. The
+//! group owns the memory; nothing here frees it.
 
 use engine_core::{Dtype, RuntimeBridge, TensorHandle};
 use tracing::info;
@@ -168,11 +171,59 @@ fn host_words(rt: &dyn RuntimeBridge, host: &TensorHandle) -> [u64; WORDS] {
     words
 }
 
-/// Run the `collective_init` MEF once over `n_devices`, then wrap each
-/// device's reported regions as device tensors.
+/// Each device's collective regions as the `collective_init` graph reported
+/// them: checked, not yet wrapped.
+#[derive(Debug)]
+pub struct CollectiveGroup {
+    /// `reported[device]`: each region's address, then its size in bytes, in
+    /// [`Region::ALL`] order.
+    reported: Vec<[u64; WORDS]>,
+}
+
+impl CollectiveGroup {
+    /// Wrap each device's regions as `uint8` device tensors, for a decoder
+    /// that reads them as inputs.
+    ///
+    /// # Errors
+    /// [`CollectiveInitError::WrapFailed`] if the runtime refuses a region.
+    pub fn wrap_regions(
+        &self,
+        rt: &mut dyn RuntimeBridge,
+    ) -> Result<CollectiveRegions, CollectiveInitError> {
+        let mut tensors = Vec::with_capacity(self.reported.len());
+        for (d, words) in self.reported.iter().enumerate() {
+            let mut wrap = |region: Region| {
+                let r = region as usize;
+                let name = format!("_collective_{}_d{d}", region.as_str());
+                // SAFETY: the group the graph set up allocated this range on
+                // device `d` and keeps it for the process's life;
+                // `run_collective_init` refused a null address, a zero size
+                // and uneven sizes.
+                unsafe { rt.wrap_device_memory_on(&name, words[2 * r], words[2 * r + 1], d) }
+                    .map_err(|reason| CollectiveInitError::WrapFailed {
+                        device: d,
+                        region,
+                        reason,
+                    })
+            };
+            tensors.push([
+                wrap(Region::Data)?,
+                wrap(Region::Signal)?,
+                wrap(Region::Tcm)?,
+            ]);
+        }
+        Ok(CollectiveRegions { tensors })
+    }
+}
+
+/// Run the `collective_init` MEF once over `n_devices` and check the regions
+/// each device reports.
 ///
 /// The graph takes one `int32[1]` input per device, which only places the
 /// setup on that device, and returns one `int64[6]` host tensor per device.
+/// Every device reporting all zeros means the collectives on these devices
+/// use no group whose regions a graph can read, and set themselves up when
+/// they first run; that returns `None`.
 ///
 /// # Errors
 /// See [`CollectiveInitError`]. Load and execute failures inside the bridge
@@ -184,7 +235,7 @@ pub fn run_collective_init(
     rt: &mut dyn RuntimeBridge,
     mef_path: &str,
     n_devices: usize,
-) -> Result<CollectiveRegions, CollectiveInitError> {
+) -> Result<Option<CollectiveGroup>, CollectiveInitError> {
     assert!(
         n_devices >= 1,
         "a collective group spans registered devices"
@@ -233,6 +284,10 @@ pub fn run_collective_init(
         reported.push(host_words(rt, &host));
     }
 
+    if reported.iter().flatten().all(|word| *word == 0) {
+        info!(n_devices, "collective init set up no group with regions");
+        return Ok(None);
+    }
     let mut bytes = [0u64; 3];
     for (d, words) in reported.iter().enumerate() {
         for (r, region) in Region::ALL.into_iter().enumerate() {
@@ -258,29 +313,6 @@ pub fn run_collective_init(
         }
     }
 
-    let mut tensors = Vec::with_capacity(n_devices);
-    for (d, words) in reported.iter().enumerate() {
-        let mut wrap = |region: Region| {
-            let r = region as usize;
-            let name = format!("_collective_{}_d{d}", region.as_str());
-            // SAFETY: the group the graph just set up allocated this range on
-            // device `d` and keeps it for the process's life; the checks
-            // above refused a null address, a zero size and uneven sizes.
-            unsafe { rt.wrap_device_memory_on(&name, words[2 * r], words[2 * r + 1], d) }.map_err(
-                |reason| CollectiveInitError::WrapFailed {
-                    device: d,
-                    region,
-                    reason,
-                },
-            )
-        };
-        tensors.push([
-            wrap(Region::Data)?,
-            wrap(Region::Signal)?,
-            wrap(Region::Tcm)?,
-        ]);
-    }
-
     info!(
         n_devices,
         data_bytes = bytes[0],
@@ -288,7 +320,7 @@ pub fn run_collective_init(
         tcm_bytes = bytes[2],
         "collective init complete"
     );
-    Ok(CollectiveRegions { tensors })
+    Ok(Some(CollectiveGroup { reported }))
 }
 
 #[cfg(test)]
@@ -318,12 +350,22 @@ mod tests {
         [base, 4096, base + 0x1000, 64, base + 0x2000, 256]
     }
 
+    /// Runs `collective_init` on `rt` over `n` devices and returns the group
+    /// it reports.
+    fn group(rt: &mut FakeBridge, n: usize) -> CollectiveGroup {
+        run_collective_init(rt, "/x/collective_init.mef", n)
+            .expect("setup")
+            .expect("a group with regions")
+    }
+
     #[test]
     fn runs_once_and_wraps_every_region_on_its_device() {
         let mut rt = FakeBridge::new().with_devices(2).with_execute_recording();
         install(&rt, &[device_words(0), device_words(1)]);
-        let regions = run_collective_init(&mut rt, "/x/collective_init.mef", 2).expect("setup");
+        let group = group(&mut rt, 2);
         assert_eq!(rt.execute_model_with_calls().len(), 1);
+        assert!(rt.wrap_device_memory_calls().is_empty());
+        let regions = group.wrap_regions(&mut rt).expect("wrapped");
         // One placement input per device, on that device.
         let placed: Vec<_> = rt
             .alloc_calls()
@@ -355,6 +397,31 @@ mod tests {
         assert_eq!(regions.devices(), 2);
         assert!(regions.tensor(Region::Tcm, 1).is_some());
         assert!(regions.tensor(Region::Data, 2).is_none());
+    }
+
+    /// All-zero outputs on every device mean the collectives set up no group
+    /// with regions; a zero region on only some devices is still refused.
+    #[test]
+    fn all_zero_outputs_report_no_group() {
+        let mut rt = FakeBridge::new().with_devices(2).with_execute_recording();
+        install(&rt, &[[0; WORDS], [0; WORDS]]);
+        assert!(
+            run_collective_init(&mut rt, "/x/collective_init.mef", 2)
+                .expect("setup")
+                .is_none()
+        );
+        assert_eq!(rt.execute_model_with_calls().len(), 1);
+
+        let mut rt = FakeBridge::new().with_devices(2).with_execute_recording();
+        install(&rt, &[device_words(0), [0; WORDS]]);
+        assert!(matches!(
+            run_collective_init(&mut rt, "/x/collective_init.mef", 2),
+            Err(CollectiveInitError::EmptyRegion {
+                device: 1,
+                region: Region::Data,
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -433,15 +500,14 @@ mod tests {
     }
 
     /// Under the HAL the driver can report success with no memory behind the
-    /// wrap; the bridge turns that into a refusal, which fails the setup.
+    /// wrap; the bridge turns that into a refusal, which fails the wrap.
     #[test]
-    fn a_refused_wrap_fails_the_setup() {
+    fn a_refused_wrap_fails_the_wrap() {
         let mut rt = FakeBridge::new().with_devices(2).with_execute_recording();
         install(&rt, &[device_words(0), device_words(1)]);
+        let group = group(&mut rt, 2);
         rt.fail_next_device_memory_wraps(1);
-        let err = run_collective_init(&mut rt, "/x/collective_init.mef", 2)
-            .err()
-            .expect("a refused wrap");
+        let err = group.wrap_regions(&mut rt).err().expect("a refused wrap");
         assert!(matches!(
             err,
             CollectiveInitError::WrapFailed {

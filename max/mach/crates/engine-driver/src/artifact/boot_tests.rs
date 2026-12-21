@@ -822,9 +822,9 @@ fn artifact_of(test: &str, graphs: &[(&str, &[u8])]) -> PipelineArtifact {
     artifact
 }
 
-/// A decoder that reads collective regions gets them from one run of the
-/// artifact's `collective_init` graph; one that reads none runs no such
-/// graph, even when the artifact records one.
+/// The artifact's `collective_init` graph runs once whenever the artifact
+/// records it. A decoder that reads collective regions gets them from that
+/// run; one that reads none gets no regions, and nothing is wrapped.
 #[test]
 fn collective_regions_come_from_one_run_of_collective_init() {
     let with_init = artifact_of(
@@ -836,13 +836,17 @@ fn collective_regions_come_from_one_run_of_collective_init() {
         ],
     );
     let mut rt = FakeBridge::new().with_devices(2).with_execute_recording();
+    crate::artifact::test_fixtures::install_collective_init_outputs(&rt, 2);
     assert!(
         collective_regions(&mut rt, &with_init, &collective_plan(false), 2)
             .expect("no regions to read")
             .is_none()
     );
-    assert!(rt.load_mef_calls().is_empty());
+    assert_eq!(rt.load_mef_calls().len(), 1);
+    assert_eq!(rt.execute_model_with_calls().len(), 1);
+    assert!(rt.wrap_device_memory_calls().is_empty());
 
+    let mut rt = FakeBridge::new().with_devices(2).with_execute_recording();
     crate::artifact::test_fixtures::install_collective_init_outputs(&rt, 2);
     let regions = collective_regions(&mut rt, &with_init, &collective_plan(true), 2)
         .expect("the group's regions")
@@ -856,6 +860,49 @@ fn collective_regions_come_from_one_run_of_collective_init() {
     );
     assert_eq!(rt.execute_model_with_calls().len(), 1);
     assert_eq!(rt.wrap_device_memory_calls().len(), 6);
+}
+
+/// An artifact with no `collective_init` graph runs none, and boots unless
+/// its decoder reads collective regions.
+#[test]
+fn an_artifact_without_collective_init_runs_none() {
+    let without = artifact_of("collective-init-absent", &graphs());
+    let mut rt = FakeBridge::new().with_devices(2).with_execute_recording();
+    assert!(
+        collective_regions(&mut rt, &without, &collective_plan(false), 2)
+            .expect("nothing to set up")
+            .is_none()
+    );
+    assert!(rt.load_mef_calls().is_empty());
+}
+
+/// When the devices' collectives set up no group with regions, the graph
+/// reports all zeros: the boot goes on for a decoder that reads no regions,
+/// and refuses one that reads them.
+#[test]
+fn collective_init_without_a_group_refuses_only_a_decoder_that_reads_regions() {
+    let with_init = artifact_of(
+        "collective-init-no-group",
+        &[
+            ("decoder", b"decoder mef"),
+            ("collective_init", b"collective init mef"),
+        ],
+    );
+    let mut rt = FakeBridge::new().with_devices(2).with_execute_recording();
+    crate::artifact::test_fixtures::install_collective_init_without_group(&rt, 2);
+    assert!(
+        collective_regions(&mut rt, &with_init, &collective_plan(false), 2)
+            .expect("the collectives set themselves up")
+            .is_none()
+    );
+    assert_eq!(rt.execute_model_with_calls().len(), 1);
+
+    let mut rt = FakeBridge::new().with_devices(2).with_execute_recording();
+    crate::artifact::test_fixtures::install_collective_init_without_group(&rt, 2);
+    let Err(why) = collective_regions(&mut rt, &with_init, &collective_plan(true), 2) else {
+        panic!("no group holds the regions the decoder reads");
+    };
+    assert!(why.contains("set up no group with regions"), "{why}");
 }
 
 /// A decoder that reads collective regions from an artifact with no
