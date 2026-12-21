@@ -79,6 +79,8 @@ typedef M_driver_status_t (*M_driver_device_get_func_ptr_t)(
  * - "max_contexts_per_device": write an `int64_t`, the most contexts the device
  *   can hold at once; `M_driver_context_create` fails past it. Optional;
  *   without it, callers assume no fixed limit.
+ * - "uuid": write 16 bytes, the vendor's device UUID (under MIG, the
+ *   instance's). Optional; a device without one omits it.
  */
 #define M_DRIVER_DEVICE_PROPERTY_MAX_LEN 256
 #define M_DRIVER_DEVICE_PROPERTY_DLPACK_DEVICE "dlpack_device"
@@ -90,6 +92,7 @@ typedef M_driver_status_t (*M_driver_device_get_func_ptr_t)(
 #define M_DRIVER_DEVICE_PROPERTY_MAX_QUEUES_PER_CONTEXT "max_queues_per_context"
 #define M_DRIVER_DEVICE_PROPERTY_MAX_CONTEXTS_PER_DEVICE                       \
   "max_contexts_per_device"
+#define M_DRIVER_DEVICE_PROPERTY_UUID "uuid"
 
 /**
  * Retrieve an integer-valued property of a device, as 64-bit integer.

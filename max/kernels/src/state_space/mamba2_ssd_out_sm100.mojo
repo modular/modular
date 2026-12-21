@@ -113,7 +113,7 @@ from max.gpu.sync import (
 from nn.attention.gpu.nvidia.sm100.attention_utils import mul_ftz, sub_ftz
 
 comptime SPtr = Pointer[
-    _, MutUntrackedOrigin, address_space=AddressSpace.shared
+    _, MutUnsafeUntrackedOrigin, address_space=AddressSpace.shared
 ]
 
 comptime L = 256
@@ -213,11 +213,11 @@ struct SsdOutParams(DevicePassable, ImplicitlyCopyable):
         encoder.encode_fields[Self](self, target)
 
 
-comptime ParamsPtr = Pointer[SsdOutParams, ImmUntrackedOrigin]
+comptime ParamsPtr = Pointer[SsdOutParams, ImmUnsafeUntrackedOrigin]
 
 
 @inline(.always)
-def _desc[k: Int](p: ParamsPtr) -> OpaquePointer[ImmUntrackedOrigin]:
+def _desc[k: Int](p: ParamsPtr) -> OpaquePointer[ImmUnsafeUntrackedOrigin]:
     comptime if k == 0:
         return Pointer(to=p[].c_desc).unsafe_bitcast[NoneType]()
     elif k == 1:
@@ -335,7 +335,7 @@ def _item(p: ParamsPtr, it: Int) -> Item:
 @inline(.always)
 def _info(p: ParamsPtr, k: Int) -> Int:
     return Int(
-        Pointer[Int32, ImmUntrackedOrigin](
+        Pointer[Int32, ImmUnsafeUntrackedOrigin](
             unsafe_from_address=Int(p[].info_addr)
         ).unsafe_offset(k)[]
     )
@@ -516,7 +516,7 @@ def _prep(
             loc.unsafe_offset(LOC_DT * LOC_N + o)[] = dj
     var dd = StaticTuple[Float32, HP](fill=0)
     if p[].d_addr != 0:
-        var d = Pointer[BFloat16, ImmUntrackedOrigin](
+        var d = Pointer[BFloat16, ImmUnsafeUntrackedOrigin](
             unsafe_from_address=Int(p[].d_addr)
         )
         comptime for hh in range(HP):
@@ -705,7 +705,7 @@ def _epi_stage(
     elif row < live:
         var ld_y = Int(p[].heads) * P
         var o = (sl[0] + rb * ROWS + row) * ld_y + (w.hp * HP + hh) * P
-        var yp = Pointer[BFloat16, MutUntrackedOrigin](
+        var yp = Pointer[BFloat16, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(p[].y_addr)
         ).unsafe_offset(o)
         comptime for q in range(4):
@@ -1070,7 +1070,7 @@ def ssd_out_sm100_kernel(params: SsdOutParams):
     var smem = external_memory[
         UInt8, address_space=AddressSpace.shared, alignment=1024
     ]()
-    var p = Pointer(to=params).unsafe_origin_cast[ImmUntrackedOrigin]()
+    var p = Pointer(to=params).unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
     var bars = Bars(smem, OFF_BARS)
     var tid = Int(thread_idx.x)
     if tid == 0:

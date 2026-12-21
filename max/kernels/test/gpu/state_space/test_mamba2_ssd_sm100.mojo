@@ -74,11 +74,11 @@ def softplus(x: Float32) -> Float32:
 
 
 def ref_state_kernel(
-    xbc: MutPointer[BFloat16, MutUntrackedOrigin],
-    dt: MutPointer[Float32, MutUntrackedOrigin],
-    cs: MutPointer[Float32, MutUntrackedOrigin],
-    info: MutPointer[Int32, MutUntrackedOrigin],
-    st: MutPointer[Float32, MutUntrackedOrigin],
+    xbc: MutPointer[BFloat16, MutUnsafeUntrackedOrigin],
+    dt: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    cs: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    info: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    st: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     nh: Int32,
     g: Int32,
     slots: Int32,
@@ -117,14 +117,14 @@ def ref_state_kernel(
 
 
 def ref_out_kernel(
-    xbc: MutPointer[BFloat16, MutUntrackedOrigin],
-    d: MutPointer[BFloat16, MutUntrackedOrigin],
-    dt: MutPointer[Float32, MutUntrackedOrigin],
-    cs: MutPointer[Float32, MutUntrackedOrigin],
-    h: MutPointer[BFloat16, MutUntrackedOrigin],
-    info: MutPointer[Int32, MutUntrackedOrigin],
-    tok_slot: MutPointer[Int32, MutUntrackedOrigin],
-    y: MutPointer[Float32, MutUntrackedOrigin],
+    xbc: MutPointer[BFloat16, MutUnsafeUntrackedOrigin],
+    d: MutPointer[BFloat16, MutUnsafeUntrackedOrigin],
+    dt: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    cs: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    h: MutPointer[BFloat16, MutUnsafeUntrackedOrigin],
+    info: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    tok_slot: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    y: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     t: Int32,
     nh: Int32,
     g: Int32,
@@ -223,7 +223,8 @@ def make_case(
     var nx = (t + poison_rows) * ld
     var nv = nh * slots * L
     var nst = slots * nh * P * N
-    var ninfo = 3 * slots + 2 * batch
+    # The chunk table ends with the state slots (`ssd_chunk_map`).
+    var ninfo = 3 * slots + 2 * batch + 1
     var hx = ctx.enqueue_create_host_buffer[DType.bfloat16](max(nx, 1))
     var hd = ctx.enqueue_create_host_buffer[DType.bfloat16](nh)
     var hdt = ctx.enqueue_create_host_buffer[DType.float32](nv)
@@ -276,6 +277,7 @@ def make_case(
                     hcs[o] = acc * LOG2E
             next += 1
         tok += n
+    hinfo[3 * slots + 2 * batch] = Int32(next)
     var xbc = ctx.enqueue_create_buffer[DType.bfloat16](max(nx, 1))
     var d = ctx.enqueue_create_buffer[DType.bfloat16](nh)
     var dt = ctx.enqueue_create_buffer[DType.float32](nv)
@@ -378,7 +380,7 @@ def run(
         Int(k.info.unsafe_ptr()),
     )
     var hinfo = ctx.enqueue_create_host_buffer[DType.int32](
-        3 * k.slots + 2 * k.batch
+        3 * k.slots + 2 * k.batch + 1
     )
     ctx.enqueue_copy(hinfo, k.info)
     ctx.synchronize()

@@ -20,7 +20,7 @@ from typing import Any, cast
 import pytest
 from max.driver import CPU, Device
 from max.dtype import DType
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines import graph_input_stager
 from max.pipelines.graph_input_stager import (
     _FUSE_MAX_BYTES,
@@ -642,7 +642,7 @@ def _runtime(
     return BatchProcessorRuntime(
         pipeline_config=cast(Any, None),
         devices=[],
-        return_logits=ReturnLogits.LAST_TOKEN,
+        logit_row_kind=LogitRows.LAST,
         max_batch_size=max_batch_size,
         max_seq_len=max_seq_len,
         max_batch_input_tokens=max_batch_input_tokens,

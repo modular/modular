@@ -37,8 +37,12 @@ comptime SCALE: Scalar[compute_dtype] = 0.5
 
 
 def scale(
-    input: ImmTileTensor[storage_dtype, type_of(layout), ImmUntrackedOrigin],
-    output: MutTileTensor[storage_dtype, type_of(layout), MutUntrackedOrigin],
+    input: ImmTileTensor[
+        storage_dtype, type_of(layout), ImmUnsafeUntrackedOrigin
+    ],
+    output: MutTileTensor[
+        storage_dtype, type_of(layout), MutUnsafeUntrackedOrigin
+    ],
 ):
     comptime assert input.flat_rank == 1 and output.flat_rank == 1
     var i = global_idx.x

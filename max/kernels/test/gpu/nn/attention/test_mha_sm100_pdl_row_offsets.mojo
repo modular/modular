@@ -110,10 +110,10 @@ comptime Collection = PagedKVCacheCollection[
     DT,
     KV_PARAMS,
     PAGE,
-    MutUntrackedOrigin,
-    ImmUntrackedOrigin,
-    ImmUntrackedOrigin,
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
+    ImmUnsafeUntrackedOrigin,
+    ImmUnsafeUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
 ]
 
 
@@ -124,8 +124,8 @@ def padded_lut_cols(cols: Int) -> Int:
 # `nanosleep` can sleep for less than requested (PTX allows 0 to 2x), so the
 # delay is a `globaltimer` deadline and `nanosleep` only paces the poll.
 def _publish_offsets(
-    dst: MutPointer[Scalar[DType.uint32], MutUntrackedOrigin],
-    src: ImmPointer[Scalar[DType.uint32], ImmUntrackedOrigin],
+    dst: MutPointer[Scalar[DType.uint32], MutUnsafeUntrackedOrigin],
+    src: ImmPointer[Scalar[DType.uint32], ImmUnsafeUntrackedOrigin],
     n: Int32,
     delay_us: Int32,
 ):
@@ -140,9 +140,11 @@ def _publish_offsets(
 
 
 def _probe(
-    seen_before_wait: MutPointer[Scalar[DType.uint32], MutUntrackedOrigin],
-    seen_after_wait: MutPointer[Scalar[DType.uint32], MutUntrackedOrigin],
-    offsets: MutPointer[Scalar[DType.uint32], MutUntrackedOrigin],
+    seen_before_wait: MutPointer[
+        Scalar[DType.uint32], MutUnsafeUntrackedOrigin
+    ],
+    seen_after_wait: MutPointer[Scalar[DType.uint32], MutUnsafeUntrackedOrigin],
+    offsets: MutPointer[Scalar[DType.uint32], MutUnsafeUntrackedOrigin],
     n: Int32,
 ):
     """Records the offsets it sees before and after its PDL wait."""
@@ -374,17 +376,17 @@ struct _Inputs(Movable):
         var cache_tt = (
             TileTensor(self.cache_lengths, row_major(Int64(self.batch)))
             .as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin]()
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         )
         var lut_tt = (
             TileTensor(
                 self.lut, row_major(Int64(self.batch), Int64(self.lut_cols))
             )
             .as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin]()
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         )
         var kv = Collection(
-            blocks_tt.unsafe_origin_cast[MutUntrackedOrigin](),
+            blocks_tt.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
             cache_tt,
             lut_tt,
             UInt32(self.max_prompt),

@@ -114,9 +114,9 @@ from max.gpu.sync import (
 )
 
 comptime SPtr = Pointer[
-    _, MutUntrackedOrigin, address_space=AddressSpace.shared
+    _, MutUnsafeUntrackedOrigin, address_space=AddressSpace.shared
 ]
-comptime GPtr = Pointer[_, MutUntrackedOrigin]
+comptime GPtr = Pointer[_, MutUnsafeUntrackedOrigin]
 
 comptime BM = 128
 """Weight rows of a tile: the MMA's M."""
@@ -231,7 +231,7 @@ struct RoutedTpWorkspace[num_experts: Int, top_k: Int, inter: Int]:
 struct RoutingArgs(DevicePassable, ImplicitlyCopyable):
     """The routing kernel's operands, one kernel parameter."""
 
-    var topk_ids: Pointer[Int32, ImmUntrackedOrigin]
+    var topk_ids: Pointer[Int32, ImmUnsafeUntrackedOrigin]
     """`[tokens, top_k]` expert ids."""
     var header: GPtr[UInt32]
     """The counters: the block count goes to `NBLOCKS_WORD`, and the claim
@@ -271,7 +271,7 @@ def _routing_blocks[num_experts: Int, top_k: Int, tn: Int](a: RoutingArgs):
     var table = (
         external_memory[UInt8, address_space=.shared, alignment=16]()
         .unsafe_bitcast[UInt32]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     )
     var totals = table.unsafe_offset(ROUTE_WARPS * E)
     var starts = totals.unsafe_offset(E)
@@ -468,7 +468,7 @@ struct RoutedTpParams(DevicePassable, ImplicitlyCopyable):
         return "RoutedTpParams"
 
 
-comptime ParamsPtr = Pointer[RoutedTpParams, ImmUntrackedOrigin]
+comptime ParamsPtr = Pointer[RoutedTpParams, ImmUnsafeUntrackedOrigin]
 
 
 @always_inline
@@ -798,7 +798,7 @@ struct RoutedTpExperts[
         tile, as a TMA box lands it."""
         comptime for j in range(8):
             var src = Pointer[
-                UInt32, ImmUntrackedOrigin, address_space=.global
+                UInt32, ImmUnsafeUntrackedOrigin, address_space=.global
             ](unsafe_from_address=src0 + j * 16)
             async_copy[size=16, fill=UInt32(0)](
                 src,
@@ -1037,7 +1037,9 @@ struct RoutedTpExperts[
         var smem = external_memory[
             UInt8, address_space=AddressSpace.shared, alignment=1024
         ]()
-        var p = Pointer(to=params).unsafe_origin_cast[ImmUntrackedOrigin]()
+        var p = Pointer(to=params).unsafe_origin_cast[
+            ImmUnsafeUntrackedOrigin
+        ]()
         var tid = thread_idx.x
         if tid == 0:
             prefetch_tma_descriptor(
@@ -1079,7 +1081,7 @@ def _bf16_buf(
 ) raises -> DeviceBuffer[DType.bfloat16]:
     return DeviceBuffer[DType.bfloat16](
         ctx,
-        Pointer[BFloat16, MutUntrackedOrigin](unsafe_from_address=addr),
+        Pointer[BFloat16, MutUnsafeUntrackedOrigin](unsafe_from_address=addr),
         n,
         owning=False,
     )
@@ -1168,7 +1170,9 @@ def routed_experts_tp_launch[
     var rsmem = routing_blocks_smem(num_experts)
     ctx.enqueue_function[route](
         RoutingArgs(
-            Pointer[Int32, ImmUntrackedOrigin](unsafe_from_address=topk_ids),
+            Pointer[Int32, ImmUnsafeUntrackedOrigin](
+                unsafe_from_address=topk_ids
+            ),
             GPtr[UInt32](unsafe_from_address=workspace),
             GPtr[Int32](
                 unsafe_from_address=workspace + WS.binfo_offset(max_tokens)

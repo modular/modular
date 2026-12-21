@@ -294,7 +294,9 @@ def qk_mma_kernel[
 
     var q_smem = rebind[
         MutPointer[
-            Scalar[ab_type], address_space=.shared, UntrackedOrigin[mut=True]
+            Scalar[ab_type],
+            address_space=.shared,
+            UnsafeUntrackedOrigin[mut=True],
         ]
     ](
         external_memory[

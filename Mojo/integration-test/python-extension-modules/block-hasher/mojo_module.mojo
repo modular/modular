@@ -45,12 +45,12 @@ struct PyArrayObject[dtype: DType](ImplicitlyCopyable):
     See: https://numpy.org/doc/2.1/reference/c-api/types-and-structures.html#c.PyArrayObject
     """
 
-    var data: Pointer[Scalar[Self.dtype], MutUntrackedOrigin]
+    var data: Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
     var nd: Int
 
-    var dimensions: Pointer[Int, MutUntrackedOrigin]
+    var dimensions: Pointer[Int, MutUnsafeUntrackedOrigin]
 
-    var strides: Pointer[Int, MutUntrackedOrigin]
+    var strides: Pointer[Int, MutUnsafeUntrackedOrigin]
     var base: PyObjectPtr
     var descr: PyObjectPtr
     var flags: Int

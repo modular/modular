@@ -25,8 +25,8 @@ from std.math import ceildiv
 
 def spmv_ell_kernel(
     ellMatrix: DeviceELLMatrix,
-    x: ImmPointer[Float32, ImmUntrackedOrigin],
-    y: MutPointer[Float32, MutUntrackedOrigin],
+    x: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    y: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     var row = block_idx.x * block_dim.x + thread_idx.x
     if row < Int(ellMatrix.numRows):

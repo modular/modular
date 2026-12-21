@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple, Protocol
@@ -27,7 +28,7 @@ from max.driver import (
     accelerator_architecture_name,
 )
 from max.dtype import DType
-from max.graph import DeviceRef, Dim, TensorValue
+from max.graph import DeviceRef, Dim, Graph, StaticDim, TensorValue
 from max.nn._graph_ops import _is_amd_gpu
 from max.nn._graph_ops import (
     grouped_matmul_blocked_swiglu as _grouped_matmul_blocked_swiglu,
@@ -57,6 +58,10 @@ from max.nn.kernels import (
     silu_quantize_fp8,
 )
 from max.nn.kernels.quant import (
+    _FP8_BF16_ACT_OP,
+    _FP8_FUSED_REDUCE_OP,
+    _fp8_bf16_act_matmul_op,
+    _fp8_fused_reduce_matmul_op,
     grouped_ffn_blockwise_fp8_amd,
     grouped_matmul_blocked_swiglu,
     stack_blockwise_mega_ffn_b,
@@ -70,6 +75,7 @@ from max.nn.quant_config import (
     WeightScaleSpec,
 )
 from max.tensor import Tensor
+from max.tensor.realization_context import ensure_context
 from max.tensor.sharding import DeviceMapping, DeviceMesh
 from max.tensor.sharding.placements import Sharded
 
@@ -1106,6 +1112,42 @@ def _matmul_nvfp4(x: Tensor, weight: NVFP4Tensor) -> Tensor:
     )
 
 
+def _fp8_decode_servable(
+    op: str, weight: FP8BlockTensor, pow2_scales: bool, k: Dim
+) -> bool:
+    """Whether the matmul runs as the one-launch decode op ``op``.
+
+    The ops are the quantize and the matmul exactly, and fall back to them
+    above their row bound, so only the build decides: gfx950, the 128 x 128
+    blocks they are validated on, static ``N`` and ``K`` (the ops assert them
+    at compile time, where their in-op fallback never runs), and a kernel
+    library that registers them. ``MODULAR_FP8_DECODE_GEMM=0`` rolls the new
+    ops back to the quantize and matmul pair.
+    """
+    if os.environ.get("MODULAR_FP8_DECODE_GEMM", "1") == "0":
+        return False
+    if pow2_scales or weight.block_size != (128, 128):
+        return False
+    # ``k`` is the activation's contraction width, which the op asserts as
+    # well as the weight's two dims.
+    if not all(
+        isinstance(dim, StaticDim) for dim in (*weight.weight.shape[:2], k)
+    ):
+        return False
+    if (
+        weight.weight.dtype != DType.float8_e4m3fn
+        or weight.weight_scale_inv.dtype != DType.float32
+    ):
+        return False
+    if not (
+        accelerator_api() == "hip"
+        and accelerator_architecture_name().startswith("gfx950")
+    ):
+        return False
+    with ensure_context():
+        return op in Graph.current._kernel_library
+
+
 def _matmul_fp8_block(
     x: Tensor | FP8BlockActivation,
     weight: FP8BlockTensor,
@@ -1130,6 +1172,22 @@ def _matmul_fp8_block(
             "a pre-quantized activation must carry one scale per "
             f"{block_k}-wide block of the weight's contraction axis, got "
             f"{x_scales.shape[0]} scales for {x_fp8.shape[1]} columns"
+        )
+        if (
+            x_fp8.dtype == DType.float8_e4m3fn
+            and x_scales.dtype == DType.float32
+            and _fp8_decode_servable(
+                _FP8_FUSED_REDUCE_OP, weight, False, x_fp8.shape[1]
+            )
+        ):
+            return _fp8_fused_reduce_matmul_op(
+                x_fp8, weight.weight, x_scales, weight.weight_scale_inv
+            )
+    elif x.dtype == DType.bfloat16 and _fp8_decode_servable(
+        _FP8_BF16_ACT_OP, weight, pow2_scales, x.shape[1]
+    ):
+        return _fp8_bf16_act_matmul_op(
+            x, weight.weight, weight.weight_scale_inv
         )
     else:
         x_fp8, x_scales = quantize_dynamic_scaled_float8(
@@ -2022,7 +2080,7 @@ def concat_fp8_block(*tensors: FP8BlockTensor, axis: int = 0) -> FP8BlockTensor:
     )
 
 
-def _pin_shared_quantizer_amax(tensors: Sequence[NVFP4Tensor]) -> None:
+def pin_shared_quantizer_amax(tensors: Sequence[NVFP4Tensor]) -> None:
     """Pins the max amax onto every fake-quant member of a fused group.
 
     Pre-quantized tensors already carry a checkpoint global scale and are
@@ -2071,7 +2129,7 @@ def concat_nvfp4(*tensors: NVFP4Tensor, axis: int = 0) -> NVFP4Tensor:
                 "All NVFP4Tensors must have the same block_size to concat; "
                 f"got {block_size} and {q.block_size}"
             )
-    _pin_shared_quantizer_amax(tensors)
+    pin_shared_quantizer_amax(tensors)
     return NVFP4Tensor(
         weight=F.concat([q.weight for q in tensors], axis=0),
         weight_scale=F.concat([q.weight_scale for q in tensors], axis=0),

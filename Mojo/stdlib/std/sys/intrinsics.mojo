@@ -144,7 +144,7 @@ def gather[
     """
 
     comptime if size == 1:
-        return Pointer[Scalar[dtype], MutUntrackedOrigin](
+        return Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(base[0])
         ).unsafe_load[invariant=invariant]() if mask else SIMD[dtype, size](
             passthrough[0]
@@ -154,7 +154,7 @@ def gather[
         var result = SIMD[dtype, size]()
 
         comptime for i in range(size):
-            result[i] = Pointer[Scalar[dtype], MutUntrackedOrigin](
+            result[i] = Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(base[i])
             ).unsafe_load[invariant=invariant]() if mask[i] else Scalar[dtype](
                 passthrough[i]
@@ -246,7 +246,7 @@ def scatter[
 
     comptime if size == 1:
         if mask:
-            var ptr = Pointer[Scalar[dtype], MutUntrackedOrigin](
+            var ptr = Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(base[0])
             )
             ptr.unsafe_store(value[0])
@@ -268,7 +268,7 @@ def scatter[
 
 
 comptime _PrefetchPluginHookFnType[address_space: AddressSpace] = def(
-    Pointer[NoneType, ImmUntrackedOrigin, address_space=address_space]
+    Pointer[NoneType, ImmUnsafeUntrackedOrigin, address_space=address_space]
 ) thin -> None
 """Plugin-hook signature for `PluginHooks.prefetch_fn`; keep in sync with `prefetch`."""
 
@@ -524,7 +524,7 @@ def prefetch[
         _prefetch(
             addr.unsafe_bitcast[NoneType]()
             .as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin]()
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         )
     else:
         # `llvm.prefetch` needs constant operands, even at -O0.

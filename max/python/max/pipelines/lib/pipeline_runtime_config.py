@@ -407,9 +407,13 @@ class PipelineRuntimeConfig(ConfigModel):
         description=(
             "Compile one graph per bucket size and pad each batch up to the "
             "smallest bucket that holds it, for targets that need static "
-            "shapes at compile time. Requires ``prefill_seq_len_buckets`` and "
-            "``decode_batch_buckets``. Honored only by architectures that opt "
-            "in."
+            "shapes at compile time. With ``prefill_seq_len_buckets`` set, "
+            "requires ``decode_batch_buckets`` and is honored only by "
+            "architectures that opt in. "
+            "With ``prefill_seq_len_buckets`` empty, "
+            "a ModuleV3 decoder runs static shapes "
+            "on a decode step of exactly a bucket's batch size, "
+            "and its symbolic graph on every other step."
         ),
     )
 
@@ -426,8 +430,10 @@ class PipelineRuntimeConfig(ConfigModel):
         default_factory=list,
         description=(
             "Decode batch-size buckets for ``enable_shape_bucketing``, "
-            "strictly increasing. The largest must cover ``max_batch_size``. "
-            "Repeat the flag once per bucket."
+            "strictly increasing. With ``prefill_seq_len_buckets`` set, "
+            "the largest must cover ``max_batch_size``. "
+            "Repeat the flag once per bucket. "
+            "With both lists empty, the buckets are every size up to 4."
         ),
     )
 
@@ -729,8 +735,13 @@ class PipelineRuntimeConfig(ConfigModel):
             return self
         prefill = self.prefill_seq_len_buckets
         decode = self.decode_batch_buckets
+        # Without prefill buckets, the model fills in empty decode buckets.
+        if prefill or decode:
+            _check_buckets("decode_batch_buckets", decode)
+        # Without prefill buckets, a step no bucket holds runs symbolic shapes.
+        if not prefill:
+            return self
         _check_buckets("prefill_seq_len_buckets", prefill)
-        _check_buckets("decode_batch_buckets", decode)
         # A batch no bucket holds fails bucket selection at run time.
         if prefill[-1] < self.max_batch_input_tokens:
             raise ValueError(

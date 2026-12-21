@@ -24,8 +24,8 @@
 // CHECK: def {{__[A-Za-z0-9_]+}}({{.*}}: std.memory.OpaquePointer[MutAnyOrigin], {{.*}}: std.memory.OpaquePointer[MutAnyOrigin], [[PC:.*]]: {{.*}}DeviceContext) raises:
 // CHECK:   var [[PSHAPE:.*]] = layout.Coord(layout.Idx[2], layout.Idx[2])
 // CHECK:   var [[PLAYOUT:.*]] = layout.row_major([[PSHAPE]])
-// CHECK:   var [[PIN:.*]] = {{.*}}mogg_tensor_init[DType.float32, 2, False, extensibility.IO.Input, {{[0-9]+}}]({{.*}}.unsafe_bitcast[NoneType](), [[PLAYOUT]])
-// CHECK:   var [[POUT:.*]] = {{.*}}mogg_tensor_init[DType.float32, 2, True, extensibility.IO.Output, {{[0-9]+}}]({{.*}}.unsafe_bitcast[NoneType](), {{.*}})
+// CHECK:   var [[PIN:.*]] = {{.*}}mogg_tensor_init[DType.float32]({{.*}}.unsafe_bitcast[NoneType](), [[PLAYOUT]])
+// CHECK:   var [[POUT:.*]] = {{.*}}mogg_tensor_init[DType.float32]({{.*}}.unsafe_bitcast[NoneType](), {{.*}})
 // CHECK:   var [[PINARG:.*]] = _MoggDenseTensorArg[type_of([[PIN]]).dtype, {{.*}}, _MoggTensorIO.INPUT, False]({{.*}})
 // CHECK:   var [[POUTARG:.*]] = _MoggDenseTensorArg[type_of([[POUT]]).dtype, {{.*}}, _MoggTensorIO.OUTPUT, False]({{.*}})
 // CHECK:   {{.*}}.MapLowerOnePlainOutput.execute([[POUTARG]], [[PINARG]], [[PC]])

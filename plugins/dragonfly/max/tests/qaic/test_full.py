@@ -14,12 +14,11 @@
 
 import max.functional as F
 import numpy as np
-from max import _interpreter
-from max.driver import CPU, Accelerator, Buffer
+from _module_test_utils import run_compiled, run_eager
+from max.driver import CPU, Accelerator
 from max.dtype import DType
 from max.nn import Module
 from max.tensor import Tensor
-from max.tensor import realization_context as rc
 
 
 class _Full(Module[[], Tensor]):
@@ -38,25 +37,11 @@ def _assert_eager_matches_compiled(shape: tuple[int, ...]) -> None:
     module = _Full(device, shape)
     expected = np.full(shape, -3.25, dtype=np.float16)
 
-    compiled = module.compile()
-    compiled_out = compiled()
+    compiled_out = run_compiled(module)
     compiled_np = np.from_dlpack(compiled_out.to(CPU()))
 
-    ctx = rc.LazyRealizationContext()
-    with ctx, rc.realization_context(ctx):
-        eager_out = module()
-        outputs, graph = ctx.finalize_graph()
-    assert _interpreter.can_execute(graph), (
-        "the interpreter must serve the eager arm"
-    )
-    inputs = [
-        ctx.sources[inp._mlir_value].driver_tensor for inp in graph.inputs
-    ]
-    results = _interpreter.execute(graph, inputs)
-    index = {id(tensor): i for i, tensor in enumerate(outputs)}
-    buffer = results[index[id(eager_out)]]
-    assert isinstance(buffer, Buffer)
-    eager_np = np.from_dlpack(Tensor(storage=buffer).to(CPU()))
+    eager_out = run_eager(module)
+    eager_np = np.from_dlpack(eager_out.to(CPU()))
 
     np.testing.assert_equal(compiled_np, expected)
     np.testing.assert_equal(eager_np, expected)

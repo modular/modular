@@ -50,6 +50,11 @@ This version is still a work in progress.
   `nvfp4_mtp_tpep_8x_b200.yaml` and `nvfp4_dflash_tp_8x_b200.yaml`, which run
   the same drafts with tensor-parallel attention.
 
+- Mamba models now refuse `enable_echo` at load. The prefill graph returns
+  the last token's logits only, so a server that echoed a prompt's log
+  probabilities would report wrong values; the model now fails instead of
+  serving them.
+
 ## Inference server
 
 - Safetensors checkpoints are read into the page cache ahead of the copy pass
@@ -63,6 +68,15 @@ This version is still a work in progress.
   variable. Deployments that still set `MAX_SERVE_API_TYPES` will continue to
   start, and the variable is ignored; restrict exposed routes in ingress
   configuration if needed.
+
+- **Breaking change.** `max serve --model <artifact>.m` refuses an artifact
+  exported by an earlier version: its decoder now returns one `logits`
+  tensor, in place of `next_token_logits` and `logit_offsets`. Re-export the
+  artifact with this version. The engine plans only the `logits` output.
+  Gemma 4's graph-API decoder names its last-token output `logits`, so
+  `max serve` serves it. Other decoders built on the graph API still return
+  `next_token_logits` and `logit_offsets`, so `max serve` refuses their
+  artifacts as well.
 
 ### Server metrics
 
@@ -102,6 +116,23 @@ This version is still a work in progress.
 
 ## Python API
 
+- `PipelineModel` takes `logit_row_kind` and `taps` in place of
+  `return_logits` and `return_hidden_states`, and a custom architecture's
+  `finalize()` reads the same pair from its `ModelOutputConfig`.
+  `ModelOutputs` no longer carries `logit_offsets`, and its `hidden_states`
+  is a `Sequence[Buffer]`, one per declared tap.
+  `BatchProcessorInputs` no longer carries `logit_offsets`: the batch
+  processor hands a custom logits processor the step's rows and contexts
+  alone. `FusedSamplingProcessor.allocate_identity_logit_offsets` and
+  `FusedSamplingProcessor.logits_for_sampling` are removed; the sampler
+  reads one selected row per request.
+
+- `max.nn.outputs` holds `LogitRows`, the rows of a batch's hidden states a
+  head projects, and `TapSpec`, the layers, rows and norm of one
+  hidden-state tap. `ReturnLogits` and `ReturnHiddenStates` moved to
+  `max.nn.legacy.outputs`; custom model code that imports them from
+  `max.nn.outputs` must update its import.
+
 ## C API
 
 - Safetensors loads read a checkpoint's tensors straight into device memory from
@@ -121,6 +152,50 @@ This version is still a work in progress.
   The plugin ships in the `mojo-compiler` package, which every `max` install
   includes. The compiler loads it from the install's
   `lib/mojo-compiler-plugins/` directory.
+
+- The `layout` algebra now accepts nested layouts at any depth, including
+  `upcast()`, `zipped_divide()`, `blocked_product()` and `make_dynamic()`.
+  `composition()` now matches CuTe: it coalesces the outer layout first and
+  keeps the inner layout's nesting, so its result type changes for existing
+  callers. `Layout.get[i]()` returns one mode as a layout of its own.
+
+- `dump_kernel()` now takes the path to dump to, and three `-D` defines choose
+  what it dumps. `DUMP_ACCEL=TRUE` turns on each `dump_kernel()` call, and
+  `DUMP_ACCEL=ALL` also dumps each kernel a `DeviceContext` launches, once per
+  process. `DUMP_ACCEL_FORMS` lists the forms to dump: `asm` for the assembly
+  (SASS on NVIDIA GPUs, AMDGCN on AMD GPUs), `vendor_ir` for the vendor IR (PTX
+  on NVIDIA GPUs, AIR on Apple GPUs) and `llvm` for the optimized LLVM IR. A
+  target skips a form it doesn't have. `DUMP_ACCEL_PATH` is where launched
+  kernels and `dump_kernel()` calls without a path go. It needs a `%`, which is
+  replaced with the kernel's name and a short hash, so each kernel gets its own
+  files. A kernel compiled with options other than its target's defaults also
+  gets a hash of the options. Without a path, each kernel prints after a line
+  that names it. A `dump_kernel()` call dumps every form it can before it raises
+  for one that failed. A launch that can't dump reports why on stderr and still
+  runs. Without a define the call compiles to nothing, so it can stay in code
+  that runs on every target:
+
+  ```mojo
+  # Before:
+  dump_kernel[kernel, asm=True]()
+
+  # After, built with -D DUMP_ACCEL=TRUE -D DUMP_ACCEL_FORMS=asm:
+  dump_kernel[kernel]("./kernel")  # Writes ./kernel.s on an AMD GPU.
+  ```
+
+  The `asm`, `llvm`, `_sass` and `_ptxas_info_verbose` parameters of
+  `dump_kernel()` are removed, along with the `DUMP_GPU_ASM`, `DUMP_GPU_LLVM`
+  and `DUMP_GPU_SASS` defines. `asm` now means the machine assembly on every
+  target, so the old forms map to new ones by target:
+
+  | Old                                  | NVIDIA GPUs       | AMD GPUs   | Apple GPUs  |
+  |--------------------------------------|-------------------|------------|-------------|
+  | `asm` parameter, `DUMP_GPU_ASM`      | `vendor_ir` (PTX) | `asm`      | `vendor_ir` |
+  | `llvm` parameter, `DUMP_GPU_LLVM`    | `llvm`            | `llvm`     | `llvm`      |
+  | `_sass` parameter, `DUMP_GPU_SASS`   | `asm` (SASS)      | Not needed | Not needed  |
+  | `_ptxas_info_verbose` parameter      | `cuda.ptxas_info` | Not needed | Not needed  |
+
+  Apple GPUs have no `asm` form, so they skip it.
 
 ## Tools
 

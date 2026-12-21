@@ -45,9 +45,9 @@ each rank's sequence counter with the stand-alone qshmem allreduce, so on
 every rank the two must run in the same order; in the decoder the mixer's
 allreduce always comes first.
 
-Rows times `top_k` stay within the GEMV arm's slot cap
-(`FFN_GEMV_ARM_MAX_ROWS`); the decoder sends larger steps to the separate
-ops. Every scratch lives in one DDR arena sized for that cap.
+A pass's rows times `top_k` stay within the GEMV arm's slot cap
+(`FFN_GEMV_ARM_MAX_ROWS`); more rows run as passes over one DDR arena sized
+for one pass, up to `QWEN4_EXP_MOE_MAX_ROWS`.
 
 The router and the shared expert also run as MXFP6 (or MXFP8) GEMVs, as
 phase 1 selects by `router_mxfp6`, `shared_mxfp6` and `shared_mx8`.
@@ -185,14 +185,39 @@ comptime _QE_SUM_LANES: Int = HVX_VECTOR_SIZE // 4
 comptime qwen4_exp_moe_max_rows[top_k: Int]: Int = (
     FFN_GEMV_ARM_MAX_ROWS // top_k
 )
-"""The most rows one launch takes: the GEMV arm's routed-slot cap over
-`top_k`. The decoder's `_FUSED_MOE_LAYER` path routes larger steps to the
-separate ops."""
+"""The most rows one MoE pass takes: the GEMV arm's routed-slot cap over
+`top_k`. `moe_half_body` runs larger steps as several passes, up to
+`QWEN4_EXP_MOE_MAX_ROWS`; decode gates on that constant, and this is only
+the per-pass (per-row-group) size."""
+comptime QWEN4_EXP_MOE_MAX_ROWS: Int = 12
+"""The most rows `moe_half_body` takes in one launch, in passes of
+`qwen4_exp_moe_max_rows`. Past two row groups each group reads the layer's
+weights again, and the prefill path is faster: larger steps run there."""
 
 
 @always_inline
 def _vtcm(nbytes: Int) -> Int:
     return align_up(nbytes, HVX_VECTOR_SIZE)
+
+
+@always_inline
+def qwen4_exp_write_row_ids(dst: U32Ptr, rows: Int):
+    """Core 0, thread 0 stores `0..rows` to `dst`: a row group's identity
+    `row_offsets`, closed at `[batch]` as the scorers read it. Waits."""
+    if Int(npu_core_idx()) == 0 and Int(npu_thread_idx()) == 0:
+        var vtcm = VTCMAllocator()
+        var ids = vtcm.alloc(_vtcm((rows + 1) * 4)).unsafe_bitcast[UInt32]()
+        for i in range(rows + 1):
+            ids[i] = UInt32(i)
+        _ = DMAOps.wait(
+            DMAOps.submit_linear_copy(
+                UInt32(0),
+                ids.unsafe_bitcast[UInt8](),
+                (rows + 1) * 4,
+                dst.unsafe_bitcast[UInt8](),
+                0,
+            )
+        )
 
 
 struct MoeLayerScratch:
@@ -1643,6 +1668,13 @@ def _qwen_combine_phase[
         _ = DMAOps.wait(h_p)
     sync_hvx_threads(UInt32(tid))
     for t in range(tid, rows, NUM_COMPUTE_THREADS):
+        var g = Float16(0)
+        comptime if fuse_shared:
+            var z = Float32(sc_v[t])
+            var e = exp(-abs(z))
+            g = (Float32(1.0) / (1 + e) if z >= 0 else e / (1 + e)).cast[
+                DType.float16
+            ]()
         for c in range(0, cols, _QE_SUM_LANES):
             var acc = SIMD[DType.float32, _QE_SUM_LANES](0)
             comptime for k in range(TOP_K):
@@ -1654,22 +1686,21 @@ def _qwen_combine_phase[
                     .unsafe_load[width=_QE_SUM_LANES](c)
                     .cast[DType.float32]()
                 )
-            o_v.unsafe_offset(t * cols).unsafe_store[width=_QE_SUM_LANES](
-                c, acc.cast[DType.float16]()
-            )
-        comptime if fuse_shared:
-            var z = Float32(sc_v[t])
-            var e = exp(-abs(z))
-            var g = (Float32(1.0) / (1 + e) if z >= 0 else e / (1 + e)).cast[
-                DType.float16
-            ]()
-            for j in range(cols):
-                var shared = (Float32(g) * Float32(d_v[t * cols + j])).cast[
-                    DType.float16
-                ]()
-                o_v[t * cols + j] = (
-                    Float32(o_v[t * cols + j]) + Float32(shared)
+            var out = acc.cast[DType.float16]()
+            comptime if fuse_shared:
+                # Same roundings as the scalar loop: product, then sum, in fp16.
+                var shared = (
+                    SIMD[DType.float32, _QE_SUM_LANES](Float32(g))
+                    * d_v.unsafe_offset(t * cols)
+                    .unsafe_load[width=_QE_SUM_LANES](c)
+                    .cast[DType.float32]()
                 ).cast[DType.float16]()
+                out = (
+                    out.cast[DType.float32]() + shared.cast[DType.float32]()
+                ).cast[DType.float16]()
+            o_v.unsafe_offset(t * cols).unsafe_store[width=_QE_SUM_LANES](
+                c, out
+            )
     sync_hvx_threads(UInt32(tid))
     if tid == 0:
         _ = DMAOps.wait(
@@ -1704,10 +1735,10 @@ def moe_half_body[
     router_prefetched: Bool = False,
     shared_resident: Bool = False,
 ](
-    output: F16Ptr,
-    router_idx: I32Ptr,
+    output_all: F16Ptr,
+    router_idx_all: I32Ptr,
     arena: U8Ptr,
-    x: F16Ptr,
+    x_all: F16Ptr,
     router_w: F16Ptr,
     w_sh_gate: U8Ptr,
     w_sh_up: U8Ptr,
@@ -1716,7 +1747,7 @@ def moe_half_body[
     w_gate_up: U8Ptr,
     w_down: U8Ptr,
     w_sh_gate_up: U8Ptr,
-    rows: Int,
+    rows_all: Int,
     hidden: Int,
     E: Int,
     moe_dim: Int,
@@ -1726,9 +1757,9 @@ def moe_half_body[
     tcm: U8Ptr,
     signals: U32Ptr,
 ):
-    """Phases 1-6 of the module docstring on `x [rows, hidden]`, the allreduced
-    block output in `output`. Every phase is its own `@inline(.never)`
-    function; the barriers sit at this level only."""
+    """Phases 1-6 of the module docstring on `x_all [rows_all, hidden]`, the
+    allreduced block output in `output_all`. Rows beyond one pass run as passes
+    with a global barrier between them. Every phase is its own function."""
     comptime assert (
         shared_mxfp6 or not router_mxfp6
     ), "an MXFP6 router is only wired with the MXFP6 shared expert"
@@ -1772,7 +1803,6 @@ def moe_half_body[
         shared_mxfp6,
         moe_impl == 1,
     )
-    var total = rows * TOP_K
     var scores = region[Float16](arena, s.scores)
     var sh_gate = region[Float16](arena, s.sh_gate)
     var sh_up = region[Float16](arena, s.sh_up)
@@ -1789,353 +1819,370 @@ def moe_half_body[
 
     comptime if own_trace:
         glm53_stamp_open(arena.unsafe_offset(s.total))
-    comptime if moe_impl == 1:
-        var n_shared = 2 * align_up(shared_dim, _TILE_ROWS)
-        var n_expert = 2 * align_up(moe_dim, _TILE_ROWS)
-        var tab_esi = expert_start
-        var tab_eid = expert_ids
-        comptime if qe_tables_resident:
-            tab_esi = _qe_tables_esi()
-            tab_eid = _qe_tables_eid(E)
-            var below = Int(_qe_tables_slot()) - Int(qshim_get_base_vtcm_addr())
-            comptime if router_prefetched:
-                # The resident `ROUTER_SLOT` must survive the phases.
-                below = min(below, RESIDENT_BASE)
-            debug_assert(
-                E <= _QE_TABLES_MAX_EXPERTS
-                and _phase1_vtcm_bytes(hidden, E, rows + total) <= below
-                and _phase2_experts_vtcm_bytes[w_s, w_e](
-                    min(num_cores, Int(npu_num_cores())) * NUM_COMPUTE_THREADS,
-                    hidden,
-                    shared_dim,
-                    moe_dim,
-                    E,
-                    rows,
-                    total,
+    # Passes of at most `max_rows` rows reuse the scratch and VTCM; a barrier
+    # keeps one pass's arena reads ahead of the next pass's writes.
+    for pass_idx in range(ceildiv(rows_all, max_rows)):
+        var row0 = pass_idx * max_rows
+        var rows = min(max_rows, rows_all - row0)
+        var x = x_all.unsafe_offset(row0 * hidden)
+        var output = output_all.unsafe_offset(row0 * hidden)
+        var router_idx = router_idx_all.unsafe_offset(row0 * TOP_K)
+        var total = rows * TOP_K
+        if pass_idx > 0:
+            global_barrier[num_cores]()
+        comptime if moe_impl == 1:
+            var n_shared = 2 * align_up(shared_dim, _TILE_ROWS)
+            var n_expert = 2 * align_up(moe_dim, _TILE_ROWS)
+            var tab_esi = expert_start
+            var tab_eid = expert_ids
+            comptime if qe_tables_resident:
+                tab_esi = _qe_tables_esi()
+                tab_eid = _qe_tables_eid(E)
+                var below = Int(_qe_tables_slot()) - Int(
+                    qshim_get_base_vtcm_addr()
                 )
-                <= below,
-                "qwen4_exp moe: a phase's VTCM reaches TABLES_SLOT",
+                comptime if router_prefetched:
+                    # The resident `ROUTER_SLOT` must survive the phases.
+                    below = min(below, RESIDENT_BASE)
+                debug_assert(
+                    E <= _QE_TABLES_MAX_EXPERTS
+                    and _phase1_vtcm_bytes(hidden, E, rows + total) <= below
+                    and _phase2_experts_vtcm_bytes[w_s, w_e](
+                        min(num_cores, Int(npu_num_cores()))
+                        * NUM_COMPUTE_THREADS,
+                        hidden,
+                        shared_dim,
+                        moe_dim,
+                        E,
+                        rows,
+                        total,
+                    )
+                    <= below,
+                    "qwen4_exp moe: a phase's VTCM reaches TABLES_SLOT",
+                )
+            comptime if router_prefetched:
+                _gemv_phase_router_scale_resident[num_cores](
+                    scores, sh_scale, x, w_sh_scale, rows, hidden, E
+                )
+            else:
+                _gemv_phase_router_scale[num_cores, max_rows, router_mxfp6](
+                    scores, sh_scale, x, router_w, w_sh_scale, rows, hidden, E
+                )
+            glm53_stamp(ST_QE_GEMV)
+            global_barrier[num_cores]()
+            glm53_stamp(ST_QE_BAR_GEMV)
+            _route_phase[num_cores, TOP_K, qe_tables_resident, qe_x_routed](
+                router_idx,
+                router_weight,
+                expert_start,
+                expert_ids,
+                restore,
+                token_order,
+                expert_in,
+                scores,
+                x,
+                rows,
+                hidden,
+                E,
             )
-        comptime if router_prefetched:
-            _gemv_phase_router_scale_resident[num_cores](
-                scores, sh_scale, x, w_sh_scale, rows, hidden, E
-            )
-        else:
-            _gemv_phase_router_scale[num_cores, max_rows, router_mxfp6](
-                scores, sh_scale, x, router_w, w_sh_scale, rows, hidden, E
-            )
-        glm53_stamp(ST_QE_GEMV)
-        global_barrier[num_cores]()
-        glm53_stamp(ST_QE_BAR_GEMV)
-        _route_phase[num_cores, TOP_K, qe_tables_resident, qe_x_routed](
-            router_idx,
-            router_weight,
-            expert_start,
-            expert_ids,
-            restore,
-            token_order,
-            expert_in,
-            scores,
-            x,
-            rows,
-            hidden,
-            E,
-        )
-        # `rows` is the same on every core, so every core takes the same
-        # branch and the global barriers' trip count stays identical.
-        comptime if qe_tables_resident and qe_x_routed:
-            if rows == 1:
-                core_barrier()
+            # `rows` is the same on every core, so every core takes the same
+            # branch and the global barriers' trip count stays identical.
+            comptime if qe_tables_resident and qe_x_routed:
+                if rows == 1:
+                    core_barrier()
+                else:
+                    global_barrier[num_cores]()
             else:
                 global_barrier[num_cores]()
-        else:
-            global_barrier[num_cores]()
-        glm53_stamp(ST_QE_BAR_ROUTE)
-        var qe_gu_s = region[Float16](arena, s.qe_gu_s)
-        var qe_partials = region[Float16](arena, s.qe_partials)
-        var sh_down = region[Float16](arena, s.sh_down)
-        # MXFP8 shared grids arrive as one operand, the gate grid then the up
-        # grid (`moe_shared_gu8`), which is the combined grid's layout.
-        var w_sgu = w_sh_gate_up
-        comptime if shared_mx8:
-            w_sgu = w_sh_gate
-        _layer_phase1[
-            num_cores,
-            w_s,
-            w_e,
-            False,
-            vtcm_tables=qe_tables_resident,
-            x_routed_at_t1=qe_x_routed,
-        ](
-            qe_gu_s,
-            gate_up,
-            x,
-            expert_in,
-            w_sgu,
-            w_gate_up,
-            w_sgu,
-            w_gate_up,
-            tab_esi,
-            tab_eid,
-            E,
-            hidden,
-            n_shared,
-            n_expert,
-            rows,
-            total,
-        )
-        glm53_stamp(ST_QE_GUP)
-        global_barrier[num_cores]()
-        glm53_stamp(ST_QE_BAR_GUP)
-        _layer_phase2_experts[
-            num_cores,
-            1.0,
-            1.0,
-            act,
-            act,
-            w_s,
-            w_e,
-            vtcm_tables=qe_tables_resident,
-        ](
-            sh_down,
-            qe_partials,
-            qe_gu_s,
-            gate_up,
-            w_sh_down,
-            w_down,
-            tab_esi,
-            tab_eid,
-            E,
-            hidden,
-            shared_dim,
-            moe_dim,
-            rows,
-            total,
-        )
-        glm53_stamp(ST_QE_DOWN)
-        global_barrier[num_cores]()
-        glm53_stamp(ST_QE_BAR_DOWN)
-        # The combine adds the sigmoid-scaled shared output itself and
-        # writes the block output: no epilogue phase, no barrier.
-        _qwen_combine_phase[num_cores, TOP_K, qe_tables_resident, True](
-            output,
-            qe_partials,
-            router_weight,
-            restore,
-            rows,
-            hidden,
-            sh_down,
-            sh_scale,
-        )
-        glm53_stamp(ST_QE_SLOTMAP)
-        glm53_stamp(ST_QE_SHARED)
-    else:
-        comptime if shared_mxfp6 and shared_mx8 and not router_mxfp6:
-            _gemv_phase_balanced[num_cores, max_rows](
-                scores,
-                sh_gate,
-                sh_up,
-                sh_scale,
-                x,
-                router_w,
-                w_sh_gate,
-                w_sh_scale,
-                rows,
-                hidden,
-                E,
-                shared_stride,
-            )
-        elif shared_mxfp6:
-            var w_up = w_sh_up
-            comptime if shared_mx8:
-                # One operand holds gate then up: the up grid starts after
-                # the gate grid (`[shared_dim, hidden]`, 3 tiles).
-                w_up = w_sh_gate.unsafe_offset(
-                    mx8_grid_bytes(shared_dim, hidden)
-                )
-            _gemv_phase_shared_mxfp6[
-                num_cores, max_rows, router_mxfp6, shared_mx8
-            ](
-                scores,
-                sh_gate,
-                sh_up,
-                sh_scale,
-                x,
-                router_w,
-                w_sh_gate,
-                w_up,
-                w_sh_scale,
-                rows,
-                hidden,
-                E,
-                shared_stride,
-            )
-        elif shared_prefetched:
-            _gemv_phase_prefetched[num_cores](
-                scores,
-                sh_gate,
-                sh_up,
-                sh_scale,
-                x,
-                router_w,
-                w_sh_scale,
-                rows,
-                hidden,
-                E,
-                shared_dim,
-            )
-        else:
-            _gemv_phase[num_cores](
-                scores,
-                sh_gate,
-                sh_up,
-                sh_scale,
-                x,
-                router_w,
-                w_sh_gate.unsafe_bitcast[Float16](),
-                w_sh_up.unsafe_bitcast[Float16](),
-                w_sh_scale,
-                rows,
-                hidden,
-                E,
-                shared_dim,
-            )
-        glm53_stamp(ST_QE_GEMV)
-        global_barrier[num_cores]()
-        glm53_stamp(ST_QE_BAR_GEMV)
-        _route_phase[num_cores, TOP_K](
-            router_idx,
-            router_weight,
-            expert_start,
-            expert_ids,
-            restore,
-            token_order,
-            expert_in,
-            scores,
-            x,
-            rows,
-            hidden,
-            E,
-        )
-        global_barrier[num_cores]()
-        glm53_stamp(ST_QE_BAR_ROUTE)
-        comptime if w_e == FFN_W_MXFP4:
-            # MXFP4 routed experts (w_fmt bit 1): the grouped GEMV's MXFP4
-            # kernel (same ABI, 2,176 B chunks) and the down arm's MXFP4 fold.
-            grouped_gemv_mxfp4_kernel[
-                num_cores, rows_max=FFN_GEMV_ARM_MAX_ROWS
-            ](
-                gate_up,
-                expert_in,
-                w_gate_up,
-                expert_start,
-                expert_ids,
-                E,
-                total,
-                hidden,
-                2 * align_up(moe_dim, _TILE_ROWS),
-                # Unread: this call never gathers.
-                expert_start,
-            )
-        else:
-            grouped_gemv_mxfp6_kernel[
-                num_cores, rows_max=FFN_GEMV_ARM_MAX_ROWS
-            ](
-                gate_up,
-                expert_in,
-                w_gate_up,
-                expert_start,
-                expert_ids,
-                E,
-                total,
-                hidden,
-                2 * align_up(moe_dim, _TILE_ROWS),
-            )
-        comptime if shared_mxfp6:
-            # The last worker has the fewest GEMV tiles: it builds `sh_act`
-            # here, past the GEMV's VTCM, instead of core 0 after the combine.
-            var skip: Int
-            comptime if w_e == FFN_W_MXFP4:
-                skip = grouped_gemv_mxfp4_vtcm_bytes(
-                    hidden, E, FFN_GEMV_ARM_MAX_ROWS
-                )
-            else:
-                skip = grouped_gemv_mxfp6_vtcm_bytes(
-                    hidden, E, FFN_GEMV_ARM_MAX_ROWS
-                )
-            _shared_act_phase(
-                region[Float16](arena, s.sh_act),
-                sh_gate,
-                sh_up,
-                rows,
-                shared_dim,
-                shared_stride,
-                min(num_cores, Int(npu_num_cores())) - 1,
-                NUM_COMPUTE_THREADS - 1,
-                skip,
-            )
-        # The grouped GEMV stores `gate_up` from HVX straight to DDR and the
-        # down/combine arm DMAs it on other cores; the barrier fences only
-        # its last arriver, so every thread drains its own stores first.
-        _syncht()
-        glm53_stamp(ST_QE_GUP)
-        global_barrier[num_cores]()
-        glm53_stamp(ST_QE_BAR_GUP)
-        _gemv_arm_down_combine[num_cores, TOP_K, 1.0, act, w_e == FFN_W_MXFP4](
-            routed,
-            gate_up,
-            w_down,
-            expert_start,
-            expert_ids,
-            restore,
-            router_weight,
-            E,
-            hidden,
-            moe_dim,
-            total,
-            rows,
-        )
-        # The arm stores each token's combined `routed` columns from HVX
-        # straight to DDR; the shared-expert phase DMAs them on other cores.
-        _syncht()
-        glm53_stamp(ST_QE_DOWN)
-        global_barrier[num_cores]()
-        glm53_stamp(ST_QE_BAR_DOWN)
-        comptime if shared_mxfp6:
-            var sh_act = region[Float16](arena, s.sh_act)
+            glm53_stamp(ST_QE_BAR_ROUTE)
+            var qe_gu_s = region[Float16](arena, s.qe_gu_s)
+            var qe_partials = region[Float16](arena, s.qe_partials)
             var sh_down = region[Float16](arena, s.sh_down)
+            # MXFP8 shared grids arrive as one operand, the gate grid then the up
+            # grid (`moe_shared_gu8`), which is the combined grid's layout.
+            var w_sgu = w_sh_gate_up
             comptime if shared_mx8:
-                _gemv_mxfp8_rows[num_cores, max_rows](
-                    sh_down, sh_act, w_sh_down, rows, shared_dim, hidden
-                )
-            else:
-                _gemv_mxfp6_rows[num_cores, max_rows](
-                    sh_down, sh_act, w_sh_down, rows, shared_dim, hidden
-                )
-            global_barrier[num_cores]()
-            _shared_epilogue_phase[num_cores](
-                output, routed, sh_down, sh_scale, rows, hidden
-            )
-        else:
-            _shared_down_phase[num_cores](
-                output,
-                routed,
-                sh_gate,
-                sh_up,
-                sh_scale,
-                w_sh_down.unsafe_bitcast[Float16](),
+                w_sgu = w_sh_gate
+            _layer_phase1[
+                num_cores,
+                w_s,
+                w_e,
+                False,
+                vtcm_tables=qe_tables_resident,
+                x_routed_at_t1=qe_x_routed,
+            ](
+                qe_gu_s,
+                gate_up,
+                x,
+                expert_in,
+                w_sgu,
+                w_gate_up,
+                w_sgu,
+                w_gate_up,
+                tab_esi,
+                tab_eid,
+                E,
+                hidden,
+                n_shared,
+                n_expert,
                 rows,
+                total,
+            )
+            glm53_stamp(ST_QE_GUP)
+            global_barrier[num_cores]()
+            glm53_stamp(ST_QE_BAR_GUP)
+            _layer_phase2_experts[
+                num_cores,
+                1.0,
+                1.0,
+                act,
+                act,
+                w_s,
+                w_e,
+                vtcm_tables=qe_tables_resident,
+            ](
+                sh_down,
+                qe_partials,
+                qe_gu_s,
+                gate_up,
+                w_sh_down,
+                w_down,
+                tab_esi,
+                tab_eid,
+                E,
                 hidden,
                 shared_dim,
+                moe_dim,
+                rows,
+                total,
             )
-        glm53_stamp(ST_QE_SHARED)
+            glm53_stamp(ST_QE_DOWN)
+            global_barrier[num_cores]()
+            glm53_stamp(ST_QE_BAR_DOWN)
+            # The combine adds the sigmoid-scaled shared output itself and
+            # writes the block output: no epilogue phase, no barrier.
+            _qwen_combine_phase[num_cores, TOP_K, qe_tables_resident, True](
+                output,
+                qe_partials,
+                router_weight,
+                restore,
+                rows,
+                hidden,
+                sh_down,
+                sh_scale,
+            )
+            glm53_stamp(ST_QE_SLOTMAP)
+            glm53_stamp(ST_QE_SHARED)
+        else:
+            comptime if shared_mxfp6 and shared_mx8 and not router_mxfp6:
+                _gemv_phase_balanced[num_cores, max_rows](
+                    scores,
+                    sh_gate,
+                    sh_up,
+                    sh_scale,
+                    x,
+                    router_w,
+                    w_sh_gate,
+                    w_sh_scale,
+                    rows,
+                    hidden,
+                    E,
+                    shared_stride,
+                )
+            elif shared_mxfp6:
+                var w_up = w_sh_up
+                comptime if shared_mx8:
+                    # One operand holds gate then up: the up grid starts after
+                    # the gate grid (`[shared_dim, hidden]`, 3 tiles).
+                    w_up = w_sh_gate.unsafe_offset(
+                        mx8_grid_bytes(shared_dim, hidden)
+                    )
+                _gemv_phase_shared_mxfp6[
+                    num_cores, max_rows, router_mxfp6, shared_mx8
+                ](
+                    scores,
+                    sh_gate,
+                    sh_up,
+                    sh_scale,
+                    x,
+                    router_w,
+                    w_sh_gate,
+                    w_up,
+                    w_sh_scale,
+                    rows,
+                    hidden,
+                    E,
+                    shared_stride,
+                )
+            elif shared_prefetched:
+                _gemv_phase_prefetched[num_cores](
+                    scores,
+                    sh_gate,
+                    sh_up,
+                    sh_scale,
+                    x,
+                    router_w,
+                    w_sh_scale,
+                    rows,
+                    hidden,
+                    E,
+                    shared_dim,
+                )
+            else:
+                _gemv_phase[num_cores](
+                    scores,
+                    sh_gate,
+                    sh_up,
+                    sh_scale,
+                    x,
+                    router_w,
+                    w_sh_gate.unsafe_bitcast[Float16](),
+                    w_sh_up.unsafe_bitcast[Float16](),
+                    w_sh_scale,
+                    rows,
+                    hidden,
+                    E,
+                    shared_dim,
+                )
+            glm53_stamp(ST_QE_GEMV)
+            global_barrier[num_cores]()
+            glm53_stamp(ST_QE_BAR_GEMV)
+            _route_phase[num_cores, TOP_K](
+                router_idx,
+                router_weight,
+                expert_start,
+                expert_ids,
+                restore,
+                token_order,
+                expert_in,
+                scores,
+                x,
+                rows,
+                hidden,
+                E,
+            )
+            global_barrier[num_cores]()
+            glm53_stamp(ST_QE_BAR_ROUTE)
+            comptime if w_e == FFN_W_MXFP4:
+                # MXFP4 routed experts (w_fmt bit 1): the grouped GEMV's MXFP4
+                # kernel (same ABI, 2,176 B chunks) and the down arm's MXFP4 fold.
+                grouped_gemv_mxfp4_kernel[
+                    num_cores, rows_max=FFN_GEMV_ARM_MAX_ROWS
+                ](
+                    gate_up,
+                    expert_in,
+                    w_gate_up,
+                    expert_start,
+                    expert_ids,
+                    E,
+                    total,
+                    hidden,
+                    2 * align_up(moe_dim, _TILE_ROWS),
+                    # Unread: this call never gathers.
+                    expert_start,
+                )
+            else:
+                grouped_gemv_mxfp6_kernel[
+                    num_cores, rows_max=FFN_GEMV_ARM_MAX_ROWS
+                ](
+                    gate_up,
+                    expert_in,
+                    w_gate_up,
+                    expert_start,
+                    expert_ids,
+                    E,
+                    total,
+                    hidden,
+                    2 * align_up(moe_dim, _TILE_ROWS),
+                )
+            comptime if shared_mxfp6:
+                # The last worker has the fewest GEMV tiles: it builds `sh_act`
+                # here, past the GEMV's VTCM, instead of core 0 after the combine.
+                var skip: Int
+                comptime if w_e == FFN_W_MXFP4:
+                    skip = grouped_gemv_mxfp4_vtcm_bytes(
+                        hidden, E, FFN_GEMV_ARM_MAX_ROWS
+                    )
+                else:
+                    skip = grouped_gemv_mxfp6_vtcm_bytes(
+                        hidden, E, FFN_GEMV_ARM_MAX_ROWS
+                    )
+                _shared_act_phase(
+                    region[Float16](arena, s.sh_act),
+                    sh_gate,
+                    sh_up,
+                    rows,
+                    shared_dim,
+                    shared_stride,
+                    min(num_cores, Int(npu_num_cores())) - 1,
+                    NUM_COMPUTE_THREADS - 1,
+                    skip,
+                )
+            # The grouped GEMV stores `gate_up` from HVX straight to DDR and the
+            # down/combine arm DMAs it on other cores; the barrier fences only
+            # its last arriver, so every thread drains its own stores first.
+            _syncht()
+            glm53_stamp(ST_QE_GUP)
+            global_barrier[num_cores]()
+            glm53_stamp(ST_QE_BAR_GUP)
+            _gemv_arm_down_combine[
+                num_cores, TOP_K, 1.0, act, w_e == FFN_W_MXFP4
+            ](
+                routed,
+                gate_up,
+                w_down,
+                expert_start,
+                expert_ids,
+                restore,
+                router_weight,
+                E,
+                hidden,
+                moe_dim,
+                total,
+                rows,
+            )
+            # The arm stores each token's combined `routed` columns from HVX
+            # straight to DDR; the shared-expert phase DMAs them on other cores.
+            _syncht()
+            glm53_stamp(ST_QE_DOWN)
+            global_barrier[num_cores]()
+            glm53_stamp(ST_QE_BAR_DOWN)
+            comptime if shared_mxfp6:
+                var sh_act = region[Float16](arena, s.sh_act)
+                var sh_down = region[Float16](arena, s.sh_down)
+                comptime if shared_mx8:
+                    _gemv_mxfp8_rows[num_cores, max_rows](
+                        sh_down, sh_act, w_sh_down, rows, shared_dim, hidden
+                    )
+                else:
+                    _gemv_mxfp6_rows[num_cores, max_rows](
+                        sh_down, sh_act, w_sh_down, rows, shared_dim, hidden
+                    )
+                global_barrier[num_cores]()
+                _shared_epilogue_phase[num_cores](
+                    output, routed, sh_down, sh_scale, rows, hidden
+                )
+            else:
+                _shared_down_phase[num_cores](
+                    output,
+                    routed,
+                    sh_gate,
+                    sh_up,
+                    sh_scale,
+                    w_sh_down.unsafe_bitcast[Float16](),
+                    rows,
+                    hidden,
+                    shared_dim,
+                )
+            glm53_stamp(ST_QE_SHARED)
+
     comptime if split_ar:
         qwen4_exp_allreduce_begin[num_cores, stamp_base=ST_QE_AR, emu_b=True](
-            output, rows * hidden * 2, n_ranks, data, tcm, signals
+            output_all, rows_all * hidden * 2, n_ranks, data, tcm, signals
         )
     else:
         qwen4_exp_allreduce_phase[num_cores, stamp_base=ST_QE_AR, emu_b=True](
-            output, rows * hidden * 2, n_ranks, data, tcm, signals
+            output_all, rows_all * hidden * 2, n_ranks, data, tcm, signals
         )
 
     comptime if own_trace:
@@ -2367,15 +2414,18 @@ def check_moe_half[
 ) raises:
     """Raises unless the operands fit the launch: the row cap, the GEMV
     arm's bounds, the operand shapes and the collective's payload."""
-    if rows < 1 or rows > qwen4_exp_moe_max_rows[TOP_K]:
+    if rows < 1 or rows > QWEN4_EXP_MOE_MAX_ROWS:
         raise Error(
             name,
             ": ",
             rows,
             " rows; one launch takes 1 to ",
-            qwen4_exp_moe_max_rows[TOP_K],
+            QWEN4_EXP_MOE_MAX_ROWS,
         )
-    if not ffn_gemv_arm_applies(_LAYER_CORES, E, rows * TOP_K, hidden, moe_dim):
+    var pass_rows = min(rows, qwen4_exp_moe_max_rows[TOP_K])
+    if not ffn_gemv_arm_applies(
+        _LAYER_CORES, E, pass_rows * TOP_K, hidden, moe_dim
+    ):
         raise Error(name, ": the routed experts do not fit the GEMV arm")
     if hidden % _VEC_W != 0 or hidden % _COL_GROUP != 0:
         raise Error(name, ": hidden must be a multiple of ", _VEC_W)

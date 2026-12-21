@@ -34,6 +34,7 @@ modular_py_test(
             "test_per_row_block_step_cpu.py",
             "test_per_row_verify.py",
             "test_mixed_verify_state.py",
+            "test_mamba_checkpoint_ops.py",
         ],
     ),
     data = ["testdata/lightning_checkpoints.json"],
@@ -222,6 +223,35 @@ modular_py_test(
     ],
 )
 
+# The only test of the registered checkpoint ops' host side: the op-to-kernel
+# dispatch (serial or chunked scan by launch shape, the scan skipping decode
+# and verify launches) and the operand wiring of the plain and `_rows` ops.
+# The kernel tests call the kernels with their own `Checkpoints`, around all
+# of it, so a wrong dispatch or operand order passes them.
+modular_py_test(
+    name = "mamba_checkpoint_ops_test",
+    srcs = ["test_mamba_checkpoint_ops.py"],
+    gpu_constraints = ["//:has_gpu"] + select({
+        "//:mi355_gpu": [],
+        "//:nvidia_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    precompile_mefs = True,
+    tags = [
+        "gpu",
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/pipelines/architectures/nemotron_h_modulev3",
+        requirement("numpy"),
+        requirement("torch"),
+    ],
+)
+
 # The per-row DSpark block step stages at one, two and four CPU devices: the
 # flag-off signature and the score and verify-length fields the flag adds.
 modular_py_test(
@@ -267,6 +297,8 @@ modular_py_test(
         "//max/python/max/nn:core",
         "//max/python/max/nn/kv_cache",
         "//max/python/max/pipelines/architectures/nemotron_h_modulev3",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
         requirement("numpy"),
         requirement("torch"),
     ],

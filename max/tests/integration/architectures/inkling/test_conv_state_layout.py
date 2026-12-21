@@ -14,7 +14,10 @@
 
 from __future__ import annotations
 
+from max.graph import DeviceRef
+from max.nn.kv_cache import CheckpointWritten, RecurrentStateParams
 from max.pipelines.architectures.inkling.state_cache import (
+    CONV_CHECKPOINT_SLOTS,
     CONV_STATE_DTYPE,
     ConvSite,
     InklingConvStateLayout,
@@ -113,3 +116,31 @@ def test_a_uniform_model_still_splits_by_kind() -> None:
         f"conv/global/{site.name.lower()}" for site in ConvSite
     }
     assert all(r.num_layers == 3 for r in regions)
+
+
+def test_every_leaf_writes_its_checkpoints_at_any_token() -> None:
+    """The ring ops write a checkpoint at any token on every row they run,
+    a verify's included, so every leaf is written at granularity 1, with or
+    without MTP's longer ring."""
+    for ring_len in (_STATE_LEN, _STATE_LEN + 2):
+        layout = InklingConvStateLayout(
+            ring_len=ring_len,
+            layers=_layout().layers,
+            is_local=_IS_LOCAL,
+        )
+        regions = layout.regions()
+        assert all(
+            r.checkpoint == CheckpointWritten(granularity=1) for r in regions
+        )
+        # The cache takes them with the slots the engine asks for.
+        params = RecurrentStateParams(
+            regions=regions,
+            devices=[DeviceRef.GPU(0)],
+            checkpoint_slots=CONV_CHECKPOINT_SLOTS,
+        )
+        inputs = params.get_symbolic_inputs()[0]
+        assert inputs.checkpoint_tokens is not None
+        assert list(inputs.checkpoint_tokens.shape)[1] == CONV_CHECKPOINT_SLOTS
+        assert all(
+            leaf.checkpoint_row_ids is not None for leaf in inputs.leaves
+        )

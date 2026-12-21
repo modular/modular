@@ -42,9 +42,8 @@ use max_sys::{
     M_DriverCopyBufferToBuffer, M_DriverCopyBufferToHost, M_DriverCopyBufferToHostBatch,
     M_DriverCopyHostToBuffer, M_DriverDevice, M_DriverDeviceAllocatorHeadroom,
     M_DriverDeviceAllocatorMemoryInfo, M_DriverDeviceAllocatorRequestSizes,
-    M_DriverDeviceAllocatorStats, M_DriverDeviceApi, M_DriverDeviceArchitectureVersion,
-    M_DriverDeviceAttribute, M_DriverDeviceCanAccess, M_DriverDeviceCommitGranularity,
-    M_DriverDeviceContextHandle, M_DriverDeviceDestroy, M_DriverDeviceGetAttribute,
+    M_DriverDeviceAllocatorStats, M_DriverDeviceApi, M_DriverDeviceCanAccess,
+    M_DriverDeviceCommitGranularity, M_DriverDeviceContextHandle, M_DriverDeviceDestroy,
     M_DriverDeviceMaxSingleAllocationSize, M_DriverDevicePciBusId,
     M_DriverDeviceResetAllocatorPeaks, M_DriverDeviceStream, M_DriverDeviceSynchronize,
     M_DriverEnableAllPeerAccess, M_DriverEvent, M_DriverEventCreate, M_DriverEventDestroy,
@@ -116,23 +115,6 @@ pub fn accelerator_api(ordinal: usize) -> Option<String> {
         return None;
     }
     Device::accelerator(ordinal).ok()?.api()
-}
-
-/// Returns the architecture version and SM or compute unit count.
-///
-/// # Errors
-/// Returns an error when the driver cannot read the selected accelerator,
-/// or reports no architecture version for its API.
-pub fn accelerator_geometry(ordinal: usize) -> Result<((u32, u32), usize), String> {
-    let device = Device::accelerator(i64::try_from(ordinal).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    let version = device.architecture_version().map_err(|e| e.to_string())?;
-    let count = device.multiprocessor_count().map_err(|e| e.to_string())?;
-    let count = usize::try_from(count)
-        .ok()
-        .filter(|&n| n > 0)
-        .ok_or_else(|| format!("invalid multiprocessor count {count}"))?;
-    Ok((version, count))
 }
 
 /// An accelerator and the process-wide driver context MAX also uses for it.
@@ -251,36 +233,6 @@ impl Device {
             unsafe { M_DriverDeviceMaxSingleAllocationSize(self.0.as_ptr(), &raw mut max) };
         check("M_DriverDeviceMaxSingleAllocationSize", status)?;
         Ok(max)
-    }
-
-    fn architecture_version(&self) -> Result<(u32, u32), DriverError> {
-        let (mut major, mut minor) = (0, 0);
-        // SAFETY: the device is live and the driver accepts a null stepping pointer.
-        let status = unsafe {
-            M_DriverDeviceArchitectureVersion(
-                self.as_ptr(),
-                &raw mut major,
-                &raw mut minor,
-                ptr::null_mut(),
-            )
-        };
-        check("M_DriverDeviceArchitectureVersion", status)?;
-        Ok((major, minor))
-    }
-
-    /// Streaming multiprocessors (NVIDIA) or compute units (AMD).
-    pub fn multiprocessor_count(&self) -> Result<i64, DriverError> {
-        let mut count = 0;
-        // SAFETY: `self.0` is live and `count` is a valid out-pointer.
-        let status = unsafe {
-            M_DriverDeviceGetAttribute(
-                self.0.as_ptr(),
-                M_DriverDeviceAttribute::M_DRIVER_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT,
-                &raw mut count,
-            )
-        };
-        check("M_DriverDeviceGetAttribute", status)?;
-        Ok(count)
     }
 
     /// The API the device runs on, `"cuda"` or `"hip"`; `None` when the
@@ -1070,7 +1022,7 @@ impl DriverDevices {
 mod tests {
     use max_sys::{M_DRIVER_CAPI_VERSION_MAJOR, M_DRIVER_CAPI_VERSION_MINOR, M_DriverStatus};
 
-    use super::{DriverError, accelerator_geometry, check, check_version_raw, known};
+    use super::{DriverError, check, check_version_raw, known};
 
     const MAJOR: u32 = M_DRIVER_CAPI_VERSION_MAJOR;
     const MINOR: u32 = M_DRIVER_CAPI_VERSION_MINOR;
@@ -1088,12 +1040,6 @@ mod tests {
     #[test]
     fn check_maps_ok_to_ok() {
         assert!(check("x", M_DriverStatus::M_DRIVER_OK).is_ok());
-    }
-
-    #[test]
-    fn accelerator_geometry_refuses_an_ordinal_beyond_i64() {
-        let err = accelerator_geometry(usize::MAX).expect_err("out of range");
-        assert!(!err.is_empty());
     }
 
     #[test]

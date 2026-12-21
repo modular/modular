@@ -26,7 +26,8 @@ from max.engine import InferenceSession, Model
 from max.graph.weights import Weights, WeightsAdapter
 from max.nn.kv_cache import KVCacheInputs
 from max.nn.legacy.layer import Module
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import legacy_modes
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import TextContext
 from max.pipelines.lib import (
     CompilationTimer,
@@ -163,8 +164,8 @@ class LlamaModelBase(
         *,
         memory_plan: MemoryPlan,
         adapter: WeightsAdapter | None = None,
-        return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        logit_row_kind: LogitRows = LogitRows.LAST,
+        taps: tuple[TapSpec, ...] = (),
         max_batch_size: int = 1,
     ) -> None:
         """Initializes the pipeline model.
@@ -177,10 +178,13 @@ class LlamaModelBase(
             weights: The checkpoint's weights.
             memory_plan: The memory plan the model was sized against.
             adapter: Rewrites the checkpoint's weight names, when given.
-            return_logits: Which logits the graph returns.
-            return_hidden_states: Which hidden states the graph returns.
+            logit_row_kind: The rows of the hidden states the head projects.
+            taps: The hidden-state taps the graph returns.
             max_batch_size: The largest batch the graph handles.
         """
+        self.return_logits, self.return_hidden_states = legacy_modes(
+            logit_row_kind, taps
+        )
         super().__init__(
             pipeline_config,
             session,
@@ -188,8 +192,8 @@ class LlamaModelBase(
             kv_cache_config,
             weights,
             adapter=adapter,
-            return_logits=return_logits,
-            return_hidden_states=return_hidden_states,
+            logit_row_kind=logit_row_kind,
+            taps=taps,
             max_batch_size=max_batch_size,
             memory_plan=memory_plan,
         )
@@ -226,13 +230,16 @@ class LlamaModelBase(
         config = Llama3Config.initialize(
             context.pipeline_config, max_seq_len=context.max_seq_len
         )
+        return_logits, return_hidden_states = legacy_modes(
+            context.logit_row_kind, context.taps
+        )
         config.finalize(
             huggingface_config=context.huggingface_config,
             state_dict=state_dict,
             norm_method=cls.norm_method,
             attention_bias=cls.attention_bias,
-            return_logits=context.return_logits,
-            return_hidden_states=context.return_hidden_states,
+            return_logits=return_logits,
+            return_hidden_states=return_hidden_states,
         )
         if context.target_layer_ids:
             config.target_layer_ids = list(context.target_layer_ids)

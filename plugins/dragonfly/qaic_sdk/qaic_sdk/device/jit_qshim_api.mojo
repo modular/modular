@@ -64,9 +64,9 @@ struct QShimUdmaDescCommonAttrs(TrivialRegisterPassable):
 
 
 @fieldwise_init
-struct QShim2DUdmaDescAttrs[common_origin: MutOrigin = MutUntrackedOrigin](
-    TrivialRegisterPassable
-):
+struct QShim2DUdmaDescAttrs[
+    common_origin: MutOrigin = MutUnsafeUntrackedOrigin
+](TrivialRegisterPassable):
     """Mirrors `QShim2DUdmaDescAttrs`.
 
     Parameters:
@@ -84,9 +84,9 @@ struct QShim2DUdmaDescAttrs[common_origin: MutOrigin = MutUntrackedOrigin](
 
 
 @fieldwise_init
-struct AicJit2DUdmaDescParams[common_origin: MutOrigin = MutUntrackedOrigin](
-    TrivialRegisterPassable
-):
+struct AicJit2DUdmaDescParams[
+    common_origin: MutOrigin = MutUnsafeUntrackedOrigin
+](TrivialRegisterPassable):
     """Mirrors `AicJit2DUdmaDescParams`.
 
     Parameters:

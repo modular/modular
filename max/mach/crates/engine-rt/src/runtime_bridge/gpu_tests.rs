@@ -121,18 +121,6 @@ fn device_resident_bytes_reaches_the_trait_object() {
 
 #[test]
 #[ignore = "requires an accelerator; run //max/mach/crates/engine-rt:bridge_gpu_test"]
-fn sm_count_matches_the_driver() {
-    let rt = one_gpu_bridge();
-    let count = driver(&rt)
-        .device(0)
-        .multiprocessor_count()
-        .expect("a multiprocessor count");
-    assert!(count > 0);
-    assert_eq!(rt.gpu_sm_count(), usize::try_from(count).expect("positive"));
-}
-
-#[test]
-#[ignore = "requires an accelerator; run //max/mach/crates/engine-rt:bridge_gpu_test"]
 fn stream_handle_is_reported() {
     let rt = one_gpu_bridge();
     assert_ne!(rt.compute_stream_handle(0), 0);

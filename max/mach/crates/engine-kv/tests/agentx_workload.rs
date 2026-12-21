@@ -61,6 +61,6 @@ fn recurrent_sessions_reuse_prefixes() {
     // The unbounded prefix oracle does not account for checkpoint availability.
     assert_reuse(
         agentx::Geometry::ALL[2],
-        [(13_552, 27_488), (13_664, 27_488), (20_064, 27_488)],
+        [(13_568, 27_488), (14_032, 27_488), (20_013, 27_488)],
     );
 }

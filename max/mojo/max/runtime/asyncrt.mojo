@@ -50,7 +50,7 @@ def task_id_for_device(device_id: Int) -> Int:
     NUMA-inferred GPU-to-CPU core mapping, and round-robin fallback.
 
     Intended for use by affinity-aware task launchers such as
-    `_create_task` and `_launch_device_collective`. Pass -1 when no affinity
+    `Fork.start` and `_launch_device_collective`. Pass -1 when no affinity
     hint is needed.
 
     Args:

@@ -53,7 +53,6 @@ from max.nn.kv_cache import (
     RecurrentStateParams,
     RecurrentStateRegion,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import (
@@ -62,6 +61,8 @@ from max.pipelines.lib.config.model_config import (
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithStoredKVParams,
+    ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.utils import upper_bounded_default
 from max.pipelines.modeling.config_enums import (
@@ -149,6 +150,7 @@ class Lfm2VlConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         "bfloat16",
         "float32",
     }
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
 
     # MAX plumbing
     dtype: DType
@@ -192,10 +194,6 @@ class Lfm2VlConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     #: checkpoint), read by the batch processor to find the token rows
     #: the tower's output replaces.
     image_token_id: int = -1
-
-    # pipeline outputs
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
 
     def __post_init__(self) -> None:
         if self.head_dim is None:
@@ -545,19 +543,16 @@ class Lfm2VlConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         self,
         huggingface_config: AutoConfig,
         state_dict: dict[str, Any],
-        return_logits: ReturnLogits,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        outputs: ModelOutputConfig,
     ) -> None:
-        """Checks the tower's fixed choices, then stores the output modes.
+        """Checks the tower's fixed choices.
 
-        `vision_use_head=True` or a nonzero attention_dropout would need
+        `vision_use_head=true` or a nonzero attention_dropout would need
         paths this port does not implement; the shipped checkpoint ships
         `vision_use_head=false` and `attention_dropout 0.0`.
         """
-        del huggingface_config, state_dict
+        del huggingface_config, state_dict, outputs
         if self.vision is None:
-            self.return_logits = return_logits
-            self.return_hidden_states = return_hidden_states
             return
         if self.vision_use_head:
             raise ValueError(
@@ -575,5 +570,3 @@ class Lfm2VlConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
                 "implemented for the tower's MLP, got "
                 f"{self.vision_hidden_act!r}"
             )
-        self.return_logits = return_logits
-        self.return_hidden_states = return_hidden_states

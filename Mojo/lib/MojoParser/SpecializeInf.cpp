@@ -48,17 +48,17 @@ LogicalResult SpecializeInf::matchValueType(ASTType actualType, size_t argIdx,
     return success();
 
   ParamMatcher matcher(expr, *this, /*allowImplicitConversions=*/false);
-  ParamMatcher::FailableScope simpleEqualityFailableScope(matcher);
+  ParamMatcher::InvertibleScope simpleEqualityScope(matcher);
   if (succeeded(matcher.matchTypes(actualType, expectedType)))
     return success();
-  simpleEqualityFailableScope.revert();
+  simpleEqualityScope.revert();
 
   if (auto nonmaterializableTarget =
           actualType.getNonmaterializableTarget(getShared())) {
-    ParamMatcher::FailableScope failableScope(matcher);
+    ParamMatcher::InvertibleScope invertibleScope(matcher);
     if (succeeded(matcher.matchTypes(nonmaterializableTarget, expectedType)))
       return success();
-    failableScope.revert();
+    invertibleScope.revert();
   }
 
   return failure();
@@ -129,17 +129,17 @@ LogicalResult SpecializeInf::matchArgument(Type actualType,
 
     auto anyOrigin =
         AnyOriginAttr::get(expectedRef.getContext(), /*isMut=*/false);
-    ParamMatcher::FailableScope failableScope1(matcher);
+    ParamMatcher::InvertibleScope invertibleScope1(matcher);
     if (failed(
             matcher.matchSingleEltStruct(anyOrigin, expectedRef.getOrigin())))
-      failableScope1.revert();
+      invertibleScope1.revert();
 
     auto addrSpace =
         IntegerAttr::get(IndexType::get(expectedRef.getContext()), 0);
-    ParamMatcher::FailableScope failableScope2(matcher);
+    ParamMatcher::InvertibleScope invertibleScope2(matcher);
     if (failed(matcher.matchSingleEltStruct(addrSpace,
                                             expectedRef.getAddressSpace())))
-      failableScope2.revert();
+      invertibleScope2.revert();
     [[fallthrough]];
   }
   case ArgConvention::OwnedMem:

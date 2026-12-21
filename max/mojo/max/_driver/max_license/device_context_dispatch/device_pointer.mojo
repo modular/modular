@@ -184,7 +184,7 @@ struct DevicePointer[
 
     def _buffer_handle(
         ref self,
-    ) -> Optional[OpaquePointer[MutUntrackedOrigin]]:
+    ) -> Optional[OpaquePointer[MutUnsafeUntrackedOrigin]]:
         # Metal's argument encoder binds each buffer by its C++ handle. HAL
         # buffers have none.
         comptime guard not use_legacy_backend() else:

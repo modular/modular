@@ -43,6 +43,7 @@ from max.engine import CompileOnlyModel, InferenceSession, Model
 from max.graph import BufferType, DeviceRef, Dim, TensorType, TensorValue, Type
 from max.graph.weights import SafetensorWeights
 from max.nn import Module
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures import register_all_models
 from max.pipelines.architectures.dspine_modulev3 import (
     DSpineDraft,
@@ -56,10 +57,6 @@ from max.pipelines.architectures.qwen3_5_modulev3 import (
 from max.pipelines.lib import KVCacheConfig, PipelineConfig
 from max.pipelines.lib.interfaces.batch_processor import (
     BatchProcessorRuntime,
-)
-from max.pipelines.lib.interfaces.pipeline_model import (
-    ReturnHiddenStates,
-    ReturnLogits,
 )
 from max.pipelines.lib.memory_plan import MemoryPlan
 from max.pipelines.lib.module_registration import device_mesh
@@ -436,8 +433,8 @@ def test_load_model_builds_the_fused_pair(tmp_path: Path) -> None:
         footprint=0,
         planned_max_length=MAX_LENGTH,
     )
-    model.return_logits = ReturnLogits.VARIABLE
-    model.return_hidden_states = ReturnHiddenStates.SELECTED_LAYERS
+    model.logit_row_kind = LogitRows.VERIFY
+    model.taps = ()
     model.compiled_modules = {}
     model.weight_naming = {}
     model._weight_loads = []
@@ -450,11 +447,10 @@ def test_load_model_builds_the_fused_pair(tmp_path: Path) -> None:
         BatchProcessorRuntime(
             pipeline_config=config,
             devices=[device],
-            return_logits=ReturnLogits.VARIABLE,
+            logit_row_kind=LogitRows.VERIFY,
             max_batch_size=1,
             max_seq_len=MAX_LENGTH,
             max_batch_input_tokens=MAX_LENGTH,
-            return_hidden_states=ReturnHiddenStates.SELECTED_LAYERS,
         ),
     )
     fused = model.load_model(session)

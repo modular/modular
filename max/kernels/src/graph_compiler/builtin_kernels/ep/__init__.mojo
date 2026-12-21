@@ -286,13 +286,15 @@ struct Struct_ep_init:
         ]().to_device_buffer(gpu_ctx)
         gpu_ctx.enqueue_memset(atomic_counters_1_buf, Int32(0))
 
-        var dispatch_send_p: MutPointer[UInt8, MutUntrackedOrigin]
-        var dispatch_recv_p: MutPointer[UInt8, MutUntrackedOrigin]
-        var dispatch_recv_count_p: MutPointer[UInt64, MutUntrackedOrigin]
+        var dispatch_send_p: MutPointer[UInt8, MutUnsafeUntrackedOrigin]
+        var dispatch_recv_p: MutPointer[UInt8, MutUnsafeUntrackedOrigin]
+        var dispatch_recv_count_p: MutPointer[UInt64, MutUnsafeUntrackedOrigin]
 
-        var combine_send_p: Optional[MutPointer[UInt8, MutUntrackedOrigin]]
-        var combine_recv_p: MutPointer[UInt8, MutUntrackedOrigin]
-        var combine_recv_count_p: MutPointer[UInt64, MutUntrackedOrigin]
+        var combine_send_p: Optional[
+            MutPointer[UInt8, MutUnsafeUntrackedOrigin]
+        ]
+        var combine_recv_p: MutPointer[UInt8, MutUnsafeUntrackedOrigin]
+        var combine_recv_count_p: MutPointer[UInt64, MutUnsafeUntrackedOrigin]
 
         comptime if n_nodes > 1:
             # Initialize the SHMEM library for this GPU
@@ -757,14 +759,14 @@ struct Struct_ep_dispatch_async_mxfp4:
 @inline(.always)
 def _mut_pointer_tile(
     tile: TileTensor[mut=True, address_space=.generic, ...],
-) -> TileTensor[tile.dtype, tile.LayoutType, MutUntrackedOrigin]:
+) -> TileTensor[tile.dtype, tile.LayoutType, MutUnsafeUntrackedOrigin]:
     """Rebuilds `tile` as a mutable view over its pointer.
 
     The EP token formats hold pointer-backed tiles, so a projected argument
     with another storage policy aborts here at run time.
     """
-    return TileTensor[tile.dtype, tile.LayoutType, MutUntrackedOrigin](
-        ptr=tile.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+    return TileTensor[tile.dtype, tile.LayoutType, MutUnsafeUntrackedOrigin](
+        ptr=tile.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         layout=tile.layout,
     )
 
@@ -781,12 +783,12 @@ def _expert_load_tally(
     comptime assert type_of(expert_load).rank == 2
     comptime assert type_of(layer_idx).rank == 1
     return ExpertLoadTally(
-        MutPointer[UInt64, MutUntrackedOrigin](
+        MutPointer[UInt64, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(
                 expert_load.to_tile_tensor[.uint64]().unsafe_ptr()
             )
         ),
-        ImmPointer[Int32, ImmUntrackedOrigin](
+        ImmPointer[Int32, ImmUnsafeUntrackedOrigin](
             unsafe_from_address=Int(
                 layer_idx.to_tile_tensor[.int32]().unsafe_ptr()
             )

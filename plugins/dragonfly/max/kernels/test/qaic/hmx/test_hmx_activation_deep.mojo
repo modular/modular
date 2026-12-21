@@ -48,7 +48,7 @@ from qaic_max.target import hmx_mask, is_hmx, npu_thread_idx
 
 
 def _activation_deep_weight_normal_kernel(
-    result: MutPointer[Float32, MutUntrackedOrigin]
+    result: MutPointer[Float32, MutUnsafeUntrackedOrigin]
 ):
     """Applies a regular X filter across two input-channel croutons.
 
@@ -159,7 +159,7 @@ def _activation_deep_weight_normal_kernel(
 
 
 def _activation_deep_weight_deep_kernel(
-    result: MutPointer[Float32, MutUntrackedOrigin]
+    result: MutPointer[Float32, MutUnsafeUntrackedOrigin]
 ):
     """Produces two output groups from two input-channel croutons.
 

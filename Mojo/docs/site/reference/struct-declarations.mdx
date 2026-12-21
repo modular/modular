@@ -503,6 +503,60 @@ methods and general-purpose helpers.
 operators, built-in functions, and lifecycle events: `__init__()`,
 `__add__()`, `__str__()`, and so on.
 
+### Callable structs
+
+You can call instances of a struct that defines a `__call__()` method
+like you'd call functions.
+
+The following example defines a `Polynomial` struct that represents a
+single-variable polynomial of any degree. By initializing an instance with
+its coefficients, you can then call it to evaluate the polynomial at a given
+value:
+
+```mojo
+struct Polynomial:
+    var coefficients: List[Float64]  # Lowest power first
+
+    def __init__(out self, var coefficients: List[Float64]):
+        self.coefficients = coefficients^
+
+    def __call__(self, x: Float64) -> Float64:
+        var result = 0.0
+        for coefficient in reversed(self.coefficients):
+            result = result * x + coefficient
+        return result
+
+def main():
+    var p = Polynomial([1.0, 0.0, 2.0])  # 1 + 2x²
+    print(p(3.0))  # 19.0
+    print(p(0.5))  # 1.5
+```
+
+The `__call__()` method uses both its argument and the coefficients
+stored in the instance to evaluate the polynomial.
+
+Adding a `def` conformance to `Polynomial` allows it to be passed to
+generic functions expecting a callable value. You can declare
+the matching function type in the struct's conformance list as you
+see in the following:
+
+```mojo
+struct Polynomial(def(Float64) -> Float64):
+    ...same as before...
+
+def compute_n(f: Some[def(Float64) -> Float64], n: Int) -> List[Float64]:
+    return [f(Float64(index)) for index in range(n)]
+```
+
+The `compute_n()` function accepts a `Polynomial` instance just as it
+accepts a freestanding function with the same function type:
+
+```mojo
+def main():
+    var p = Polynomial([1.0, 0.0, 2.0])  # 1 + 2x²
+    print(compute_n(p, 5)) # [1.0, 3.0, 9.0, 19.0, 33.0]
+```
+
 ## Instance creation with initializers
 
 `__init__()` uses the `out self` convention to produce the newly initialized

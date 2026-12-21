@@ -568,7 +568,7 @@ LogicalResult BufferBulkSliceOp::emitMojo(MOGG::EmitMojoState &state) {
   MojoValue baseArg = state.getMojoValueFor(getBaseBuffer());
   MojoValue deviceCtxVar = state.getMojoValueFor(getDeviceContext());
 
-  // Returns Array[MutByteBuffer, N].
+  // Returns Array[OwnedByteBuffer, N].
   MojoValue result = state.file->var(
       function({baseArg, offsetsArray, sizesArray, deviceCtxVar}));
 

@@ -40,6 +40,7 @@ from test_common.endpoint_behavior.profiles import (
     lacks_reason,
     load_profile,
     parameter_problem,
+    profile_files,
 )
 
 NAME = "example-model-8xb200"
@@ -367,6 +368,20 @@ def test_unknown_profile_name_lists_the_known_ones(tmp_path: Path) -> None:
 def test_directories_without_a_profile_are_named(tmp_path: Path) -> None:
     with pytest.raises(ProfileError, match=r"hold no profile: .*missing"):
         find_profile(NAME, [tmp_path / "missing"])
+
+
+def test_every_profile_file_of_the_directories_is_listed(
+    tmp_path: Path,
+) -> None:
+    first = write(tmp_path / "profiles", EXAMPLE)
+    second = write(tmp_path / "internal", EXAMPLE, name="another-model")
+    (tmp_path / "profiles" / "notes.txt").write_text("not a profile")
+
+    paths = profile_files(
+        [tmp_path / "profiles", tmp_path / "internal", tmp_path / "missing"]
+    )
+
+    assert paths == [second, first]
 
 
 def test_profile_with_two_files_is_rejected(tmp_path: Path) -> None:

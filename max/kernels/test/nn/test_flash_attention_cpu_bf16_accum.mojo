@@ -43,10 +43,10 @@ def run_attention[
         dtype,
         kv_params,
         context_len,
-        MutUntrackedOrigin,
-        ImmUntrackedOrigin,
-        ImmUntrackedOrigin,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
     ]
     comptime BlocksLayout = Collection.blocks_tt_layout
 
@@ -101,7 +101,7 @@ def run_attention[
     )
 
     var kv_collection = PagedKVCacheCollection[
-        dtype, kv_params, context_len, scales_origin=MutUntrackedOrigin
+        dtype, kv_params, context_len, scales_origin=MutUnsafeUntrackedOrigin
     ](
         kv_block,
         cache_lengths.as_imm(),

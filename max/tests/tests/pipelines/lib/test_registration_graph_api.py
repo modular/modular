@@ -47,7 +47,7 @@ from max.nn.legacy.graph_groups import (
     TPSignals,
 )
 from max.nn.legacy.layer import Module
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.context import TextContext
 from max.pipelines.lib import GraphRole, SupportedArchitecture, TextTokenizer
 from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
@@ -127,6 +127,7 @@ def _toy_logits(
     scale: Scale, inputs: DecoderInputs[TensorValue]
 ) -> TensorValue:
     """Weighs each input differently, so a misplaced input changes it."""
+    assert inputs.return_n_logits is not None
     logits = (
         scale(inputs.tokens)
         + inputs.input_row_offsets * 10
@@ -335,7 +336,7 @@ def _batch_processor(
         BatchProcessorRuntime(
             pipeline_config=pipeline_config,
             devices=[CPU(), CPU()],
-            return_logits=ReturnLogits.LAST_TOKEN,
+            logit_row_kind=LogitRows.LAST,
             max_batch_size=4,
             max_seq_len=16,
             max_batch_input_tokens=16,
@@ -555,8 +556,8 @@ def _deployment_model(config: ToyConfig, *, ep_size: int) -> Any:
         ),
     )
     model.arch_config = config
-    model.return_logits = ReturnLogits.LAST_TOKEN
-    model.return_hidden_states = ReturnHiddenStates.NONE
+    model.logit_row_kind = LogitRows.LAST
+    model.taps = ()
     model.memory_plan = SimpleNamespace(planned_max_batch_total_tokens=32)
     model.devices = [CPU(), CPU()]
     model.device_refs = [CPU_REF, CPU_REF]

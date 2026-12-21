@@ -64,11 +64,11 @@ comptime DET_RUNS = 8
 
 
 def block_scaled_matmul_fp8_ref(
-    a_ptr: ImmPointer[UInt8, ImmUntrackedOrigin],
-    b_ptr: ImmPointer[UInt8, ImmUntrackedOrigin],
-    a_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmUntrackedOrigin],
-    b_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmUntrackedOrigin],
-    c_ptr: MutPointer[Float32, MutUntrackedOrigin],
+    a_ptr: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+    b_ptr: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+    a_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmUnsafeUntrackedOrigin],
+    b_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmUnsafeUntrackedOrigin],
+    c_ptr: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     M_arg: Int32,
     N_arg: Int32,
     K_arg: Int32,

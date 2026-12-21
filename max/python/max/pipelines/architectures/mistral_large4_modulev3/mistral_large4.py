@@ -48,15 +48,19 @@ from max.nn.kv_cache import (
     KVCacheInputsPerDevice,
     KVCacheParamInterface,
 )
-from max.nn.legacy.transformer import ReturnHiddenStates, ReturnLogits
 from max.nn.norm import RMSNorm
 from max.nn.sequential import ModuleList
-from max.pipelines.lib import ModuleV3Outputs
-from max.pipelines.lib.data_parallel import gather_last_tokens
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    gather_vocabulary,
+    unified_tail,
+)
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
-from max.pipelines.speculative.driver import gather_variable_rows
 from max.tensor import Tensor
-from max.tensor.sharding import DeviceMapping, DeviceMesh, Replicated, Unknown
+from max.tensor.sharding import DeviceMapping, Replicated, Unknown
 
 from .config import (
     INDEXER_GROUP,
@@ -181,23 +185,6 @@ def _row_positions(
 _row_positions_op = F.functional(_row_positions)
 
 
-def concat_taps(taps: Mapping[int, Tensor], order: Sequence[int]) -> Tensor:
-    """Concatenates the captured taps in the drafter's declared column order.
-
-    The order is the checkpoint's tap list, not the order the layer loop
-    happened to produce them in: the drafter's projection columns are
-    order-dependent, and its checkpoint treats the list as authoritative.
-
-    Args:
-        taps: Each captured layer's post-layer residual stream.
-        order: The layer ids, in declaration order.
-
-    Returns:
-        ``[tokens, len(order) * hidden]``, one tap after another.
-    """
-    return F.concat([taps[layer] for layer in order], axis=-1)
-
-
 def row_positions(
     tokens: Tensor, input_row_offsets: Tensor, cache_lengths: Tensor
 ) -> Tensor:
@@ -211,19 +198,6 @@ def row_positions(
     return _row_positions_op(tokens, input_row_offsets, cache_lengths)
 
 
-def project_to_logits(
-    h: Tensor,
-    norm: Callable[[Tensor], Tensor],
-    lm_head: Callable[[Tensor], Tensor],
-    mesh: DeviceMesh | None,
-) -> Tensor:
-    """Returns the float32 logits of ``h`` on the first device of ``mesh``."""
-    logits = lm_head(norm(h))
-    if mesh is not None:
-        logits = logits.to(mesh.devices[0])
-    return logits.cast(DType.float32)
-
-
 class MistralLarge4TextModel(
     Module[
         [
@@ -231,7 +205,7 @@ class MistralLarge4TextModel(
             PagedCacheValues,
             PagedCacheValues | None,
             PagedCacheValues,
-            Tensor,
+            LogitRowsArg,
             Tensor,
             Tensor,
             Tensor | None,
@@ -240,7 +214,7 @@ class MistralLarge4TextModel(
             Tensor | None,
             Tensor | None,
         ],
-        tuple[Tensor, ...],
+        TailOutputs,
     ]
 ):
     """The Mistral Large 4 language model."""
@@ -358,9 +332,7 @@ class MistralLarge4TextModel(
 
         self.layers = ModuleList[MistralLarge4TransformerBlock](layers)
         self.mesh = config.mesh
-        self.emit_last_token_logits = True
-        self.return_logits = ReturnLogits.LAST_TOKEN
-        self.return_hidden_states = ReturnHiddenStates.NONE
+        self.taps = tuple(config.taps)
         self.target_layer_ids = tuple(config.target_layer_ids)
 
     def _block_name(self, layer: MistralLarge4TransformerBlock) -> str:
@@ -378,7 +350,7 @@ class MistralLarge4TextModel(
         kv_collection: PagedCacheValues,
         nope_kv_collection: PagedCacheValues | None,
         indexer_kv_collection: PagedCacheValues,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         batch_context_length: Tensor,
         data_parallel_splits: Tensor | None = None,
@@ -386,11 +358,12 @@ class MistralLarge4TextModel(
         ep: EPBuffers | None = None,
         image_embeddings: Tensor | None = None,
         image_token_indices: Tensor | None = None,
-    ) -> tuple[Tensor, ...]:
+    ) -> TailOutputs:
         """Runs the embedding and the decoder stack over the tokens."""
         del data_parallel_splits, input_row_offsets_i64
         tokens, input_row_offsets = self._place(tokens, input_row_offsets)
-        h, taps = self._stack(
+        recorder = TapRecorder(self.taps)
+        h = self._stack(
             tokens,
             kv_collection,
             nope_kv_collection,
@@ -400,21 +373,9 @@ class MistralLarge4TextModel(
             ep,
             image_embeddings,
             image_token_indices,
+            recorder=recorder,
         )
-        # Read the output modes at build time, not construction: a caller may
-        # ask this graph for a mode it does not build.
-        self._check_output_modes()
-        outputs: list[Tensor] = []
-        if self.emit_last_token_logits:
-            last_token_h = gather_last_tokens(h, input_row_offsets)
-            outputs.append(self._project(last_token_h))
-        if self.return_logits is ReturnLogits.VARIABLE:
-            outputs.extend(
-                self._variable_logits(h, input_row_offsets, return_n_logits)
-            )
-        if self.return_hidden_states is ReturnHiddenStates.SELECTED_LAYERS:
-            outputs.append(self._taps(taps))
-        return tuple(outputs)
+        return self._tail(h, recorder, logit_rows, input_row_offsets)
 
     def verify(
         self,
@@ -422,10 +383,10 @@ class MistralLarge4TextModel(
         kv_collection: PagedCacheValues,
         nope_kv_collection: PagedCacheValues | None,
         indexer_kv_collection: PagedCacheValues,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         ep: EPBuffers | None = None,
-    ) -> tuple[Tensor, Tensor, Tensor]:
+    ) -> TailOutputs:
         """Runs the target over the merged verify rows and returns its taps.
 
         A speculative verify scores every row the block acceptance compares,
@@ -439,31 +400,26 @@ class MistralLarge4TextModel(
             kv_collection: The rope layers' latent cache.
             nope_kv_collection: The NoPE layers' latent cache.
             indexer_kv_collection: The indexer's key cache.
-            return_n_logits: How many trailing rows of each request score.
+            logit_rows: The rows of the batch's hidden states to project.
             input_row_offsets: ``[batch + 1]`` merged ragged offsets.
             ep: The exchange's buffers, when EP is on.
 
         Returns:
-            The ``[rows, vocab]`` float32 variable logits, their row offsets,
-            and the captured taps concatenated in the drafter's column order.
+            The ``[rows, vocab]`` float32 variable logits and the captured
+            taps concatenated in the drafter's column order.
 
         Raises:
             ValueError: If the graph was not built to capture the drafter's
                 taps, or declares no tap layer at all.
         """
-        if self.return_hidden_states is not ReturnHiddenStates.SELECTED_LAYERS:
-            raise ValueError(
-                "a Mistral Large 4 verify returns the drafter's taps, so it"
-                " needs return_hidden_states=SELECTED_LAYERS; got"
-                f" {self.return_hidden_states.value}"
-            )
-        if not self.target_layer_ids:
+        if not self.taps or not self.target_layer_ids:
             raise ValueError(
                 "a Mistral Large 4 verify returns the drafter's taps, and this"
                 " graph declares none"
             )
         tokens, input_row_offsets = self._place(tokens, input_row_offsets)
-        h, taps = self._stack(
+        recorder = TapRecorder(self.taps)
+        h = self._stack(
             tokens,
             kv_collection,
             nope_kv_collection,
@@ -471,11 +427,31 @@ class MistralLarge4TextModel(
             input_row_offsets,
             None,
             ep,
+            recorder=recorder,
         )
-        logits, offsets = self._variable_logits(
-            h, input_row_offsets, return_n_logits
+        return self._tail(h, recorder, logit_rows, input_row_offsets)
+
+    def _tail(
+        self,
+        h: Tensor,
+        recorder: TapRecorder,
+        logit_rows: LogitRowsArg,
+        input_row_offsets: Tensor,
+    ) -> TailOutputs:
+        # ``_project`` norms its rows itself; the taps norm with ``self.norm``.
+        head = LogitsHead(
+            norm=None,
+            project=self._project,
+            tap_norm=self.norm,
+            convert=self._convert,
         )
-        return logits, offsets, self._taps(taps)
+        return unified_tail(
+            h,
+            logit_rows,
+            recorder,
+            head,
+            input_row_offsets=input_row_offsets,
+        )
 
     def _place(
         self, tokens: Tensor, input_row_offsets: Tensor
@@ -496,6 +472,8 @@ class MistralLarge4TextModel(
         """
         if self.mesh is None:
             return tokens, input_row_offsets
+        if input_row_offsets.is_distributed:
+            return F.distributed_broadcast(tokens, self.mesh), input_row_offsets
         if self.mesh.num_devices > 1:
             return (
                 F.distributed_broadcast(tokens, self.mesh),
@@ -514,7 +492,9 @@ class MistralLarge4TextModel(
         ep: EPBuffers | None,
         image_embeddings: Tensor | None = None,
         image_token_indices: Tensor | None = None,
-    ) -> tuple[Tensor, dict[int, Tensor]]:
+        *,
+        recorder: TapRecorder,
+    ) -> Tensor:
         """Runs the embedding and the decoder stack.
 
         Args:
@@ -537,8 +517,10 @@ class MistralLarge4TextModel(
                 with no image this step (empty embeddings and indices) is a
                 no-op.
 
+            recorder: Records the post-layer stream of each tapped layer.
+
         Returns:
-            The final hidden stream, and each captured tap by layer id.
+            The final hidden stream.
         """
         h = self.tok_embeddings(tokens)
         if image_embeddings is not None:
@@ -579,16 +561,6 @@ class MistralLarge4TextModel(
             ].self_attn.create_mla_prefill_metadata(
                 input_row_offsets, batch_context_length
             )
-        # The taps an in-checkpoint drafter reads: the post-layer residual
-        # stream of each named layer, in the checkpoint's declared order.
-        # Capturing reads the stream and changes nothing about it, so the
-        # logits below are the ones this graph would otherwise produce.
-        capture = (
-            set(self.target_layer_ids)
-            if self.return_hidden_states is ReturnHiddenStates.SELECTED_LAYERS
-            else set()
-        )
-        taps: dict[int, Tensor] = {}
         topk_indices: Tensor | None = None
         carried: dict[int, tuple[Tensor, Tensor]] = {}
         # Each layer's SSMax takes the same per-row log, so compute it once.
@@ -646,130 +618,35 @@ class MistralLarge4TextModel(
                 # the latent of the layer ``kv_source_layers`` names, whatever
                 # else sits between them in the schedule.
                 carried[idx] = carried_kv
-            if idx in capture:
-                taps[idx] = h
-
-        # A tap list that names no layer of this graph would otherwise return
-        # a shorter output tuple than the caller reads, shifting every later
-        # output by one.
-        missing = capture - set(taps)
-        if missing:
-            raise ValueError(
-                f"the taps {sorted(missing)} name no layer of this graph's"
-                f" {len(self.layers)} layers"
-            )
-        return h, taps
-
-    def _taps(self, taps: dict[int, Tensor]) -> Tensor:
-        """Returns the captured layers' residuals, concatenated in tap order.
-
-        Args:
-            taps: Each captured layer's post-layer residual stream.
-
-        Returns:
-            ``[tokens, n_taps * hidden]``, one tap after another, in the
-            checkpoint's declared order (see :func:`concat_taps`).
-        """
-        return concat_taps(taps, self.target_layer_ids)
-
-    def _check_output_modes(self) -> None:
-        """Rejects output modes this graph does not build.
-
-        The graph emits every position's logits or the last token's, and no
-        hidden states. Asking for anything else is a caller error, not a mode
-        the graph may silently ignore.
-
-        Raises:
-            NotImplementedError: If the requested logits or hidden-state mode
-                is not built, or a per-replica mode is asked of data
-                parallelism.
-            ValueError: If the last-token logits are skipped without asking
-                for variable logits.
-        """
-        supported_logits = (ReturnLogits.LAST_TOKEN, ReturnLogits.VARIABLE)
-        supported_hidden: tuple[ReturnHiddenStates, ...] = (
-            ReturnHiddenStates.NONE,
-        )
-        if self.target_layer_ids:
-            # The only hidden states this graph captures are the drafter's
-            # taps, so asking for them without a tap list stays an error.
-            supported_hidden = (
-                ReturnHiddenStates.NONE,
-                ReturnHiddenStates.SELECTED_LAYERS,
-            )
-        if (
-            self.return_logits not in supported_logits
-            or self.return_hidden_states not in supported_hidden
-        ):
-            raise NotImplementedError(
-                f"return_logits={self.return_logits} with"
-                f" return_hidden_states={self.return_hidden_states} is not"
-                " implemented on ModuleV3."
-            )
-        if (
-            self.return_logits is ReturnLogits.VARIABLE
-            and self.config.data_parallel_degree > 1
-        ):
-            # Each replica holds only its own rows; the graph-API model
-            # allgathers them, which is not built here yet.
-            raise NotImplementedError(
-                "VARIABLE logits require data_parallel_degree=1 on ModuleV3."
-            )
-        if not self.emit_last_token_logits and (
-            self.return_logits is not ReturnLogits.VARIABLE
-        ):
-            raise ValueError(
-                "Skipping the last-token logits requires VARIABLE logits."
-            )
+            # The taps an in-checkpoint drafter reads: the post-layer
+            # residual stream, which recording leaves unchanged.
+            recorder(idx, h)
+        return h
 
     def _project(self, h: Tensor) -> Tensor:
-        """Returns the soft-capped float32 logits of ``h``."""
-        # A row-invariant LM head runs the same kernel at every row count,
-        # so a decode step's logits match the DSpark verify's bit for bit.
-        logits = project_to_logits(
-            h,
-            self.norm,
-            (
-                (lambda rows: row_invariant_matmul(rows, self.lm_head.weight))
-                if self.row_invariant_decode
-                else self.lm_head
-            ),
-            self.mesh,
-        )
+        """Returns the logits of ``h``, the vocabulary gathered.
+
+        A row-invariant LM head runs the same kernel at every row count,
+        so a decode step's logits match the DSpark verify's bit for bit.
+        """
+        rows = self.norm(h)
+        if self.row_invariant_decode:
+            return gather_vocabulary(
+                row_invariant_matmul(rows, self.lm_head.weight)
+            )
+        return gather_vocabulary(self.lm_head(rows))
+
+    def _convert(self, logits: Tensor) -> Tensor:
+        """Returns the soft-capped float32 logits of the selected ``logits``."""
+        logits = logits.cast(DType.float32)
         # `final_logit_softcapping` is 30, applied once, on the LM head only.
         cap = self.config.final_logit_softcapping
         if cap:
             logits = F.tanh(logits * (1.0 / cap)) * cap
         return logits
 
-    def _variable_logits(
-        self, h: Tensor, input_row_offsets: Tensor, return_n_logits: Tensor
-    ) -> tuple[Tensor, Tensor]:
-        """Returns the last ``return_n_logits`` rows' logits and their offsets."""
-        assert self.mesh is not None
-        variable_h, offsets = gather_variable_rows(
-            h, input_row_offsets, return_n_logits, self.mesh
-        )
-        return self._project(variable_h), offsets
 
-    def module_outputs(self, outputs: tuple[Tensor, ...]) -> ModuleV3Outputs:
-        """Names the outputs of :meth:`forward` for the pipeline model."""
-        rest = iter(outputs)
-        next_token_logits = next(rest)
-        logits = logit_offsets = hidden_states = None
-        if self.return_logits is ReturnLogits.VARIABLE:
-            logits, logit_offsets = next(rest), next(rest)
-        if self.return_hidden_states is ReturnHiddenStates.SELECTED_LAYERS:
-            hidden_states = next(rest)
-        return ModuleV3Outputs(
-            next_token_logits=next_token_logits,
-            logits=logits,
-            logit_offsets=logit_offsets,
-            hidden_states=hidden_states,
-        )
-
-
-class MistralLarge4(Module[..., ModuleV3Outputs]):
+class MistralLarge4(Module[..., TailOutputs]):
     """The language model, over the step's batch, KV cache and EP buffers."""
 
     def __init__(
@@ -796,20 +673,20 @@ class MistralLarge4(Module[..., ModuleV3Outputs]):
     def forward(
         self,
         tokens: Tensor,
-        return_n_logits: Tensor,
         input_row_offsets: Tensor,
+        logit_rows: LogitRowsArg,
         batch_context_length: Tensor,
         kv_tree: Mapping[str, object],
         ep: EPBuffers | None = None,
         image_embeddings: Tensor | None = None,
         image_token_indices: Tensor | None = None,
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         """Runs the language model over one step's batch.
 
         Args:
             tokens: The step's ragged tokens, on the first device.
-            return_n_logits: How many trailing rows of each request score.
             input_row_offsets: ``[batch + 1]`` ragged offsets.
+            logit_rows: The rows of the batch's hidden states to project.
             batch_context_length: The host page-aligned context length the
                 dense prefill plan stages.
             kv_tree: The KV cache's leaves, keyed by cache group as the KV
@@ -820,9 +697,6 @@ class MistralLarge4(Module[..., ModuleV3Outputs]):
                 graph.
             image_token_indices: The prompt rows the embeddings land in,
                 replicated like them.
-
-        Returns:
-            The outputs the language model's output modes name.
         """
         mesh = self.config.mesh
         assert mesh is not None
@@ -843,12 +717,12 @@ class MistralLarge4(Module[..., ModuleV3Outputs]):
         nope_kv_collection = (
             collection(NOPE_MLA_GROUP) if NOPE_MLA_GROUP in kv_tree else None
         )
-        outputs = self.language_model(
+        return self.language_model(
             tokens,
             collection(ROPE_MLA_GROUP),
             nope_kv_collection,
             collection(INDEXER_GROUP),
-            return_n_logits,
+            logit_rows,
             input_row_offsets,
             batch_context_length,
             None,
@@ -857,18 +731,17 @@ class MistralLarge4(Module[..., ModuleV3Outputs]):
             image_embeddings,
             image_token_indices,
         )
-        return self.language_model.module_outputs(outputs)
 
     def verify(
         self,
         tokens: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         kv_by_group: Mapping[
             str, Sequence[KVCacheInputsPerDevice[Tensor, Tensor]]
         ],
         ep: EPBuffers | None = None,
-    ) -> tuple[Tensor, Tensor, Tensor]:
+    ) -> TailOutputs:
         """Runs the speculative verify over the merged rows.
 
         The fused graph's caches arrive named rather than as a flattened tree:
@@ -880,15 +753,15 @@ class MistralLarge4(Module[..., ModuleV3Outputs]):
 
         Args:
             tokens: ``[merged_seq_len]`` the step's merged tokens.
-            return_n_logits: How many trailing rows of each request score.
+            logit_rows: The rows of the batch's hidden states to project.
             input_row_offsets: ``[batch + 1]`` merged ragged offsets.
             kv_by_group: Each cache leaf the target reads, keyed by its name in
                 the tree, one entry per device.
             ep: The exchange's buffers, when EP is on.
 
         Returns:
-            The ``[rows, vocab]`` float32 variable logits, their row offsets,
-            and the drafter's taps in the checkpoint's column order.
+            The ``[rows, vocab]`` float32 variable logits and the drafter's
+            taps in the checkpoint's column order.
 
         Raises:
             ValueError: If a leaf the target reads is missing.
@@ -927,7 +800,7 @@ class MistralLarge4(Module[..., ModuleV3Outputs]):
             collection(ROPE_MLA_GROUP),
             nope_kv_collection,
             collection(INDEXER_GROUP),
-            return_n_logits,
+            logit_rows,
             input_row_offsets,
             ep,
         )

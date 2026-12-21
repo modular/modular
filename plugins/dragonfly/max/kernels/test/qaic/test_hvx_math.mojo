@@ -338,9 +338,9 @@ def test_silu_special_values() raises:
 def exp_per_register_kernel[
     dtype: DType, width: Int
 ](
-    input: Pointer[Scalar[dtype], MutUntrackedOrigin],
-    std_out: Pointer[Scalar[dtype], MutUntrackedOrigin],
-    hvx_out: Pointer[Scalar[dtype], MutUntrackedOrigin],
+    input: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    std_out: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    hvx_out: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
 ) where dtype.is_floating_point():
     """`std.math.exp` on two HVX registers, and `hvx_math.exp` on each."""
     comptime half = width // 2
@@ -375,9 +375,9 @@ def _exp_per_register[
     ctx.enqueue_function(
         NPUExecutionConfiguration(num_threads=1),
         func,
-        in_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        std_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        hvx_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        in_dev.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        std_dev.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        hvx_dev.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
     )
     ctx.enqueue_copy(std_host, std_dev)
     ctx.enqueue_copy(hvx_host, hvx_dev)

@@ -1231,8 +1231,9 @@ struct VariadicList[
     """Alias for `T`."""
 
     comptime _EltPointerType = Pointer[Self.T, Self.origin]
-    # FIXME: This should be the origin of the container, not UntrackedOrigin.
-    var _value: Span[Self._EltPointerType, ImmUntrackedOrigin]
+    # FIXME: This should be the origin of the container, not
+    # UnsafeUntrackedOrigin.
+    var _value: Span[Self._EltPointerType, ImmUnsafeUntrackedOrigin]
 
     # ===-------------------------------------------------------------------===#
     # Life cycle methods
@@ -1264,7 +1265,7 @@ struct VariadicList[
         var array_up = Pointer(to=Pointer(_mlir_value=value)[])
         var elt_ptr = array_up.unsafe_bitcast[
             Self._EltPointerType
-        ]().unsafe_origin_cast[ImmUntrackedOrigin]()
+        ]().unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         self._value = Span(unsafe_ptr=elt_ptr, length=Int(mlir_value=size))
 
     # The destructor for this type is trivial if not an "owned" list.

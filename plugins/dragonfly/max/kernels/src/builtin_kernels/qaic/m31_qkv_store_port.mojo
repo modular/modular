@@ -468,11 +468,13 @@ def _port_run[
 
     # The ring's counter lines: a zeroed kernel global.
     comptime Line = SIMD[DType.uint32, LINE_WORDS]
-    var lines: Pointer[Line, MutUntrackedOrigin] = {
+    var lines: Pointer[Line, MutUnsafeUntrackedOrigin] = {
         kgen_pointer = __mlir_op.`pop.global_alloc`[
             name=_get_kgen_string["m31_qkv_store_port_sync"](),
             count=SYNC_LINES.__mlir_index__(),
-            _type=Pointer[Line, MutUntrackedOrigin]._mlir_kgen_pointer_type,
+            _type=Pointer[
+                Line, MutUnsafeUntrackedOrigin
+            ]._mlir_kgen_pointer_type,
             alignment=Int(128).__mlir_index__(),
         ]()
     }

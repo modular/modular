@@ -160,7 +160,7 @@ def execute_ragged_flash_attention[
         dtype,
         kv_params,
         ref_page_size,
-        scales_origin=MutUntrackedOrigin,
+        scales_origin=MutUnsafeUntrackedOrigin,
     ](
         kv_block_ref,
         cache_lengths_nd.as_imm(),
@@ -267,7 +267,7 @@ def execute_ragged_flash_attention[
         dtype,
         kv_params,
         page_size,
-        scales_origin=MutUntrackedOrigin,
+        scales_origin=MutUnsafeUntrackedOrigin,
     ](
         kv_block_paged,
         cache_lengths_nd.as_imm(),

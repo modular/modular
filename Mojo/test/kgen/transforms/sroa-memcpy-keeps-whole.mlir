@@ -179,6 +179,29 @@ kgen.func @copy_between_two_fields_stays_whole(%x: index) -> index {
   hlcf.return %v : index
 }
 
+// The copy moves field 3 onto field 1 and leaves the two other fields alone.
+// Both of its operands still address this allocation, so the struct stays
+// whole, as it does when the copy covers every field.
+// CHECK-LABEL: @copy_of_one_field_onto_another_of_four
+// CHECK: pop.stack_allocation 1 x struct<(i32, i32, i32, i32)>
+// CHECK-NOT: pop.stack_allocation 1 x i32
+// CHECK: pop.memcpy
+kgen.func @copy_of_one_field_onto_another_of_four(%x: i32) -> i32 {
+  %a = pop.stack_allocation 1 x !kgen.struct<(i32, i32, i32, i32)>
+  %g3 = kgen.struct.gep %a[3] : <struct<(i32, i32, i32, i32)>>
+  pop.store %x, %g3 : !kgen.pointer<i32>
+  %b = pop.pointer.bitcast %a : !kgen.pointer<struct<(i32, i32, i32, i32)>> to !kgen.pointer<scalar<ui8>>
+  %four = kgen.param.constant: scalar<index> = <4>
+  %dst = pop.offset %b[%four] : !kgen.pointer<scalar<ui8>>
+  %twelve = kgen.param.constant: scalar<index> = <12>
+  %src = pop.offset %b[%twelve] : !kgen.pointer<scalar<ui8>>
+  %len = kgen.param.constant: scalar<index> = <4>
+  pop.memcpy %dst, %src, %len : !kgen.pointer<scalar<ui8>> -> !kgen.pointer<scalar<ui8>>
+  %g1 = kgen.struct.gep %a[1] : <struct<(i32, i32, i32, i32)>>
+  %v = pop.load %g1 : !kgen.pointer<i32>
+  hlcf.return %v : i32
+}
+
 // The copy starts at byte 4, part way into field 0, and ends in field 1.
 // CHECK-LABEL: @copy_from_inside_a_field_stays_whole
 // CHECK: pop.stack_allocation 1 x struct<(struct<(i32, i32)>, index)>

@@ -85,7 +85,7 @@ def enqueue_closure[
     slots[_NPU_FAM_BLOB_SLOT] = (
         blob_bytes.unsafe_ptr()
         .unsafe_bitcast[NoneType]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     )
     sizes[_NPU_FAM_BLOB_SLOT] = UInt64(blob_sz)
     is_inline[_NPU_FAM_BLOB_SLOT] = True
@@ -93,9 +93,9 @@ def enqueue_closure[
     var filler = PointerLeafFiller(
         Pointer(to=closure)
         .unsafe_bitcast[UInt8]()
-        .unsafe_origin_cast[ImmUntrackedOrigin](),
-        slots.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        sizes.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        slots.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        sizes.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         base_slots,
     )
     _walk_npu_capture_leaves[ClosureType, PointerLeafFiller](filler, 0)

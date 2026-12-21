@@ -167,10 +167,10 @@ def test_grouped_tensormap_update_kernel[
             var a_addr = Int(group_a_ptrs[group_idx, 0])
             var b_addr = Int(group_b_ptrs[group_idx, 0])
 
-            var a_ptr = MutPointer[Scalar[dtype], MutUntrackedOrigin](
+            var a_ptr = MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin](
                 unsafe_from_address=a_addr
             )
-            var b_ptr = MutPointer[Scalar[dtype], MutUntrackedOrigin](
+            var b_ptr = MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin](
                 unsafe_from_address=b_addr
             )
 

@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, call, patch
 
 import numpy as np
 import pytest
+from max.nn.outputs import LogitRows
 from max.pipelines.context import (
     ImageMetadata,
     StructuredOutputRegionDelimiters,
@@ -2853,6 +2854,8 @@ def _captured_dispatch_fixture(
     runner._kv_params.graph_capture_probe_cache_lengths.return_value = [128]
     runner._is_spec_decode = False
     runner._compiled = None
+    runner._logit_row_kind = LogitRows.LAST
+    runner._tap_count = 0
     runner._records = {}
     runner.graph_entries = {}
     runner._host_input_guard_mode = "abort" if host or pinned else None

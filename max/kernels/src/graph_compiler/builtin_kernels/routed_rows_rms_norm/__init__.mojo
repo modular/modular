@@ -202,7 +202,7 @@ def _in[T: DType](t: Some[Input & Tensor]) -> In[T]:
         t.to_tile_tensor[T]()
         .unsafe_ptr()
         .unsafe_mut_cast[False]()
-        .unsafe_origin_cast[ImmUntrackedOrigin]()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
     )
 
 
@@ -270,7 +270,7 @@ struct RoutedRowsRMSNormFinalize:
                 _in[DType.float32](router_weight),
                 output.to_tile_tensor[out_dtype]()
                 .unsafe_ptr()
-                .unsafe_origin_cast[MutUntrackedOrigin](),
+                .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
                 Int64(output.shape()[0].value()),
                 Int64(expert_offsets.shape()[0].value() - 1),
                 eps,

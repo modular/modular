@@ -300,8 +300,8 @@ def _pdl_val(idx: Int, salt: Int, seed: Int) -> Float32:
 def _pdl_producer_kernel[
     dtype: DType
 ](
-    a: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    resid: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    a: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    resid: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     a_len: Int32,
     resid_len: Int32,
     seed: Int32,

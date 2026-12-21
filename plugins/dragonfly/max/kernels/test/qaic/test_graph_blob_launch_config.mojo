@@ -42,7 +42,7 @@ from qaic_max.target import (
     NPU_NUM_THREADS,
 )
 
-comptime Words = Pointer[UInt32, MutUntrackedOrigin]
+comptime Words = Pointer[UInt32, MutUnsafeUntrackedOrigin]
 
 comptime CORES = 4
 comptime ROUNDS = 8
@@ -108,7 +108,9 @@ def test_op_runs_only_on_its_cores() raises:
     with DeviceContext.qaic() as ctx:
         var out = ctx.enqueue_create_buffer[DType.uint32](CORES)
         out.enqueue_fill(0)
-        var o: Words = out.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var o: Words = out.unsafe_ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ]()
         var f = ctx.compile_function[_record_runs]()
         ctx.enqueue_function(
             NPUExecutionConfiguration(num_cores=CORES),
@@ -154,10 +156,10 @@ def test_barrier_orders_writes_across_cores() raises:
         slots.enqueue_fill(0)
         seen.enqueue_fill(0)
         var s: Words = slots.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
         var v: Words = seen.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
         var f = ctx.compile_function[_exchange]()
         ctx.enqueue_function(
@@ -249,7 +251,9 @@ def _check_foreach[rank: Int](rows: Int, cols: Int) raises:
         for ref buffer in buffers:
             buffer.enqueue_fill(0)
             words.append(
-                buffer.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+                buffer.unsafe_ptr().unsafe_origin_cast[
+                    MutUnsafeUntrackedOrigin
+                ]()
             )
         var launch = _graph_blob_launch_config(ctx)
         var f = ctx.compile_function[_foreach_kernel[rank]]()

@@ -205,6 +205,15 @@ pub struct PipelineStageRunnerConfig {
     pub max_context: usize,
 }
 
+impl PipelineStageRunnerConfig {
+    /// Bounds inbound storage by the two plans the runner can hold locally.
+    /// A stage finishes its current forward before taking a third plan.
+    #[must_use]
+    pub fn receive_slots(window: usize) -> usize {
+        window.min(2)
+    }
+}
+
 struct Resources {
     // Destroy communicators before any of their device storage or contexts.
     inbound: Option<Box<dyn PipelineActivationTransport>>,
@@ -216,9 +225,10 @@ struct Resources {
     source_leases: std::collections::VecDeque<(TensorHandle, Option<TensorHandle>)>,
     /// The tensors each cut carries, in boundary order.
     boundary: Vec<BoundaryTensorShape>,
-    /// Per window slot, one buffer per boundary tensor, BF16 on the wire's
+    /// Per local receive slot, one buffer per boundary tensor, BF16 on the wire's
     /// width ([`BoundaryTensorShape::transport_width`]).
     receive_buffers: Vec<Vec<TensorHandle>>,
+    next_receive: usize,
     kv: UnifiedKv,
     rt: Box<dyn RuntimeBridge>,
 }
@@ -343,15 +353,16 @@ impl PipelineStageRunner {
             .iter()
             .map(|shape| shape.transport_width() * Dtype::Bfloat16.size_bytes())
             .sum();
+        let receive_slots = PipelineStageRunnerConfig::receive_slots(config.window);
         config
             .max_tokens
             .checked_mul(row_bytes)
-            .and_then(|bytes| bytes.checked_mul(config.window))
+            .and_then(|bytes| bytes.checked_mul(receive_slots))
             .ok_or("pipeline receive buffer size overflow")?;
         let max_tokens = i64::try_from(config.max_tokens).map_err(|e| e.to_string())?;
         let mut receive_buffers = Vec::new();
         if inbound.is_some() {
-            for slot in 0..config.window {
+            for slot in 0..receive_slots {
                 receive_buffers.push(
                     boundary
                         .iter()
@@ -377,6 +388,7 @@ impl PipelineStageRunner {
                 source_leases: std::collections::VecDeque::new(),
                 boundary,
                 receive_buffers,
+                next_receive: 0,
                 kv,
                 rt,
             }),
@@ -587,8 +599,12 @@ impl PipelineStageRunner {
                 engine_core::nvtx::color::EXECUTOR_EXECUTE,
             );
             let rows = i64::try_from(prepared.tokens).map_err(|e| e.to_string())?;
+            // Coordinator slot ids can arrive in any order. Rotate locally
+            // only after the previous forward has fenced its input copies.
+            let slot =
+                take_receive_slot(&mut resources.next_receive, resources.receive_buffers.len());
             // In boundary order, as the previous stage posts its sends.
-            for (buffer, shape) in resources.receive_buffers[plan.slot_id as usize]
+            for (buffer, shape) in resources.receive_buffers[slot]
                 .iter()
                 .zip(&resources.boundary)
             {
@@ -597,7 +613,7 @@ impl PipelineStageRunner {
                     .receive(resources.rt.as_mut(), buffer, elements)
                     .map_err(|e| {
                         format!(
-                            "stage {} work {} slot {} ({} rows, {} tokens): {e}",
+                            "stage {} work {} slot {} receive buffer {slot} ({} rows, {} tokens): {e}",
                             self.config.stage_id,
                             plan.work_id,
                             plan.slot_id,
@@ -1334,6 +1350,12 @@ fn sampled_tokens(tokens: Vec<engine_core::SampledToken>) -> Result<Vec<i64>, St
         .collect()
 }
 
+fn take_receive_slot(next: &mut usize, slots: usize) -> usize {
+    let slot = *next;
+    *next = (slot + 1) % slots;
+    slot
+}
+
 /// The BF16 elements the transport moves for `tokens` rows of `shape`.
 fn wire_elements(shape: BoundaryTensorShape, tokens: usize) -> Result<usize, String> {
     tokens
@@ -1346,6 +1368,26 @@ mod tests {
     use engine_proto::v1::PipelinePageTable;
 
     use super::*;
+
+    #[test]
+    fn receive_storage_is_bounded_by_local_forward_depth() {
+        assert_eq!(PipelineStageRunnerConfig::receive_slots(1), 1);
+        for window in 2..=engine_pp::coordinator::MAX_WINDOW {
+            assert_eq!(PipelineStageRunnerConfig::receive_slots(window), 2);
+        }
+    }
+
+    #[test]
+    fn receive_slots_rotate_and_wrap() {
+        for (window, expected) in [(1, [0; 6]), (16, [0, 1, 0, 1, 0, 1])] {
+            let slots = PipelineStageRunnerConfig::receive_slots(window);
+            let mut next = 0;
+            for slot in expected {
+                assert_eq!(take_receive_slot(&mut next, slots), slot);
+            }
+            assert_eq!(next, 0);
+        }
+    }
 
     const PAGE: usize = 128;
     const NULL: u32 = 0;

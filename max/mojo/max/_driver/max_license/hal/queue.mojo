@@ -13,7 +13,6 @@
 from std.sys.info import CompilationTarget
 from .plugin import (
     RawDriver,
-    OutParam,
     EventHandle,
     QueueHandle,
     FunctionHandle,
@@ -28,25 +27,20 @@ from .event import Event, EventFlags, EVENT_FLAG_NONE, Waitable, _EventInner
 from max._driver.max_license.device_context_dispatch.device_function import (
     _check_exec_config_launch_support,
 )
-from .status import (
-    STATUS_SUCCESS,
-    STATUS_UNKNOWN_ERROR,
-    HALError,
-)
+from .status import HALError
 from std.collections import Array, OptionalReg
 from std.memory import (
     ArcPointer,
     OpaquePointer,
     Pointer,
-    MaybeUninit,
 )
 from std.reflection import SourceLocation, call_location, reflect
 from max.gpu.host import (
     ExecutionConfig,
 )
 from max.gpu.host import LaunchAttribute
+from max.gpu.host._dump import _dump_launch
 from max.gpu.host._launch_args import DeviceFunctionWrapper
-from .execution_config import _config_dumps
 from .execution_config.gpu_execution_config import GPUExecutionConfiguration
 from .kernel_args import _is_kernel_arg, UntypedKernelArgsSpan
 
@@ -82,26 +76,14 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
     def __init__(
         out self: Queue[Self.target],
         ref context: Context[Self.target],
+        *,
+        priority_hint: Int32 = 0,
     ) raises HALError:
         self._context = context
         self._raw = context._core[]._raw
-
-        ref raw = context._core[]._raw[]
-
-        var queue_handle_uninit = MaybeUninit[QueueHandle]()
-        var status = raw._raw.base.queue_create.get()(
-            context._core[]._handle,
-            OutParam[QueueHandle](to=queue_handle_uninit),
+        self._handle = self._raw[].create_queue(
+            context._core[]._handle, priority_hint=priority_hint
         )
-
-        if status != STATUS_SUCCESS:
-            var err = raw.get_status_message(status)
-            raise HALError(
-                err.status,
-                message=String(t"failed to create queue: {err.message}"),
-            )
-
-        self._handle = queue_handle_uninit.unsafe_assume_init()
 
     def __deinit__(deinit self):
         try:
@@ -317,20 +299,13 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             ]()
         except e:
             raise HALError(e.status, message=loc.prefix(e.message))
-        try:
-            # Dump the caller's kernel, not the plugin's entry wrapper, as
-            # `DeviceFunction` does.
-            self._context[]._dump_once[
-                kernel,
-                compile_options=Self.target.default_compile_options(),
-                link_options="",
-                dumps=_config_dumps[ExecutionConfigType](),
-            ]()
-        except e:
-            raise HALError(
-                STATUS_UNKNOWN_ERROR,
-                message=loc.prefix(String(t"failed to dump the kernel: {e}")),
-            )
+        _dump_launch[
+            kernel,
+            Self.MaxPlugin.FunctionWrapper,
+            target=Self.target,
+            compile_options=Self.target.default_compile_options(),
+            link_options="",
+        ]()
         self.execute[kernel](
             *args,
             function=func,
@@ -350,7 +325,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         shared_mem_bytes: UInt32 = 0,
         attributes: Optional[
             ImmSpan[LaunchAttribute, attributes_origin]
-        ] = Optional[ImmSpan[LaunchAttribute, ImmUntrackedOrigin]](),
+        ] = Optional[ImmSpan[LaunchAttribute, ImmUnsafeUntrackedOrigin]](),
     ) raises HALError:
         """
         Enqueues an execution of the passed function as a kernel on this queue.
@@ -377,10 +352,6 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             has_cluster_dim=_,
             has_launch_attributes=_,
             has_constant_memory=_,
-            has_asm=_,
-            has_vendor_ir=_,
-            has_ptxas_info=_,
-            dumps=_,
         ],
         args: UntypedKernelArgsSpan,
     ) raises HALError:

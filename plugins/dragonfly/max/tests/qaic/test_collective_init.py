@@ -16,7 +16,8 @@ the ``distributed.dragonfly.qshmem.regions`` op it ends in.
 The graph sets up the process-wide qshmem group of the target's
 ``QAIC_DEVICE_COUNT`` devices and returns each device's DATA, SIGNAL and TCM
 region. The group lives for the rest of the process once set up, so the
-``fresh_process`` test runs in a target of its own.
+``fresh_process`` test runs in a target of its own, as does the
+``without_qshmem`` test, which needs ``QAIC_ENABLE_QSHMEM=0`` from the start.
 """
 
 import os
@@ -114,17 +115,14 @@ def test_setup_collectives_keeps_the_collective_init_group(
     )
 
 
-def test_regions_lookup_refuses_spaced_devices(
+def test_collective_init_reports_no_regions_on_spaced_devices(
     session: InferenceSession, devices: list[Accelerator]
 ) -> None:
-    """Each rank derives its group from a contiguous run, so on spaced
-    devices it would find another group's regions; the lookup refuses them
-    instead."""
+    """Spaced devices form no flat group whose regions a graph can read, so
+    ``collective_init`` reports zeros for them."""
     spaced = devices[::2]
-    refs = [DeviceRef.from_device(device) for device in spaced]
-    model = session.load(_regions_graph(refs))
-    with pytest.raises(Exception, match="contiguous run"):
-        _run(model, spaced)
+    words = _run(_collective_init(session, spaced), spaced)
+    assert (words == 0).all(), words
 
 
 def test_collective_init_keeps_the_host_allreduce_working(
@@ -132,6 +130,24 @@ def test_collective_init_keeps_the_host_allreduce_working(
 ) -> None:
     """The host all-reduce runs on the group ``collective_init`` set up."""
     _run(_collective_init(session, devices), devices)
+    _assert_host_allreduce_sums(session, devices)
+
+
+def test_collective_init_without_qshmem_reports_no_regions(
+    session: InferenceSession, devices: list[Accelerator]
+) -> None:
+    """Where the collectives use QCCL, ``collective_init`` sets up no group
+    and reports zeros, and the host all-reduce still runs."""
+    if os.environ.get("QAIC_ENABLE_QSHMEM") != "0":
+        pytest.skip("needs QAIC_ENABLE_QSHMEM=0 from the process start")
+    words = _run(_collective_init(session, devices), devices)
+    assert (words == 0).all(), words
+    _assert_host_allreduce_sums(session, devices)
+
+
+def _assert_host_allreduce_sums(
+    session: InferenceSession, devices: list[Accelerator]
+) -> None:
     refs = [DeviceRef.from_device(device) for device in devices]
     with Graph(
         "allreduce_after_collective_init",

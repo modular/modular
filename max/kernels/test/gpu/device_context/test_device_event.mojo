@@ -81,7 +81,7 @@ def test_event_record_and_synchronize(ctx: DeviceContext) raises:
     var event = ctx.create_event()
     var stream = ctx.create_stream()
     var func = ctx.compile_function[
-        simple_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+        simple_kernel[ImmUnsafeUntrackedOrigin, MutUnsafeUntrackedOrigin]
     ]()
 
     # Launch kernel on stream
@@ -138,7 +138,7 @@ def test_stream_enqueue_wait_for(ctx: DeviceContext) raises:
     var stream2 = ctx.create_stream()
     var event = ctx.create_event()
     var func = ctx.compile_function[
-        simple_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+        simple_kernel[ImmUnsafeUntrackedOrigin, MutUnsafeUntrackedOrigin]
     ]()
 
     # Stream 1: input -> intermediate (multiply by multiplier1)
@@ -209,7 +209,7 @@ def test_multiple_events_synchronization(ctx: DeviceContext) raises:
         multipliers.append(Float32(i + 1))
 
     var func = ctx.compile_function[
-        simple_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+        simple_kernel[ImmUnsafeUntrackedOrigin, MutUnsafeUntrackedOrigin]
     ]()
 
     # Launch kernels on all streams
@@ -272,7 +272,7 @@ def test_event_dependency_chain(ctx: DeviceContext) raises:
     var event2_moved = event2^
 
     var func = ctx.compile_function[
-        simple_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+        simple_kernel[ImmUnsafeUntrackedOrigin, MutUnsafeUntrackedOrigin]
     ]()
 
     # Stage 1: input -> buffer1 (multiply by 2)
@@ -359,7 +359,7 @@ def test_event_across_context_streams(ctx: DeviceContext) raises:
 
     # Launch kernel on custom stream
     var func = ctx.compile_function[
-        simple_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+        simple_kernel[ImmUnsafeUntrackedOrigin, MutUnsafeUntrackedOrigin]
     ]()
     custom_stream.enqueue_function(
         func,

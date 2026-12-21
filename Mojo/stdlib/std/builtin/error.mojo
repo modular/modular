@@ -49,7 +49,7 @@ struct StackTrace(ImplicitlyCopyable, Movable, Writable):
     def __init__(
         out self,
         *,
-        unsafe_from_raw_pointer: Pointer[UInt8, MutUntrackedOrigin],
+        unsafe_from_raw_pointer: Pointer[UInt8, MutUnsafeUntrackedOrigin],
     ):
         """Constructs a StackTrace from a raw pointer to a C string.
 
@@ -91,7 +91,7 @@ struct StackTrace(ImplicitlyCopyable, Movable, Writable):
         if depth < 0:
             return None
 
-        var buffer = Optional[Pointer[UInt8, MutUntrackedOrigin]]()
+        var buffer = Optional[Pointer[UInt8, MutUnsafeUntrackedOrigin]]()
         var num_bytes = external_call[
             "KGEN_CompilerRT_GetStackTrace", SIMDLength
         ](Pointer(to=buffer), depth)

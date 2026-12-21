@@ -523,6 +523,24 @@ struct DelRecorder[recorder_origin: ImmOrigin](ImplicitlyCopyable):
         self.destructor_recorder.unsafe_mut_cast[True]()[].append(self.value)
 
 
+@fieldwise_init
+struct PinnedDelRecorder[recorder_origin: ImmOrigin](not Movable):
+    """Records destructor calls for testing, and cannot be moved.
+
+    Parameters:
+        recorder_origin: Origin of the recorder list.
+    """
+
+    var value: Int
+    """Value to record when destroyed."""
+    var destructor_recorder: Pointer[List[Int], Self.recorder_origin]
+    """Pointer to list for recording destructor calls."""
+
+    def __deinit__(deinit self):
+        """Records this instance's value when destroyed."""
+        self.destructor_recorder.unsafe_mut_cast[True]()[].append(self.value)
+
+
 # ===----------------------------------------------------------------------=== #
 # ObservableDel
 # ===----------------------------------------------------------------------=== #
@@ -709,9 +727,9 @@ struct AbortOnCopy(ImplicitlyCopyable):
 
 struct Observable[
     *,
-    CopyOrigin: MutOrigin = MutUntrackedOrigin,
-    MoveOrigin: MutOrigin = MutUntrackedOrigin,
-    DelOrigin: MutOrigin = MutUntrackedOrigin,
+    CopyOrigin: MutOrigin = MutUnsafeUntrackedOrigin,
+    MoveOrigin: MutOrigin = MutUnsafeUntrackedOrigin,
+    DelOrigin: MutOrigin = MutUnsafeUntrackedOrigin,
     opt_into_unsafe_niche: Bool = False,
 ](Copyable, UnsafeNicheable where opt_into_unsafe_niche):
     """A type that tracks the number of times it has been copied, moved, and destroyed.

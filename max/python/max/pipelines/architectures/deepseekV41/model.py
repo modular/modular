@@ -664,8 +664,8 @@ class DeepseekV41Model(
         config = DeepseekV41Config.initialize(
             self.pipeline_config, max_seq_len=self.max_seq_len
         )
-        config.return_logits = self.return_logits
-        config.return_hidden_states = self.return_hidden_states
+        config.logit_row_kind = self.logit_row_kind
+        config.taps = self.taps
         validate_engram_tables(self._engram_tables, config)
         self._token_map = serving_token_map(self.pipeline_config, config)
         return config

@@ -35,7 +35,12 @@ from max.graph.weights import WeightData, Weights, WeightsAdapter
 from max.nn.ep_config import EPConfig, calculate_ep_max_tokens_per_rank
 from max.nn.kv_cache import KVCacheInputs, KVCacheParamInterface, KVCacheParams
 from max.nn.legacy.comm.ep import EPCommInitializer
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import (
+    ReturnHiddenStates,
+    ReturnLogits,
+    legacy_modes,
+)
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.quant_config import (
     InputScaleSpec,
     QuantConfig,
@@ -222,13 +227,16 @@ class KimiK2_5Model(
         *,
         memory_plan: MemoryPlan,
         adapter: WeightsAdapter | None = None,
-        return_logits: ReturnLogits = ReturnLogits.ALL,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        logit_row_kind: LogitRows = LogitRows.ALL,
+        taps: tuple[TapSpec, ...] = (),
         max_batch_size: int = 1,
     ) -> None:
         if pipeline_config.model.device_specs[0] == DeviceSpec.cpu():
             raise ValueError("DeepseekV2 currently only supported on gpu.")
         self.session = session
+        self.return_logits, self.return_hidden_states = legacy_modes(
+            logit_row_kind, taps
+        )
         super().__init__(
             pipeline_config,
             session,
@@ -236,8 +244,8 @@ class KimiK2_5Model(
             kv_cache_config,
             weights,
             adapter=adapter,
-            return_logits=return_logits,
-            return_hidden_states=return_hidden_states,
+            logit_row_kind=logit_row_kind,
+            taps=taps,
             max_batch_size=max_batch_size,
             memory_plan=memory_plan,
         )
@@ -315,13 +323,16 @@ class KimiK2_5Model(
         through ``context`` before it shards the experts.
         """
         state_dict = _state_dict_under(context, ("language_model.",))
+        return_logits, return_hidden_states = legacy_modes(
+            context.logit_row_kind, context.taps
+        )
         config = cls.finalized_config(
             context.pipeline_config,
             state_dict,
             max_seq_len=context.max_seq_len,
             max_batch_total_tokens=context.max_batch_total_tokens,
-            return_logits=context.return_logits,
-            return_hidden_states=context.return_hidden_states,
+            return_logits=return_logits,
+            return_hidden_states=return_hidden_states,
         )
         if context.kv_params is not None:
             assert isinstance(context.kv_params, KVCacheParams)

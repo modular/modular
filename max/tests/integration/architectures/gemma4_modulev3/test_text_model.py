@@ -56,7 +56,7 @@ from max.graph.weights import SafetensorWeights
 from max.nn import Module
 from max.nn.common_layers.mlp import MLP
 from max.nn.kv_cache import MHAKVCacheParams, MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.nn.rope_scaling import ProportionalScalingParams
 from max.pipelines.architectures.gemma4.batch_vision_inputs import (
     create_empty_indices,
@@ -80,6 +80,7 @@ from max.pipelines.architectures.gemma4_modulev3.weight_adapters import (
     GEMMA4_WEIGHT_RULES,
 )
 from max.pipelines.lib import WeightRenaming, WeightTransform
+from max.pipelines.lib.output_tail import TailOutputs
 from max.tensor import Tensor, default_dtype
 from max.tensor.sharding import DeviceMesh
 
@@ -204,7 +205,7 @@ def _make_model_config(
     """Build a Gemma4ForConditionalGenerationConfig for model construction."""
     kv_params = _make_kv_params(devices)
     text_config = _make_text_config(devices, num_hidden_layers, layer_types)
-    text_config.return_logits = ReturnLogits.LAST_TOKEN
+    text_config.logit_row_kind = LogitRows.LAST
     return Gemma4ForConditionalGenerationConfig(
         devices=devices,
         dtype=MAX_DTYPE,
@@ -689,7 +690,7 @@ def _make_small_model_config(
         sliding_window_rope_theta=TEXT_SLIDING_WINDOW_ROPE_THETA,
         layer_types=_EXEC_LAYER_TYPES,
     )
-    text_config.return_logits = ReturnLogits.LAST_TOKEN
+    text_config.logit_row_kind = LogitRows.LAST
 
     return Gemma4ForConditionalGenerationConfig(
         devices=devices,
@@ -759,7 +760,7 @@ def _build_eager_stubbed_model(
     """Build the small model eagerly on GPU, stub attention, load weights."""
     mesh = DeviceMesh((device,), (1,), ("tp",))
     config = _make_small_model_config([DeviceRef.GPU()], dtype)
-    config.text_config.return_logits = ReturnLogits.ALL
+    config.text_config.logit_row_kind = LogitRows.ALL
     with default_dtype(dtype):
         model = Gemma4TextModel(config, mesh)
     _stub_attention(model)
@@ -776,14 +777,12 @@ def _build_eager_stubbed_model(
 def _model_inputs(
     device: Accelerator, tokens: torch.Tensor, seq_len: int
 ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
-    """Build (tokens, row_offsets, return_n_logits, image_emb, image_idx)."""
+    """Build (tokens, row_offsets, logit_rows, image_emb, image_idx)."""
     tokens_t = Tensor.from_dlpack(tokens).to(device)
     row_offsets = torch.tensor([0, seq_len], dtype=torch.uint32)
     row_offsets_t = Tensor.from_dlpack(row_offsets).to(device)
-    # Unused by ReturnLogits.ALL / LAST_TOKEN but required as an input.
-    return_n_logits_t = Tensor.from_dlpack(
-        torch.tensor([1], dtype=torch.uint32)
-    )
+    # The host's all-rows indices: every row of the batch.
+    logit_rows_t = Tensor.from_dlpack(torch.arange(seq_len, dtype=torch.int32))
     image_embeddings = Tensor.from_dlpack(
         create_empty_embeddings([device], _EXEC_HIDDEN, DType.bfloat16)[0]
     )
@@ -791,7 +790,7 @@ def _model_inputs(
     return (
         tokens_t,
         row_offsets_t,
-        return_n_logits_t,
+        logit_rows_t,
         image_embeddings,
         image_token_indices,
     )
@@ -805,14 +804,15 @@ def _to_torch(t: Tensor) -> torch.Tensor:
     "gather_scatter.scatter_nd.skip_oob_indices has no custom.declare"
 )
 @pytest.mark.parametrize(
-    "seq_len",
-    [1],
-    ids=["single_token"],
-)
-@pytest.mark.parametrize(
-    ("dtype", "torch_dtype"),
-    [(DType.bfloat16, torch.bfloat16), (DType.float16, torch.float16)],
-    ids=["bfloat16", "float16"],
+    ("seq_len", "dtype", "torch_dtype"),
+    [
+        (1, DType.bfloat16, torch.bfloat16),
+        (1, DType.float16, torch.float16),
+    ],
+    ids=[
+        "single_token-bfloat16",
+        "single_token-float16",
+    ],
 )
 def test_text_model_execution_matches_torch(
     seq_len: int, dtype: DType, torch_dtype: torch.dtype
@@ -824,8 +824,8 @@ def test_text_model_execution_matches_torch(
     layer_scalar, final norm, tied logits, and final logit softcapping.
     Both sliding and full attention layer types are present.
 
-    Uses ``ReturnLogits.ALL`` so logits for every token position are
-    compared, plus the LAST_TOKEN gather path via the first output.
+    Stages every row of the batch so logits for every token position are
+    compared, plus the last row.
     """
     device = Accelerator(0)
     max_model, shared_weights = _build_eager_stubbed_model(
@@ -861,22 +861,21 @@ def test_text_model_execution_matches_torch(
 
     # -- Run the MAX module eagerly, with None for the unused KV caches --
     inputs = _model_inputs(device, tokens, seq_len)
-    tokens_t, row_offsets_t, return_n_logits_t, image_emb, image_idx = inputs
+    tokens_t, row_offsets_t, logit_rows_t, image_emb, image_idx = inputs
     results = max_model(
         tokens_t,
         None,
         None,
-        return_n_logits_t,
+        logit_rows_t,
         row_offsets_t,
         image_emb,
         image_idx,
     )
-    # ReturnLogits.ALL returns (last_logits, all_logits, offsets).
-    assert len(results) == 3
-    max_last_logits = _to_torch(results[0]).float()
-    max_logits = _to_torch(results[1]).float()
+    assert isinstance(results, TailOutputs)
+    max_logits = _to_torch(results.logits).float()
+    max_last_logits = max_logits[-1:]
 
-    # Compare all token logits, and the LAST_TOKEN gather path.
+    # Compare all token logits and the last row.
     torch.testing.assert_close(torch_logits, max_logits, rtol=0.02, atol=0.07)
     torch.testing.assert_close(
         torch_logits[-1:], max_last_logits, rtol=0.02, atol=0.07

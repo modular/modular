@@ -1506,9 +1506,9 @@ struct AMDMLA(MLAKernels):
                     cache_offsets,
                     mask_functor,
                     Int32(num_splits),
-                    OptionalReg[MutPointer[Float32, MutUntrackedOrigin]](
+                    OptionalReg[MutPointer[Float32, MutUnsafeUntrackedOrigin]](
                         lse.unsafe_ptr().unsafe_origin_cast[
-                            MutUntrackedOrigin
+                            MutUnsafeUntrackedOrigin
                         ]()
                     ),
                     Int32(total_rows),
@@ -1555,7 +1555,7 @@ struct AMDMLA(MLAKernels):
             cache_offsets,
             mask_functor,
             Int32(1),
-            OptionalReg[MutPointer[Float32, MutUntrackedOrigin]](None),
+            OptionalReg[MutPointer[Float32, MutUnsafeUntrackedOrigin]](None),
             Int32(total_rows),
             execution_config=pdl_launch_config(
                 grid_dim=grid_dim,
@@ -2810,7 +2810,7 @@ def flare_mla_decoding[
     )
 
     var valid_length = TileTensor(
-        MutPointer[UInt32, MutUntrackedOrigin].unsafe_dangling(),
+        MutPointer[UInt32, MutUnsafeUntrackedOrigin].unsafe_dangling(),
         row_major(Idx[0]),
     )
 
@@ -2900,7 +2900,7 @@ def flare_mla_decoding_rows[
     ), "row-indexed K operands are only supported on AMD"
 
     var valid_length = TileTensor(
-        MutPointer[UInt32, MutUntrackedOrigin].unsafe_dangling(),
+        MutPointer[UInt32, MutUnsafeUntrackedOrigin].unsafe_dangling(),
         row_major(Idx[0]),
     )
 
@@ -5045,7 +5045,7 @@ def mla_prefill_amd[
     cache_offsets: OptionalReg[ImmutTileTensor1D[.uint32]],
     mask: mask_t,
     num_splits: Int32 = 1,
-    lse_ptr: OptionalReg[MutPointer[Float32, MutUntrackedOrigin]] = None,
+    lse_ptr: OptionalReg[MutPointer[Float32, MutUnsafeUntrackedOrigin]] = None,
     total_rows_arg: Int32 = 0,
 ):
     var _batch_size = Int(batch_size)
@@ -5230,9 +5230,9 @@ def mla_prefill_split_kv_combine[
     num_heads: Int,
     v_depth: Int,
 ](
-    output_ptr: MutPointer[Scalar[output_type], MutUntrackedOrigin],
-    partial_ptr: ImmPointer[Float32, ImmUntrackedOrigin],
-    lse_ptr: ImmPointer[Float32, ImmUntrackedOrigin],
+    output_ptr: MutPointer[Scalar[output_type], MutUnsafeUntrackedOrigin],
+    partial_ptr: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    lse_ptr: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
     total_rows: Int32,
     num_splits_arg: Int32,
 ):
@@ -6113,7 +6113,7 @@ def set_buffer_lengths_to_zero[
     BufferLengthsLayoutType: TensorLayout,
 ](
     buffer_lengths: TileTensor[
-        mut=True, .int32, BufferLengthsLayoutType, MutUntrackedOrigin
+        mut=True, .int32, BufferLengthsLayoutType, MutUnsafeUntrackedOrigin
     ],
 ):
     """Zeroes out every element of a 1D buffer-lengths tensor.
@@ -6234,16 +6234,16 @@ def mla_prefill_plan_kernel[
     cache_t: KVCacheT,
 ](
     buffer_row_offsets: TileTensor[
-        mut=True, .uint32, BufferRowOffsetsLayoutType, MutUntrackedOrigin
+        mut=True, .uint32, BufferRowOffsetsLayoutType, MutUnsafeUntrackedOrigin
     ],
     cache_offsets: TileTensor[
-        mut=True, .uint32, CacheOffsetsLayoutType, MutUntrackedOrigin
+        mut=True, .uint32, CacheOffsetsLayoutType, MutUnsafeUntrackedOrigin
     ],
     buffer_lengths: TileTensor[
-        mut=True, .int32, BufferLengthsLayoutType, MutUntrackedOrigin
+        mut=True, .int32, BufferLengthsLayoutType, MutUnsafeUntrackedOrigin
     ],
     input_row_offsets: TileTensor[
-        .uint32, InputRowOffsetsLayoutType, ImmUntrackedOrigin
+        .uint32, InputRowOffsetsLayoutType, ImmUnsafeUntrackedOrigin
     ],
     k_cache: cache_t,
     buffer_token_size: UInt32,

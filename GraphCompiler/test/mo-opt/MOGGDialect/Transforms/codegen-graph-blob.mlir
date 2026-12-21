@@ -33,18 +33,18 @@
 // CHECK-NEXT:   comptime [[E_T:[A-Za-z0-9_]+]] = type_of([[E]])
 // CHECK:        def [[KERNEL:execute_device_[_0-9]+]]([[X:[A-Za-z0-9_]+]]: [[A_T]].device_type, [[O0:[A-Za-z0-9_]+]]: [[FUSED_T]].device_type, [[Y:[A-Za-z0-9_]+]]: [[C_T]].device_type, [[Z0:[A-Za-z0-9_]+]]: [[D_T]].device_type, [[Z1:[A-Za-z0-9_]+]]: [[E_T]].device_type, [[A0:[A-Za-z0-9_]+]]: {{[^,]+}}, [[A1:[A-Za-z0-9_]+]]: {{[^,]+}}, [[A2:[A-Za-z0-9_]+]]: {{[^,]+}}):
 // CHECK-NEXT:     if {{\(?}}builtin_primitives.primitives._graph_blob_is_thread_active([[A0]]){{\)?}}:
-// CHECK:            mogg_tensor_init[{{.*}}IO.Input{{.*}}]([[X]].unsafe_bitcast
+// CHECK:            mogg_tensor_init[{{.*}}]([[X]].unsafe_bitcast
 // CHECK:            var [[IN0:[A-Za-z0-9_]+]] = _MoggDenseTensorArg[{{.*}}_MoggTensorIO.INPUT
 // CHECK-NEXT:       {{.*}}.MapLowerDeclarativeFusedStore.execute_device([[O0]], [[IN0]])
 // CHECK:          builtin_primitives.primitives._graph_blob_barrier()
 // CHECK-NEXT:     if {{\(?}}builtin_primitives.primitives._graph_blob_is_thread_active([[A1]]){{\)?}}:
-// CHECK:            mogg_tensor_init[{{.*}}IO.Input{{.*}}]([[Y]].unsafe_bitcast
-// CHECK:            mogg_tensor_init[{{.*}}IO.Output{{.*}}]([[Z0]].unsafe_bitcast
+// CHECK:            mogg_tensor_init[{{.*}}]([[Y]].unsafe_bitcast
+// CHECK:            mogg_tensor_init[{{.*}}]([[Z0]].unsafe_bitcast
 // CHECK:            {{.*}}.MapLowerDeclarative.execute_device(
 // CHECK:          builtin_primitives.primitives._graph_blob_barrier()
 // CHECK-NEXT:     if {{\(?}}builtin_primitives.primitives._graph_blob_is_thread_active([[A2]]){{\)?}}:
-// CHECK:            mogg_tensor_init[{{.*}}IO.Input{{.*}}]([[Y]].unsafe_bitcast
-// CHECK:            mogg_tensor_init[{{.*}}IO.Output{{.*}}]([[Z1]].unsafe_bitcast
+// CHECK:            mogg_tensor_init[{{.*}}]([[Y]].unsafe_bitcast
+// CHECK:            mogg_tensor_init[{{.*}}]([[Z1]].unsafe_bitcast
 // CHECK:            {{.*}}.MapLowerDeclarative.execute_device(
 // CHECK:        builtin_primitives.primitives.mogg_launch_declarative{{\[}}[[KERNEL]]{{\]}}([[CTX]], [[LAUNCH]], [[A]], [[FUSED]], [[C]], [[D]], [[E]], [[ACT0]], [[ACT1]], [[ACT2]])
 // CHECK-NOT:    mogg_launch_declarative

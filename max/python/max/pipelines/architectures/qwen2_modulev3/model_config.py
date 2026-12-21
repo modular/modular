@@ -22,7 +22,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParamInterface
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import TapSpec
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import (
@@ -32,7 +32,9 @@ from max.pipelines.lib.config.model_config import (
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithStoredKVParams,
+    LogitRowsConfig,
     ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from max.pipelines.modeling.config_enums import (
@@ -52,7 +54,9 @@ def _rope_type(huggingface_config: AutoConfig) -> str:
 
 
 @dataclass(kw_only=True)
-class Qwen2Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
+class Qwen2Config(
+    LogitRowsConfig, ArchConfigWithStoredKVParams, ArchConfigWithKVCache
+):
     """Model configuration for Qwen2 graph construction and execution."""
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "bfloat16"
@@ -60,6 +64,7 @@ class Qwen2Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         "float32",
         "bfloat16",
     }
+    tap_layers: ClassVar[TapLayers] = TapLayers.FINAL
 
     vocab_size: int
     hidden_size: int
@@ -76,7 +81,7 @@ class Qwen2Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     mesh: DeviceMesh
     """The tensor-parallel mesh the decoder runs on."""
     kv_params: KVCacheParamInterface
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
+    taps: tuple[TapSpec, ...] = ()
     tie_word_embeddings: bool = False
     quantization_encoding: SupportedEncoding | None = None
 
@@ -169,5 +174,6 @@ class Qwen2Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         return replace(
             self,
             tie_word_embeddings=tie_word_embeddings,
-            return_logits=outputs.return_logits,
+            logit_row_kind=outputs.logit_row_kind,
+            taps=outputs.taps,
         )

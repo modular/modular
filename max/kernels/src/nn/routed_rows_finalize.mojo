@@ -77,8 +77,8 @@ comptime POISONS = 4
 1 adds the slots past the routed count, 2 skips the input scale, 3 skips the
 last token, 4 truncates a bf16 output instead of rounding it."""
 
-comptime In[T: DType] = Pointer[Scalar[T], ImmUntrackedOrigin]
-comptime Out[T: DType] = Pointer[Scalar[T], MutUntrackedOrigin]
+comptime In[T: DType] = Pointer[Scalar[T], ImmUnsafeUntrackedOrigin]
+comptime Out[T: DType] = Pointer[Scalar[T], MutUnsafeUntrackedOrigin]
 comptime Piece = SIMD[DType.bfloat16, VEC]
 comptime Wide = SIMD[DType.float32, VEC]
 

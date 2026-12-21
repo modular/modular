@@ -38,7 +38,7 @@ struct _RowMajor[elem_dtype: DType, buf_rank: Int](
     ]()
     comptime __shape_types = Self._shape_types.values
 
-    var ptr: Pointer[Scalar[Self.elem_dtype], MutUntrackedOrigin]
+    var ptr: Pointer[Scalar[Self.elem_dtype], MutUnsafeUntrackedOrigin]
     var dims: DynamicCoord[.int, Self.buf_rank]
 
     def shape(self) -> Coord[*Self._shape_types]:
@@ -82,9 +82,9 @@ def gather_kernel[
     in_rank: Int,
     indices_rank: Int,
 ](
-    output: Pointer[Scalar[dtype], MutUntrackedOrigin],
-    input: Pointer[Scalar[dtype], MutUntrackedOrigin],
-    indices: Pointer[Scalar[index_dtype], MutUntrackedOrigin],
+    output: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    input: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    indices: Pointer[Scalar[index_dtype], MutUnsafeUntrackedOrigin],
     out_shape: DynamicCoord[.int, in_rank + indices_rank - 1],
     in_shape: DynamicCoord[.int, in_rank],
     indices_shape: DynamicCoord[.int, indices_rank],

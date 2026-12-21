@@ -118,7 +118,7 @@ comptime ENGRAM_TILE: Int = min(
 comptime _PIPE_TILES: Int = 4
 """Tiles a core's run is cut into, at least, so loads overlap compute."""
 
-comptime _U8Ptr = Pointer[UInt8, MutUntrackedOrigin]
+comptime _U8Ptr = Pointer[UInt8, MutUnsafeUntrackedOrigin]
 comptime _F32x = SIMD[DType.float32, _LANES]
 comptime _U16x = SIMD[DType.uint16, _LANES]
 
@@ -390,11 +390,11 @@ def _store_tile(
 def engram_gate_body[
     dtype: DType, masked: Bool, epsilon: Float32, num_cores: Int
 ](
-    output: Pointer[Scalar[dtype], MutUntrackedOrigin],
-    hidden: Pointer[Scalar[dtype], MutUntrackedOrigin],
-    kv: Pointer[Scalar[dtype], MutUntrackedOrigin],
-    q_weight: Pointer[Scalar[dtype], MutUntrackedOrigin],
-    k_weight: Pointer[Scalar[dtype], MutUntrackedOrigin],
+    output: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    hidden: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    kv: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    q_weight: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    k_weight: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     token_mask: _U8Ptr,
     tokens: Int,
     kv_tokens: Int,
@@ -584,11 +584,11 @@ def engram_gate_body[
 def engram_gate_kernel[
     dtype: DType, masked: Bool, epsilon: Float32, num_cores: Int
 ](
-    output: Pointer[Scalar[dtype], MutUntrackedOrigin],
-    hidden: Pointer[Scalar[dtype], MutUntrackedOrigin],
-    kv: Pointer[Scalar[dtype], MutUntrackedOrigin],
-    q_weight: Pointer[Scalar[dtype], MutUntrackedOrigin],
-    k_weight: Pointer[Scalar[dtype], MutUntrackedOrigin],
+    output: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    hidden: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    kv: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    q_weight: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    k_weight: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     token_mask: _U8Ptr,
     tokens: Int,
     kv_tokens: Int,
@@ -627,11 +627,11 @@ def engram_gate[
     epsilon: Float32,
     num_cores: Int = DRAGONFLY_NUM_CORES,
 ](
-    output: Pointer[Scalar[dtype], MutUntrackedOrigin],
-    hidden: Pointer[Scalar[dtype], MutUntrackedOrigin],
-    kv: Pointer[Scalar[dtype], MutUntrackedOrigin],
-    q_weight: Pointer[Scalar[dtype], MutUntrackedOrigin],
-    k_weight: Pointer[Scalar[dtype], MutUntrackedOrigin],
+    output: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    hidden: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    kv: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    q_weight: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    k_weight: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     token_mask: _U8Ptr,
     tokens: Int,
     kv_tokens: Int,

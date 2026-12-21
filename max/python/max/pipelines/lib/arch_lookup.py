@@ -392,6 +392,11 @@ class SupportedArchitecture:
     (:attr:`~max.nn.kv_cache.KVCacheParams.request_private`) only the
     artifact's engine rebuilds on a prefix hit."""
 
+    prefill_chunks_start_on_pages: bool = False
+    """Whether every prefill chunk must start on a KV page. A pipeline
+    artifact export then rounds the prefill tokens a step takes down to a
+    whole number of pages."""
+
     multi_gpu_supported: bool = False
     """Whether the architecture supports multi-GPU execution."""
 

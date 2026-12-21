@@ -1171,13 +1171,8 @@ mod tests {
 
         let mut rt = FakeBridge::new();
         let (layout, bounds) = (layout(Shape::default()), bounds());
-        let cache = engine_kv::UnifiedKvCache::stand_in_from_layout(
-            &layout,
-            &bounds,
-            256 << 20,
-            FakeBridge::SM_COUNT,
-        )
-        .expect("the fixture plans");
+        let cache = engine_kv::UnifiedKvCache::stand_in_from_layout(&layout, &bounds, 256 << 20)
+            .expect("the fixture plans");
         cache.allocate(&mut rt).expect("the fake arena allocates");
         (UnifiedKv::new(cache), rt)
     }
@@ -1274,13 +1269,7 @@ mod tests {
                 let pool = huge_pages * 442_368;
                 // Shapes with more leaves need more huge pages to plan at all.
                 let (layout, bounds) = (layout(shape), bounds());
-                let plans = engine_kv::UnifiedKvCache::from_layout(
-                    &layout,
-                    &bounds,
-                    pool,
-                    engine_core::test_util::FakeBridge::SM_COUNT,
-                )
-                .is_ok();
+                let plans = engine_kv::UnifiedKvCache::from_layout(&layout, &bounds, pool).is_ok();
                 if !plans {
                     continue;
                 }

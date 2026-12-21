@@ -47,6 +47,12 @@ _NVIDIA_CODEGEN_TESTS = [
 ]
 
 _EXTRA_COPTS = {
+    "test_kernel_with_list.mojo": [
+        "-D",
+        "DUMP_ACCEL=TRUE",
+        "-D",
+        "DUMP_ACCEL_FORMS=vendor_ir",
+    ],
     "test_metal_atomic_ordering.mojo": ["--target-accelerator=apple-m4-metal4"],
     "test_pdl_launch_wait_check.mojo": [
         "-D",
@@ -81,13 +87,13 @@ _EXTRA_CONSTRAINTS = {
     "test_constant_memory.mojo": ["//:nvidia_gpu"],  # FIXME: KERN-1377
     # Clusters and PDL need SM90+.
     "test_attribute_launch_config.mojo": select({
-        "//:b200_gpu": [],
+        "//:sm10x_gpu": [],
         "//:h100_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     # PDL needs SM90+; `pdl_launch_attributes` is empty on older NVIDIA GPUs.
     "test_pdl_launch_wait_check.mojo": select({
-        "//:b200_gpu": [],
+        "//:sm10x_gpu": [],
         "//:h100_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
@@ -116,14 +122,14 @@ _EXTRA_CONSTRAINTS = {
     "test_verify_buffers_gpu.mojo": _APPLE_GPU_INCOMPATIBLE,  # Uses block.sum/block.max (llvm.ctlz issue)
     # PDL needs SM90+, and the test sleeps with the NVIDIA nanosleep intrinsic.
     "test_pdl_wait_readonly_loads.mojo": select({
-        "//:b200_gpu": ["//:b200_gpu"],
+        "//:sm10x_gpu": [],
         "//:h100_gpu": ["//:h100_gpu"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     "test_fast_div.mojo": _APPLE_GPU_INCOMPATIBLE,  # FIXME: MOCO-3587 — Metal compilation failure (originally wrong FastDiv remainder)
     # Compiles PDL consumers for SM90 and SM100 and reads their SASS.
     "test_pdl_wait_sass.mojo": select({
-        "//:b200_gpu": ["//:b200_gpu"],
+        "//:sm10x_gpu": [],
         "//:h100_gpu": ["//:h100_gpu"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),

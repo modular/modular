@@ -30,7 +30,6 @@ class PogListAttr;
 
 namespace M::KGEN::LIT {
 class ASTDecl;
-class AsyncCallOp;
 class CachedOriginFinder;
 class CValue;
 class DefASTDecl;
@@ -93,17 +92,6 @@ replaceIndexRefsWithNamedRefs(FunctionType functionType,
 /// Returns a null type, with the diagnostic already emitted, on failure.
 ASTType specializeStruct(const ParamBindings &bindings, StructDeclOp structOp,
                          ASTDecl *declIfKnown);
-
-/// The results of calls to async functions are always bound to a `Coroutine`
-/// type. This function looks up that type and binds its result type.
-ASTType getBoundCoroutineType(ASTDecl &declScope, const ExprNode *expr,
-                              FnTypeGeneratorType sig, TypedAttr origin);
-
-/// Materialize an async call result into the corresponding `Coroutine[...]`
-/// value.
-CValue materializeAsyncCallAsCoroutine(IREmitter &emitter, AsyncCallOp call,
-                                       const ExprNode *expr,
-                                       FnTypeGeneratorType sig, ExprDest &dest);
 
 /// Return the value through which a function body refers to its argument
 /// `bbArg`, passed with `convention`.

@@ -64,7 +64,9 @@ def test_external_shared_mem(ctx: DeviceContext) raises:
 comptime LARGE_SMEM_BYTES = 64 * 1024
 
 
-def large_dynamic_smem_kernel(data: MutPointer[Float32, MutUntrackedOrigin]):
+def large_dynamic_smem_kernel(
+    data: MutPointer[Float32, MutUnsafeUntrackedOrigin]
+):
     comptime last = LARGE_SMEM_BYTES // size_of[Float32]() - 16
     var dynamic_sram = external_memory[
         Float32,

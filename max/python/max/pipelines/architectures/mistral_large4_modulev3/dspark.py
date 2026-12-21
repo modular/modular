@@ -332,7 +332,11 @@ def head_from_weight(head_weight: Tensor) -> Callable[[Tensor], Tensor]:
     Returns:
         ``[rows, hidden] -> [rows, vocab]``, in the weight's dtype.
     """
-    return lambda hidden: F.matmul(hidden, head_weight.T)
+
+    def project(hidden: Tensor) -> Tensor:
+        return F.matmul(hidden, head_weight.T)
+
+    return project
 
 
 def window_start(anchor_position: int, window: int) -> int:
@@ -890,7 +894,7 @@ class DSparkDrafter(Module[..., tuple[Tensor, ...]]):
         the tensor-parallel ranks: its projection returns a rank's columns of
         the vocabulary, which has to be gathered back before anything reads a
         row's full logit vector. The all-gather is the same collective the
-        target's own logit projection runs (:func:`project_to_logits`), and
+        target's own logit projection runs (:func:`gather_vocabulary`), and
         every rank holds the whole vocabulary afterwards -- the recurrent head
         and the argmax below both read it on every rank.
 

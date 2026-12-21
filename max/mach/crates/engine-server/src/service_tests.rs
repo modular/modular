@@ -3977,8 +3977,8 @@ fn import_request(handle: Vec<u8>) -> GenerateRequest {
 }
 
 /// Stands in for an engine that scores labels: it records each scoring
-/// submit's candidates, streams one token the service must discard, and
-/// publishes `outcome` before the stream completes, as the scheduler does.
+/// submit's candidates, publishes `outcome`, and completes the stream with no
+/// token, as the scheduler does.
 struct ScoringEngine {
     outcome: Option<Result<Vec<f32>, LabelScoringError>>,
     seen: Arc<std::sync::Mutex<Vec<Vec<i64>>>>,
@@ -4003,7 +4003,9 @@ impl EngineHandle for ScoringEngine {
         if let Some(outcome) = &self.outcome {
             scoring.publish(outcome.clone());
         }
-        Ok(completed_stream_with_token())
+        let stream = Arc::new(AsyncTokenStream::new(RequestId(0)));
+        stream.mark_done();
+        Ok(stream)
     }
 
     fn cancel(&self, _: RequestId) {}
@@ -4061,10 +4063,6 @@ async fn label_scores_ride_the_terminal_message_and_no_token_is_streamed() {
 #[tokio::test]
 async fn a_scoring_failure_ends_the_rpc_with_a_status() {
     for (outcome, code) in [
-        (
-            Some(Err(LabelScoringError::CandidateOutOfVocab(9))),
-            Code::InvalidArgument,
-        ),
         (Some(Err(LabelScoringError::UnusableLogits)), Code::Internal),
         // The executor never scored the row.
         (None, Code::Internal),

@@ -119,9 +119,9 @@ def compute_relative_error_kernel[
     dtype: DType,
     layout: TensorLayout,
 ](
-    reference: ImmTileTensor[dtype, layout, ImmUntrackedOrigin],
-    computed: ImmTileTensor[dtype, layout, ImmUntrackedOrigin],
-    output: MutTileTensor[dtype, layout, MutUntrackedOrigin],
+    reference: ImmTileTensor[dtype, layout, ImmUnsafeUntrackedOrigin],
+    computed: ImmTileTensor[dtype, layout, ImmUnsafeUntrackedOrigin],
+    output: MutTileTensor[dtype, layout, MutUnsafeUntrackedOrigin],
 ):
     """
     GPU kernel that computes element-wise relative error between two TileTensors.
@@ -180,7 +180,7 @@ def max_reduce_kernel[
     dtype: DType,
     layout: TensorLayout,
 ](
-    relative_error: MutTileTensor[dtype, layout, MutUntrackedOrigin],
+    relative_error: MutTileTensor[dtype, layout, MutUnsafeUntrackedOrigin],
     elements_dev: Int32,
     offset_dev: Int32,
     max_idx_dev: Int32,

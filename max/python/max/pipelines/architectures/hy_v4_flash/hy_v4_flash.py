@@ -14,7 +14,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from functools import partial
 
 from max import functional as F
 from max.driver import CPU
@@ -24,9 +25,15 @@ from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.common_layers.linear import col_parallel
 from max.nn.common_layers.rotary_embedding import RotaryEmbedding
 from max.nn.norm import RMSNorm
-from max.nn.outputs import ReturnLogits
 from max.nn.sequential import ModuleList
-from max.pipelines.lib import ModuleV3Outputs
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    no_norm,
+    unified_tail,
+)
 from max.tensor import Tensor
 from max.tensor.compilation import as_subgraph
 
@@ -52,12 +59,13 @@ def _round_through_bfloat16(table: Tensor) -> Tensor:
     return table.cast(DType.bfloat16).cast(DType.float32)
 
 
-class HYV4FlashTextModel(Module[..., ModuleV3Outputs]):
+class HYV4FlashTextModel(Module[..., TailOutputs]):
     """Embedding, iHC decoder stack, iHC head, norm and float32-out head."""
 
     def __init__(self, config: HYV4FlashConfig) -> None:
         super().__init__()
         self.config = config
+        self.taps = config.taps
         device = config.devices[0].to_device()
         self.rope_dsa = RotaryEmbedding(
             dim=config.qk_rope_head_dim,
@@ -112,6 +120,7 @@ class HYV4FlashTextModel(Module[..., ModuleV3Outputs]):
     def forward(
         self,
         tokens: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         batch_context_length: Tensor,
         dsa_cache: PagedCacheValues,
@@ -119,12 +128,12 @@ class HYV4FlashTextModel(Module[..., ModuleV3Outputs]):
         index_caches: IndexCaches,
         engram_lookback: Tensor,
         engram_tables: Sequence[Tensor],
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         """Runs the decoder stack and projects to logits.
 
-        The arguments are :meth:`streams`'.
+        The arguments after ``logit_rows`` are :meth:`streams`'.
         """
-        streams, _ = self.streams(
+        streams, selections = self.streams(
             tokens,
             input_row_offsets,
             batch_context_length,
@@ -134,7 +143,7 @@ class HYV4FlashTextModel(Module[..., ModuleV3Outputs]):
             engram_lookback,
             engram_tables,
         )
-        return self._outputs(streams, input_row_offsets)
+        return self._outputs(streams, logit_rows, input_row_offsets, selections)
 
     def streams(
         self,
@@ -222,21 +231,30 @@ class HYV4FlashTextModel(Module[..., ModuleV3Outputs]):
         return _round_through_bfloat16(self.rope_dsa.freqs_cis.to(mesh))
 
     def _outputs(
-        self, streams: Tensor, input_row_offsets: Tensor
-    ) -> ModuleV3Outputs:
+        self,
+        streams: Tensor,
+        logit_rows: LogitRowsArg,
+        input_row_offsets: Tensor,
+        selections: Mapping[int, Tensor],
+    ) -> TailOutputs:
         """Projects the streams of the rows the pipeline asked for."""
-        last_rows = input_row_offsets[1:] - 1
-        if self.config.return_logits is ReturnLogits.ALL:
-            hidden = self.head(streams)
-            return ModuleV3Outputs(
-                next_token_logits=self.logits(
-                    F.gather(hidden, last_rows, axis=0)
-                ),
-                logits=self.logits(hidden),
-                logit_offsets=input_row_offsets,
-            )
-        last = F.gather(streams, last_rows, axis=0)
-        return ModuleV3Outputs(next_token_logits=self.logits(self.head(last)))
+        # A final-layer tap reads the head's state; a named layer reads its
+        # selection, the capture the draft was declared to read.
+        rec = TapRecorder(self.taps, final=partial(self.head, streams))
+        for layer, selection in selections.items():
+            rec(layer, selection)
+        return unified_tail(
+            streams,
+            logit_rows,
+            rec,
+            self.logits_head(),
+            input_row_offsets=input_row_offsets,
+        )
+
+    def logits_head(self) -> LogitsHead:
+        """Returns the head that projects the iHC streams to logits."""
+        # The tap's rows are the head's output already, so no tap norm applies.
+        return LogitsHead(norm=self.head, project=self.logits, tap_norm=no_norm)
 
     def head(self, streams: Tensor) -> Tensor:
         """Collapses the streams to the final normalized hidden state."""
@@ -247,9 +265,9 @@ class HYV4FlashTextModel(Module[..., ModuleV3Outputs]):
 
         The GEMM always writes its float32 accumulator, which matches the
         reference's float32 head. A split head gathers its rank-ordered
-        vocabulary columns onto the first device.
+        vocabulary columns.
         """
         logits = F.matmul(h, self.lm_head.weight.T, out_dtype=DType.float32)
         if logits.is_distributed:
-            logits = F.allgather(logits, tensor_axis=-1).local_shards[0]
+            logits = F.allgather(logits, tensor_axis=-1)
         return logits

@@ -412,10 +412,10 @@ def _wmma_kernel[
     a_reuse: Bool,
     b_reuse: Bool,
 ](
-    a_src: ImmPointer[Scalar[a_dtype], ImmUntrackedOrigin],
-    b_src: ImmPointer[Scalar[b_dtype], ImmUntrackedOrigin],
-    c_src: ImmPointer[Scalar[c_dtype], ImmUntrackedOrigin],
-    d_dst: MutPointer[Scalar[d_dtype], MutUntrackedOrigin],
+    a_src: ImmPointer[Scalar[a_dtype], ImmUnsafeUntrackedOrigin],
+    b_src: ImmPointer[Scalar[b_dtype], ImmUnsafeUntrackedOrigin],
+    c_src: ImmPointer[Scalar[c_dtype], ImmUnsafeUntrackedOrigin],
+    d_dst: MutPointer[Scalar[d_dtype], MutUnsafeUntrackedOrigin],
 ):
     # The fragments come from memory so the WMMA cannot be constant-folded out
     # of the compiled kernel.
@@ -434,8 +434,8 @@ def _wmma_kernel[
 
 
 def _mma_kernel(
-    src: ImmPointer[Scalar[DType.bfloat16], ImmUntrackedOrigin],
-    dst: MutPointer[Scalar[DType.float32], MutUntrackedOrigin],
+    src: ImmPointer[Scalar[DType.bfloat16], ImmUnsafeUntrackedOrigin],
+    dst: MutPointer[Scalar[DType.float32], MutUnsafeUntrackedOrigin],
 ):
     var a = src.unsafe_load[
         width=16, alignment=align_of[SIMD[DType.bfloat16, 16]]()
@@ -749,12 +749,12 @@ def _wmma_scale_kernel[
     a_dtype: DType = DType.int32,
     b_dtype: DType = DType.int32,
 ](
-    a_src: ImmPointer[Scalar[a_dtype], ImmUntrackedOrigin],
-    b_src: ImmPointer[Scalar[b_dtype], ImmUntrackedOrigin],
-    c_src: ImmPointer[Scalar[DType.float32], ImmUntrackedOrigin],
+    a_src: ImmPointer[Scalar[a_dtype], ImmUnsafeUntrackedOrigin],
+    b_src: ImmPointer[Scalar[b_dtype], ImmUnsafeUntrackedOrigin],
+    c_src: ImmPointer[Scalar[DType.float32], ImmUnsafeUntrackedOrigin],
     a_scale: Scalar[DType.int64 if scale16 else DType.int32],
     b_scale: Scalar[DType.int64 if scale16 else DType.int32],
-    d_dst: MutPointer[Scalar[DType.float32], MutUntrackedOrigin],
+    d_dst: MutPointer[Scalar[DType.float32], MutUnsafeUntrackedOrigin],
 ):
     # The fragments come from memory so the WMMA cannot be constant-folded out
     # of the compiled kernel. They arrive as int32 bits unless a case names a

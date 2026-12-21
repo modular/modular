@@ -1162,6 +1162,46 @@ struct Optional[T: AnyType](
             return self^._unsafe_take_element()
         return default^
 
+    # TODO(MOCO-5645): Accept a closure that `raises E` once overload
+    # inference no longer crashes on a contextual `.member` argument such as
+    # `or_else(.single(x))`.
+    def or_else(
+        deinit self, default_with: Some[def() -> Self.T]
+    ) -> Self.T where conforms_to(Self.T, Movable):
+        """Returns the underlying value contained in the `Optional`, or the
+        result of calling `default_with` if the `Optional` is empty.
+
+        Unlike the overload that takes a value, this one computes the fallback
+        only when it is needed, so the fallback can be expensive to compute or
+        have side effects.
+
+        Args:
+            default_with: A closure that returns the value to use if no value
+                was present. Not called if a value is present.
+
+        Returns:
+            The underlying value contained in the `Optional`, or the result of
+            `default_with`.
+
+        Constraints:
+            `T` must be `Movable`, because the contained value is moved out
+            and returned.
+
+        Examples:
+
+        ```mojo
+        var instance = Optional("Hello")
+        print(instance.or_else(lambda: String("Bye")))  # Output: Hello
+        instance = None
+        print(instance.or_else(lambda: String("Bye")))  # Output: Bye
+        ```
+        """
+        if self:
+            return self^._unsafe_take_element()
+        # SAFETY: `self` is empty, so there is no value to destroy.
+        unsafe_forget_deinit(self^)
+        return default_with()
+
     @__allow_legacy_custom_self_type
     def copied[
         mut: Bool,

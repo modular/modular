@@ -78,14 +78,14 @@ comptime c_layout = row_major[M, N]()
 
 
 def int4_matmul_kernel(
-    a: ImmTileTensor[.bfloat16, type_of(a_layout), ImmUntrackedOrigin],
+    a: ImmTileTensor[.bfloat16, type_of(a_layout), ImmUnsafeUntrackedOrigin],
     w_packed: ImmTileTensor[
-        .uint32, type_of(packed_layout), ImmUntrackedOrigin
+        .uint32, type_of(packed_layout), ImmUnsafeUntrackedOrigin
     ],
     scales: ImmTileTensor[
-        .bfloat16, type_of(scales_layout), ImmUntrackedOrigin
+        .bfloat16, type_of(scales_layout), ImmUnsafeUntrackedOrigin
     ],
-    c: MutTileTensor[.float32, type_of(c_layout), MutUntrackedOrigin],
+    c: MutTileTensor[.float32, type_of(c_layout), MutUnsafeUntrackedOrigin],
 ):
     comptime assert a.flat_rank == 2 and w_packed.flat_rank == 2
     comptime assert scales.flat_rank == 2 and c.flat_rank == 2

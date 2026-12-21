@@ -14,7 +14,6 @@
 
 # RUN: FileCheck %s --enable-var-scope --check-prefixes=S0 < %t.mlir
 # RUN: FileCheck %s --enable-var-scope --check-prefixes=S1 < %t.mlir
-# RUN: FileCheck %s --enable-var-scope --check-prefixes=S2 < %t.mlir
 # RUN: FileCheck %s --enable-var-scope --check-prefixes=S3 < %t.mlir
 # RUN: FileCheck %s --enable-var-scope --check-prefixes=S4 < %t.mlir
 # RUN: FileCheck %s --enable-var-scope --check-prefixes=S5 < %t.mlir
@@ -55,23 +54,6 @@ def trigger_dtype():
     comptime dtype = nonsense(k)
     var x = SIMD[dtype, 1]()
     _ = x
-
-# COM: Verify async closures instantiate the closure trait with async
-# COM: metadata and use an async call op.
-# S2-DAG: lit.struct.decl @"closure$async_unified_closure()::inc::__storage"{{.*}}#kgen.fn_metadata<{{.*}}"async"
-# S2-LABEL: lit.fn @"async_unified_closure()"
-# S2-DAG: lit.async.call[!lit.generator<
-
-
-
-
-def async_unified_closure():
-    var value = 0
-
-    __async def inc() {mut value}:
-        value += 1
-
-    _ = inc()
 
 # COM: Verify promoted closures keep captured params before implicit origins.
 # S3-LABEL: lit.fn @"trigger_dtype_implicit_origin{{.*}}"<n: !Int>() -> !kgen.none

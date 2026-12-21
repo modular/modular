@@ -58,6 +58,7 @@ from layout.tensor_engine import TensorEngine
 
 from nn.activations import silu
 from state_space.pdl_wait import wait_on_producers
+from state_space.mamba2_checkpoints import Checkpoints, checkpoint_bound
 from state_space.row_rule import commit_len, is_prefill_row
 
 
@@ -127,7 +128,7 @@ def _channel_weights[
     weight_engine: TensorEngine,
 ](
     weight: TileTensor[
-        weight_dtype, weight_LT, MutUntrackedOrigin, Engine=weight_engine
+        weight_dtype, weight_LT, MutUnsafeUntrackedOrigin, Engine=weight_engine
     ],
     d: Int,
 ) -> SIMD[weight_dtype, _TAP_LANES[WIDTH]]:
@@ -587,23 +588,35 @@ def _causal_conv1d_varlen_fwd_kernel[
     channels_last: Bool,
     ROW_RULE: Bool = False,
     pdl_level: PDLLevel = PDLLevel(),
+    CHECKPOINT: Bool = False,
 ](
     num_draft_tokens: Int32,
-    weight: TileTensor[dtype, weight_LT, MutUntrackedOrigin, Engine=Engine],
-    bias: TileTensor[dtype, bias_LT, MutUntrackedOrigin, Engine=Engine],
+    weight: TileTensor[
+        dtype, weight_LT, MutUnsafeUntrackedOrigin, Engine=Engine
+    ],
+    bias: TileTensor[dtype, bias_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
     query_start_loc: TileTensor[
-        .int32, query_start_loc_LT, ImmUntrackedOrigin, Engine=Engine
+        .int32, query_start_loc_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     has_initial_state: TileTensor[
-        .bool, has_initial_state_LT, ImmUntrackedOrigin, Engine=Engine
+        .bool, has_initial_state_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     update_state: TileTensor[
-        .bool, update_state_LT, ImmUntrackedOrigin, Engine=Engine
+        .bool, update_state_LT, ImmUnsafeUntrackedOrigin, Engine=Engine
     ],
     conv_states: TileTensor[
-        conv_states_dtype, conv_states_LT, MutUntrackedOrigin, Engine=Engine
+        conv_states_dtype,
+        conv_states_LT,
+        MutUnsafeUntrackedOrigin,
+        Engine=Engine,
     ],
-    output: TileTensor[dtype, output_LT, MutUntrackedOrigin, Engine=Engine],
+    output: TileTensor[
+        dtype, output_LT, MutUnsafeUntrackedOrigin, Engine=Engine
+    ],
+    checkpoint_slots: Int32,
+    checkpoint_layer: Int32,
+    checkpoint_tokens_addr: Int64,
+    checkpoint_rows_addr: Int64,
     x_fn: XFn,
     slot_fn: SlotFn,
 ):
@@ -660,6 +673,11 @@ def _causal_conv1d_varlen_fwd_kernel[
             grid exits. An explicit release at the end of every CTA slowed
             the 4864-CTA decode grid at batch 128 by 3.6% on B200, and this
             kernel's CTAs are too short to repay it.
+        CHECKPOINT: Whether the launch writes in-forward checkpoints
+            (`state_space.mamba2_checkpoints`): each sequence's tile 0 also
+            writes the window the sequence would have left after its first
+            `t` tokens, for each requested `t`, and traps on a malformed
+            request.
 
     Args:
         num_draft_tokens: The step's draft-token count per row; the row rule
@@ -675,6 +693,12 @@ def _causal_conv1d_varlen_fwd_kernel[
         conv_states: Convolution states of shape `(max_slots, dim, width - 1)`,
             updated in place, or empty.
         output: Output tensor, same shape as `x`.
+        checkpoint_slots: The checkpoint slots per row, `C`; read only under
+            `CHECKPOINT`.
+        checkpoint_layer: The layer row of the checkpoint row table.
+        checkpoint_tokens_addr: The int32 `[batch, C]` checkpoint tokens.
+        checkpoint_rows_addr: The uint32 `[num_layers, batch, C]` pool rows
+            that take the checkpoints.
         x_fn: Reads the input `x`.
         slot_fn: Reads each sequence's slot in `conv_states`. `PAD_SLOT_ID`
             skips the sequence.
@@ -769,7 +793,29 @@ def _causal_conv1d_varlen_fwd_kernel[
         if tile_start >= max(seqlen, 1):
             return
         tile_end = min(tile_start + TILE_SEQ, seqlen)
+    var checkpoints = Checkpoints.none()
+    var checkpoint_end = 0
+    var ck_checks = False
+    var ck_pair = SIMD[DType.int32, 2](-1)
+    comptime if CHECKPOINT:
+        checkpoints = Checkpoints(
+            Int(checkpoint_slots),
+            Int(checkpoint_layer),
+            batch,
+            Int(checkpoint_tokens_addr),
+            Int(checkpoint_rows_addr),
+        )
+        checkpoint_end = checkpoint_bound(seqlen, Int(num_draft_tokens))
+        # One thread of each sequence's tile 0 checks the request, the
+        # padded and empty sequences' too, after its own work so the check's
+        # loads stay off its critical path.
+        ck_checks = tile_start == 0 and d == 0
+        if ck_checks and checkpoints.slots == 2:
+            ck_pair = checkpoints.pair(b)
     if slot == Int(PAD_SLOT_ID):
+        comptime if CHECKPOINT:
+            if ck_checks:
+                checkpoints.check_late(b, checkpoint_end, ck_pair)
         return
 
     # Register sliding window over the WIDTH-1 inputs preceding the current
@@ -829,6 +875,46 @@ def _causal_conv1d_varlen_fwd_kernel[
 
     vectorize[_FWD_UNROLL](tile_end - tile_start, _emit_chunk)
 
+    comptime if CHECKPOINT and WIDTH_MINUS_1 > 0:
+        # Each window the sequence would have left had it ended at a
+        # checkpoint token: written by tile 0 before the sequence's own
+        # window, whose old taps it may read. Its taps come from `x`, else
+        # the stored window, else zero, as for the sequence's own window.
+        if (
+            Int(conv_states.dim[0]()) > 0
+            and tile_start == 0
+            and checkpoint_end > 0
+        ):
+            for c in range(checkpoints.slots):
+                var t = checkpoints.token(b, c)
+                # The check at the end of the kernel traps on any other token;
+                # this keeps such a token from addressing memory before the
+                # trap lands.
+                if t <= 0 or t >= checkpoint_end:
+                    continue
+                var checkpoint_row = checkpoints.row(b, c)
+                comptime for i in range(WIDTH_MINUS_1):
+                    var pos = t - WIDTH_MINUS_1 + i
+                    var tap = AccVec(0)
+                    if pos >= 0:
+                        tap = _load_x[dtype, channels_last, VEC](
+                            x_fn, d, seq_start + pos
+                        ).cast[accum_dtype]()
+                    elif use_initial_state:
+                        comptime for v in range(VEC):
+                            tap[v] = (
+                                conv_states.load[width=1](
+                                    (slot, d + v, WIDTH_MINUS_1 + pos)
+                                )
+                                .cast[dtype]()
+                                .cast[accum_dtype]()
+                            )
+                    comptime for v in range(VEC):
+                        conv_states.store(
+                            (checkpoint_row, d + v, i),
+                            tap[v].cast[conv_states_dtype](),
+                        )
+
     # Tile 0 is the only block that reads the slot, so it also writes it;
     # the tail tile writing it would race with that read. The committed
     # window may lie past tile 0 or before WIDTH-1: taps come from `x`,
@@ -863,6 +949,10 @@ def _causal_conv1d_varlen_fwd_kernel[
                     (slot, d + c, i), win[i][c].cast[conv_states_dtype]()
                 )
 
+    comptime if CHECKPOINT:
+        if ck_checks:
+            checkpoints.check_late(b, checkpoint_end, ck_pair)
+
 
 def causal_conv1d_varlen_fwd_gpu[
     dtype: DType,
@@ -887,6 +977,7 @@ def causal_conv1d_varlen_fwd_gpu[
     use_residual: Bool = False,
     channels_last: Bool = False,
     ROW_RULE: Bool = False,
+    CHECKPOINT: Bool = False,
 ](
     weight: TileTensor[dtype, weight_LT, _, Engine=Engine],
     bias: TileTensor[dtype, bias_LT, _, Engine=_],
@@ -903,6 +994,7 @@ def causal_conv1d_varlen_fwd_gpu[
     x_vector_loads: Bool = True,
     x_col_stride: Int = 1,
     num_draft_tokens: Int = 0,
+    checkpoints: Checkpoints = Checkpoints.none(),
 ) raises:
     """Launches the causal conv1d forward kernel with variable length sequences.
 
@@ -944,6 +1036,8 @@ def causal_conv1d_varlen_fwd_gpu[
         ROW_RULE: If True, a prefill row (longer than one real token plus
             `num_draft_tokens`) writes its state window at its last real
             token, whatever its `update_state` flag.
+        CHECKPOINT: Whether the launch writes `checkpoints`
+            (`state_space.mamba2_checkpoints`).
 
     Args:
         weight: Weight tensor of shape `(dim, width)`.
@@ -970,7 +1064,16 @@ def causal_conv1d_varlen_fwd_gpu[
             channel vector needs this to be 1.
         num_draft_tokens: The step's draft-token count per row; the row rule
             commits a prefill row at `row_len - num_draft_tokens`.
+        checkpoints: The checkpoint operands, read only under `CHECKPOINT`.
     """
+    comptime if not CHECKPOINT:
+        # A table without CHECKPOINT would run the plain kernel and skip
+        # every requested checkpoint without a trap.
+        if checkpoints.slots != 0:
+            raise Error(
+                "causal_conv1d_varlen_fwd_gpu: checkpoint tables passed"
+                " without CHECKPOINT"
+            )
     comptime seq_axis = 0 if channels_last else 1
     var dim = Int(output.dim[1 - seq_axis]())
     var total_seqlen = Int(output.dim[seq_axis]())
@@ -1001,6 +1104,7 @@ def causal_conv1d_varlen_fwd_gpu[
             channels_last,
             ROW_RULE,
             level,
+            CHECKPOINT,
         ]
         ctx.enqueue_function[kernel](
             Int32(num_draft_tokens),
@@ -1011,6 +1115,10 @@ def causal_conv1d_varlen_fwd_gpu[
             update_state,
             conv_states,
             output,
+            Int32(checkpoints.slots),
+            Int32(checkpoints.layer),
+            Int64(checkpoints.tokens_addr),
+            Int64(checkpoints.rows_addr),
             execution_config=pdl_launch_config(
                 grid_dim=(
                     ceildiv(dim, _FWD_BLOCK_DIM * VEC),

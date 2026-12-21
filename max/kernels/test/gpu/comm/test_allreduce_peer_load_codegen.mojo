@@ -34,14 +34,14 @@ comptime WIDTH = 8
 comptime PEER_STRIDE = 256
 comptime PEER_STRIDE_BYTES = PEER_STRIDE * 2
 
-comptime PeerPtr = ImmPointer[BFloat16, ImmUntrackedOrigin]
+comptime PeerPtr = ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin]
 
 
 def rotated_peer_sum[
     start: Int
 ](
     peer_bases: Array[PeerPtr, NGPUS],
-    dst: MutPointer[Float32, MutUntrackedOrigin],
+    dst: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     var peers = Array[PeerPtr, NGPUS](
         fill_with_unrolled=lambda [i](): peer_bases[i].unsafe_offset(

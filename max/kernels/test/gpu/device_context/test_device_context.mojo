@@ -40,7 +40,11 @@ def vec_func[
 
 def test_declared_arg_types(ctx: DeviceContext) raises:
     var compiled = ctx.compile_function[
-        vec_func[ImmUntrackedOrigin, ImmUntrackedOrigin, MutUntrackedOrigin]
+        vec_func[
+            ImmUnsafeUntrackedOrigin,
+            ImmUnsafeUntrackedOrigin,
+            MutUnsafeUntrackedOrigin,
+        ]
     ]()
     comptime arg_types = type_of(compiled).declared_arg_types
     _ = compiled^
@@ -49,8 +53,12 @@ def test_declared_arg_types(ctx: DeviceContext) raises:
     assert_equal(arg_types.length, 5)
 
     # Indexing yields the declared argument types in order.
-    comptime assert arg_types[0] == ImmPointer[Float32, ImmUntrackedOrigin]
-    comptime assert arg_types[2] == MutPointer[Float32, MutUntrackedOrigin]
+    comptime assert (
+        arg_types[0] == ImmPointer[Float32, ImmUnsafeUntrackedOrigin]
+    )
+    comptime assert (
+        arg_types[2] == MutPointer[Float32, MutUnsafeUntrackedOrigin]
+    )
     comptime assert arg_types[3] == Int32
     comptime assert arg_types[4] == Int32
 

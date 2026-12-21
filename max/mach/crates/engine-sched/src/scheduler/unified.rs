@@ -2772,9 +2772,11 @@ impl Scheduler {
                 reuse,
                 &reserves,
                 &source_reserves,
+                keys.as_deref(),
             ) {
                 Ok(reused) => {
                     self.dp_replicas.insert(id, replica as usize);
+                    let tier = self.u().kv.import_loads_from_tier(id);
                     let u = self.um();
                     u.arrivals.entry(id).or_insert((received_at, id.0));
                     u.seats.insert(
@@ -2799,6 +2801,8 @@ impl Scheduler {
                         "connector_no_suffix"
                     } else if reused == 0 {
                         "no_hit"
+                    } else if tier {
+                        "tier_hit"
                     } else {
                         "reused"
                     };

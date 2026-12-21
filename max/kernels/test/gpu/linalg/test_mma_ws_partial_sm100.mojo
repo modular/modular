@@ -237,7 +237,9 @@ def ss_qk_partial_kernel[
 ](
     a_tma_op: TMATensorTile[FP8_TYPE, a_tile_shape, a_desc_shape],
     b_tma_op: TMATensorTile[FP8_TYPE, b_tile_shape, b_desc_shape],
-    c_output: TileTensor[ACC_TYPE, type_of(QK_C_LAYOUT), MutUntrackedOrigin],
+    c_output: TileTensor[
+        ACC_TYPE, type_of(QK_C_LAYOUT), MutUnsafeUntrackedOrigin
+    ],
     valid_k_mmas: UInt32,
 ):
     """SS (.ws) MMA: C [32,64] = A [32,576] x B [64,576]^T (FP8 e4m3).
@@ -451,7 +453,9 @@ def ss_qk_multistage_kernel[
 ](
     a_tma_op: TMATensorTile[FP8_TYPE, a_tile_shape, a_desc_shape],
     b_tma_op: TMATensorTile[FP8_TYPE, b_tile_shape, b_desc_shape],
-    c_output: TileTensor[ACC_TYPE, type_of(QK_C_LAYOUT), MutUntrackedOrigin],
+    c_output: TileTensor[
+        ACC_TYPE, type_of(QK_C_LAYOUT), MutUnsafeUntrackedOrigin
+    ],
     valid_k_mmas: UInt32,
 ):
     """Two partial calls into the SAME accumulator, no barrier between.
@@ -718,8 +722,8 @@ def _ss_compare[
     """Compares the GPU output against the host reference within FP8 tol.
 
     Generic over the tensor and pointer origins so the caller can pass a host
-    tensor and an `alloc`'d host buffer (MutUntrackedOrigin) without an origin
-    mismatch.
+    tensor and an `alloc`'d host buffer (MutUnsafeUntrackedOrigin) without an
+    origin mismatch.
 
     When `require_finite` is True (the NaN-safety variant), additionally
     asserts every GPU output element is finite -- a leaked `0*NaN` would
@@ -1248,7 +1252,9 @@ def ss_nonws_partial_kernel[
 ](
     a_tma_op: TMATensorTile[FP8_TYPE, a_tile_shape, a_desc_shape],
     b_tma_op: TMATensorTile[FP8_TYPE, b_tile_shape, b_desc_shape],
-    c_output: TileTensor[ACC_TYPE, type_of(NW_C_LAYOUT), MutUntrackedOrigin],
+    c_output: TileTensor[
+        ACC_TYPE, type_of(NW_C_LAYOUT), MutUnsafeUntrackedOrigin
+    ],
     valid_k_mmas: UInt32,
 ):
     """Non-ws SS MMA: C [128,64] = A [128,576] x B [64,576]^T (FP8 e4m3).
@@ -1830,7 +1836,7 @@ def ts_partial_kernel[
     q_tma_op: TMATensorTile[TS_OP_TYPE, q_tile_shape, q_desc_shape],
     k_tma_op: TMATensorTile[TS_OP_TYPE, k_tile_shape, k_desc_shape],
     p_output: TileTensor[
-        TS_ACCUM_TYPE, type_of(TS_P_LAYOUT), MutUntrackedOrigin
+        TS_ACCUM_TYPE, type_of(TS_P_LAYOUT), MutUnsafeUntrackedOrigin
     ],
     valid_k_mmas: UInt32,
 ):

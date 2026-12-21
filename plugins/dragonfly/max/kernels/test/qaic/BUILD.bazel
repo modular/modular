@@ -110,6 +110,7 @@ _QSHMEM4_TESTS = [
     "test_qshmem_qccl_mixed.mojo",
     "test_qshmem_sp_4pe.mojo",
     "test_qshmem_put_allreduce_in_kernel.mojo",
+    "test_qshmem_put_mixed_entry_round.mojo",
     "test_qshmem_two_groups.mojo",
     "test_glm53_prefill_allreduce.mojo",
 ]
@@ -571,6 +572,25 @@ mojo_dragonfly_test(
     ]
 ]
 
+# The same at the Qwen3.8 TP8 shape (hidden 2560, moe_dim 80): its 96-wide leg
+# in a 128-wide gate|up tile leaves a pad-only pass with no K trips.
+mojo_dragonfly_test(
+    name = "bench_ffn_mega_trace_fp16_pad_only.mojo.test",
+    srcs = [_FFN_TRACE_BENCH],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _TEST_COPTS[_FFN_TRACE_BENCH] + [
+        "-D",
+        "FFN_TRACE_HIDDEN=2560",
+        "-D",
+        "FFN_TRACE_MOE_DIM=80",
+    ],
+    env = {"FFN_TRACE_FORMAT": "fp16"},
+    tags = ["manual"],
+    deps = _KERNEL_TEST_DEPS + [
+        ":ffn_moe_mtrace",
+        ":pre_pack_crouton_test_utils",
+    ],
+)
+
 # test_qshmem_ep_4pe at a decode-sized config; the default target runs
 # gemma4's 2048-token prefill chunk. The shared qshmem set is built once per
 # process, so each config needs a process of its own.
@@ -840,6 +860,7 @@ dragonfly_py_test(
         "//max/python/max/dtype",
         "//max/python/max/engine",
         "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
         requirement("numpy"),
     ],
 )

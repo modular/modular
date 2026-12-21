@@ -29,7 +29,6 @@ from typing import ClassVar
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheParams
-from max.nn.outputs import ReturnLogits
 from max.pipelines.kv_cache.config import (
     KVCacheConfig,
     cache_dtype_for_encoding,
@@ -71,7 +70,6 @@ class GPT2Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     devices: list[DeviceRef]
     max_seq_len: int
     tie_word_embeddings: bool = True
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
     quantization_encoding: SupportedEncoding | None = None
     # Graph blobs need the declarative forms of the RoPE store and attention.
     declarative_kv_ops: bool = True

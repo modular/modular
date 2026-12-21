@@ -42,7 +42,7 @@ from max.nn.kv_cache import (
     MHAKVCacheParams,
     MultiKVCacheParams,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures import hf_config_shims, register_all_models
 from max.pipelines.architectures.deepseekV41 import (
     model as model_module,
@@ -175,7 +175,7 @@ def _runtime() -> BatchProcessorRuntime:
     return BatchProcessorRuntime(
         pipeline_config=_pipeline_config(),
         devices=[CPU()],
-        return_logits=ReturnLogits.VARIABLE,
+        logit_row_kind=LogitRows.VERIFY,
         max_batch_size=8,
         max_seq_len=64,
         max_batch_input_tokens=512,
@@ -605,7 +605,7 @@ def test_the_trunk_builds_on_a_data_parallel_mesh(
     """
     context = _dp_context(monkeypatch)
     module, config = DeepseekV41Model.build_module(context)
-    assert config.return_logits == ReturnLogits.LAST_TOKEN
+    assert config.logit_row_kind is LogitRows.LAST
     assert module.dp == 4
     assert module.mesh.num_devices == 4
     assert [name for name, _ in config.dspark_trailing_inputs] == (
@@ -679,10 +679,12 @@ def test_the_registered_stages_draft_and_tap_as_before(
     assert type(legacy) is type(proposer)
     reads = arch.draft.target_hidden_states(speculative, config)
     assert reads == TargetHiddenStates(
-        proposers.target_hidden_states(speculative, config),
-        proposers.capture_layers(speculative, config),
+        proposers.target_hidden_states(speculative, config)
     )
     assert reads == TargetHiddenStates(
-        ReturnHiddenStates.SELECTED_LAYERS,
-        tuple(config.dspark_target_layer_ids),
+        TapSpec(
+            tuple(config.dspark_target_layer_ids),
+            rows=LogitRows.ALL,
+            per_device=True,
+        )
     )

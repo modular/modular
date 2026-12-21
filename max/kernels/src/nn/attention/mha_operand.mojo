@@ -642,17 +642,19 @@ struct SparseRowsMHAOperand[
     comptime Engine: TensorEngine = Self.base_t.Engine
 
     var base: Self.base_t
-    var blocks_base: ImmPointer[Scalar[Self.dtype], ImmUntrackedOrigin]
+    var blocks_base: ImmPointer[Scalar[Self.dtype], ImmUnsafeUntrackedOrigin]
     """Base of the cache storage that `base.get_tma_row` rows index."""
-    var zero_row: ImmPointer[Scalar[Self.dtype], ImmUntrackedOrigin]
+    var zero_row: ImmPointer[Scalar[Self.dtype], ImmUnsafeUntrackedOrigin]
     """A `row_width`-element row of zeros; unused when `predicated`."""
-    var indices: ImmPointer[Int32, ImmUntrackedOrigin, address_space=.global]
+    var indices: ImmPointer[
+        Int32, ImmUnsafeUntrackedOrigin, address_space=.global
+    ]
     """Encoded physical indices, `[batch, indices_stride]`, `-1` unused."""
     var valid_lengths: ImmPointer[
-        UInt32, ImmUntrackedOrigin, address_space=.global
+        UInt32, ImmUnsafeUntrackedOrigin, address_space=.global
     ]
     """Per-entry count of leading valid slots; unused when `predicated`."""
-    var topk_lengths: ImmPointer[Int32, ImmUntrackedOrigin]
+    var topk_lengths: ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
     """Per-entry top-k slot counts, read only when `has_topk_lengths`."""
     var indices_stride: Int32
     var selection_lag: Int32
@@ -696,23 +698,23 @@ struct SparseRowsMHAOperand[
         ), "SparseRowsMHAOperand does not support quantized KV caches"
         self.base = base
         self.blocks_base = blocks_base.as_imm().unsafe_origin_cast[
-            ImmUntrackedOrigin
+            ImmUnsafeUntrackedOrigin
         ]()
         self.zero_row = zero_row.as_imm().unsafe_origin_cast[
-            ImmUntrackedOrigin
+            ImmUnsafeUntrackedOrigin
         ]()
         self.indices = (
             indices.as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin]()
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
             .unsafe_address_space_cast[.global]()
         )
         self.valid_lengths = (
             valid_lengths.as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin]()
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
             .unsafe_address_space_cast[.global]()
         )
         self.topk_lengths = ImmPointer[
-            Int32, ImmUntrackedOrigin
+            Int32, ImmUnsafeUntrackedOrigin
         ].unsafe_dangling()
         debug_assert(indices_stride > 0, "a top-k selection needs a slot")
         self.indices_stride = Int32(indices_stride)
@@ -751,21 +753,21 @@ struct SparseRowsMHAOperand[
         ), "SparseRowsMHAOperand does not support quantized KV caches"
         self.base = base
         self.blocks_base = blocks_base.as_imm().unsafe_origin_cast[
-            ImmUntrackedOrigin
+            ImmUnsafeUntrackedOrigin
         ]()
         self.zero_row = ImmPointer[
-            Scalar[Self.dtype], ImmUntrackedOrigin
+            Scalar[Self.dtype], ImmUnsafeUntrackedOrigin
         ].unsafe_dangling()
         self.indices = (
             indices.as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin]()
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
             .unsafe_address_space_cast[.global]()
         )
         self.valid_lengths = ImmPointer[
-            UInt32, ImmUntrackedOrigin, address_space=.global
+            UInt32, ImmUnsafeUntrackedOrigin, address_space=.global
         ].unsafe_dangling()
         self.topk_lengths = topk_lengths.as_imm().unsafe_origin_cast[
-            ImmUntrackedOrigin
+            ImmUnsafeUntrackedOrigin
         ]()
         debug_assert(indices_stride > 0, "a top-k selection needs a slot")
         self.indices_stride = Int32(indices_stride)

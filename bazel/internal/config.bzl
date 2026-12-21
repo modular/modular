@@ -97,6 +97,26 @@ def validate_gpu_tags(tags, target_compatible_with):
     if has_gpu_constraints:
         fail("tests that have 'gpu_constraints' must specify 'tags = [\"gpu\"],' to be run on CI")
 
+def device_graph_constraints(tags):
+    """Return the constraints that keep a device-graph test off the HAL DeviceContext.
+
+    The HAL DeviceContext cannot capture device graphs yet (DRIV-309), so a
+    test tagged `requires-device-graphs` is incompatible under it rather than
+    failing. Remove the tag from every target once the HAL captures graphs.
+
+    Args:
+        tags: The target's 'tags'
+
+    Returns:
+        A value to add to the target's 'target_compatible_with'
+    """
+    if "requires-device-graphs" not in tags:
+        return []
+    return select({
+        "@@//:hal_device_context_enabled": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    })
+
 def get_default_exec_properties(tags, target_compatible_with):
     """Return exec_properties that should be shared between different test target types.
 

@@ -40,9 +40,17 @@ pub use opentelemetry::{
 /// Resource identifying this process on emitted telemetry. The service name is
 /// read from `OTEL_SERVICE_NAME`, defaulting to [`DEFAULT_SCOPE`].
 pub(crate) fn resource() -> Resource {
+    resource_with([])
+}
+
+/// [`resource`] with `attributes` added.
+pub(crate) fn resource_with(attributes: impl IntoIterator<Item = KeyValue>) -> Resource {
     let service_name =
         std::env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| DEFAULT_SCOPE.to_string());
-    Resource::builder().with_service_name(service_name).build()
+    Resource::builder()
+        .with_service_name(service_name)
+        .with_attributes(attributes)
+        .build()
 }
 
 /// A meter on the global provider, or on the test scope's provider when the
@@ -154,22 +162,35 @@ pub use stage_log::PP_STAGE_KEY;
 /// The log filter when `RUST_LOG` is unset.
 const DEFAULT_DIRECTIVE: &str = "info";
 
-pub fn init() {
-    init_with_default_directive(DEFAULT_DIRECTIVE);
+// TODO(MXSERV-1389): `Http` exists for the cascade worker, which runs the
+// engine inside the max serve process and exports spans as that process
+// does. Revisit once every `max serve` start runs on Mach.
+/// Where the engine exports spans over OTLP. Each exporter reads the
+/// `OTEL_EXPORTER_OTLP_*` variables for the endpoint.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OtlpTraces {
+    #[default]
+    Grpc,
+    Http,
+    Off,
 }
 
-pub fn init_with_default_directive(default_directive: &str) {
-    init_logging(default_directive, None);
+pub fn init() {
+    init_with_default_directive(DEFAULT_DIRECTIVE, OtlpTraces::default());
+}
+
+pub fn init_with_default_directive(default_directive: &str, traces: OtlpTraces) {
+    init_logging(default_directive, None, traces);
 }
 
 /// [`init`] for a pipeline stage process past the first: every line it logs
 /// through `tracing` carries `stage`, as a `pp_stage` key in JSON and a
 /// `pp_stage=N` prefix otherwise.
 pub fn init_pipeline_stage(stage: usize) {
-    init_logging(DEFAULT_DIRECTIVE, Some(stage));
+    init_logging(DEFAULT_DIRECTIVE, Some(stage), OtlpTraces::default());
 }
 
-fn init_logging(default_directive: &str, stage: Option<usize>) {
+fn init_logging(default_directive: &str, stage: Option<usize>, otlp_traces: OtlpTraces) {
     use tracing_subscriber::prelude::*;
 
     use crate::stage_log::{StageJsonKey, StagePrefix};
@@ -229,37 +250,30 @@ fn init_logging(default_directive: &str, stage: Option<usize>) {
     // an OTLP metrics endpoint env var is set).
 
     #[cfg(feature = "otel")]
-    {
-        let otel_layer = otel::build_tracer_provider().map(|tracer_provider| {
-            use opentelemetry::trace::TracerProvider as _;
+    let otel_layer = otel::build_tracer_provider(otlp_traces).map(|tracer_provider| {
+        use opentelemetry::trace::TracerProvider as _;
 
-            let tracer = tracer_provider.tracer(DEFAULT_SCOPE);
-            opentelemetry::global::set_tracer_provider(tracer_provider.clone());
-            // Install the W3C trace-context propagator globally so inbound gRPC
-            // `traceparent` metadata is actually extracted (see
-            // `trace_context::attach_remote_parent`) and `max.generate` nests under
-            // the caller's distributed trace. Without this the global propagator
-            // defaults to a no-op and every request starts a fresh root trace.
-            opentelemetry::global::set_text_map_propagator(
-                opentelemetry_sdk::propagation::TraceContextPropagator::new(),
-            );
-            otel::store_tracer_provider(tracer_provider);
-            tracing_opentelemetry::layer().with_tracer(tracer)
-        });
-
-        tracing_subscriber::registry()
-            .with(filter)
-            .with(stderr_layer)
-            .with(file_layer)
-            .with(otel_layer)
-            .init();
-    }
-
+        let tracer = tracer_provider.tracer(DEFAULT_SCOPE);
+        opentelemetry::global::set_tracer_provider(tracer_provider.clone());
+        // Install the W3C trace-context propagator globally so inbound gRPC
+        // `traceparent` metadata is actually extracted (see
+        // `trace_context::attach_remote_parent`) and `max.generate` nests under
+        // the caller's distributed trace. Without this the global propagator
+        // defaults to a no-op and every request starts a fresh root trace.
+        opentelemetry::global::set_text_map_propagator(
+            opentelemetry_sdk::propagation::TraceContextPropagator::new(),
+        );
+        otel::store_tracer_provider(tracer_provider);
+        tracing_opentelemetry::layer().with_tracer(tracer)
+    });
     #[cfg(not(feature = "otel"))]
+    let (otel_layer, _) = (None::<tracing_subscriber::layer::Identity>, otlp_traces);
+
     tracing_subscriber::registry()
         .with(filter)
         .with(stderr_layer)
         .with(file_layer)
+        .with(otel_layer)
         .init();
 }
 
@@ -298,9 +312,10 @@ pub fn shutdown() {
 
 #[cfg(feature = "otel")]
 pub(crate) mod otel {
-    use std::{error::Error, sync::OnceLock};
+    use std::{error::Error, sync::OnceLock, time::Duration};
 
-    use opentelemetry_otlp::MetricExporter;
+    use opentelemetry_http::{Bytes, HttpClient, HttpError, Request, Response};
+    use opentelemetry_otlp::{MetricExporter, WithExportConfig, WithHttpConfig};
     use opentelemetry_sdk::{
         metrics::PeriodicReader,
         trace::{BatchConfigBuilder, BatchSpanProcessor, SdkTracerProvider},
@@ -311,6 +326,9 @@ pub(crate) mod otel {
     const OTEL_TRACES_ENDPOINT_ENV: &str = "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT";
     const OTEL_METRICS_ENDPOINT_ENV: &str = "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT";
 
+    use super::OtlpTraces;
+    use crate::prometheus::OtlpMetrics;
+
     /// The tracer provider, retained so [`shutdown`] can flush it on exit. The
     /// meter provider is owned by [`crate::prometheus`].
     static TRACER_PROVIDER: OnceLock<SdkTracerProvider> = OnceLock::new();
@@ -319,6 +337,8 @@ pub(crate) mod otel {
     /// runtime to build, and a capture's exporter is built on the detached
     /// kernel-export thread, which has none.
     static RUNTIME: OnceLock<tokio::runtime::Handle> = OnceLock::new();
+
+    static TRACES: OnceLock<OtlpTraces> = OnceLock::new();
 
     /// `opentelemetry_sdk`'s span queue size when `OTEL_BSP_MAX_QUEUE_SIZE` is
     /// unset.
@@ -363,15 +383,28 @@ pub(crate) mod otel {
         non_empty_env(OTEL_METRICS_ENDPOINT_ENV).or_else(|| non_empty_env(OTEL_ENDPOINT_ENV))
     }
 
-    pub(super) fn build_tracer_provider() -> Option<SdkTracerProvider> {
+    fn span_exporter(
+        traces: OtlpTraces,
+    ) -> Result<Option<opentelemetry_otlp::SpanExporter>, opentelemetry_otlp::ExporterBuildError>
+    {
+        let builder = opentelemetry_otlp::SpanExporter::builder();
+        match traces {
+            OtlpTraces::Off => Ok(None),
+            OtlpTraces::Grpc => builder.with_tonic().build().map(Some),
+            OtlpTraces::Http => {
+                drop(rustls::crypto::ring::default_provider().install_default());
+                builder.with_http().build().map(Some)
+            }
+        }
+    }
+
+    pub(super) fn build_tracer_provider(traces: OtlpTraces) -> Option<SdkTracerProvider> {
         traces_endpoint()?;
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let _ = RUNTIME.set(handle);
         }
-        let span_exporter = opentelemetry_otlp::SpanExporter::builder()
-            .with_tonic()
-            .build()
-            .expect("failed to build OTLP span exporter");
+        let _ = TRACES.set(traces);
+        let span_exporter = span_exporter(traces).expect("failed to build OTLP span exporter")?;
         Some(
             SdkTracerProvider::builder()
                 .with_batch_exporter(span_exporter)
@@ -382,16 +415,13 @@ pub(crate) mod otel {
 
     /// A provider whose span queue holds `spans`, for one kernel capture. The
     /// queue never shrinks below the `OTEL_BSP_MAX_QUEUE_SIZE` the shared one
-    /// uses. None when OTLP traces export is disabled, no runtime was recorded,
-    /// or the exporter fails to build.
+    /// uses. None when OTLP traces export is disabled or off, no runtime was
+    /// recorded, or the exporter fails to build.
     pub(super) fn build_capture_provider(spans: usize) -> Option<SdkTracerProvider> {
         traces_endpoint()?;
         let _runtime = RUNTIME.get()?.enter();
-        let exporter = match opentelemetry_otlp::SpanExporter::builder()
-            .with_tonic()
-            .build()
-        {
-            Ok(exporter) => exporter,
+        let exporter = match span_exporter(*TRACES.get()?) {
+            Ok(exporter) => exporter?,
             Err(e) => {
                 tracing::warn!(
                     "engine-telemetry: kernel-export: no capture exporter ({e}); using the shared span queue"
@@ -418,16 +448,87 @@ pub(crate) mod otel {
     }
 
     /// Build the OTLP periodic metric reader for the shared meter provider, or
-    /// `Ok(None)` when no OTLP metrics endpoint is configured.
-    pub(crate) fn otlp_metric_reader()
-    -> Result<Option<PeriodicReader<MetricExporter>>, Box<dyn Error + Send + Sync>> {
-        if metrics_endpoint().is_none() {
-            return Ok(None);
+    /// `None` when `otlp` pushes nothing, or pushes over gRPC with no OTLP
+    /// metrics endpoint configured.
+    pub(crate) fn otlp_metric_reader(
+        otlp: &OtlpMetrics,
+    ) -> Result<Option<PeriodicReader<MetricExporter>>, Box<dyn Error + Send + Sync>> {
+        if let OtlpMetrics::Http(_) = otlp {
+            drop(rustls::crypto::ring::default_provider().install_default());
         }
-        let exporter = opentelemetry_otlp::MetricExporter::builder()
-            .with_tonic()
-            .build()?;
+        let builder = MetricExporter::builder();
+        let exporter = match otlp {
+            OtlpMetrics::Off => return Ok(None),
+            OtlpMetrics::Http(Some(endpoint)) => builder
+                .with_http()
+                .with_endpoint(endpoint)
+                .with_http_client(OwnHeadersOnly(blocking_client()?))
+                .build()?,
+            OtlpMetrics::Http(None) => builder.with_http().build()?,
+            OtlpMetrics::Grpc if metrics_endpoint().is_none() => return Ok(None),
+            OtlpMetrics::Grpc => builder.with_tonic().build()?,
+        };
         Ok(Some(PeriodicReader::builder(exporter).build()))
+    }
+
+    /// The exporter's default timeout.
+    const EXPORT_TIMEOUT: Duration = Duration::from_secs(10);
+
+    /// The exporter's own timeout, which the client must enforce: the
+    /// `OTEL_EXPORTER_OTLP_*TIMEOUT` the exporter reads, in milliseconds, or
+    /// else [`EXPORT_TIMEOUT`].
+    pub(crate) fn export_timeout() -> Duration {
+        [
+            "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT",
+            "OTEL_EXPORTER_OTLP_TIMEOUT",
+        ]
+        .into_iter()
+        .find_map(|name| non_empty_env(name)?.parse().ok())
+        .map_or(EXPORT_TIMEOUT, Duration::from_millis)
+    }
+
+    /// A blocking client, built off the caller's thread: building one inside
+    /// a tokio runtime panics.
+    fn blocking_client() -> Result<reqwest::blocking::Client, Box<dyn Error + Send + Sync>> {
+        let timeout = export_timeout();
+        std::thread::spawn(move || {
+            reqwest::blocking::Client::builder()
+                .timeout(timeout)
+                .build()
+        })
+        .join()
+        .map_err(|_| "the thread building the OTLP/HTTP client panicked")?
+        .map_err(Into::into)
+    }
+
+    /// Sends only the headers the exporter sets itself. The exporter adds the
+    /// `OTEL_EXPORTER_OTLP_*HEADERS` to every request, and those belong to the
+    /// operator's collector, not to an endpoint the caller sets.
+    #[derive(Debug)]
+    struct OwnHeadersOnly(reqwest::blocking::Client);
+
+    #[async_trait::async_trait]
+    impl HttpClient for OwnHeadersOnly {
+        async fn send_bytes(
+            &self,
+            mut request: Request<Bytes>,
+        ) -> Result<Response<Bytes>, HttpError> {
+            let foreign: Vec<_> = request
+                .headers()
+                .keys()
+                .filter(|name| {
+                    !matches!(
+                        name.as_str(),
+                        "content-type" | "content-encoding" | "user-agent"
+                    )
+                })
+                .cloned()
+                .collect();
+            for name in foreign {
+                request.headers_mut().remove(name);
+            }
+            self.0.send_bytes(request).await
+        }
     }
 
     /// The shared provider, once tracing is initialized.
@@ -515,12 +616,44 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "otel")]
+    #[test]
+    fn the_export_timeout_follows_the_otlp_timeout_variables() {
+        use std::time::Duration;
+
+        const VARS: [&str; 2] = [
+            "OTEL_EXPORTER_OTLP_METRICS_TIMEOUT",
+            "OTEL_EXPORTER_OTLP_TIMEOUT",
+        ];
+        let _guard = OTEL_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // SAFETY: serialized via `OTEL_ENV_LOCK`.
+        let set = |key: &str, val: Option<&str>| unsafe {
+            match val {
+                Some(val) => std::env::set_var(key, val),
+                None => std::env::remove_var(key),
+            }
+        };
+
+        set(VARS[0], None);
+        set(VARS[1], None);
+        assert_eq!(super::otel::export_timeout(), Duration::from_secs(10));
+        set(VARS[1], Some("30000"));
+        assert_eq!(super::otel::export_timeout(), Duration::from_secs(30));
+        set(VARS[0], Some("5000"));
+        assert_eq!(super::otel::export_timeout(), Duration::from_secs(5));
+        set(VARS[0], None);
+        set(VARS[1], None);
+    }
+
     /// One sequential test covers all OTLP env-var combinations so parallel
     /// tests do not race on process-global environment variables.
     #[cfg(feature = "otel")]
     #[test]
     fn otlp_exporters_require_explicit_endpoint() {
         use super::otel;
+        use crate::prometheus::OtlpMetrics;
 
         const VARS: [&str; 4] = [
             "OTEL_SDK_DISABLED",
@@ -564,8 +697,12 @@ mod tests {
                 set("OTEL_EXPORTER_OTLP_ENDPOINT", val);
             }
             check(None, None);
-            assert!(otel::build_tracer_provider().is_none());
-            assert!(otel::otlp_metric_reader().unwrap().is_none());
+            assert!(otel::build_tracer_provider(super::OtlpTraces::Grpc).is_none());
+            assert!(
+                otel::otlp_metric_reader(&OtlpMetrics::Grpc)
+                    .unwrap()
+                    .is_none()
+            );
         }
 
         // Generic endpoint enables both traces and metrics exporters.
@@ -573,8 +710,12 @@ mod tests {
         set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4317");
         check(Some("http://127.0.0.1:4317"), Some("http://127.0.0.1:4317"));
         rt.block_on(async {
-            assert!(otel::build_tracer_provider().is_some());
-            assert!(otel::otlp_metric_reader().unwrap().is_some());
+            assert!(otel::build_tracer_provider(super::OtlpTraces::Grpc).is_some());
+            assert!(
+                otel::otlp_metric_reader(&OtlpMetrics::Grpc)
+                    .unwrap()
+                    .is_some()
+            );
         });
 
         // Signal-specific endpoints enable only their own signal.
@@ -585,8 +726,12 @@ mod tests {
         );
         check(Some("http://127.0.0.1:4317"), None);
         rt.block_on(async {
-            assert!(otel::build_tracer_provider().is_some());
-            assert!(otel::otlp_metric_reader().unwrap().is_none());
+            assert!(otel::build_tracer_provider(super::OtlpTraces::Grpc).is_some());
+            assert!(
+                otel::otlp_metric_reader(&OtlpMetrics::Grpc)
+                    .unwrap()
+                    .is_none()
+            );
         });
 
         clear();
@@ -596,8 +741,12 @@ mod tests {
         );
         check(None, Some("http://127.0.0.1:4317"));
         rt.block_on(async {
-            assert!(otel::build_tracer_provider().is_none());
-            assert!(otel::otlp_metric_reader().unwrap().is_some());
+            assert!(otel::build_tracer_provider(super::OtlpTraces::Grpc).is_none());
+            assert!(
+                otel::otlp_metric_reader(&OtlpMetrics::Grpc)
+                    .unwrap()
+                    .is_some()
+            );
         });
 
         // Signal-specific endpoint overrides the generic endpoint.
@@ -609,8 +758,12 @@ mod tests {
         // `OTEL_SDK_DISABLED=true` (case-insensitive) disables both; `false` does not.
         set("OTEL_SDK_DISABLED", "TRUE");
         check(None, None);
-        assert!(otel::build_tracer_provider().is_none());
-        assert!(otel::otlp_metric_reader().unwrap().is_none());
+        assert!(otel::build_tracer_provider(super::OtlpTraces::Grpc).is_none());
+        assert!(
+            otel::otlp_metric_reader(&OtlpMetrics::Grpc)
+                .unwrap()
+                .is_none()
+        );
 
         set("OTEL_SDK_DISABLED", "false");
         check(Some("http://traces:4317"), Some("http://metrics:4317"));

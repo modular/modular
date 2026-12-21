@@ -16,11 +16,12 @@ Verifies the bitmask input is wired into the sampler graph iff the caller
 asks for it via ``needs_bitmask_input``, independently of
 ``sampling_config.enable_structured_output``. The override path is what
 keeps tool-call grammars working when ``--enable-structured-output`` is
-off.
+off. It also pins that the sampler reads one row per request, since the
+host selects each request's rows.
 """
 
 from max.dtype import DType
-from max.graph import DeviceRef, TensorType
+from max.graph import BufferType, DeviceRef, TensorType
 from max.pipelines.sampling import SamplingConfig, token_sampler
 from max.pipelines.sampling.sampling import _sampling_input_types
 
@@ -99,6 +100,20 @@ def test_token_sampler_default_override_falls_back_to_flag() -> None:
     graph_on = token_sampler(cfg_on, device=DeviceRef.CPU())
     graph_off = token_sampler(cfg_off, device=DeviceRef.CPU())
     assert len(graph_on.inputs) == len(graph_off.inputs) + 1
+
+
+def test_variable_logits_sampler_takes_one_row_per_request() -> None:
+    """The host selects each request's row, so the sampler's leading dim is
+    ``batch`` even when the step returns every row."""
+    config = SamplingConfig(
+        enable_variable_logits=True,
+        in_dtype=DType.float32,
+        out_dtype=DType.float32,
+    )
+    graph = token_sampler(config, device=DeviceRef.CPU())
+    logits_type = graph.inputs[0].type
+    assert isinstance(logits_type, BufferType)
+    assert [str(dim) for dim in logits_type.shape] == ["batch", "vocab_size"]
 
 
 def test_token_sampler_returns_int32_tokens_and_int64_history() -> None:

@@ -772,6 +772,21 @@ llvm::Expected<lldb_private::ChildTypeInfo> MojoTypeSystem::GetChildAtIndex(
         if (const std::optional<MojoTypeDataLayout> &layout =
                 impl->dataLayoutContext->getOrCalculate(eltType)) {
           child.name = std::string(llvm::formatv("[{0}]", idx));
+          // Vector elements narrower than a byte are packed densely, with
+          // element 0 in the least significant bits of the first byte. A
+          // scalar uses a full byte.
+          KGENDType dtype = *kgenDTypeOpt;
+          if (!simdType.isScalar() && (dtype.isBool() || dtype.isInt())) {
+            unsigned bitWidth =
+                dtype.isBool() ? 1 : dtype.getIntegerWidthInBits();
+            if (bitWidth < CHAR_BIT) {
+              child.byte_size = 1;
+              child.byte_offset = (int32_t)(idx * bitWidth / CHAR_BIT);
+              child.bitfield_bit_size = bitWidth;
+              child.bitfield_bit_offset = idx * bitWidth % CHAR_BIT;
+              return withType(createCompilerType(eltType));
+            }
+          }
           child.byte_size = layout->getByteSize();
           child.byte_offset = (int32_t)idx * (int32_t)child.byte_size;
           return withType(createCompilerType(eltType));

@@ -755,6 +755,72 @@ fn boot_argv_boots_the_artifact_state_names() {
     );
 }
 
+fn meter_state(mode: &str, endpoint: &str) -> Fields {
+    let text = |value: &str| CascadeValueType::Str(value.to_owned());
+    Fields::from([
+        ("otlp_metrics".to_owned(), text(mode)),
+        ("otlp_metrics_endpoint".to_owned(), text(endpoint)),
+        (
+            "drop_metrics".to_owned(),
+            CascadeValueType::List(vec![text("max.itl")]),
+        ),
+        (
+            "metrics_resource".to_owned(),
+            CascadeValueType::Dict(Fields::from([(
+                "deployment.id".to_owned(),
+                text("deployment-7"),
+            )])),
+        ),
+    ])
+}
+
+#[test]
+fn meter_setup_reads_the_push_the_drops_and_the_resource() {
+    let setup = meter_setup(&meter_state("http", "https://collector/v1/metrics")).unwrap();
+
+    assert_eq!(
+        setup,
+        MeterSetup {
+            otlp: OtlpMetrics::Http(Some("https://collector/v1/metrics".to_owned())),
+            drop_metrics: vec!["max.itl".to_owned()],
+            resource: vec![("deployment.id".to_owned(), "deployment-7".to_owned())],
+        }
+    );
+    assert_eq!(
+        meter_setup(&meter_state("http", "")).unwrap().otlp,
+        OtlpMetrics::Http(None)
+    );
+    assert_eq!(
+        meter_setup(&meter_state("off", "")).unwrap().otlp,
+        OtlpMetrics::Off
+    );
+}
+
+#[test]
+fn meter_setup_refuses_an_endpoint_the_push_does_not_use() {
+    let err = meter_setup(&meter_state("off", "https://collector/v1/metrics")).unwrap_err();
+
+    assert!(err.contains("otlp_metrics \"off\""), "{err}");
+}
+
+#[tokio::test]
+async fn engine_metrics_returns_the_engines_registry_as_of_the_call() {
+    let _telemetry = engine_telemetry::test_scope::TestTelemetryBuilder::new().install();
+    let worker = worker(&Arc::new(engine(&[])));
+
+    engine_telemetry::metrics::record_num_requests_queued(7);
+    let Ok(CascadeValueType::Str(text)) = worker.call("engine_metrics", vec![]) else {
+        panic!("engine_metrics returns text");
+    };
+
+    assert!(
+        text.lines().any(|line| {
+            line.starts_with("max_scheduler_num_requests_queued") && line.ends_with(" 7")
+        }),
+        "{text}"
+    );
+}
+
 #[test]
 fn boot_argv_forwards_a_disabled_overlap() {
     let mut state = boot_state();

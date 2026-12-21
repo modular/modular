@@ -533,6 +533,9 @@ pub enum KvTransferError {
     TimedOut,
     /// The request was cancelled while the transfer was in flight.
     Cancelled,
+    /// The importer's tier load of the prefix the read skips did not fully
+    /// land.
+    TierLoadFailed,
 }
 
 impl KvTransferError {
@@ -550,6 +553,7 @@ impl KvTransferError {
             Self::Transport(_) => "transport",
             Self::TimedOut => "timed_out",
             Self::Cancelled => "cancelled",
+            Self::TierLoadFailed => "tier_load_failed",
         }
     }
 }
@@ -571,6 +575,7 @@ impl fmt::Display for KvTransferError {
             Self::Transport(why) => write!(f, "KV transfer failed: {why}"),
             Self::TimedOut => f.write_str("KV transfer timed out"),
             Self::Cancelled => f.write_str("KV transfer cancelled"),
+            Self::TierLoadFailed => f.write_str("the KV tier load of the import's prefix failed"),
         }
     }
 }

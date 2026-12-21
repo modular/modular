@@ -544,9 +544,7 @@ static FnOp generateConversionThunk(Attribute key, ASTDecl &moduleDecl,
   // slot, if there is one, otherwise provide the expected rvalue type.
   ExprDest dest(EC_ConversionThunk);
   bool hasRegisterResult = false;
-  if (thunkSignature.isAsync()) {
-    // An async call returns a coroutine we have to await.
-  } else if (thunkSignature.hasMemoryOnlyResult()) {
+  if (thunkSignature.hasMemoryOnlyResult()) {
     dest = ExprDest(MLValue(thunk.getArguments().back()), EC_ConversionThunk);
   } else {
     hasRegisterResult = true;
@@ -609,15 +607,6 @@ static FnOp generateConversionThunk(Attribute key, ASTDecl &moduleDecl,
                  {callResult, &node}, ArgUnpackStyle::kKeyword);
     callResult = emitter.emitConstructorCall(callResult.getRValueType(),
                                              std::move(operands));
-  }
-
-  // If the callee is async, we got a coroutine. Now await it into the result.
-  if (thunkSignature.isAsync()) {
-    ExprDest dest(MLValue(thunk.getArguments().back()), EC_ConversionThunk);
-    if (!emitter.emitNamedMethodCall(
-            "__await__", CallOperands(CallSyntax::kMethodCall, &node,
-                                      std::move(dest), {{callResult, &node}})))
-      return {};
   }
 
   // Emit the function return. It's just a none return if the function has a

@@ -256,7 +256,7 @@ def _gpu_fused_load_negate_host_unified_closure_kernel[
     LoadFn: TrivialRegisterPassable
     & def[dtype: DType, width: Int](Int) -> SIMD[dtype, width],
 ](
-    zt: TileTensor[dtype, LayoutType, MutUntrackedOrigin, Engine=_],
+    zt: TileTensor[dtype, LayoutType, MutUnsafeUntrackedOrigin, Engine=_],
     n_dev: Int32,
     load_fn: LoadFn,
 ):

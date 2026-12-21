@@ -1562,8 +1562,6 @@ static void printFnGeneratorType(FnOrFnLiteralTypeGeneratorType type,
       ctx.closureConvention;
   StringRef resultSeparator = conventionForThisSignature ? " -> " : " thin -> ";
   ctx.closureConvention.reset();
-  if (type.isAsync())
-    os << "__async ";
   os << "def";
   if (auto fnLiteralGen = type.getIfFnLiteralTypeGenerator()) {
     os << " "

@@ -1179,7 +1179,7 @@ fn a_dcp_cache_moves_one_block_per_logical_page_in_every_path() {
             ..engine_kv::LayoutBounds::for_test(16_384, 8)
         };
         let (derived, _) = engine_kv::artifact::derive_layout(&model, &bounds).expect("derives");
-        let kv = UnifiedKvCache::from_derived(derived, None, 4_000_000_000, 0).expect("plans");
+        let kv = UnifiedKvCache::from_derived(derived, None, 4_000_000_000).expect("plans");
         let layout = kv.fabric_layout();
         let page = layout.page_size as usize;
         assert_eq!(page, 128 * dcp, "{id}: the logical page");

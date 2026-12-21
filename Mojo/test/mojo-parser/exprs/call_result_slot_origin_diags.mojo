@@ -39,26 +39,26 @@ def identity[T: ImplicitlyCopyable](t: T) -> T:
 
 def init_from_generic_result():
     var x = 42
-    # expected-error @+1 {{cannot implicitly convert 'View[origin_of(x)]' value to 'View[ImmUntrackedOrigin]': no implicit constructor found}}
-    var untracked: View[ImmUntrackedOrigin] = identity(View(x))
+    # expected-error @+1 {{cannot implicitly convert 'View[origin_of(x)]' value to 'View[ImmUnsafeUntrackedOrigin]': no implicit constructor found}}
+    var untracked: View[ImmUnsafeUntrackedOrigin] = identity(View(x))
 
 
-def assign_from_generic_result(mut untracked: View[ImmUntrackedOrigin]):
+def assign_from_generic_result(mut untracked: View[ImmUnsafeUntrackedOrigin]):
     var x = 42
-    # expected-error @+1 {{cannot implicitly convert 'View[origin_of(x)]' value to 'View[ImmUntrackedOrigin]': no implicit constructor found}}
+    # expected-error @+1 {{cannot implicitly convert 'View[origin_of(x)]' value to 'View[ImmUnsafeUntrackedOrigin]': no implicit constructor found}}
     untracked = identity(View(x))
 
 
-def return_generic_result() -> View[ImmUntrackedOrigin]:
+def return_generic_result() -> View[ImmUnsafeUntrackedOrigin]:
     var x = 42
-    # expected-error @+1 {{cannot implicitly convert 'View[origin_of(x)]' value to 'View[ImmUntrackedOrigin]': no implicit constructor found}}
+    # expected-error @+1 {{cannot implicitly convert 'View[origin_of(x)]' value to 'View[ImmUnsafeUntrackedOrigin]': no implicit constructor found}}
     return identity(View(x))
 
 
 def return_generic_result_from_raising[
     o: ImmOrigin
-](ref[o] x: Int) raises -> RegisterView[ImmUntrackedOrigin]:
-    # expected-error @+1 {{cannot implicitly convert 'RegisterView[o]' value to 'RegisterView[ImmUntrackedOrigin]': no implicit constructor found}}
+](ref[o] x: Int) raises -> RegisterView[ImmUnsafeUntrackedOrigin]:
+    # expected-error @+1 {{cannot implicitly convert 'RegisterView[o]' value to 'RegisterView[ImmUnsafeUntrackedOrigin]': no implicit constructor found}}
     return identity(RegisterView(x))
 
 

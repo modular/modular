@@ -1398,12 +1398,9 @@ Type BindParamsAttr::inferResultType(
 static TypedAttr stripSugarAndSugarRebinds(TypedAttr value) {
   while (true) {
     value = SugarAttr::strip(value);
-    auto rebind = dyn_cast<ParamOperatorAttr>(value);
-    // FIXME(MOCO-5297): Recognize sugar-only rebinds structurally.
-    if (!rebind || rebind.getOpcode() != POC::Rebind ||
-        !isEqualCanon(rebind.getOperand(0).getType(), rebind.getType()))
+    if (!isSugarOnlyRebind(value))
       return value;
-    value = rebind.getOperand(0);
+    value = cast<ParamOperatorAttr>(value).getOperand(0);
   }
 }
 
@@ -5877,6 +5874,13 @@ bool KGEN::isEqualCanon(TypedAttr ta1, TypedAttr ta2) {
   return getCanonicalAttr(ta1) == getCanonicalAttr(ta2);
 }
 
+bool KGEN::isSugarOnlyRebind(TypedAttr attr) {
+  auto rebind = sugarDynCast<ParamOperatorAttr>(attr);
+  // FIXME(MOCO-5297): Recognize sugar-only rebinds structurally.
+  return rebind && rebind.getOpcode() == POC::Rebind &&
+         isEqualCanon(rebind.getOperand(0).getType(), rebind.getType());
+}
+
 TypedAttr KGEN::stripIdentityWrappers(TypedAttr attr) {
   while (true) {
     TypedAttr stripped = ParamOperatorAttr::stripRebind(attr);
@@ -5901,7 +5905,7 @@ DTypeValue::DTypeValue(APSInt value, KGENDType dtype)
 }
 
 DTypeValue::DTypeValue(APInt data, KGENDType dtype)
-    : DTypeValue(APSInt(std::move(data), dtype.isUInt()), dtype) {}
+    : DTypeValue(APSInt(std::move(data)), dtype) {}
 
 DTypeValue::DTypeValue(APFloat value, KGENDType dtype)
     : DTypeValue(value.bitcastToAPInt(), dtype) {
@@ -6118,21 +6122,19 @@ LogicalResult SIMDAttr::verify(function_ref<InFlightDiagnostic()> emitError,
 /// Value is a constant by definition.
 bool SIMDAttr::isConstant() const { return true; }
 
-SIMDAttr SIMDAttr::get(uint64_t intVal, SIMDType type) {
+/// Returns `intVal` as a value of the dtype of `type`.
+static DTypeValue getIntScalar(uint64_t intVal, SIMDType type) {
   KGENDType dtype = *type.getResolvedDType();
-  APInt apVal(dtype.getWidthInBits(nullptr), intVal);
-  APSInt apsVal(std::move(apVal), /*isUnsigned=*/dtype.isUInt());
-  DTypeValue scalarVal(std::move(apsVal), dtype);
-  return SIMDAttr::get(scalarVal, type);
+  return DTypeValue(APInt(dtype.getWidthInBits(nullptr), intVal), dtype);
+}
+
+SIMDAttr SIMDAttr::get(uint64_t intVal, SIMDType type) {
+  return SIMDAttr::get(getIntScalar(intVal, type), type);
 }
 
 SIMDAttr SIMDAttr::getChecked(function_ref<InFlightDiagnostic()> emitError,
                               uint64_t intVal, SIMDType type) {
-  KGENDType dtype = *type.getResolvedDType();
-  APInt apVal(dtype.getWidthInBits(nullptr), intVal);
-  APSInt apsVal(std::move(apVal), /*isUnsigned=*/dtype.isUInt());
-  DTypeValue scalarVal(std::move(apsVal), dtype);
-  return SIMDAttr::getChecked(emitError, scalarVal, type);
+  return SIMDAttr::getChecked(emitError, getIntScalar(intVal, type), type);
 }
 
 /// Create a "zero" value initialized to 0, 0.0, false, etc.  NOTE: This can
@@ -6167,13 +6169,16 @@ SIMDAttr SIMDAttr::getZeroValue(SIMDType type) {
 
 /// Create a bool scalar value
 SIMDAttr SIMDAttr::getScalarBool(MLIRContext *ctx, bool value) {
-  return SIMDAttr::get(DTypeValue(value, KGENDType::kBool),
-                       SIMDType::get(ctx, 1, KGENDType::kBool));
+  return SIMDAttr::get(ctx, DTypeValue(value, KGENDType::kBool));
+}
+
+SIMDAttr SIMDAttr::getScalarIndex(MLIRContext *ctx, int64_t value) {
+  return SIMDAttr::get(ctx, DTypeValue(value, KGENDType::index));
 }
 
 bool SIMDAttr::getAsBool() const {
   assert(isScalarOf<KGENDType::kBool>(getType()));
-  return isAllIntLikeOne(*this);
+  return getValues().front().getBoolVal();
 }
 
 //===----------------------------------------------------------------------===//

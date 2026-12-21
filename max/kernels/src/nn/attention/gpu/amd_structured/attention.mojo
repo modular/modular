@@ -489,10 +489,10 @@ struct Attention[
     var p_reg_buffer: Self.PRegisterBufferType
 
     var k_smem_ptr: MutPointer[
-        Scalar[Self.k_t.dtype], MutUntrackedOrigin, address_space=.shared
+        Scalar[Self.k_t.dtype], MutUnsafeUntrackedOrigin, address_space=.shared
     ]
     var v_smem_ptr: MutPointer[
-        Scalar[Self.v_t.dtype], MutUntrackedOrigin, address_space=.shared
+        Scalar[Self.v_t.dtype], MutUnsafeUntrackedOrigin, address_space=.shared
     ]
     # Dedicated warp-reduction scratch SMEM. Decoupling from K SMEM
     # avoids races between softmax's scratch ds_writes and other warps'
@@ -500,7 +500,7 @@ struct Attention[
     # `mla_kv_alias` mode (V reads from K's SMEM, so there's no later
     # V DMA to overwrite the corruption).
     var warp_scratch_ptr: MutPointer[
-        Scalar[Self.accum_type], MutUntrackedOrigin, address_space=.shared
+        Scalar[Self.accum_type], MutUnsafeUntrackedOrigin, address_space=.shared
     ]
 
     var q_buffer: Self.QRegisterBufferType

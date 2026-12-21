@@ -23,7 +23,9 @@ comptime COLS = 8
 comptime THREADS = ROWS * COLS
 
 
-def unsafe_from_uninit_kernel(output: MutPointer[UInt32, MutUntrackedOrigin]):
+def unsafe_from_uninit_kernel(
+    output: MutPointer[UInt32, MutUnsafeUntrackedOrigin]
+):
     @__address_space(.shared)
     var storage = Array[UInt32, THREADS].uninitialized()
     var tensor = TileTensor(

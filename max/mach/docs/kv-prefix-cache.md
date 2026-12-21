@@ -337,9 +337,15 @@ transfer still lands the last page. Each peer page is queued as `Op::PeerCopy`
 and pinned (`PEER_PENDING`, `PEER_READ`) exactly as for an admission, and
 `cached_tokens` includes it, so the transfer reads only from `cached_tokens /
 page` on and never writes a copy's destination. An import never claims a page of
-its own replica that is still a copy's destination, and no tier is asked. A pool
-with recurrent leaves reuses and copies nothing (no transfer carries a rung's
-state; P/D with recurrent leaves is refused at boot besides). Source reserves
+its own replica that is still a copy's destination. A tier is asked only when
+it serves imports (the in-process host/disk tier), for the pages no peer holds,
+and only for a prompt whose ask fits the inline lookup bound
+(`INLINE_LOOKUP_HASHES` pages); a longer prompt reads its whole prefix past
+the local hit. In a
+pool with recurrent leaves the import's hit is the paged leaves' alone, and no
+rung is claimed or copied: the transfer writes the live recurrent rows, the
+state after the imported tokens (see
+[disaggregation](internal/disaggregation.md#which-pages-move)). Source reserves
 are passed to `start_import` as to an admission, so a copy cannot starve a
 source's running rows. Imports into DP replicas need TP1 replicas, and copy
 only with `--disagg-import-reuse` on (off by default).
@@ -418,7 +424,7 @@ the plan without them does.
 | Full attention leaves                      | supported                                                                                                                                                   | CPU, manager, 2-GPU                                      |
 | Sliding-window leaves                      | supported: the window ending at the hit                                                                                                                     | CPU (admission and import), 2-GPU                        |
 | Replayed (drafter) window leaves           | supported: the part below the hit of the window ending at the prompt end                                                                                    | CPU (spec zoo)                                           |
-| Recurrent rung leaves                      | supported for admissions (both pages of a coupled pair); P/D imports reuse and copy nothing                                                                 | CPU (no GPU test)                                        |
+| Recurrent rung leaves                      | supported for admissions (both pages of a coupled pair); P/D imports reuse and copy paged pages, never a rung                                               | CPU (no GPU test)                                        |
 | Scratch and draft-only state               | nothing to copy; rebuilt per request                                                                                                                        | CPU (spec zoo)                                           |
 | Hybrid pools (window, recurrent, full)     | supported; the joint hit is the union over replicas                                                                                                         | CPU (recurrent); manager, scheduler (window + full only) |
 | Leaf replicated across TP (M3 indexer K)   | supported: every shard is copied from the same shard                                                                                                        | manager (TP2)                                            |
@@ -429,8 +435,8 @@ the plan without them does.
 | Multimodal (media-salted keys)             | supported: only pages computed with the same media match                                                                                                    | CPU                                                      |
 | Speculative-decoding draft and extra pools | supported: a draft leaf is a leaf like any other                                                                                                            | CPU (spec zoo)                                           |
 | dKV host tier, over NIXL, under overlap    | supported: copied pages are never written through or saved; pins follow the fence, not the stream; recency touched by key; not touched at a remote instance | CPU, manager                                             |
-| P/D decode-role imports into DP replicas   | supported with `--disagg-import-reuse`, TP1 replicas (DP8 models); no recurrent leaves                                                                      | CPU, manager, scheduler; 2-GPU for the bytes             |
-| P/D with recurrent leaves                  | not supported: refused at boot (`role_refusal`)                                                                                                             | boot test                                                |
+| P/D decode-role imports into DP replicas   | supported with `--disagg-import-reuse`, TP1 replicas (DP8 models); recurrent leaves copy no rung                                                            | CPU, manager, scheduler; 2-GPU for the bytes             |
+| P/D with recurrent leaves                  | not supported: refused at boot (`role_refusal`), except a pipeline import's import role (`--disagg-pipeline-import`): live state rows travel whole, no rung | boot test                                                |
 | Pipeline parallel                          | not applicable: stages are separate processes with one pool each                                                                                            |                                                          |
 | Expert parallel                            | supported: it is the DP8/DP2 layout the copy was built for                                                                                                  |                                                          |
 | CUDA (B200)                                | supported: `cuMemcpyBatchAsync` where the driver has it, else the scalar loop                                                                               | manager, 2-GPU                                           |

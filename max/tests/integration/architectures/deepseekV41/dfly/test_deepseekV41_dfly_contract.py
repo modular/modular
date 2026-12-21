@@ -26,21 +26,26 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import fields, replace
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
-from unittest.mock import patch
+from typing import Any, Literal, cast
+from unittest.mock import NonCallableMock, patch
 
 import numpy as np
 import pytest
 from dfly_contract_cases import (
     CONTRACT_CASES,
+    PER_ROW_CASES,
     DFlyContractFixture,
     assert_no_cross_device,
     peaked_acceptance,
 )
-from dfly_test_helpers import FixedPicks, virtual_sm100_devices
+from dfly_test_helpers import (
+    FixedPicks,
+    RecordingSampler,
+    virtual_sm100_devices,
+)
 from dfly_test_support import cached_leaf, rope
 from max import functional as F
 from max.driver import CPU, Accelerator, Buffer
@@ -52,13 +57,14 @@ from max.graph import (
     Graph,
     TensorType,
     TensorValue,
+    Value,
     ops,
 )
 from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures import register_all_models
 from max.pipelines.architectures.deepseekV41.deepseekV41 import DeepseekV41
 from max.pipelines.architectures.deepseekV41.dfly import (
@@ -71,6 +77,12 @@ from max.pipelines.architectures.deepseekV41.dfly import (
 )
 from max.pipelines.architectures.deepseekV41.dfly_arch import (
     DeepseekV41DFlyDraftArchConfig,
+)
+from max.pipelines.architectures.deepseekV41.dfly_spec_adapters import (
+    DFLY_ADAPTER,
+    DeepseekV41DFlyBlockTarget,
+    DFlyDeepseekV41Proposer,
+    V41DFlyTaps,
 )
 from max.pipelines.architectures.deepseekV41.interface import (
     PAGE_SIZE,
@@ -100,13 +112,15 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _SpecDecodeModule,
 )
 from max.pipelines.speculative import SpeculativeConfig
-from max.pipelines.speculative.block_driver import Accepted
+from max.pipelines.speculative.block_driver import Accepted, BlockBatch
+from max.pipelines.speculative.spec_adapters import verify_for
 from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.realization_context import GraphRealizationContext
 from max.tensor.sharding import DeviceMapping, DeviceMesh
 from max.tensor.tensor import realization_context
 
 TARGET_ARCH = "DeepseekV41ForCausalLM"
+BATCH = 2
 NUM_DRAFTS = 5
 WIDTH = NUM_DRAFTS + 1
 HIDDEN = 64
@@ -131,11 +145,18 @@ LAYOUT = dict(
 ROW_WIDTH = MAX_COMPRESSED + WINDOW_ENTRIES
 
 
-def _speculative(*, sampled: bool = False) -> SpeculativeConfig:
+def _speculative(
+    *,
+    sampled: bool = False,
+    per_row: bool = False,
+    draft_score_source: Literal["head", "head_free"] | None = None,
+) -> SpeculativeConfig:
     return SpeculativeConfig(
         speculative_method="dfly",
         num_speculative_tokens=NUM_DRAFTS,
         draft_proposal="sampled" if sampled else "argmax",
+        per_row_verify=per_row,
+        draft_score_source=draft_score_source,
     )
 
 
@@ -333,7 +354,11 @@ def _ep_config(config: DeepseekV41Config, n_devices: int) -> EPConfig:
 
 
 def _pipeline_config(
-    *, data_parallel_degree: int = 1, sampled: bool = False
+    *,
+    data_parallel_degree: int = 1,
+    sampled: bool = False,
+    per_row: bool = False,
+    draft_score_source: Literal["head", "head_free"] | None = None,
 ) -> PipelineConfig:
     """What the pairing reads of a served config that prefers ModuleV3."""
     return cast(
@@ -341,7 +366,11 @@ def _pipeline_config(
         SimpleNamespace(
             models=SimpleNamespace(main_architecture_name=TARGET_ARCH),
             draft_model=None,
-            speculative=_speculative(sampled=sampled),
+            speculative=_speculative(
+                sampled=sampled,
+                per_row=per_row,
+                draft_score_source=draft_score_source,
+            ),
             needs_bitmask_constraints=False,
             runtime=SimpleNamespace(
                 reasoning_parser=None,
@@ -367,6 +396,8 @@ def _module(
     data_parallel: bool = False,
     expert_format: RoutedExpertFormat = RoutedExpertFormat.MXFP4,
     sampled: bool = False,
+    per_row: bool = False,
+    draft_score_source: Literal["head", "head_free"] | None = None,
 ) -> _SpecDecodeModule:
     """The fused module the pairing compiles, on ``devices`` virtual GPUs."""
     register_all_models()
@@ -420,7 +451,12 @@ def _module(
         draft,
         partial(
             _driver_call,
-            _pipeline_config(data_parallel_degree=dp, sampled=sampled),
+            _pipeline_config(
+                data_parallel_degree=dp,
+                sampled=sampled,
+                per_row=per_row,
+                draft_score_source=draft_score_source,
+            ),
             MultiKVCacheParams.from_params({"target": kv_params}),
             device_refs,
             include_signal_buffers=True,
@@ -428,7 +464,11 @@ def _module(
             target_config=config,
             draft=draft,
             draft_config=draft_cfg,
-            hidden_states=ReturnHiddenStates.SELECTED_LAYERS,
+            tap=TapSpec(
+                tuple(PAIRED_LAYERS),
+                rows=LogitRows.ALL,
+                per_device=True,
+            ),
         ),
     )
 
@@ -441,7 +481,11 @@ def _traced(
 ) -> tuple[str, _SpecDecodeModule]:
     """Stages the fused graph on the virtual device; returns its IR."""
     with virtual_sm100_devices(devices):
-        module = _module(devices, data_parallel=data_parallel, sampled=sampled)
+        module = _module(
+            devices,
+            data_parallel=data_parallel,
+            sampled=sampled,
+        )
         call = module.driver_call()
         ir = str(
             module.trace(
@@ -559,27 +603,34 @@ def test_the_raw_weight_joins_run_once_at_init(tmp_path: Path) -> None:
     assert interleave not in exec_, "a scale interleave runs every execution"
 
 
-def _step(*, seed: int = 0) -> dict[str, object]:
-    """One block step on CPU: the real drafter head, the real acceptance."""
-    batch = 2
-    anchors = np.array([7, 11], np.int32)
-    rng = np.random.default_rng(seed)
-    block_hs = rng.standard_normal((batch * WIDTH, HIDDEN)).astype(np.float32)
-    next_tokens = np.zeros((batch, 1), np.int64)
-    corr_rows = rng.integers(0, 500, (batch * WIDTH, ROW_WIDTH), dtype=np.int32)
+def _step_graph(
+    name: str,
+    head: Callable[
+        [
+            list[Value[Any]],
+            DeviceMesh,
+            PagedCacheValues,
+            PagedCacheValues,
+            Accepted,
+            Callable[[TensorValue], Tensor],
+        ],
+        TensorValue | tuple[TensorValue, TensorValue],
+    ],
+) -> Graph:
+    """Builds one block step's graph; ``head`` supplies the head call."""
     cpu = DeviceRef.CPU()
     blocks_shape = [1, 1, 1, 8, 1, 1]
     with Graph(
-        "dfly_contract_step",
+        name,
         input_types=[
-            TensorType(DType.float32, [batch * WIDTH, HIDDEN], cpu),
-            TensorType(DType.int64, [batch, 1], cpu),
-            TensorType(DType.int32, [batch * WIDTH, ROW_WIDTH], cpu),
-            TensorType(DType.int32, [batch], cpu),
+            TensorType(DType.float32, [BATCH * WIDTH, HIDDEN], cpu),
+            TensorType(DType.int64, [BATCH, 1], cpu),
+            TensorType(DType.int32, [BATCH * WIDTH, ROW_WIDTH], cpu),
+            TensorType(DType.int32, [BATCH], cpu),
             BufferType(DType.uint8, blocks_shape, cpu),
             BufferType(DType.uint8, blocks_shape, cpu),
-            TensorType(DType.int32, [batch], cpu),
-            TensorType(DType.int64, [batch, 1], cpu),
+            TensorType(DType.int32, [BATCH], cpu),
+            TensorType(DType.int64, [BATCH, 1], cpu),
         ],
     ) as graph:
         ctx = GraphRealizationContext(graph)
@@ -594,9 +645,8 @@ def _step(*, seed: int = 0) -> dict[str, object]:
             ),
         ):
             ops.random.set_seed(0)
-            values = list(graph.inputs)
+            values: list[Value[Any]] = list(graph.inputs)
             mesh = DeviceMesh((CPU(),), (1,), ("tp",))
-            drafter = _drafter()
             replicas = DeviceMapping.replicated(mesh)
             swa = PagedCacheValues.from_upstream(
                 [
@@ -634,25 +684,49 @@ def _step(*, seed: int = 0) -> dict[str, object]:
                     device=cpu,
                 )
 
-            picks = FixedPicks([0, 1, 2, 3, 4])
+            headed = head(values, mesh, swa, comp, accepted, embed)
+            if isinstance(headed, tuple):
+                graph.output(*headed)
+            else:
+                graph.output(headed)
+    return graph
 
-            def draw(h: Tensor, step: int) -> TensorValue:
-                return picks.sample_next(
-                    TensorValue(h.cast(DType.float32)), step
-                )
 
-            drafts = drafter.head(
-                Tensor.from_graph_value(values[0].tensor),
-                accepted,
-                swa,
-                comp,
-                Tensor.from_graph_value(values[2].tensor),
-                Tensor.from_graph_value(values[3].tensor),
-                embed=embed,
-                draw=draw,
-            )
-            graph.output(drafts)
-    compiled = InferenceSession(devices=[CPU()]).load(graph)
+def _step(*, seed: int = 0) -> dict[str, object]:
+    """One block step on CPU: the real drafter head, the real acceptance."""
+    anchors = np.array([7, 11], np.int32)
+    rng = np.random.default_rng(seed)
+    block_hs = rng.standard_normal((BATCH * WIDTH, HIDDEN)).astype(np.float32)
+    next_tokens = np.zeros((BATCH, 1), np.int64)
+    corr_rows = rng.integers(0, 500, (BATCH * WIDTH, ROW_WIDTH), dtype=np.int32)
+    blocks_shape = [1, 1, 1, 8, 1, 1]
+    picks = FixedPicks([0, 1, 2, 3, 4])
+
+    def draw(h: Tensor, step: int) -> TensorValue:
+        return picks.sample_next(TensorValue(h.cast(DType.float32)), step)
+
+    def head(
+        values: list[Value[Any]],
+        mesh: DeviceMesh,
+        swa: PagedCacheValues,
+        comp: PagedCacheValues,
+        accepted: Accepted,
+        embed: Callable[[TensorValue], Tensor],
+    ) -> TensorValue | tuple[TensorValue, TensorValue]:
+        return _drafter().head(
+            Tensor.from_graph_value(values[0].tensor),
+            accepted,
+            swa,
+            comp,
+            Tensor.from_graph_value(values[2].tensor),
+            Tensor.from_graph_value(values[3].tensor),
+            embed=embed,
+            draw=draw,
+        )
+
+    compiled = InferenceSession(devices=[CPU()]).load(
+        _step_graph("dfly_contract_step", head)
+    )
     (out,) = compiled.execute(
         *(
             Buffer.from_numpy(value)
@@ -664,7 +738,7 @@ def _step(*, seed: int = 0) -> dict[str, object]:
                 np.zeros(blocks_shape, np.uint8),
                 np.zeros(blocks_shape, np.uint8),
                 anchors + WIDTH,
-                np.zeros((batch, 1), np.int64),
+                np.zeros((BATCH, 1), np.int64),
             )
         )
     )
@@ -677,14 +751,121 @@ def _step(*, seed: int = 0) -> dict[str, object]:
         num_drafts=NUM_DRAFTS,
         vocab=VOCAB,
         block=WIDTH,
-        batch=batch,
+        batch=BATCH,
     )
-    assert drafted.shape == (batch, NUM_DRAFTS)
+    assert drafted.shape == (BATCH, NUM_DRAFTS)
     assert accepted_count == NUM_DRAFTS
     return {
         "drafts": [int(token) for token in drafted[0]],
         "accepted": accepted_count,
     }
+
+
+def test_the_head_scores_the_logits_it_draws_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Per-row: each drafted slot's score reads the very logits the sampler
+    read for that slot, so the pick and the score share one vocabulary pass.
+
+    The test drives the proposer's own head; a score built over another
+    slot's logits, or none at all, fails here.
+    """
+    scored: list[TensorValue] = []
+    sampler = RecordingSampler(BATCH)
+
+    def score(logits: TensorValue) -> TensorValue:
+        scored.append(logits)
+        return ops.constant(
+            np.zeros(BATCH, np.float32), DType.float32, DeviceRef.CPU()
+        )
+
+    monkeypatch.setattr(
+        "max.pipelines.architectures.deepseekV41.dfly_spec_adapters.head_free_score",
+        score,
+    )
+
+    def head(
+        values: list[Value[Any]],
+        mesh: DeviceMesh,
+        swa: PagedCacheValues,
+        comp: PagedCacheValues,
+        accepted: Accepted,
+        embed: Callable[[TensorValue], Tensor],
+    ) -> TensorValue | tuple[TensorValue, TensorValue]:
+        cpu = DeviceRef.CPU()
+
+        def logits_all_rows(h: Tensor) -> Tensor:
+            return F.zeros(
+                [int(h.shape[0]), VOCAB],
+                dtype=DType.float32,
+                device=cpu,
+            )
+
+        target = SimpleNamespace(
+            mesh=mesh,
+            dp=1,
+            embed=embed,
+            logits_all_rows=logits_all_rows,
+        )
+        proposer = DFlyDeepseekV41Proposer(
+            _drafter(), cast("DeepseekV41", target)
+        )
+        proposer.confidence_outputs = True
+        state = proposer.materialize(
+            cast("BlockBatch", None),
+            V41DFlyTaps(states=[], selections=[], row_offsets=[], kept=()),
+            [],
+        )
+        state.swa = swa
+        state.comp = comp
+        state.rows = Tensor.from_graph_value(values[2].tensor)
+        headed = proposer.head(
+            cast("BlockBatch", None),
+            Tensor.from_graph_value(values[0].tensor),
+            accepted,
+            sampler,
+            state=state,
+        )
+        assert isinstance(headed, tuple)
+        return headed
+
+    graph = _step_graph("dfly_contract_scores", head)
+    assert len(scored) == len(sampler.read) == NUM_DRAFTS
+    assert all(
+        scored_value is read_value
+        for scored_value, read_value in zip(scored, sampler.read, strict=True)
+    )
+    drafts_type, scores_type = graph.output_types
+    assert isinstance(drafts_type, TensorType)
+    assert isinstance(scores_type, TensorType)
+    assert drafts_type.dtype == DType.int64
+    assert scores_type.dtype == DType.float32
+    assert [int(dim) for dim in scores_type.shape] == [BATCH, NUM_DRAFTS]
+
+
+_LAYOUT_DEVICES = {"tp2": 2, "dp2": 2}
+"""The devices each per-row layout case stages the pairing at."""
+
+
+@cache
+def _pairing_signature(
+    layout: str, *, per_row: bool
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The declared leaf paths of ``layout``'s pairing, in the arm asked for."""
+    devices = _LAYOUT_DEVICES[layout]
+    with virtual_sm100_devices(devices):
+        module = _module(
+            devices, data_parallel=layout == "dp2", per_row=per_row
+        )
+        call = module.driver_call()
+        assert call.input_tree is not None, "the DSV signature is named"
+        staged = module.trace(
+            call.input_tree,
+            name=(
+                f"dsv41_dfly_pairing_{layout}{'_per_row' if per_row else ''}"
+            ),
+        )
+    return staged.in_tree.leaf_paths, staged.out_tree.leaf_paths
 
 
 class _DsvDFlyFixture:
@@ -695,6 +876,13 @@ class _DsvDFlyFixture:
     """
 
     num_drafts = NUM_DRAFTS
+    merged_rows_marker = "dfly" in DFLY_ADAPTER.merged_rows_marker_methods
+    """The DFly adapter opts no marker in; the mask pins the merged extent."""
+
+    def pairing_signature(
+        self, layout: str, *, per_row: bool
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        return _pairing_signature(layout, per_row=per_row)
 
     def __init__(self) -> None:
         self._staged: dict[int, str] = {}
@@ -743,6 +931,25 @@ def test_the_shared_dfly_contract(
     case(_DsvDFlyFixture())
 
 
+@pytest.mark.parametrize("name,case", PER_ROW_CASES)
+def test_the_shared_per_row_dfly_contract(
+    name: str, case: Callable[[DFlyContractFixture], None]
+) -> None:
+    """Each shared per-row case passes on the DeepSeek-V4.1 pairing.
+
+    The cases run TP2 and DP2, the layouts this model serves.
+    """
+    case(_DsvDFlyFixture())
+
+
+def test_the_factory_refuses_the_head_score_source() -> None:
+    """A checkpoint head score source raises instead of scoring head-free."""
+    with virtual_sm100_devices(2):
+        module = _module(2, per_row=True, draft_score_source="head")
+        with pytest.raises(ValueError, match="draft-score-source head"):
+            module.driver_call()
+
+
 def test_paired_layers_refuse_a_bad_pairing() -> None:
     """The verify's pairing refuses a list no draft row can read."""
     with virtual_sm100_devices(1):
@@ -764,3 +971,45 @@ def test_paired_layers_refuse_a_bad_pairing() -> None:
     )
     with pytest.raises(ValueError, match="reads compressed slot 1"):
         paired_layers(layers, (4,))
+
+
+def _verify_target() -> NonCallableMock:
+    target = NonCallableMock(spec=DeepseekV41)
+    target.layers = [
+        SimpleNamespace(
+            layer_id=layer,
+            group="full_r1_cand",
+            compress_ratio=1,
+            plan=SimpleNamespace(comp=0, slots=[0]),
+        )
+        for layer in PAIRED_LAYERS
+    ]
+    target.decoder_start = 0
+    target.dp = 1
+    target.kv_params = None
+    return target
+
+
+@pytest.mark.parametrize(
+    "dspark_layers, tap_layers",
+    [([], tuple(PAIRED_LAYERS)), ([1, 2, 3], (1, 2, 3))],
+    ids=["direct", "distinct"],
+)
+def test_the_dfly_verify_accepts_the_registered_trunk_tap(
+    dspark_layers: list[int], tap_layers: tuple[int, ...]
+) -> None:
+    config = replace(
+        _target_config(),
+        dfly=_dfly_config(),
+        dspark_target_layer_ids=dspark_layers,
+    )
+    target = _verify_target()
+    verify_fn = verify_for(
+        "DeepseekV41ForCausalLM",
+        target,
+        config,
+        TapSpec(tap_layers, rows=LogitRows.ALL, per_device=True),
+        config,
+        "dfly",
+    )
+    assert isinstance(verify_fn, DeepseekV41DFlyBlockTarget)

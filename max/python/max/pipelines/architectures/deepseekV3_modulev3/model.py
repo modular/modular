@@ -99,8 +99,7 @@ class DeepseekV3Model(DeepseekV2Model):
             self.huggingface_config,
             state_dict,
             ModelOutputConfig(
-                return_logits=self.return_logits,
-                return_hidden_states=self.return_hidden_states,
+                logit_row_kind=self.logit_row_kind, taps=self.taps
             ),
         )
         return model_config.apply_runtime(self._module_runtime())

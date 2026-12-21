@@ -28,7 +28,7 @@ from max.dtype import DType
 from max.graph import DeviceRef, TensorType
 from max.graph.weights import WeightsFormat
 from max.nn import Module
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import TextContext
 from max.pipelines.lib import GraphRole, SupportedArchitecture, TextTokenizer
 from max.pipelines.lib.graph_specs import GraphSpec
@@ -199,17 +199,20 @@ def test_a_target_with_two_methods_picks_its_adapter_by_method(
     target = cast("Any", None)
     assert (
         spec_adapters.verify_for(
-            _NAME, target, None, ReturnHiddenStates.NONE, None, "dfly"
+            _NAME, target, None, TapSpec((-1,)), None, "dfly"
         )
         == "dfly"
     )
     assert (
         spec_adapters.verify_for(
-            _NAME, target, None, ReturnHiddenStates.NONE, None, "mtp"
+            _NAME, target, None, TapSpec((-1,)), None, "mtp"
         )
         == "trunk"
     )
-    speculative = cast("Any", SimpleNamespace(speculative_method="dfly"))
+    speculative = cast(
+        "Any",
+        SimpleNamespace(speculative_method="dfly", draft_score_source=None),
+    )
     assert (
         spec_adapters.block_proposer(
             _NAME, cast("Any", None), target, None, speculative
@@ -546,8 +549,8 @@ def test_the_pairing_binds_a_registered_targets_compiled_vision(
     model.weights = object()
     model.adapter = None
     model.memory_plan = None
-    model.return_logits = ReturnLogits.VARIABLE
-    model.return_hidden_states = ReturnHiddenStates.NONE
+    model.logit_row_kind = LogitRows.VERIFY
+    model.taps = ()
     model.devices = [CPU()]
     model.compiled_modules = {GraphRole.SPEC_DECODER: fused}
     model.weight_naming = {}
@@ -647,7 +650,7 @@ def test_a_draft_shares_the_slot_a_registered_target_wraps() -> None:
         None,
         draft,
         None,
-        ReturnHiddenStates.NONE,
+        TapSpec(layers=(0,)),
         {"target.language_model.embed_tokens.weight": weight},
     )
     _share_target_slots(modules)

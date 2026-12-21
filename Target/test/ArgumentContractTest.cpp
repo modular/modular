@@ -288,6 +288,35 @@ const ArgumentCase kCases[] = {
      }},
     {"queue_create_null_queue", kInvalidArg,
      [](Fixture &t) { return t.queue_create(t.context, nullptr); }},
+    {"queue_create_with_priority_null_context", kBadContext,
+     [](Fixture &t) {
+       M_driver_queue_t queue = nullptr;
+       return t.queue_create_with_priority(nullptr, 0, &queue);
+     },
+     &DriverPluginTest::queue_priority_group},
+    {"queue_create_with_priority_null_queue", kInvalidArg,
+     [](Fixture &t) {
+       return t.queue_create_with_priority(t.context, 0, nullptr);
+     },
+     &DriverPluginTest::queue_priority_group},
+    {"context_queue_priority_range_null_context", kBadContext,
+     [](Fixture &t) {
+       int32_t least = 0, greatest = 0;
+       return t.context_queue_priority_range(nullptr, &least, &greatest);
+     },
+     &DriverPluginTest::queue_priority_group},
+    {"context_queue_priority_range_null_least", kInvalidArg,
+     [](Fixture &t) {
+       int32_t greatest = 0;
+       return t.context_queue_priority_range(t.context, nullptr, &greatest);
+     },
+     &DriverPluginTest::queue_priority_group},
+    {"context_queue_priority_range_null_greatest", kInvalidArg,
+     [](Fixture &t) {
+       int32_t least = 0;
+       return t.context_queue_priority_range(t.context, &least, nullptr);
+     },
+     &DriverPluginTest::queue_priority_group},
     {"queue_destroy_null_context", kBadContext, queueDestroyNullContext},
     {"queue_destroy_null_queue", kBadQueue,
      [](Fixture &t) { return t.queue_destroy(t.context, nullptr); }},

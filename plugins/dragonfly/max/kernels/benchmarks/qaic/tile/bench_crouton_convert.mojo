@@ -122,13 +122,17 @@ def _read_utimer() -> UInt64:
 def crouton_convert_kernel[
     direction: Int
 ](
-    source_ddr: MutTileTensor[DTYPE, type_of(ROW_LAYOUT), MutUntrackedOrigin],
-    packed_ddr: MutTileTensor[
-        DTYPE, type_of(PACKED_LAYOUT), MutUntrackedOrigin
+    source_ddr: MutTileTensor[
+        DTYPE, type_of(ROW_LAYOUT), MutUnsafeUntrackedOrigin
     ],
-    restored_ddr: MutTileTensor[DTYPE, type_of(ROW_LAYOUT), MutUntrackedOrigin],
+    packed_ddr: MutTileTensor[
+        DTYPE, type_of(PACKED_LAYOUT), MutUnsafeUntrackedOrigin
+    ],
+    restored_ddr: MutTileTensor[
+        DTYPE, type_of(ROW_LAYOUT), MutUnsafeUntrackedOrigin
+    ],
     ticks: MutTileTensor[
-        DType.uint64, type_of(TICKS_LAYOUT), MutUntrackedOrigin
+        DType.uint64, type_of(TICKS_LAYOUT), MutUnsafeUntrackedOrigin
     ],
     reps: Int,
 ):
@@ -199,12 +203,12 @@ struct Buffers(Movable):
 def _kernel_arg[
     dtype: DType, LayoutType: TensorLayout
 ](buffer: DeviceBuffer[dtype], layout: LayoutType) -> MutTileTensor[
-    dtype, LayoutType, MutUntrackedOrigin
+    dtype, LayoutType, MutUnsafeUntrackedOrigin
 ]:
     return MutTileTensor(
         buffer.unsafe_ptr()
         .unsafe_mut_cast[True]()
-        .unsafe_origin_cast[MutUntrackedOrigin](),
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         layout,
     )
 

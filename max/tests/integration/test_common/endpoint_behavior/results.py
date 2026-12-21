@@ -40,6 +40,27 @@ CONCLUSION = "conclusion"
 # Raise this number when a field changes its meaning or goes away.
 VERSION = 1
 
+# The text of an exception or of the endpoint can hold a whole response, and
+# a row is not the place for one.
+LINE_LIMIT = 200
+_CUT = "..."
+
+
+def first_line(text: str) -> str:
+    """Returns the first line of a text, cut at ``LINE_LIMIT`` characters.
+
+    Args:
+        text: A text that goes into a row.
+
+    Returns:
+        The line, which ends with three dots if it was cut.
+    """
+    lines = text.splitlines()
+    line = lines[0] if lines else ""
+    if len(line) > LINE_LIMIT:
+        return line[: LINE_LIMIT - len(_CUT)] + _CUT
+    return line
+
 
 @dataclass(frozen=True)
 class RunRecord:
@@ -48,7 +69,8 @@ class RunRecord:
     ``profile`` is the name of the model profile, or ``None`` for a run
     that was judged against the defaults in the markers. ``parameters``
     holds the profile's parameters, or the ones given as flags, with
-    ``None`` for one that was not given.
+    ``None`` for one that was not given. ``seed`` is the seed of the random
+    inputs, which ``--seed`` gives to a run that repeats them.
     ``selection`` holds the names given to ``--tests``. ``arguments`` holds
     the files, directories and node ids that pytest was given, relative to
     its root directory where they are inside it. The two filters hold the
@@ -62,6 +84,7 @@ class RunRecord:
     model: str
     profile: str | None
     parameters: dict[str, object]
+    seed: int
     selection: tuple[str, ...]
     arguments: tuple[str, ...]
     keyword_filter: str | None
@@ -78,6 +101,9 @@ class ResultRow:
 
     ``value`` is ``None`` unless the status is ``ok``. ``error`` and
     ``phase`` say why and where a test with status ``error`` failed.
+    ``error`` is the first line of the reason, cut at ``LINE_LIMIT``
+    characters. For an exception, ``location`` is the last line of the
+    test's file that the exception passed.
     ``baseline`` is the baseline that the result was judged against, in the
     form it was written. It is the word ``pending`` for a result that does
     not gate, and ``None`` when the profile gave the test no valid baseline.
@@ -98,6 +124,7 @@ class ResultRow:
     status: Status
     error: str | None
     phase: str | None
+    location: str | None
     outcome: Outcome
     direction: str | None
     baseline: object

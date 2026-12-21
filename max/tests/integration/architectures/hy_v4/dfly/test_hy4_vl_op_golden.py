@@ -47,7 +47,7 @@ from max.driver import (
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.legacy.transformer import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.hy_v4.decoder import HYV4VLDecoder
 from max.pipelines.architectures.hy_v4.dfly import HYV4DFlyDrafter, draft_config
 from max.pipelines.lib import PipelineConfig
@@ -131,7 +131,9 @@ def _fused_graph() -> object:
         target_config=target_config,
         draft=draft,
         draft_config=draft_cfg,
-        hidden_states=ReturnHiddenStates.ALL_NORMALIZED,
+        tap=TapSpec(
+            (-1,), final_norm=True, rows=LogitRows.ALL, per_device=True
+        ),
     )
     call = module.driver_call()
     with default_dtype(DType.bfloat16), F.lazy():

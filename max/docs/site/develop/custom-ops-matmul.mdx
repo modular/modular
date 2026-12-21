@@ -391,9 +391,9 @@ def naive_matrix_multiplication[
     BM: Int,
     BN: Int,
 ](
-    a: ImmTileTensor[dtype, a_layout, ImmUntrackedOrigin],
-    b: ImmTileTensor[dtype, b_layout, ImmUntrackedOrigin],
-    c: MutTileTensor[dtype, c_layout, MutUntrackedOrigin],
+    a: ImmTileTensor[dtype, a_layout, ImmUnsafeUntrackedOrigin],
+    b: ImmTileTensor[dtype, b_layout, ImmUnsafeUntrackedOrigin],
+    c: MutTileTensor[dtype, c_layout, MutUnsafeUntrackedOrigin],
 ):
     comptime assert a.flat_rank == 2, "a must be rank 2"
     comptime assert b.flat_rank == 2, "b must be rank 2"
@@ -879,9 +879,9 @@ def tensor_core_matrix_multiplication[
     MMA_N: Int,
     MMA_K: Int,
 ](
-    A: ImmTileTensor[dtype, layout_a, ImmUntrackedOrigin],
-    B: ImmTileTensor[dtype, layout_b, ImmUntrackedOrigin],
-    C: MutTileTensor[dtype, layout_c, MutUntrackedOrigin],
+    A: ImmTileTensor[dtype, layout_a, ImmUnsafeUntrackedOrigin],
+    B: ImmTileTensor[dtype, layout_b, ImmUnsafeUntrackedOrigin],
+    C: MutTileTensor[dtype, layout_c, MutUnsafeUntrackedOrigin],
 ):
     comptime M = C.static_shape[0]
     comptime N = C.static_shape[1]

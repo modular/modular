@@ -28,7 +28,7 @@ struct M_driver_queue {
       : context(context), stream(stream) {}
 
   [[nodiscard]] static DriverResult<M_driver_queue_t>
-  create(M_driver_context &ctx);
+  create(M_driver_context &ctx, int priority = 0);
 
   static M_driver_status_t destroy(M_driver_queue_t queue);
 

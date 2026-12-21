@@ -48,7 +48,7 @@ from qaic_max.target import hmx_mask, is_aic200, is_hmx, npu_thread_idx
 
 def _tiled_matmul_kernel[
     dtype: DType, output_dtype: DType
-](result: MutPointer[Float32, MutUntrackedOrigin]):
+](result: MutPointer[Float32, MutUnsafeUntrackedOrigin]):
     """Runs a 64-by-64 matmul with separate input and output formats."""
     comptime M = 64
     comptime N = 64
@@ -118,7 +118,7 @@ def _tiled_matmul_kernel[
             ]()
 
 
-def _deep_matmul_kernel(result: MutPointer[Float32, MutUntrackedOrigin]):
+def _deep_matmul_kernel(result: MutPointer[Float32, MutUnsafeUntrackedOrigin]):
     comptime rows = 32
     comptime input_channels = 64
     comptime output_channels = 64

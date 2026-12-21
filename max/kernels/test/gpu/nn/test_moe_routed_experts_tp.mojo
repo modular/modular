@@ -47,7 +47,7 @@ comptime WS = RoutedTpWorkspace[E, TOPK, I]
 
 
 def hash_fill_kernel(
-    ptr: MutPointer[BFloat16, MutUntrackedOrigin],
+    ptr: MutPointer[BFloat16, MutUnsafeUntrackedOrigin],
     n64: Int64,
     key: UInt32,
     scale: Float32,
@@ -80,11 +80,11 @@ def hash_fill(
 
 
 def ref_kernel(
-    y: MutPointer[BFloat16, MutUntrackedOrigin],
-    x: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    w1: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    w2: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    ids: ImmPointer[Int32, ImmUntrackedOrigin],
+    y: MutPointer[BFloat16, MutUnsafeUntrackedOrigin],
+    x: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    w1: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    w2: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    ids: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
 ):
     """One block a slot, on the checkpoint layout (gate rows, then up)."""
     var s = block_idx.x

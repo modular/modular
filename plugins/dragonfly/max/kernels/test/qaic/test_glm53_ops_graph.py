@@ -19,11 +19,19 @@ and checks it against the same numpy goldens at T = 1 and 64 (and the ragged
 batch for the two KDA ops, decode batches 1 and 8 for the fused KDA decode
 core), so the op names, operand order, dtypes and the in-place pools are
 pinned.
+
+The stock `gated_delta_conv1d_fwd` with `silu` and `kda_decode` are built
+through their graph-op wrappers, with the parameters the stock KDA layer
+passes, against the same goldens.
+Configurations the QAIC kernels leave out must fail to compile.
 """
 
 from __future__ import annotations
 
 import functools
+import os
+import subprocess
+import sys
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -42,6 +50,13 @@ from max.graph import (
     TensorValue,
     Value,
     ops,
+)
+from max.nn._graph_ops.state_space import gated_delta_conv1d_fwd, kda_decode
+from max.nn._graph_ops.state_space.kimi_delta import (
+    KdaBetaMode,
+    KdaGateMode,
+    KdaInputMode,
+    KdaStateLayout,
 )
 
 
@@ -203,6 +218,251 @@ def test_kda_recurrence(case: str) -> None:
     )
     print(pool_line)
     assert pool_ok, pool_line
+
+
+def test_stock_conv1d_silu() -> None:
+    """`gated_delta_conv1d_fwd` with `silu`, as the stock KDA layer calls it."""
+    c = golden.kda_conv_named("ragged")
+    dev = DeviceRef.from_device(_session()[1])
+    total, channels = c["qkv"].shape
+    rows, _, window = c["pool"].shape
+    batch = c["slot_idx"].shape[0]
+
+    def body(
+        qkv: TensorValue,
+        weight: TensorValue,
+        pool: BufferValue,
+        slot_idx: TensorValue,
+        offsets: TensorValue,
+    ) -> list[Value[Any]]:
+        return [
+            gated_delta_conv1d_fwd(
+                qkv, weight, pool, slot_idx, offsets, silu=True
+            )
+        ]
+
+    graph = _graph(
+        "stock_conv1d_silu",
+        [
+            TensorType(DType.float32, [total, channels], dev),
+            TensorType(DType.float32, [channels, window + 1], dev),
+            BufferType(DType.float32, [rows, channels, window], dev),
+            TensorType(DType.uint32, [batch], dev),
+            TensorType(DType.uint32, [batch + 1], dev),
+        ],
+        body,
+    )
+    outs, bufs = _run(
+        graph,
+        [c["qkv"], c["weight"], c["pool"], c["slot_idx"], c["row_offsets"]],
+    )
+    conv = c["out_ref"].astype(np.float64)
+    silu = conv / (1.0 + np.exp(-conv))
+    _check("graph stock conv1d silu out", outs[0], silu, 1e-6, 1e-5)
+    _check("graph stock conv1d silu pool", bufs[2], c["pool_ref"], 0.0, 0.0)
+
+
+def _stock_kda_decode_graph(
+    c: dict[str, np.ndarray],
+    gate_mode: KdaGateMode,
+    pool_dtype: DType = DType.float32,
+    beta_mode: KdaBetaMode = "logits",
+    state_layout: KdaStateLayout = "K_FIRST",
+    input_mode: KdaInputMode = "activated",
+) -> Graph:
+    """`kda_decode` over the shapes of `c`, as the stock KDA layer calls it.
+
+    `q`, `k`, and `v` are split off one `[T, 3 * heads * dim]` conv output,
+    as the layer splits them.
+    The other modes build graphs that only the compile-failure cases load.
+    """
+    conv_raw = input_mode == "conv_raw"
+    dev = DeviceRef.from_device(_session()[1])
+    total, heads, dim = c["q"].shape
+    rows = c["pool"].shape[0]
+    batch = c["state_indices"].shape[0]
+    head_type = TensorType(DType.float32, [total, heads, dim], dev)
+
+    def body(
+        qkv: TensorValue,
+        gate: TensorValue,
+        beta: TensorValue,
+        a_log: TensorValue,
+        dt_bias: TensorValue,
+        cu: TensorValue,
+        pool: BufferValue,
+        idx: TensorValue,
+    ) -> list[Value[Any]]:
+        q, k, v = (
+            part.reshape([total, heads, dim])
+            for part in ops.split(qkv, [heads * dim] * 3, axis=-1)
+        )
+        return [
+            kda_decode(
+                q,
+                k,
+                v,
+                gate,
+                beta,
+                a_log,
+                dt_bias,
+                cu,
+                pool,
+                idx,
+                output_dtype=DType.float32,
+                gate_mode=gate_mode,
+                beta_mode=beta_mode,
+                state_layout=state_layout,
+                pin_fma=True,
+                input_mode=input_mode,
+                activation_dtype=DType.float32 if conv_raw else None,
+            )
+        ]
+
+    return _graph(
+        f"stock_kda_decode_{gate_mode}",
+        [
+            TensorType(DType.float32, [total, 3 * heads * dim], dev),
+            head_type,
+            TensorType(DType.float32, [total, heads], dev),
+            TensorType(
+                DType.float32, [heads, dim] if conv_raw else [heads], dev
+            ),
+            TensorType(DType.float32, [heads, dim], dev),
+            TensorType(DType.int32, [batch + 1], dev),
+            BufferType(pool_dtype, [rows, heads, dim, dim], dev),
+            TensorType(DType.int32, [batch], dev),
+        ],
+        body,
+    )
+
+
+def test_stock_kda_decode() -> None:
+    """`kda_decode` as the stock KDA layer calls it, from `A_log`."""
+    c = golden.kda_recurrence_named("ragged")
+    graph = _stock_kda_decode_graph(c, "safe")
+    total = c["q"].shape[0]
+    qkv = np.concatenate(
+        [c[n].reshape(total, -1) for n in ("q", "k", "v")], axis=-1
+    )
+    names = ["raw_gate", "beta_logits", "a_log", "dt_bias"]
+    outs, bufs = _run(
+        graph,
+        [qkv]
+        + [c[n] for n in names]
+        + [c["cu_seqlens"], c["pool"], c["state_indices"]],
+    )
+    # The tolerance of `test_glm53_kda_recurrence.mojo`, for the same kernel.
+    _check_rms("graph stock kda_decode out", outs[0], c["out_ref"], 1e-3, 1e-2)
+    pool_ok, pool_line = golden.rms_pool_report(
+        "graph stock kda_decode pool",
+        bufs[6],
+        c["pool_ref"],
+        c["pool"],
+        c["state_indices"],
+        1e-3,
+        1e-2,
+    )
+    print(pool_line)
+    assert pool_ok, pool_line
+
+
+def _conv1d_silu_bf16_graph() -> Graph:
+    """`gated_delta_conv1d_fwd` with `silu` on bf16 activations."""
+    c = golden.kda_conv_named("T1")
+    dev = DeviceRef.from_device(_session()[1])
+    total, channels = c["qkv"].shape
+    rows, _, window = c["pool"].shape
+    batch = c["slot_idx"].shape[0]
+
+    def body(
+        qkv: TensorValue,
+        weight: TensorValue,
+        pool: BufferValue,
+        slot_idx: TensorValue,
+        offsets: TensorValue,
+    ) -> list[Value[Any]]:
+        return ops.inplace_custom(
+            "gated_delta_conv1d_fwd",
+            device=dev,
+            values=[qkv, weight, pool, slot_idx, offsets],
+            out_types=[TensorType(DType.bfloat16, [total, channels], dev)],
+            parameters={"silu": True},
+        )
+
+    return _graph(
+        "conv1d_silu_bf16",
+        [
+            TensorType(DType.bfloat16, [total, channels], dev),
+            TensorType(DType.bfloat16, [channels, window + 1], dev),
+            BufferType(DType.float32, [rows, channels, window], dev),
+            TensorType(DType.uint32, [batch], dev),
+            TensorType(DType.uint32, [batch + 1], dev),
+        ],
+        body,
+    )
+
+
+_UNSUPPORTED: dict[str, Callable[[], Graph]] = {
+    "kda_decode_original_gate": lambda: _stock_kda_decode_graph(
+        golden.kda_recurrence_named("T1"), "original"
+    ),
+    "kda_decode_bf16_pool": lambda: _stock_kda_decode_graph(
+        golden.kda_recurrence_named("T1"), "safe", DType.bfloat16
+    ),
+    "kda_decode_beta_probability": lambda: _stock_kda_decode_graph(
+        golden.kda_recurrence_named("T1"), "safe", beta_mode="probability"
+    ),
+    "kda_decode_v_first": lambda: _stock_kda_decode_graph(
+        golden.kda_recurrence_named("T1"), "safe", state_layout="V_FIRST"
+    ),
+    "kda_decode_conv_raw": lambda: _stock_kda_decode_graph(
+        golden.kda_recurrence_named("T1"), "safe", input_mode="conv_raw"
+    ),
+    "conv1d_silu_bf16": _conv1d_silu_bf16_graph,
+}
+
+
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [
+        ("kda_decode_original_gate", "only gate_mode 'safe' is compiled"),
+        ("kda_decode_bf16_pool", "only a float32 state pool is compiled"),
+        (
+            "kda_decode_beta_probability",
+            "only beta_mode 'logits' is compiled",
+        ),
+        (
+            "kda_decode_v_first",
+            "only state_layout 'K_FIRST' is compiled",
+        ),
+        (
+            "kda_decode_conv_raw",
+            "only input_mode 'activated' is compiled",
+        ),
+        ("conv1d_silu_bf16", "SILU takes fp32 activations only"),
+    ],
+)
+def test_unsupported_fails_to_compile(name: str, message: str) -> None:
+    """A configuration the QAIC kernels leave out
+    fails to compile on the assert of its kernel.
+
+    The compile runs in a child process,
+    since the compiler diagnostics reach its output, not the parent exception.
+    """
+    result = subprocess.run(
+        [sys.executable, __file__, name],
+        env={
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join(filter(None, sys.path)),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output[-4000:]
+    assert message in output, output[-4000:]
 
 
 @pytest.mark.parametrize("case", ["T64", "ragged"])
@@ -663,3 +923,7 @@ def test_mla_sparse(case: str) -> None:
     ]
     out = model.execute(*bufs)[0].to(CPU()).to_numpy()
     _check(f"graph mla_sparse {case} out_lat", out, c["out_ref"], 1e-2, 1e-2)
+
+
+if __name__ == "__main__":
+    _session()[0].load(_UNSUPPORTED[sys.argv[1]]())

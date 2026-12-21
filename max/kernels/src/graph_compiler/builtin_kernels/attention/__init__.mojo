@@ -65,6 +65,7 @@ from nn.kv_cache_ragged import (
     generic_flare_mla_decompress_k_cache_ragged_paged,
     generic_flare_mla_prefill_kv_cache_ragged,
     generic_flare_mla_prefill_ragged_paged_plan,
+    _launch_flash_attention_with_mask,
     generic_flash_attention_kv_cache_ragged,
     generic_flash_attention_kv_cache_ragged_sink,
     generic_fused_qk_rope_bshd_paged_ragged,
@@ -84,6 +85,9 @@ from nn.attention.gpu.mha_decode_partition_heuristic import (
     amd_sparse_mla_inplace_decode_num_partitions,
 )
 from nn.attention.mha_mask import MHAMask
+from nn.attention.operand_masks import (
+    RelativeLogitsMask as OperandRelativeLogitsMask,
+)
 from nn.attention.gpu.nvidia.sm100.dispatch import (
     mha_split_kv_decode_num_partitions,
 )
@@ -177,21 +181,6 @@ from .mha_dispatch import (
     _unmarshal_mha_decode_dispatch_metadata,
 )
 from nn.attention.gpu.mha import MHADecodeDispatchMetadata
-
-
-comptime SM100 = (
-    extensibility.ACCELERATOR
-    & extensibility.CUDA
-    & extensibility.arch("sm_100a")
-)
-"""Holds for CUDA devices with the `sm_100a` architecture."""
-
-comptime SM103 = (
-    extensibility.ACCELERATOR
-    & extensibility.CUDA
-    & extensibility.arch("sm_103a")
-)
-"""Holds for CUDA devices with the `sm_103a` architecture."""
 
 
 @extensibility.register("attention.mla.kpool.expand_topk")
@@ -1495,8 +1484,8 @@ def _mla_indexer_ragged_float8_paged_execute[
     )
 
     # The split cuts only query rows, and a pooled row's pool ids are its own
-    # request's, so pooled arms split too. AMD keeps one whole-batch route.
-    comptime if ctx.target.is_nvidia_gpu():
+    # request's, so pooled arms split too.
+    comptime if ctx.target.is_nvidia_gpu() or ctx.target.is_amd_gpu():
         if case .some(record) = mixed_step_split:
             var batch = Int(input_row_offsets.dim[0]()) - 1
             var max_q_len = Int(k_collection.max_seq_length)
@@ -5307,7 +5296,7 @@ struct Struct_fused_qk_rope_ragged_paged[interleaved: Bool]:
         comptime assert type_of(kv_blocks).dtype == cache_dtype
         # Dummy position_ids - won't be used since has_position_ids=False
         var dummy_position_ids = TileTensor(
-            MutPointer[UInt32, MutUntrackedOrigin].unsafe_dangling(),
+            MutPointer[UInt32, MutUnsafeUntrackedOrigin].unsafe_dangling(),
             row_major(0, 0),
         )
         var kv_collection = generic_get_paged_cache[v_head_size=v_head_dim](
@@ -5407,7 +5396,8 @@ struct Struct_mha_ragged_paged_scalar_args:
     (`kv_cache.mixed_step_split`). On NVIDIA, a valid record runs the decode
     rows and the prefill rows of one replica batch as two views, each on its
     own route, into the one output. Zeros, an invalid record, a strided
-    operand, mask operands or another target keep the single launch.
+    operand, mask operands other than the relative-logits mask's or another
+    target keep the single launch.
     """
 
     @inline(.always)
@@ -5528,16 +5518,22 @@ def _execute_mha_ragged_paged[
     context: DeviceContext,
     sink_weights: OptionalReg[
         TileTensor[
-            q_dtype, SinkLayoutType, ImmUntrackedOrigin, Engine=SinkEngine
+            q_dtype, SinkLayoutType, ImmUnsafeUntrackedOrigin, Engine=SinkEngine
         ]
     ] = None,
 ) raises:
     """Runs ragged paged MHA: split by `mixed_step_split` where the
     record and the operands allow it, else one launch."""
     # Mask operands are indexed by the whole batch's sequence ids, which a
-    # split view renumbers.
+    # split view renumbers. Only the relative-logits mask re-bases them, and
+    # its decode route is validated on SM100 only.
+    # TODO(HWABS-541): Validate this route on B300 and Rubin, then gate it on
+    # `_has_blackwell_tcgen05()` like the other sm_10x registrations.
     comptime if (
-        len(MaskIns) == 0
+        (
+            len(MaskIns) == 0
+            or (mask_str == "relative_logits" and context.target._is_sm_100x())
+        )
         and context.target.is_gpu()
         and context.target.is_nvidia_gpu()
     ):
@@ -5561,6 +5557,7 @@ def _execute_mha_ragged_paged[
             mixed_step_split,
             layer_idx,
             scale,
+            mask_operands,
             context,
             sink_weights,
         ):
@@ -5594,6 +5591,7 @@ def _execute_mha_ragged_paged[
 def _mha_ragged_mixed_step_split[
     q_dtype: DType,
     out_dtype: DType,
+    MaskIns: TypeList[Trait=Input & Fused & LoadAccess, ...],
     //,
     *,
     mask_str: StaticString,
@@ -5624,10 +5622,11 @@ def _mha_ragged_mixed_step_split[
     ],
     layer_idx: UInt32,
     scale: Float32,
+    mask_operands: TensorTuple[*MaskIns],
     context: DeviceContext,
     sink_weights: OptionalReg[
         TileTensor[
-            q_dtype, SinkLayoutType, ImmUntrackedOrigin, Engine=SinkEngine
+            q_dtype, SinkLayoutType, ImmUnsafeUntrackedOrigin, Engine=SinkEngine
         ]
     ] = None,
 ) raises -> Bool:
@@ -5638,7 +5637,8 @@ def _mha_ragged_mixed_step_split[
     `output` are `[tokens, heads, depth]`, so a view is a pointer offset at
     any head count. The split-K combine covers every `q` row it gets, so
     each view gets its own rows and batch-local offsets. With `sink`, each
-    view gets the same per-head sink weights.
+    view gets the same per-head sink weights. The relative-logits mask reads
+    whole-batch operands at the view's first row, so each view shares them.
     """
     if max_q_len <= MIXED_STEP_DECODE_WIDTH:
         return False
@@ -5726,7 +5726,21 @@ def _mha_ragged_mixed_step_split[
                 decode_metadata = MHADecodeDispatchMetadata.from_runtime_values[
                     num_heads, num_heads // kv_heads
                 ](view.rows, view.max_q_len, view.max_cache_len, context)
-            comptime if sink:
+            comptime if mask_str == "relative_logits":
+                _launch_flash_attention_with_mask[output_dtype=out_dtype](
+                    q_view,
+                    offsets_view,
+                    cache.get_key_cache(Int(layer_idx)),
+                    cache.get_value_cache(Int(layer_idx)),
+                    OperandRelativeLogitsMask[
+                        local_window_size
+                    ].make_at_seq_base(mask_operands, view.first_row),
+                    scale,
+                    output_view,
+                    context,
+                    decode_metadata,
+                )
+            elif sink:
                 generic_flash_attention_kv_cache_ragged_sink[
                     mask_str=mask_str,
                     local_window_size=local_window_size,
@@ -5939,16 +5953,11 @@ struct Struct_mla_decode_ragged_paged_amd(_MLADecodeRaggedPagedOp):
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.decode.ragged.paged", SM100)
+@extensibility.register(
+    "attention.mla.decode.ragged.paged", extensibility.SM10X
+)
 struct Struct_mla_decode_ragged_paged_sm100(_MLADecodeRaggedPagedOp):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.decode.ragged.paged", SM103)
-struct Struct_mla_decode_ragged_paged_sm103(_MLADecodeRaggedPagedOp):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -6101,20 +6110,13 @@ struct Struct_mla_decode_ragged_paged_scaled_amd(_MLADecodeRaggedPagedScaledOp):
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.decode.ragged.paged.scaled", SM100)
+@extensibility.register(
+    "attention.mla.decode.ragged.paged.scaled", extensibility.SM10X
+)
 struct Struct_mla_decode_ragged_paged_scaled_sm100(
     _MLADecodeRaggedPagedScaledOp
 ):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.decode.ragged.paged.scaled", SM103)
-struct Struct_mla_decode_ragged_paged_scaled_sm103(
-    _MLADecodeRaggedPagedScaledOp
-):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -6216,16 +6218,11 @@ struct Struct_mla_prefill_ragged_paged_amd(_MLAPrefillRaggedPagedOp):
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.prefill.ragged.paged", SM100)
+@extensibility.register(
+    "attention.mla.prefill.ragged.paged", extensibility.SM10X
+)
 struct Struct_mla_prefill_ragged_paged_sm100(_MLAPrefillRaggedPagedOp):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.prefill.ragged.paged", SM103)
-struct Struct_mla_prefill_ragged_paged_sm103(_MLAPrefillRaggedPagedOp):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -6533,16 +6530,11 @@ struct Struct_mla_prefill_graph_paged_amd(_MLAPrefillGraphPagedOp):
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.graph.prefill.paged.fp8", SM100)
+@extensibility.register(
+    "attention.mla.graph.prefill.paged.fp8", extensibility.SM10X
+)
 struct Struct_mla_prefill_graph_paged_sm100(_MLAPrefillGraphPagedOp):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.graph.prefill.paged.fp8", SM103)
-struct Struct_mla_prefill_graph_paged_sm103(_MLAPrefillGraphPagedOp):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -6705,16 +6697,11 @@ struct Struct_mla_decode_graph_paged_fp8_amd(_MLADecodeGraphPagedFP8Op):
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.graph.decode.paged.fp8", SM100)
+@extensibility.register(
+    "attention.mla.graph.decode.paged.fp8", extensibility.SM10X
+)
 struct Struct_mla_decode_graph_paged_fp8_sm100(_MLADecodeGraphPagedFP8Op):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.graph.decode.paged.fp8", SM103)
-struct Struct_mla_decode_graph_paged_fp8_sm103(_MLADecodeGraphPagedFP8Op):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -7201,20 +7188,13 @@ struct Struct_mla_decode_graph_paged_fp8_sparse_amd(
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.graph.decode.paged.fp8.sparse", SM100)
+@extensibility.register(
+    "attention.mla.graph.decode.paged.fp8.sparse", extensibility.SM10X
+)
 struct Struct_mla_decode_graph_paged_fp8_sparse_sm100(
     _MLADecodeGraphPagedFP8SparseOp
 ):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.graph.decode.paged.fp8.sparse", SM103)
-struct Struct_mla_decode_graph_paged_fp8_sparse_sm103(
-    _MLADecodeGraphPagedFP8SparseOp
-):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -7350,16 +7330,11 @@ struct Struct_mla_prefill_graph_bf16_paged_amd(_MLAPrefillGraphBF16PagedOp):
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.graph.prefill.paged", SM100)
+@extensibility.register(
+    "attention.mla.graph.prefill.paged", extensibility.SM10X
+)
 struct Struct_mla_prefill_graph_bf16_paged_sm100(_MLAPrefillGraphBF16PagedOp):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.graph.prefill.paged", SM103)
-struct Struct_mla_prefill_graph_bf16_paged_sm103(_MLAPrefillGraphBF16PagedOp):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -7503,16 +7478,9 @@ struct Struct_mla_decode_graph_bf16_paged_amd(_MLADecodeGraphBF16PagedOp):
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.graph.decode.paged", SM100)
+@extensibility.register("attention.mla.graph.decode.paged", extensibility.SM10X)
 struct Struct_mla_decode_graph_bf16_paged_sm100(_MLADecodeGraphBF16PagedOp):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.graph.decode.paged", SM103)
-struct Struct_mla_decode_graph_bf16_paged_sm103(_MLADecodeGraphBF16PagedOp):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -7531,9 +7499,9 @@ trait _MLADecodeGraphBF16PagedSparseOp:
     reads it.
 
     `mixed_step_split` is the KV cache's split record
-    (`kv_cache.mixed_step_split`): on NVIDIA a valid one runs the decode
-    rows and the prompt rows of a mixed step as two views, each with its own
-    launch; elsewhere, and with zeros, the batch runs whole.
+    (`kv_cache.mixed_step_split`): on NVIDIA and AMD gfx950 a valid one
+    runs the decode rows and the prompt rows of a mixed step as two views,
+    each with its own launch; elsewhere, and with zeros, the batch runs whole.
     """
 
     comptime kernels: MLAGraphKernels
@@ -7777,20 +7745,13 @@ struct Struct_mla_decode_graph_bf16_paged_sparse_amd(
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.graph.decode.paged.sparse", SM100)
+@extensibility.register(
+    "attention.mla.graph.decode.paged.sparse", extensibility.SM10X
+)
 struct Struct_mla_decode_graph_bf16_paged_sparse_sm100(
     _MLADecodeGraphBF16PagedSparseOp
 ):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.graph.decode.paged.sparse", SM103)
-struct Struct_mla_decode_graph_bf16_paged_sparse_sm103(
-    _MLADecodeGraphBF16PagedSparseOp
-):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -8458,20 +8419,13 @@ struct Struct_mla_decode_graph_bf16_paged_sparse_cp_amd(
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.graph.decode.paged.sparse.cp", SM100)
+@extensibility.register(
+    "attention.mla.graph.decode.paged.sparse.cp", extensibility.SM10X
+)
 struct Struct_mla_decode_graph_bf16_paged_sparse_cp_sm100(
     _MLADecodeGraphBF16PagedSparseCpOp
 ):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.graph.decode.paged.sparse.cp", SM103)
-struct Struct_mla_decode_graph_bf16_paged_sparse_cp_sm103(
-    _MLADecodeGraphBF16PagedSparseCpOp
-):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -8711,20 +8665,13 @@ struct Struct_mla_decode_graph_bf16_paged_sparse_nvfp4_amd(
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.graph.decode.paged.sparse.nvfp4", SM100)
+@extensibility.register(
+    "attention.mla.graph.decode.paged.sparse.nvfp4", extensibility.SM10X
+)
 struct Struct_mla_decode_graph_bf16_paged_sparse_nvfp4_sm100(
     _MLADecodeGraphBF16PagedSparseNVFP4Op
 ):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.graph.decode.paged.sparse.nvfp4", SM103)
-struct Struct_mla_decode_graph_bf16_paged_sparse_nvfp4_sm103(
-    _MLADecodeGraphBF16PagedSparseNVFP4Op
-):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -8931,20 +8878,13 @@ struct Struct_mla_prefill_graph_decode_paged_fp8_amd(
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.graph.prefill.decode.paged.fp8", SM100)
+@extensibility.register(
+    "attention.mla.graph.prefill.decode.paged.fp8", extensibility.SM10X
+)
 struct Struct_mla_prefill_graph_decode_paged_fp8_sm100(
     _MLAPrefillGraphDecodePagedFP8Op
 ):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.graph.prefill.decode.paged.fp8", SM103)
-struct Struct_mla_prefill_graph_decode_paged_fp8_sm103(
-    _MLAPrefillGraphDecodePagedFP8Op
-):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -9248,23 +9188,12 @@ struct Struct_mla_prefill_graph_decode_paged_fp8_sparse_amd(
 
 
 @extensibility.register(
-    "attention.mla.graph.prefill.decode.paged.fp8.sparse", SM100
+    "attention.mla.graph.prefill.decode.paged.fp8.sparse", extensibility.SM10X
 )
 struct Struct_mla_prefill_graph_decode_paged_fp8_sparse_sm100(
     _MLAPrefillGraphDecodePagedFP8SparseOp
 ):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register(
-    "attention.mla.graph.prefill.decode.paged.fp8.sparse", SM103
-)
-struct Struct_mla_prefill_graph_decode_paged_fp8_sparse_sm103(
-    _MLAPrefillGraphDecodePagedFP8SparseOp
-):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -9488,20 +9417,13 @@ struct Struct_mla_prefill_graph_decode_bf16_paged_amd(
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.mla.graph.prefill.decode.paged", SM100)
+@extensibility.register(
+    "attention.mla.graph.prefill.decode.paged", extensibility.SM10X
+)
 struct Struct_mla_prefill_graph_decode_bf16_paged_sm100(
     _MLAPrefillGraphDecodeBF16PagedOp
 ):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.mla.graph.prefill.decode.paged", SM103)
-struct Struct_mla_prefill_graph_decode_bf16_paged_sm103(
-    _MLAPrefillGraphDecodeBF16PagedOp
-):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -10218,23 +10140,12 @@ struct Struct_mla_prefill_graph_decode_paged_sparse_amd(
 
 
 @extensibility.register(
-    "attention.mla.graph.prefill.decode.paged.sparse", SM100
+    "attention.mla.graph.prefill.decode.paged.sparse", extensibility.SM10X
 )
 struct Struct_mla_prefill_graph_decode_paged_sparse_sm100(
     _MLAPrefillGraphDecodePagedSparseOp
 ):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register(
-    "attention.mla.graph.prefill.decode.paged.sparse", SM103
-)
-struct Struct_mla_prefill_graph_decode_paged_sparse_sm103(
-    _MLAPrefillGraphDecodePagedSparseOp
-):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -10517,23 +10428,12 @@ struct Struct_mla_prefill_graph_decode_paged_sparse_nvfp4_amd(
 
 
 @extensibility.register(
-    "attention.mla.graph.prefill.decode.paged.sparse.nvfp4", SM100
+    "attention.mla.graph.prefill.decode.paged.sparse.nvfp4", extensibility.SM10X
 )
 struct Struct_mla_prefill_graph_decode_paged_sparse_nvfp4_sm100(
     _MLAPrefillGraphDecodePagedSparseNVFP4Op
 ):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register(
-    "attention.mla.graph.prefill.decode.paged.sparse.nvfp4", SM103
-)
-struct Struct_mla_prefill_graph_decode_paged_sparse_nvfp4_sm103(
-    _MLAPrefillGraphDecodePagedSparseNVFP4Op
-):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -10722,23 +10622,12 @@ struct Struct_mla_prefill_graph_decode_bf16_paged_quantized_amd(
 
 
 @extensibility.register(
-    "attention.mla.graph.prefill.decode.paged.quantized", SM100
+    "attention.mla.graph.prefill.decode.paged.quantized", extensibility.SM10X
 )
 struct Struct_mla_prefill_graph_decode_bf16_paged_quantized_sm100(
     _MLAPrefillGraphDecodeBF16PagedQuantizedOp
 ):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register(
-    "attention.mla.graph.prefill.decode.paged.quantized", SM103
-)
-struct Struct_mla_prefill_graph_decode_bf16_paged_quantized_sm103(
-    _MLAPrefillGraphDecodeBF16PagedQuantizedOp
-):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 
@@ -10963,20 +10852,13 @@ struct Struct_latent_sparse_attention_ragged_paged_amd(
     comptime kernels: MLAGraphKernels = AMDMLAGraph
 
 
-@extensibility.register("attention.latent_sparse.ragged.paged", SM100)
+@extensibility.register(
+    "attention.latent_sparse.ragged.paged", extensibility.SM10X
+)
 struct Struct_latent_sparse_attention_ragged_paged_sm100(
     _LatentSparseAttentionRaggedPagedOp
 ):
-    """Registers the op for B100 and B200."""
-
-    comptime kernels: MLAGraphKernels = SM100MLAGraph
-
-
-@extensibility.register("attention.latent_sparse.ragged.paged", SM103)
-struct Struct_latent_sparse_attention_ragged_paged_sm103(
-    _LatentSparseAttentionRaggedPagedOp
-):
-    """Registers the op for B300."""
+    """Registers the op for sm_10x NVIDIA GPUs."""
 
     comptime kernels: MLAGraphKernels = SM100MLAGraph
 

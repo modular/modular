@@ -95,8 +95,10 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
     def __init__(
         out self: Stream[Self.target],
         ref context: Context[Self.target],
+        *,
+        priority_hint: Int32 = 0,
     ) raises HALError:
-        self._queue = Queue[Self.target](context)
+        self._queue = Queue[Self.target](context, priority_hint=priority_hint)
 
         var is_stream = MaybeUninit[Bool]()
         var status = (
@@ -275,7 +277,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
         shared_mem_bytes: UInt32 = 0,
         attributes: Optional[
             ImmSpan[LaunchAttribute, attributes_origin]
-        ] = Optional[ImmSpan[LaunchAttribute, ImmUntrackedOrigin]](),
+        ] = Optional[ImmSpan[LaunchAttribute, ImmUnsafeUntrackedOrigin]](),
     ) raises HALError:
         """Enqueues a function execution. Runs after all previous Stream ops."""
         self._chain_wait()
@@ -296,10 +298,6 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             has_cluster_dim=_,
             has_launch_attributes=_,
             has_constant_memory=_,
-            has_asm=_,
-            has_vendor_ir=_,
-            has_ptxas_info=_,
-            dumps=_,
         ],
         args: UntypedKernelArgsSpan,
     ) raises HALError:

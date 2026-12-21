@@ -16,9 +16,7 @@ exports_files(glob(["**/*"]))
 filegroup(
     name = "outside_files",
     srcs = [
-        "//max/kernels/src/nn:sm100_attention_sources",
         "//max/tests/integration/architectures/dspine_modulev3/testdata:dspine_tiny_tp1_kv_layout.json",
-        "//max/tests/integration/nn/kv_cache:testdata/split_kv_decode_partitions.csv",
         "//max/tests/tests/kv_cache/testdata:static_kv_pages.json",
     ],
 )

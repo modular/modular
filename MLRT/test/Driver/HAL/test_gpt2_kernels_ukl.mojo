@@ -62,10 +62,10 @@ comptime GELU_ATOL = 2e-3
 def matmul_bias[
     InL: TensorLayout, WL: TensorLayout, BL: TensorLayout, OutL: TensorLayout
 ](
-    inp: TileTensor[F32, InL, ImmUntrackedOrigin],
-    weight: TileTensor[F32, WL, ImmUntrackedOrigin],
-    bias: TileTensor[F32, BL, ImmUntrackedOrigin],
-    output: TileTensor[F32, OutL, MutUntrackedOrigin],
+    inp: TileTensor[F32, InL, ImmUnsafeUntrackedOrigin],
+    weight: TileTensor[F32, WL, ImmUnsafeUntrackedOrigin],
+    bias: TileTensor[F32, BL, ImmUnsafeUntrackedOrigin],
+    output: TileTensor[F32, OutL, MutUnsafeUntrackedOrigin],
 ):
     """Writes `inp @ weight + bias`, as GPT-2's QKV, attention output and MLP
     projections do."""
@@ -85,11 +85,11 @@ def matmul_bias[
 def layer_norm[
     InL: TensorLayout, ParamL: TensorLayout
 ](
-    src: TileTensor[F32, InL, ImmUntrackedOrigin],
-    gamma: TileTensor[F32, ParamL, ImmUntrackedOrigin],
-    beta: TileTensor[F32, ParamL, ImmUntrackedOrigin],
+    src: TileTensor[F32, InL, ImmUnsafeUntrackedOrigin],
+    gamma: TileTensor[F32, ParamL, ImmUnsafeUntrackedOrigin],
+    beta: TileTensor[F32, ParamL, ImmUnsafeUntrackedOrigin],
     epsilon: Float32,
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     row_length: Int32,
 ):
     """Normalizes each row of `src` and scales and shifts it by `gamma` and
@@ -115,8 +115,8 @@ def layer_norm[
 def gelu[
     n: Int
 ](
-    x: ImmPointer[Float32, ImmUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    x: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     """Applies GPT-2's tanh approximation of GELU to each of `x`'s `n`
     values."""
@@ -130,8 +130,8 @@ def gelu[
 def softmax[
     InL: TensorLayout, OutL: TensorLayout
 ](
-    x: TileTensor[F32, InL, ImmUntrackedOrigin],
-    output: TileTensor[F32, OutL, MutUntrackedOrigin],
+    x: TileTensor[F32, InL, ImmUnsafeUntrackedOrigin],
+    output: TileTensor[F32, OutL, MutUnsafeUntrackedOrigin],
 ):
     """Writes the softmax of each row of `x`."""
     var cols = Int(x.dim[1]())
@@ -154,9 +154,9 @@ def softmax[
 def _dot_rows[
     AL: TensorLayout, BL: TensorLayout
 ](
-    a: TileTensor[F32, AL, ImmUntrackedOrigin],
+    a: TileTensor[F32, AL, ImmUnsafeUntrackedOrigin],
     a_row: Int,
-    b: TileTensor[F32, BL, ImmUntrackedOrigin],
+    b: TileTensor[F32, BL, ImmUnsafeUntrackedOrigin],
     b_row: Int,
 ) -> Float32:
     var acc = Float32(0)
@@ -168,11 +168,11 @@ def _dot_rows[
 def attention[
     QL: TensorLayout, KL: TensorLayout, VL: TensorLayout, OL: TensorLayout
 ](
-    q: TileTensor[F32, QL, ImmUntrackedOrigin],
-    k: TileTensor[F32, KL, ImmUntrackedOrigin],
-    v: TileTensor[F32, VL, ImmUntrackedOrigin],
+    q: TileTensor[F32, QL, ImmUnsafeUntrackedOrigin],
+    k: TileTensor[F32, KL, ImmUnsafeUntrackedOrigin],
+    v: TileTensor[F32, VL, ImmUnsafeUntrackedOrigin],
     scale: Float32,
-    output: TileTensor[F32, OL, MutUntrackedOrigin],
+    output: TileTensor[F32, OL, MutUnsafeUntrackedOrigin],
 ):
     """Computes single-head causal attention, where each query attends to
     itself and the tokens before it.

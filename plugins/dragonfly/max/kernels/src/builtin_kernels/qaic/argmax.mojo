@@ -213,10 +213,12 @@ def _submit_tile[
 def _arg_max_split_kernel[
     dtype: DType, out_dtype: DType
 ](
-    output: MutPointer[Scalar[out_dtype], MutUntrackedOrigin],
-    input: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    scratch_values: MutPointer[Scalar[_key_dtype[dtype]()], MutUntrackedOrigin],
-    scratch_indices: MutPointer[Int32, MutUntrackedOrigin],
+    output: MutPointer[Scalar[out_dtype], MutUnsafeUntrackedOrigin],
+    input: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    scratch_values: MutPointer[
+        Scalar[_key_dtype[dtype]()], MutUnsafeUntrackedOrigin
+    ],
+    scratch_indices: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     num_rows: Int,
     length: Int,
 ):
@@ -237,8 +239,8 @@ def _arg_max_split_kernel[
     var tiles = ceildiv(n, tile)
     var steps = num_rows * tiles
     var vtcm = VTCMAllocator[Scalar[dtype]]()
-    var buf0 = vtcm.alloc(tile).unsafe_origin_cast[MutUntrackedOrigin]()
-    var buf1 = vtcm.alloc(tile).unsafe_origin_cast[MutUntrackedOrigin]()
+    var buf0 = vtcm.alloc(tile).unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+    var buf1 = vtcm.alloc(tile).unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     var handle = Array[UInt32, 2](fill=0)
     var best = _lowest_key[dtype]()
     var best_idx = Int32(0)
@@ -299,8 +301,8 @@ def _arg_max_split_kernel[
 def _arg_max_rows_kernel[
     dtype: DType, out_dtype: DType
 ](
-    output: MutPointer[Scalar[out_dtype], MutUntrackedOrigin],
-    input: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
+    output: MutPointer[Scalar[out_dtype], MutUnsafeUntrackedOrigin],
+    input: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
     num_outer: Int,
     axis_len: Int,
     inner: Int,
@@ -405,13 +407,13 @@ struct ArgMaxOp:
         var output_ptr = (
             output.to_tile_tensor()
             .unsafe_ptr()
-            .unsafe_origin_cast[MutUntrackedOrigin]()
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         )
         var input_ptr = (
             input.to_tile_tensor()
             .unsafe_ptr()
             .as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin]()
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         )
         if _split_rows(num_outer, axis_len, inner):
             var entries = num_outer * _slots

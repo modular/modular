@@ -123,7 +123,7 @@ def test_from_hf_and_finalize_read_the_dflash_config_block() -> None:
     finalized = config.finalize(
         cast("AutoConfig", _dflash_hf()),
         cast("Mapping[str, Any]", {}),
-        cast("ModelOutputConfig", SimpleNamespace()),
+        ModelOutputConfig(),
     )
     assert finalized.dfly is not None
     assert finalized.dfly.block_size == 6
@@ -135,7 +135,7 @@ def test_from_hf_and_finalize_read_the_dflash_config_block() -> None:
     plain = plain.finalize(
         cast("AutoConfig", SimpleNamespace(num_hidden_layers=4)),
         cast("Mapping[str, Any]", {}),
-        cast("ModelOutputConfig", SimpleNamespace()),
+        ModelOutputConfig(),
     )
     assert plain.dfly is None
 

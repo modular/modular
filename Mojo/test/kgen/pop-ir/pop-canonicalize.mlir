@@ -546,6 +546,17 @@ kgen.func @cmp_le_self(%simd: !kgen.simd<2, si8>) -> !kgen.simd<2, bool> {
   hlcf.return %0 : !kgen.simd<2, bool>
 }
 
+// Invalid SIMD lengths are not folded.
+// CHECK-LABEL: @cmp_self_invalid_length
+kgen.func @cmp_self_invalid_length(%a: !kgen.simd<0, si8>, %b: !kgen.simd<-1, si8>) -> (!kgen.simd<0, bool>, !kgen.simd<-1, bool>) {
+  // CHECK-NEXT: %[[A:.*]] = pop.cmp eq(%arg0, %arg0)
+  // CHECK-NEXT: %[[B:.*]] = pop.cmp eq(%arg1, %arg1)
+  // CHECK-NEXT: hlcf.return %[[A]], %[[B]]
+  %0 = pop.cmp eq(%a, %a) : !kgen.simd<0, si8>
+  %1 = pop.cmp eq(%b, %b) : !kgen.simd<-1, si8>
+  hlcf.return %0, %1 : !kgen.simd<0, bool>, !kgen.simd<-1, bool>
+}
+
 // CHECK-LABEL: @cmp_true_false
 kgen.func @cmp_true_false(%simd: !kgen.simd<2, bool>) -> (!kgen.simd<2, bool>, !kgen.simd<2, bool>, !kgen.simd<2, bool>, !kgen.simd<2, bool>) {
   %true = kgen.param.constant: simd<2, bool> = <<true, true>>

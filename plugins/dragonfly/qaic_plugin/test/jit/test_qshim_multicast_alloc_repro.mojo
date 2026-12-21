@@ -214,7 +214,7 @@ def _static_alloc[
     *,
     alignment: Int = align_of[type](),
     name: StringSpan[ImmStaticOrigin],
-]() -> Pointer[type, MutUntrackedOrigin]:
+]() -> Pointer[type, MutUnsafeUntrackedOrigin]:
     """Mirror of the `static_alloc` helper of the dragonfly matmul examples."""
     return {
         _mlir_value = __mlir_op.`pop.global_alloc`[

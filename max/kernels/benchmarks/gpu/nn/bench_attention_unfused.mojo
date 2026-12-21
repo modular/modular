@@ -430,7 +430,7 @@ def bench_manual[
         # FIXME: Softmax reads and writes this buffer in place, but origin
         # tracking cannot express that each row is read before it is written.
         var score_3d_untracked = score_3d.unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
 
         def input_fn[

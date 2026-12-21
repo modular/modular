@@ -51,7 +51,8 @@ struct MetalEnqueueFunctionArgs[
     var arg_is_device_ptr: Pointer[Bool, Self.args_is_device_ptr_array_origin]
     var buffers: Optional[
         Pointer[
-            Pointer[_DeviceBufferCpp, MutUntrackedOrigin], MutUntrackedOrigin
+            Pointer[_DeviceBufferCpp, MutUnsafeUntrackedOrigin],
+            MutUnsafeUntrackedOrigin,
         ]
     ]
     var num_buffers: Int32
@@ -63,7 +64,7 @@ struct MetalDeviceTypeEncoder[encoder_target: CompilationTarget](
     """Provides a Metal specific implementation of the `DeviceTypeEncoder`
     trait."""
 
-    var _buffers: List[Pointer[_DeviceBufferCpp, MutUntrackedOrigin]]
+    var _buffers: List[Pointer[_DeviceBufferCpp, MutUnsafeUntrackedOrigin]]
 
     def __init__(out self):
         """Initializes the encoder with an empty buffer list."""
@@ -153,7 +154,9 @@ def call_with_pack_metal[
     # holds part of the `metal_args` struct rather than the bool array.
     var is_dev_inline = Array[Bool, max(num_args, 1)](fill=False)
     var dense_args_is_device_ptr = (
-        is_dev_inline.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        is_dev_inline.unsafe_ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ]()
     )
 
     var metal_args = MetalEnqueueFunctionArgs(
@@ -179,7 +182,7 @@ def call_with_pack_metal[
             num_attributes,
             metal_args_addrs,
             UInt32(num_args),
-            Optional[Pointer[UInt64, MutUntrackedOrigin]](),
+            Optional[Pointer[UInt64, MutUnsafeUntrackedOrigin]](),
         ),
         device_context=device_context,
         location=location,
@@ -251,7 +254,9 @@ def call_with_pack_checked_metal[
     var is_dev_inline = Array[Bool, num_slots](fill=False)
 
     var dense_args_is_device_ptr = (
-        is_dev_inline.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        is_dev_inline.unsafe_ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ]()
     )
 
     # Since we skip over zero sized declared dtypes when passing arguments
@@ -318,12 +323,12 @@ def call_with_pack_checked_metal[
         dense_args_is_device_ptr,
         Optional[
             Pointer[
-                Pointer[_DeviceBufferCpp, MutUntrackedOrigin],
-                MutUntrackedOrigin,
+                Pointer[_DeviceBufferCpp, MutUnsafeUntrackedOrigin],
+                MutUnsafeUntrackedOrigin,
             ]
         ](
             device_type_encoder._buffers.unsafe_ptr().unsafe_origin_cast[
-                MutUntrackedOrigin
+                MutUnsafeUntrackedOrigin
             ]()
         ),
         Int32(len(device_type_encoder._buffers)),
@@ -344,7 +349,7 @@ def call_with_pack_checked_metal[
             num_attributes,
             metal_args_addrs,
             UInt32(translated_arg_idx),
-            Optional[Pointer[UInt64, MutUntrackedOrigin]](),
+            Optional[Pointer[UInt64, MutUnsafeUntrackedOrigin]](),
         ),
         device_context=device_context,
         location=location,

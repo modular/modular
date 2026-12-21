@@ -259,7 +259,7 @@ def sleep(sec: Float64):
         nsecs,
     )
     var req = Pointer(to=tv_spec)
-    var rem = Optional[Pointer[_CTimeSpec, MutUntrackedOrigin]]()
+    var rem = Optional[Pointer[_CTimeSpec, MutUnsafeUntrackedOrigin]]()
     _ = external_call["nanosleep", Int32](req, rem)
 
 

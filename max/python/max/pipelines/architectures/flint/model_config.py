@@ -22,7 +22,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import TapSpec
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import (
@@ -32,6 +32,7 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithStoredKVParams,
     ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
@@ -72,6 +73,7 @@ class FlintConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         "float32",
         "bfloat16",
     }
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
 
     hidden_size: int
     num_attention_heads: int
@@ -103,11 +105,12 @@ class FlintConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     decoder_sparse_step: int = 1
     shared_expert_intermediate_size: int = 1024
     # Non-mechanism knobs with defaults.
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
     rms_norm_eps: float | None = None
     tie_word_embeddings: bool = False
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
     quantization_encoding: SupportedEncoding | None = None
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps a deployment declares, which this decoder
+    serves none of: it records no per-layer capture."""
 
     @staticmethod
     def _normalized_layer_types(hf_cfg: AutoConfig) -> list[str]:
@@ -233,23 +236,17 @@ class FlintConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         state_dict: Mapping[str, WeightData],
         outputs: ModelOutputConfig,
     ) -> Self:
-        """Returns the config completed with checkpoint and output requirements.
+        """Returns the config completed with the checkpoint's ties.
 
-        Args:
-            huggingface_config: The checkpoint's model configuration.
-            state_dict: The adapted checkpoint weights.
-            outputs: The outputs the pipeline requires.
-
-        Returns:
-            A copy of this config with the checkpoint-dependent fields set.
+        The decoder projects the rows the host builds and serves no
+        hidden-state tap.
         """
         return replace(
             self,
             tie_word_embeddings=resolve_tie_word_embeddings(
                 huggingface_config, state_dict
             ),
-            return_logits=outputs.return_logits,
-            return_hidden_states=outputs.return_hidden_states,
+            taps=outputs.taps,
         )
 
     @staticmethod

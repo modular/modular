@@ -467,7 +467,9 @@ def main() raises:
         # untraced branch uses default `NullTrace()` and the kernel's
         # `swiglu_enable_trace=False`, stripping every record site.
         var trace_buf_gmem = GmemTrace(
-            trace_buf_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+            trace_buf_dev.unsafe_ptr().unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ]()
         )
 
         @inline(.always)
