@@ -75,7 +75,12 @@ from .fp4_utils import (
     get_scale_factor,
     get_scaling_kind,
 )
-from max.gpu.host.info import B200, MI355X, _is_sm10x_gpu, _is_sm12x_gpu
+from max.gpu.host.info import (
+    MI355X,
+    Rubin,
+    _is_sm10x_gpu,
+    _is_sm12x_gpu,
+)
 from std.utils import StaticTuple
 from linalg.utils import (
     ElementwiseComputeFn,
@@ -283,7 +288,8 @@ def quantize_dynamic_scaled_fp4fp8[
         ), "N must be a multiple of 8"
 
     comptime ELEMENTS_PER_THREAD = 8
-    comptime num_SMs = B200.gpu_info().sm_count
+    comptime hw_info = ctx.default_device_info
+    comptime num_SMs = hw_info.sm_count
 
     var num_rows = Int(input_tile.dim[0]())
     if num_rows == 0 or num_cols == 0:
@@ -316,7 +322,7 @@ def quantize_dynamic_scaled_fp4fp8[
         1,
     )
     var num_blocks_per_SM = max(
-        1, B200.gpu_info().threads_per_multiprocessor // block_dim[0]
+        1, hw_info.threads_per_multiprocessor // block_dim[0]
     )
     comptime if grid_by_occupancy:
         # One resident wave: a second, partial wave of blocks waits for the
@@ -643,7 +649,8 @@ def block_scales_interleave_fp4[
     ):
         return
 
-    comptime num_SMs = B200.gpu_info().sm_count
+    comptime hw_info = ctx.default_device_info
+    comptime num_SMs = hw_info.sm_count
 
     var num_rows = Int(input_scales_tile.dim[0]())
     var num_rows_padded = align_up(num_rows, SF_MN_GROUP_SIZE)
@@ -653,7 +660,7 @@ def block_scales_interleave_fp4[
     # each thread handle just one scale factor for SF_VECTOR_SIZE of elements
     var block_dim = (min(num_col_padded, num_max_threads), 1, 1)
     var num_blocks_per_SM = max(
-        1, 2 * B200.gpu_info().threads_per_multiprocessor // block_dim[0]
+        1, 2 * hw_info.threads_per_multiprocessor // block_dim[0]
     )
     var grid_dim = (min(num_rows_padded, num_SMs * num_blocks_per_SM), 1, 1)
 
@@ -4149,9 +4156,13 @@ def quantize_dynamic_block_scaled[
         comptime if (is_nvfp4 or is_fp8) and static_input_N % 32 == 0:
             # One block a row keeps every SM busy at small M, where 128-row
             # TMA tiles leave most SMs idle. Past this size the TMA kernel
-            # streams faster.
-            comptime if is_fp8 and static_input_N <= 8192:
-                if num_rows * num_cols <= 3 * 2**23:
+            # streams faster. Rubin's 212 SMs reach that crossover at a
+            # smaller problem than the 148-SM B200 the old limit was tuned on.
+            comptime rubin = ctx.default_device_info == Rubin.gpu_info()
+            comptime sync_limit = (9 * 2**18) if rubin else (3 * 2**23)
+            comptime sync_width_ok = rubin or static_input_N <= 8192
+            comptime if is_fp8 and sync_width_ok:
+                if Int(num_rows) * Int(num_cols) <= sync_limit:
                     quantize_dynamic_scaled_fp4fp8[
                         SF_VECTOR_SIZE=SF_VECTOR_SIZE,
                         num_max_threads=1024,
