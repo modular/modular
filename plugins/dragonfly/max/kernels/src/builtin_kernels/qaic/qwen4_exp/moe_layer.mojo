@@ -100,7 +100,7 @@ from ..gemma4_moe_route import (
 )
 from ..gemv_mxfp6 import _ACC_BYTES, _CHUNK_K, _TILE_ROWS
 from ..gemv_mxfp8 import gemv_mxfp8_batched_tiles
-from ..glm53.common import NUM_COMPUTE_THREADS, split_range
+from ..glm53.common import DMA_THREAD, NUM_COMPUTE_THREADS, split_range
 from .._device import DRAGONFLY
 from ..glm53.layer_common import (
     F16Ptr,
@@ -110,6 +110,7 @@ from ..glm53.layer_common import (
     Scratch,
     core_barrier,
     enqueue_layer,
+    layer_ptr,
     region,
 )
 from ..grouped_matmul_ragged.grouped_gemv_mxfp4 import (
@@ -123,11 +124,14 @@ from ..grouped_matmul_ragged.grouped_gemv_mxfp6 import (
 from ..mxfp6 import MXFP6_NUM_BYTES_PER_CHUNK
 from ..qshmem_allreduce import QSHMEM_ALLREDUCE_MAX_ELEMS, _ar_require_pow2
 from qaic_max.qshim import qshim_get_base_vtcm_addr, qshim_get_vtcm_size
+from .launch_slice import QWEN4_EXP_PACK_LAYERS
 from .vtcm_map import (
     TABLES_SLOT,
     TABLES_SLOT_BYTES,
     resident_slot,
     assert_below_resident,
+    NORMED_SLOT,
+    NORMED_SLOT_BYTES,
     RESIDENT_BASE,
     ROUTER_SLOT,
     ROUTER_SLOT_BYTES,
@@ -137,6 +141,8 @@ from ..topk import _topk_row
 from ..utils import DRAGONFLY_NUM_CORES, fmac_sf_hf, global_barrier
 from qaic_max.dma import DMAOps
 from .hc_site import (
+    _HCS_NHANDLES,
+    _HCS_O_END,
     LOOP_MXFP8_WIN_CHUNKS,
     MX8_CHUNK_BYTES,
     _gemv_mxfp6_rows,
@@ -315,17 +321,10 @@ def _gemv_phase[
     _syncht()
 
 
-comptime _SHARED_PREFETCH_MAX_ROWS: Int = 128
-"""Conservative bound on `shared_dim` (80 per device at TP8 for this model):
-headroom against a different TP degree without resizing the reservation."""
-comptime _SHARED_PREFETCH_MAX_HIDDEN: Int = 4096
-"""Conservative bound on `hidden` (2560 for this model)."""
-comptime _SHARED_PREFETCH_BYTES: Int = (
-    _SHARED_PREFETCH_MAX_ROWS * _SHARED_PREFETCH_MAX_HIDDEN * 2
-)
+comptime _SHARED_PREFETCH_BYTES: Int = 1024 * 1024
 """VTCM bytes reserved for one resident shared-expert weight copy (gate or
-up); 1 MiB at the bounds above. `check_moe_half` with `shared_prefetched`
-raises host-side if the real `shared_dim * hidden * 2` exceeds this."""
+up); both copies are a quarter of the smallest VTCM. `check_moe_half` raises
+if `shared_dim * hidden * 2` exceeds it (819 KB at TP4)."""
 
 
 @always_inline
@@ -340,10 +339,10 @@ def _shared_prefetch_vtcm_base() -> U8Ptr:
     )
 
 
-comptime QE_P1_WIN_SCALE: Int = 5
+comptime QE_P1_WIN_SCALE: Int = 5 if DRAGONFLY_NUM_CORES >= 16 else 1
 """`moe_impl=1`'s phase 1 weight window, in multiples of the default window's
-bytes (`_layer_phase1`'s `win_scale`). 5 cuts a 2560-wide MXFP4/MXFP8 tile
-(20 chunks) into one transfer per tile; the default windows."""
+bytes (`_layer_phase1`'s `win_scale`). 5 on AI100 (one transfer per 2560-wide
+MXFP4/MXFP8 tile), 1 on AI200, whose 5x ring faults the decode launch."""
 comptime _QE_TABLES_MAX_EXPERTS: Int = 2048
 """The most experts `TABLES_SLOT` holds tables for (512 for this model);
 `check_moe_half` raises above it."""
@@ -434,7 +433,7 @@ def prefetch_shared_gate_up_begin[
     """Starts a DMA, on every core, of that core's own row slice of the shared
     expert's gate and up weights into its own local VTCM."""
     var handles = Array[UInt32, 2](fill=0)
-    if Int(npu_thread_idx()) == NUM_COMPUTE_THREADS:
+    if Int(npu_thread_idx()) == Int(DMA_THREAD):
         var span = _shared_prefetch_nsp_span(num_cores, shared_dim)
         var nsp_start = span[0]
         var n_count = span[1] - nsp_start
@@ -444,7 +443,7 @@ def prefetch_shared_gate_up_begin[
             var nbytes = UInt32(n_count * row_bytes)
             var base = _shared_prefetch_vtcm_base()
             handles[0] = DMAOps.submit_linear(
-                UInt32(NUM_COMPUTE_THREADS),
+                DMA_THREAD,
                 w_sh_gate.unsafe_offset(byte_off),
                 nbytes,
                 base.unsafe_offset(byte_off),
@@ -452,7 +451,7 @@ def prefetch_shared_gate_up_begin[
                 0,
             )
             handles[1] = DMAOps.submit_linear(
-                UInt32(NUM_COMPUTE_THREADS),
+                DMA_THREAD,
                 w_sh_up.unsafe_offset(byte_off),
                 nbytes,
                 base.unsafe_offset(_SHARED_PREFETCH_BYTES + byte_off),
@@ -469,7 +468,7 @@ def prefetch_shared_gate_up_wait[
     """Waits for `prefetch_shared_gate_up_begin`'s DMAs, on the same DMA
     thread of every core that issued them (a core whose slice is empty,
     `n_count == 0`, issued nothing and must not wait)."""
-    if Int(npu_thread_idx()) == NUM_COMPUTE_THREADS:
+    if Int(npu_thread_idx()) == Int(DMA_THREAD):
         var span = _shared_prefetch_nsp_span(num_cores, shared_dim)
         if span[1] > span[0]:
             _ = DMAOps.wait(handles[0])
@@ -501,7 +500,7 @@ def moe_router_prefetch_begin[
     num_cores: Int
 ](router_w: F16Ptr, E: Int, hidden: Int) -> UInt32:
     """The router prefetch hook (M3)."""
-    if Int(npu_thread_idx()) != NUM_COMPUTE_THREADS:
+    if Int(npu_thread_idx()) != Int(DMA_THREAD):
         return 0
     var span = _router_slice_rows[num_cores](E)
     if span[1] <= span[0]:
@@ -512,7 +511,7 @@ def moe_router_prefetch_begin[
     )
     # One descriptor moves at most 65,535 B: copy in chunks.
     return DMAOps.submit_linear_copy(
-        UInt32(NUM_COMPUTE_THREADS),
+        DMA_THREAD,
         router_w.unsafe_bitcast[UInt8]().unsafe_offset(span[0] * hidden * 2),
         (span[1] - span[0]) * hidden * 2,
         resident_slot[UInt8, ROUTER_SLOT]().unsafe_origin_cast[
@@ -527,20 +526,45 @@ def moe_router_prefetch_wait[num_cores: Int](handle: UInt32, E: Int):
     """Waits for `moe_router_prefetch_begin`'s DMA on the thread that issued
     it; every other thread returns at once. The caller orders `ROUTER_SLOT`
     before its readers with a barrier."""
-    if Int(npu_thread_idx()) != NUM_COMPUTE_THREADS:
+    if Int(npu_thread_idx()) != Int(DMA_THREAD):
         return
     var span = _router_slice_rows[num_cores](E)
     if span[1] > span[0]:
         _ = DMAOps.wait(handle)
 
 
+comptime _SHARED_GU_SLOTS_MAX: Int = 8
+"""Gate|up slots one core's resident layout holds (a DMA handle each)."""
+comptime _SHARED_HANDLE_WORDS: Int = NUM_COMPUTE_THREADS + _SHARED_GU_SLOTS_MAX
+comptime SharedHandles = Array[UInt32, 1]
+"""A vestigial token, kept for the call sites: the wait never reads it. The
+handles live in VTCM (`_shared_handles`), so one prefetch may be in flight."""
+
+
+@always_inline
+def _shared_handles() -> Pointer[UInt32, MutUnsafeAnyOrigin]:
+    """The DMA thread's handle store: the tail of `NORMED_SLOT`, idle in the
+    allreduce gap the prefetch spans. The HC stream's handles (`_hcs_handles`)
+    start lower in the same slot and must end below these."""
+    comptime assert (
+        align_up(_HCS_O_END, HVX_VECTOR_SIZE) + 4 * _HCS_NHANDLES
+        <= NORMED_SLOT_BYTES - 4 * _SHARED_HANDLE_WORDS
+    ), "the HC stream handles reach the MoE shared-prefetch handles"
+    return (
+        resident_slot[UInt32, NORMED_SLOT]()
+        .unsafe_offset(NORMED_SLOT_BYTES // 4 - _SHARED_HANDLE_WORDS)
+        .unsafe_origin_cast[MutUnsafeAnyOrigin]()
+    )
+
+
 @always_inline
 def _shared_resident_geometry[
     w_s: Int, num_cores: Int
-](hidden: Int, shared_dim: Int) -> Tuple[Int, Int, Int, Int, Int]:
+](hidden: Int, shared_dim: Int) -> Tuple[Int, Int, Int, Int, Int, Int]:
     """The shared expert's resident layout (`moe_shared_prefetch_begin`):
     `(gate|up tile bytes, that padded, down run bytes per thread (padded),
-    down tiles per thread, shared gate|up tiles)`."""
+    down tiles per thread, shared gate|up tiles, gate|up slots per core)`.
+    Tile `u` sits in slot `u // cores`; the down runs follow the slots."""
     var cb = _w_chunk_bytes[w_s]
     var gu_tile = ceildiv(hidden, _CHUNK_K) * cb
     var s_tile = ceildiv(shared_dim, _CHUNK_K) * cb
@@ -552,6 +576,10 @@ def _shared_resident_geometry[
         align_up(sh_per * s_tile, HVX_VECTOR_SIZE),
         sh_per,
         2 * ceildiv(shared_dim, _TILE_ROWS),
+        ceildiv(
+            2 * ceildiv(shared_dim, _TILE_ROWS),
+            min(Int(num_cores), DRAGONFLY_NUM_CORES),
+        ),
     )
 
 
@@ -559,13 +587,13 @@ def _shared_resident_geometry[
 def moe_shared_prefetch_fits[
     w_s: Int, num_cores: Int
 ](hidden: Int, shared_dim: Int) -> Bool:
-    """Whether the shared expert can sit in VTCM for `moe_impl=1`: one gate|up
-    tile per core (at most `num_cores` of them: phase 1 deals shared tile `u`
-    to core `u`, thread 0) and the down runs."""
+    """Whether the shared expert fits VTCM for `moe_impl=1`: gate|up tile `u`
+    on core `u % cores`, slot `u // cores`, plus the down runs."""
     var g = _shared_resident_geometry[w_s, num_cores](hidden, shared_dim)
     return (
-        g[4] <= min(Int(num_cores), DRAGONFLY_NUM_CORES)
-        and g[1] + NUM_COMPUTE_THREADS * g[2] <= 2 * _SHARED_PREFETCH_BYTES
+        g[5] <= _SHARED_GU_SLOTS_MAX
+        and g[5] * g[1] + NUM_COMPUTE_THREADS * g[2]
+        <= 2 * _SHARED_PREFETCH_BYTES
     )
 
 
@@ -575,39 +603,60 @@ def _shared_resident_off() -> Int:
     return Int(_shared_prefetch_vtcm_base()) - Int(qshim_get_base_vtcm_addr())
 
 
+@always_inline
+def _shared_gu_tile(core: Int, cores: Int, slot: Int) -> Int:
+    """The shared gate|up tile in `core`'s `slot`: tile `u` sits on core
+    `u % cores`, slot `u // cores`."""
+    return core + cores * slot
+
+
 @inline(.never)
 def moe_shared_prefetch_begin[
     w_s: Int, num_cores: Int
-](w_sgu: U8Ptr, w_sdn: U8Ptr, hidden: Int, shared_dim: Int) -> Array[UInt32, 5]:
-    """The shared-expert prefetch hook ."""
-    var handles = Array[UInt32, 5](fill=0)
-    if Int(npu_thread_idx()) != NUM_COMPUTE_THREADS:
+](w_sgu: U8Ptr, w_sdn: U8Ptr, hidden: Int, shared_dim: Int) -> SharedHandles:
+    """The shared-expert prefetch hook (M4): handle `t` is thread `t`'s down
+    run, `NUM_COMPUTE_THREADS + j` gate|up slot `j` (`SharedHandles`)."""
+    var handles = SharedHandles(fill=0)
+    if Int(npu_thread_idx()) != Int(DMA_THREAD):
         return handles^
+    var hh = _shared_handles()
     comptime cb = _w_chunk_bytes[w_s]
     var g = _shared_resident_geometry[w_s, num_cores](hidden, shared_dim)
     var base = _shared_prefetch_vtcm_base()
     var core = Int(npu_core_idx())
     var cores = min(Int(num_cores), DRAGONFLY_NUM_CORES)
-    if core < g[4]:
-        handles[0] = DMAOps.submit_linear_copy(
-            UInt32(NUM_COMPUTE_THREADS),
-            w_sgu.unsafe_offset(core * g[0]),
-            g[0],
-            base,
-            0,
-        )
+    debug_assert(
+        cores == min(Int(num_cores), Int(npu_num_cores())),
+        "the shared-expert slot deal must see the same core count as phase 1",
+    )
+    for j in range(g[5]):
+        var u = _shared_gu_tile(core, cores, j)
+        if u < g[4]:
+            hh.unsafe_store(
+                NUM_COMPUTE_THREADS + j,
+                DMAOps.submit_linear_copy(
+                    DMA_THREAD,
+                    w_sgu.unsafe_offset(u * g[0]),
+                    g[0],
+                    base.unsafe_offset(j * g[1]),
+                    0,
+                ),
+            )
     var s_tile = ceildiv(shared_dim, _CHUNK_K) * cb
     var row_tiles = ceildiv(hidden, _TILE_ROWS)
     for t in range(NUM_COMPUTE_THREADS):
         var first = min((core + cores * t) * g[3], row_tiles)
         var count = min(g[3], row_tiles - first)
         if count > 0:
-            handles[1 + t] = DMAOps.submit_linear_copy(
-                UInt32(NUM_COMPUTE_THREADS),
-                w_sdn.unsafe_offset(first * s_tile),
-                count * s_tile,
-                base.unsafe_offset(g[1] + t * g[2]),
-                0,
+            hh.unsafe_store(
+                t,
+                DMAOps.submit_linear_copy(
+                    DMA_THREAD,
+                    w_sdn.unsafe_offset(first * s_tile),
+                    count * s_tile,
+                    base.unsafe_offset(g[5] * g[1] + t * g[2]),
+                    0,
+                ),
             )
     return handles^
 
@@ -615,21 +664,23 @@ def moe_shared_prefetch_begin[
 @inline(.never)
 def moe_shared_prefetch_wait[
     w_s: Int, num_cores: Int
-](handles: Array[UInt32, 5], hidden: Int, shared_dim: Int):
+](handles: SharedHandles, hidden: Int, shared_dim: Int):
     """Waits for `moe_shared_prefetch_begin`'s DMAs on the DMA thread that
     issued them; every other thread returns at once."""
-    if Int(npu_thread_idx()) != NUM_COMPUTE_THREADS:
+    if Int(npu_thread_idx()) != Int(DMA_THREAD):
         return
+    var hh = _shared_handles()
     var g = _shared_resident_geometry[w_s, num_cores](hidden, shared_dim)
     var core = Int(npu_core_idx())
     var cores = min(Int(num_cores), DRAGONFLY_NUM_CORES)
-    if core < g[4]:
-        _ = DMAOps.wait(handles[0])
+    for j in range(g[5]):
+        if _shared_gu_tile(core, cores, j) < g[4]:
+            _ = DMAOps.wait(hh.unsafe_load(NUM_COMPUTE_THREADS + j))
     var row_tiles = ceildiv(hidden, _TILE_ROWS)
     for t in range(NUM_COMPUTE_THREADS):
         var first = min((core + cores * t) * g[3], row_tiles)
         if min(g[3], row_tiles - first) > 0:
-            _ = DMAOps.wait(handles[1 + t])
+            _ = DMAOps.wait(hh.unsafe_load(t))
 
 
 @inline(.never)
@@ -2244,6 +2295,75 @@ def qwen4_exp_moe_layer_kernel[
 
 
 @inline(.never)
+def qwen4_exp_moe_layer_kernel_packed[
+    num_cores: Int,
+    TOP_K: Int,
+    w_e: Int = FFN_W_MXFP6,
+](
+    output: F16Ptr,
+    router_idx: I32Ptr,
+    arena: U8Ptr,
+    x: F16Ptr,
+    router_w: F16Ptr,
+    w_sh_gate: F16Ptr,
+    w_sh_up: F16Ptr,
+    w_sh_down: F16Ptr,
+    w_sh_scale: F16Ptr,
+    w_gate_up: U8Ptr,
+    w_down: U8Ptr,
+    w_sh_gate_up: U8Ptr,
+    rows: Int,
+    hidden: Int,
+    E: Int,
+    moe_dim: Int,
+    shared_dim: Int,
+    n_ranks: Int,
+    fix: U32Ptr,
+    data: U8Ptr,
+    tcm: U8Ptr,
+    signals: U32Ptr,
+):
+    """Packed-launch entry: `fix` rebases the pointer arguments."""
+    var raw = StaticTuple[Int, 12](
+        Int(output),
+        Int(router_idx),
+        Int(arena),
+        Int(x),
+        Int(router_w),
+        Int(w_sh_gate),
+        Int(w_sh_up),
+        Int(w_sh_down),
+        Int(w_sh_scale),
+        Int(w_gate_up),
+        Int(w_down),
+        Int(w_sh_gate_up),
+    )
+    qwen4_exp_moe_layer_kernel[num_cores, TOP_K, w_e](
+        layer_ptr[Float16](raw, fix, 0),
+        layer_ptr[Int32](raw, fix, 1),
+        layer_ptr[UInt8](raw, fix, 2),
+        layer_ptr[Float16](raw, fix, 3),
+        layer_ptr[Float16](raw, fix, 4),
+        layer_ptr[Float16](raw, fix, 5),
+        layer_ptr[Float16](raw, fix, 6),
+        layer_ptr[Float16](raw, fix, 7),
+        layer_ptr[Float16](raw, fix, 8),
+        layer_ptr[UInt8](raw, fix, 9),
+        layer_ptr[UInt8](raw, fix, 10),
+        layer_ptr[UInt8](raw, fix, 11),
+        rows,
+        hidden,
+        E,
+        moe_dim,
+        shared_dim,
+        n_ranks,
+        data,
+        tcm,
+        signals,
+    )
+
+
+@inline(.never)
 def qwen4_exp_moe_layer_shared_mxfp6_kernel[
     num_cores: Int,
     TOP_K: Int,
@@ -2279,7 +2399,7 @@ def qwen4_exp_moe_layer_shared_mxfp6_kernel[
     """Device entry point with the shared expert's MXFP6 grids."""
     comptime if router_prefetched or shared_resident:
         var router_handle: UInt32 = 0
-        var shared_handles = Array[UInt32, 5](fill=0)
+        var shared_handles = SharedHandles(fill=0)
         comptime if router_prefetched:
             router_handle = moe_router_prefetch_begin[num_cores](
                 router_w, E, hidden
@@ -2333,6 +2453,89 @@ def qwen4_exp_moe_layer_shared_mxfp6_kernel[
 
 
 @inline(.never)
+def qwen4_exp_moe_layer_shared_mxfp6_kernel_packed[
+    num_cores: Int,
+    TOP_K: Int,
+    moe_impl: Int = 1,
+    qe_tables_resident: Bool = True,
+    w_e: Int = FFN_W_MXFP6,
+    shared_mx8: Bool = False,
+    router_prefetched: Bool = False,
+    shared_resident: Bool = False,
+](
+    output: F16Ptr,
+    router_idx: I32Ptr,
+    arena: U8Ptr,
+    x: F16Ptr,
+    router_w: F16Ptr,
+    w_sh_gate: U8Ptr,
+    w_sh_up: U8Ptr,
+    w_sh_down: U8Ptr,
+    w_sh_scale: F16Ptr,
+    w_gate_up: U8Ptr,
+    w_down: U8Ptr,
+    w_sh_gate_up: U8Ptr,
+    rows: Int,
+    hidden: Int,
+    E: Int,
+    moe_dim: Int,
+    shared_dim: Int,
+    n_ranks: Int,
+    fix: U32Ptr,
+    data: U8Ptr,
+    tcm: U8Ptr,
+    signals: U32Ptr,
+):
+    """Packed-launch entry: `fix` rebases the pointer arguments."""
+    var raw = StaticTuple[Int, 12](
+        Int(output),
+        Int(router_idx),
+        Int(arena),
+        Int(x),
+        Int(router_w),
+        Int(w_sh_gate),
+        Int(w_sh_up),
+        Int(w_sh_down),
+        Int(w_sh_scale),
+        Int(w_gate_up),
+        Int(w_down),
+        Int(w_sh_gate_up),
+    )
+    qwen4_exp_moe_layer_shared_mxfp6_kernel[
+        num_cores,
+        TOP_K,
+        moe_impl,
+        qe_tables_resident,
+        w_e,
+        shared_mx8,
+        router_prefetched,
+        shared_resident,
+    ](
+        layer_ptr[Float16](raw, fix, 0),
+        layer_ptr[Int32](raw, fix, 1),
+        layer_ptr[UInt8](raw, fix, 2),
+        layer_ptr[Float16](raw, fix, 3),
+        layer_ptr[Float16](raw, fix, 4),
+        layer_ptr[UInt8](raw, fix, 5),
+        layer_ptr[UInt8](raw, fix, 6),
+        layer_ptr[UInt8](raw, fix, 7),
+        layer_ptr[Float16](raw, fix, 8),
+        layer_ptr[UInt8](raw, fix, 9),
+        layer_ptr[UInt8](raw, fix, 10),
+        layer_ptr[UInt8](raw, fix, 11),
+        rows,
+        hidden,
+        E,
+        moe_dim,
+        shared_dim,
+        n_ranks,
+        data,
+        tcm,
+        signals,
+    )
+
+
+@inline(.never)
 def qwen4_exp_moe_layer_shared_mxfp6_router_kernel[
     num_cores: Int, TOP_K: Int, w_e: Int = FFN_W_MXFP6
 ](
@@ -2372,6 +2575,75 @@ def qwen4_exp_moe_layer_shared_mxfp6_router_kernel[
         w_gate_up,
         w_down,
         w_sh_gate_up,
+        rows,
+        hidden,
+        E,
+        moe_dim,
+        shared_dim,
+        n_ranks,
+        data,
+        tcm,
+        signals,
+    )
+
+
+@inline(.never)
+def qwen4_exp_moe_layer_shared_mxfp6_router_kernel_packed[
+    num_cores: Int,
+    TOP_K: Int,
+    w_e: Int = FFN_W_MXFP6,
+](
+    output: F16Ptr,
+    router_idx: I32Ptr,
+    arena: U8Ptr,
+    x: F16Ptr,
+    router_w: U8Ptr,
+    w_sh_gate: U8Ptr,
+    w_sh_up: U8Ptr,
+    w_sh_down: U8Ptr,
+    w_sh_scale: F16Ptr,
+    w_gate_up: U8Ptr,
+    w_down: U8Ptr,
+    w_sh_gate_up: U8Ptr,
+    rows: Int,
+    hidden: Int,
+    E: Int,
+    moe_dim: Int,
+    shared_dim: Int,
+    n_ranks: Int,
+    fix: U32Ptr,
+    data: U8Ptr,
+    tcm: U8Ptr,
+    signals: U32Ptr,
+):
+    """Packed-launch entry: `fix` rebases the pointer arguments."""
+    var raw = StaticTuple[Int, 12](
+        Int(output),
+        Int(router_idx),
+        Int(arena),
+        Int(x),
+        Int(router_w),
+        Int(w_sh_gate),
+        Int(w_sh_up),
+        Int(w_sh_down),
+        Int(w_sh_scale),
+        Int(w_gate_up),
+        Int(w_down),
+        Int(w_sh_gate_up),
+    )
+    qwen4_exp_moe_layer_shared_mxfp6_router_kernel[num_cores, TOP_K, w_e](
+        layer_ptr[Float16](raw, fix, 0),
+        layer_ptr[Int32](raw, fix, 1),
+        layer_ptr[UInt8](raw, fix, 2),
+        layer_ptr[Float16](raw, fix, 3),
+        layer_ptr[UInt8](raw, fix, 4),
+        layer_ptr[UInt8](raw, fix, 5),
+        layer_ptr[UInt8](raw, fix, 6),
+        layer_ptr[UInt8](raw, fix, 7),
+        layer_ptr[Float16](raw, fix, 8),
+        layer_ptr[UInt8](raw, fix, 9),
+        layer_ptr[UInt8](raw, fix, 10),
+        layer_ptr[UInt8](raw, fix, 11),
         rows,
         hidden,
         E,
@@ -2440,17 +2712,12 @@ def check_moe_half[
             _QE_TABLES_MAX_EXPERTS,
         )
     comptime if shared_prefetched:
-        if (
-            shared_dim > _SHARED_PREFETCH_MAX_ROWS
-            or hidden > _SHARED_PREFETCH_MAX_HIDDEN
-        ):
+        if shared_dim * hidden * 2 > _SHARED_PREFETCH_BYTES:
             raise Error(
                 name,
                 ": the shared-expert VTCM prefetch reservation (",
-                _SHARED_PREFETCH_MAX_ROWS,
-                "x",
-                _SHARED_PREFETCH_MAX_HIDDEN,
-                ") is too small for shared_dim=",
+                _SHARED_PREFETCH_BYTES,
+                " B per matrix) is too small for shared_dim=",
                 shared_dim,
                 " hidden=",
                 hidden,
@@ -2463,7 +2730,7 @@ def check_moe_half[
                 name,
                 (
                     ": the shared expert does not fit the resident VTCM layout"
-                    " (at most one gate|up tile per core, 2 MiB)"
+                    " (its gate|up slots and down runs in 2 MiB)"
                 ),
             )
     comptime if router_prefetched:
@@ -2640,21 +2907,45 @@ def _launch[
         comptime kernel = qwen4_exp_moe_layer_shared_mxfp6_router_kernel[
             _LAYER_CORES, TOP_K, w_e
         ]
-        enqueue_layer[kernel](
-            ctx, all_ptrs, ints, UInt32(rank), UInt32(n_ranks)
-        )
+        comptime kernel_p = qwen4_exp_moe_layer_shared_mxfp6_router_kernel_packed[
+            _LAYER_CORES, TOP_K, w_e
+        ]
+        comptime if QWEN4_EXP_PACK_LAYERS:
+            enqueue_layer[kernel_p, packed=True](
+                ctx, all_ptrs, ints, UInt32(rank), UInt32(n_ranks)
+            )
+        else:
+            enqueue_layer[kernel](
+                ctx, all_ptrs, ints, UInt32(rank), UInt32(n_ranks)
+            )
     elif shared_mxfp6:
         comptime kernel = qwen4_exp_moe_layer_shared_mxfp6_kernel[
             _LAYER_CORES, TOP_K, moe_impl, w_e=w_e
         ]
-        enqueue_layer[kernel](
-            ctx, all_ptrs, ints, UInt32(rank), UInt32(n_ranks)
-        )
+        comptime kernel_p = qwen4_exp_moe_layer_shared_mxfp6_kernel_packed[
+            _LAYER_CORES, TOP_K, moe_impl, w_e=w_e
+        ]
+        comptime if QWEN4_EXP_PACK_LAYERS:
+            enqueue_layer[kernel_p, packed=True](
+                ctx, all_ptrs, ints, UInt32(rank), UInt32(n_ranks)
+            )
+        else:
+            enqueue_layer[kernel](
+                ctx, all_ptrs, ints, UInt32(rank), UInt32(n_ranks)
+            )
     else:
         comptime kernel = qwen4_exp_moe_layer_kernel[_LAYER_CORES, TOP_K, w_e]
-        enqueue_layer[kernel](
-            ctx, all_ptrs, ints, UInt32(rank), UInt32(n_ranks)
-        )
+        comptime kernel_p = qwen4_exp_moe_layer_kernel_packed[
+            _LAYER_CORES, TOP_K, w_e
+        ]
+        comptime if QWEN4_EXP_PACK_LAYERS:
+            enqueue_layer[kernel_p, packed=True](
+                ctx, all_ptrs, ints, UInt32(rank), UInt32(n_ranks)
+            )
+        else:
+            enqueue_layer[kernel](
+                ctx, all_ptrs, ints, UInt32(rank), UInt32(n_ranks)
+            )
     _ = arena^
 
 

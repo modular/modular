@@ -490,6 +490,24 @@ def _issue_block_in(
     )
 
 
+# Out of line: inlined, LLVM hoists the vector constants above the role
+# branches, so the HMX thread (T8 on AI200) would run them too.
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def _cast_out_rows(
+    dst: Pointer[Float16, MutUnsafeUntrackedOrigin],
+    rows: Pointer[Float32, MutUnsafeUntrackedOrigin],
+    n: Int,
+    tid: Int,
+):
+    """`dst[r] = fp16(rows[r])` for `n` rows, dealt over the HVX workers."""
+    for r in range(tid, n, HVX_WORKERS):
+        dst.unsafe_store[alignment=128](
+            r * ITEM_COLS,
+            _ld[ITEM_COLS](rows, r * ITEM_COLS).cast[DType.float16](),
+        )
+
+
 @inline(.never)
 def gdn_chunk_body[
     num_cores: Int, stamp: Bool = False
@@ -576,6 +594,10 @@ def gdn_chunk_body[
     var h_state_out = UInt32(0)
     var state_out_pending = False
 
+    debug_assert(
+        num_cores == Int(npu_num_cores()),
+        "gdn_chunk deals items over every core of the comptime count",
+    )
     for item in range(core, num_items, num_cores):
         var head = item // (HEAD_DIM // ITEM_COLS)
         var col0 = (item % (HEAD_DIM // ITEM_COLS)) * ITEM_COLS
@@ -738,13 +760,7 @@ def gdn_chunk_body[
                 sync_threads[THREAD_MASK](tid)
                 _mark[stamp](acc, _ST_FINAL_WAIT)
                 if is_hvx:
-                    for r in range(Int(tid), n, HVX_WORKERS):
-                        st.out.unsafe_store[alignment=128](
-                            r * ITEM_COLS,
-                            _ld[ITEM_COLS](buf.out_rows, r * ITEM_COLS).cast[
-                                DType.float16
-                            ](),
-                        )
+                    _cast_out_rows(st.out, buf.out_rows, n, Int(tid))
                 _mark[stamp](acc, _ST_CAST)
                 sync_threads[THREAD_MASK](tid)
                 _mark[stamp](acc, _ST_CAST_WAIT)

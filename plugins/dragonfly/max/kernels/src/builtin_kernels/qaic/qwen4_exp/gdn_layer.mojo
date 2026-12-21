@@ -38,6 +38,7 @@ from ..glm53.layer_common import (
     allreduce_end,
     core_barrier,
     enqueue_layer,
+    layer_ptr,
     gemm_fp16_stage,
     gemm_mxfp8_stage,
     max_b_scratch_bytes,
@@ -170,6 +171,7 @@ from .sp_hc import (
     sp_hc_slice,
 )
 from .launch_slice import (
+    QWEN4_EXP_PACK_LAYERS,
     enqueue_layer_extents,
     pools_fit_whole,
     row_window,
@@ -182,6 +184,7 @@ from .moe_layer import (
     moe_half_body,
     moe_router_prefetch_begin,
     moe_router_prefetch_wait,
+    SharedHandles,
     moe_shared_prefetch_begin,
     moe_shared_prefetch_wait,
     prefetch_shared_gate_up_begin,
@@ -837,7 +840,7 @@ def _gdn_decode_group[
         # the DMA thread of every core starts its rows of site B's `W_down` (409,600
         # B at 16 cores) into its own `HCB_DOWN_SLOT`.
         var router_handle: UInt32 = 0
-        var shared_handles = Array[UInt32, 5](fill=0)
+        var shared_handles = SharedHandles(fill=0)
         var hcs_pf = HcsPrefetch.none()
         comptime if ar_stage != 0:
             qwen4_exp_allreduce_begin[num_cores, ST_GL_AR](
@@ -1241,6 +1244,173 @@ def qwen4_exp_gdn_layer_kernel[
         )
 
 
+@inline(.never)
+def qwen4_exp_gdn_layer_kernel_packed[
+    num_cores: Int,
+    TOP_K: Int,
+    hc_eps: Float32,
+    norm_eps: Float32,
+    ar_stage: Int,
+    moe_impl: Int = 0,
+    w_e: Int = FFN_W_MXFP6,
+    lwf: Int = 0,
+](
+    out_hs: F16Ptr,
+    hs: F16Ptr,
+    arena: U8Ptr,
+    hca_norm: F16Ptr,
+    hca_down: F16Ptr,
+    hca_up: F16Ptr,
+    hca_inject: F16Ptr,
+    w_qkv: F16Ptr,
+    w_z: F16Ptr,
+    w_a: F16Ptr,
+    w_b: F16Ptr,
+    conv_w: F16Ptr,
+    dt_bias: F16Ptr,
+    a_log: F16Ptr,
+    norm_w: F16Ptr,
+    conv_pool: F32Ptr,
+    conv_rows: U32Ptr,
+    rec_pool: F32Ptr,
+    rec_rows: U32Ptr,
+    row_offsets: U32Ptr,
+    w_out: F16Ptr,
+    hcb_norm: F16Ptr,
+    hcb_down: F16Ptr,
+    hcb_up: F16Ptr,
+    hcb_inject: F16Ptr,
+    gate_w: F16Ptr,
+    sh_gate: F16Ptr,
+    sh_up: F16Ptr,
+    sh_down: F16Ptr,
+    sh_scale: F16Ptr,
+    w_gate_up: U8Ptr,
+    w_down: U8Ptr,
+    w_sh_gate_up: U8Ptr,
+    next_hca_down: F16Ptr,
+    hidden: Int,
+    hc: Int,
+    lowrank: Int,
+    nv: Int,
+    nk: Int,
+    E: Int,
+    moe_dim: Int,
+    shared_dim: Int,
+    n_ranks: Int,
+    tokens: Int,
+    batch: Int,
+    rows_cap: Int,
+    hca_flags: Int,
+    conv_base: Int,
+    rec_base: Int,
+    fix: U32Ptr,
+    data: U8Ptr,
+    tcm: U8Ptr,
+    signals: U32Ptr,
+):
+    """Packed-launch entry: `fix` rebases the pointer arguments."""
+    var raw = StaticTuple[Int, 34](
+        Int(out_hs),
+        Int(hs),
+        Int(arena),
+        Int(hca_norm),
+        Int(hca_down),
+        Int(hca_up),
+        Int(hca_inject),
+        Int(w_qkv),
+        Int(w_z),
+        Int(w_a),
+        Int(w_b),
+        Int(conv_w),
+        Int(dt_bias),
+        Int(a_log),
+        Int(norm_w),
+        Int(conv_pool),
+        Int(conv_rows),
+        Int(rec_pool),
+        Int(rec_rows),
+        Int(row_offsets),
+        Int(w_out),
+        Int(hcb_norm),
+        Int(hcb_down),
+        Int(hcb_up),
+        Int(hcb_inject),
+        Int(gate_w),
+        Int(sh_gate),
+        Int(sh_up),
+        Int(sh_down),
+        Int(sh_scale),
+        Int(w_gate_up),
+        Int(w_down),
+        Int(w_sh_gate_up),
+        Int(next_hca_down),
+    )
+    qwen4_exp_gdn_layer_kernel[
+        num_cores,
+        TOP_K,
+        hc_eps,
+        norm_eps,
+        ar_stage,
+        moe_impl,
+        w_e,
+        lwf,
+    ](
+        layer_ptr[Float16](raw, fix, 0),
+        layer_ptr[Float16](raw, fix, 1),
+        layer_ptr[UInt8](raw, fix, 2),
+        layer_ptr[Float16](raw, fix, 3),
+        layer_ptr[Float16](raw, fix, 4),
+        layer_ptr[Float16](raw, fix, 5),
+        layer_ptr[Float16](raw, fix, 6),
+        layer_ptr[Float16](raw, fix, 7),
+        layer_ptr[Float16](raw, fix, 8),
+        layer_ptr[Float16](raw, fix, 9),
+        layer_ptr[Float16](raw, fix, 10),
+        layer_ptr[Float16](raw, fix, 11),
+        layer_ptr[Float16](raw, fix, 12),
+        layer_ptr[Float16](raw, fix, 13),
+        layer_ptr[Float16](raw, fix, 14),
+        layer_ptr[Float32](raw, fix, 15),
+        layer_ptr[UInt32](raw, fix, 16),
+        layer_ptr[Float32](raw, fix, 17),
+        layer_ptr[UInt32](raw, fix, 18),
+        layer_ptr[UInt32](raw, fix, 19),
+        layer_ptr[Float16](raw, fix, 20),
+        layer_ptr[Float16](raw, fix, 21),
+        layer_ptr[Float16](raw, fix, 22),
+        layer_ptr[Float16](raw, fix, 23),
+        layer_ptr[Float16](raw, fix, 24),
+        layer_ptr[Float16](raw, fix, 25),
+        layer_ptr[Float16](raw, fix, 26),
+        layer_ptr[Float16](raw, fix, 27),
+        layer_ptr[Float16](raw, fix, 28),
+        layer_ptr[Float16](raw, fix, 29),
+        layer_ptr[UInt8](raw, fix, 30),
+        layer_ptr[UInt8](raw, fix, 31),
+        layer_ptr[UInt8](raw, fix, 32),
+        layer_ptr[Float16](raw, fix, 33),
+        hidden,
+        hc,
+        lowrank,
+        nv,
+        nk,
+        E,
+        moe_dim,
+        shared_dim,
+        n_ranks,
+        tokens,
+        batch,
+        rows_cap,
+        hca_flags,
+        conv_base,
+        rec_base,
+        data,
+        tcm,
+        signals,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Prefill: three kernels.
 
@@ -1498,6 +1668,167 @@ def qwen4_exp_gdn_layer_prefill_a_kernel[
 
 
 @inline(.never)
+def qwen4_exp_gdn_layer_prefill_a_kernel_packed[
+    num_cores: Int,
+    TOP_K: Int,
+    hc_eps: Float32,
+    norm_eps: Float32,
+    lwf: Int = 0,
+](
+    out_hs: F16Ptr,
+    hs: F16Ptr,
+    arena: U8Ptr,
+    hca_norm: F16Ptr,
+    hca_down: F16Ptr,
+    hca_up: F16Ptr,
+    hca_inject: F16Ptr,
+    w_qkv: F16Ptr,
+    w_z: F16Ptr,
+    w_a: F16Ptr,
+    w_b: F16Ptr,
+    conv_w: F16Ptr,
+    dt_bias: F16Ptr,
+    a_log: F16Ptr,
+    norm_w: F16Ptr,
+    conv_pool: F32Ptr,
+    conv_rows: U32Ptr,
+    rec_pool: F32Ptr,
+    rec_rows: U32Ptr,
+    row_offsets: U32Ptr,
+    w_out: F16Ptr,
+    hcb_norm: F16Ptr,
+    hcb_down: F16Ptr,
+    hcb_up: F16Ptr,
+    hcb_inject: F16Ptr,
+    gate_w: F16Ptr,
+    sh_gate: F16Ptr,
+    sh_up: F16Ptr,
+    sh_down: F16Ptr,
+    sh_scale: F16Ptr,
+    w_gate_up: U8Ptr,
+    w_down: U8Ptr,
+    w_sh_gate_up: U8Ptr,
+    next_hca_down: F16Ptr,
+    hidden: Int,
+    hc: Int,
+    lowrank: Int,
+    nv: Int,
+    nk: Int,
+    E: Int,
+    moe_dim: Int,
+    shared_dim: Int,
+    n_ranks: Int,
+    tokens: Int,
+    batch: Int,
+    rows_cap: Int,
+    hca_flags: Int,
+    conv_base: Int,
+    rec_base: Int,
+    fix: U32Ptr,
+    data: U8Ptr,
+    tcm: U8Ptr,
+    signals: U32Ptr,
+):
+    """Packed-launch entry: `fix` rebases the pointer arguments."""
+    var raw = StaticTuple[Int, 34](
+        Int(out_hs),
+        Int(hs),
+        Int(arena),
+        Int(hca_norm),
+        Int(hca_down),
+        Int(hca_up),
+        Int(hca_inject),
+        Int(w_qkv),
+        Int(w_z),
+        Int(w_a),
+        Int(w_b),
+        Int(conv_w),
+        Int(dt_bias),
+        Int(a_log),
+        Int(norm_w),
+        Int(conv_pool),
+        Int(conv_rows),
+        Int(rec_pool),
+        Int(rec_rows),
+        Int(row_offsets),
+        Int(w_out),
+        Int(hcb_norm),
+        Int(hcb_down),
+        Int(hcb_up),
+        Int(hcb_inject),
+        Int(gate_w),
+        Int(sh_gate),
+        Int(sh_up),
+        Int(sh_down),
+        Int(sh_scale),
+        Int(w_gate_up),
+        Int(w_down),
+        Int(w_sh_gate_up),
+        Int(next_hca_down),
+    )
+    qwen4_exp_gdn_layer_prefill_a_kernel[
+        num_cores,
+        TOP_K,
+        hc_eps,
+        norm_eps,
+        lwf,
+    ](
+        layer_ptr[Float16](raw, fix, 0),
+        layer_ptr[Float16](raw, fix, 1),
+        layer_ptr[UInt8](raw, fix, 2),
+        layer_ptr[Float16](raw, fix, 3),
+        layer_ptr[Float16](raw, fix, 4),
+        layer_ptr[Float16](raw, fix, 5),
+        layer_ptr[Float16](raw, fix, 6),
+        layer_ptr[Float16](raw, fix, 7),
+        layer_ptr[Float16](raw, fix, 8),
+        layer_ptr[Float16](raw, fix, 9),
+        layer_ptr[Float16](raw, fix, 10),
+        layer_ptr[Float16](raw, fix, 11),
+        layer_ptr[Float16](raw, fix, 12),
+        layer_ptr[Float16](raw, fix, 13),
+        layer_ptr[Float16](raw, fix, 14),
+        layer_ptr[Float32](raw, fix, 15),
+        layer_ptr[UInt32](raw, fix, 16),
+        layer_ptr[Float32](raw, fix, 17),
+        layer_ptr[UInt32](raw, fix, 18),
+        layer_ptr[UInt32](raw, fix, 19),
+        layer_ptr[Float16](raw, fix, 20),
+        layer_ptr[Float16](raw, fix, 21),
+        layer_ptr[Float16](raw, fix, 22),
+        layer_ptr[Float16](raw, fix, 23),
+        layer_ptr[Float16](raw, fix, 24),
+        layer_ptr[Float16](raw, fix, 25),
+        layer_ptr[Float16](raw, fix, 26),
+        layer_ptr[Float16](raw, fix, 27),
+        layer_ptr[Float16](raw, fix, 28),
+        layer_ptr[Float16](raw, fix, 29),
+        layer_ptr[UInt8](raw, fix, 30),
+        layer_ptr[UInt8](raw, fix, 31),
+        layer_ptr[UInt8](raw, fix, 32),
+        layer_ptr[Float16](raw, fix, 33),
+        hidden,
+        hc,
+        lowrank,
+        nv,
+        nk,
+        E,
+        moe_dim,
+        shared_dim,
+        n_ranks,
+        tokens,
+        batch,
+        rows_cap,
+        hca_flags,
+        conv_base,
+        rec_base,
+        data,
+        tcm,
+        signals,
+    )
+
+
+@inline(.never)
 def qwen4_exp_gdn_layer_prefill_b_kernel[
     num_cores: Int,
     TOP_K: Int,
@@ -1703,6 +2034,177 @@ def qwen4_exp_gdn_layer_prefill_b_kernel[
 
 
 @inline(.never)
+def qwen4_exp_gdn_layer_prefill_b_kernel_packed[
+    num_cores: Int,
+    TOP_K: Int,
+    hc_eps: Float32,
+    norm_eps: Float32,
+    skip_moe: Bool = False,
+    moe_stop: Int = 6,
+    w_e: Int = FFN_W_MXFP6,
+    lwf: Int = 0,
+](
+    out_hs: F16Ptr,
+    hs: F16Ptr,
+    arena: U8Ptr,
+    hca_norm: F16Ptr,
+    hca_down: F16Ptr,
+    hca_up: F16Ptr,
+    hca_inject: F16Ptr,
+    w_qkv: F16Ptr,
+    w_z: F16Ptr,
+    w_a: F16Ptr,
+    w_b: F16Ptr,
+    conv_w: F16Ptr,
+    dt_bias: F16Ptr,
+    a_log: F16Ptr,
+    norm_w: F16Ptr,
+    conv_pool: F32Ptr,
+    conv_rows: U32Ptr,
+    rec_pool: F32Ptr,
+    rec_rows: U32Ptr,
+    row_offsets: U32Ptr,
+    w_out: F16Ptr,
+    hcb_norm: F16Ptr,
+    hcb_down: F16Ptr,
+    hcb_up: F16Ptr,
+    hcb_inject: F16Ptr,
+    gate_w: F16Ptr,
+    sh_gate: F16Ptr,
+    sh_up: F16Ptr,
+    sh_down: F16Ptr,
+    sh_scale: F16Ptr,
+    w_gate_up: U8Ptr,
+    w_down: U8Ptr,
+    w_sh_gate_up: U8Ptr,
+    next_hca_down: F16Ptr,
+    hidden: Int,
+    hc: Int,
+    lowrank: Int,
+    nv: Int,
+    nk: Int,
+    E: Int,
+    moe_dim: Int,
+    shared_dim: Int,
+    n_ranks: Int,
+    tokens: Int,
+    batch: Int,
+    rows_cap: Int,
+    prefill_flags: Int,
+    moe_plan0: Int,
+    moe_plan1: Int,
+    moe_plan2: Int,
+    moe_plan3: Int,
+    fix: U32Ptr,
+    data: U8Ptr,
+    tcm: U8Ptr,
+    signals: U32Ptr,
+):
+    """Packed-launch entry: `fix` rebases the pointer arguments."""
+    var raw = StaticTuple[Int, 34](
+        Int(out_hs),
+        Int(hs),
+        Int(arena),
+        Int(hca_norm),
+        Int(hca_down),
+        Int(hca_up),
+        Int(hca_inject),
+        Int(w_qkv),
+        Int(w_z),
+        Int(w_a),
+        Int(w_b),
+        Int(conv_w),
+        Int(dt_bias),
+        Int(a_log),
+        Int(norm_w),
+        Int(conv_pool),
+        Int(conv_rows),
+        Int(rec_pool),
+        Int(rec_rows),
+        Int(row_offsets),
+        Int(w_out),
+        Int(hcb_norm),
+        Int(hcb_down),
+        Int(hcb_up),
+        Int(hcb_inject),
+        Int(gate_w),
+        Int(sh_gate),
+        Int(sh_up),
+        Int(sh_down),
+        Int(sh_scale),
+        Int(w_gate_up),
+        Int(w_down),
+        Int(w_sh_gate_up),
+        Int(next_hca_down),
+    )
+    qwen4_exp_gdn_layer_prefill_b_kernel[
+        num_cores,
+        TOP_K,
+        hc_eps,
+        norm_eps,
+        skip_moe,
+        moe_stop,
+        w_e,
+        lwf,
+    ](
+        layer_ptr[Float16](raw, fix, 0),
+        layer_ptr[Float16](raw, fix, 1),
+        layer_ptr[UInt8](raw, fix, 2),
+        layer_ptr[Float16](raw, fix, 3),
+        layer_ptr[Float16](raw, fix, 4),
+        layer_ptr[Float16](raw, fix, 5),
+        layer_ptr[Float16](raw, fix, 6),
+        layer_ptr[Float16](raw, fix, 7),
+        layer_ptr[Float16](raw, fix, 8),
+        layer_ptr[Float16](raw, fix, 9),
+        layer_ptr[Float16](raw, fix, 10),
+        layer_ptr[Float16](raw, fix, 11),
+        layer_ptr[Float16](raw, fix, 12),
+        layer_ptr[Float16](raw, fix, 13),
+        layer_ptr[Float16](raw, fix, 14),
+        layer_ptr[Float32](raw, fix, 15),
+        layer_ptr[UInt32](raw, fix, 16),
+        layer_ptr[Float32](raw, fix, 17),
+        layer_ptr[UInt32](raw, fix, 18),
+        layer_ptr[UInt32](raw, fix, 19),
+        layer_ptr[Float16](raw, fix, 20),
+        layer_ptr[Float16](raw, fix, 21),
+        layer_ptr[Float16](raw, fix, 22),
+        layer_ptr[Float16](raw, fix, 23),
+        layer_ptr[Float16](raw, fix, 24),
+        layer_ptr[Float16](raw, fix, 25),
+        layer_ptr[Float16](raw, fix, 26),
+        layer_ptr[Float16](raw, fix, 27),
+        layer_ptr[Float16](raw, fix, 28),
+        layer_ptr[Float16](raw, fix, 29),
+        layer_ptr[UInt8](raw, fix, 30),
+        layer_ptr[UInt8](raw, fix, 31),
+        layer_ptr[UInt8](raw, fix, 32),
+        layer_ptr[Float16](raw, fix, 33),
+        hidden,
+        hc,
+        lowrank,
+        nv,
+        nk,
+        E,
+        moe_dim,
+        shared_dim,
+        n_ranks,
+        tokens,
+        batch,
+        rows_cap,
+        prefill_flags,
+        moe_plan0,
+        moe_plan1,
+        moe_plan2,
+        moe_plan3,
+        data,
+        tcm,
+        signals,
+    )
+
+
+@inline(.never)
 def qwen4_exp_gdn_layer_prefill_c_kernel[
     num_cores: Int,
     TOP_K: Int,
@@ -1824,6 +2326,163 @@ def qwen4_exp_gdn_layer_prefill_c_kernel[
         )
 
 
+@inline(.never)
+def qwen4_exp_gdn_layer_prefill_c_kernel_packed[
+    num_cores: Int,
+    TOP_K: Int,
+    hc_eps: Float32,
+    norm_eps: Float32,
+    skip_moe: Bool = False,
+](
+    out_hs: F16Ptr,
+    hs: F16Ptr,
+    arena: U8Ptr,
+    hca_norm: F16Ptr,
+    hca_down: F16Ptr,
+    hca_up: F16Ptr,
+    hca_inject: F16Ptr,
+    w_qkv: F16Ptr,
+    w_z: F16Ptr,
+    w_a: F16Ptr,
+    w_b: F16Ptr,
+    conv_w: F16Ptr,
+    dt_bias: F16Ptr,
+    a_log: F16Ptr,
+    norm_w: F16Ptr,
+    conv_pool: F32Ptr,
+    conv_rows: U32Ptr,
+    rec_pool: F32Ptr,
+    rec_rows: U32Ptr,
+    row_offsets: U32Ptr,
+    w_out: F16Ptr,
+    hcb_norm: F16Ptr,
+    hcb_down: F16Ptr,
+    hcb_up: F16Ptr,
+    hcb_inject: F16Ptr,
+    gate_w: F16Ptr,
+    sh_gate: F16Ptr,
+    sh_up: F16Ptr,
+    sh_down: F16Ptr,
+    sh_scale: F16Ptr,
+    w_gate_up: U8Ptr,
+    w_down: U8Ptr,
+    w_sh_gate_up: U8Ptr,
+    next_hca_down: F16Ptr,
+    hidden: Int,
+    hc: Int,
+    lowrank: Int,
+    nv: Int,
+    nk: Int,
+    E: Int,
+    moe_dim: Int,
+    shared_dim: Int,
+    n_ranks: Int,
+    tokens: Int,
+    batch: Int,
+    rows_cap: Int,
+    hca_flags: Int,
+    fix: U32Ptr,
+    data: U8Ptr,
+    tcm: U8Ptr,
+    signals: U32Ptr,
+):
+    """Packed-launch entry: `fix` rebases the pointer arguments."""
+    var raw = StaticTuple[Int, 34](
+        Int(out_hs),
+        Int(hs),
+        Int(arena),
+        Int(hca_norm),
+        Int(hca_down),
+        Int(hca_up),
+        Int(hca_inject),
+        Int(w_qkv),
+        Int(w_z),
+        Int(w_a),
+        Int(w_b),
+        Int(conv_w),
+        Int(dt_bias),
+        Int(a_log),
+        Int(norm_w),
+        Int(conv_pool),
+        Int(conv_rows),
+        Int(rec_pool),
+        Int(rec_rows),
+        Int(row_offsets),
+        Int(w_out),
+        Int(hcb_norm),
+        Int(hcb_down),
+        Int(hcb_up),
+        Int(hcb_inject),
+        Int(gate_w),
+        Int(sh_gate),
+        Int(sh_up),
+        Int(sh_down),
+        Int(sh_scale),
+        Int(w_gate_up),
+        Int(w_down),
+        Int(w_sh_gate_up),
+        Int(next_hca_down),
+    )
+    qwen4_exp_gdn_layer_prefill_c_kernel[
+        num_cores,
+        TOP_K,
+        hc_eps,
+        norm_eps,
+        skip_moe,
+    ](
+        layer_ptr[Float16](raw, fix, 0),
+        layer_ptr[Float16](raw, fix, 1),
+        layer_ptr[UInt8](raw, fix, 2),
+        layer_ptr[Float16](raw, fix, 3),
+        layer_ptr[Float16](raw, fix, 4),
+        layer_ptr[Float16](raw, fix, 5),
+        layer_ptr[Float16](raw, fix, 6),
+        layer_ptr[Float16](raw, fix, 7),
+        layer_ptr[Float16](raw, fix, 8),
+        layer_ptr[Float16](raw, fix, 9),
+        layer_ptr[Float16](raw, fix, 10),
+        layer_ptr[Float16](raw, fix, 11),
+        layer_ptr[Float16](raw, fix, 12),
+        layer_ptr[Float16](raw, fix, 13),
+        layer_ptr[Float16](raw, fix, 14),
+        layer_ptr[Float32](raw, fix, 15),
+        layer_ptr[UInt32](raw, fix, 16),
+        layer_ptr[Float32](raw, fix, 17),
+        layer_ptr[UInt32](raw, fix, 18),
+        layer_ptr[UInt32](raw, fix, 19),
+        layer_ptr[Float16](raw, fix, 20),
+        layer_ptr[Float16](raw, fix, 21),
+        layer_ptr[Float16](raw, fix, 22),
+        layer_ptr[Float16](raw, fix, 23),
+        layer_ptr[Float16](raw, fix, 24),
+        layer_ptr[Float16](raw, fix, 25),
+        layer_ptr[Float16](raw, fix, 26),
+        layer_ptr[Float16](raw, fix, 27),
+        layer_ptr[Float16](raw, fix, 28),
+        layer_ptr[Float16](raw, fix, 29),
+        layer_ptr[UInt8](raw, fix, 30),
+        layer_ptr[UInt8](raw, fix, 31),
+        layer_ptr[UInt8](raw, fix, 32),
+        layer_ptr[Float16](raw, fix, 33),
+        hidden,
+        hc,
+        lowrank,
+        nv,
+        nk,
+        E,
+        moe_dim,
+        shared_dim,
+        n_ranks,
+        tokens,
+        batch,
+        rows_cap,
+        hca_flags,
+        data,
+        tcm,
+        signals,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Host side.
 
@@ -1894,8 +2553,10 @@ def _check_gdn_layer[
 
 def _gdn_enqueue[
     declared_arg_types: TypeList[Trait=AnyType, ...],
+    packed_arg_types: TypeList[Trait=AnyType, ...],
     //,
     kernel: def(*args: *declared_arg_types) thin -> None,
+    packed_kernel: def(*args: *packed_arg_types) thin -> None,
     num_ints: Int,
 ](
     ctx: DeviceContext,
@@ -1908,13 +2569,25 @@ def _gdn_enqueue[
     lengths: StaticTuple[UInt64, _NPTR],
 ) raises:
     """One launch: through `enqueue_layer_extents` with the windows, else
-    `enqueue_layer` as before."""
-    if windowed:
-        enqueue_layer_extents[kernel](
-            ctx, ptrs, ints, UInt32(rank), UInt32(n_ranks), deltas, lengths
-        )
+    `enqueue_layer`; `packed_kernel` per `QWEN4_EXP_PACK_LAYERS`."""
+    comptime if QWEN4_EXP_PACK_LAYERS:
+        if windowed:
+            enqueue_layer_extents[packed_kernel, packed=True](
+                ctx, ptrs, ints, UInt32(rank), UInt32(n_ranks), deltas, lengths
+            )
+        else:
+            enqueue_layer[packed_kernel, packed=True](
+                ctx, ptrs, ints, UInt32(rank), UInt32(n_ranks)
+            )
     else:
-        enqueue_layer[kernel](ctx, ptrs, ints, UInt32(rank), UInt32(n_ranks))
+        if windowed:
+            enqueue_layer_extents[kernel](
+                ctx, ptrs, ints, UInt32(rank), UInt32(n_ranks), deltas, lengths
+            )
+        else:
+            enqueue_layer[kernel](
+                ctx, ptrs, ints, UInt32(rank), UInt32(n_ranks)
+            )
 
 
 def _gdn_layer_launch[
@@ -2027,7 +2700,10 @@ def _gdn_layer_launch[
         comptime kernel = qwen4_exp_gdn_layer_kernel[
             _LAYER_CORES, TOP_K, hc_eps, norm_eps, ar_stage, moe_impl, w_e, lwf
         ]
-        _gdn_enqueue[kernel](
+        comptime kernel_p = qwen4_exp_gdn_layer_kernel_packed[
+            _LAYER_CORES, TOP_K, hc_eps, norm_eps, ar_stage, moe_impl, w_e, lwf
+        ]
+        _gdn_enqueue[kernel, kernel_p](
             ctx, all_ptrs, ints, rank, n_ranks, windowed, deltas, lengths
         )
         _ = arena^
@@ -2147,6 +2823,22 @@ def _gdn_layer_launch[
     comptime kernel_c = qwen4_exp_gdn_layer_prefill_c_kernel[
         _LAYER_CORES, TOP_K, hc_eps, norm_eps, ar_stage == 2
     ]
+    comptime kernel_a_p = qwen4_exp_gdn_layer_prefill_a_kernel_packed[
+        _LAYER_CORES, TOP_K, hc_eps, norm_eps, lwf
+    ]
+    comptime kernel_b_p = qwen4_exp_gdn_layer_prefill_b_kernel_packed[
+        _LAYER_CORES,
+        TOP_K,
+        hc_eps,
+        norm_eps,
+        ar_stage == 2,
+        (ar_stage - 10) if (ar_stage >= 12 and ar_stage <= 14) else 6,
+        w_e,
+        lwf,
+    ]
+    comptime kernel_c_p = qwen4_exp_gdn_layer_prefill_c_kernel_packed[
+        _LAYER_CORES, TOP_K, hc_eps, norm_eps, ar_stage == 2
+    ]
     var count = tokens * hidden
     # Passed to both reduces.
     var ar_balance = qwen4_exp_ar_balanced()
@@ -2167,11 +2859,11 @@ def _gdn_layer_launch[
         c_sp[flag_i] = ints[flag_i] | sp_hc_flags(False, sp_last, rank)
         var p_x = base.unsafe_offset(sc.x).unsafe_bitcast[NoneType]()
         var p_slice = base.unsafe_offset(sc.moe_out).unsafe_bitcast[NoneType]()
-        _gdn_enqueue[kernel_a](
+        _gdn_enqueue[kernel_a, kernel_a_p](
             ctx, all_ptrs, a_pre, rank, n_ranks, windowed, deltas, lengths
         )
         qwen4_exp_sp_allgather(ctx, rank, n_ranks, p_x, p_slice, tokens, hidden)
-        _gdn_enqueue[kernel_a](
+        _gdn_enqueue[kernel_a, kernel_a_p](
             ctx, all_ptrs, a_mix, rank, n_ranks, windowed, deltas, lengths
         )
         qwen4_exp_sp_reduce_scatter(
@@ -2183,11 +2875,11 @@ def _gdn_layer_launch[
             tokens,
             hidden,
         )
-        _gdn_enqueue[kernel_b](
+        _gdn_enqueue[kernel_b, kernel_b_p](
             ctx, all_ptrs, b_pre, rank, n_ranks, windowed, deltas, lengths
         )
         qwen4_exp_sp_allgather(ctx, rank, n_ranks, p_x, p_slice, tokens, hidden)
-        _gdn_enqueue[kernel_b](
+        _gdn_enqueue[kernel_b, kernel_b_p](
             ctx, all_ptrs, b_moe, rank, n_ranks, windowed, deltas, lengths
         )
         qwen4_exp_sp_reduce_scatter(
@@ -2199,7 +2891,7 @@ def _gdn_layer_launch[
             tokens,
             hidden,
         )
-        _gdn_enqueue[kernel_c](
+        _gdn_enqueue[kernel_c, kernel_c_p](
             ctx, all_ptrs, c_sp, rank, n_ranks, windowed, deltas, lengths
         )
         if sp_last:
@@ -2224,7 +2916,7 @@ def _gdn_layer_launch[
             )
         _ = arena^
         return
-    _gdn_enqueue[kernel_a](
+    _gdn_enqueue[kernel_a, kernel_a_p](
         ctx, all_ptrs, ints_a, rank, n_ranks, windowed, deltas, lengths
     )
     qwen4_exp_allreduce_2stage[_AR_DTYPE](
@@ -2238,7 +2930,7 @@ def _gdn_layer_launch[
         rows_cap * hidden,
         ar_balance,
     )
-    _gdn_enqueue[kernel_b](
+    _gdn_enqueue[kernel_b, kernel_b_p](
         ctx, all_ptrs, ints_b, rank, n_ranks, windowed, deltas, lengths
     )
     comptime if ar_stage != 2:
@@ -2253,7 +2945,7 @@ def _gdn_layer_launch[
             rows_cap * hidden,
             ar_balance,
         )
-    _gdn_enqueue[kernel_c](
+    _gdn_enqueue[kernel_c, kernel_c_p](
         ctx, all_ptrs, ints, rank, n_ranks, windowed, deltas, lengths
     )
     _ = arena^

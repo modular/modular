@@ -58,6 +58,7 @@ from ..glm53.layer_common import (
     allreduce_end,
     core_barrier,
     enqueue_layer,
+    layer_ptr,
     gemm_fp16_stage,
     gemm_mxfp8_stage,
     max_b_scratch_bytes,
@@ -148,6 +149,7 @@ from .hc_site import (
     qwen4_exp_allreduce_phase,
 )
 from .launch_slice import (
+    QWEN4_EXP_PACK_LAYERS,
     enqueue_layer_extents,
     page_window,
     prefix_window_len,
@@ -174,6 +176,7 @@ from .moe_layer import (
     moe_half_body,
     moe_router_prefetch_begin,
     moe_router_prefetch_wait,
+    SharedHandles,
     moe_shared_prefetch_begin,
     moe_shared_prefetch_wait,
     QWEN4_EXP_MOE_MAX_ROWS,
@@ -1886,7 +1889,7 @@ def _decode_body[
             # across the allreduce (the mixer is done with that VTCM); the deferred
             # wait follows it, ordered by the barrier after site A's write.
             var router_handle: UInt32 = 0
-            var shared_handles = Array[UInt32, 5](fill=0)
+            var shared_handles = SharedHandles(fill=0)
             comptime if moe_impl == 1:
                 if pf:
                     router_handle = moe_router_prefetch_begin[num_cores](
@@ -2794,6 +2797,249 @@ def qwen4_exp_qsa_layer_kernel[
 
 
 @inline(.never)
+def qwen4_exp_qsa_layer_kernel_packed[
+    PHASE: Int,
+    num_cores: Int,
+    n_q: Int,
+    head_dim: Int,
+    rotary_dim: Int,
+    idx_heads: Int,
+    idx_dim: Int,
+    idx_rotary: Int,
+    ratio: Int,
+    TOP_K: Int,
+    norm_eps: Float32,
+    idx_eps: Float32,
+    hc_eps: Float32,
+    scale: Float32,
+    score_scale: Float32,
+    ar_stage: Int,
+    moe_impl: Int = 0,
+    w_e: Int = FFN_W_MXFP6,
+    lwf: Int = 0,
+    IDX_I8: Bool = False,
+    KV_I8: Bool = False,
+](
+    out_hs: F16Ptr,
+    hs: F16Ptr,
+    arena: U8Ptr,
+    hc_norm: F16Ptr,
+    hc_down: F16Ptr,
+    hc_up: F16Ptr,
+    hc_inject: F16Ptr,
+    wq: F16Ptr,
+    wk: F16Ptr,
+    wv: F16Ptr,
+    q_norm: F16Ptr,
+    k_norm: F16Ptr,
+    freqs: F16Ptr,
+    idx_qk_w: F16Ptr,
+    idx_q_norm: F16Ptr,
+    idx_k_norm: F16Ptr,
+    idx_rotary_table: F16Ptr,
+    o_proj: F16Ptr,
+    kv_blocks: F16Ptr,
+    cache_lengths: U32Ptr,
+    kv_lut: U32Ptr,
+    idx_blocks: F16Ptr,
+    idx_lut: U32Ptr,
+    idx_cache_lengths: U32Ptr,
+    row_offsets: U32Ptr,
+    positions: I32Ptr,
+    key_counts: I32Ptr,
+    pooled_keys: F16Ptr,
+    pool_rows: U32Ptr,
+    mb_norm: F16Ptr,
+    mb_down: F16Ptr,
+    mb_up: F16Ptr,
+    mb_inject: F16Ptr,
+    router_w: F16Ptr,
+    sh_gate: F16Ptr,
+    sh_up: F16Ptr,
+    sh_down: F16Ptr,
+    sh_scale: F16Ptr,
+    w_gate_up: U8Ptr,
+    w_down_e: U8Ptr,
+    sh_gate_up: U8Ptr,
+    next_hca_down: F16Ptr,
+    rope_base: I32Ptr,
+    idx_scales: F16Ptr,
+    hidden: Int,
+    hc: Int,
+    lowrank: Int,
+    E: Int,
+    moe_dim: Int,
+    shared_dim: Int,
+    n_ranks: Int,
+    tokens: Int,
+    batch: Int,
+    max_blocks: Int,
+    page_size: Int,
+    lut_stride: Int,
+    num_layers: Int,
+    idx_page_size: Int,
+    idx_lut_stride: Int,
+    idx_layers: Int,
+    layer_idx: Int,
+    rows_cap: Int,
+    b_scratch_bytes: Int,
+    hca_flags: Int,
+    pool_stride: Int,
+    kv_bias: Int,
+    idx_bias: Int,
+    scales_bias: Int,
+    pool_bias: Int,
+    fix: U32Ptr,
+    data: U8Ptr,
+    tcm: U8Ptr,
+    signals: U32Ptr,
+):
+    """Packed-launch entry: `fix` rebases the pointer arguments."""
+    var raw = StaticTuple[Int, 44](
+        Int(out_hs),
+        Int(hs),
+        Int(arena),
+        Int(hc_norm),
+        Int(hc_down),
+        Int(hc_up),
+        Int(hc_inject),
+        Int(wq),
+        Int(wk),
+        Int(wv),
+        Int(q_norm),
+        Int(k_norm),
+        Int(freqs),
+        Int(idx_qk_w),
+        Int(idx_q_norm),
+        Int(idx_k_norm),
+        Int(idx_rotary_table),
+        Int(o_proj),
+        Int(kv_blocks),
+        Int(cache_lengths),
+        Int(kv_lut),
+        Int(idx_blocks),
+        Int(idx_lut),
+        Int(idx_cache_lengths),
+        Int(row_offsets),
+        Int(positions),
+        Int(key_counts),
+        Int(pooled_keys),
+        Int(pool_rows),
+        Int(mb_norm),
+        Int(mb_down),
+        Int(mb_up),
+        Int(mb_inject),
+        Int(router_w),
+        Int(sh_gate),
+        Int(sh_up),
+        Int(sh_down),
+        Int(sh_scale),
+        Int(w_gate_up),
+        Int(w_down_e),
+        Int(sh_gate_up),
+        Int(next_hca_down),
+        Int(rope_base),
+        Int(idx_scales),
+    )
+    qwen4_exp_qsa_layer_kernel[
+        PHASE,
+        num_cores,
+        n_q,
+        head_dim,
+        rotary_dim,
+        idx_heads,
+        idx_dim,
+        idx_rotary,
+        ratio,
+        TOP_K,
+        norm_eps,
+        idx_eps,
+        hc_eps,
+        scale,
+        score_scale,
+        ar_stage,
+        moe_impl,
+        w_e,
+        lwf,
+        IDX_I8,
+        KV_I8,
+    ](
+        layer_ptr[Float16](raw, fix, 0),
+        layer_ptr[Float16](raw, fix, 1),
+        layer_ptr[UInt8](raw, fix, 2),
+        layer_ptr[Float16](raw, fix, 3),
+        layer_ptr[Float16](raw, fix, 4),
+        layer_ptr[Float16](raw, fix, 5),
+        layer_ptr[Float16](raw, fix, 6),
+        layer_ptr[Float16](raw, fix, 7),
+        layer_ptr[Float16](raw, fix, 8),
+        layer_ptr[Float16](raw, fix, 9),
+        layer_ptr[Float16](raw, fix, 10),
+        layer_ptr[Float16](raw, fix, 11),
+        layer_ptr[Float16](raw, fix, 12),
+        layer_ptr[Float16](raw, fix, 13),
+        layer_ptr[Float16](raw, fix, 14),
+        layer_ptr[Float16](raw, fix, 15),
+        layer_ptr[Float16](raw, fix, 16),
+        layer_ptr[Float16](raw, fix, 17),
+        layer_ptr[Float16](raw, fix, 18),
+        layer_ptr[UInt32](raw, fix, 19),
+        layer_ptr[UInt32](raw, fix, 20),
+        layer_ptr[Float16](raw, fix, 21),
+        layer_ptr[UInt32](raw, fix, 22),
+        layer_ptr[UInt32](raw, fix, 23),
+        layer_ptr[UInt32](raw, fix, 24),
+        layer_ptr[Int32](raw, fix, 25),
+        layer_ptr[Int32](raw, fix, 26),
+        layer_ptr[Float16](raw, fix, 27),
+        layer_ptr[UInt32](raw, fix, 28),
+        layer_ptr[Float16](raw, fix, 29),
+        layer_ptr[Float16](raw, fix, 30),
+        layer_ptr[Float16](raw, fix, 31),
+        layer_ptr[Float16](raw, fix, 32),
+        layer_ptr[Float16](raw, fix, 33),
+        layer_ptr[Float16](raw, fix, 34),
+        layer_ptr[Float16](raw, fix, 35),
+        layer_ptr[Float16](raw, fix, 36),
+        layer_ptr[Float16](raw, fix, 37),
+        layer_ptr[UInt8](raw, fix, 38),
+        layer_ptr[UInt8](raw, fix, 39),
+        layer_ptr[UInt8](raw, fix, 40),
+        layer_ptr[Float16](raw, fix, 41),
+        layer_ptr[Int32](raw, fix, 42),
+        layer_ptr[Float16](raw, fix, 43),
+        hidden,
+        hc,
+        lowrank,
+        E,
+        moe_dim,
+        shared_dim,
+        n_ranks,
+        tokens,
+        batch,
+        max_blocks,
+        page_size,
+        lut_stride,
+        num_layers,
+        idx_page_size,
+        idx_lut_stride,
+        idx_layers,
+        layer_idx,
+        rows_cap,
+        b_scratch_bytes,
+        hca_flags,
+        pool_stride,
+        kv_bias,
+        idx_bias,
+        scales_bias,
+        pool_bias,
+        data,
+        tcm,
+        signals,
+    )
+
+
+@inline(.never)
 def qwen4_exp_qsa_layer_prefill_b_kernel[
     num_cores: Int,
     n_q: Int,
@@ -2989,6 +3235,251 @@ def qwen4_exp_qsa_layer_prefill_b_kernel[
     )
 
 
+@inline(.never)
+def qwen4_exp_qsa_layer_prefill_b_kernel_packed[
+    num_cores: Int,
+    n_q: Int,
+    head_dim: Int,
+    rotary_dim: Int,
+    idx_heads: Int,
+    idx_dim: Int,
+    idx_rotary: Int,
+    ratio: Int,
+    TOP_K: Int,
+    norm_eps: Float32,
+    idx_eps: Float32,
+    hc_eps: Float32,
+    scale: Float32,
+    score_scale: Float32,
+    ar_stage: Int,
+    moe_impl: Int = 0,
+    w_e: Int = FFN_W_MXFP6,
+    lwf: Int = 0,
+](
+    out_hs: F16Ptr,
+    hs: F16Ptr,
+    arena: U8Ptr,
+    hc_norm: F16Ptr,
+    hc_down: F16Ptr,
+    hc_up: F16Ptr,
+    hc_inject: F16Ptr,
+    wq: F16Ptr,
+    wk: F16Ptr,
+    wv: F16Ptr,
+    q_norm: F16Ptr,
+    k_norm: F16Ptr,
+    freqs: F16Ptr,
+    idx_qk_w: F16Ptr,
+    idx_q_norm: F16Ptr,
+    idx_k_norm: F16Ptr,
+    idx_rotary_table: F16Ptr,
+    o_proj: F16Ptr,
+    kv_blocks: F16Ptr,
+    cache_lengths: U32Ptr,
+    kv_lut: U32Ptr,
+    idx_blocks: F16Ptr,
+    idx_lut: U32Ptr,
+    idx_cache_lengths: U32Ptr,
+    row_offsets: U32Ptr,
+    positions: I32Ptr,
+    key_counts: I32Ptr,
+    pooled_keys: F16Ptr,
+    pool_rows: U32Ptr,
+    mb_norm: F16Ptr,
+    mb_down: F16Ptr,
+    mb_up: F16Ptr,
+    mb_inject: F16Ptr,
+    router_w: F16Ptr,
+    sh_gate: F16Ptr,
+    sh_up: F16Ptr,
+    sh_down: F16Ptr,
+    sh_scale: F16Ptr,
+    w_gate_up: U8Ptr,
+    w_down_e: U8Ptr,
+    sh_gate_up: U8Ptr,
+    next_hca_down: F16Ptr,
+    rope_base: I32Ptr,
+    idx_scales: F16Ptr,
+    hidden: Int,
+    hc: Int,
+    lowrank: Int,
+    E: Int,
+    moe_dim: Int,
+    shared_dim: Int,
+    n_ranks: Int,
+    tokens: Int,
+    batch: Int,
+    max_blocks: Int,
+    page_size: Int,
+    lut_stride: Int,
+    num_layers: Int,
+    idx_page_size: Int,
+    idx_lut_stride: Int,
+    idx_layers: Int,
+    layer_idx: Int,
+    rows_cap: Int,
+    b_scratch_bytes: Int,
+    hca_flags: Int,
+    pool_stride: Int,
+    kv_bias: Int,
+    idx_bias: Int,
+    scales_bias: Int,
+    pool_bias: Int,
+    moe_plan0: Int,
+    moe_plan1: Int,
+    moe_plan2: Int,
+    moe_plan3: Int,
+    fix: U32Ptr,
+    data: U8Ptr,
+    tcm: U8Ptr,
+    signals: U32Ptr,
+):
+    """Packed-launch entry: `fix` rebases the pointer arguments."""
+    var raw = StaticTuple[Int, 44](
+        Int(out_hs),
+        Int(hs),
+        Int(arena),
+        Int(hc_norm),
+        Int(hc_down),
+        Int(hc_up),
+        Int(hc_inject),
+        Int(wq),
+        Int(wk),
+        Int(wv),
+        Int(q_norm),
+        Int(k_norm),
+        Int(freqs),
+        Int(idx_qk_w),
+        Int(idx_q_norm),
+        Int(idx_k_norm),
+        Int(idx_rotary_table),
+        Int(o_proj),
+        Int(kv_blocks),
+        Int(cache_lengths),
+        Int(kv_lut),
+        Int(idx_blocks),
+        Int(idx_lut),
+        Int(idx_cache_lengths),
+        Int(row_offsets),
+        Int(positions),
+        Int(key_counts),
+        Int(pooled_keys),
+        Int(pool_rows),
+        Int(mb_norm),
+        Int(mb_down),
+        Int(mb_up),
+        Int(mb_inject),
+        Int(router_w),
+        Int(sh_gate),
+        Int(sh_up),
+        Int(sh_down),
+        Int(sh_scale),
+        Int(w_gate_up),
+        Int(w_down_e),
+        Int(sh_gate_up),
+        Int(next_hca_down),
+        Int(rope_base),
+        Int(idx_scales),
+    )
+    qwen4_exp_qsa_layer_prefill_b_kernel[
+        num_cores,
+        n_q,
+        head_dim,
+        rotary_dim,
+        idx_heads,
+        idx_dim,
+        idx_rotary,
+        ratio,
+        TOP_K,
+        norm_eps,
+        idx_eps,
+        hc_eps,
+        scale,
+        score_scale,
+        ar_stage,
+        moe_impl,
+        w_e,
+        lwf,
+    ](
+        layer_ptr[Float16](raw, fix, 0),
+        layer_ptr[Float16](raw, fix, 1),
+        layer_ptr[UInt8](raw, fix, 2),
+        layer_ptr[Float16](raw, fix, 3),
+        layer_ptr[Float16](raw, fix, 4),
+        layer_ptr[Float16](raw, fix, 5),
+        layer_ptr[Float16](raw, fix, 6),
+        layer_ptr[Float16](raw, fix, 7),
+        layer_ptr[Float16](raw, fix, 8),
+        layer_ptr[Float16](raw, fix, 9),
+        layer_ptr[Float16](raw, fix, 10),
+        layer_ptr[Float16](raw, fix, 11),
+        layer_ptr[Float16](raw, fix, 12),
+        layer_ptr[Float16](raw, fix, 13),
+        layer_ptr[Float16](raw, fix, 14),
+        layer_ptr[Float16](raw, fix, 15),
+        layer_ptr[Float16](raw, fix, 16),
+        layer_ptr[Float16](raw, fix, 17),
+        layer_ptr[Float16](raw, fix, 18),
+        layer_ptr[UInt32](raw, fix, 19),
+        layer_ptr[UInt32](raw, fix, 20),
+        layer_ptr[Float16](raw, fix, 21),
+        layer_ptr[UInt32](raw, fix, 22),
+        layer_ptr[UInt32](raw, fix, 23),
+        layer_ptr[UInt32](raw, fix, 24),
+        layer_ptr[Int32](raw, fix, 25),
+        layer_ptr[Int32](raw, fix, 26),
+        layer_ptr[Float16](raw, fix, 27),
+        layer_ptr[UInt32](raw, fix, 28),
+        layer_ptr[Float16](raw, fix, 29),
+        layer_ptr[Float16](raw, fix, 30),
+        layer_ptr[Float16](raw, fix, 31),
+        layer_ptr[Float16](raw, fix, 32),
+        layer_ptr[Float16](raw, fix, 33),
+        layer_ptr[Float16](raw, fix, 34),
+        layer_ptr[Float16](raw, fix, 35),
+        layer_ptr[Float16](raw, fix, 36),
+        layer_ptr[Float16](raw, fix, 37),
+        layer_ptr[UInt8](raw, fix, 38),
+        layer_ptr[UInt8](raw, fix, 39),
+        layer_ptr[UInt8](raw, fix, 40),
+        layer_ptr[Float16](raw, fix, 41),
+        layer_ptr[Int32](raw, fix, 42),
+        layer_ptr[Float16](raw, fix, 43),
+        hidden,
+        hc,
+        lowrank,
+        E,
+        moe_dim,
+        shared_dim,
+        n_ranks,
+        tokens,
+        batch,
+        max_blocks,
+        page_size,
+        lut_stride,
+        num_layers,
+        idx_page_size,
+        idx_lut_stride,
+        idx_layers,
+        layer_idx,
+        rows_cap,
+        b_scratch_bytes,
+        hca_flags,
+        pool_stride,
+        kv_bias,
+        idx_bias,
+        scales_bias,
+        pool_bias,
+        moe_plan0,
+        moe_plan1,
+        moe_plan2,
+        moe_plan3,
+        data,
+        tcm,
+        signals,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Host side.
 
@@ -3027,8 +3518,10 @@ struct KvWindows(TrivialRegisterPassable):
 
 def _qsa_enqueue[
     declared_arg_types: TypeList[Trait=AnyType, ...],
+    packed_arg_types: TypeList[Trait=AnyType, ...],
     //,
     kernel: def(*args: *declared_arg_types) thin -> None,
+    packed_kernel: def(*args: *packed_arg_types) thin -> None,
     num_ints: Int,
 ](
     ctx: DeviceContext,
@@ -3041,13 +3534,25 @@ def _qsa_enqueue[
     lengths: StaticTuple[UInt64, _NPTR],
 ) raises:
     """One launch: through `enqueue_layer_extents` with the windows, else
-    `enqueue_layer` as before."""
-    if windowed:
-        enqueue_layer_extents[kernel](
-            ctx, ptrs, ints, UInt32(rank), UInt32(n_ranks), deltas, lengths
-        )
+    `enqueue_layer`; `packed_kernel` per `QWEN4_EXP_PACK_LAYERS`."""
+    comptime if QWEN4_EXP_PACK_LAYERS:
+        if windowed:
+            enqueue_layer_extents[packed_kernel, packed=True](
+                ctx, ptrs, ints, UInt32(rank), UInt32(n_ranks), deltas, lengths
+            )
+        else:
+            enqueue_layer[packed_kernel, packed=True](
+                ctx, ptrs, ints, UInt32(rank), UInt32(n_ranks)
+            )
     else:
-        enqueue_layer[kernel](ctx, ptrs, ints, UInt32(rank), UInt32(n_ranks))
+        if windowed:
+            enqueue_layer_extents[kernel](
+                ctx, ptrs, ints, UInt32(rank), UInt32(n_ranks), deltas, lengths
+            )
+        else:
+            enqueue_layer[kernel](
+                ctx, ptrs, ints, UInt32(rank), UInt32(n_ranks)
+            )
 
 
 def _launch_keys(
@@ -3357,7 +3862,30 @@ def _qsa_layer_launch[
             idx_i8,
             kv_i8,
         ]
-        _qsa_enqueue[kernel](
+        comptime kernel_p = qwen4_exp_qsa_layer_kernel_packed[
+            PHASE_DECODE,
+            _LAYER_CORES,
+            n_q,
+            head_dim,
+            rotary_dim,
+            idx_heads,
+            idx_dim,
+            idx_rotary,
+            ratio,
+            TOP_K,
+            norm_eps,
+            idx_eps,
+            hc_eps,
+            scale,
+            score_scale,
+            ar_stage,
+            moe_impl,
+            w_e,
+            lwf,
+            idx_i8,
+            kv_i8,
+        ]
+        _qsa_enqueue[kernel, kernel_p](
             ctx, all_ptrs, ints, rank, n_ranks, windowed, deltas, lengths
         )
         _ = arena^
@@ -3557,6 +4085,67 @@ def _qsa_layer_launch[
         score_scale,
         ar_stage,
     ]
+    comptime kernel_a_p = qwen4_exp_qsa_layer_kernel_packed[
+        PHASE_PREFILL_A,
+        _LAYER_CORES,
+        n_q,
+        head_dim,
+        rotary_dim,
+        idx_heads,
+        idx_dim,
+        idx_rotary,
+        ratio,
+        TOP_K,
+        norm_eps,
+        idx_eps,
+        hc_eps,
+        scale,
+        score_scale,
+        ar_stage,
+        0,
+        FFN_W_MXFP6,
+        lwf,
+        idx_i8,
+        kv_i8,
+    ]
+    comptime kernel_b_p = qwen4_exp_qsa_layer_prefill_b_kernel_packed[
+        _LAYER_CORES,
+        n_q,
+        head_dim,
+        rotary_dim,
+        idx_heads,
+        idx_dim,
+        idx_rotary,
+        ratio,
+        TOP_K,
+        norm_eps,
+        idx_eps,
+        hc_eps,
+        scale,
+        score_scale,
+        ar_stage,
+        0,
+        w_e,
+        lwf,
+    ]
+    comptime kernel_c_p = qwen4_exp_qsa_layer_kernel_packed[
+        PHASE_PREFILL_C,
+        _LAYER_CORES,
+        n_q,
+        head_dim,
+        rotary_dim,
+        idx_heads,
+        idx_dim,
+        idx_rotary,
+        ratio,
+        TOP_K,
+        norm_eps,
+        idx_eps,
+        hc_eps,
+        scale,
+        score_scale,
+        ar_stage,
+    ]
     var count = tokens * hidden
     # Passed to both reduces.
     var ar_balance = qwen4_exp_ar_balanced()
@@ -3578,11 +4167,11 @@ def _qsa_layer_launch[
         var sa_x = HcSiteScratch(0, rows_cap, hidden, hc, lowrank).x
         var p_x = base.unsafe_offset(sa_x).unsafe_bitcast[NoneType]()
         var p_slice = base.unsafe_offset(sc.moe_out).unsafe_bitcast[NoneType]()
-        _qsa_enqueue[kernel_a](
+        _qsa_enqueue[kernel_a, kernel_a_p](
             ctx, all_ptrs, a_pre, rank, n_ranks, windowed, deltas, lengths
         )
         qwen4_exp_sp_allgather(ctx, rank, n_ranks, p_x, p_slice, tokens, hidden)
-        _qsa_enqueue[kernel_a](
+        _qsa_enqueue[kernel_a, kernel_a_p](
             ctx, all_ptrs, a_mix, rank, n_ranks, windowed, deltas, lengths
         )
         qwen4_exp_sp_reduce_scatter(
@@ -3594,11 +4183,11 @@ def _qsa_layer_launch[
             tokens,
             hidden,
         )
-        _qsa_enqueue[kernel_b](
+        _qsa_enqueue[kernel_b, kernel_b_p](
             ctx, all_ptrs, b_pre, rank, n_ranks, windowed, deltas, lengths
         )
         qwen4_exp_sp_allgather(ctx, rank, n_ranks, p_x, p_slice, tokens, hidden)
-        _qsa_enqueue[kernel_b](
+        _qsa_enqueue[kernel_b, kernel_b_p](
             ctx, all_ptrs, b_moe, rank, n_ranks, windowed, deltas, lengths
         )
         qwen4_exp_sp_reduce_scatter(
@@ -3610,7 +4199,7 @@ def _qsa_layer_launch[
             tokens,
             hidden,
         )
-        _qsa_enqueue[kernel_c](
+        _qsa_enqueue[kernel_c, kernel_c_p](
             ctx, all_ptrs, c_sp, rank, n_ranks, windowed, deltas, lengths
         )
         if sp_last:
@@ -3635,7 +4224,7 @@ def _qsa_layer_launch[
             )
         _ = arena^
         return
-    _qsa_enqueue[kernel_a](
+    _qsa_enqueue[kernel_a, kernel_a_p](
         ctx, all_ptrs, ints, rank, n_ranks, windowed, deltas, lengths
     )
     comptime if _dbg_stage[ar_stage] != 0:
@@ -3652,7 +4241,7 @@ def _qsa_layer_launch[
         rows_cap * hidden,
         ar_balance,
     )
-    _qsa_enqueue[kernel_b](
+    _qsa_enqueue[kernel_b, kernel_b_p](
         ctx, all_ptrs, ints_b, rank, n_ranks, windowed, deltas, lengths
     )
     comptime if ar_stage == 5:
@@ -3670,7 +4259,7 @@ def _qsa_layer_launch[
             rows_cap * hidden,
             ar_balance,
         )
-    _qsa_enqueue[kernel_c](
+    _qsa_enqueue[kernel_c, kernel_c_p](
         ctx, all_ptrs, ints, rank, n_ranks, windowed, deltas, lengths
     )
     _ = arena^

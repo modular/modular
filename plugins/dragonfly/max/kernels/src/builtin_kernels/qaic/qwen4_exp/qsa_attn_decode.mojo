@@ -47,6 +47,7 @@ from ..softmax.exp import exp_approx, exp_approx_fp32, rcp_approx_fp32
 from ..softmax.reduce import reduce_max
 from qaic_max.dma import DMAOps
 from .vtcm_map import RESIDENT_BASE
+from ..utils import DRAGONFLY_NUM_CORES
 
 comptime _F32P = Pointer[Float32, MutUnsafeAnyOrigin]
 comptime _F16P = Pointer[Float16, MutUnsafeAnyOrigin]
@@ -64,6 +65,10 @@ comptime _LUT_WORDS = 8208
 """Page-table words one row's VTCM copy holds (`_MSA_MAX_PAGES_PER_SEQ`)."""
 comptime _MAX_CORES = 16
 """Partials per head in the m / l tables."""
+comptime _GATHER_KEYS = 64 if DRAGONFLY_NUM_CORES < 16 else (1 << 20)
+"""Keys one K/V gather submits before it waits: at most 2 * 64 descriptors in
+flight (a K and a V run per key) on AI200's 515-key slice; AI100 submits its
+whole slice at once."""
 
 comptime _MERGE_UNITS = 8
 """Row slices one pass of the merge stage loads, merges and stores together."""
@@ -266,27 +271,42 @@ def _gather_row[
     _ = DMAOps.wait(h_ids)
     _ = DMAOps.wait(h_lut)
     _ = DMAOps.wait(h_q)
+    # In `_GATHER_KEYS`-key chunks, each waited: a whole 4-core slice (515
+    # keys) could put up to 1030 K/V descriptors in flight at once.
+    comptime ROW = mxint8_row_pitch[D]() if KV_I8 else D * 2
     comptime kv_dtype = DType.int8 if KV_I8 else DType.float16
-    var h_kv = _msa_submit_selected_tile[D, 1, KV_I8](
-        thread_id,
-        ImmPointer[Scalar[kv_dtype], ImmUnsafeUntrackedOrigin](
-            unsafe_from_address=Int(kv_blocks)
-        ),
-        ImmPointer[UInt32, ImmUnsafeUntrackedOrigin](unsafe_from_address=o_lut),
-        ImmPointer[Int32, ImmUnsafeUntrackedOrigin](unsafe_from_address=o_ids),
-        page_size,
-        0,
-        layer_idx,
-        num_layers,
-        n,
-        MutPointer[UInt8, MutUnsafeUntrackedOrigin](unsafe_from_address=o_k),
-        MutPointer[UInt8, MutUnsafeUntrackedOrigin](unsafe_from_address=o_v),
-        ImmPointer[Float16, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
-        ImmPointer[UInt32, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
-        MutPointer[Float16, MutUnsafeUntrackedOrigin].unsafe_dangling(),
-        MutPointer[Float16, MutUnsafeUntrackedOrigin].unsafe_dangling(),
-    )
-    _ = DMAOps.wait(h_kv)
+    for c in range(0, n, _GATHER_KEYS):
+        var ids = ImmPointer[Int32, ImmUnsafeUntrackedOrigin](
+            unsafe_from_address=o_ids + c * 4
+        )
+        var k_dst = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
+            unsafe_from_address=o_k + c * ROW
+        )
+        var v_dst = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
+            unsafe_from_address=o_v + c * ROW
+        )
+        var h_kv = _msa_submit_selected_tile[D, 1, KV_I8](
+            thread_id,
+            ImmPointer[Scalar[kv_dtype], ImmUnsafeUntrackedOrigin](
+                unsafe_from_address=Int(kv_blocks)
+            ),
+            ImmPointer[UInt32, ImmUnsafeUntrackedOrigin](
+                unsafe_from_address=o_lut
+            ),
+            ids,
+            page_size,
+            0,
+            layer_idx,
+            num_layers,
+            min(_GATHER_KEYS, n - c),
+            k_dst,
+            v_dst,
+            ImmPointer[Float16, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
+            ImmPointer[UInt32, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
+            MutPointer[Float16, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+            MutPointer[Float16, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        )
+        _ = DMAOps.wait(h_kv)
 
 
 @inline(.never)
@@ -327,7 +347,9 @@ def qsa_attn_decode_partial_stage[
     comptime PV_BYTES = (n_q * PARTS * D * 4 + 2047) // 2048 * 2048
     comptime O_META = _BASE
     comptime O_IDS = O_META + 2048
-    comptime O_Q = O_IDS + 2048
+    # A core's ids: up to `KEYS_MAX` (515 with 4 cores at a full selection,
+    # past the 2048 bytes of 512).
+    comptime O_Q = O_IDS + align_up(KEYS_MAX * 4, 2048)
     comptime O_SP = O_Q + 2 * QSTRIDE
     comptime O_PM = O_SP + SP_BYTES
     comptime O_PL = O_PM + 2 * 512
@@ -632,7 +654,7 @@ def qsa_attn_decode_merge_gate_stage[
                         thread_id,
                         _U8P(unsafe_from_address=prow + (base + seg0) * 4),
                         _U8P(unsafe_from_address=slot + O_OSTG + seg0 * 4),
-                        UInt32(_MAX_CORES),
+                        UInt32(num_cores),
                         UInt32(seg1 * 4),
                         UInt32(256),
                         UInt32(Q * 4),
