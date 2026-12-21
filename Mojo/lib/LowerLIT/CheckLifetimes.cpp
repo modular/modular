@@ -4059,6 +4059,7 @@ private:
                             ImplicitLocOpBuilder &builder);
   void emitDestructorCall(Value value, ValueRef valueRef, bool endsLifetime,
                           ImplicitLocOpBuilder &builder);
+  DtorEmissionResult optimizeMaterializeDestroy(Operation *opWithUse);
   DtorEmissionResult optimizeCopyDestroys(Operation *opWithUse);
 
   enum class CopyInitSuccess {
@@ -4090,9 +4091,9 @@ DestructorInserter::emitDestructors(Operation *opWithUse) {
   if (valuesToDestroy.empty())
     return DtorEmissionResult::KeepOp;
 
-  // If this is a copy ctor call, we can do elision, which may subsume
-  // one of our dtors that we need to emit.
-  DtorEmissionResult removedOp = optimizeCopyDestroys(opWithUse);
+  DtorEmissionResult removedOp = optimizeMaterializeDestroy(opWithUse);
+  if (removedOp == DtorEmissionResult::KeepOp)
+    removedOp = optimizeCopyDestroys(opWithUse);
 
   // There can be dependencies between dtor calls (e.g. an array of references
   // needs to be destroyed before the elements it references). However, values
@@ -4114,6 +4115,41 @@ DestructorInserter::emitDestructors(Operation *opWithUse) {
   // Now that we're done, recycle our space for the next iteration.
   valuesToDestroy.clear();
   return removedOp;
+}
+
+/// Elide a materialization whose value would be immediately destroyed. This
+/// occurs when an initializer overwrites a generated struct field default:
+///
+///   lit.materialize_into %field[%default] : ...
+///   lit.call @T::__deinit__(%field)  // Would be inserted.
+///   lit.call @T::__init__(%field)
+///
+/// Remove the materialization and do not insert the destructor.
+DestructorInserter::DtorEmissionResult
+DestructorInserter::optimizeMaterializeDestroy(Operation *opWithUse) {
+  auto materialize = dyn_cast_if_present<MaterializeIntoOp>(opWithUse);
+  if (!materialize)
+    return DtorEmissionResult::KeepOp;
+
+  Value dest = materialize.getDest();
+  for (auto [i, elt] : llvm::enumerate(valuesToDestroy)) {
+    if (elt.value != dest || !elt.valueRef.isIndirect ||
+        !elt.fieldsToDestroy.empty() || !elt.endsLifetime)
+      continue;
+
+    // Do not suppress the diagnostic for an implicitly destroyed linear value.
+    auto dtorInfo = valueSet.getTypeDeclInfo().getDestructorForType(
+        cast<RefType>(dest.getType()).getElementType(), valueSet.getFunc(),
+        opWithUse->getBlock(), opWithUse->getLoc());
+    if (dtorInfo.isUnavailable())
+      return DtorEmissionResult::KeepOp;
+
+    materialize->dropAllReferences();
+    emitLifetimeEndAfter(dest, materialize);
+    valuesToDestroy.erase(valuesToDestroy.begin() + i);
+    return DtorEmissionResult::RemoveOpWithUse;
+  }
+  return DtorEmissionResult::KeepOp;
 }
 
 /// We need to destroy the specified value, which could destroyed as a single
