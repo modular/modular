@@ -1224,6 +1224,7 @@ def test_count() raises:
     var str = StringSpan("Hello world")
 
     assert_equal(12, str.count(""))
+    assert_equal(2, StringSpan("é").count(""))
     assert_equal(1, str.count("Hell"))
     assert_equal(3, str.count("l"))
     assert_equal(1, str.count("ll"))
