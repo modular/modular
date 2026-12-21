@@ -22,11 +22,16 @@ from max.dtype import DType
 from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
 from max.nn.kv_cache import KVCacheInputsPerDevice
+from max.nn.outputs import LogitRows
 from max.pipelines.lib.data_parallel import (
     replica_context_lengths,
     replica_mapping,
 )
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.output_tail import TailOutputs
+from max.pipelines.lib.role_contracts import (
+    BroadcastsVerifyRange,
+    RowDecoderInputs,
+)
 from max.tensor import Tensor, default_dtype
 
 from .model_config import Glm5_1Config
@@ -34,7 +39,8 @@ from .text_model import Glm5_1TextModel, hisparse_inputs_from_values
 
 
 class Glm5_1Decoder(
-    Module[[DecoderInputs], DecoderOutputs | tuple[Tensor, ...]]
+    Module[[RowDecoderInputs], TailOutputs | tuple[Tensor, ...]],
+    BroadcastsVerifyRange,
 ):
     """GLM-5.x's sparse-MLA decoder, shared with DeepSeek-V3.2.
 
@@ -64,8 +70,8 @@ class Glm5_1Decoder(
         self.kv_params = config.kv_params
 
     def forward(
-        self, inputs: DecoderInputs
-    ) -> DecoderOutputs | tuple[Tensor, ...]:
+        self, inputs: RowDecoderInputs
+    ) -> TailOutputs | tuple[Tensor, ...]:
         """Runs the decoder over the batch.
 
         A pipeline stage before the last returns each device's hidden
@@ -79,6 +85,12 @@ class Glm5_1Decoder(
         input_row_offsets_i64: Tensor | None = None
         dp_degree = self.config.data_parallel_degree
         if dp_degree > 1:
+            # Only the fused target builds each replica's verify frames.
+            if self.config.logit_row_kind is LogitRows.VERIFY:
+                raise ValueError(
+                    "data-parallel GLM5.1 serves no verify-row deployment "
+                    "through its registered decoder"
+                )
             assert inputs.host_input_row_offsets is not None
             batch_context_length = replica_context_lengths(
                 inputs.batch_context_lengths, mesh
@@ -111,7 +123,7 @@ class Glm5_1Decoder(
             inputs.tokens,
             collection("mla"),
             collection("indexer"),
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
             batch_context_length,
             data_parallel_splits,
@@ -124,6 +136,4 @@ class Glm5_1Decoder(
                 else list(inputs.stage_boundary)
             ),
         )
-        if not self.language_model.last:
-            return outputs
-        return self.language_model.module_outputs(outputs)
+        return outputs

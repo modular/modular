@@ -51,7 +51,9 @@ def test_async_copy_asm():
     print(
         _compile_code[
             test_async_copy_kernel[
-                MutUntrackedOrigin, ImmUntrackedOrigin, MutUntrackedOrigin
+                MutUnsafeUntrackedOrigin,
+                ImmUnsafeUntrackedOrigin,
+                MutUnsafeUntrackedOrigin,
             ],
             target=get_gpu_target["sm_90"](),
         ]()
@@ -88,7 +90,9 @@ def test_async_store_asm():
 
     print(
         _compile_code[
-            test_async_store_kernel[ImmUntrackedOrigin, ImmUntrackedOrigin],
+            test_async_store_kernel[
+                ImmUnsafeUntrackedOrigin, ImmUnsafeUntrackedOrigin
+            ],
             target=get_gpu_target["sm_90"](),
         ]()
     )
@@ -123,7 +127,7 @@ def test_async_bulk_tensor_reduce_asm():
     print(
         _compile_code[
             test_async_bulk_tensor_reduce_asm[
-                ImmUntrackedOrigin, ImmUntrackedOrigin
+                ImmUnsafeUntrackedOrigin, ImmUnsafeUntrackedOrigin
             ],
             target=get_gpu_target["sm_90"](),
         ]()
@@ -144,7 +148,7 @@ def test_tma_fence_proxy():
 
     print(
         _compile_code[
-            test_tma_fence_proxy_kernel[MutUntrackedOrigin],
+            test_tma_fence_proxy_kernel[MutUnsafeUntrackedOrigin],
             target=get_gpu_target["sm_90"](),
         ]()
     )

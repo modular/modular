@@ -69,19 +69,12 @@ def _sampling_input_types(
 ) -> dict[str, TensorType | BufferType]:
     inputs: dict[str, TensorType | BufferType] = {}
 
-    # Logits are always provided
-    if sampling_config.enable_variable_logits:
-        logits_in_type = BufferType(
-            sampling_config.in_dtype,
-            ["total_output_len", "vocab_size"],
-            device=device,
-        )
-        inputs["logits"] = logits_in_type
-    else:
-        logits_in_type = BufferType(
-            sampling_config.in_dtype, ["batch", "vocab_size"], device=device
-        )
-        inputs["logits"] = logits_in_type
+    # The host selects each request's rows, so the sampler reads one logits
+    # row per request however many rows the decoder projected.
+    logits_in_type = BufferType(
+        sampling_config.in_dtype, ["batch", "vocab_size"], device=device
+    )
+    inputs["logits"] = logits_in_type
 
     # We are currently, always passing tokens through
     prev_tokens_type = TensorType(
@@ -116,13 +109,6 @@ def _sampling_input_types(
             DType.float32, ["batch", "num_prev_steps"], device=device
         )
         inputs["existing_logits"] = logits_type
-
-    # If we have variable token logits enabled
-    if sampling_config.enable_variable_logits:
-        logit_offset_type = TensorType(
-            DType.uint32, ["logit_offsets_len"], device=device
-        )
-        inputs["logit_offsets"] = logit_offset_type
 
     # If constrained decoding can fire, wire in the bitmask input.
     if needs_bitmask_input:
@@ -296,11 +282,6 @@ class TopKSampler(Module):
         if "existing_logits" in names:
             existing_logits = inputs[names.index("existing_logits")].tensor
 
-        if "logit_offsets" in names:
-            logit_offsets = inputs[names.index("logit_offsets")].tensor
-            logits = ops.gather(logits, logit_offsets[1:] - 1, axis=0)
-            logits = ops.rebind(logits, shape=("batch", "vocab_size"))
-
         if unpadded_vocab_size is not None:
             # Not a slice: slicing past a narrower lm_head reads out of
             # bounds instead of failing, and a mask is a no-op there.
@@ -389,10 +370,10 @@ class TopKSampler(Module):
             )
 
             all_logits = ops.concat([existing_logits, new_logits], -1)
-            tokens = ops.squeeze(tokens, -1)
+            tokens = ops.squeeze(tokens, -1).cast(DType.int32)
             return tokens, all_tokens, all_logits, seed
         else:
-            tokens = ops.squeeze(tokens, -1)
+            tokens = ops.squeeze(tokens, -1).cast(DType.int32)
             return tokens, all_tokens, seed
 
 

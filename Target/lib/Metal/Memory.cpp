@@ -115,14 +115,25 @@ M_driver_status_t M_driver_memory_unwrap(M_driver_context_t context,
   return context->memoryUnwrap(memory);
 }
 
+M_driver_status_t M_driver_memory_host_register_flags(M_driver_device_t device,
+                                                      uint32_t *out_mask) {
+  if (M_driver_status_t status = checkArgs(device, out_mask))
+    return status;
+  // Metal can only alias host pages, not map a peer device's I/O memory.
+  *out_mask = M_DRIVER_HOST_REGISTER_FLAG_NONE;
+  return M_DRIVER_STATUS_SUCCESS;
+}
+
 M_driver_status_t M_driver_memory_host_register(M_driver_context_t context,
                                                 void *host_pointer,
-                                                uint64_t size,
+                                                uint64_t size, uint32_t flags,
                                                 M_driver_memory_t *memory) {
   if (!context)
     return M_DRIVER_STATUS_BAD_CONTEXT;
   if (!memory)
     return M_DRIVER_STATUS_INVALID_ARG;
+  if (flags != M_DRIVER_HOST_REGISTER_FLAG_NONE)
+    return M_DRIVER_STATUS_UNSUPPORTED;
   auto result = context->hostRegister(host_pointer, size);
   if (!result)
     return result.error();

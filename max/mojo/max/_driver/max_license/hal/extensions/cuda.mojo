@@ -11,6 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 from ..plugins import OptionalGroup
+from .allocation_range import RawPluginAllocationRange
 from .completion_flag import (
     FlagCondition,
     FlagConditionSet,
@@ -18,6 +19,7 @@ from .completion_flag import (
     RawPluginCompletionFlagAddress,
     RawPluginCompletionFlagReset,
 )
+from .dmabuf_export import RawPluginDmabufExport
 from .host_register import RawPluginHostRegister
 from .occupancy import RawPluginOccupancy
 from .peer_access import RawPluginPeerAccess
@@ -34,6 +36,7 @@ struct CUDAHALExtensions(
 ):
     """`HALExtensions` implementation for NVIDIA CUDA backends."""
 
+    comptime HostRegisterFlags = RawPluginHostRegister.IO_MEMORY
     comptime FlagConditions = FlagConditionSet(
         FlagCondition.geq, FlagCondition.eq
     )
@@ -42,5 +45,7 @@ struct CUDAHALExtensions(
     var completion_flag_reset: OptionalGroup[RawPluginCompletionFlagReset]
     var completion_flag_address: OptionalGroup[RawPluginCompletionFlagAddress]
     var occupancy: OptionalGroup[RawPluginOccupancy]
+    var dmabuf_export: OptionalGroup[RawPluginDmabufExport]
     var tensor_map: OptionalGroup[RawPluginTensorMap]
     var host_register: OptionalGroup[RawPluginHostRegister]
+    var allocation_range: OptionalGroup[RawPluginAllocationRange]

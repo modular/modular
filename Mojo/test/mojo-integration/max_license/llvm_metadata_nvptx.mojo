@@ -90,7 +90,7 @@ def main():
     print(
         _compile_code[
             my_grid_constant_kernel[3],
-            emission_kind="llvm",
+            emission_kind=.llvm,
             target=get_gpu_target["sm_90"](),
         ]()
     )

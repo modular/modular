@@ -26,9 +26,9 @@ from std.utils import IndexList
 def _copy_with_metadata[
     InputLayout: TensorLayout, OutputLayout: TensorLayout
 ](
-    source: TileTensor[.float32, InputLayout, MutUntrackedOrigin],
-    output: TileTensor[.float32, OutputLayout, MutUntrackedOrigin],
-    output_alias: TileTensor[.float32, OutputLayout, MutUntrackedOrigin],
+    source: TileTensor[.float32, InputLayout, MutUnsafeUntrackedOrigin],
+    output: TileTensor[.float32, OutputLayout, MutUnsafeUntrackedOrigin],
+    output_alias: TileTensor[.float32, OutputLayout, MutUnsafeUntrackedOrigin],
 ):
     var row = global_idx.y
     var col = global_idx.x
@@ -74,11 +74,11 @@ def _run_case[
     ]
     comptime assert (
         Input.device_type
-        == TileTensor[.float32, Input.RuntimeLayout, MutUntrackedOrigin]
+        == TileTensor[.float32, Input.RuntimeLayout, MutUnsafeUntrackedOrigin]
     ), "ManagedTensorSlice must encode as TileTensor"
     comptime assert (
         Output.device_type
-        == TileTensor[.float32, Output.RuntimeLayout, MutUntrackedOrigin]
+        == TileTensor[.float32, Output.RuntimeLayout, MutUnsafeUntrackedOrigin]
     ), "ManagedTensorSlice must encode as TileTensor"
     var input_size = (
         (rows - 1) * input_strides[0] + (cols - 1) * input_strides[1] + 3

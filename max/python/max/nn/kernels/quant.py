@@ -31,7 +31,7 @@ from typing import Any
 
 from max import functional as F
 from max.dtype import DType
-from max.graph import BufferType, TensorValue, ops
+from max.graph import BufferType, TensorType, TensorValue, ops
 from max.nn._graph_ops import (
     BLOCKWISE_FP8_LANE_BYTES,
     amd_mega_ffn_workspace_words,
@@ -448,6 +448,71 @@ def _rms_norm_quantize_dual_rule(
     ]
 
 
+_FP8_BF16_ACT_OP = "matmul.dynamic_scaled_fp8.bf16_act.amd"
+"""The blockwise-FP8 projection of bf16 rows as one op, registered only by the
+closed-source kernel packages."""
+
+_FP8_FUSED_REDUCE_OP = "matmul.dynamic_scaled_fp8.fused_reduce.amd"
+"""The blockwise-FP8 matmul of E4M3 rows that sums its K splits in the same
+launch, registered with `_FP8_BF16_ACT_OP`."""
+
+
+def _fp8_bf16_act_matmul(
+    x: TensorValue, weight: TensorValue, weight_scales: TensorValue
+) -> TensorValue:
+    """Runs ``quantize(x) @ weight.T``, the quantize and the matmul as one op."""
+    out = ops.custom(
+        _FP8_BF16_ACT_OP,
+        x.device,
+        [x, weight, weight_scales],
+        [TensorType(DType.bfloat16, [x.shape[0], weight.shape[0]], x.device)],
+    )[0]
+    return out.tensor
+
+
+def _fp8_fused_reduce_matmul(
+    x: TensorValue,
+    weight: TensorValue,
+    x_scales: TensorValue,
+    weight_scales: TensorValue,
+) -> TensorValue:
+    """Runs ``x @ weight.T`` for E4M3 rows and their block scales."""
+    out = ops.custom(
+        _FP8_FUSED_REDUCE_OP,
+        x.device,
+        [x, weight, x_scales, weight_scales],
+        [TensorType(DType.bfloat16, [x.shape[0], weight.shape[0]], x.device)],
+    )[0]
+    return out.tensor
+
+
+def _fp8_bf16_act_matmul_rule(
+    x: TensorLayout,
+    weight: TensorLayout,
+    weight_scales: TensorLayout,
+    *extras: Any,
+    **kwargs: Any,
+) -> list[AxisAssignment]:
+    """Sharding rule for the block-scaled FP8 matmul of bf16 rows.
+
+    The quantize it includes follows its input, so the rows are
+    :func:`_scaled_matmul_rule`'s with the activation scales out of the
+    operands.
+    """
+    return [
+        AxisAssignment((R, R, R), (R,)),
+        AxisAssignment((R, Sharded(0), Sharded(0)), (Sharded(1),)),
+        AxisAssignment((Sharded(1), Sharded(1), Sharded(1)), (P,)),
+        AxisAssignment((Sharded(0), R, R), (Sharded(0),)),
+    ]
+
+
+_fp8_bf16_act_matmul_op = F.functional(
+    _fp8_bf16_act_matmul, rule=_fp8_bf16_act_matmul_rule
+)
+_fp8_fused_reduce_matmul_op = F.functional(
+    _fp8_fused_reduce_matmul, rule=_scaled_matmul_rule
+)
 quantize_dynamic_scaled_float8 = F.functional(
     _quantize_dynamic_scaled_float8, rule=_quantize_rule
 )

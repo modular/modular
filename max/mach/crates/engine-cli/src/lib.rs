@@ -483,7 +483,10 @@ struct Cli {
     temperature: Option<f32>,
 
     /// Top-k sampling parameter. Defaults to the pipeline artifact's
-    /// `sampling_defaults.top_k` or 50000.
+    /// `sampling_defaults.top_k` or 50000. An artifact top-k that
+    /// `sampling_defaults.top_k_synthesized` marks, or, in an artifact without
+    /// the marker, a top-k of 1 beside a default temperature of 0, is ignored,
+    /// so it also defaults to 50000.
     #[arg(long)]
     top_k: Option<i64>,
 
@@ -506,6 +509,24 @@ struct Cli {
     /// unseeded request gets a random seed. Explicit per-request seeds take precedence.
     #[arg(long)]
     seed: Option<u64>,
+
+    /// On an artifact with a watermark profile, watermarks a request's
+    /// reasoning span too. Otherwise a request that reasons is watermarked
+    /// from the first token after its reasoning span closes.
+    #[arg(long)]
+    watermark_thinking_enabled: bool,
+
+    /// On an artifact with the binomial watermark profile, which requests
+    /// are watermarked when they send no `watermark` object: `per_request`
+    /// (only those that ask), `default_enabled` (every request but an
+    /// opt-out) or `enforce_all` (every request; an opt-out is refused).
+    #[arg(long, default_value = "per_request", value_parser = parse_watermark_mode)]
+    watermark_mode: engine_core::watermark::binomial::Mode,
+
+    /// On an artifact with the binomial watermark profile, the strength for a
+    /// request that sends no `delta`.
+    #[arg(long, default_value_t = 0.0)]
+    watermark_delta: f64,
 
     /// Cache length, in tokens, every row holds when boot times each
     /// adaptive width's graph replay (default 8192, clamped to each graph's
@@ -1667,6 +1688,9 @@ async fn run() -> std::process::ExitCode {
         // The router lays media out by the file the engine loaded.
         vision_config: vision_config.filter(|_| supports_multimodal),
         supports_label_scoring: engine.supports_label_scoring(),
+        watermark_profile: engine
+            .watermark_profile()
+            .map(engine_core::WatermarkProfileId::name),
     };
 
     // Ingress geometry limits are derived from the engine handle in the service constructor.
@@ -1735,11 +1759,25 @@ fn refuse_artifact_only_flags(cli: &Cli) -> Result<(), String> {
             "--device-resident-bytes",
         ),
         (cli.disagg_pipeline_artifact, "--disagg-pipeline-artifact"),
+        (
+            cli.watermark_thinking_enabled,
+            "--watermark-thinking-enabled",
+        ),
+        (
+            cli.watermark_mode != engine_core::watermark::binomial::Mode::PerRequest,
+            "--watermark-mode",
+        ),
+        (cli.watermark_delta != 0.0, "--watermark-delta"),
     ];
     match set.into_iter().find(|&(set, _)| set) {
         Some((_, flag)) => Err(format!("engine-cli: {}", artifact_only(flag))),
         None => Ok(()),
     }
+}
+
+fn parse_watermark_mode(value: &str) -> Result<engine_core::watermark::binomial::Mode, String> {
+    engine_core::watermark::binomial::Mode::parse(value)
+        .ok_or_else(|| "expected per_request, default_enabled or enforce_all".to_string())
 }
 
 /// The refusal of `flag`, which only an artifact boot honors.
@@ -2064,6 +2102,7 @@ async fn run_diffusion(
         }),
         vision_config: None,
         supports_label_scoring: false,
+        watermark_profile: None,
     };
     info!(
         model_id = %manifest.model_id,

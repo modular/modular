@@ -320,11 +320,11 @@ comptime _SHAPE_BLOCK = 64
 def _squeeze_shape_kernel[
     dtype: DType, indices_type: DType
 ](
-    output: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    output: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     output_stride: Int32,
-    input: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
+    input: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
     input_stride: Int32,
-    indices: ImmPointer[Scalar[indices_type], ImmUntrackedOrigin],
+    indices: ImmPointer[Scalar[indices_type], ImmUnsafeUntrackedOrigin],
     indices_stride: Int32,
     num_input_dims: Int32,
     num_indices: Int32,
@@ -355,11 +355,11 @@ def _squeeze_shape_kernel[
 def _unsqueeze_shape_kernel[
     dtype: DType, indices_type: DType
 ](
-    output: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    output: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     output_stride: Int32,
-    input: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
+    input: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
     input_stride: Int32,
-    indices: ImmPointer[Scalar[indices_type], ImmUntrackedOrigin],
+    indices: ImmPointer[Scalar[indices_type], ImmUnsafeUntrackedOrigin],
     indices_stride: Int32,
     num_input_dims: Int32,
     num_indices: Int32,
@@ -1955,7 +1955,7 @@ struct Split:
             TileTensor[
                 dtype,
                 Layout[shape_types=shape_types, stride_types=stride_types],
-                MutUntrackedOrigin,
+                MutUnsafeUntrackedOrigin,
             ],
             len(Outs),
         ]()

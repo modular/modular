@@ -26,14 +26,43 @@ from typing import Any, Generic
 
 from max import tree
 from max.graph import TensorValue
+from max.nn.outputs import LogitRows, TapSpec
 from typing_extensions import TypeVar
 
 __all__ = [
+    "NORMALIZED_FINAL_TAP",
     "DistributedVerify",
     "TapBlockTarget",
     "TrunkRun",
     "Verified",
+    "require_tap",
 ]
+
+NORMALIZED_FINAL_TAP = TapSpec(
+    (-1,), final_norm=True, rows=LogitRows.ALL, per_device=True
+)
+"""The target's last normalized layer, every row, one shard per device."""
+
+
+def require_tap(
+    tap: TapSpec,
+    *,
+    layers: tuple[int, ...],
+    final_norm: bool,
+    per_device: bool,
+    message: str,
+    rows: LogitRows = LogitRows.ALL,
+) -> None:
+    """Refuses a declaration that differs from the adapter's returned rows."""
+    expected = TapSpec(
+        layers,
+        final_norm=final_norm,
+        rows=rows,
+        per_device=per_device,
+    )
+    if tap != expected:
+        raise ValueError(f"{message} Got {tap}.")
+
 
 _TargetHiddenT = TypeVar("_TargetHiddenT")
 """The target's hidden-state payload, opaque to whichever driver carries it."""
@@ -61,11 +90,9 @@ _TapsT = TypeVar("_TapsT", default=object)
 class Verified(Generic[_TargetHiddenT, _LogitsT]):
     """What the target contributes: verification logits and hidden states.
 
-    Naming the two results is the point. The target output tuple is
-    ``[last_logits?][logits, offsets?][hidden per device...]``, and whether the
-    leading entry exists depends on ``emit_last_token_logits`` -- which is why
-    structurally identical code reads ``[1]`` and ``[3 : 3 + n]`` in one arch
-    and ``[0]`` and ``[2 : 2 + n]`` in another. The adapter owns that layout.
+    The adapter maps the target's output tree onto these named fields, so
+    every arch reads :attr:`logits` and :attr:`hidden` however the target
+    positions them.
     """
 
     logits: _LogitsT

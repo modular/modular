@@ -46,6 +46,7 @@ async fn backlog_gauges_and_counters_export_their_documented_names() {
     record_pipeline_admission_refusal(PipelineRefusal::QueueFull);
     record_pipeline_admission_refusal(PipelineRefusal::QueueFull);
     record_pipeline_admission_refusal(PipelineRefusal::NeverFits);
+    record_pipeline_admission_refusal(PipelineRefusal::GrowShortfall);
     record_pipeline_admission_refusal(PipelineRefusal::OverBudget);
     record_pipeline_admission_refusal(PipelineRefusal::OverBudgetAfterLookup);
     record_pipeline_predicted_load_delay(
@@ -87,6 +88,7 @@ async fn backlog_gauges_and_counters_export_their_documented_names() {
         common::samples_by_label(registry, "max_pipeline_admission_refusals_total", "reason");
     assert_eq!(refusals.get("queue_full"), Some(&2));
     assert_eq!(refusals.get("never_fits"), Some(&1));
+    assert_eq!(refusals.get("grow_shortfall"), Some(&1));
     assert_eq!(refusals.get("queue_overflow"), None);
     assert_eq!(refusals.get("over_budget"), Some(&1));
     assert_eq!(refusals.get("over_budget_after_lookup"), Some(&1));

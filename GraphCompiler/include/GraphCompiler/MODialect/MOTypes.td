@@ -139,10 +139,10 @@ def MO_Tensor : MO_Type<"Tensor", "tensor", [MO_HasDeviceTypeInterface, MO_Shape
     static bool isParameterizedDimParam(TypedAttr attr);
     static bool isIntegerDimParam(TypedAttr attr);
 
-    /// Unknown dimensions are mlir::ShapedType::kDynamic.
+    /// Non-static dimensions are mlir::ShapedType::kDynamic.
     SmallVector<int64_t> getIntDims() const;
 
-    /// Unknown dimensions are mlir::ShapedType::kDynamic.
+    /// Non-static dimensions are mlir::ShapedType::kDynamic.
     int64_t getIntDim(size_t n) const;
 
     TypedAttr getSymbolicNumElements() const;

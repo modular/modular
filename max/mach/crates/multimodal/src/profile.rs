@@ -745,7 +745,7 @@ static REGISTRY: &[Profile] = &[
         // VIDEO_MAX_COUNT (video_validation.py).
         media_counts: MediaCountCaps::per_kind(200, 20),
     },
-    // max/python/max/pipelines/architectures/gemma4/{image_processor,processing_utils}.py
+    // max/python/max/pipelines/architectures/gemma4_modulev3/{image_processor,processing_utils}.py
     Profile {
         name: "gemma4",
         vision: VisionConfig {
@@ -771,7 +771,7 @@ static REGISTRY: &[Profile] = &[
             template_markers: None,
             video_layout: VideoLayoutMode::PerFrame,
         },
-        // max/python/max/pipelines/architectures/gemma4/video_processor.py — one
+        // max/python/max/pipelines/architectures/gemma4_modulev3/video_processor.py — one
         // sampled VIDEO FRAME. Same tower and the very same resize function as
         // the image config; only the soft-token budget differs
         // (`Gemma4VideoProcessor` defaults `max_soft_tokens` to 70 against the

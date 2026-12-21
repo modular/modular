@@ -105,3 +105,10 @@ modular_py_test(
         "//max/python/max/nn/legacy",
     ],
 )
+
+modular_py_test(
+    name = "test_dump_accel",
+    size = "small",
+    srcs = ["test_dump_accel.py"],
+    deps = ["//max/python/max/engine"],
+)

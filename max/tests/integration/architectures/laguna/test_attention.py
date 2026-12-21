@@ -26,9 +26,6 @@ import pytest
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheParams
-from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
-    ProportionalScalingParams,
-)
 from max.pipelines.architectures.laguna.layers.attention import LagunaAttention
 from max.pipelines.architectures.laguna.layers.rotary_embedding import (
     LagunaRotaryEmbedding,
@@ -64,7 +61,7 @@ def _attention(
         max_seq_len=1024,
         head_dim=HEAD_DIM,
         interleaved=False,
-        scaling_params=ProportionalScalingParams(partial_rotary_factor=1.0),
+        partial_rotary_factor=1.0,
     )
     return LagunaAttention(
         rope=rope,

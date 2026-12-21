@@ -26,8 +26,8 @@ from std.math import ceildiv
 
 def spmv_coo_kernel(
     cooMatrix: DeviceCOOMatrix,
-    x: ImmPointer[Float32, ImmUntrackedOrigin],
-    y: MutPointer[Float32, MutUntrackedOrigin],
+    x: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    y: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     var i = block_idx.x * block_dim.x + thread_idx.x
     if i < Int(cooMatrix.numNonzeros):

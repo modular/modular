@@ -347,16 +347,15 @@ def _graph_logits(model: Any) -> torch.Tensor:
 
 
 def _v3_logits(model: Any) -> torch.Tensor:
-    tokens, offsets, n_logits = _token_inputs(model.devices[0])
+    tokens, offsets, _ = _token_inputs(model.devices[0])
     outputs = model.model(
         DecoderGraphInputs(
             tokens=tokens,
             input_row_offsets=offsets,
-            return_n_logits=n_logits,
             kv=_kv_tree(model.kv_params, PROMPT_LENS),
         )
     )
-    logits = outputs.logits["next_token_logits"]
+    logits = outputs.logits["logits"]
     return torch.from_dlpack(logits.driver_tensor).float().cpu()
 
 

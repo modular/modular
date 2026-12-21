@@ -1079,13 +1079,10 @@ def KGEN_UntaggedUnionType : KGENType<"UntaggedUnion", "untagged_union", [
 ]> {
   let summary = "Overlapping storage without a tag or lifecycle";
   let description = [{
-    Members share offset zero. The store extent is the largest member's
-    allocation size, without rounding to the strictest member alignment.
-    This allows a following field to occupy the union's tail padding.
-    An empty union has size zero and alignment one. Values and struct fields
-    use the store extent; standalone allocations and array elements round it
-    up to the union's alignment. Enclosing storage supplies any tag and
-    lifecycle.
+    Members share offset zero. The alignment is the strictest member
+    alignment. The size is the largest member's allocation size, rounded up
+    to the alignment. An empty union has size zero and alignment one.
+    Enclosing storage supplies any tag and lifecycle.
   }];
   let parameters = (ins "TypedAttr":$variadic);
   let hasCustomAssemblyFormat = 1;

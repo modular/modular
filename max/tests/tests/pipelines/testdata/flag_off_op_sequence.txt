@@ -791,6 +791,12 @@ mo.tensor
 mo.tensor
 mo.tensor
 mo.tensor
+mo.cast
+mo.tensor
+mo.tensor
+mo.cast
+mo.tensor
+mo.tensor
 mo.output
 mo.tensor
 mo.tensor

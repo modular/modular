@@ -53,14 +53,14 @@ def _extension[
 
 def _c_string(
     mut name: String,
-) -> OptionalReg[ImmPointer[Int8, ImmUntrackedOrigin]]:
+) -> OptionalReg[ImmPointer[Int8, ImmUnsafeUntrackedOrigin]]:
     if name.byte_length() == 0:
         return None
     return (
         name.as_c_string_span()
         .ptr()
         .unsafe_bitcast[Int8]()
-        .unsafe_origin_cast[ImmUntrackedOrigin]()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
     )
 
 

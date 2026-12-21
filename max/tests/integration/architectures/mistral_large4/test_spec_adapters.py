@@ -39,10 +39,20 @@ import torch
 from max import functional as F
 from max.driver import CPU
 from max.dtype import DType
+from max.nn.outputs import LogitRows, TapSpec
+from max.pipelines.architectures.mistral_large4_modulev3.mistral_large4 import (
+    MistralLarge4,
+    MistralLarge4TextModel,
+)
+from max.pipelines.architectures.mistral_large4_modulev3.modules import (
+    MistralLarge4Decoder,
+)
 from max.pipelines.architectures.mistral_large4_modulev3.spec_adapters import (
     MASK_TOKEN_ID,
     DSparkMistralLarge4Proposer,
+    MistralLarge4BlockTarget,
     block_anchors,
+    verify,
 )
 from max.tensor import Tensor
 from max.tensor.realization_context import ensure_context
@@ -226,14 +236,12 @@ def test_forward_block_takes_the_first_half_as_anchors_and_the_second_as_rows(
     ]
 
 
-def test_the_head_leaves_the_block_as_int64_drafts() -> None:
-    """The head exports int64 tokens, whatever dtype the chain drafted in.
+def test_the_head_leaves_the_block_as_int32_drafts() -> None:
+    """The head returns the block as the chain drafted it, in int32.
 
     The chain's own tokens are int32 -- the Markov gather indexes with the
-    token it drafted -- but the engine's draft-token slot, and the overlap
-    feed that stages it, read int64. The head is where a block leaves the
-    drafter, so it is the one place the exported dtype is chosen: a narrower
-    exit fails the engine's boot rather than being widened at runtime.
+    token it drafted -- and draft tokens leave the graph as int32, so the head
+    adds no cast of its own.
     """
     # One rank's graph value: the whole block, flattened request-major.
     drafts = np.arange(BATCH * DEPTH, dtype=np.int32)
@@ -251,7 +259,7 @@ def test_the_head_leaves_the_block_as_int64_drafts() -> None:
             cast(Any, None),
         )
 
-    assert head_tokens.dtype == DType.int64
+    assert head_tokens.dtype == DType.int32
     assert list(head_tokens.shape) == [BATCH, DEPTH]
     np.testing.assert_array_equal(
         head_tokens.to_numpy(), drafts.reshape(BATCH, DEPTH)
@@ -348,7 +356,9 @@ def test_mixed_prefill_and_decode_positions_in_materialize_and_block(
                 Any,
                 SimpleNamespace(
                     merged_tokens=_tensor(np.arange(12, dtype=np.int64)),
-                    merged_offsets=_tensor(np.array([0, 8, 12], np.uint32)),
+                    merged_offsets_per_dev=[
+                        _tensor(np.array([0, 8, 12], np.uint32))
+                    ],
                 ),
             ),
             [_tensor(np.zeros((12, HIDDEN), np.float32))],
@@ -368,3 +378,69 @@ def test_mixed_prefill_and_decode_positions_in_materialize_and_block(
     assert ctx_pos.to_numpy().tolist() == [*range(10, 18), *range(20, 24)]
     (anchor_pos,) = block_anchor_positions
     assert anchor_pos.to_numpy().tolist() == [14, 22]
+
+
+_SELECTED_TAP = TapSpec((1, 3), rows=LogitRows.ALL, per_device=True)
+
+
+def _decoder(
+    layers: tuple[int, ...] = (1, 3),
+    taps: tuple[TapSpec, ...] | None = None,
+) -> MistralLarge4Decoder:
+    """A built decoder with a real tower carrying the given taps."""
+    tower = object.__new__(MistralLarge4TextModel)
+    tower.target_layer_ids = layers
+    tower.taps = (
+        (TapSpec(layers, rows=LogitRows.ALL, per_device=True),)
+        if taps is None
+        else taps
+    )
+    model = object.__new__(MistralLarge4)
+    model.language_model = tower
+    decoder = object.__new__(MistralLarge4Decoder)
+    decoder.model = model
+    return decoder
+
+
+def test_verify_accepts_the_registered_tower_tap() -> None:
+    decoder = _decoder()
+    verify_fn = verify(
+        decoder, SimpleNamespace(vocab_size=32), _SELECTED_TAP, None
+    )
+    assert isinstance(verify_fn, MistralLarge4BlockTarget)
+    assert verify_fn.target is decoder.model
+
+
+@pytest.mark.parametrize(
+    "tap",
+    [
+        TapSpec((3, 1), rows=LogitRows.ALL, per_device=True),
+        TapSpec((-1,), final_norm=True, rows=LogitRows.ALL, per_device=True),
+        TapSpec((1, 3), rows=LogitRows.ALL, per_device=False),
+    ],
+    ids=["reversed", "norm", "placement"],
+)
+def test_verify_refuses_an_unsupported_tap(tap: TapSpec) -> None:
+    with pytest.raises(ValueError):
+        verify(_decoder(), SimpleNamespace(vocab_size=32), tap, None)
+
+
+@pytest.mark.parametrize(
+    "taps",
+    [
+        (),
+        (TapSpec((-1,), final_norm=True, rows=LogitRows.ALL, per_device=True),),
+        (TapSpec((1,), rows=LogitRows.ALL, per_device=True),),
+    ],
+    ids=["absent", "norm", "layers"],
+)
+def test_verify_refuses_a_mismatched_tower_tap(
+    taps: tuple[TapSpec, ...],
+) -> None:
+    with pytest.raises(ValueError):
+        verify(
+            _decoder(taps=taps),
+            SimpleNamespace(vocab_size=32),
+            _SELECTED_TAP,
+            None,
+        )

@@ -117,13 +117,12 @@ from std._gpu.host.info import (
 )
 
 from max._plugin.cuda.targets import (
-    _a100_target,
-    _h100_target,
+    _gpc_layout_sm_total,
+    _gpc_sm_counts,
     _is_sm10x_gpu,
     _is_sm12x_gpu,
+    _max_resident_clusters,
 )
-from max._plugin.hip.targets import _mi300x_target, _mi355x_target
-from max._plugin.metal.targets import _metal_m1_target, _metal_m2_target
 
 from max._plugin._overlay import TARGETS
 
@@ -239,21 +238,27 @@ def try_default_accelerator_succeeds() -> Bool:
     return lookup.results.length == 1
 
 
-def get_gpu_info[target_arch: StaticString = _accelerator_arch()]() -> GPUInfo:
-    """Gets `GPUInfo` for a specific target architecture.
+def default_accelerator_or_unknown() -> (
+    CompilationTarget[
+        _mlir_value=(
+            default_accelerator()
+            ._mlir_value if try_default_accelerator_succeeds() else CompilationTarget._unknown()
+            ._mlir_value
+        )
+    ]
+):
+    """Gets the default accelerator's target, or the unknown target.
 
-    Maps target architecture strings to corresponding `GPUInfo` instances.
-
-    Parameters:
-        target_arch: Target architecture name (e.g., "sm_80", "gfx942").
-          Defaults to the current accelerator architecture.
+    A build whose default accelerator is not in the built-in target table, such
+    as a build with no accelerator or one for a plugin target, has no
+    `default_accelerator()`. This returns the unknown target for it instead, so
+    code that reads only a context's runtime properties still compiles.
 
     Returns:
-        `GPUInfo` instance for the specified target architecture.
+        The target of `default_accelerator()` if
+        `try_default_accelerator_succeeds()`, and the unknown target otherwise.
     """
-    comptime result = TargetAccelerator.FromArch[target_arch, TARGETS]
-
-    return materialize[result.gpu_info]()
+    return {}
 
 
 # ===----------------------------------------------------------------------=== #

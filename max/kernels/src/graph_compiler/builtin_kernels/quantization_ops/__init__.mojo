@@ -70,6 +70,10 @@ from linalg.block_scaled_quantization import (
     rope_quantize_dynamic_block_scaled,
     swiglu_quantize_dynamic_block_scaled,
 )
+from nn.rms_norm_quantize_mxfp8 import (
+    rms_norm_quantize_mxfp8,
+    rms_norm_quantize_mxfp8_dual,
+)
 from linalg.swiglu_activation import get_swiglu_activation
 from linalg.matmul.gpu.amd import (
     Shuffler,
@@ -1644,6 +1648,115 @@ struct Struct_rms_norm_quantize_mxfp8_q_kv:
         )
 
 
+@extensibility.register("quantization.rms_norm.quantize.mxfp8")
+struct Struct_rms_norm_quantize_mxfp8:
+    """Registers the `quantization.rms_norm.quantize.mxfp8` graph op with the graph compiler.
+    """
+
+    @inline(.always)
+    @staticmethod
+    def execute(
+        output: Some[Output & Tensor],
+        scales: Some[Output & Tensor],
+        input: Some[Input & Tensor],
+        gamma: Some[Input & Tensor],
+        epsilon: Float32,
+        context: DeviceContext,
+    ) raises:
+        """RMS-normalizes each row and quantizes it to MXFP8 with block scales.
+
+        Args:
+            output: The quantized rows of shape `[M, cols]`.
+            scales: The block scales in the 5D TCGEN interleaved layout.
+            input: The input of shape `[M, cols]`.
+            gamma: The RMS norm weight of shape `[cols]`.
+            epsilon: The RMS norm epsilon.
+            context: The device context.
+        """
+        comptime assert conforms_to(type_of(output), TileTensorable)
+        comptime assert conforms_to(type_of(scales), TileTensorable)
+        comptime assert conforms_to(type_of(input), TileTensorable)
+        comptime assert conforms_to(type_of(gamma), TileTensorable)
+        comptime assert type_of(output).rank == 2
+        comptime assert type_of(scales).rank == 5
+        comptime assert type_of(input).rank == 2
+        comptime assert type_of(gamma).rank == 1
+        comptime assert context.target.is_gpu(), (
+            "RMS norm MXFP8 quantization only supports GPUs with native"
+            " block scaled support"
+        )
+        rms_norm_quantize_mxfp8(
+            output.to_tile_tensor[DType.float8_e4m3fn](),
+            scales.to_tile_tensor[DType.float8_e8m0fnu](),
+            input.to_tile_tensor[DType.bfloat16](),
+            gamma.to_tile_tensor[DType.bfloat16](),
+            epsilon,
+            context,
+        )
+
+
+@extensibility.register("quantization.rms_norm.quantize.mxfp8.dual")
+struct Struct_rms_norm_quantize_mxfp8_dual:
+    """Registers the `quantization.rms_norm.quantize.mxfp8.dual` graph op with the graph compiler.
+    """
+
+    @inline(.always)
+    @staticmethod
+    def execute(
+        output0: Some[Output & Tensor],
+        scales0: Some[Output & Tensor],
+        output1: Some[Output & Tensor],
+        scales1: Some[Output & Tensor],
+        input0: Some[Input & Tensor],
+        input1: Some[Input & Tensor],
+        gamma: Some[Input & Tensor],
+        epsilon: Float32,
+        context: DeviceContext,
+    ) raises:
+        """RMS-normalizes and MXFP8-quantizes two inputs sharing one weight.
+
+        Args:
+            output0: The quantized first input, `[M, cols]`.
+            scales0: Its block scales in the 5D TCGEN interleaved layout.
+            output1: The quantized second input, `[M, cols]`.
+            scales1: Its block scales, laid out as `scales0`.
+            input0: The first input of shape `[M, cols]`.
+            input1: The second input of shape `[M, cols]`.
+            gamma: The RMS norm weight both inputs share, `[cols]`.
+            epsilon: The RMS norm epsilon.
+            context: The device context.
+        """
+        comptime assert conforms_to(type_of(output0), TileTensorable)
+        comptime assert conforms_to(type_of(scales0), TileTensorable)
+        comptime assert conforms_to(type_of(output1), TileTensorable)
+        comptime assert conforms_to(type_of(scales1), TileTensorable)
+        comptime assert conforms_to(type_of(input0), TileTensorable)
+        comptime assert conforms_to(type_of(input1), TileTensorable)
+        comptime assert conforms_to(type_of(gamma), TileTensorable)
+        comptime assert type_of(output0).rank == 2
+        comptime assert type_of(scales0).rank == 5
+        comptime assert type_of(output1).rank == 2
+        comptime assert type_of(scales1).rank == 5
+        comptime assert type_of(input0).rank == 2
+        comptime assert type_of(input1).rank == 2
+        comptime assert type_of(gamma).rank == 1
+        comptime assert context.target.is_gpu(), (
+            "RMS norm MXFP8 quantization only supports GPUs with native"
+            " block scaled support"
+        )
+        rms_norm_quantize_mxfp8_dual(
+            output0.to_tile_tensor[DType.float8_e4m3fn](),
+            scales0.to_tile_tensor[DType.float8_e8m0fnu](),
+            input0.to_tile_tensor[DType.bfloat16](),
+            output1.to_tile_tensor[DType.float8_e4m3fn](),
+            scales1.to_tile_tensor[DType.float8_e8m0fnu](),
+            input1.to_tile_tensor[DType.bfloat16](),
+            gamma.to_tile_tensor[DType.bfloat16](),
+            epsilon,
+            context,
+        )
+
+
 @extensibility.register("quantization.grouped.quantize.dynamic.block.scaled")
 struct Struct_grouped_quantize_dynamic_block_scaled:
     """Registers the `quantization.grouped.quantize.dynamic.block.scaled` graph op with the graph compiler.
@@ -2889,7 +3002,9 @@ struct QuantizeDynamicScaledFloat8RowBounded:
             scale_ub,
             ctx,
             num_rows=Int(input.shape()[0].value()),
-            row_limit=Optional[Pointer[UInt32, ImmUntrackedOrigin]](row_limit),
+            row_limit=Optional[Pointer[UInt32, ImmUnsafeUntrackedOrigin]](
+                row_limit
+            ),
         )
 
 

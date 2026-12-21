@@ -293,7 +293,7 @@ struct PagedTileMeta(Copyable, Movable):
     # Sparse (top-k) gather only: the sequence's compacted logical key rows in
     # VTCM; key slot `i` of the tile walk is logical row `sparse_rows[i]`.
     # Dangling on the dense walk.
-    var sparse_rows: ImmPointer[Int32, ImmUntrackedOrigin]
+    var sparse_rows: ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
 
     @inline(.always)
     def __init__(out self):

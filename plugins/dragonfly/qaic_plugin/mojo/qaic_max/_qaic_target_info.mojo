@@ -19,6 +19,7 @@ from std._gpu.host.info import (
     _TargetType,
     TargetAcceleratorCollection,
     TargetAcceleratorType,
+    TargetInfo,
     TargetAccelerator,
 )
 
@@ -67,12 +68,12 @@ struct QualcommTargetCollection(TargetAcceleratorCollection):
     # fmt: off
     comptime RAW_TARGETS = TypeList.Of[
         Trait=TargetAcceleratorType,
-        # The Hexagon arch names are listed too because `get_gpu_info`
+        # The Hexagon arch names are listed too because `get_gpu_target`
         # looks up by the target's `arch` field. AIC080 shares its target with
         # AIC100, so a target alone resolves to AIC100.
-        TargetAccelerator[QAIC_AIC080, _qaic_aic100_target, ["aic080"]],
-        TargetAccelerator[QAIC_AIC100, _qaic_aic100_target, ["aic100", "hexagonv68"]],
-        TargetAccelerator[QAIC_AIC200, _qaic_aic200_target, ["aic200", "hexagonv81"]],
+        TargetAccelerator[QAIC_AIC100, ["aic080"]],
+        TargetAccelerator[QAIC_AIC100, ["aic100", "hexagonv68"]],
+        TargetAccelerator[QAIC_AIC200, ["aic200", "hexagonv81"]],
     ]().values
     # fmt: on
 
@@ -98,45 +99,70 @@ struct QualcommTargetCollection(TargetAcceleratorCollection):
 # The target uses the hexagon-unknown-linux-musl triple with HVX features.
 # Data layout is for 32-bit Hexagon architecture with 1024-bit HVX vectors.
 
-comptime QAIC_PLUGINS = TypeList.Of[QAICBackend, QAICMaxPlugin]().values
+comptime QAIC_PLUGINS = TypeList.Of[
+    Trait=AnyType, QAICBackend, QAICMaxPlugin
+]().values
+
+comptime _qaic_plugins_with[info: GPUInfo] = TypeList._Concat[
+    QAIC_PLUGINS, TypeList.Of[TargetInfo[info]]().values
+]().values
+"""The `opaque_plugin` payload of a target that carries `info`."""
 
 
-comptime _qaic_aic100_target = CompilationTarget[
+comptime QAIC_AIC100 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<`,
         `triple = "hexagon-unknown-linux-musl", `,
         `stdlib_plugin = "qaic", `,
-        `opaque_plugin = `,
-        QAIC_PLUGINS,
-        `, `,
         `arch = "hexagonv68", `,
         `features = "+hvx,+hvx-ieee-fp,+hvx-length128b,+hvxv68,+v68,+hmx,-small-data,-long-calls", `,
         `data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", `,
         `simd_bit_width = 1024, `,
         `index_bit_width = 32, `,
         `relocation_model = "pic", `,
-        `accelerator_arch = "qaic"`,
+        `accelerator_arch = "qaic",`,
+        `opaque_plugin = `,
+        _qaic_plugins_with[
+            GPUInfo.from_family(
+                family=QualcommQAIC100Family,
+                name="QAIC AIC100",
+                api="qaic",
+                arch_name="aic100",
+                compute=1.0,  # Version 1.0 for Cloud AI 100
+                version="hexagonv68",
+                sm_count=16,  # Up to 16 NSP cores
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
 """Target configuration for Qualcomm Cloud AI 100."""
 
 
-comptime _qaic_aic200_target = CompilationTarget[
+comptime QAIC_AIC200 = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<`,
         `triple = "hexagon-unknown-linux-musl", `,
         `stdlib_plugin = "qaic", `,
-        `opaque_plugin = `,
-        QAIC_PLUGINS,
-        `, `,
         `arch = "hexagonv81", `,
         `features = "+hvx,+hvx-length128b,+hvx-qfloat,+hvxv81,+v81,+hmx,-small-data,-long-calls", `,
         `data_layout = "e-m:e-p:32:32:32-a:0-n16:32-i64:64:64-i32:32:32-i16:16:16-i1:8:8-f32:32:32-f64:64:64-v32:32:32-v64:64:64-v512:512:512-v1024:1024:1024-v2048:2048:2048", `,
         `simd_bit_width = 1024, `,
         `index_bit_width = 32, `,
         `relocation_model = "pic", `,
-        `accelerator_arch = "qaic"`,
+        `accelerator_arch = "qaic",`,
+        `opaque_plugin = `,
+        _qaic_plugins_with[
+            GPUInfo.from_family(
+                family=QualcommQAIC200Family,
+                name="QAIC AIC200",
+                api="qaic",
+                arch_name="aic200",
+                compute=1.0,
+                version="hexagonv81",
+                sm_count=4,
+            )
+        ],
         `> : !kgen.target`,
     ]
 ]()
@@ -175,27 +201,3 @@ comptime QAIC_AIC080 = GPUInfo.from_family(
     sm_count=8,
 )
 """Qualcomm A080 accelerator configuration."""
-
-
-comptime QAIC_AIC100 = GPUInfo.from_family(
-    family=QualcommQAIC100Family,
-    name="QAIC AIC100",
-    api="qaic",
-    arch_name="aic100",
-    compute=1.0,  # Version 1.0 for Cloud AI 100
-    version="hexagonv68",
-    sm_count=16,  # Up to 16 NSP cores
-)
-"""Qualcomm Cloud AI 100 accelerator configuration."""
-
-
-comptime QAIC_AIC200 = GPUInfo.from_family(
-    family=QualcommQAIC200Family,
-    name="QAIC AIC200",
-    api="qaic",
-    arch_name="aic200",
-    compute=1.0,
-    version="hexagonv81",
-    sm_count=4,
-)
-"""Qualcomm Cloud AI 200 accelerator configuration."""

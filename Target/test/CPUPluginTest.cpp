@@ -32,10 +32,13 @@ TEST_F(DriverPluginTest, OptionalGroups) {
   EXPECT_FALSE(tensor_map_group.present());
   EXPECT_TRUE(current_context_group.present());
   EXPECT_FALSE(host_func_group.present());
+  EXPECT_FALSE(queue_priority_group.present());
   EXPECT_FALSE(completion_flag_group.present());
   EXPECT_FALSE(completion_flag_reset_group.present());
   EXPECT_FALSE(completion_flag_address_group.present());
   EXPECT_FALSE(vmm_group.present());
+  EXPECT_FALSE(allocation_range_group.present());
+  EXPECT_FALSE(dmabuf_export_group.present());
 }
 
 TEST_F(DriverPluginTest, CustomStatusMessage) {

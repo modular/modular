@@ -34,6 +34,8 @@ from max.pipelines.kv_cache import KVConnectorConfig
 from max.pipelines.lib import PipelineConfig
 from max.pipelines.speculative.config import VerifyWidthRange
 from max.serve.config import Settings
+from max.serve.telemetry.common import METRICS_RESOURCE_ATTRS
+from max.serve.telemetry.metrics import SERVE_METRICS
 
 MODEL = "google/gemma-4-12B-it"
 REVISION = "0123abcd"
@@ -133,6 +135,11 @@ async def test_open_builds_the_boot_state_for_the_cached_artifact(
         "max_queue_size": None,
         "weights_path": "/weights",
         "log_level": logging.getLogger().getEffectiveLevel(),
+        "otlp_traces": mach_model_worker.engine_traces(Settings()),
+        "otlp_metrics": state["otlp_metrics"],
+        "otlp_metrics_endpoint": state["otlp_metrics_endpoint"],
+        "drop_metrics": list(mach_model_worker._FRONTEND_METRICS),
+        "metrics_resource": METRICS_RESOURCE_ATTRS,
         "engine_args": [],
     }
     assert artifact.is_dir()
@@ -153,6 +160,117 @@ def test_the_boot_state_carries_the_serve_log_level(
     caplog.set_level(logging.DEBUG)
     state = mach_model_worker._boot_state(_config(), tmp_path, Settings())
     assert state["log_level"] == logging.DEBUG
+
+
+_MODULAR = "https://telemetry.modular.com:443/v1/metrics"
+
+
+@pytest.mark.parametrize(
+    ("env", "otlp", "endpoint"),
+    [
+        ({}, "http", _MODULAR),
+        (
+            {"MAX_SERVE_OTLP_METRICS_ENDPOINT": "http://collector:4318"},
+            "http",
+            _MODULAR,
+        ),
+        ({"OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector:4318"}, "http", ""),
+        (
+            {"OTEL_EXPORTER_OTLP_METRICS_ENDPOINT": "http://collector:4318"},
+            "http",
+            "",
+        ),
+        ({"MAX_SERVE_DISABLE_TELEMETRY": "1"}, "off", ""),
+        ({"OTEL_SDK_DISABLED": "true"}, "off", ""),
+    ],
+)
+def test_the_engine_pushes_metrics_where_the_server_does(
+    monkeypatch: pytest.MonkeyPatch,
+    env: dict[str, str],
+    otlp: str,
+    endpoint: str,
+) -> None:
+    for var in (
+        "MAX_SERVE_DISABLE_TELEMETRY",
+        "MAX_SERVE_OTLP_METRICS_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+        "OTEL_SDK_DISABLED",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    for var, value in env.items():
+        monkeypatch.setenv(var, value)
+    monkeypatch.setattr(
+        mach_model_worker, "snapshot_download", lambda *a, **k: "/weights"
+    )
+    state = mach_model_worker._boot_state(_config(), Path(), Settings())
+    assert state["otlp_metrics"] == otlp
+    assert state["otlp_metrics_endpoint"] == endpoint
+
+
+_TRACES = "http://collector:4318/v1/traces"
+
+
+@pytest.mark.parametrize(
+    ("env", "traces"),
+    [
+        ({}, "off"),
+        ({"OTEL_EXPORTER_OTLP_ENDPOINT": "http://collector:4318"}, "off"),
+        ({"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": _TRACES}, "http"),
+        (
+            {
+                "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": _TRACES,
+                "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc",
+            },
+            "grpc",
+        ),
+        (
+            {
+                "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": _TRACES,
+                "OTEL_EXPORTER_OTLP_PROTOCOL": "grpc",
+                "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/protobuf",
+            },
+            "http",
+        ),
+        (
+            {
+                "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": _TRACES,
+                "MAX_SERVE_DISABLE_TELEMETRY": "1",
+            },
+            "off",
+        ),
+        (
+            {
+                "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": _TRACES,
+                "OTEL_SDK_DISABLED": "true",
+            },
+            "off",
+        ),
+    ],
+)
+def test_the_engine_exports_spans_as_the_server_does(
+    monkeypatch: pytest.MonkeyPatch, env: dict[str, str], traces: str
+) -> None:
+    for var in (
+        "MAX_SERVE_DISABLE_TELEMETRY",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_PROTOCOL",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
+        "OTEL_SDK_DISABLED",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    for var, value in env.items():
+        monkeypatch.setenv(var, value)
+    monkeypatch.setattr(
+        mach_model_worker, "snapshot_download", lambda *a, **k: "/weights"
+    )
+    state = mach_model_worker._boot_state(_config(), Path(), Settings())
+    assert state["otlp_traces"] == traces
+
+
+def test_the_engine_drops_only_metrics_the_frontend_records() -> None:
+    assert set(mach_model_worker._FRONTEND_METRICS) <= SERVE_METRICS.keys()
 
 
 @pytest.mark.asyncio

@@ -39,6 +39,7 @@ pub fn settings(max_batch_size: usize, max_seq_len: usize) -> EngineSettings {
         block_diffusion_canvas_length: 0,
         reasoning_token_ids: None,
         diffusion: None,
+        watermark: None,
     }
 }
 

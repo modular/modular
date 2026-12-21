@@ -46,6 +46,7 @@ modular_py_test(
         ["*_gpu.py"],
         exclude = [
             "test_attention_fp8_amd_gpu.py",
+            "test_attention_relative_logits_mixed_split_gpu.py",
             "test_ragged_attention_gpu.py",
         ],
     ) + ["conftest.py"],
@@ -76,6 +77,42 @@ modular_py_test(
         "//max/python/max/nn/kv_cache",
         "//max/python/max/nn/legacy",
         "//max/tests/integration/test_common:modular_graph_test",
+        "//max/tests/integration/test_common:simple_kv_cache",
+        requirement("torch"),
+        requirement("numpy"),
+        requirement("hypothesis"),
+    ],
+)
+
+modular_py_test(
+    name = "relative_logits_mixed_split_gpu_tests",
+    timeout = "long",
+    srcs = [
+        "conftest.py",
+        "test_attention_relative_logits_mixed_split_gpu.py",
+    ],
+    env = {
+        "MODULAR_TORCH_MEMORY_PERCENT": "0.5",
+    },
+    # The 32k-context cases hold up to ~1 GB of KV pages beside the reference.
+    exec_properties = {
+        "test.resources:gpu-memory": "16",
+    },
+    # The mixed-step split only runs on NVIDIA.
+    gpu_constraints = ["//:nvidia_gpu"],
+    precompile_mefs = True,
+    tags = [
+        "gpu",
+    ],
+    deps = [
+        "//max/python/max:tree",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/nn/kv_cache",
         "//max/tests/integration/test_common:simple_kv_cache",
         requirement("torch"),
         requirement("numpy"),

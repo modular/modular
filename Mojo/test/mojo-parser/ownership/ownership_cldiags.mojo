@@ -982,7 +982,7 @@ def make_string_for_emplacement() raises -> String:
 
 
 def emplacement_requires_live_pointee_on_error(
-    p: Pointer[String, MutUntrackedOrigin],
+    p: Pointer[String, MutUnsafeUntrackedOrigin],
 ) raises:
     # expected-note @below {{'(reference value)' declared here}}
     __unsafe_assume_referent_lifetime[

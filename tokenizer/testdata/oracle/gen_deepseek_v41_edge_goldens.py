@@ -87,9 +87,10 @@ def resolve_thinking(kwargs):
 
     `thinking` or `enable_thinking`, when either is present, turns thinking on if either is
     truthy (a present null is false); with neither, thinking is on. `reasoning_effort="none"`
-    is chat. `xhigh` is the budget of `high`. A request's `thinking_mode` is never read.
-    Everything else reaches the reference encoder unchanged, which refuses what it does not
-    know.
+    is chat. The names the reference has no level for take the budget DeepSeek's API maps
+    them to: `minimal` is `low`, `medium` and `xhigh` are `high`, and `ultra` is `max`. A
+    request's `thinking_mode` is never read. Everything else reaches the reference encoder
+    unchanged, which refuses what it does not know.
     """
     if "thinking" in kwargs or "enable_thinking" in kwargs:
         mode = "thinking" if kwargs.get("thinking") or kwargs.get("enable_thinking") else "chat"
@@ -98,8 +99,7 @@ def resolve_thinking(kwargs):
     effort = kwargs.get("reasoning_effort")
     if effort == "none":
         return "chat", None
-    if effort == "xhigh":
-        effort = 75
+    effort = {"minimal": 50, "medium": 75, "xhigh": 75, "ultra": 100}.get(effort, effort) if isinstance(effort, str) else effort
     return mode, effort
 
 
@@ -214,7 +214,7 @@ def main() -> None:
     chat("thinking_false_enable_true", [u()], thinking=False, enable_thinking=True)
     chat("thinking_true_enable_false", [u()], thinking=True, enable_thinking=False)
     for mode in ["thinking", "chat"]:
-        for effort in [None, 1, 50, 100, "low", "high", "max", 0, 101, -1, 1.0, True, False, "medium", "minimal", "xhigh", "HIGH", {}, []]:
+        for effort in [None, 1, 50, 100, "low", "high", "max", 0, 101, -1, 1.0, True, False, "medium", "minimal", "xhigh", "ultra", "brutal", "HIGH", {}, []]:
             chat(f"effort_{mode}_{effort!r}", history, **flags(mode), reasoning_effort=effort)
         for drop in [True, False]:
             chat(f"history_{mode}_{drop}", history, **flags(mode), drop_thinking=drop)

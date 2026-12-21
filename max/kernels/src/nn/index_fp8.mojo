@@ -393,7 +393,7 @@ def _fp8_index_score_amd_kernel[
     chunk_begin: Int32,
     chunk_rows: Int32,
     kv_splits: Int32,
-    cp_rank: ImmPointer[Int32, ImmUntrackedOrigin],
+    cp_rank: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
 ):
     """Scores a row group against one KV split with a two-stage LDS K ring.
 
@@ -796,8 +796,8 @@ def fp8_index_score_amd[
     max_num_keys: Int,
     ctx: DeviceContext,
     chunk_begin: Int = 0,
-    cp_rank: ImmPointer[Int32, ImmUntrackedOrigin] = ImmPointer[
-        Int32, ImmUntrackedOrigin
+    cp_rank: ImmPointer[Int32, ImmUnsafeUntrackedOrigin] = ImmPointer[
+        Int32, ImmUnsafeUntrackedOrigin
     ].unsafe_dangling(),
 ) raises:
     """Enqueues the gfx950 MFMA FP8 indexer scorer (`_fp8_index_score_amd_kernel`).

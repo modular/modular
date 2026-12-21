@@ -101,8 +101,10 @@ from max.algorithm import (
 from linalg.utils import (
     ElementwiseComputeFn,
     ElementwiseEpilogueFn,
+    ElementwiseOutputEpilogueFn,
     no_compute_fn,
     no_epilogue_fn,
+    no_output_epilogue_fn,
     partial_simd_load,
     partial_simd_store,
 )
@@ -114,6 +116,7 @@ from max.gpu.host.info import B200, _is_sm10x_gpu
 from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from layout import (
     Coord,
+    MutTileTensor,
     TensorEngine,
     TensorLayout,
     TileTensor,
@@ -631,7 +634,7 @@ struct ConvDirectNHWC[
         # Safety: the task outputs alias `output`, so cast to an untracked
         # origin here to turn off the check.
         var output_ptr = output.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
         var output_size = output.num_elements()
         var scratch_size = (num_partitions[1] - 1) * output_size
@@ -3531,7 +3534,7 @@ def conv_nhwc_direct[
     # FIXME: The epilogue captures output while the convolution also takes it
     # mutably; each row is read only after convolution writes it.
     var output_tt = TileTensor(
-        output.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        output.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         output.layout,
     )
 
@@ -4412,7 +4415,7 @@ def _conv_cudnn[
     var filter_krsc = TileTensor(
         scratch.unsafe_ptr()
         .unsafe_bitcast[Scalar[filter_type]]()
-        .unsafe_origin_cast[MutUntrackedOrigin](),
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         row_major(
             Int(filter.dim[0]()),
             Int(filter.dim[2]()),
@@ -5174,7 +5177,8 @@ def _conv_gpu_with_residual_epilogue[
     # SAFETY: the caller checked `has_residual`.
     var src = TileTensor(source_ptr.value(), dense)
     var dst = TileTensor(
-        output.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), dense
+        output.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        dense,
     )
     var beta_out = Scalar[output_type](beta)
 
@@ -6005,7 +6009,7 @@ def conv_gpu[
             @inline(.always)
             @__allow_legacy_any_origin_fields
             def _amd_4wave_dispatch[
-                GemmEpilogueFnType: ElementwiseEpilogueFn,
+                GemmEpilogueFnType: ElementwiseOutputEpilogueFn,
                 GemmComputeFnType: ElementwiseComputeFn,
                 //,
                 has_gemm_epilogue_fn: Bool,
@@ -6053,9 +6057,11 @@ def conv_gpu[
                     _width: SIMDLength,
                     *,
                     alignment: Int,
-                ](coords_2d: Coord, val: SIMD[_dtype, _width]) {
-                    var _amd_4wave_hw, var _amd_4wave_out_w, var epilogue_fn
-                }:
+                ](
+                    output_2d: MutTileTensor[_dtype, ...],
+                    coords_2d: Coord,
+                    val: SIMD[_dtype, _width],
+                ) {var _amd_4wave_hw, var _amd_4wave_out_w, var epilogue_fn}:
                     comptime assert (
                         coords_2d.rank == 2
                     ), "the matmul epilogue contract is rank 2"
@@ -6106,11 +6112,11 @@ def conv_gpu[
 
                 if _amd_4wave_dispatch[
                     has_gemm_epilogue_fn=False, has_gemm_compute_fn=True
-                ](no_epilogue_fn, _amd_4wave_compute):
+                ](no_output_epilogue_fn, _amd_4wave_compute):
                     return
             else:
                 if _amd_4wave_dispatch[has_gemm_epilogue_fn=False](
-                    no_epilogue_fn
+                    no_output_epilogue_fn
                 ):
                     # The 4-wave compute epilogue runs before the residual
                     # add, so a post-residual `compute_fn` runs here.
@@ -6182,7 +6188,7 @@ def conv_gpu[
             # residual reaches it as a store epilogue, folded by
             # `_conv_gpu_with_residual_epilogue`.
             comptime if (
-                ctx.default_device_info == B200
+                ctx.default_device_info == B200.gpu_info()
                 and input_type == .float32
                 and filter_type == .float32
                 and output_type == .float32
@@ -6247,7 +6253,7 @@ def conv_gpu[
             # compute epilogues; a residual reaches them already folded into
             # the store epilogue.
             comptime if (
-                ctx.default_device_info == B200
+                ctx.default_device_info == B200.gpu_info()
                 and input_type == .float32
                 and filter_type == .float32
                 and output_type == .float32
@@ -6443,7 +6449,7 @@ def conv_gpu[
         # filter layout; they fuse the store and compute epilogues in the
         # kernel's own store, and decline every convolution they were not
         # measured on.
-        comptime if ctx.default_device_info == B200:
+        comptime if ctx.default_device_info == B200.gpu_info():
             if dispatch_conv3d_sm100[
                 filter_is_fcrs,
                 has_epilogue_fn=has_epilogue_fn,
@@ -6562,6 +6568,7 @@ def conv_gpu[
                         *,
                         alignment: Int,
                     ](
+                        output_2d: MutTileTensor[_dtype, ...],
                         coords_2d: Coord,
                         val: SIMD[_dtype, _width],
                     ) {

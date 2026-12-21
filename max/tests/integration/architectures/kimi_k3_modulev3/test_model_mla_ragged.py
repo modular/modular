@@ -29,11 +29,10 @@ import numpy as np
 import pytest
 from _paged_cache_test_utils import build_paged_cache
 from max import tree
-from max.driver import CPU, Accelerator
+from max.driver import Accelerator
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import MHAKVCacheParams
-from max.nn.outputs import ReturnLogits
 from max.pipelines.architectures.kimi_k3_modulev3.layers.mla_attention import (
     KimiK3MLAAttention,
 )
@@ -153,7 +152,8 @@ def _run_padded_and_ragged(
     decompressed cache, with identical weights, and returns both logits."""
     input_ids_np = np.arange(_SEQ_LEN, dtype=np.int64) % _VOCAB
     input_row_offsets_np = np.array([0, _SEQ_LEN], dtype=np.uint32)
-    return_n_logits_np = np.array([1], dtype=np.int64)
+    # The host's last-row indices: one per request, in request order.
+    logit_rows_np = (input_row_offsets_np[1:] - 1).astype(np.int32)
 
     device = Accelerator()
     with default_device(device):
@@ -166,18 +166,14 @@ def _run_padded_and_ragged(
             page_size=_PAGE_SIZE,
         )
 
-        padded_model = KimiK3Model(
-            config, return_logits=ReturnLogits.LAST_TOKEN
-        )
+        padded_model = KimiK3Model(config)
         _assign_weights(padded_model, np.random.default_rng(seed))
         padded_outputs = padded_model(
             Tensor(input_ids_np, dtype=DType.int64),
-            Tensor(return_n_logits_np, dtype=DType.int64),
+            Tensor(logit_rows_np, dtype=DType.int32),
             Tensor(input_row_offsets_np, dtype=DType.uint32),
         )
-        out_padded = padded_outputs.next_token_logits.cast(
-            DType.float32
-        ).to_numpy()
+        out_padded = padded_outputs.logits.cast(DType.float32).to_numpy()
 
         ragged_model = KimiK3Model(config, kv_params=kv_params)
         _assign_weights(ragged_model, np.random.default_rng(seed))
@@ -186,17 +182,16 @@ def _run_padded_and_ragged(
             *modulev3_ragged_kv_symbolic_inputs(
                 kv_params=kv_params,
                 device_refs=[DeviceRef.from_device(device)],
+                logit_rows=True,
             )
         )
         ragged_outputs = run(
             Tensor(input_ids_np, dtype=DType.int64),
-            Tensor(return_n_logits_np, dtype=DType.int64, device=CPU()),
+            Tensor(logit_rows_np, dtype=DType.int32),
             Tensor(input_row_offsets_np, dtype=DType.uint32),
             *tree.leaves(kv_collection),
         )
-        out_ragged = ragged_outputs.next_token_logits.cast(
-            DType.float32
-        ).to_numpy()
+        out_ragged = ragged_outputs.logits.cast(DType.float32).to_numpy()
     return out_padded, out_ragged
 
 

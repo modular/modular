@@ -46,13 +46,13 @@ comptime d_size = D_MODEL // WARP_SIZE  # 4
 
 
 def flashattention_forward_kernel(
-    Q: ImmPointer[Float32, ImmUntrackedOrigin],
-    K: ImmPointer[Float32, ImmUntrackedOrigin],
-    V: ImmPointer[Float32, ImmUntrackedOrigin],
+    Q: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    K: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    V: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
     N_dev: Int32,
     scaling: Float32,
-    out_D: MutPointer[Float32, MutUntrackedOrigin],
-    out_O: MutPointer[Float32, MutUntrackedOrigin],
+    out_D: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    out_O: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     # Int is not device-passable; widen the fixed-width arg.
     var N = Int(N_dev)

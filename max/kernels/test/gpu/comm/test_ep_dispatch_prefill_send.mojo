@@ -91,13 +91,15 @@ comptime INDEX_WORDS = EP_TOKEN_INDEX_BYTES // 4
 
 def _mut[
     dtype: DType
-](buf: DeviceBuffer[dtype]) -> MutPointer[Scalar[dtype], MutUntrackedOrigin]:
+](buf: DeviceBuffer[dtype]) -> MutPointer[
+    Scalar[dtype], MutUnsafeUntrackedOrigin
+]:
     """Returns the buffer's address as a mutable pointer; the caller keeps the
     buffer alive."""
     return (
         buf.unsafe_ptr()
         .unsafe_mut_cast[True]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     )
 
 

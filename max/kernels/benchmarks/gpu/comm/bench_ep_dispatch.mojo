@@ -765,8 +765,8 @@ def bench_dispatch_common[
     @inline(.always)
     def get_expert_load(dev_idx: Int, out result: ExpertLoadTally) {imm}:
         return ExpertLoadTally(
-            MutPointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(tally_bufs_list[dev_idx].unsafe_ptr())),
-            ImmPointer[Int32, ImmUntrackedOrigin](unsafe_from_address=Int(layer_idx_bufs_list[dev_idx].unsafe_ptr())),
+            MutPointer[UInt64, MutUnsafeUntrackedOrigin](unsafe_from_address=Int(tally_bufs_list[dev_idx].unsafe_ptr())),
+            ImmPointer[Int32, ImmUnsafeUntrackedOrigin](unsafe_from_address=Int(layer_idx_bufs_list[dev_idx].unsafe_ptr())),
         )
     # fmt: on
 

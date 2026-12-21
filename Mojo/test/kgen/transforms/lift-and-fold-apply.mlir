@@ -183,3 +183,25 @@ kgen.generator @hlcf_if_in_param_if_apply(%cond0: !kgen.scalar<bool>, %cond1: !k
   }
   hlcf.return
 }
+
+
+kgen.generator @later_operand() -> !kgen.scalar<bool> {
+  hlcf.unreachable
+}
+
+// CHECK-LABEL: kgen.generator @nohoist_prop_chain
+kgen.generator @nohoist_prop_chain<a: scalar<bool>, x: scalar<bool>>() {
+  // COM: A later chain operand runs only when the earlier ones do not decide
+  // COM: the chain, so its `apply` stays inside it.
+  // CHECK-NOT: apply *
+  // CHECK: constant: scalar<bool> = <#kgen.prop_chain<and, [a, apply(:() -> !kgen.scalar<bool> @later_operand)]>>
+  kgen.param.constant: scalar<bool> = <#kgen.prop_chain<and, [a, apply(:() -> !kgen.scalar<bool> @later_operand)]>>
+  // CHECK-NOT: apply *
+  // CHECK: constant: scalar<bool> = <#kgen.prop_chain<or, [a, apply(:() -> !kgen.scalar<bool> @later_operand)]>>
+  kgen.param.constant: scalar<bool> = <#kgen.prop_chain<or, [a, apply(:() -> !kgen.scalar<bool> @later_operand)]>>
+  // COM: Nor when the chain is an operand of a value-level `and`.
+  // CHECK-NOT: apply *
+  // CHECK: constant: scalar<bool> = <and(x, #kgen.prop_chain<and, [a, apply(:() -> !kgen.scalar<bool> @later_operand)]>)>
+  kgen.param.constant: scalar<bool> = <and(x, #kgen.prop_chain<and, [a, apply(:() -> !kgen.scalar<bool> @later_operand)]>)>
+  hlcf.return
+}

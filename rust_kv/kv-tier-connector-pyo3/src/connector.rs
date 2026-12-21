@@ -38,9 +38,9 @@ use pyo3::{
 /// field.
 const DISK_WORKERS: usize = 32;
 
-/// A `(device_id, data_ptr, bytes_per_page)` unit as passed from Python --
-/// already the per-block stride, not the shard's full buffer size.
-type PyUnit = (u64, usize, usize);
+/// A `(device_id, data_ptr, bytes_per_page, buffer_bytes)` unit as passed
+/// from Python: the per-block stride, then the shard's full buffer size.
+type PyUnit = (u64, usize, usize, usize);
 /// A leaf's device endpoints: `(units, replicated)`.
 type PyLeaf = (Vec<PyUnit>, bool);
 
@@ -85,10 +85,11 @@ fn replicas_from(py_replicas: Vec<Vec<PyLeaf>>) -> Vec<Vec<LeafMem>> {
                 .map(|(units, replicated)| {
                     let units = units
                         .into_iter()
-                        .map(|(device_id, ptr, bytes)| Unit {
+                        .map(|(device_id, ptr, bytes, len)| Unit {
                             device_id,
                             ptr,
                             bytes,
+                            len,
                         })
                         .collect();
                     if replicated {
@@ -293,7 +294,6 @@ impl TierConnector {
                     &device_ids,
                     &device_to_stream,
                     num_h2d_onload_lanes,
-                    &host_offload_cache_ratios,
                 )
             })
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?,

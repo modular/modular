@@ -39,6 +39,7 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithVisionCache,
     ArchVLConfigWithTextSubconfig,
     ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from max.pipelines.lib.registration_runtime import (
@@ -413,6 +414,7 @@ class KimiK2_5Config(
     """Configuration for Kimi-K2.5 models."""
 
     takes_batch_context_lengths: ClassVar[bool] = True
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
     weight_prefixes: ClassVar[Mapping[str, str]] = MappingProxyType(
         {
             GraphRole.DECODER: "language_model.",
@@ -503,15 +505,14 @@ class KimiK2_5Config(
         FP8 and NVFP4 checkpoints carry a quant config. An NVFP4 Kimi
         checkpoint may leave its shared experts and first dense MLPs in
         bf16 (such as nvidia/Kimi-K2.6-NVFP4), which this detects so the
-        quantized MoE loads them at the right dtype. The decoder returns
-        only the last token's logits, whatever ``outputs`` asks for.
+        quantized MoE loads them at the right dtype. It records the rows the
+        text decoder's head projects.
 
         Args:
             huggingface_config: The checkpoint's multimodal configuration.
             state_dict: The adapted checkpoint weights.
             outputs: The outputs the pipeline requires.
         """
-        del outputs
         llm = self.llm_config
         quant_config = None
         dense_mlp_layers_without_quant = llm.dense_mlp_layers_without_quant
@@ -548,6 +549,7 @@ class KimiK2_5Config(
             self,
             llm_config=replace(
                 llm,
+                logit_row_kind=outputs.logit_row_kind,
                 quant_config=quant_config,
                 dense_mlp_layers_without_quant=dense_mlp_layers_without_quant,
                 # Kimi K2.5 keeps the whole attention block, o_proj included,

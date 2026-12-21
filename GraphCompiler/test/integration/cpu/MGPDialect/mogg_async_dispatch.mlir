@@ -1,5 +1,5 @@
 // Tests for MOGG async dispatch operations:
-//   - mogg.call.async: Calls a kernel stub asynchronously via create_task
+//   - mogg.call.async: Calls a kernel stub asynchronously via a Fork
 //   - mogg.async.join: Waits for async task handles and checks for errors
 //
 // These operations form the foundation for parallel kernel execution.

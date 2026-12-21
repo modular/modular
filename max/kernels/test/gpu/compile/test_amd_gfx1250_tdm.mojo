@@ -140,7 +140,7 @@ def _assert_register_budget(asm: String, label: String, marker: String) raises:
 
 def test_tdm_intrinsics_in_ir() raises:
     var ir = _compile_code[
-        _tdm_kernel, target=MI455X_TARGET, emission_kind="llvm"
+        _tdm_kernel, target=MI455X_TARGET, emission_kind=.llvm
     ]().asm
     assert_true(
         "llvm.amdgcn.tensor.load.to.lds" in ir,
@@ -161,7 +161,7 @@ def test_tdm_intrinsics_in_ir() raises:
 
 def test_tdm_instructions_in_asm() raises:
     var asm = _compile_code[
-        _tdm_kernel, target=MI455X_TARGET, emission_kind="asm"
+        _tdm_kernel, target=MI455X_TARGET, emission_kind=.asm
     ]().asm
     var row = ""
     for line in asm.splitlines():
@@ -189,7 +189,7 @@ def test_tdm_instructions_in_asm() raises:
 
 def test_tdm_cache_policy() raises:
     var asm = _compile_code[
-        _policied_kernel, target=MI455X_TARGET, emission_kind="asm"
+        _policied_kernel, target=MI455X_TARGET, emission_kind=.asm
     ]().asm
     # 17 is scope 2 (device) and temporal hint 1 (non-temporal load), which is
     # the 5-bit split: bits 0-2 the temporal hint, bits 3-4 the scope.

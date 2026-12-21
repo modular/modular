@@ -1079,7 +1079,7 @@ def softmax_inline[
 
     # FIXME: Input closures may read output in place, but origin tracking
     # cannot express that each row is fully read before it is written.
-    var output_untracked = output.unsafe_origin_cast[MutUntrackedOrigin]()
+    var output_untracked = output.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     with Trace[TraceLevel.OP, target=context.T.target.device_kind_label()](
         "softmax",
         Trace[TraceLevel.OP]._get_detail_str(trace_information),

@@ -41,7 +41,6 @@ from std.math import align_down, rsqrt
 from std.sys import align_of, size_of
 
 from std.collections import Array
-from std.collections.optional import OptionalReg
 
 from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,
@@ -444,7 +443,11 @@ comptime _CLUSTER_MAX_BYTES = 512 * 1024
 @inline(.always)
 def _clusters_supported[ngpus: Int]() -> Bool:
     comptime info = DeviceContext[].default_device_info
-    return ngpus >= 8 and info.api == "cuda" and info.compute >= H100.compute
+    return (
+        ngpus >= 8
+        and info.api == "cuda"
+        and info.compute >= H100.gpu_info().compute
+    )
 
 
 @inline(.always)
@@ -519,12 +522,12 @@ def _lamport_allreduce_rmsnorm_launch[
     gamma2: _ComptimeConditionalTileTensor[
         mut=False, dtype, engaged=post_norm_residual, ...
     ] = _ComptimeConditionalTileTensor[
-        dtype, _ZeroSizedLayout, ImmUntrackedOrigin, engaged=False
+        dtype, _ZeroSizedLayout, ImmUnsafeUntrackedOrigin, engaged=False
     ](),
     mix: _ComptimeConditionalTileTensor[
         mut=False, DType.float32, engaged=post_norm_residual, ...
     ] = _ComptimeConditionalTileTensor[
-        DType.float32, _ZeroSizedLayout, ImmUntrackedOrigin, engaged=False
+        DType.float32, _ZeroSizedLayout, ImmUnsafeUntrackedOrigin, engaged=False
     ](),
 ) raises:
     """Validates the shape and launches the fused Lamport kernel on this GPU.
@@ -607,7 +610,7 @@ def _lamport_allreduce_rmsnorm_launch[
             mix,
             grid_dim=num_clusters * cluster_size,
             block_dim=block_size,
-            cluster_dim=OptionalReg(Dim(cluster_size, 1, 1)) if cluster_size
+            cluster_dim=Optional(Dim(cluster_size, 1, 1)) if cluster_size
             > 1 else None,
             attributes=pdl_launch_attributes(PDLLevel.ON),
         )

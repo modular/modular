@@ -344,7 +344,7 @@ struct HopperMatmulSM90Kernel[
     comptime AccumRegTile = TileTensor[
         Self.accum_type,
         type_of(Self.AccumRegTileLayout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
 

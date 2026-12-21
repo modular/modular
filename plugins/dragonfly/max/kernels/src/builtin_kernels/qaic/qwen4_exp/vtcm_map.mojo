@@ -225,7 +225,9 @@ def vtcm_map_check():
 
 
 @always_inline
-def resident_slot[T: AnyType, slot: Int]() -> Pointer[T, MutUntrackedOrigin]:
+def resident_slot[
+    T: AnyType, slot: Int
+]() -> Pointer[T, MutUnsafeUntrackedOrigin]:
     """The slot at offset `slot` of this core's VTCM (one of the `*_SLOT`
     constants)."""
     vtcm_map_check()
@@ -243,7 +245,7 @@ def resident_slot[T: AnyType, slot: Int]() -> Pointer[T, MutUntrackedOrigin]:
         qshim_get_base_vtcm_addr()
         .unsafe_offset(slot)
         .unsafe_bitcast[T]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     )
 
 

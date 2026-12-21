@@ -41,13 +41,6 @@ comptime _matches_target_arch[
     C.normalize_target_arch(target_arch)
 )
 
-comptime _matches_gpu_name[
-    gpu_name: StaticString,
-    __unused: TargetAcceleratorCollection,
-    Elt: TargetAcceleratorType,
-    idx: Int,
-]: Bool = Elt.gpu_info.name == gpu_name
-
 
 struct _LookupTargetAccelerator[
     filter_pred: __generator_type[
@@ -66,12 +59,6 @@ struct _LookupTargetAccelerator[
                 _,
             ],
             Self.Collections,
-        ]
-    )
-
-    comptime ByGPUName[gpu_name: StaticString] = (
-        _LookupTargetAccelerator[
-            _matches_gpu_name[gpu_name, _, _, _], Self.Collections
         ]
     )
 
@@ -122,29 +109,15 @@ trait TargetAcceleratorType(Defaultable):
 
 
 struct TargetAccelerator[
-    gpu_info_: GPUInfo,
     target_: CompilationTarget,
     # TODO: Should be the same as either GPUInfo.arch_name or GPUInfo.version,
     #       however that field is currently used inconsistently.
     target_accelerator_values_: List[String] = [],
 ](TargetAcceleratorType):
     # TargetAcceleratorType conformance
-    comptime gpu_info = Self.gpu_info_
+    comptime gpu_info = Self.target_.gpu_info()
     comptime mlir_target = Self.target_._mlir_value
     comptime target_accelerator_values = Self.target_accelerator_values_
-
-    # Used when constructing a `TargetAcceleratorCollection` table to add
-    # accepted `--target-accelerator` values to a `TargetAccelerator` instance
-    # that has the default `[]` list.
-    #
-    # We could declare these ahead of time on the target constants (e.g. `B200`)
-    # but that makes it harder to how where the current ambiguities and
-    # conflicts are (e.g. GTX1060 and GTX1060Ti could arguably both match
-    # "sm_61", but only is declared with as matching that `--target-accelerator`
-    # value).
-    comptime _with_cli_values = TargetAccelerator[
-        Self.gpu_info_, Self.target_, _
-    ]
 
     def __init__(out self):
         pass
@@ -170,22 +143,13 @@ struct TargetAccelerator[
         .single_result
     )
 
-    comptime FromGPUName[
-        name: StaticString,
-        Collections: TypeList[Trait=TargetAcceleratorCollection, ...],
-    ] = (
-        _LookupTargetAccelerator[Collections=Collections]
-        .ByGPUName[name]
-        .single_result
-    )
-
     # Forwarded for backwards compatibility. Enables e.g. `B200.sm_count` to
     # work, instead of the more verbose `B200.gpu_info.sm_count`.
     # Other fields could be forwarded, but these are the commonly accessed ones.
     # fmt: off
-    comptime sm_count                         = Self.gpu_info_.sm_count
-    comptime shared_memory_per_multiprocessor = Self.gpu_info_.shared_memory_per_multiprocessor
-    comptime compute                          = Self.gpu_info_.compute
+    comptime sm_count                         = Self.target_.gpu_info().sm_count
+    comptime shared_memory_per_multiprocessor = Self.target_.gpu_info().shared_memory_per_multiprocessor
+    comptime compute                          = Self.target_.gpu_info().compute
     # fmt: on
 
 
@@ -225,6 +189,26 @@ def _supported_archs_line[C: TargetAcceleratorCollection]() -> String:
         string.write(t"{arch_name} ({name})")
 
     return string^
+
+
+trait HasGPUInfo:
+    """A target plugin that carries the `GPUInfo` of the target's devices."""
+
+    comptime gpu_info: GPUInfo
+
+
+struct TargetInfo[info: GPUInfo](HasGPUInfo):
+    """The target plugin that gives a target its `GPUInfo`."""
+
+    comptime gpu_info = Self.info
+
+
+def _no_gpu_info() -> GPUInfo:
+    comptime assert False, "this target has no `GPUInfo`"
+
+
+struct _NoGPUInfo(HasGPUInfo):
+    comptime gpu_info = _no_gpu_info()
 
 
 # ===-----------------------------------------------------------------------===#
@@ -365,7 +349,7 @@ struct GPUInfo(Copyable, Equatable, Movable, RegisterPassable, Writable):
         """
         return self.name == other.name
 
-    def __eq__(self, other: TargetAccelerator[_, _, _]) -> Bool:
+    def __eq__(self, other: TargetAccelerator[_, _]) -> Bool:
         """Compares this GPU information with a target accelerator.
 
         Compares against the accelerator's associated `GPUInfo`, allowing
@@ -381,8 +365,8 @@ struct GPUInfo(Copyable, Equatable, Movable, RegisterPassable, Writable):
         Examples:
 
         ```mojo
-        var device_info = materialize[H100.gpu_info]()
-        print(device_info == H100)  # True
+        var device_info = H100.gpu_info()
+        print(device_info == H100.gpu_info())  # True
         ```
         """
         return self == materialize[other.gpu_info]()

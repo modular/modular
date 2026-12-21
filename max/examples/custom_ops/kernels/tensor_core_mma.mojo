@@ -97,7 +97,7 @@ struct TensorCoreMMA[algorithm: StaticString]:
             comptime if gpu_ctx.target.is_nvidia_gpu() and Self.algorithm == "mma_tile_buffers":
                 raise Error("mma_tile_buffers is AMD-only")
 
-            var b_ptr_to_use: ImmPointer[Float16, ImmUntrackedOrigin]
+            var b_ptr_to_use: ImmPointer[Float16, ImmUnsafeUntrackedOrigin]
 
             # Declared here so the transposed buffer outlives the kernel
             # launches below.
@@ -123,14 +123,14 @@ struct TensorCoreMMA[algorithm: StaticString]:
                 # SAFETY: `b_transposed_buffer` takes this allocation below
                 # and holds it until `run` synchronizes after validation.
                 b_ptr_to_use = b_transposed_ptr.as_imm().unsafe_origin_cast[
-                    ImmUntrackedOrigin
+                    ImmUnsafeUntrackedOrigin
                 ]()
                 b_transposed_buffer = transposed^
             else:
                 # SAFETY: The graph runtime owns `b` and keeps it alive until
                 # the work this op enqueues has finished.
                 b_ptr_to_use = b_tt.unsafe_ptr().unsafe_origin_cast[
-                    ImmUntrackedOrigin
+                    ImmUnsafeUntrackedOrigin
                 ]()
 
             # `mma_tile_buffers` consumes the (transposed) B matrix as a
@@ -552,9 +552,9 @@ def naive_tensor[
     MMA_N: Int,
     MMA_K: Int,
 ](
-    A: ImmTileTensor[input_type, layout_a, ImmUntrackedOrigin],
-    B: ImmTileTensor[input_type, layout_b, ImmUntrackedOrigin],
-    C: MutTileTensor[output_type, layout_c, MutUntrackedOrigin],
+    A: ImmTileTensor[input_type, layout_a, ImmUnsafeUntrackedOrigin],
+    B: ImmTileTensor[input_type, layout_b, ImmUnsafeUntrackedOrigin],
+    C: MutTileTensor[output_type, layout_c, MutUnsafeUntrackedOrigin],
 ):
     """
     Tiled GEMM kernel that performs matrix multiplication C = A * B using
@@ -666,9 +666,9 @@ def basic_shared_mem[
     MMA_N: Int,
     MMA_K: Int,
 ](
-    A: ImmTileTensor[input_type, layout_a, ImmUntrackedOrigin],
-    B: ImmTileTensor[input_type, layout_b, ImmUntrackedOrigin],
-    C: MutTileTensor[output_type, layout_c, MutUntrackedOrigin],
+    A: ImmTileTensor[input_type, layout_a, ImmUnsafeUntrackedOrigin],
+    B: ImmTileTensor[input_type, layout_b, ImmUnsafeUntrackedOrigin],
+    C: MutTileTensor[output_type, layout_c, MutUnsafeUntrackedOrigin],
 ):
     """
     Tiled GEMM kernel that performs matrix multiplication C = A * B using
@@ -804,9 +804,9 @@ def multi_block_tiled[
     MMA_N: Int,
     MMA_K: Int,
 ](
-    A: ImmTileTensor[input_type, layout_a, ImmUntrackedOrigin],
-    B: ImmTileTensor[input_type, layout_b, ImmUntrackedOrigin],
-    C: MutTileTensor[output_type, layout_c, MutUntrackedOrigin],
+    A: ImmTileTensor[input_type, layout_a, ImmUnsafeUntrackedOrigin],
+    B: ImmTileTensor[input_type, layout_b, ImmUnsafeUntrackedOrigin],
+    C: MutTileTensor[output_type, layout_c, MutUnsafeUntrackedOrigin],
 ):
     """
     Tiled GEMM kernel that performs matrix multiplication C = A * B using
@@ -972,9 +972,9 @@ def scheduler_hints[
     MMA_N: Int,
     MMA_K: Int,
 ](
-    A: ImmTileTensor[input_type, layout_a, ImmUntrackedOrigin],
-    B: ImmTileTensor[input_type, layout_b, ImmUntrackedOrigin],
-    C: MutTileTensor[output_type, layout_c, MutUntrackedOrigin],
+    A: ImmTileTensor[input_type, layout_a, ImmUnsafeUntrackedOrigin],
+    B: ImmTileTensor[input_type, layout_b, ImmUnsafeUntrackedOrigin],
+    C: MutTileTensor[output_type, layout_c, MutUnsafeUntrackedOrigin],
 ):
     """
     Tiled GEMM kernel that performs matrix multiplication C = A * B using
@@ -1164,9 +1164,9 @@ def double_buffer[
     MMA_N: Int,
     MMA_K: Int,
 ](
-    A: ImmTileTensor[input_type, layout_a, ImmUntrackedOrigin],
-    B: ImmTileTensor[input_type, layout_b, ImmUntrackedOrigin],
-    C: MutTileTensor[output_type, layout_c, MutUntrackedOrigin],
+    A: ImmTileTensor[input_type, layout_a, ImmUnsafeUntrackedOrigin],
+    B: ImmTileTensor[input_type, layout_b, ImmUnsafeUntrackedOrigin],
+    C: MutTileTensor[output_type, layout_c, MutUnsafeUntrackedOrigin],
 ):
     """
     Tiled GEMM kernel that performs matrix multiplication C = A * B using
@@ -1394,9 +1394,9 @@ def mma_tile_buffers[
     MMA_N: Int,
     MMA_K: Int,
 ](
-    A: ImmTileTensor[input_type, layout_a, ImmUntrackedOrigin],
-    B: ImmTileTensor[input_type, layout_b, ImmUntrackedOrigin],
-    C: MutTileTensor[output_type, layout_c, MutUntrackedOrigin],
+    A: ImmTileTensor[input_type, layout_a, ImmUnsafeUntrackedOrigin],
+    B: ImmTileTensor[input_type, layout_b, ImmUnsafeUntrackedOrigin],
+    C: MutTileTensor[output_type, layout_c, MutUnsafeUntrackedOrigin],
 ):
     """
     AMD-style tiled GEMM kernel with sophisticated scheduling hints.

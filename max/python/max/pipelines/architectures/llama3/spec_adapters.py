@@ -19,11 +19,12 @@ from typing import TYPE_CHECKING, Any
 
 from max.graph import TensorValue
 from max.nn.legacy.layer import Module
+from max.nn.legacy.outputs import ReturnHiddenStates, legacy_modes
 from max.nn.legacy.transformer.transformer import (
     captures_by_device,
     fuse_captured_hidden_states,
 )
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.speculative.block_driver import BlockBatch
 from max.pipelines.speculative.driver import SequentialBatch
 from max.pipelines.speculative.spec_adapters.target_adapter import (
@@ -39,11 +40,12 @@ if TYPE_CHECKING:
 def verify(
     target: Module,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> VerifyFn:
     """Returns the verify of a single-device target called as Llama 3 is."""
     del target_config, draft_config
+    _, hidden_states = legacy_modes(LogitRows.VERIFY, (tap,))
     return partial(_verify, target, hidden_states)
 
 

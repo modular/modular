@@ -848,6 +848,33 @@ def wide_chunk_scales(
 
 
 @inline(.always)
+def mx_block_scales_f32[
+    grid_exponent: Int
+](scale_bytes: SIMD[.uint8, HVX_VECTOR_SIZE]) -> StaticTuple[
+    SIMD[.float32, 64], NUM_SWIZZLED_SCALE_HVX_VECS_PER_CHUNK
+]:
+    """Block scales `2 ** (byte - 127 + grid_exponent)` of one chunk as fp32,
+    one `[row 0..31, row 0..31]` vector per K group, in the multiply-accumulate
+    result pair's lane order; exact for bytes whose sum is in `[1, 254]`."""
+    var field = scale_bytes + SIMD[.uint8, HVX_VECTOR_SIZE](grid_exponent)
+    var bits = bitcast[.float32, HVX_VECTOR_SIZE](field.cast[.uint32]() << 23)
+    comptime W = HVX_VECTOR_SIZE // 4
+    var s0 = bits.slice[W, offset=0 * W]()
+    var s1 = bits.slice[W, offset=1 * W]()
+    var s2 = bits.slice[W, offset=2 * W]()
+    var s3 = bits.slice[W, offset=3 * W]()
+    # `join` returns a symbolic `W + W` width; rebind pins it to 64.
+    return StaticTuple[
+        SIMD[.float32, 64], NUM_SWIZZLED_SCALE_HVX_VECS_PER_CHUNK
+    ](
+        rebind[SIMD[.float32, 64]](s0.join(s0)),
+        rebind[SIMD[.float32, 64]](s1.join(s1)),
+        rebind[SIMD[.float32, 64]](s2.join(s2)),
+        rebind[SIMD[.float32, 64]](s3.join(s3)),
+    )
+
+
+@inline(.always)
 def decompress_chunk[
     partial_chunk: Bool = False,
     num_elems: Int = MXFP6_NUM_ELEMENTS_PER_CHUNK,

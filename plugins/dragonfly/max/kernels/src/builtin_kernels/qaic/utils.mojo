@@ -17,6 +17,7 @@ from qaic_max.dma import DMAOps
 from qaic_max.qshim import qshim_udma_wait
 
 from qaic_max._qaic_target_info import default_qaic_gpu_info
+from qaic_max.backend import _is_qaic
 from qaic_max.target import (
     npu_core_idx,
     npu_thread_idx,
@@ -222,6 +223,33 @@ def fmac_sf_hf[
     ](acc_i, a_i, b_i)
 
     return bitcast[.float32, width](res_i)
+
+
+@inline(.always)
+def interleave_pair[
+    elem_bytes: Int
+](a: SIMD[.int32, 32], b: SIMD[.int32, 32]) -> SIMD[.int32, 64]:
+    """Interleaves `a` and `b` element by element (`a0, b0, a1, b1, ...`) with
+    one `vshuff` over `elem_bytes`-byte elements (1, 2 or 4), into a vector
+    pair: the first half of the interleave in the low vector."""
+    comptime assert elem_bytes == 1 or elem_bytes == 2 or elem_bytes == 4
+    comptime if _is_qaic():
+        return llvm_intrinsic[
+            "llvm.hexagon.V6.vshuffvdd.128B",
+            SIMD[.int32, 64],
+            has_side_effect=False,
+        ](b, a, Int32(-elem_bytes))
+    else:
+        comptime if elem_bytes == 4:
+            return a.interleave(b)
+        elif elem_bytes == 2:
+            return bitcast[.int32, 64](
+                bitcast[.uint16, 64](a).interleave(bitcast[.uint16, 64](b))
+            )
+        else:
+            return bitcast[.int32, 64](
+                bitcast[.uint8, 128](a).interleave(bitcast[.uint8, 128](b))
+            )
 
 
 @inline(.always)

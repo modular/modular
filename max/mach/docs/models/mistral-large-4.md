@@ -274,8 +274,8 @@ enqueue. Capturing the decode graph removes that.
 
 The warmup captures one graph per batch size 1..`--max-batch-size`, 64 graphs
 at this envelope, because the sparse MLA decode kernel sizes its own split from
-the top-k mask: every MLA dispatch record holds a constant `num_partitions`
-(`PartitionPolicy::SelfSized`), so the graph key varies only on the row count.
+the top-k mask: the kernels resolve a constant `num_partitions` for every
+MLA dispatch record, so the graph key varies only on the row count.
 Captured graphs added about 30 GiB per GPU at the 64-graph ladder, which the
 KV pool sizing does not see: do not raise `--device-memory-utilization` with
 capture on.

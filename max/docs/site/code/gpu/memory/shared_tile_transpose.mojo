@@ -39,8 +39,12 @@ comptime matrix_layout = row_major[SIZE, SIZE]()
 
 
 def naive_transpose(
-    input: ImmTileTensor[dtype, type_of(matrix_layout), ImmUntrackedOrigin],
-    output: MutTileTensor[dtype, type_of(matrix_layout), MutUntrackedOrigin],
+    input: ImmTileTensor[
+        dtype, type_of(matrix_layout), ImmUnsafeUntrackedOrigin
+    ],
+    output: MutTileTensor[
+        dtype, type_of(matrix_layout), MutUnsafeUntrackedOrigin
+    ],
 ):
     comptime assert input.flat_rank == 2 and output.flat_rank == 2
     var col = block_idx.x * TILE + thread_idx.x
@@ -52,8 +56,12 @@ def naive_transpose(
 
 
 def staged_transpose(
-    input: ImmTileTensor[dtype, type_of(matrix_layout), ImmUntrackedOrigin],
-    output: MutTileTensor[dtype, type_of(matrix_layout), MutUntrackedOrigin],
+    input: ImmTileTensor[
+        dtype, type_of(matrix_layout), ImmUnsafeUntrackedOrigin
+    ],
+    output: MutTileTensor[
+        dtype, type_of(matrix_layout), MutUnsafeUntrackedOrigin
+    ],
 ):
     comptime assert input.flat_rank == 2 and output.flat_rank == 2
     # One extra element per row shifts each row of the tile by one bank, which

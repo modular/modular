@@ -48,10 +48,7 @@ use engine_core::{
     pipeline_artifact::CaptureConfig,
     ready_batch::{DraftScoreRows, LookupTable},
 };
-use engine_kv::{
-    BatchCharacteristics, KvNode, KvTree, MultiAttnKey,
-    kv_tree::{DRAFT_SUBTREE, TARGET_SUBTREE},
-};
+use engine_kv::{BatchCharacteristics, KvTree, MultiAttnKey};
 use engine_rt::{
     capture_target::{CaptureTarget, DecodeReplay},
     dp_spec::pad_scratch_id,
@@ -405,20 +402,12 @@ impl CaptureRunner {
     /// The key `shape` resolves to.
     pub(crate) fn key(&self, shape: CaptureShape) -> CaptureKey {
         let chars = self.record_characteristics(shape);
-        let mut verify = self.tree.resolve_attn_key(chars);
+        let verify = self.tree.resolve_attn_key(chars);
         let draft = self.draft_q.map(|q| {
-            let mut draft = self.tree.resolve_attn_key(BatchCharacteristics {
+            self.tree.resolve_attn_key(BatchCharacteristics {
                 max_prompt_length: q,
                 ..chars
-            });
-            // A separate draft cache: each forward keys only its own leaves' split.
-            if let KvNode::Multi(children) = self.tree.root()
-                && children.contains_key(DRAFT_SUBTREE)
-            {
-                zero_d64_splits(&mut verify, DRAFT_SUBTREE);
-                zero_d64_splits(&mut draft, TARGET_SUBTREE);
-            }
-            draft
+            })
         });
         CaptureKey {
             rows: shape.rows,
@@ -596,13 +585,10 @@ impl CaptureRunner {
     /// The records sit beside the batch, so aligning leaves the scheduler's
     /// steps, which step reuse shares, as they are. `None` leaves the batch
     /// for an eager forward.
-    /// A step that needs pad rows is left alone unless `pad` allows them (a
-    /// chained step's outputs are read by row).
     pub(crate) fn prepare(
         &self,
         batch: &ReadyBatch,
         kv: &UnifiedKv,
-        pad: bool,
     ) -> Option<(Prepared, ShapeRecords)> {
         let shape = self.align(batch)?;
         let key = self.records.get(&shape)?;
@@ -610,11 +596,7 @@ impl CaptureRunner {
             return None;
         }
         let records = self.shape_records(shape);
-        let uneven = batch.batch_size() != shape.rows * self.replicas;
-        if uneven && !pad {
-            return None;
-        }
-        if uneven {
+        if batch.batch_size() != shape.rows * self.replicas {
             let (padded, real) = pad_replicas(batch, kv, shape.rows);
             let padded = Prepared::Padded {
                 batch: Box::new(padded),
@@ -738,15 +720,6 @@ pub(crate) trait ShapeTarget: CaptureTarget {
         _output: &mut TensorMapHandle,
         _batch: &ReadyBatch,
     ) {
-    }
-}
-
-/// Zeroes the depth-64 split of `key`'s leaves under the `subtree` child.
-fn zero_d64_splits(key: &mut MultiAttnKey, subtree: &str) {
-    for (path, leaf_key) in &mut key.0 {
-        if path.split('.').next() == Some(subtree) {
-            leaf_key.d64_split = 0;
-        }
     }
 }
 
@@ -1022,7 +995,7 @@ mod tests {
     use std::collections::HashSet;
 
     use engine_core::{
-        DispatchMetadataField, Dtype,
+        DispatchMetadataField,
         kv_manager::DispatchFields,
         pipeline_artifact::{
             KVCache, KVCacheLayout, KVPoolGroup, KVPoolLeaf, PipelineArtifact, RecurrentStateCache,
@@ -1085,7 +1058,7 @@ mod tests {
         let batch = unified_warmup::null_probe(&kv, &[2, 2], 100, width, true);
         let held: Vec<Arc<_>> = batch.kv_steps.iter().map(Arc::clone).collect();
         let own = held[0].max_lengths;
-        let Some((Prepared::InPlace, records)) = runner.prepare(&batch, &kv, false) else {
+        let Some((Prepared::InPlace, records)) = runner.prepare(&batch, &kv) else {
             panic!("an even step replays in place");
         };
         for (step, held) in batch.kv_steps.iter().zip(&held) {
@@ -1647,17 +1620,13 @@ mod tests {
             7,
             |rt, batch| {
                 let original = batch.clone();
-                assert!(
-                    runner.prepare(batch, &kv, false).is_none(),
-                    "an uneven step needs pad rows"
-                );
                 let Some((
                     Prepared::Padded {
                         batch: padded,
                         real,
                     },
                     _,
-                )) = runner.prepare(batch, &kv, true)
+                )) = runner.prepare(batch, &kv)
                 else {
                     panic!("an uneven step pads");
                 };
@@ -1847,18 +1816,13 @@ mod tests {
                     image_row_bytes: None,
                     draft_query_len: width,
                 };
-                let cache = UnifiedKvCache::from_layout(&layout, &bounds, 256 << 20, 148)
+                let cache = UnifiedKvCache::from_layout(&layout, &bounds, 256 << 20)
                     .unwrap_or_else(|e| panic!("{what}: {e}"));
                 let mut rt = FakeBridge::new();
                 cache.allocate(&mut rt).expect("arena");
                 let kv = UnifiedKv::new(cache);
-                let tree = KvTree::new(
-                    &layout,
-                    kv.cache().attention().expect("attention"),
-                    kv.cache().sm_count(),
-                    false,
-                )
-                .unwrap_or_else(|e| panic!("{what}: {e}"));
+                let tree = KvTree::new(&layout, kv.cache().attention().expect("attention"))
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
                 let draft_q = (width > 0).then_some(width);
                 let mut runner = CaptureRunner::new(tree, dp, 4, vec![width], draft_q, 2047);
                 let plan = runner.decode_plan();
@@ -1871,7 +1835,7 @@ mod tests {
 
                 let even = vec![2; dp];
                 let batch = unified_warmup::null_probe(&kv, &even, 100, width, width > 0);
-                let prepared = runner.prepare(&batch, &kv, true);
+                let prepared = runner.prepare(&batch, &kv);
                 assert!(matches!(prepared, Some((Prepared::InPlace, _))), "{what}");
                 assert!(
                     runner.replay(&mut rt, &mut target, &batch).is_some(),
@@ -1889,7 +1853,7 @@ mod tests {
                             real,
                         },
                         _,
-                    )) = runner.prepare(&batch, &kv, true)
+                    )) = runner.prepare(&batch, &kv)
                     else {
                         panic!("{what}: an uneven step pads");
                     };
@@ -1914,207 +1878,6 @@ mod tests {
                     );
                 }
             }
-        }
-    }
-
-    #[test]
-    fn zeroing_a_subtree_reads_each_entry_path() {
-        let mut key = MultiAttnKey(
-            ["draft", "target.full", "target.sliding"]
-                .into_iter()
-                .map(|path| {
-                    let leaf_key = engine_kv::AttnKey {
-                        d64_split: 3,
-                        ..engine_kv::AttnKey::default()
-                    };
-                    (Arc::from(path), leaf_key)
-                })
-                .collect(),
-        );
-        zero_d64_splits(&mut key, TARGET_SUBTREE);
-        let splits: Vec<u32> = key
-            .0
-            .iter()
-            .map(|(_, leaf_key)| leaf_key.d64_split)
-            .collect();
-        assert_eq!(splits, [3, 0, 0]);
-    }
-
-    #[test]
-    fn replay_uses_the_verify_and_draft_splits_at_the_staged_bound() {
-        let mut target = test_support::d64_mha("target", 4, 2, Dtype::Bfloat16);
-        target.num_draft_tokens = 7;
-        let mut draft = test_support::d64_mha("draft", 4, 2, Dtype::Bfloat16);
-        draft.num_draft_tokens = 7;
-        draft.speculative_method = Some("block_draft".into());
-        draft.attention_mask_window = Some(2048);
-        let layout = KVCacheLayout {
-            page_size: 128,
-            caches: vec![KVCache::Mha(target), KVCache::Mha(draft)],
-        };
-        let bounds = LayoutBounds {
-            n_devices: 4,
-            data_parallel_degree: 2,
-            max_seq_len: 1024,
-            max_batch_size: 4,
-            prefix_caching: false,
-            image_row_bytes: None,
-            draft_query_len: 7,
-        };
-        let cache = UnifiedKvCache::from_layout(&layout, &bounds, 64 << 20, 148).expect("cache");
-        let mut rt = FakeBridge::new();
-        cache.allocate(&mut rt).expect("arena");
-        let tree =
-            KvTree::new(&layout, cache.attention().expect("geometry"), 148, true).expect("tree");
-        let kv = UnifiedKv::new(cache);
-        let mut runner = CaptureRunner::new(tree, 2, 2, vec![0, 7], Some(7), 768);
-        let plan: Vec<_> = runner
-            .decode_plan()
-            .into_iter()
-            .filter(|shape| [512, 768].contains(&shape.cache_bound))
-            .collect();
-        let mut recorder = Recorder::default();
-        runner.warmup(&mut rt, &mut recorder, &kv, &plan);
-        for (width, bound, counts, target_code, draft_code) in [
-            (0, 512, [1, 1], 2, 2),
-            (0, 768, [1, 1], 3, 1),
-            (7, 512, [1, 1], 2, 2),
-            (7, 768, [1, 1], 1, 1),
-            (7, 768, [1, 2], 1, 1),
-        ] {
-            let q = width + 1;
-            let batch = unified_warmup::null_probe(&kv, &counts, bound - q - 7 - 1, width, true);
-            let shape = runner.align(&batch).expect("registered shape");
-            assert_eq!(
-                (shape.cache_bound, shape.q, shape.rows),
-                (bound, q, counts[1])
-            );
-            let key = runner.key(shape);
-            let draft_key = key.draft.as_ref().expect("draft width");
-            let verify = leaf(&key.verify, "target");
-            let draft = leaf(draft_key, "draft");
-            assert_eq!(
-                (verify.d64_split, draft.d64_split),
-                (target_code, draft_code)
-            );
-            assert_eq!(
-                (
-                    leaf(&key.verify, "draft").d64_split,
-                    leaf(draft_key, "target").d64_split
-                ),
-                (0, 0)
-            );
-            assert_eq!((verify.num_partitions, draft.num_partitions), (1, 1));
-            assert_eq!(draft.max_prompt_length, 7);
-            let id = runner.entries[&key].id;
-            let (prepared, records) = runner.prepare(&batch, &kv, true).expect("prepare");
-            assert_eq!(recorder.records[&id], records);
-            assert_eq!(records.max_lengths.map(|n| n as usize), [q, bound]);
-            let ordinary = &records.dispatch[1];
-            assert_eq!(ordinary[1], i64::from(records.max_lengths[0]));
-            assert_eq!(ordinary[3], i64::from(records.max_lengths[1]));
-            let replay = match &prepared {
-                Prepared::InPlace => &batch,
-                Prepared::Padded { batch, .. } => batch.as_ref(),
-            };
-            assert_eq!(runner.replay(&mut rt, &mut recorder, replay), Some(id));
-            assert_eq!(recorder.captured.last(), Some(&(1, id)));
-        }
-    }
-
-    /// Without a separate draft cache both forwards read the target leaves,
-    /// so each key keeps the split its own width resolves.
-    #[test]
-    fn a_shared_target_cache_keys_both_widths_splits() {
-        let mut target = test_support::d64_mha("target", 4, 2, Dtype::Bfloat16);
-        target.num_draft_tokens = 7;
-        let layout = KVCacheLayout {
-            page_size: 128,
-            caches: vec![KVCache::Mha(target)],
-        };
-        let bounds = LayoutBounds {
-            n_devices: 4,
-            data_parallel_degree: 2,
-            max_seq_len: 1024,
-            max_batch_size: 4,
-            prefix_caching: false,
-            image_row_bytes: None,
-            draft_query_len: 7,
-        };
-        let cache = UnifiedKvCache::from_layout(&layout, &bounds, 64 << 20, 148).expect("cache");
-        let mut rt = FakeBridge::new();
-        cache.allocate(&mut rt).expect("arena");
-        let tree =
-            KvTree::new(&layout, cache.attention().expect("geometry"), 148, true).expect("tree");
-        let runner = CaptureRunner::new(tree, 2, 2, vec![0, 7], Some(7), 768);
-        for (bound, verify_code, draft_code) in [(512, 2, 2), (768, 3, 1)] {
-            let key = runner.key(CaptureShape {
-                rows: 1,
-                q: 1,
-                cache_bound: bound,
-            });
-            assert_eq!(leaf(&key.verify, "target").d64_split, verify_code);
-            let draft_key = key.draft.as_ref().expect("draft width");
-            assert_eq!(leaf(draft_key, "target").d64_split, draft_code);
-        }
-    }
-
-    fn leaf<'a>(key: &'a MultiAttnKey, path: &str) -> &'a engine_kv::AttnKey {
-        &key.0
-            .iter()
-            .find(|(p, _)| p.as_ref() == path)
-            .expect(path)
-            .1
-    }
-
-    #[test]
-    fn capture_ids_follow_the_width_used_by_each_subtree() {
-        let spec: engine_core::pipeline_artifact::EngineSpeculativeConfig =
-            serde_json::from_str(include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../../../max/tests/tests/pipelines/testdata/partial_block_speculative.json"
-            )))
-            .expect("exported speculative section");
-        let mut artifact = artifact(1, 25, 65_536);
-        let mut caches = Vec::new();
-        for (name, mask) in [
-            ("target.full", None),
-            ("target.sliding", Some(2048)),
-            ("draft", Some(2048)),
-        ] {
-            let mut leaf = test_support::d64_mha(name, 16, 8, Dtype::Bfloat16);
-            leaf.attention_mask_window = mask;
-            leaf.num_draft_tokens = spec.num_speculative_tokens;
-            caches.push(KVCache::Mha(leaf));
-        }
-        artifact.kv_cache.caches = caches;
-        artifact.engine_config.speculative = Some(spec.clone());
-        let mut rt = FakeBridge::new();
-        let kv = cache(&artifact, &mut rt);
-        let tree = KvTree::new(
-            &artifact.kv_cache,
-            kv.cache().attention().expect("geometry"),
-            148,
-            true,
-        )
-        .expect("tree");
-        let mut runner = CaptureRunner::new(
-            tree,
-            1,
-            25,
-            spec.verify_widths.clone(),
-            Some(spec.draft_query_len),
-            65_536,
-        );
-        for (rows, bounds, distinct) in [(1, [65_536, 65_280], true), (25, [768, 512], false)] {
-            let shapes = bounds.map(|cache_bound| CaptureShape {
-                rows,
-                q: spec.verify_widths[0] + 1,
-                cache_bound,
-            });
-            runner.warmup(&mut rt, &mut Recorder::default(), &kv, &shapes);
-            let [a, b] = shapes.map(|shape| runner.entries[&runner.key(shape)].id);
-            assert_eq!(a != b, distinct, "rows {rows}, capture IDs {a} and {b}");
         }
     }
 
@@ -2173,9 +1936,8 @@ mod tests {
                 image_row_bytes: None,
                 draft_query_len: 7,
             };
-            let mut cache =
-                UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 256 << 20, 148)
-                    .expect("layout");
+            let mut cache = UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 256 << 20)
+                .expect("layout");
             if resolve {
                 cache
                     .set_attn_dispatch_resolver(Arc::new(PastThreeThousand))
@@ -2230,8 +1992,8 @@ mod tests {
             image_row_bytes: None,
             draft_query_len: 7,
         };
-        let mut cache = UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 256 << 20, 148)
-            .expect("layout");
+        let mut cache =
+            UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 256 << 20).expect("layout");
         cache
             .set_attn_dispatch_resolver(Arc::new(PastThreeThousand))
             .expect("the record resolves");

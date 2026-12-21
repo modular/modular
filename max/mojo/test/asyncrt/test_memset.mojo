@@ -78,6 +78,7 @@ def test_memset() raises:
     _run_memset[.uint8](ctx, 64, 12)
     _run_memset[.uint8](ctx, one_mb, 13)
     _run_memset_cascade[.uint8](ctx, one_mb, 14)
+    _run_memset_cascade[.bool](ctx, 64, True)
 
     _run_memset[.float16](ctx, 64, 1.75)
     _run_memset_cascade[.float16](ctx, 64, 2.5)

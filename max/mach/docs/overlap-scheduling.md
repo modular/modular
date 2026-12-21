@@ -349,9 +349,10 @@ with overlap off.
     the token offsets and the replica bounds. A mismatched feed, one that takes
     a media item's position ids (computed from host lengths a step behind), or
     one whose token, draft and cache-length inputs are not staged where the feed
-    writes them, or whose accepted counts, next tokens and drafts are not int64
-    on device 0 (drafts one row per request) refuses the boot under overlap,
-    defaulted or named, with the reason; `--no-overlap` serves it synchronously.
+    writes them, or whose accepted counts are not int64, or next tokens and
+    drafts not int32, on device 0 (drafts one row per request) refuses the boot
+    under overlap, defaulted or named, with the reason; `--no-overlap` serves it
+    synchronously.
   - **Per-cache inputs.** The feed knows nothing about attention kinds, as
     MAX Serve's `RealizeFutureTokenProcessor` does not: it corrects every KV
     group's `cache_lengths` on the device alike, and every other per-cache
@@ -379,8 +380,8 @@ with overlap off.
     batch without bounds for every replica fails its launch. The boot also
     requires the replicas to split the devices evenly and the decoder to take
     `data_parallel_splits`, which orders a batch's rows by replica; otherwise
-    overlap refuses the boot. The data-parallel build alone widens int32
-    drafts.
+    overlap refuses the boot. The feed widens the graph's int32 next tokens and
+    drafts into the int64 inputs.
   - Every step rides the chain. A verify step the feed cannot serve (a
     mixed step on an engine that schedules none, a batch without replica
     bounds, or images) is a launch error
@@ -439,16 +440,14 @@ queued when the loop exits gets no answer, and the RPC returns `UNAVAILABLE`.
 
 ## Label scoring
 
-A step with a `score_labels` row ([label scoring](serving.md#label-scoring))
-reads its logits before its sampler. The sampler MEF runs on the same stream and
-can edit the logits in place (penalties, the sampleable-vocabulary bitmask),
-and the scorer reads them as the model produced them. So the launch copies the
-logits into a page-locked pad on the stream behind the forward, then
-dispatches the sampler behind the copy (`LabelReadback`); the retire scores
-the rows once the step's event has fired. No launch waits for the forward.
-Where the backend grants no pad, the launch scores with a blocking copy
-before it dispatches the sampler. A batch with no scoring
-row pays one O(rows) scan.
+A label-scoring artifact's step ([label scoring](serving.md#label-scoring))
+rides the chain as a sampled step does, with its scorer in the sampler's
+place. The launch dispatches the scorer over the forward's logits and copies
+its `[rows, labels]` float32 scores into a page-locked pad behind it, and the
+retire publishes each scoring row's scores once the step's event has fired.
+The step samples no token, and no row continues from it, so no feed reads it.
+Warmup pre-sizes two pads for a full batch of 64-candidate rows; where the
+backend grants no pad, the retire reads the scores with a blocking copy.
 
 ## Error paths
 

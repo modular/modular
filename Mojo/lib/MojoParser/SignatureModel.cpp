@@ -1125,8 +1125,6 @@ std::string getFunctionDeclarationSnippet(
   std::string snippet;
   llvm::raw_string_ostream os(snippet);
   FnTypeGeneratorType functionType = decl.getSignature();
-  if (functionType.isAsync())
-    os << "__async ";
   unsigned returnOffset = 0;
   std::string signature = getFunctionSignature(decl, parameterOffsets,
                                                argumentOffsets, &returnOffset);

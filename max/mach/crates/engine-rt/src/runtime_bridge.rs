@@ -78,10 +78,6 @@ unsafe fn async_exec_free_thunk(ptr: *mut c_void) {
     unsafe { m_ext_async_exec_free(ptr.cast::<MExtAsyncExec>()) };
 }
 
-/// Fallback used when the device reports no multiprocessor count. It is an
-/// H100 figure: it stands in for a failed query, not for a vendor.
-const DEFAULT_GPU_SM_COUNT: usize = 132;
-
 // Keep these offsets synchronized with `max.nn.legacy.comm.allreduce.Signals`;
 // a mismatch silently corrupts Lamport state.
 const LAMPORT_REGION_OFFSET: usize = 8 * 3 * 1024 * 8 * 4 + 16;
@@ -321,9 +317,6 @@ struct Devices {
     /// on. Kept next to the handles so MEF device-ref validation
     /// (`load_mef`) can compare against what the context actually carries.
     ordinals: Vec<usize>,
-    /// SM count of the primary device (`gpus[0]`); TP assumes homogeneous
-    /// accelerators.
-    sm_count: usize,
     /// The runtime computes on the host: `gpus` holds one handle to the CPU
     /// device and `ordinals` is empty.
     host: bool,
@@ -344,7 +337,6 @@ impl Default for Devices {
             gpus: vec![DeviceHandle::default()],
             cpu: DeviceHandle::default(),
             ordinals: Vec::new(),
-            sm_count: DEFAULT_GPU_SM_COUNT,
             host: false,
         }
     }
@@ -593,9 +585,8 @@ impl RuntimeBridge {
         }
     }
 
-    /// Default-constructed bridge: every handle is null and
-    /// `gpu_sm_count` falls back to the H100 SM count.
-    /// [`open`](Self::open) replaces both.
+    /// Default-constructed bridge: every handle is null.
+    /// [`open`](Self::open) replaces them.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -674,7 +665,6 @@ impl RuntimeBridge {
                     gpus: vec![compute],
                     cpu,
                     ordinals: Vec::new(),
-                    sm_count: DEFAULT_GPU_SM_COUNT,
                     host: true,
                 },
             },
@@ -725,7 +715,6 @@ impl RuntimeBridge {
         let no_peer_access = gpus.len() > 1
             && !configure_peer_access(ordinals, &driver)
                 .map_err(|err| format!("GPUs {ordinals:?}: {err}"))?;
-        let sm_count = query_multiprocessor_count(&driver);
         self.inner = Loaded {
             runtime: Runtime {
                 device_resident_bytes: None,
@@ -738,7 +727,6 @@ impl RuntimeBridge {
                     gpus,
                     cpu,
                     ordinals: ordinals.to_vec(),
-                    sm_count,
                     host: false,
                 },
             },
@@ -1975,13 +1963,6 @@ impl engine_core::traits::RuntimeBridge for RuntimeBridge {
         compiled_tensor_decls(compiled, model_name, side)
     }
 
-    /// Return the cached multiprocessor count -- SMs on NVIDIA, CUs on AMD --
-    /// queried during [`open`](Self::open). Falls back to
-    /// [`DEFAULT_GPU_SM_COUNT`] when the backend doesn't report the attribute.
-    fn gpu_sm_count(&self) -> usize {
-        self.inner.runtime.devices.sm_count
-    }
-
     #[allow(clippy::cast_possible_truncation)]
     fn free_gpu_memory_bytes_on(&self, index: usize) -> usize {
         let runtime = &self.inner.runtime;
@@ -2606,31 +2587,6 @@ fn check_status(status: &StatusHandle, message: &str) {
     report_status_and_exit(status, message);
 }
 
-/// The primary device's multiprocessor count -- SMs on NVIDIA, CUs on AMD --
-/// from the driver's `MULTIPROCESSOR_COUNT` attribute. Falls back to
-/// [`DEFAULT_GPU_SM_COUNT`] when the driver reports nothing.
-///
-/// This is the split-K fan-out's only input from the hardware
-/// (`engine_kv::dispatch`), so a wrong answer is silent: the model serves and
-/// partitions badly.
-fn query_multiprocessor_count(driver: &DriverDevices) -> usize {
-    let count = driver
-        .device(0)
-        .multiprocessor_count()
-        .unwrap_or_else(|err| {
-            warn!(%err, "no multiprocessor count");
-            0
-        });
-    multiprocessor_count_or_default(count)
-}
-
-fn multiprocessor_count_or_default(count: i64) -> usize {
-    usize::try_from(count)
-        .ok()
-        .filter(|&count| count > 0)
-        .unwrap_or(DEFAULT_GPU_SM_COUNT)
-}
-
 /// Runs `wait` when `source` is a host device, whose copy may still be queued.
 fn wait_for_host_source(
     source: *mut M_Device,
@@ -2979,7 +2935,7 @@ mod tests {
     }
 
     #[test]
-    fn new_yields_null_handles_and_default_sm_count() {
+    fn new_yields_null_handles() {
         let rt = RuntimeBridge::new();
         let runtime = &rt.inner.runtime;
         assert!(runtime.devices.cpu.is_null());
@@ -2989,7 +2945,6 @@ mod tests {
         assert!(runtime.devices.gpu_at(0).is_null());
         assert!(runtime.ctx.is_null());
         assert!(runtime.status.is_null());
-        assert_eq!(runtime.devices.sm_count, DEFAULT_GPU_SM_COUNT);
     }
 
     #[test]
@@ -3005,16 +2960,6 @@ mod tests {
     #[test]
     fn drop_on_default_bridge_does_not_panic() {
         let _rt = RuntimeBridge::default();
-    }
-
-    #[test]
-    fn multiprocessor_count_falls_back_on_an_unreported_count() {
-        // The count must degrade to the fallback rather than to zero, which
-        // would make every split-K fan-out a division by the device's SM
-        // count fail.
-        assert_eq!(multiprocessor_count_or_default(0), DEFAULT_GPU_SM_COUNT);
-        assert_eq!(multiprocessor_count_or_default(-1), DEFAULT_GPU_SM_COUNT);
-        assert_eq!(multiprocessor_count_or_default(256), 256);
     }
 
     #[test]
@@ -3173,7 +3118,6 @@ mod tests {
     #[ignore = "requires a CUDA device; run manually"]
     fn open_smoke() {
         let rt = RuntimeBridge::open(&[0]).expect("GPU 0 opens");
-        assert!(rt.gpu_sm_count() > 0);
         assert!(rt.free_gpu_memory_bytes_on(0) > 0);
         // Every accelerator exposes a nonzero compute stream here; 0 would mean
         // a CPU/virtual device, which this GPU path never hits.

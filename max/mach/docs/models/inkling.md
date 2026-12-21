@@ -29,6 +29,11 @@ Layer 2's experts are BF16, the rest NVFP4.
   and V rings split by channel; the residual rings stay full width.
 - **Prefix caching.** The eight rings are the whole recurrence, so a prefix hit
   restores them with the KV pages, with and without MTP.
+- **In-forward checkpoints.** Every leaf is `written` at `G = 1`, `C = 2`,
+  with and without MTP. `short_conv_ring` and the fused prologue copy a row's
+  ring as of each requested token into its checkpoint page in the same
+  launch, so the engine never cuts a prompt's last forward at a page boundary
+  ([in-forward checkpoints](../recurrent-state.md#in-forward-checkpoints)).
 - **Positions.** The graph computes each token's position from its row's
   cached length and its index within the row. There is no host position
   input.

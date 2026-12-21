@@ -72,7 +72,7 @@ from .softmax.only_softmax import Softmax3Pass, get_unroll_factor
 from .softmax.reduce import reduce, reduce_add, reduce_max
 from .topk import _core_row_range, _topk_row
 from .utils import DRAGONFLY_NUM_CORES, fmac_sf_hf, global_barrier
-from qaic_max.dma import DMAOps
+from qaic_max.dma import DMAOps, DMAPointer
 
 # Rows the in-kernel router GEMV serves. Bound to the fp16 batched-GEMV band
 # `mo.matmul` routes small M through: up to it the unfused graph's router is
@@ -391,7 +391,7 @@ def _route_phase_gemv[
 ](
     scores: Pointer[Float16, MutUnsafeAnyOrigin],
     router_in: Pointer[Float16, MutUnsafeAnyOrigin],
-    router_w: Pointer[Float16, MutUnsafeAnyOrigin],
+    router_w: DMAPointer[Float16, _],
     num_rows: Int,
     K: Int,
     E: Int,
@@ -564,7 +564,7 @@ def _copy_row(
 
 @always_inline
 def _front_weights(
-    router_w: Pointer[Float16, MutUnsafeAnyOrigin],
+    router_w: DMAPointer[Float16, _],
     length: Int,
     E: Int,
     num_cores: Int,
@@ -609,11 +609,7 @@ def _front_weights(
 @inline(.always)
 def route_front_issue_weights[
     num_cores: Int
-](
-    router_w: Pointer[Float16, MutUnsafeAnyOrigin],
-    length: Int,
-    E: Int,
-) -> UInt32:
+](router_w: DMAPointer[Float16, _], length: Int, E: Int,) -> UInt32:
     """Issues this thread's router weight rows for the one-row front ahead
     of the front, to pass to it as `early_w`; `INVALID_UDMA_HANDLE` off the
     HVX threads. The rows need nothing the front computes, so they can
@@ -661,7 +657,7 @@ def _route_phase_front_one_row[
     gamma_ffn: Pointer[Float16, MutUnsafeAnyOrigin],
     gamma_exp: Pointer[Float16, MutUnsafeAnyOrigin],
     router_scale: Pointer[Float16, MutUnsafeAnyOrigin],
-    router_w: Pointer[Float16, MutUnsafeAnyOrigin],
+    router_w: DMAPointer[Float16, _],
     root: Float16,
     length: Int,
     E: Int,

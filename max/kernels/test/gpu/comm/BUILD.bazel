@@ -130,6 +130,11 @@ _TARGET_COMPATIBLE_WITH = {
 # causing CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES on NVIDIA GPUs.
 DISABLE_ASSERTIONS_TESTS = []
 
+# They capture device graphs, which the HAL DeviceContext cannot yet (DRIV-309).
+_REQUIRES_DEVICE_GRAPHS = [
+    "test_allreduce_device_graph.mojo",
+]
+
 # Standalone multi-GPU test: allreduce + RMSNorm + FP8 quantization.
 # Needs multi-GPU constraints, disabled assertions, special env vars,
 # 4GB GPU memory, and extra deps that the standard comm glob doesn't provide.
@@ -169,7 +174,10 @@ mojo_test(
     exec_properties = {
         "test.resources:gpu-memory": "3",
     },
-    tags = ["gpu"],
+    tags = [
+        "gpu",
+        "requires-device-graphs",
+    ],
     target_compatible_with = [
         "//:has_gpu",
         "//:has_multi_gpu",
@@ -194,7 +202,10 @@ mojo_test(
     exec_properties = {
         "test.resources:gpu-memory": "3",
     },
-    tags = ["gpu"],
+    tags = [
+        "gpu",
+        "requires-device-graphs",
+    ],
     target_compatible_with = [
         "//:has_gpu",
         "//:has_multi_gpu",
@@ -220,7 +231,9 @@ mojo_test(
             "test.resources:gpu-memory": _GPU_MEMORY.get(src, "3"),
         },
         main = src,
-        tags = ["gpu"],
+        tags = ["gpu"] + (
+            ["requires-device-graphs"] if src in _REQUIRES_DEVICE_GRAPHS else []
+        ),
         target_compatible_with = _TARGET_COMPATIBLE_WITH.get(
             src,
             [
@@ -378,7 +391,7 @@ mojo_test(
 mojo_test(
     name = "test_lamport_arrive_codegen.mojo.test",
     srcs = ["test_lamport_arrive_codegen.mojo"],
-    override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin",
+    override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target",
     deps = [
         "//max:comm",
         "//max:max_mojo",

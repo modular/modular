@@ -56,7 +56,7 @@ def store_scalars(
     a: Int64,
     b: UInt32,
     c: Int64,
-    dst: Pointer[Int64, MutUntrackedOrigin],
+    dst: Pointer[Int64, MutUnsafeUntrackedOrigin],
 ):
     """Stores its scalar arguments in `dst`."""
     dst.unsafe_offset(0)[] = a

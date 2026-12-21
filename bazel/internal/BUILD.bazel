@@ -213,32 +213,24 @@ mojo_copts_toolchain(
 )
 
 # The HAL DeviceContext finds every device, the CPU included, only through the
-# driver plugin list.
+# driver plugin list. Each GPU vendor's toolchain adds its own plugin, so this
+# toolchain names only the CPU plugin.
 # //Target is not in the open source export, so that build cannot set
 # --//:hal_device_context.
-_HAL_DRIVER_PLUGINS = select({
-    ":hal_device_context_nvidia": {
-        "//Target:CPUPlugin.so": "CPU",
-        "//Target:CUDAPlugin.so": "CUDA",
-    },
-    ":hal_device_context_amd": {
-        "//Target:CPUPlugin.so": "CPU",
-        "//Target:HIPPlugin.so": "HIP",
-    },
-    ":hal_device_context_apple": {
-        "//Target:CPUPlugin.so": "CPU",
-        "//Target:MetalPlugin.so": "Metal",
-    },
-    # Any other platform, such as the CPU executor that records MEFs.
-    "//:hal_device_context_enabled": {
-        "//Target:CPUPlugin.so": "CPU",
-    },
-    "//conditions:default": {},
-})
+_HAL_CPU_PLUGIN = {"//Target:CPUPlugin.so": "CPU"}
+
+_HAL_CUDA_PLUGINS = _HAL_CPU_PLUGIN | {"//Target:CUDAPlugin.so": "CUDA"}
+
+_HAL_HIP_PLUGINS = _HAL_CPU_PLUGIN | {"//Target:HIPPlugin.so": "HIP"}
+
+_HAL_METAL_PLUGINS = _HAL_CPU_PLUGIN | {"//Target:MetalPlugin.so": "Metal"}
 
 mojo_toolchain(
     name = "mojo_toolchain_impl",
-    driver_plugins = _HAL_DRIVER_PLUGINS,
+    driver_plugins = select({
+        "//:hal_device_context_enabled": _HAL_CPU_PLUGIN,
+        "//conditions:default": {},
+    }),
     lld = "@llvm-project//lld:lld",
     mojo = "//Mojo/tools/mojo",
     tags = [TOP_LEVEL_TAG],  # Used in MODULE.bazel
@@ -263,10 +255,19 @@ toolchain(
 # The default toolchain plus the NVPTX compiler plugin. Only a build that
 # targets an NVIDIA GPU resolves it, so no other build loads the plugin.
 # MODULE.bazel and oss.MODULE.bazel register it ahead of the default toolchains.
+#
+# A target that compiles for an NVIDIA GPU on any host passes it as
+# `override_toolchain`, which skips resolution. On a host without an NVIDIA GPU,
+# that target gets only the CPU driver plugin. A target that also opens a device
+# runs on an NVIDIA GPU, so this toolchain names no other GPU's driver plugin.
 mojo_toolchain(
     name = "nvptx_mojo_toolchain_target",
     compiler_plugin = "//Mojo:mojo-compiler-nvptx-plugin",
-    driver_plugins = _HAL_DRIVER_PLUGINS,
+    driver_plugins = select({
+        ":hal_device_context_nvidia": _HAL_CUDA_PLUGINS,
+        "//:hal_device_context_enabled": _HAL_CPU_PLUGIN,
+        "//conditions:default": {},
+    }),
     lld = "@llvm-project//lld:lld",
     mojo = "//Mojo/tools/mojo",
 )
@@ -279,14 +280,46 @@ toolchain(
     toolchain_type = "@rules_mojo//:toolchain_type",
 )
 
-# A target that compiles for an NVIDIA GPU on any host passes this as
-# `override_toolchain`.
+# The default toolchain plus the HIP driver plugin, for a build that targets an
+# AMD GPU. MODULE.bazel and oss.MODULE.bazel register it ahead of the default
+# toolchains.
 mojo_toolchain(
-    name = "mojo_toolchain_with_nvptx_plugin",
-    compiler_plugin = "//Mojo:mojo-compiler-nvptx-plugin",
-    driver_plugins = _HAL_DRIVER_PLUGINS,
-    lld = "@llvm-project//lld",
+    name = "amdgpu_mojo_toolchain_target",
+    driver_plugins = select({
+        "//:hal_device_context_enabled": _HAL_HIP_PLUGINS,
+        "//conditions:default": {},
+    }),
+    lld = "@llvm-project//lld:lld",
     mojo = "//Mojo/tools/mojo",
+)
+
+toolchain(
+    name = "amdgpu_mojo_toolchain",
+    tags = [TOP_LEVEL_TAG],  # Used in MODULE.bazel
+    target_compatible_with = ["//:amd_gpu"],
+    toolchain = ":amdgpu_mojo_toolchain_target",
+    toolchain_type = "@rules_mojo//:toolchain_type",
+)
+
+# The default toolchain plus the Metal driver plugin, for a build that targets
+# an Apple GPU. MODULE.bazel and oss.MODULE.bazel register it ahead of the
+# default toolchains.
+mojo_toolchain(
+    name = "metal_mojo_toolchain_target",
+    driver_plugins = select({
+        "//:hal_device_context_enabled": _HAL_METAL_PLUGINS,
+        "//conditions:default": {},
+    }),
+    lld = "@llvm-project//lld:lld",
+    mojo = "//Mojo/tools/mojo",
+)
+
+toolchain(
+    name = "metal_mojo_toolchain",
+    tags = [TOP_LEVEL_TAG],  # Used in MODULE.bazel
+    target_compatible_with = ["//:apple_gpu"],
+    toolchain = ":metal_mojo_toolchain_target",
+    toolchain_type = "@rules_mojo//:toolchain_type",
 )
 
 # A lit suite outside Mojo/ that compiles for an NVIDIA GPU on every host names
@@ -516,17 +549,5 @@ sh_test(
 config_setting(
     name = "hal_device_context_nvidia",
     constraint_values = ["//:nvidia_gpu"],
-    flag_values = {"//:hal_device_context": "true"},
-)
-
-config_setting(
-    name = "hal_device_context_amd",
-    constraint_values = ["//:amd_gpu"],
-    flag_values = {"//:hal_device_context": "true"},
-)
-
-config_setting(
-    name = "hal_device_context_apple",
-    constraint_values = ["//:apple_gpu"],
     flag_values = {"//:hal_device_context": "true"},
 )

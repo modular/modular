@@ -59,11 +59,17 @@ from max.graph import (
     ops,
 )
 from max.nn.common_layers.kv_cache import PagedCacheValues
-from max.nn.common_layers.lm_head import gather_replica_rows, replica_logits
+from max.nn.common_layers.lm_head import gather_replica_rows, replica_scorer
 from max.nn.ep import init as ep_init
 from max.nn.kv_cache import KVCacheInputsPerDevice, MultiKVCacheParams
 from max.nn.kv_cache import PagedCacheValues as UpstreamPagedCacheValues
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
+from max.pipelines.lib.output_tail import (
+    LogitsHead,
+    TailRows,
+    TapRecorder,
+    unified_tail,
+)
 from max.pipelines.lib.role_contracts import VisionInputs
 from max.pipelines.lib.utils import split_replicated_batch
 from max.pipelines.speculative._tensor_compat import (
@@ -80,15 +86,12 @@ from max.pipelines.speculative.block_driver import (
     replica_samplers,
 )
 from max.pipelines.speculative.config import SpeculativeConfig
-from max.pipelines.speculative.draft_scores import top_token_logit
-from max.pipelines.speculative.driver import (
-    DraftCache,
-    gather_variable_rows,
-    gather_verify_prefix,
-    replica_variable_rows,
-    replica_verify_prefix,
-    slice_requests,
+from max.pipelines.speculative.draft_prefix import (
+    merged_offsets_on_mesh,
+    verify_rows,
 )
+from max.pipelines.speculative.draft_scores import top_token_logit
+from max.pipelines.speculative.driver import DraftCache, slice_requests
 from max.pipelines.speculative.spec_adapters.target_adapter import (
     TargetAdapter,
     always_takes_prefill_rows,
@@ -98,6 +101,7 @@ from max.pipelines.speculative.spec_target import (
     TapBlockTarget,
     TrunkRun,
     Verified,
+    require_tap,
 )
 from max.pipelines.speculative.unified_graph_ops import join_replica_rows
 from max.tensor import Tensor
@@ -425,7 +429,7 @@ class TrunkBlockTarget(
             )
         b = target.batch_from_parts(
             as_tensors(batch.merged_tokens),
-            as_tensors(batch.merged_offsets),
+            merged_offsets_on_mesh(batch.merged_offsets_per_dev, target.mesh),
             _leaf_kv(batch, self.kv_params, target.mesh, dp),
             _extras(
                 batch,
@@ -474,50 +478,38 @@ class TrunkBlockTarget(
         assert isinstance(stream, Tensor)
         assert isinstance(pre, Tensor)
         hidden = target.hidden_states(stream, pre)
-        # The sampler reads a fixed block of logit rows per request, which the
-        # last-K+1 gather produces; a per-row verify gathers each row's prefix.
-        # The anchored merge parks filler behind its last row's live end, so
-        # the prefix gather reads the live ends, not the span ends.
-        if batch.verify_lengths is not None and dp > 1:
-            assert batch.data_parallel_splits is not None
-            var_h = replica_verify_prefix(
-                hidden,
-                b.row_offsets,
-                as_tensors(batch.verify_lengths),
-                as_tensors(batch.data_parallel_splits),
-                as_tensors(batch.return_n_logits),
-                target.mesh,
-                dp,
-                live_ends=b.live_ends,
-            )
-        elif batch.verify_lengths is not None:
-            var_h, _ = gather_verify_prefix(
-                hidden,
-                b.row_offsets,
-                as_tensors(batch.verify_lengths),
-                as_tensors(batch.return_n_logits),
-                target.mesh,
-                live_ends=b.live_ends,
-            )
-        elif dp > 1:
-            var_h = replica_variable_rows(
-                hidden,
-                b.row_offsets,
-                as_tensors(batch.return_n_logits),
-                target.mesh,
-            )
-        else:
-            var_h, _ = gather_variable_rows(
-                hidden,
-                b.row_offsets,
-                as_tensors(batch.return_n_logits),
-                target.mesh,
-            )
+        # A per-row verify parks the merge's filler behind each row's live end,
+        # so the gather reads live ends, not span ends.
+        per_row = batch.verify_lengths is not None
+        rows = verify_rows(
+            b.row_offsets,
+            as_tensors(batch.return_n_logits),
+            lengths=as_tensors(batch.verify_lengths) if per_row else None,
+            # The batch's own split live ends, in each replica's local frame.
+            live_ends=b.live_ends if per_row else None,
+            splits=(as_tensors(batch.data_parallel_splits) if dp > 1 else None),
+            degree=dp,
+            mesh=target.mesh,
+            local_offsets=b.row_offsets,
+            local_frame=True,
+            broadcast_range=True,
+        )
+        # The trunk's hidden states are already normed.
+        head = LogitsHead(
+            norm=None,
+            project=target.vocab_logits,
+            replica=replica_scorer(target.head.weight) if dp > 1 else None,
+        )
+        tail = unified_tail(
+            hidden,
+            rows,
+            TapRecorder(()),
+            head,
+            rows=TailRows(LogitRows.VERIFY, dp),
+            input_row_offsets=b.row_offsets,
+        )
         per_replica = (
-            [
-                as_graph_values(logits)
-                for logits in replica_logits(var_h, target.head.weight)
-            ]
+            [as_graph_values(logits) for logits in tail.replica_logits]
             if dp > 1
             else None
         )
@@ -525,7 +517,7 @@ class TrunkBlockTarget(
             logits=(
                 per_replica[0]
                 if per_replica is not None
-                else as_graph_values(target.logits_all_rows(var_h))
+                else as_graph_values(tail.logits)
             ),
             replica_logits=per_replica,
             hidden=self.hidden_payload(hidden, run),
@@ -944,9 +936,9 @@ class DSparkDeepseekV41Proposer:
             )
             for rank in range(self.dp)
         ]
-        per_replica = replica_logits(
-            self.drafter.norm(hidden), self.target.head.weight
-        )
+        per_replica = replica_scorer(
+            self.target.head.weight, self.drafter.norm
+        )(hidden)
         drafted = []
         scored = []
         for local, logits, local_anchor, local_sampler in zip(
@@ -998,22 +990,27 @@ class DSparkDeepseekV41Proposer:
 def verify(
     target: Any,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> DeepseekV41BlockTarget:
     """Returns the verify of a DeepSeek-V4.1 trunk, returning DSpark's taps.
 
     Raises:
-        ValueError: If the pairing doesn't read selected layers, as only
+        ValueError: If the pairing's tap names no target layers, as only
             block drafts do.
     """
     del target_config, draft_config
-    if hidden_states != ReturnHiddenStates.SELECTED_LAYERS:
-        raise ValueError(
-            "A DeepSeek-V4.1 target verifies only for block drafts, which"
-            f" read selected layers. Got {hidden_states.value}."
-        )
     assert isinstance(target, DeepseekV41)
+    require_tap(
+        tap,
+        layers=tuple(target.config.dspark_target_layer_ids),
+        final_norm=False,
+        per_device=True,
+        message=(
+            "A DeepSeek-V4.1 target verifies only for block drafts, which"
+            " read selected layers."
+        ),
+    )
     return DeepseekV41BlockTarget(target, target.kv_params)
 
 

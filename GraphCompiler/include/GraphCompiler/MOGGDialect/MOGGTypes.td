@@ -85,8 +85,8 @@ def MOGG_LaunchConfig : MOGG_Type<"LaunchConfig", "launch_config"> {
 def MOGG_TaskHandle : MOGG_Type<"TaskHandle", "task_handle"> {
   let summary = "Handle to an asynchronously dispatched task";
   let description = [{
-    A Mojo task from `create_task`, emitted as a `(Task, Optional[Error])`
-    pair. Produced by `mogg.call.async`, consumed by `mogg.async.join`.
+    A Mojo task, emitted as a `(Fork, Optional[Error])` pair. Produced by
+    `mogg.call.async`, consumed by `mogg.async.join`.
   }];
 }
 

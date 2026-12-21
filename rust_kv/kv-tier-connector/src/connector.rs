@@ -60,57 +60,39 @@ struct Run {
 /// A hit joins the run before it while: both are host hits (a disk hit's host
 /// block is filled by the disk lane, and disk pins are consumed in hit order),
 /// the leaf is the same, `host_bid` and `dst_bid` each step by one, the host
-/// side stays inside one staging chunk (`host_room`), and the device side stays
-/// inside one huge page.
+/// side stays inside one staging chunk (`host_room`), and the run stays under
+/// its leaf's cap (`run_caps`).
 ///
-/// The device clamp is not optional. The pool lays a leaf's blocks out
-/// `blocks_per_page` to a huge page and maps the arena's pages on demand
-/// (`vmm_grow`), so a copy that reaches past the page it starts in addresses
-/// device VA that may not be mapped, and the driver rejects the whole copy with
-/// `CUDA_ERROR_INVALID_VALUE`.
-///
-/// `run_cap` answers for the run a hit would join, and it is asked once when
-/// that run starts rather than once a hit: it queries the driver's allocation.
+/// Only the host side bounds a run: the driver refuses a copy whose host span
+/// crosses two pinned chunks. The device side needs no bound: every byte a run
+/// writes belongs to one of its allocated blocks, and the driver copies across
+/// the separate mappings of a VMM arena.
 fn coalesce_runs(
     hits: &[HitSpec],
-    blocks_per_page: &[usize],
     coalescable: &[bool],
+    run_caps: &[usize],
     host_room: impl Fn(usize, usize) -> usize,
-    run_cap: impl Fn(usize, usize) -> usize,
 ) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
-    // Blocks the run in flight may hold: read at its first hit.
-    let mut cap = usize::MAX;
     for (i, hit) in hits.iter().enumerate() {
         let joins = i > 0 && {
             let prev = &hits[i - 1];
             let run = runs.last().expect("the first hit makes a run");
-            let page = blocks_per_page[hit.leaf];
             !hit.disk
                 && !prev.disk
                 && coalescable[hit.leaf]
-                // A zero ratio would divide by zero; treat it as "no page".
-                && page > 0
                 && prev.leaf == hit.leaf
                 && hit.host_bid == prev.host_bid + 1
                 && hit.dst_bid == prev.dst_bid + 1
-                // A run never crosses the huge page its first block is in.
-                && run.blocks < page - hits[run.first].dst_bid % page
-                // Nor the staging chunk its first block is in.
                 && run.blocks < host_room(hit.leaf, hits[run.first].host_bid)
-                // Nor the driver's allocation, the configured block cap or the
-                // configured byte cap.
-                && run.blocks < cap
+                && run.blocks < run_caps[hit.leaf]
         };
         match runs.last_mut() {
             Some(run) if joins => run.blocks += 1,
-            _ => {
-                runs.push(Run {
-                    first: i,
-                    blocks: 1,
-                });
-                cap = run_cap(hit.leaf, hit.dst_bid);
-            }
+            _ => runs.push(Run {
+                first: i,
+                blocks: 1,
+            }),
         }
     }
     runs
@@ -794,17 +776,12 @@ impl TieredConnector {
                     .run_coalesces(replica_idx, leaf, self.bytes_per_leaf[leaf])
             })
             .collect::<Vec<_>>();
+        let run_caps = (0..self.bytes_per_leaf.len())
+            .map(|leaf| self.engine.run_blocks_capped(replica_idx, leaf))
+            .collect::<Vec<_>>();
         let host_room =
             |leaf: usize, host_bid: usize| self.engine.run_blocks_that_fit(leaf, host_bid);
-        let run_cap =
-            |leaf: usize, dst_bid: usize| self.engine.run_blocks_capped(replica_idx, leaf, dst_bid);
-        let runs = coalesce_runs(
-            &specs,
-            &self.pool.cache_ratios,
-            &coalescable,
-            host_room,
-            run_cap,
-        );
+        let runs = coalesce_runs(&specs, &coalescable, &run_caps, host_room);
 
         for run in runs {
             let (first, count) = (run.first, run.blocks);
@@ -1187,40 +1164,16 @@ mod tests {
             .collect()
     }
 
+    /// The device side never ends a run: a run that starts five blocks into a
+    /// seven-block device huge page carries on into the next one.
     #[test]
-    fn a_run_splits_at_a_device_huge_page_boundary() {
-        // The EP8 c16 serve died on one H2D of 22,364,160 bytes: seven blocks of
-        // g0.full at 3,194,880 each, which is exactly one huge page, starting
-        // five blocks into the page. The copy reached into the next page's VA.
+    fn a_run_crosses_device_huge_pages() {
         let hits = run_of(0, 100, 5, 9);
-        let runs = coalesce_runs(&hits, &[7], &[true], |_, _| usize::MAX, |_, _| usize::MAX);
         assert_eq!(
-            runs,
-            vec![
-                Run {
-                    first: 0,
-                    blocks: 2
-                },
-                Run {
-                    first: 2,
-                    blocks: 7
-                },
-            ],
-            "the run must stop at the page boundary after the second block"
-        );
-        // The old builder, which had no device clamp, made one run of all nine
-        // hits: 9 x 3,194,880 = 28,753,920 bytes across two page boundaries.
-    }
-
-    #[test]
-    fn a_run_that_starts_on_a_page_boundary_keeps_the_whole_page() {
-        let hits = run_of(0, 100, 7, 7);
-        let runs = coalesce_runs(&hits, &[7], &[true], |_, _| usize::MAX, |_, _| usize::MAX);
-        assert_eq!(
-            runs,
+            coalesce_runs(&hits, &[true], &[usize::MAX], |_, _| usize::MAX),
             vec![Run {
                 first: 0,
-                blocks: 7
+                blocks: 9
             }]
         );
     }
@@ -1229,7 +1182,7 @@ mod tests {
     fn a_run_splits_at_a_host_chunk_boundary() {
         let hits = run_of(0, 10, 0, 6);
         // Four blocks fit the chunk the run starts in.
-        let runs = coalesce_runs(&hits, &[64], &[true], |_, _| 4, |_, _| usize::MAX);
+        let runs = coalesce_runs(&hits, &[true], &[usize::MAX], |_, _| 4);
         assert_eq!(
             runs,
             vec![
@@ -1250,13 +1203,9 @@ mod tests {
         let mut hits = run_of(0, 0, 0, 2);
         hits.extend(run_of(1, 100, 100, 2));
         assert_eq!(
-            coalesce_runs(
-                &hits,
-                &[64, 64],
-                &[true, true],
-                |_, _| usize::MAX,
-                |_, _| usize::MAX
-            ),
+            coalesce_runs(&hits, &[true, true], &[usize::MAX, usize::MAX], |_, _| {
+                usize::MAX
+            }),
             vec![
                 Run {
                     first: 0,
@@ -1272,13 +1221,7 @@ mod tests {
         let mut with_disk = run_of(0, 0, 0, 3);
         with_disk[1].disk = true;
         assert_eq!(
-            coalesce_runs(
-                &with_disk,
-                &[64],
-                &[true],
-                |_, _| usize::MAX,
-                |_, _| usize::MAX
-            ),
+            coalesce_runs(&with_disk, &[true], &[usize::MAX], |_, _| usize::MAX),
             vec![
                 Run {
                     first: 0,
@@ -1298,77 +1241,23 @@ mod tests {
     }
 
     #[test]
-    fn a_run_stops_at_the_configured_cap() {
-        // The serve can A/B run lengths without a rebuild, and the byte cap is
-        // what keeps a copy off the driver's own size limit.
-        let hits = run_of(0, 0, 0, 9);
-        let runs = coalesce_runs(&hits, &[64], &[true], |_, _| usize::MAX, |_, _| 4);
-        assert_eq!(
-            runs,
-            vec![
-                Run {
-                    first: 0,
-                    blocks: 4
-                },
-                Run {
-                    first: 4,
-                    blocks: 4
-                },
-                Run {
-                    first: 8,
-                    blocks: 1
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn a_run_asks_its_cap_once_a_run() {
-        // The cap queries the driver for the destination's allocation, one
-        // driver call, so it is asked when a run starts and never per block.
-        use std::cell::Cell;
-
-        let asked = Cell::new(0usize);
-        let cap = |_: usize, _: usize| {
-            asked.set(asked.get() + 1);
-            4
-        };
-        let hits = run_of(0, 0, 0, 9);
-        let runs = coalesce_runs(&hits, &[64], &[true], |_, _| usize::MAX, cap);
+    fn a_run_stops_at_its_leaf_cap() {
+        let mut hits = run_of(0, 0, 0, 9);
+        hits.extend(run_of(1, 100, 100, 3));
+        let runs = coalesce_runs(&hits, &[true, true], &[4, 2], |_, _| usize::MAX);
         assert_eq!(
             runs.iter().map(|r| r.blocks).collect::<Vec<_>>(),
-            vec![4, 4, 1]
+            vec![4, 4, 1, 2, 1]
         );
-        assert_eq!(asked.get(), 3, "three runs, three driver calls");
-
-        // A run the huge page ends asks once too, whatever the cap would allow.
-        let asked = Cell::new(0usize);
-        let cap = |_: usize, _: usize| {
-            asked.set(asked.get() + 1);
-            usize::MAX
-        };
-        let hits = run_of(0, 100, 5, 9);
-        let runs = coalesce_runs(&hits, &[7], &[true], |_, _| usize::MAX, cap);
-        assert_eq!(
-            runs.iter().map(|r| r.blocks).collect::<Vec<_>>(),
-            vec![2, 7]
-        );
-        assert_eq!(asked.get(), 2, "two runs, two driver calls");
     }
 
     #[test]
     fn a_padded_leaf_keeps_one_block_a_copy() {
         let hits = run_of(0, 0, 0, 3);
+        let runs = coalesce_runs(&hits, &[false], &[usize::MAX], |_, _| usize::MAX);
         assert_eq!(
-            coalesce_runs(&hits, &[64], &[false], |_, _| usize::MAX, |_, _| usize::MAX)
-                .iter()
-                .map(|r| r.blocks)
-                .sum::<usize>(),
-            3
-        );
-        assert_eq!(
-            coalesce_runs(&hits, &[64], &[false], |_, _| usize::MAX, |_, _| usize::MAX).len(),
-            3
+            runs.iter().map(|r| r.blocks).collect::<Vec<_>>(),
+            vec![1, 1, 1]
         );
     }
     use std::{

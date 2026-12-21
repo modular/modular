@@ -461,6 +461,7 @@ modular_py_test(
     precompile_mefs = True,
     tags = [
         "gpu",
+        "requires-device-graphs",
     ],
     # Needs attention.msa.ragged.paged, registered only by the closed-source kernels.
     target_compatible_with = REQUIRES_INTERNAL_KERNELS,
@@ -732,7 +733,7 @@ modular_py_test(
         "//max/python/max/pipelines/architectures",
         "//max/python/max/pipelines/architectures/deepseekV2",
         "//max/python/max/pipelines/architectures/deepseekV41",
-        "//max/python/max/pipelines/architectures/gemma4",
+        "//max/python/max/pipelines/architectures/gemma4_modulev3",
         "//max/python/max/pipelines/architectures/gemma_common",
         "//max/python/max/pipelines/architectures/glm5_1_modulev3",
         "//max/python/max/pipelines/architectures/gpt_oss_modulev3",

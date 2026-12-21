@@ -200,3 +200,43 @@ M_driver_status_t M_driver_queue_launch_host_func(M_driver_queue_t queue,
     return status;
   return queue->launchHostFunc(fn, user_data);
 }
+
+M_driver_status_t
+M_driver_context_queue_priority_range(M_driver_context_t context,
+                                      int32_t *least_priority,
+                                      int32_t *greatest_priority) {
+  if (context == nullptr)
+    return M_DRIVER_STATUS_BAD_CONTEXT;
+  if (least_priority == nullptr || greatest_priority == nullptr)
+    return M_DRIVER_STATUS_INVALID_ARG;
+
+  ScopedContext scope(context->primaryCtx, context->device.driver.rawCuda);
+  QUICK_RETURN_IF_ERROR(scope.status);
+  auto &cuda = context->device.driver.rawCuda;
+
+  int least = 0;
+  int greatest = 0;
+  if (CUresult r = cuda.cuCtxGetStreamPriorityRange(&least, &greatest);
+      r != CUDA_SUCCESS)
+    return cudaErrorStatus(&context->device.driver, r,
+                           "cuCtxGetStreamPriorityRange");
+  *least_priority = static_cast<int32_t>(least);
+  *greatest_priority = static_cast<int32_t>(greatest);
+  return M_DRIVER_STATUS_SUCCESS;
+}
+
+M_driver_status_t
+M_driver_queue_create_with_priority(M_driver_context_t context,
+                                    int32_t priority, M_driver_queue_t *queue) {
+  if (context == nullptr)
+    return M_DRIVER_STATUS_BAD_CONTEXT;
+  if (queue == nullptr)
+    return M_DRIVER_STATUS_INVALID_ARG;
+
+  DriverResult<M_driver_queue_t> result =
+      M_driver_queue::create(*context, static_cast<int>(priority));
+  if (!result)
+    return result.error();
+  *queue = *result;
+  return M_DRIVER_STATUS_SUCCESS;
+}

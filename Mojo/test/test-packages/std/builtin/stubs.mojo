@@ -34,15 +34,15 @@ comptime AnyOrigin[*, mut: Bool] = Origin[
 comptime ImmAnyOrigin = AnyOrigin[mut=False]
 comptime MutAnyOrigin = AnyOrigin[mut=True]
 
-comptime UntrackedOrigin[*, mut: Bool] = Origin[
+comptime UnsafeUntrackedOrigin[*, mut: Bool] = Origin[
     _mlir_origin=__mlir_attr[
         `#lit.origin.union<> : !lit.origin<`,
         mut._mlir_value,
         `>`,
     ],
 ]()
-comptime ImmUntrackedOrigin = UntrackedOrigin[mut=False]
-comptime MutUntrackedOrigin = UntrackedOrigin[mut=True]
+comptime ImmUnsafeUntrackedOrigin = UnsafeUntrackedOrigin[mut=False]
+comptime MutUnsafeUntrackedOrigin = UnsafeUntrackedOrigin[mut=True]
 comptime ImmStaticOrigin = Origin[
     _mlir_origin=__mlir_attr[
         `#lit.origin.field<`,
@@ -1357,8 +1357,8 @@ struct VariadicList[
     is_owned: Bool,
 ](RegisterPassable):
     comptime _EltPointerType = Pointer[Self.element_type, Self.origin]
-    # FIXME: This should be the origin of the container, not UntrackedOrigin.
-    var value: Span[Self._EltPointerType, ImmUntrackedOrigin]
+    # FIXME: This should be the origin of the container, not UnsafeUntrackedOrigin.
+    var value: Span[Self._EltPointerType, ImmUnsafeUntrackedOrigin]
 
     # TODO: the origin of the vardecl is captured in the Self.origin set
     # by the compiler to make sure the container outlives all its elements.
@@ -1376,7 +1376,7 @@ struct VariadicList[
         var array_up = Pointer(to=Pointer(value)[])
         var elt_ptr = array_up.unsafe_bitcast[
             Self._EltPointerType
-        ]().unsafe_origin_cast[ImmUntrackedOrigin]()
+        ]().unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         var size_tmp = size  # FIXME: Weird MLIR syntax error?
         self.value = Span(unsafe_ptr=elt_ptr, length=Int(mlir_value=size_tmp))
 

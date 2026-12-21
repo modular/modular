@@ -2,7 +2,7 @@
 
 Rust workspace for Modular's fast LLM tokenizers. These families ship a fast
 path — Kimi K2/K2.5/K2.7/K3, DeepSeek V3/V3.2/V4.1, Qwen 3.5+, Gemma 4,
-Llama 3.1/3.2/3.3, MiMo-V2.6-Flash, Nemotron 3.5 Lightning, GLM-5.3,
+Llama 3.1/3.2/3.3, MiMo-V2.6-Flash/Pro, Nemotron 3.5 Lightning, GLM-5.3,
 Hy4-preview, Hy4 VL and Muse Spark — with the HuggingFace `tokenizers` crate
 (`Universal`) as the fallback for everything else. The workspace ships two
 consumable shapes:
@@ -168,9 +168,12 @@ ingress and image patch expansion are separate integrations.
 Request controls are MAX Serve's, from
 `max/python/max/pipelines/architectures/deepseekV41/reasoning_effort.py`.
 Thinking mode defaults to a numeric reasoning effort of 75. The renderer accepts
-integers 1–100 and `low`, `high`, `xhigh` (50, 75, 75) and `max` (100); `none`
-selects chat mode. Other values, including `medium`, `minimal`, booleans and
-floats, return invalid-request code 5. When `thinking` or `enable_thinking` is
+integers 1–100 and the names `minimal` and `low` (50), `medium`, `high` and
+`xhigh` (75), and `max` and `ultra` (100), mapped as DeepSeek's API maps them;
+`none` selects chat mode. Other values, including booleans and floats, return
+invalid-request code 5 with a message that names `reasoning_effort` and lists
+the accepted values. Every other refusal also records a message for the
+client's 400. When `thinking` or `enable_thinking` is
 present, thinking is on if either is truthy; with neither, it is on. A request's
 `thinking_mode` is ignored, as in MAX, which is what lets the orchestrator's
 `thinking_mode: enabled | disabled` ride along with a flag. Tools and

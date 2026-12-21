@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 
 from max.graph.weights import WeightData
 from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import TextContext
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.lib.registration_dfly import (
@@ -29,6 +29,7 @@ from max.pipelines.lib.registration_dfly import (
 from max.pipelines.lib.registration_draft import TargetHiddenStates
 from max.pipelines.speculative.config import SpeculativeConfig
 from max.pipelines.speculative.dfly import narrow_draft_config
+from max.pipelines.speculative.spec_target import NORMALIZED_FINAL_TAP
 from max.tensor import defaults
 
 from ..dfly import V41DFlyConfig, V41DFlyDrafter, draft_config, draft_plan
@@ -202,13 +203,17 @@ def _target_hidden_states(
 
     The dfly verify taps the paired layers' selections itself, so this
     only keeps the trunk's collection contract: the trunk builds only
-    its configured ``dspark_target_layer_ids``.
+    its configured ``dspark_target_layer_ids``. Without those ids it
+    declares the final normalized tap, as the generic registration does.
     """
     del speculative
-    return TargetHiddenStates(
-        mode=ReturnHiddenStates.SELECTED_LAYERS,
-        layer_ids=tuple(draft_config.target_layer_ids),
+    layers = tuple(draft_config.target_layer_ids)
+    tap = (
+        NORMALIZED_FINAL_TAP
+        if not layers
+        else TapSpec(layers, rows=LogitRows.ALL, per_device=True)
     )
+    return TargetHiddenStates(tap=tap)
 
 
 _base_dfly_arch = dfly_draft_arch(

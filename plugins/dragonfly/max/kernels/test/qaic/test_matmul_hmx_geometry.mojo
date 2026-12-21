@@ -39,7 +39,7 @@ from builtin_kernels.qaic.matmul.device_adapter import matmul_hmx_geometry
 from builtin_kernels.qaic.matmul.matmul_hmx import get_matmul_params_generic
 from builtin_kernels.qaic.matmul.matmul_smem_alloc import generic_use_prepack
 
-comptime Words = Pointer[UInt32, MutUntrackedOrigin]
+comptime Words = Pointer[UInt32, MutUnsafeUntrackedOrigin]
 comptime FIELDS = 7
 
 
@@ -154,10 +154,10 @@ def _run_device[
     d_out.enqueue_fill(0)
     ctx.enqueue_copy(d_shapes, h_shapes)
     var s_ptr: Words = d_shapes.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var o_ptr: Words = d_out.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var f = ctx.compile_function[_geometry_kernel[b_mxfp8]]()
     ctx.enqueue_function(

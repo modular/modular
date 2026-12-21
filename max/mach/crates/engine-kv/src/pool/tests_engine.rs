@@ -1149,7 +1149,6 @@ fn an_import_lands_the_live_pair_without_restoring() {
         }
         super::ops::Op::PeerCopy { .. } => false,
     }));
-    assert!(!s.eng.import_reuse(true));
 }
 
 #[test]

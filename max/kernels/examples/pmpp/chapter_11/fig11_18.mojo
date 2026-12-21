@@ -141,11 +141,11 @@ def inter_block_scan(
 
 # ========================== KERNEL CODE ==========================
 def scan_kernel(
-    input: ImmPointer[Float32, ImmUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
-    block_counter: MutPointer[UInt32, MutUntrackedOrigin],
-    partial_sums: MutPointer[Float32, MutUntrackedOrigin],
-    flags: MutPointer[UInt32, MutUntrackedOrigin],
+    input: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    block_counter: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    partial_sums: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    flags: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     N: UInt32,
 ):
     """Full scan kernel with coarsening, register tiling, and dynamic block assignment.

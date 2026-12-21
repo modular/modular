@@ -161,25 +161,6 @@ MojoValue EmitMojoState::getShapeAsCoordMojoValue(MOSH::ShapeAttr shapeAttr,
   return kStructCoord(coordElems);
 }
 
-void EmitMojoState::addDebugPrintTensorSpecs(const MojoValue &tensorValue,
-                                             const MojoValue &indicesValue,
-                                             bool isInput,
-                                             unsigned operandIndex) {
-  if (!enableDebugDumpFusedTensorSpecs)
-    return;
-
-  // We check if all indices are 0 to only print once.
-  ManagedTensorSliceRef mts(tensorValue);
-  file->if_(kFnAllZeros(indicesValue), [&]() {
-    file->call(kFnPrint, {},
-               {MojoValue(isInput ? kParameterInput : kParameterOutput).quote(),
-                MojoValue("#" + std::to_string(operandIndex) + ":").quote(),
-                MojoValue("shape =").quote(), mts.staticShapeTuple(),
-                MojoValue("strides =").quote(), mts.staticStridesTuple(),
-                MojoValue("alignment =").quote(), mts.alignment()});
-  });
-}
-
 void EmitMojoState::addDebugPrintLambdaParam(MOGG::BindLambdaKind lambdaKind,
                                              const MojoValue &widthParam,
                                              const MojoValue &alignmentParam,

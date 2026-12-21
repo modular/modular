@@ -280,6 +280,7 @@ def test_mimo_v2_ep2_stages_with_the_ep_tail(
         inputs = decoder_input_types(
             config.kv_params,
             config.devices[0],
+            logit_rows=True,
             ep=payload_types(ep_config),
             input_layout=MiMoV2Decoder.input_layout,
         )
@@ -342,6 +343,7 @@ def test_mimo_v2_dp2_stages_with_the_batch_split(
         inputs = decoder_input_types(
             config.kv_params,
             config.devices[0],
+            logit_rows=True,
             data_parallel_degree=N_DEVICES,
             ep=payload_types(ep_config),
             input_layout=MiMoV2Decoder.input_layout,

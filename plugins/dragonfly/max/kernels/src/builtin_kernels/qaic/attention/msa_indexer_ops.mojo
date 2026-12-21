@@ -1015,7 +1015,7 @@ def _hmin(v: I32x32) -> I32x32:
 
 
 @inline(.always)
-def _word0(v: I32x32, stg: Pointer[Int32, MutUntrackedOrigin]) -> Int:
+def _word0(v: I32x32, stg: Pointer[Int32, MutUnsafeUntrackedOrigin]) -> Int:
     """Lane 0 of `v` through a stack word: volatile, so the compiler keeps
     the store and load rather than a vector-to-scalar move."""
     stg.unsafe_store[alignment=128](v)
@@ -1128,7 +1128,7 @@ def _sel_count(
     nv4: Int,
     a: Int,
     pb: Int,
-    stg: Pointer[Int32, MutUntrackedOrigin],
+    stg: Pointer[Int32, MutUnsafeUntrackedOrigin],
 ) -> Int:
     """The keys of `kp[0, 32 nv4)` ranked above `(a, pb)` (`_sel_in`),
     four vectors a step; `nv4` is a multiple of four."""
@@ -1166,7 +1166,7 @@ def _sel_out(
     dst: I32Ptr,
     mv: Int,
     topk: Int,
-    stg: Pointer[Int32, MutUntrackedOrigin],
+    stg: Pointer[Int32, MutUnsafeUntrackedOrigin],
 ):
     """`dst[rk[i]] = ov[i]` for every rank under `topk`, then -1."""
     var done = 0
@@ -1241,7 +1241,7 @@ def _sel_emit(
     dst: I32Ptr,
     mv: Int,
     topk: Int,
-    stg: Pointer[Int32, MutUntrackedOrigin],
+    stg: Pointer[Int32, MutUnsafeUntrackedOrigin],
 ):
     """`dst[0, topk)` from the ranks in `rk` and the candidates `ov`."""
     var lanes = iota[DType.int32, 32]()

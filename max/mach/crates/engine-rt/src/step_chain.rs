@@ -22,9 +22,9 @@
 //! on the stream, so the next launch may rewrite the inputs the step read.
 //!
 //! A sampled decoder's step dispatches its sampler over the forward's logits,
-//! copying a scoring step's raw logits to the host first ([`LabelReadback`]);
-//! a fused speculative graph's step holds the tokens and drafts it committed
-//! ([`ContextOutputs`]). Either reads its outputs back into page-locked pads
+//! and a label-scoring decoder's its scorer ([`LabelScorer`]); a fused
+//! speculative graph's step holds the tokens and drafts it committed
+//! ([`ContextOutputs`]). Each reads its outputs back into page-locked pads
 //! behind its kernels and records the event its retire waits on.
 //!
 //! A step waiting for its gated grammar masks ([`ReadyBatch::grammar_mask_gate`])
@@ -43,8 +43,9 @@ use std::sync::Mutex;
 
 use engine_core::{
     AsyncExecToken, DeviceEventToken, Dtype, ExecutionResult, HostPadToken, LaunchedBatch,
-    OverlapError, ReadyBatch, RequestId, RuntimeBridge, SampledToken, Sampler, TensorHandle,
-    TensorMapHandle, VisionEmbeddingCache, phase, phase::Phase, ready_batch::SpecStepPlan,
+    MAX_SCORE_LABELS, OverlapError, ReadyBatch, RequestId, RuntimeBridge, SampledToken, Sampler,
+    TensorHandle, TensorMapHandle, VisionEmbeddingCache, phase, phase::Phase,
+    ready_batch::SpecStepPlan,
 };
 use engine_spec_step::{DraftScoreRows, SpecStepError, SpecStepOutputs};
 use smallvec::{SmallVec, smallvec};
@@ -53,7 +54,7 @@ use tracing::{debug, info, warn};
 use crate::{
     capture_target::{CaptureTarget, DecodeReplay},
     graph_input_stager::{Input, stage_fresh},
-    label_scores::score_label_rows_from_host,
+    label_scorer::{self, LabelScorer, SCORES_OUTPUT},
     sampler::{decode_token_tensor, parse_sampled_tokens, token_dtype_width},
     spec_feed::{
         FeedLayout, FeedModel, SPEC_FEED_SCORES_DESTINATION, derive_prev_to_curr_map,
@@ -141,11 +142,13 @@ pub struct ContextOutputs {
     pub num_accepted: String,
     pub next_tokens: String,
     pub next_draft_tokens: String,
-    /// The distributions a draft that samples its proposals drew them from,
-    /// which stay on the device for the step that verifies them: one output
-    /// for the whole batch, or one per data-parallel replica in replica
-    /// order. Empty for a draft that proposes by argmax.
-    pub next_draft_probs: Vec<String>,
+    /// The outputs that stay on the device for the steps after this one, in
+    /// the order the executor keeps them: the distributions a draft that
+    /// samples its proposals drew them from, and a watermarked graph's
+    /// state, each one output for the whole batch or one per data-parallel
+    /// replica in replica order. Empty for a draft that proposes by argmax,
+    /// which a watermark cannot use.
+    pub carried: Vec<String>,
     /// The per-position confidence scores the graph emits beside its
     /// drafts (the ABI's fourth output): `None` on a graph that emits no
     /// scores, whose steps retire without them.
@@ -164,7 +167,7 @@ impl ContextOutputs {
             num_accepted: "output0".to_owned(),
             next_tokens: "output1".to_owned(),
             next_draft_tokens: "output2".to_owned(),
-            next_draft_probs: Vec::new(),
+            carried: Vec::new(),
             draft_scores: None,
             verify_lengths: None,
         }
@@ -178,6 +181,9 @@ pub enum Outputs<'a> {
     Sampled(&'a mut dyn Sampler),
     /// A fused speculative graph's, by the names it gives them.
     Fused(&'a ContextOutputs),
+    /// A label-scoring decoder's: the scorer reads each scoring row's
+    /// candidate scores from the forward's logits, and no row samples.
+    Scored(&'a mut LabelScorer),
 }
 
 /// What a launch drives besides the chain's own pads.
@@ -203,8 +209,6 @@ pub struct Step<'a, F> {
 /// retire.
 pub struct StepChain {
     pads: Vec<HostPadToken>,
-    /// The pads a scoring step's logits land in, sized for the vocabulary.
-    label_pads: Vec<HostPadToken>,
     launches: u64,
     /// The sampler output of the last sampled step retired, whose tokens the
     /// step after it fed from on the stream: that step's retire releases it.
@@ -270,6 +274,8 @@ enum State {
     Sampled(SampledStep),
     /// A fused graph's outputs, reading back behind its event.
     Fused(FusedStep),
+    /// A label-scoring step's scores, reading back behind its event.
+    Scored(ScoredStep),
     /// Between states while a finish runs; a step left here failed to finish.
     Finishing,
 }
@@ -279,13 +285,21 @@ struct SampledStep {
     /// the readback copies it.
     tokens: TensorHandle,
     readback: TokenReadback,
-    /// A scoring step's logits, scored once the event has fired.
-    labels: Option<LabelReadback>,
     /// Recorded behind the readback, so it fires once the tokens have landed
     /// and for nothing submitted after them.
     event: DeviceEventToken,
     /// The launched batch's rows, which the token output is parsed by.
     batch_size: usize,
+}
+
+struct ScoredStep {
+    /// The scorer's `[rows, labels]` scores, which the readback copies.
+    scores: TensorHandle,
+    readback: ConfidenceReadback,
+    /// Recorded behind the readback, so it fires once the scores have landed.
+    event: DeviceEventToken,
+    /// The scorer's output map, which owns the scores until they land.
+    outputs: TensorMapHandle,
 }
 
 struct FusedStep {
@@ -310,9 +324,9 @@ struct FusedStep {
     /// The per-row verified lengths a per-row step's graph chose on the
     /// device, and their readback; `None` on a step that verified nothing.
     verify_lengths: Option<(TensorHandle, ConfidenceReadback)>,
-    /// Its draft distributions on the device, one per name
-    /// [`ContextOutputs::next_draft_probs`] gives, until the caller takes them.
-    next_draft_probs: Vec<TensorHandle>,
+    /// Its carried outputs on the device, one per name
+    /// [`ContextOutputs::carried`] gives, until the caller takes them.
+    carried: Vec<TensorHandle>,
 }
 
 /// What a retired step's outputs read, handed straight to the commit.
@@ -322,6 +336,9 @@ pub enum Retired {
     Tokens(SmallVec<[SampledToken; 32]>),
     /// A fused graph's committed tokens and drafts.
     Spec(SpecStepOutputs),
+    /// A label-scoring step, which sampled no token: its scores are already
+    /// published on each scoring row's handle.
+    Scored,
 }
 
 /// A step [`StepChain::retire`] retired: the batch it ran, what the chain
@@ -448,7 +465,10 @@ impl ChainStep {
     /// outputs read back behind them.
     #[must_use]
     pub fn finished(&self) -> bool {
-        matches!(self.state, State::Sampled(_) | State::Fused(_))
+        matches!(
+            self.state,
+            State::Sampled(_) | State::Fused(_) | State::Scored(_)
+        )
     }
 
     #[must_use]
@@ -481,13 +501,13 @@ impl ChainStep {
         &self.fed_rows
     }
 
-    /// Its draft distributions on the device, one per name the graph gives
-    /// them ([`ContextOutputs::next_draft_probs`]), empty after the first
+    /// Its carried outputs on the device, one per name the graph gives
+    /// them ([`ContextOutputs::carried`]), empty after the first
     /// take. An eager step's are copies of their own, which outlive its
     /// forward's block; a replayed step's are its capture's.
-    pub fn take_next_draft_probs(&mut self) -> Vec<TensorHandle> {
+    pub fn take_carried(&mut self) -> Vec<TensorHandle> {
         match &mut self.state {
-            State::Fused(step) => std::mem::take(&mut step.next_draft_probs),
+            State::Fused(step) => std::mem::take(&mut step.carried),
             _ => Vec::new(),
         }
     }
@@ -499,7 +519,6 @@ impl StepChain {
     pub fn new() -> Self {
         Self {
             pads: Vec::new(),
-            label_pads: Vec::new(),
             launches: 0,
             fed_from_tokens: None,
             retired: Vec::new(),
@@ -562,8 +581,20 @@ impl StepChain {
     /// token dtype. `None` from the backend (no pinned-host allocator) is not
     /// an error: launches then take the blocking read at retire.
     pub fn warmup_token_pads(&mut self, rt: &mut dyn RuntimeBridge, max_tokens: usize) {
+        self.warmup_step_pads(rt, max_tokens.saturating_mul(8));
+    }
+
+    /// Pre-allocates the pads two label-scoring steps in flight read their
+    /// float32 scores back into: `max_rows` rows of up to
+    /// [`MAX_SCORE_LABELS`] candidates.
+    pub fn warmup_score_pads(&mut self, rt: &mut dyn RuntimeBridge, max_rows: usize) {
+        self.warmup_step_pads(rt, max_rows.saturating_mul(MAX_SCORE_LABELS * 4));
+    }
+
+    /// Pre-allocates the pads two steps in flight read `bytes` of outputs
+    /// back into.
+    fn warmup_step_pads(&mut self, rt: &mut dyn RuntimeBridge, bytes: usize) {
         let pool = &mut self.pads;
-        let bytes = max_tokens.saturating_mul(8);
         let missing = 2usize.saturating_sub(pool.len());
         if !presize_token_pads(rt, pool, std::iter::repeat_n(bytes, missing)) {
             // Warn once: the pool stays empty, so the fallback would
@@ -571,15 +602,15 @@ impl StepChain {
             if pool.is_empty() {
                 warn!(
                     bytes,
-                    "overlap: no pinned-host allocator for token pads; \
-                     the token readback stays blocking at retire"
+                    "overlap: no pinned-host allocator for readback pads; \
+                     the readback stays blocking at retire"
                 );
             }
             return;
         }
         info!(
             pads = pool.len(),
-            bytes, "overlap: token pads pre-sized at warmup"
+            bytes, "overlap: readback pads pre-sized at warmup"
         );
     }
 
@@ -701,10 +732,8 @@ impl StepChain {
             Outputs::Sampled(sampler) => {
                 // An ungated eager step enqueues its sampler onto the forward's
                 // logits before it waits on the forward, as one submission
-                // chain; a scoring step copies the logits out first, from the
-                // awaited map.
+                // chain.
                 let chained = (eager.as_ref())
-                    .filter(|_| !batch.has_label_scoring())
                     .and_then(|forward| sampler.dispatch_chained(rt, forward, batch));
                 if let Some(sampled) = chained {
                     let Some(forward) = eager else {
@@ -714,7 +743,7 @@ impl StepChain {
                         phase!(Phase::ExecGpuWait);
                         drop(rt.await_async_results(forward));
                     }
-                    let (read, kept) = self.sampled(rt, sampled, None, batch)?;
+                    let (read, kept) = self.sampled(rt, sampled, batch)?;
                     return Ok(self.step(
                         batch,
                         rows,
@@ -723,14 +752,7 @@ impl StepChain {
                         State::Sampled(read),
                     ));
                 }
-                let logits = match (eager, replayed) {
-                    (Some(submitted), _) => {
-                        phase!(Phase::ExecGpuWait);
-                        StepLogits::Eager(rt.await_async_results(submitted))
-                    }
-                    (None, Some(key)) => StepLogits::Replay(key),
-                    (None, None) => unreachable!("a step not launched eagerly replayed"),
-                };
+                let logits = StepLogits::of(rt, eager, replayed);
                 if gated {
                     State::Unsampled(logits)
                 } else {
@@ -758,6 +780,12 @@ impl StepChain {
                     .finish_fused(rt, submitted, names, with_accepted, verified, |_, _| {})
                     .map_err(|e| OverlapError(format!("spec launch failed: {e:?}")))?;
                 State::Fused(fused)
+            }
+            Outputs::Scored(scorer) => {
+                let logits = StepLogits::of(rt, eager, replayed);
+                #[allow(clippy::option_as_ref_deref)]
+                let capture = (capture.as_mut()).map(|c| -> &mut dyn DecodeReplay { &mut **c });
+                State::Scored(self.score(rt, logits, scorer, capture, batch)?)
             }
         };
         Ok(self.step(
@@ -846,15 +874,22 @@ impl StepChain {
             State::Unsampled(logits) => logits,
             _ => unreachable!("checked unfinished above"),
         };
-        let Outputs::Sampled(sampler) = outputs else {
-            return Err(OverlapError(
-                "a sampled step finishes on a chain without its sampler".into(),
-            ));
-        };
-        batch.take_published_token_masks();
-        let (read, sampler_out) = self.sample(rt, logits, sampler, capture, batch)?;
-        step.state = State::Sampled(read);
-        step.sampler_out = Some(sampler_out);
+        match outputs {
+            Outputs::Sampled(sampler) => {
+                batch.take_published_token_masks();
+                let (read, sampler_out) = self.sample(rt, logits, sampler, capture, batch)?;
+                step.state = State::Sampled(read);
+                step.sampler_out = Some(sampler_out);
+            }
+            Outputs::Scored(scorer) => {
+                step.state = State::Scored(self.score(rt, logits, scorer, capture, batch)?);
+            }
+            Outputs::Fused(_) => {
+                return Err(OverlapError(
+                    "a sampled step finishes on a chain without its sampler".into(),
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -904,12 +939,12 @@ impl StepChain {
     }
 
     /// Waits for `step`, which `batch` launched as, and reads its outputs: a
-    /// sampled step's token per row, scoring its scoring rows first, or a
-    /// fused graph's `rows` next tokens and `next_k` drafts per row, the
-    /// accepted counts when it verified drafts (zeros for a context step),
-    /// and the confidence outputs a score-on graph returned — each the
-    /// values this step's own generation produced, however its retire
-    /// interleaves with the others.
+    /// sampled step's token per row, a scored step's scores (published on
+    /// each scoring row's handle), or a fused graph's `rows` next tokens and
+    /// `next_k` drafts per row, the accepted counts when it verified drafts
+    /// (zeros for a context step), and the confidence outputs a score-on
+    /// graph returned — each the values this step's own generation produced,
+    /// however its retire interleaves with the others.
     ///
     /// # Errors
     /// A step whose launch never finished, or outputs that do not parse as
@@ -932,7 +967,6 @@ impl StepChain {
             State::Sampled(SampledStep {
                 tokens,
                 readback,
-                labels,
                 event,
                 batch_size,
             }) => {
@@ -944,16 +978,37 @@ impl StepChain {
                     rt.event_synchronize(&event);
                 }
                 phase!(Phase::ExecRetire);
-                if let Some(labels) = labels {
-                    labels.score(batch);
-                    self.label_pads.push(labels.pad);
-                }
                 let read = self.read_staged_tokens(rt, &tokens, readback, batch_size);
                 self.release_later((tokens, event));
                 Retired::Tokens(read)
             }
             State::Fused(fused) => {
                 Retired::Spec(self.retire_fused(rt, fused, rows, next_k, verified)?)
+            }
+            State::Scored(ScoredStep {
+                scores,
+                readback,
+                event,
+                outputs,
+            }) => {
+                {
+                    phase!(Phase::ExecGpuWait);
+                    phase!(Phase::ExecTokenReadbackWait);
+                    rt.event_synchronize(&event);
+                }
+                phase!(Phase::ExecRetire);
+                // Scores that did not read back fail each scoring row, not the
+                // step: its other rows commit their prompts.
+                let read = self.read_confidence(rt, (scores, readback), |bytes, dtype| {
+                    label_scorer::decode_scores(bytes, dtype)
+                        .ok_or(SpecStepError::BackendUnavailable)
+                });
+                if let Err(e) = &read {
+                    warn!(error = ?e, "overlap: a scored step's scores did not read back");
+                }
+                label_scorer::publish(read.ok().as_deref(), batch);
+                self.release_later((event, outputs));
+                Retired::Scored
             }
             State::Pending { .. } | State::Unsampled(_) | State::Finishing => {
                 return Err(SpecStepError::BackendUnavailable);
@@ -978,7 +1033,7 @@ impl StepChain {
     ) -> Result<SpecStepOutputs, SpecStepError> {
         match self.retire_step(rt, step, &ReadyBatch::default(), rows, next_k)? {
             Retired::Spec(outputs) => Ok(outputs),
-            Retired::Tokens(_) => Err(SpecStepError::BackendUnavailable),
+            Retired::Tokens(_) | Retired::Scored => Err(SpecStepError::BackendUnavailable),
         }
     }
 
@@ -1005,11 +1060,10 @@ impl StepChain {
         }
     }
 
-    /// Dispatches `sampler` over `logits`, which a scoring step first copies
-    /// to the host behind the forward, then awaits the sampler's submission
-    /// and reads its tokens back behind it ([`read_back_behind`]). Returns
-    /// the step and the sampler's output map, which the next step's feed
-    /// reads.
+    /// Dispatches `sampler` over `logits`, then awaits the sampler's
+    /// submission and reads its tokens back behind it ([`read_back_behind`]).
+    /// Returns the step and the sampler's output map, which the next step's
+    /// feed reads.
     ///
     /// The await is a submission barrier, not a device sync: MLRT resolves a
     /// device output once its kernel is on the stream. It makes the token
@@ -1027,16 +1081,14 @@ impl StepChain {
         capture: Option<&mut dyn DecodeReplay>,
         batch: &ReadyBatch,
     ) -> Result<(SampledStep, Box<dyn Send>), OverlapError> {
-        let (token, labels) = logits
-            .sample(rt, sampler, capture, &mut self.label_pads, batch)
-            .ok_or_else(|| {
-                OverlapError(
-                    "overlap: the sampler could not dispatch from the forward's output map \
-                     (logits not found)"
-                        .to_owned(),
-                )
-            })?;
-        self.sampled(rt, token, labels, batch)
+        let token = logits.sample(rt, sampler, capture, batch).ok_or_else(|| {
+            OverlapError(
+                "overlap: the sampler could not dispatch from the forward's output map \
+                 (logits not found)"
+                    .to_owned(),
+            )
+        })?;
+        self.sampled(rt, token, batch)
     }
 
     /// The tail of [`Self::sample`] once the sampler is dispatched, as
@@ -1049,7 +1101,6 @@ impl StepChain {
         &mut self,
         rt: &mut dyn RuntimeBridge,
         token: AsyncExecToken,
-        labels: Option<LabelReadback>,
         batch: &ReadyBatch,
     ) -> Result<(SampledStep, Box<dyn Send>), OverlapError> {
         let mut sampler_out = {
@@ -1067,12 +1118,53 @@ impl StepChain {
             SampledStep {
                 tokens,
                 readback,
-                labels,
                 event,
                 batch_size: batch.batch_size(),
             },
             Box::new(sampler_out),
         ))
+    }
+
+    /// Dispatches `scorer` over `logits`, then awaits its submission and
+    /// reads its scores back behind it, as a sampled step reads its tokens.
+    ///
+    /// # Errors
+    /// The scorer cannot dispatch from the forward's outputs, or leaves no
+    /// scores.
+    fn score(
+        &mut self,
+        rt: &mut dyn RuntimeBridge,
+        logits: StepLogits,
+        scorer: &mut LabelScorer,
+        capture: Option<&mut dyn DecodeReplay>,
+        batch: &ReadyBatch,
+    ) -> Result<ScoredStep, OverlapError> {
+        let token = logits.score(rt, scorer, capture, batch).ok_or_else(|| {
+            OverlapError(
+                "overlap: the scorer could not dispatch from the forward's output map \
+                 (logits not found)"
+                    .to_owned(),
+            )
+        })?;
+        let mut outputs = {
+            phase!(Phase::ExecSamplerSubmit);
+            rt.await_async_results(token)
+        };
+        let log_probs = rt.get_tensor_from_map(&mut outputs, SCORES_OUTPUT);
+        if log_probs.is_null() {
+            return Err(OverlapError(format!(
+                "overlap: the scorer output map has no {SCORES_OUTPUT} scores tensor"
+            )));
+        }
+        let readback = self.stage_confidence(rt, &log_probs);
+        let event = rt.event_create();
+        rt.event_record(&event);
+        Ok(ScoredStep {
+            scores: log_probs,
+            readback,
+            event,
+            outputs,
+        })
     }
 
     /// The row map the feed stages: each of `prev`'s rows paired with its
@@ -1148,6 +1240,9 @@ impl StepChain {
         let tokens = match &prev.state {
             State::Sampled(step) => &step.tokens,
             State::Fused(step) => &step.next_tokens.0,
+            State::Scored(_) => {
+                return refuse("a row continues from a label-scoring step, which samples no token");
+            }
             _ => return refuse("the step in flight has not finished its launch"),
         };
         if matches!(prev.state, State::Sampled(_)) {
@@ -1277,7 +1372,7 @@ impl StepChain {
         let accepted = rt.get_tensor_from_map(map, &names.num_accepted);
         let next_tokens = rt.get_tensor_from_map(map, &names.next_tokens);
         let next_drafts = rt.get_tensor_from_map(map, &names.next_draft_tokens);
-        let next_draft_probs: Vec<TensorHandle> = (names.next_draft_probs.iter())
+        let carried: Vec<TensorHandle> = (names.carried.iter())
             .map(|name| rt.get_tensor_from_map(map, name))
             .collect();
         let draft_scores = names
@@ -1292,7 +1387,7 @@ impl StepChain {
         if next_tokens.is_null()
             || next_drafts.is_null()
             || accepted.is_null()
-            || next_draft_probs.iter().any(TensorHandle::is_null)
+            || carried.iter().any(TensorHandle::is_null)
             || draft_scores.as_ref().is_some_and(TensorHandle::is_null)
             || verify_lengths.as_ref().is_some_and(TensorHandle::is_null)
             || draft_scores
@@ -1309,7 +1404,7 @@ impl StepChain {
             accepted,
             next_tokens,
             next_drafts,
-            next_draft_probs,
+            carried,
             draft_scores,
             verify_lengths,
         ))
@@ -1401,7 +1496,7 @@ impl StepChain {
             mut accepted,
             mut next_tokens,
             mut next_drafts,
-            mut next_draft_probs,
+            mut carried,
             mut draft_scores,
             mut verify_lengths,
         ) = Self::context_output_tensors(rt, map, names, verified)?;
@@ -1417,7 +1512,7 @@ impl StepChain {
             let mut held: Vec<&mut TensorHandle> =
                 [&mut accepted, &mut next_tokens, &mut next_drafts]
                     .into_iter()
-                    .chain(next_draft_probs.iter_mut())
+                    .chain(carried.iter_mut())
                     .chain(draft_scores.iter_mut())
                     .chain(verify_lengths.iter_mut())
                     .collect();
@@ -1480,7 +1575,7 @@ impl StepChain {
             next_drafts,
             draft_scores,
             verify_lengths,
-            next_draft_probs,
+            carried,
         })
     }
 
@@ -1501,9 +1596,9 @@ impl StepChain {
             draft_scores,
             verify_lengths,
             replayed: step_replayed,
-            next_draft_probs,
+            carried,
         } = step;
-        self.release_later(next_draft_probs);
+        self.release_later(carried);
         {
             phase!(Phase::ExecGpuWait);
             rt.event_synchronize(&event);
@@ -1579,7 +1674,7 @@ impl StepChain {
     /// One confidence output's readback: an async copy into a page-locked
     /// pad this step owns until it retires — enqueued ahead of the event
     /// the shared tail records, so the retire's wait covers it — or the
-    /// blocking copy. The dtype was checked against the map.
+    /// blocking copy. Its decode checks the dtype.
     fn stage_confidence(
         &mut self,
         rt: &mut dyn RuntimeBridge,
@@ -1640,64 +1735,19 @@ pub fn tokens_result(batch: ReadyBatch, tokens: SmallVec<[SampledToken; 32]>) ->
     }
 }
 
-/// A scoring step's raw logits, copied into a page-locked pad behind its
-/// forward and ahead of its sampler, which may edit them in place: the retire
-/// scores them once the step's event has fired, so no launch waits for the
-/// forward to finish.
-struct LabelReadback {
-    pad: HostPadToken,
-    dtype: Dtype,
-    elems: usize,
-    vocab_size: usize,
-    sampleable_vocab: usize,
-}
-
-impl LabelReadback {
-    /// Enqueues the copy of `logits` into a pad from `pool`. `None` when no
-    /// pad or copy is available; the caller then scores synchronously.
-    fn enqueue(
-        rt: &mut dyn RuntimeBridge,
-        pool: &mut Vec<HostPadToken>,
-        logits: &engine_core::traits::LabelLogits,
-    ) -> Option<Self> {
-        let dtype = rt.tensor_dtype(&logits.logits);
-        let elems = rt.tensor_num_elements(&logits.logits);
-        let bytes = elems * dtype.size_bytes();
-        let fits = (pool.iter().enumerate())
-            .filter(|(_, pad)| pad.len() >= bytes)
-            .min_by_key(|(_, pad)| pad.len())
-            .map(|(at, _)| at);
-        let pad = match fits {
-            Some(at) => pool.swap_remove(at),
-            None => rt.alloc_host_pad(bytes.next_power_of_two().max(64), 0)?,
-        };
-        if !rt.copy_tensor_to_host_pad_async(&logits.logits, &pad) {
-            pool.push(pad);
-            return None;
-        }
-        Some(Self {
-            pad,
-            dtype,
-            elems,
-            vocab_size: logits.vocab_size,
-            sampleable_vocab: logits.sampleable_vocab,
-        })
-    }
-
-    /// Publishes every scoring row of `batch` from the landed logits.
-    fn score(&self, batch: &ReadyBatch) {
-        let len = self.elems * self.dtype.size_bytes();
-        score_label_rows_from_host(
-            &self.pad.bytes()[..len],
-            self.dtype,
-            self.vocab_size,
-            self.sampleable_vocab,
-            batch,
-        );
+/// `batch`'s result from a label-scoring step, which samples no token: each
+/// row's window is empty, and its scores are on its handle.
+#[must_use]
+pub fn scored_result(batch: ReadyBatch) -> ExecutionResult {
+    let rows = batch.batch_size();
+    ExecutionResult {
+        batch,
+        sampled_tokens: std::iter::repeat_with(SmallVec::new).take(rows).collect(),
+        ..ExecutionResult::default()
     }
 }
 
-/// Where a sampled step's logits live until its sampler reads them.
+/// Where a step's logits live until its sampler or scorer reads them.
 enum StepLogits {
     /// The eager forward's output map, awaited at launch.
     Eager(TensorMapHandle),
@@ -1707,36 +1757,58 @@ enum StepLogits {
 }
 
 impl StepLogits {
-    /// Copies these logits to the host for the batch's scored rows, into a
-    /// pad from `label_pads`, then dispatches `sampler` over them, which
-    /// follows the copy on the stream. Without a pad the rows are scored
-    /// here, waiting for the forward. `None` when the sampler cannot
+    /// The forward's logits: an eager forward's output map once its
+    /// submission is done, or the replayed capture's by key.
+    fn of(
+        rt: &mut dyn RuntimeBridge,
+        eager: Option<AsyncExecToken>,
+        replayed: Option<u64>,
+    ) -> Self {
+        match (eager, replayed) {
+            (Some(submitted), _) => {
+                phase!(Phase::ExecGpuWait);
+                Self::Eager(rt.await_async_results(submitted))
+            }
+            (None, Some(key)) => Self::Replay(key),
+            (None, None) => unreachable!("a step not launched eagerly replayed"),
+        }
+    }
+
+    /// Dispatches `sampler` over these logits. `None` when the sampler cannot
     /// dispatch, or the capture under the key is gone.
     fn sample(
         self,
         rt: &mut dyn RuntimeBridge,
         sampler: &mut dyn Sampler,
         capture: Option<&mut dyn DecodeReplay>,
-        label_pads: &mut Vec<HostPadToken>,
         batch: &ReadyBatch,
-    ) -> Option<(AsyncExecToken, Option<LabelReadback>)> {
-        let mut eager;
-        let output = match self {
-            Self::Eager(output) => {
-                eager = output;
-                &mut eager
-            }
-            Self::Replay(key) => capture?.output_map_mut(key)?,
-        };
-        let mut labels = None;
-        if batch.has_label_scoring() {
-            labels = (sampler.label_logits(rt, output))
-                .and_then(|logits| LabelReadback::enqueue(rt, label_pads, &logits));
-            if labels.is_none() {
-                sampler.score_labels(rt, output, batch);
-            }
+    ) -> Option<AsyncExecToken> {
+        self.with_outputs(capture, |output| {
+            sampler.dispatch_async_from(rt, output, batch)
+        })
+    }
+
+    /// Dispatches `scorer` over these logits. `None` when the forward wrote
+    /// no logits, or the capture under the key is gone.
+    fn score(
+        self,
+        rt: &mut dyn RuntimeBridge,
+        scorer: &mut LabelScorer,
+        capture: Option<&mut dyn DecodeReplay>,
+        batch: &ReadyBatch,
+    ) -> Option<AsyncExecToken> {
+        self.with_outputs(capture, |output| scorer.dispatch(rt, output, batch))
+    }
+
+    fn with_outputs<R>(
+        self,
+        capture: Option<&mut dyn DecodeReplay>,
+        read: impl FnOnce(&mut TensorMapHandle) -> Option<R>,
+    ) -> Option<R> {
+        match self {
+            Self::Eager(mut output) => read(&mut output),
+            Self::Replay(key) => read(capture?.output_map_mut(key)?),
         }
-        Some((sampler.dispatch_async_from(rt, output, batch)?, labels))
     }
 }
 
@@ -1801,7 +1873,9 @@ fn enqueue_token_readback(
 ) -> TokenReadback {
     let dtype = rt.tensor_dtype(tokens);
     let elems = rt.tensor_num_elements(tokens);
-    let Some(width) = token_dtype_width(dtype) else {
+    // Wider than the sampler's int32 tokens: a spec chain reads its int64
+    // accepted counts through the same pads.
+    let Some(width) = dtype_width(dtype) else {
         return TokenReadback::Blocking;
     };
     let Some(pad) = take_token_pad(rt, pool, elems * width) else {

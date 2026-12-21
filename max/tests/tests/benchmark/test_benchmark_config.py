@@ -1139,7 +1139,9 @@ def test_at_prefixed_file_path_rejected(tmp_path: Path, field: str) -> None:
     """``@`` is part of the path, not a prefix to strip."""
     payload = tmp_path / "payload.yaml"
     payload.write_text("{}\n")
-    with pytest.raises(ValueError, match=rf"{field} .* not a readable file"):
+    with pytest.raises(
+        ValueError, match=rf"{field} .* not a readable file path"
+    ):
         ServingBenchmarkConfig.model_validate(
             {"model": "m", field: f"@{payload}"}
         )
@@ -1336,16 +1338,6 @@ def test_agentic_tool_profiles_accepts_every_spelling(tmp_path: Path) -> None:
             {"model": "m", "agentic_tool_profiles": value}
         )
         assert args.agentic_tool_profiles == profiles
-
-
-def test_agentic_tool_profiles_missing_file_is_reported() -> None:
-    """A path that does not exist names the field, not a bare parse error."""
-    with pytest.raises(
-        ValueError, match=r"agentic_tool_profiles .* not a readable file path"
-    ):
-        ServingBenchmarkConfig.model_validate(
-            {"model": "m", "agentic_tool_profiles": "/nonexistent/tools.yaml"}
-        )
 
 
 def test_agentic_absent_by_default() -> None:
@@ -1562,6 +1554,40 @@ class TestImageFlags:
         for bad in (-0.1, 1.5, float("nan"), float("inf")):
             with pytest.raises(ValidationError):
                 ServingBenchmarkConfig(image_fraction=bad)
+
+    def test_rejects_out_of_range_reuse_flags(self) -> None:
+        for bad in (-0.1, 1.5, float("nan")):
+            with pytest.raises(ValidationError):
+                ServingBenchmarkConfig(
+                    image_fraction=0.1, image_reuse_fraction=bad
+                )
+        with pytest.raises(ValidationError):
+            ServingBenchmarkConfig(image_fraction=0.1, image_reuse_pool_size=0)
+
+    def test_rejects_zero_warmup_concurrency(self) -> None:
+        """Priming waits on a semaphore of this size, so zero would hang."""
+        with pytest.raises(ValidationError):
+            ServingBenchmarkConfig(warmup_concurrency=0)
+
+    def test_workload_may_set_reuse_before_fraction(self) -> None:
+        """A workload YAML assigns its keys one at a time, in file order."""
+        config = ServingBenchmarkConfig()
+        _apply_workload_to_config(
+            config, {"image-reuse-fraction": 0.5, "image-fraction": 0.1}
+        )
+        assert config.image_reuse_fraction == 0.5
+        assert config.image_fraction == 0.1
+
+    def test_rejects_reuse_without_fraction_before_sampling(
+        self, mocker: MockerFixture
+    ) -> None:
+        sample = mocker.patch.object(benchmark_serving, "sample_requests")
+        config = ServingBenchmarkConfig(
+            model="HuggingFaceTB/SmolLM2-135M", image_reuse_fraction=0.5
+        )
+        with pytest.raises(ValueError, match="set --image-fraction too"):
+            list(main_with_parsed_args(config))
+        sample.assert_not_called()
 
     def test_rejects_pixel_generation_task(self) -> None:
         with pytest.raises(ValueError, match="does not apply"):

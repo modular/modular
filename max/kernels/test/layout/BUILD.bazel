@@ -19,6 +19,7 @@ _LIT_TESTS = [
     "test_atom_missing_route_fail.mojo",
     "test_bit_tensor_layout_bad_extent_fail.mojo",
     "test_bit_tensor_layout_dependent_images_fail.mojo",
+    "test_blocked_product_coalesce_runtime_fail.mojo",
     "test_commit_atom_unissued_fail.mojo",
     "test_gpu_storage_non_compact_layout_fail.mojo",
     "test_sealing_atom_dropped_token_fail.mojo",
@@ -27,6 +28,7 @@ _LIT_TESTS = [
     "test_tileops_load_grouped_engine_fail.mojo",
     "test_tileops_load_routeless_engine_fail.mojo",
     "test_two_level_layout_bad_box_fail.mojo",
+    "test_zipped_divide_nested_bad_tile_fail.mojo",
 ]
 
 # Tests that compile kernels for an NVIDIA GPU on every host. The host compiler
@@ -73,7 +75,7 @@ mojo_filecheck_test(
         name = src + ".test",
         srcs = [src],
         copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
-        override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin" if src in _NVIDIA_CODEGEN_TESTS else None,
+        override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target" if src in _NVIDIA_CODEGEN_TESTS else None,
         deps = [
             "//max:layout",
             "@mojo//:std",

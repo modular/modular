@@ -769,7 +769,7 @@ struct ConvGPU:
         # dereferences. Pass the output layout instead once the store-epilogue
         # path down the call stack takes one.
         var output_ptr: Optional[
-            MutPointer[Scalar[dtype], MutUntrackedOrigin]
+            MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin]
         ] = None
         _conv_gpu[input_layout, filter_layout, has_epilogue_fn=True](
             TileTensor(
@@ -929,7 +929,7 @@ struct Conv2dResidualAdd:
         # dereferences. Pass the output layout instead once the store-epilogue
         # path down the call stack takes one.
         var output_ptr: Optional[
-            MutPointer[Scalar[dtype], MutUntrackedOrigin]
+            MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin]
         ] = None
         var output_tt = TileTensor(
             output_ptr._unsafe_nullable(), row_major(output.shape())
@@ -1067,7 +1067,7 @@ def _conv_transpose_cpu[
 
     # FIXME: The fused epilogue captures output while the convolution also
     # takes it mutably; each row is read only after convolution writes it.
-    var output_untracked = output.unsafe_origin_cast[MutUntrackedOrigin]()
+    var output_untracked = output.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     conv_transposed_cpu[
         filter_layout == "FRSCf" or filter_layout == "FQRSCf",
         filter_layout == "CFRS",

@@ -449,10 +449,12 @@ LogicalResult Impl::verifyBufferOpConformance(Operation *op) {
   if (isa<MO::YieldOp, MO::GuardOp>(op))
     return success();
 
-  // Deliberately the only op that creates a buffer; to initialize one, pass
-  // its result to the initializing op. If the extra memory round-trip matters,
-  // implement mo.mutable.store as a kernel with fusion on its input.
-  if (isa<MO::BufferCreateOp>(op))
+  // Deliberately the only op that creates a general buffer; to initialize one,
+  // pass its result to the initializing op. If the extra memory round-trip
+  // matters, implement mo.mutable.store as a kernel with fusion on its input.
+  // mo.signal_buffers.create is the one exception: signal buffers have a fixed
+  // layout and initialization that only the compiler sets up.
+  if (isa<MO::BufferCreateOp, MO::SignalBuffersCreateOp>(op))
     return success();
 
   if (numBufferOutputs != 0)

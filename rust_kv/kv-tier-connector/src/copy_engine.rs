@@ -28,8 +28,9 @@
 //! A leaf's block `bid` lives at region byte offset
 //! `bid * bytes_per_leaf[leaf_idx]`, which [`HostRegion`] resolves to a host
 //! address in whichever chunk holds it; within that row each device
-//! unit occupies `[offset, offset + stride)` and maps to device address
-//! `unit.ptr + bid * stride`, where `stride` is that unit's own `bytes`.
+//! unit occupies `[offset, offset + stride)` and maps to byte offset
+//! `bid * stride` of the unit's buffer, where `stride` is that unit's own
+//! `bytes`.
 //!
 //! The host row can be longer than the units it holds: with direct disk I/O,
 //! MAX pads every row to a whole number of 4 KiB so the disk tier can read and
@@ -39,11 +40,10 @@
 use std::{collections::HashMap, sync::Arc};
 
 use itertools::Itertools as _;
-use tracing::error;
 
 use crate::{
     error::{ConnectorError, Result},
-    gpu::{self, DeviceCtx, Event, Stream},
+    gpu::{self, DeviceBuffer, DeviceCtx, Event, Stream},
     host_region::HostRegion,
 };
 
@@ -56,6 +56,17 @@ pub struct Unit {
     /// This unit's per-block byte stride (`KVCacheMemory.bytes_per_page` on
     /// the Python side, which built it from the caller's own buffer shapes).
     pub bytes: usize,
+    /// Bytes of the unit's buffer from `ptr`, every block included. The
+    /// engine wraps exactly `[ptr, ptr + len)`: the driver cannot report a
+    /// VMM-backed buffer's extent, since it sees one page mapping at a time.
+    pub len: usize,
+}
+
+impl Unit {
+    /// Byte offset of block `bid` from `ptr`.
+    fn block_offset(&self, bid: usize) -> usize {
+        bid * self.bytes
+    }
 }
 
 pub struct LeafMem {
@@ -71,11 +82,11 @@ pub struct LeafMem {
 }
 
 /// One unit's copy of a block: its span of the block's host row, and the
-/// device address of the block in that unit.
+/// block's byte offset in that unit's buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct UnitSpan {
     host_offset: usize,
-    dev_ptr: usize,
+    dev_offset: usize,
     len: usize,
 }
 
@@ -129,6 +140,11 @@ impl LeafMem {
                 "leaf {leaf_idx}'s mirrored units disagree on the block size"
             ));
         }
+        if self.units.iter().any(|unit| unit.len < unit.bytes) {
+            return config(format!(
+                "leaf {leaf_idx} has a unit whose buffer cannot hold one block"
+            ));
+        }
         let logical = self.logical_row_bytes();
         if logical == 0 || logical > stride {
             return config(format!(
@@ -142,7 +158,7 @@ impl LeafMem {
     /// `host_bid`, `stride` bytes apart, one per distinct unit. A replicated
     /// leaf copies through its first unit only, which then fans out to its
     /// peers; a mirrored one through its first `shards`. Each unit's device
-    /// address steps by its own `bytes`, never by the (possibly padded)
+    /// offset steps by its own `bytes`, never by the (possibly padded)
     /// stride.
     fn spans(
         &self,
@@ -155,7 +171,7 @@ impl LeafMem {
             .scan(host_bid * stride, move |offset, unit| {
                 let span = UnitSpan {
                     host_offset: *offset,
-                    dev_ptr: unit.ptr + dev_bid * unit.bytes,
+                    dev_offset: unit.block_offset(dev_bid),
                     len: unit.bytes,
                 };
                 *offset += unit.bytes;
@@ -164,10 +180,8 @@ impl LeafMem {
     }
 }
 
-#[derive(Clone)]
 pub struct DeviceState {
     device_id: u64,
-    ctx: DeviceCtx,
     /// One H2D aux stream per onload lane. Lane `i` uses `onload[i]` so two
     /// in-flight host hits do not enqueue on the same stream.
     onload: Vec<Stream>,
@@ -176,17 +190,17 @@ pub struct DeviceState {
     /// the gate records its event here, so the connector's copies wait on the
     /// forward pass rather than on themselves.
     compute_stream: Stream,
+    /// Declared last so the streams above drop before the device handle.
+    ctx: DeviceCtx,
 }
 
 /// Compute-stream events (one per used device) recorded on the *main* thread in
 /// `load`/`offload`; the lane's aux copies wait on them so a D2H reads only what
 /// the forward wrote and an H2D does not race prior use of the destination — all
-/// without touching MAX's compute stream from a lane thread. Each entry is
-/// `(device_id, ctx, event)`: `device_id` keys the per-device wait, and `ctx` is
-/// retained so [`Drop`] can destroy the event in its owning context. The gate is
-/// the event's sole owner, so it destroys it exactly once when dropped (on
-/// whichever lane thread finishes the transfer last) — without this the
-/// driver-side event handles leak, one per device per batch.
+/// without touching MAX's compute stream from a lane thread. The gate borrows
+/// each event from the engine's pool and hands it back when it drops (on
+/// whichever lane thread finishes the transfer last), so the steady state
+/// creates and releases no driver events.
 pub struct ComputeGate {
     /// Empty until armed: the lane arm records on the copy lane instead.
     events: std::sync::Mutex<Vec<Event>>,
@@ -195,7 +209,7 @@ pub struct ComputeGate {
     slots: Vec<usize>,
     /// What a lane-side arm needs to record: the context and compute stream a
     /// device's event belongs to.
-    devs: Vec<(DeviceCtx, u64)>,
+    devs: Vec<(DeviceCtx, Stream)>,
     armed: std::sync::atomic::AtomicBool,
     pool: Arc<std::sync::Mutex<Vec<Vec<Event>>>>,
 }
@@ -216,7 +230,6 @@ impl ComputeGate {
         let mut events = Vec::new();
         let mut slots = Vec::new();
         let mut devs = Vec::with_capacity(devices.len());
-        let mut push = std::time::Duration::ZERO;
         let mut create = std::time::Duration::ZERO;
         let mut record = std::time::Duration::ZERO;
         for (i, device) in devices.iter().enumerate() {
@@ -229,13 +242,12 @@ impl ComputeGate {
                 .get_mut(slot)
                 .and_then(Vec::pop);
             let (ev, parts) =
-                gpu::record_compute_event_parts(&device.ctx, device.compute_stream, borrowed);
-            push += parts.0;
-            create += parts.1;
-            record += parts.2;
+                gpu::record_compute_event_parts(&device.ctx, &device.compute_stream, borrowed);
+            create += parts.0;
+            record += parts.1;
             events.push(ev);
             slots.push(slot);
-            devs.push((device.ctx, device.compute_stream));
+            devs.push((device.ctx.clone(), device.compute_stream.clone()));
         }
         let total = started.elapsed();
         if total >= SLOW_GATE {
@@ -243,7 +255,6 @@ impl ComputeGate {
             tracing::info!(
                 target: "engine::kv_poll",
                 total_ms = %ms(total),
-                context_push_ms = %ms(push),
                 event_create_ms = %ms(create),
                 event_record_ms = %ms(record),
                 devices = devices.len(),
@@ -280,24 +291,24 @@ impl ComputeGate {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get_mut(self.slots[i])
                 .and_then(Vec::pop);
-            let (ev, _) = gpu::record_compute_event_parts(ctx, *stream, borrowed);
+            let (ev, _) = gpu::record_compute_event_parts(ctx, stream, borrowed);
             events.push(ev);
         }
     }
     /// Orders each stream's later copies after its device's compute event.
     /// On ROCm this blocks the calling thread; see [`gpu::order_after_event`].
-    pub fn wait(&self, streams: &[Stream]) {
+    pub fn wait(&self, streams: &[&Stream]) {
         self.arm();
         // Copy the handles out: on ROCm the wait blocks, and other lanes
-        // sharing this gate shouldn't queue on the lock meanwhile. The events
-        // live until `self` drops, which can't happen while it is borrowed.
+        // sharing this gate shouldn't queue on the lock meanwhile. A clone
+        // shares the driver event, which the gate keeps until it drops.
         let events = self
             .events
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         for (stream, event) in streams.iter().zip_eq(events.iter()) {
-            gpu::order_after_event(*stream, *event);
+            gpu::order_after_event(stream, event);
         }
     }
 }
@@ -313,14 +324,14 @@ impl Drop for ComputeGate {
                 .pool
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let events = self
+            let mut events = self
                 .events
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             // A deferred gate no lane picked up holds slots but no events, so
             // pair only what it recorded rather than refusing the lengths.
-            for (slot, ev) in self.slots.iter().zip(events.iter()) {
-                pool[*slot].push(*ev);
+            for (slot, ev) in self.slots.iter().zip(events.drain(..)) {
+                pool[*slot].push(ev);
             }
         }
         let total = started.elapsed();
@@ -328,38 +339,21 @@ impl Drop for ComputeGate {
             tracing::info!(
                 target: "engine::kv_poll",
                 total_ms = format_args!("{:.1}", total.as_secs_f64() * 1e3),
-                devices = self.events.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len(),
+                devices = self.slots.len(),
                 "slow gate drop"
             );
         }
     }
 }
 
-/// How many blocks of `block` bytes one copy may hold, from the configured
-/// block cap, the byte cap and the blocks `range` leaves room for. `0` lifts
-/// the block or byte cap; `usize::MAX` when no bound applies.
-///
-/// The byte cap is what keeps a copy off the driver's own limits: a c16 serve
-/// died on one H2D of 22,364,160 bytes, exactly a huge page of the device KV
-/// arena, which is why the default is 4 MiB.
+/// How many blocks of `block` bytes one copy of at most `max_run_bytes` may
+/// hold, never fewer than one. `usize::MAX` when `max_run_bytes` is `0`.
 #[must_use]
-fn run_blocks_capped(
-    max_run_blocks: usize,
-    max_run_bytes: usize,
-    block: usize,
-    range: Option<usize>,
-) -> usize {
-    let mut cap = usize::MAX;
-    if max_run_blocks > 0 {
-        cap = cap.min(max_run_blocks);
+fn run_blocks_capped(max_run_bytes: usize, block: usize) -> usize {
+    if max_run_bytes == 0 || block == 0 {
+        return usize::MAX;
     }
-    if max_run_bytes > 0 && block > 0 {
-        cap = cap.min((max_run_bytes / block).max(1));
-    }
-    if let Some(blocks) = range {
-        cap = cap.min(blocks.max(1));
-    }
-    cap
+    (max_run_bytes / block).max(1)
 }
 
 /// Whether `count` consecutive blocks of `leaf` move as a single copy at host
@@ -384,34 +378,26 @@ pub struct BlockRun {
     pub count: usize,
 }
 
-/// Default cap on one coalesced copy: 4 MiB. A c16 serve died on copies of
-/// exactly one huge page (22,364,160 B) with `CUDA_ERROR_INVALID_VALUE`, while
-/// single blocks of 3.19 MB moved fine, so the safe side of the limit is well
-/// under a page. `MODULAR_ONLOAD_MAX_RUN_BYTES=0` lifts the cap.
+/// Default cap on one coalesced copy: 4 MiB. The driver needs no cap. Each copy
+/// is one item on an onload lane, picked round robin, so the cap spreads a long
+/// prefix over the lanes. `MODULAR_ONLOAD_MAX_RUN_BYTES=0` lifts it.
 const DEFAULT_MAX_RUN_BYTES: usize = 4 << 20;
 
 /// The per-replica copy engine.
 pub struct CopyEngine {
     host: HostRegion,
     /// Longest byte range one coalesced copy may move. `0` removes the cap.
-    /// The driver refuses a D2H/H2D that reaches past what it reports for the
-    /// destination (`gpu::device_range`), so runs are also split there; this
-    /// cap is the belt for a range the driver reports too generously.
     max_run_bytes: usize,
-    /// Blocks a run may hold, from `MODULAR_ONLOAD_MAX_RUN_BLOCKS` (`0`: no
-    /// limit). For A/B-ing run lengths in a serve without a rebuild.
-    max_run_blocks: usize,
-    /// `MODULAR_ONLOAD_VERIFY_COPIES=1` logs every coalesced copy with the
-    /// driver's own range for both ends before issuing it.
-    verify_copies: bool,
     /// Events a compute gate borrows, per `(replica, device)`. Both creating
     /// and destroying one bind that device's context, so the gate borrows and
     /// hands back instead; a hand-back is a push and needs no context.
     gate_events: Arc<std::sync::Mutex<Vec<Vec<Event>>>>,
-    /// Blocks a huge page holds, per leaf: the pool's own ratio.
-    blocks_per_page: Vec<usize>,
     bytes_per_leaf: Vec<usize>,
     replicas: Vec<Vec<LeafMem>>,
+    /// Per-replica, per-leaf, per-unit borrowed driver buffers, each
+    /// `[unit.ptr, unit.ptr + unit.len)`. Declared before `devices` so buffer
+    /// handles drop before device handles.
+    unit_buffers: Vec<Vec<Vec<DeviceBuffer>>>,
     devices: Vec<Vec<DeviceState>>,
 }
 
@@ -425,6 +411,10 @@ impl CopyEngine {
     ///
     /// `num_h2d_onload_lanes` is the number of concurrent H2D copies (and
     /// matching aux streams) per device. 1 is the historical single-copy FIFO.
+    ///
+    /// `device_to_stream` maps every device in `device_ids` to the vendor
+    /// handle of MAX's compute stream on it, which the engine records the
+    /// events its copies wait on.
     pub fn new(
         host: HostRegion,
         bytes_per_leaf: &[usize],
@@ -432,18 +422,12 @@ impl CopyEngine {
         device_ids: &[u64],
         device_to_stream: &HashMap<u64, u64>,
         num_h2d_onload_lanes: usize,
-        blocks_per_page: &[usize],
     ) -> Result<Self> {
         if num_h2d_onload_lanes == 0 {
             return Err(ConnectorError::Config(
                 "num_h2d_onload_lanes must be at least 1".to_owned(),
             ));
         }
-        // Construction runs on the caller's (init) thread and binds each device
-        // to retain contexts / create streams / enable peer access; restore that
-        // thread's context on return so we don't repoint it at our last device.
-        let _ctx_guard = gpu::ContextGuard::save();
-
         let num_replicas = replicas.len();
         assert!(!device_ids.is_empty(), "must have at least one device");
         assert!(!replicas.is_empty(), "must have at least one replica");
@@ -479,18 +463,40 @@ impl CopyEngine {
                     onload.push(gpu::new_copy_stream(&ctx)?);
                 }
                 let offload = gpu::new_copy_stream(&ctx)?;
-                let &compute_stream = device_to_stream.get(&did).ok_or_else(|| {
-                    ConnectorError::Config(format!("no compute stream for device {did}"))
-                })?;
+                let Some(&native) = device_to_stream.get(&did) else {
+                    return Err(ConnectorError::Config(format!(
+                        "no compute stream for device {did}"
+                    )));
+                };
+                let compute_stream = gpu::compute_stream(&ctx, native)?;
                 replica_devices.push(DeviceState {
                     device_id: did,
-                    ctx,
                     onload,
                     offload,
                     compute_stream,
+                    ctx,
                 });
             }
             devices.push(replica_devices);
+        }
+
+        // Wrap each unit's live device buffer as a borrowed driver buffer once
+        // at setup so the copy hot path never allocates driver handles.
+        let mut unit_buffers = Vec::with_capacity(num_replicas);
+        for (leaves, replica_devices) in replicas.iter().zip_eq(devices.iter()) {
+            let mut leaf_buffers = Vec::with_capacity(leaves.len());
+            for leaf in leaves {
+                let mut bufs = Vec::with_capacity(leaf.units.len());
+                for (unit, device) in leaf.units.iter().zip_eq(replica_devices.iter()) {
+                    bufs.push(gpu::wrap_device_buffer(
+                        &device.ctx,
+                        unit.ptr as u64,
+                        unit.len as u64,
+                    )?);
+                }
+                leaf_buffers.push(bufs);
+            }
+            unit_buffers.push(leaf_buffers);
         }
 
         // Enable peer access for MLA fan-out pairs.
@@ -511,11 +517,6 @@ impl CopyEngine {
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(DEFAULT_MAX_RUN_BYTES);
-        let max_run_blocks = std::env::var("MODULAR_ONLOAD_MAX_RUN_BLOCKS")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .unwrap_or(0);
-        let verify_copies = std::env::var("MODULAR_ONLOAD_VERIFY_COPIES").is_ok_and(|v| v == "1");
         let engine = CopyEngine {
             host,
             gate_events: Arc::new(std::sync::Mutex::new(vec![
@@ -523,12 +524,10 @@ impl CopyEngine {
                 num_replicas
                     * devices_per_replica
             ])),
-            blocks_per_page: blocks_per_page.to_vec(),
             max_run_bytes,
-            max_run_blocks,
-            verify_copies,
             bytes_per_leaf: bytes_per_leaf.to_vec(),
             replicas,
+            unit_buffers,
             devices,
         };
         Ok(engine)
@@ -563,6 +562,7 @@ impl CopyEngine {
         gate: &ComputeGate,
     ) {
         let leaf = &self.replicas[replica_idx][leaf_idx];
+        let leaf_bufs = &self.unit_buffers[replica_idx][leaf_idx];
         let devices = &self.devices[replica_idx];
         let stride = self.bytes_per_leaf[leaf_idx];
         assert!(
@@ -574,26 +574,24 @@ impl CopyEngine {
 
         let all_streams = devices
             .iter()
-            .map(|device| device.onload[lane_idx])
+            .map(|device| &device.onload[lane_idx])
             .collect::<Vec<_>>();
         gate.wait(&all_streams);
 
         // Each distinct unit's slice from its own host span.
-        for (span, device) in leaf.spans(stride, host_bid, dst_bid).zip(devices.iter()) {
-            let stream = device.onload[lane_idx];
+        for ((span, device), unit_buf) in leaf
+            .spans(stride, host_bid, dst_bid)
+            .zip(devices.iter())
+            .zip(leaf_bufs.iter())
+        {
+            let stream = &device.onload[lane_idx];
             let host_ptr = self.host.addr(span.host_offset, span.len);
 
-            gpu::memcpy_htod_async(
-                &device.ctx,
-                stream,
-                span.dev_ptr as _,
-                host_ptr as _,
-                span.len,
-            );
+            gpu::memcpy_htod_async(stream, unit_buf, span.dev_offset as u64, host_ptr, span.len);
         }
         let shards = leaf.distinct().len();
         for device in &devices[..shards] {
-            gpu::sync_stream(device.onload[lane_idx]);
+            gpu::sync_stream(&device.onload[lane_idx]);
         }
         if shards == leaf.units.len() {
             return;
@@ -601,44 +599,40 @@ impl CopyEngine {
         // Then each mirror from the distinct unit it copies, peer to peer: a
         // replicated leaf's first unit, or the same rank of the first DCP
         // group.
-        for (i, (peer_unit, peer_device)) in leaf.units.iter().zip(devices.iter()).enumerate() {
+        for (i, ((peer_unit, peer_device), peer_buf)) in leaf
+            .units
+            .iter()
+            .zip(devices.iter())
+            .zip(leaf_bufs.iter())
+            .enumerate()
+        {
             if i < shards {
                 continue;
             }
-            let (src_unit, src_device) = (&leaf.units[i % shards], &devices[i % shards]);
+            let (src_unit, src_buf) = (&leaf.units[i % shards], &leaf_bufs[i % shards]);
             gpu::memcpy_peer_async(
-                peer_device.onload[lane_idx],
-                (peer_unit.ptr + dst_bid * peer_unit.bytes) as _,
-                &peer_device.ctx,
-                (src_unit.ptr + dst_bid * src_unit.bytes) as _,
-                &src_device.ctx,
+                &peer_device.onload[lane_idx],
+                peer_buf,
+                peer_unit.block_offset(dst_bid) as u64,
+                src_buf,
+                src_unit.block_offset(dst_bid) as u64,
                 peer_unit.bytes,
             );
         }
         for peer_device in &devices[shards..] {
-            gpu::sync_stream(peer_device.onload[lane_idx]);
+            gpu::sync_stream(&peer_device.onload[lane_idx]);
         }
     }
 
-    /// How many blocks of `leaf_idx` one copy may hold: the configured caps,
-    /// the leaf's block bytes, and the driver's own range for the destination
-    /// starting at `dst_bid`. `usize::MAX` when no bound applies.
-    ///
-    /// The driver's range starts at the first block of the run this is asked
-    /// for, so a caller asks it once a run, not once a block.
+    /// How many blocks of `leaf_idx` one copy may hold under the byte cap.
+    /// `usize::MAX` when the cap is lifted.
     #[must_use]
-    pub fn run_blocks_capped(&self, replica_idx: usize, leaf_idx: usize, dst_bid: usize) -> usize {
-        let units = self.replicas[replica_idx][leaf_idx].distinct();
-        let Some(first) = units.first() else {
-            return usize::MAX;
-        };
-        // The context that owns the pointer must be current to answer, and the
-        // copy may not run past the end of the range it reports.
-        let first_dst = (first.ptr + dst_bid * first.bytes) as u64;
-        let range = gpu::device_range(&self.devices[replica_idx][0].ctx, first_dst)
-            .filter(|&(base, _)| first_dst >= base)
-            .map(|(base, size)| (size - (first_dst - base) as usize) / first.bytes.max(1));
-        run_blocks_capped(self.max_run_blocks, self.max_run_bytes, first.bytes, range)
+    pub fn run_blocks_capped(&self, replica_idx: usize, leaf_idx: usize) -> usize {
+        let block = self.replicas[replica_idx][leaf_idx]
+            .distinct()
+            .first()
+            .map_or(0, |unit| unit.bytes);
+        run_blocks_capped(self.max_run_bytes, block)
     }
 
     /// Whether a run of `leaf_idx`'s blocks moves as one copy at host stride
@@ -687,6 +681,7 @@ impl CopyEngine {
             return;
         }
         let leaf = &self.replicas[replica_idx][leaf_idx];
+        let leaf_bufs = &self.unit_buffers[replica_idx][leaf_idx];
         let devices = &self.devices[replica_idx];
         let stride = self.bytes_per_leaf[leaf_idx];
         assert!(
@@ -696,79 +691,62 @@ impl CopyEngine {
 
         let all_streams = devices
             .iter()
-            .map(|device| device.onload[lane_idx])
+            .map(|device| &device.onload[lane_idx])
             .collect::<Vec<_>>();
-
-        if self.verify_copies {
-            let dst = leaf
-                .distinct()
-                .first()
-                .map_or(0, |unit| (unit.ptr + dst_bid * unit.bytes) as u64);
-            let len = count * leaf.logical_row_bytes();
-            let ctx = &devices[0].ctx;
-            let first = gpu::device_range(ctx, dst);
-            let last = gpu::device_range(ctx, dst + len as u64 - 1);
-            let host_ptr = self.host.addr(host_bid * stride, count * stride);
-            error!(
-                leaf = leaf_idx,
-                dst_bid,
-                count,
-                block_bytes = stride,
-                blocks_per_page = self.blocks_per_page.get(leaf_idx).copied().unwrap_or(0),
-                dst = format_args!("{dst:#x}"),
-                len,
-                device_range_first = format_args!("{:?}", first),
-                device_range_last = format_args!("{:?}", last),
-                one_allocation = first.is_some() && first == last,
-                host_ptr = format_args!("{host_ptr:#x}"),
-                host_chunk_offset = self.host.offset_in_chunk(host_ptr),
-                host_chunk_room = self.host.room_from(host_bid * stride),
-                "coalesced onload copy"
-            );
-        }
 
         gate.wait(&all_streams);
 
         // A run is contiguous on both sides, so each distinct unit's `count`
         // blocks are one span of `count * unit.bytes` at the unit's stride.
         let mut unit_offset = 0usize;
-        for (unit, device) in leaf.distinct().iter().zip(devices.iter()) {
-            let stream = device.onload[lane_idx];
+        for ((unit, device), unit_buf) in leaf
+            .distinct()
+            .iter()
+            .zip(devices.iter())
+            .zip(leaf_bufs.iter())
+        {
+            let stream = &device.onload[lane_idx];
             let host_ptr = self
                 .host
                 .addr(host_bid * stride + unit_offset, count * unit.bytes);
             gpu::memcpy_htod_async(
-                &device.ctx,
                 stream,
-                (unit.ptr + dst_bid * unit.bytes) as _,
-                host_ptr as _,
+                unit_buf,
+                unit.block_offset(dst_bid) as u64,
+                host_ptr,
                 count * unit.bytes,
             );
             unit_offset += unit.bytes;
         }
         let shards = leaf.distinct().len();
         for device in &devices[..shards] {
-            gpu::sync_stream(device.onload[lane_idx]);
+            gpu::sync_stream(&device.onload[lane_idx]);
         }
         if shards == leaf.units.len() {
             return;
         }
-        for (i, (peer_unit, peer_device)) in leaf.units.iter().zip(devices.iter()).enumerate() {
+        for (i, ((peer_unit, peer_device), peer_buf)) in leaf
+            .units
+            .iter()
+            .zip(devices.iter())
+            .zip(leaf_bufs.iter())
+            .enumerate()
+        {
             if i < shards {
                 continue;
             }
-            let (src_unit, src_device) = (&leaf.units[i % shards], &devices[i % shards]);
+            let (src_unit, src_buf) = (&leaf.units[i % shards], &leaf_bufs[i % shards]);
             gpu::memcpy_peer_async(
-                peer_device.onload[lane_idx],
-                (peer_unit.ptr + dst_bid * peer_unit.bytes) as _,
-                &peer_device.ctx,
-                (src_unit.ptr + dst_bid * src_unit.bytes) as _,
-                &src_device.ctx,
+                &peer_device.onload[lane_idx],
+                peer_buf,
+                peer_unit.block_offset(dst_bid) as u64,
+                src_buf,
+                src_unit.block_offset(dst_bid) as u64,
                 count * peer_unit.bytes,
             );
         }
         for peer_device in &devices[shards..] {
-            gpu::sync_stream(peer_device.onload[lane_idx]);
+            gpu::sync_stream(&peer_device.onload[lane_idx]);
         }
     }
 
@@ -788,31 +766,36 @@ impl CopyEngine {
         gate: &ComputeGate,
     ) {
         let leaf = &self.replicas[replica_idx][leaf_idx];
+        let leaf_bufs = &self.unit_buffers[replica_idx][leaf_idx];
         let devices = &self.devices[replica_idx];
         let stride = self.bytes_per_leaf[leaf_idx];
 
         let all_streams = devices
             .iter()
-            .map(|device| device.offload)
+            .map(|device| &device.offload)
             .collect::<Vec<_>>();
         gate.wait(&all_streams);
 
         // `spans` covers the distinct units alone, so a replicated leaf reads
         // the block from one device and a mirrored one from one DCP group.
-        for (span, device) in leaf.spans(stride, host_bid, src_bid).zip(devices.iter()) {
+        for ((span, device), unit_buf) in leaf
+            .spans(stride, host_bid, src_bid)
+            .zip(devices.iter())
+            .zip(leaf_bufs.iter())
+        {
             let host_ptr = self.host.addr(span.host_offset, span.len);
 
             gpu::memcpy_dtoh_async(
-                &device.ctx,
-                device.offload,
-                host_ptr as _,
-                span.dev_ptr as _,
+                &device.offload,
+                host_ptr,
+                unit_buf,
+                span.dev_offset as u64,
                 span.len,
             );
         }
 
         for device in devices.iter() {
-            gpu::sync_stream(device.offload);
+            gpu::sync_stream(&device.offload);
         }
     }
 
@@ -833,48 +816,25 @@ impl CopyEngine {
 
 impl Drop for CopyEngine {
     fn drop(&mut self) {
-        // Drain in-flight copies before MAX frees the pinned host buffer.
+        // Drain in-flight copies before MAX frees the pinned host buffer and
+        // before the pooled events, borrowed device buffers, streams and
+        // devices release their driver handles.
         for replica_devices in &self.devices {
             for device in replica_devices {
                 for stream in &device.onload {
-                    gpu::sync_stream(*stream);
+                    gpu::sync_stream(stream);
                 }
-                gpu::sync_stream(device.offload);
+                gpu::sync_stream(&device.offload);
             }
         }
-        // The event pool holds the handles a gate borrowed and handed back
-        // rather than destroying: creating and destroying one bind a context, so
-        // the destroy belongs here, in each event's own context, and not in the
-        // drop of whichever thread finished the copy.
-        let pooled = {
-            let mut pool = self
+        // The pooled events go first, while the devices they belong to are
+        // still open; the fields then drop in declaration order.
+        drop(std::mem::take(
+            &mut *self
                 .gate_events
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut *pool)
-        };
-        for (replica, replica_devices) in self.devices.iter().enumerate() {
-            for (device, state) in replica_devices.iter().enumerate() {
-                let slot = replica * replica_devices.len() + device;
-                if let Some(events) = pooled.get(slot) {
-                    for &event in events {
-                        gpu::destroy_event(&state.ctx, event);
-                    }
-                }
-            }
-        }
-        // Release the GPU handles this engine acquired in `new`: the onload
-        // aux streams, the offload stream, and the retained primary context.
-        // Streams are destroyed only after the drain above.
-        for replica_devices in &self.devices {
-            for device in replica_devices {
-                for stream in &device.onload {
-                    gpu::destroy_stream(*stream);
-                }
-                gpu::destroy_stream(device.offload);
-                gpu::release_primary_context(&device.ctx);
-            }
-        }
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        ));
         // We neither registered nor own the host buffer: MAX's DeviceContext
         // fast pinned allocator page-locked it and unregisters + frees it, so
         // there is nothing to unregister here.
@@ -895,6 +855,7 @@ mod tests {
             device_id: 0,
             ptr,
             bytes,
+            len: 64 * bytes,
         }
     }
 
@@ -914,25 +875,12 @@ mod tests {
     }
 
     #[test]
-    fn the_byte_cap_keeps_a_huge_page_a_single_block_a_copy() {
-        // The c16 serve died on one 22,364,160-byte H2D: a huge page of the
-        // device arena, seven 3,194,880-byte blocks, every one of them inside
-        // the range the driver reported. The byte cap is what splits it: one
-        // block a copy, whatever range the driver allows.
-        const BLOCK: usize = 3_194_880;
-        assert_eq!(run_blocks_capped(0, DEFAULT_MAX_RUN_BYTES, BLOCK, None), 1);
-        assert_eq!(
-            run_blocks_capped(0, DEFAULT_MAX_RUN_BYTES, BLOCK, Some(7)),
-            1,
-            "the driver's seven blocks must not become a seven-block copy"
-        );
-        // `0` lifts a cap, so only the other bound applies.
-        assert_eq!(run_blocks_capped(0, 0, BLOCK, Some(7)), 7);
-        assert_eq!(run_blocks_capped(0, 0, BLOCK, None), usize::MAX);
-        // The block cap binds on its own, and the byte cap rounds down but
-        // never refuses the block a run starts with.
-        assert_eq!(run_blocks_capped(3, 0, 64, None), 3);
-        assert_eq!(run_blocks_capped(0, 100, 64, None), 1);
+    fn the_cap_rounds_down_but_keeps_the_first_block() {
+        assert_eq!(run_blocks_capped(DEFAULT_MAX_RUN_BYTES, 61_440), 68);
+        assert_eq!(run_blocks_capped(DEFAULT_MAX_RUN_BYTES, 3_194_880), 1);
+        // `0` lifts the cap.
+        assert_eq!(run_blocks_capped(0, 64), usize::MAX);
+        assert_eq!(run_blocks_capped(100, 0), usize::MAX);
     }
 
     #[test]
@@ -970,7 +918,7 @@ mod tests {
             spans,
             vec![UnitSpan {
                 host_offset: 3 * 16384,
-                dev_ptr: 0x1000_0000 + 5 * 13056,
+                dev_offset: 5 * 13056,
                 len: 13056,
             }]
         );
@@ -989,12 +937,12 @@ mod tests {
             vec![
                 UnitSpan {
                     host_offset: 2 * 12288,
-                    dev_ptr: 0x1000_0000 + 7 * 4352,
+                    dev_offset: 7 * 4352,
                     len: 4352,
                 },
                 UnitSpan {
                     host_offset: 2 * 12288 + 4352,
-                    dev_ptr: 0x2000_0000 + 7 * 4352,
+                    dev_offset: 7 * 4352,
                     len: 4352,
                 },
             ]
@@ -1012,7 +960,7 @@ mod tests {
             spans,
             vec![UnitSpan {
                 host_offset: 4 * 8192,
-                dev_ptr: 0x1000_0000 + 4 * 8192,
+                dev_offset: 4 * 8192,
                 len: 8192,
             }]
         );
@@ -1038,6 +986,16 @@ mod tests {
             shards: 2,
         };
         assert!(ragged.check_row(0, 8192).is_err());
+
+        let short = LeafMem::replicated(vec![
+            unit(0, 4096),
+            Unit {
+                len: 2048,
+                ..unit(0, 4096)
+            },
+        ]);
+        let err = short.check_row(2, 4096).unwrap_err().to_string();
+        assert!(err.contains("cannot hold one block"), "{err}");
     }
 
     #[test]
@@ -1063,12 +1021,12 @@ mod tests {
             vec![
                 UnitSpan {
                     host_offset: 8192,
-                    dev_ptr: 0x1000_0000 + 3 * 4096,
+                    dev_offset: 3 * 4096,
                     len: 4096,
                 },
                 UnitSpan {
                     host_offset: 8192 + 4096,
-                    dev_ptr: 0x2000_0000 + 3 * 4096,
+                    dev_offset: 3 * 4096,
                     len: 4096,
                 },
             ]

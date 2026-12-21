@@ -32,9 +32,15 @@ comptime num_blocks = ceildiv(vector_size, block_size)
 
 
 def vector_addition(
-    lhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
-    rhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
-    out_tensor: MutTileTensor[float_dtype, type_of(layout), MutUntrackedOrigin],
+    lhs_tensor: ImmTileTensor[
+        float_dtype, type_of(layout), ImmUnsafeUntrackedOrigin
+    ],
+    rhs_tensor: ImmTileTensor[
+        float_dtype, type_of(layout), ImmUnsafeUntrackedOrigin
+    ],
+    out_tensor: MutTileTensor[
+        float_dtype, type_of(layout), MutUnsafeUntrackedOrigin
+    ],
 ):
     """Calculates the element-wise sum of two vectors on the GPU."""
 

@@ -178,6 +178,8 @@ pub struct EngineSettings {
     /// The diffusion bundle the engine serves, whose bounds admission
     /// checks; `None` on a token engine.
     pub diffusion: Option<engine_core::diffusion::DiffusionParams>,
+    /// The deployment's text watermark; `None` watermarks nothing.
+    pub watermark: Option<engine_core::WatermarkProfile>,
 }
 
 /// What [`Engine::from_parts`] takes: everything a boot built and warmed.
@@ -247,7 +249,7 @@ impl EngineParts {
             draft_query_len: 0,
         };
         let kv = Arc::new(
-            engine_kv::UnifiedKvCache::from_layout(&layout, &bounds, 0, rt.gpu_sm_count())
+            engine_kv::UnifiedKvCache::from_layout(&layout, &bounds, 0)
                 .map_err(|e| e.to_string())?,
         );
         info!("no KV leaves: the model stores no KV, so no pool is sized");
@@ -306,6 +308,7 @@ impl EngineParts {
             block_diffusion_canvas_length: 0,
             reasoning_token_ids: None,
             diffusion: Some(params),
+            watermark: None,
         };
         Ok(Self {
             settings,
@@ -415,15 +418,19 @@ impl StageGatherAsk {
 
 /// What a dKV tier on an engine from parts is keyed on beside its KV layout:
 /// the store hash folds both, so two engines share blocks only when they
-/// computed them from the same model, export and checkpoint.
+/// computed them from the same model, checkpoint and engine build.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DkvParts {
     pub settings: DkvSettings,
     pub model_id: String,
     /// A digest of what computed the blocks that the layout does not say:
-    /// the graphs and the checkpoint revisions they were exported from.
-    /// Folded as the target term, so a re-export rekeys (purges) the share.
-    pub export_digest: String,
+    /// the engine build, the checkpoint revisions, the MAX build, the export
+    /// settings and the KV cache records (`PipelineArtifact::kv_share_digest`),
+    /// or the export digest of an engine whose image names no commit or an
+    /// export that names no checkpoint. Folded as the target term. It names
+    /// no graph, so expert parallel nodes, whose graphs hold different
+    /// experts, share blocks.
+    pub kv_share_digest: String,
     /// Whether the engine encodes images, whose embeddings fill the
     /// image-token pages media prefix caching shares.
     pub images: bool,
@@ -432,9 +439,10 @@ pub struct DkvParts {
 /// The connector a decoder whose KV groups are `configs`, over
 /// `page_size`-token pages, imports a pipeline artifact's stages' hand-offs
 /// through, which carry their split: complete engines' handles go through
-/// `ordinary`. Every stage is TP1, so the decoder is TP1, or `dcp`
-/// `(size, interleave)` ranks that each own whole stage pages: rank `r`'s
-/// logical page `k` reads stage page `k * size + r`. Every one of
+/// `ordinary`. Each stage hands off one device's layout. The decoder is
+/// TP1 or uses `dcp` with `(size, interleave)` such that each rank owns
+/// whole stage pages. Rank `r`'s logical page `k` reads stage page
+/// `k * size + r`. Every one of
 /// `configs` is a pipeline leaf, in leaf order, and so is each per-request
 /// row its leaf layout holds after them (its KV groups' rings, then a
 /// recurrent decoder's state rows), which the stages hand off too.
@@ -497,8 +505,7 @@ fn pipeline_import_setup(
                 leaf.kv_layout.n_devices
             )
         } else {
-            "pipeline imports require a TP1 or a page-aligned DCP decoder, as every stage is TP1"
-                .into()
+            "pipeline imports require a TP1 or a page-aligned DCP decoder".into()
         });
     }
     // A group of another DCP degree holds other rows per device page, so a
@@ -959,13 +966,23 @@ impl Engine {
     }
 
     /// Whether a [`SubmitKind::LabelScoring`] request is answered: the
-    /// executor scores before it samples on every path it runs, and no
-    /// speculation or hand-off role routes the prompt elsewhere.
+    /// artifact's sampler scores labels, and no speculation or hand-off role
+    /// routes the prompt elsewhere.
     #[must_use]
     pub fn supports_label_scoring(&self) -> bool {
         self.facts.label_scoring
             && !self.speculation.enabled
             && self.transfer_capabilities().is_none()
+    }
+
+    /// The watermark profile this engine applies; `None` when it watermarks
+    /// nothing, as an export-only engine does.
+    #[must_use]
+    pub fn watermark_profile(&self) -> Option<engine_core::WatermarkProfileId> {
+        self.settings
+            .watermark
+            .as_ref()
+            .map(engine_core::WatermarkProfile::id)
     }
 
     /// Release the export `handle` names, for the router's backstop RPC.
@@ -1028,6 +1045,10 @@ impl Engine {
             // them, but a NIC may still write their pages.
             let outstanding = || cache.transfers_pending() || cache.transfers_settling();
             while outstanding() && Instant::now() < deadline {
+                // An import that loads part of its prefix from the tier
+                // stays pending until that load settled too, and only the
+                // tier's poll settles it.
+                let _ = cache.poll();
                 let _ = cache.poll_transfers();
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -1129,7 +1150,7 @@ impl Engine {
             &parts.settings,
             &engine_dkv::fabric_glue::artifact_identity(
                 &parts.model_id,
-                &parts.export_digest,
+                &parts.kv_share_digest,
                 parts.images,
             ),
             (1, 1),
@@ -1824,6 +1845,11 @@ impl Engine {
         let mut diffusion = None;
         let mut label_scoring = None;
         let text = match kind {
+            SubmitKind::Text(_) if self.facts.label_scoring => {
+                return Err(EngineError::FeatureNotSupported(
+                    "text generation on an artifact whose sampler scores labels".into(),
+                ));
+            }
             SubmitKind::Text(text) => {
                 let has_media =
                     !text.media.images.is_empty() || !text.media.content_keys.is_empty();
@@ -2003,7 +2029,10 @@ impl Engine {
                     )));
                 }
                 label_scoring = Some(scoring);
-                // One greedy prefill step whose token the caller discards.
+                // The step that ends the prompt scores it and ends the
+                // request, sampling no token. A one-token budget keeps the
+                // row out of a decode step built behind that step, and a
+                // greedy row asks the scorer for no sampling parameter.
                 TextSubmit {
                     max_new_tokens: 1,
                     sampling: SamplerOverrides {
@@ -2025,11 +2054,15 @@ impl Engine {
             cache_salt,
             dkv_cache_hint,
             disaggregation,
+            watermark,
         } = text;
+        let exporting = disaggregation
+            .as_ref()
+            .is_some_and(|d| d.export().is_some());
         // The KV export leg pins `thinking_temperature` to 0 on every model.
         if overrides.thinking_temperature.is_some()
             && self.settings.reasoning_token_ids.is_none()
-            && disaggregation.as_ref().is_none_or(|d| d.export().is_none())
+            && !exporting
         {
             return Err(EngineError::RequestNotSupported(
                 "thinking_temperature on a model that names no reasoning tokens".into(),
@@ -2072,6 +2105,17 @@ impl Engine {
             .map_err(EngineError::InvalidSampling)?;
         let reasoning_token_ids = (self.settings.reasoning_token_ids)
             .filter(|_| sampling.thinking_temperature.is_some() && diffusion.is_none());
+        let watermark = if exporting {
+            None
+        } else {
+            engine_core::watermark::admit(
+                self.settings.watermark.as_ref(),
+                watermark.as_ref(),
+                &sampling,
+                self.settings.reasoning_token_ids,
+                tokens,
+            )?
+        };
         let sampled = sampling.temperature > 0.0
             || (reasoning_token_ids.is_some()
                 && sampling.thinking_temperature.is_some_and(|t| t > 0.0));
@@ -2245,6 +2289,12 @@ impl Engine {
             label_scoring,
             ..Request::default()
         };
+        if let Some(decision) = watermark {
+            if let Some(t) = &req.tracker {
+                t.record_watermark(decision.status);
+            }
+            req.watermark = decision.session;
+        }
         req.prompt_tokens.extend_from_slice(tokens);
         req.seed_penalty_prompt();
         req.replay_reasoning();
@@ -2920,6 +2970,7 @@ fn test_engine_with(sampler: SamplerConfig, rt: Box<dyn RuntimeBridge>) -> Engin
         block_diffusion_canvas_length: 0,
         reasoning_token_ids: None,
         diffusion: None,
+        watermark: None,
     };
     let mut engine = Engine::base(
         settings,

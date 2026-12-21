@@ -215,7 +215,7 @@ def MOGG_CallAsyncOp : MOGG_Op<"call.async", [
 ]> {
   let summary = "Calls into an outlined stub asynchronously";
   let description = [{
-    Dispatches via Mojo `create_task`. `affinity_device_id` pins the task to a
+    Dispatches via a Mojo `Fork`. `affinity_device_id` pins the task to a
     CPU core with NUMA affinity for that GPU. It is a plain integer because
     kernel-layer device refs are label-only.
   }];
@@ -1994,7 +1994,10 @@ def MOGG_CallRowwiseOp : MOGG_Op<"call.rowwise", [
     the value every phase reads of the row, and sets the rest, which the Row
     API needs:
 
-    - `$accum`: the type the folds' contributions are computed in.
+    - `$accum`: the type the folds' contributions are computed in: the
+      narrowest of the contribution types, f32 and f64 that holds every
+      contribution exactly. A fold whose contribution is narrower converts it
+      to `$accum`.
     - `$keep_tile`: whether more than one phase reads the tile, or the body
       has a cache, so the Row may keep the tile instead of loading it again.
     - `$cols`: the static size of `$axis`.

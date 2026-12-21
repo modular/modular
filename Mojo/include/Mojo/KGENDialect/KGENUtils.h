@@ -368,6 +368,10 @@ void printTypeParamValues(AsmPrinter &p, ArrayRef<TypedAttr> values);
 /// Parse an array of parameter type values.
 ParseResult parseTypeParamValues(AsmParser &p, SmallVector<TypedAttr> &values);
 
+/// Print or parse a comma-separated list of `!kgen.scalar<bool>` values.
+void printBoolParamValues(AsmPrinter &p, ArrayRef<TypedAttr> values);
+ParseResult parseBoolParamValues(AsmParser &p, SmallVector<TypedAttr> &values);
+
 /// Print a trait symbol
 void printTraitSymbol(AsmPrinter &p, TraitSymbolAttr trait);
 /// Parse a trait symbol

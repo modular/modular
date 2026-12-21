@@ -465,7 +465,7 @@ def target(self) -> _TargetType:
         MLIR target configuration for the GPU.
     """
     if self.name == "NVIDIA Tesla P100":
-        return _teslap100_target._mlir_value
+        return TeslaP100._mlir_value
     if self.name == "Your GPU":  # Add your GPU here
         return _your_gpu_target._mlir_value
     # ... rest of mappings ...
@@ -540,12 +540,12 @@ Before submitting your GPU addition:
 
 See real-world examples by searching for these definitions:
 
-- `_h100_target`: NVIDIA Hopper H100 (compute 9.0).
-- `_mi250x_target`: AMD CDNA2 MI250X.
-- `_mi300x_target`: AMD CDNA3 MI300X.
-- `_metal_m4_target`: Apple Metal M4.
-- `_metal_m4_metal4_target`: Apple Metal M4 with Metal 4.0.
-- `_rtx5090_target`: NVIDIA Blackwell consumer GPU.
+- `H100`: NVIDIA Hopper H100 (compute 9.0).
+- `MI250X`: AMD CDNA2 MI250X.
+- `MI300X`: AMD CDNA3 MI300X.
+- `MetalM4`: Apple Metal M4.
+- `MetalM4Metal4`: Apple Metal M4 with Metal 4.0.
+- `RTX5090`: NVIDIA Blackwell consumer GPU.
 
 Each example demonstrates the complete target configuration for that GPU
 family.

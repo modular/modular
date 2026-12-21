@@ -40,6 +40,7 @@ from .hyper_connection import (
     mega_mhc,
     mega_mhc_shifted,
     mhc_post,
+    mhc_post_pre,
     mhc_pre,
 )
 from .linalg import row_invariant_matmul
@@ -209,6 +210,7 @@ __all__ = [
     "mega_mhc",
     "mega_mhc_shifted",
     "mhc_post",
+    "mhc_post_pre",
     "mhc_pre",
     "mixed_gemv_epilogue",
     "mla_decode_graph",

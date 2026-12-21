@@ -55,6 +55,11 @@ class SamplingDefaults:
             ``1`` is none.
         min_new_tokens: The fewest tokens a request generates before an EOS
             token may end it; ``0`` is none.
+        top_k_synthesized: Whether ``max export`` wrote ``top_k`` itself
+            rather than taking it from ``--top-k`` or the checkpoint; the
+            engine drops a top-k so marked. ``None`` for an artifact exported
+            before MAX recorded it, on which the engine drops a top-k of 1
+            beside a temperature of 0.
     """
 
     temperature: float
@@ -62,16 +67,20 @@ class SamplingDefaults:
     top_p: float
     repetition_penalty: float
     min_new_tokens: int = 0
+    top_k_synthesized: bool | None = None
 
     def __serialize__(self) -> Mapping[str, ArtifactType]:
         """Returns the defaults as a JSON object."""
-        return {
+        value: dict[str, ArtifactType] = {
             "temperature": self.temperature,
             "top_k": self.top_k,
             "top_p": self.top_p,
             "repetition_penalty": self.repetition_penalty,
             "min_new_tokens": self.min_new_tokens,
         }
+        if self.top_k_synthesized is not None:
+            value["top_k_synthesized"] = self.top_k_synthesized
+        return value
 
     @classmethod
     def __deserialize__(cls, value: Mapping[str, ArtifactType]) -> Self:
@@ -99,8 +108,17 @@ class SamplingDefaults:
                 value, "repetition_penalty", decode_float
             ),
             min_new_tokens=min_new_tokens,
+            top_k_synthesized=(
+                decode_field(value, "top_k_synthesized", _bool)
+                if "top_k_synthesized" in value
+                else None
+            ),
         )
 
 
 def _int(value: ArtifactType) -> int:
     return expect(value, int)
+
+
+def _bool(value: ArtifactType) -> bool:
+    return expect(value, bool)

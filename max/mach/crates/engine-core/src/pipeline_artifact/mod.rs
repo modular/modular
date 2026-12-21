@@ -44,8 +44,8 @@ use std::{
 pub use engine_batch::Layout;
 pub use engine_config::{
     CaptureConfig, CapturedHostInput, DeviceSpec, DeviceType, DraftProposal, EngineConfig,
-    EngineSamplingConfig, EngineSpeculativeConfig, HostInputMode, ParallelConfig, PipelineStage,
-    PrefillContextParallel, Proposer, StepLimits,
+    EngineSamplingConfig, EngineSpeculativeConfig, EngineWatermarkConfig, HostInputMode,
+    ParallelConfig, PipelineStage, PrefillContextParallel, Proposer, StepLimits,
 };
 use kv_cache::StageCaches;
 pub use kv_cache::{
@@ -62,7 +62,7 @@ pub use vision::VisionMetadata;
 pub use weight_census::{CensusDiff, CheckpointCensus, TensorRecord, WeightCensus, census_sha256};
 pub use weight_loader::{Adapted, CheckpointRole, WeightEntry, WeightNaming, WeightTransform};
 
-use crate::{diffusion::is_clean_relative_path, mef_hash::mef_sha256};
+use crate::{diffusion::is_clean_relative_path, mef_hash::mef_sha256, ready_batch::LogitRows};
 
 /// Provenance and file checksums, written last at export.
 pub const METADATA_FILE: &str = "metadata.json";
@@ -82,6 +82,10 @@ pub struct PipelineArtifact {
     /// The maximum of each symbolic dim of a per-step input, keyed by dim
     /// name. Empty when the artifact has no `batch_processor` section.
     pub dims: BTreeMap<String, i64>,
+    /// The rows the decoder's head gathers, as the export declared; `None`
+    /// when the artifact records no kind, which only a graph that stages no
+    /// rows needs.
+    pub logit_row_kind: Option<LogitRows>,
     pub engine_config: EngineConfig,
     /// The whole decoder's KV caches. A pipeline artifact keeps only the
     /// page size here, and each stage's caches in [`Self::stage_kv_caches`].
@@ -217,6 +221,11 @@ const FORMAT_CHANGES: &[(u32, &str)] = &[
         "weight_loader can name a stage's graph's weights per stage, and stages that compile \
          to one program share its MEF",
     ),
+    (
+        7,
+        "decoder heads name their output leaves logits and tap declarations, and a decoder \
+         takes logit_rows or no row input where it took return_n_logits",
+    ),
 ];
 
 /// The file every artifact carries the MAX License in. The load refuses an
@@ -339,7 +348,8 @@ impl PipelineArtifact {
         let sampling_defaults: SamplingDefaults =
             take_section(&mut sections, dir, "sampling_defaults", &stale)?;
 
-        let dims = batch_processor::read_dims(dir, sections.remove("batch_processor"))?;
+        let (dims, logit_row_kind) =
+            batch_processor::read_dims(dir, sections.remove("batch_processor"))?;
         let format_spec =
             format_spec::read_document(dir, &metadata, sections.remove("format_spec"))?;
         let weight_naming = sections
@@ -370,6 +380,7 @@ impl PipelineArtifact {
             metadata,
             graphs: graphs.roles,
             dims,
+            logit_row_kind,
             engine_config,
             kv_cache,
             stage_graphs: graphs.stages,
@@ -523,6 +534,34 @@ impl PipelineArtifact {
             let _ = writeln!(text, "file.{name}={sha256}");
         }
         format!("{:x}", Sha256::digest(text.as_bytes()))
+    }
+
+    /// A digest of what decides whether two engines' KV blocks are
+    /// interchangeable: the engine build `engine_commit` names, the MAX
+    /// build, the checkpoint revisions the export names, the settings it
+    /// was exported with ([`ArtifactMetadata`]'s export inputs share key)
+    /// and the whole decoder's KV cache records ([`KVCacheLayout`]'s share
+    /// key). It names no file and no expert parallel node, so the exports of
+    /// one model for different nodes, whose graphs hold different expert
+    /// shards, agree.
+    ///
+    /// The engine build stands in for the commit that exported the artifact,
+    /// which the export does not record: an artifact is served only by the
+    /// build that exported it, and two builds of one MAX version can write
+    /// different values under the same records.
+    ///
+    /// # Errors
+    /// An export that names no checkpoint, which has only its files to key
+    /// on ([`Self::export_digest`]).
+    pub fn kv_share_digest(&self, engine_commit: &str) -> Result<String, String> {
+        use sha2::{Digest as _, Sha256};
+        let model = self.transfer_model_id()?;
+        let text = format!(
+            "artifact-kv-share/v1\n{model}\nengine={engine_commit}\n{}{}",
+            self.metadata.export_inputs_share_key(),
+            self.kv_cache.share_key()
+        );
+        Ok(format!("{:x}", Sha256::digest(text.as_bytes())))
     }
 }
 
@@ -713,6 +752,236 @@ mod tests {
         ] {
             assert_ne!(changed(edit), digest, "{what}");
         }
+    }
+
+    /// Two expert parallel nodes' exports of one model differ only in the
+    /// graphs that hold their expert shards and in the node they name, and
+    /// share KV. A different engine build, MAX build, checkpoint revision,
+    /// export setting or KV cache does not.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn the_kv_share_digest_follows_the_checkpoint_and_the_caches_not_the_graphs() {
+        const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+        fn mha(artifact: &mut PipelineArtifact) -> &mut MHAKVCache {
+            let KVCache::Mha(cache) = &mut artifact.kv_cache.caches[0] else {
+                unreachable!("the fixture's cache is MHA")
+            };
+            cache
+        }
+
+        fn runtime(artifact: &mut PipelineArtifact) -> &mut serde_json::Value {
+            let inputs = artifact.metadata.export_inputs.as_mut();
+            &mut inputs.expect("the fixture's export inputs")["pipeline"]["runtime"]
+        }
+
+        let load = |test: &str, decoder: &'static [u8], ep_node_id: u32| {
+            let dir = write_artifact(
+                &temp_artifact(test),
+                &[("decoder", decoder), ("sampler", b"sampler mef")],
+                &serde_json::json!({}),
+            );
+            let mut artifact = PipelineArtifact::load(&dir).expect("load artifact");
+            std::fs::remove_dir_all(&dir).expect("remove artifact");
+            artifact.metadata.export_inputs = Some(serde_json::json!({
+                "pipeline": {
+                    "model": {
+                        "model_path": "google/gemma-4-31B-it",
+                        "quantization_encoding": "bfloat16",
+                    },
+                    "runtime": {"ep_node_id": ep_node_id, "ep_size": 16, "prefer_module_v3": true},
+                },
+            }));
+            artifact
+        };
+        let node0 = load("kv-share-node0", b"decoder mef, experts 0-63", 0);
+        let node1 = load("kv-share-node1", b"decoder mef, experts 64-127", 1);
+        assert_ne!(node0.export_digest(), node1.export_digest());
+        let digest = node0.kv_share_digest(COMMIT).expect("a named checkpoint");
+        assert_eq!(digest.len(), 64);
+        assert_eq!(
+            node1.kv_share_digest(COMMIT).as_ref(),
+            Ok(&digest),
+            "another node's shard"
+        );
+        assert_ne!(digest, node0.export_digest());
+        assert_ne!(
+            node0.kv_share_digest(&"f".repeat(40)).as_ref(),
+            Ok(&digest),
+            "another engine build"
+        );
+
+        let changed = |edit: fn(&mut PipelineArtifact)| {
+            let mut artifact = node0.clone();
+            edit(&mut artifact);
+            artifact
+                .kv_share_digest(COMMIT)
+                .expect("a named checkpoint")
+        };
+        for (what, edit) in [
+            (
+                "the MAX build",
+                (|a: &mut PipelineArtifact| a.metadata.max_version.push_str(".1"))
+                    as fn(&mut PipelineArtifact),
+            ),
+            ("the checkpoint revision", |a| {
+                a.metadata.model_sources[0].revision = "b".repeat(40);
+            }),
+            ("another checkpoint", |a| {
+                a.metadata.model_sources[0].repo_id = "google/gemma-4-12B-it".into();
+            }),
+            ("the KV dtype", |a| mha(a).dtype = "float8_e4m3fn".into()),
+            ("the page bytes", |a| mha(a).leaves[0].bytes_per_page /= 2),
+            ("the layer count", |a| mha(a).num_layers += 1),
+            ("the page size", |a| a.kv_cache.page_size = 256),
+            ("another quantization", |a| {
+                let inputs = a.metadata.export_inputs.as_mut().expect("export inputs");
+                inputs["pipeline"]["model"]["quantization_encoding"] = "float8_e4m3fn".into();
+            }),
+            ("the ModuleV2 export", |a| {
+                runtime(a)["prefer_module_v3"] = false.into();
+            }),
+            ("an export without its settings", |a| {
+                a.metadata.export_inputs = None;
+            }),
+        ] {
+            assert_ne!(changed(edit), digest, "{what}");
+        }
+        for (what, edit) in [
+            (
+                "the export time",
+                (|a: &mut PipelineArtifact| a.metadata.export_time = "later".into())
+                    as fn(&mut PipelineArtifact),
+            ),
+            ("the cache's name", |a| mha(a).name = "renamed".into()),
+            ("the dispatch record", |a| {
+                mha(a).dispatch = Some(CacheDispatch {
+                    kind: "mha".into(),
+                    ..CacheDispatch::default()
+                });
+            }),
+        ] {
+            assert_eq!(changed(edit), digest, "{what}");
+        }
+
+        let mut unnamed = node0.clone();
+        unnamed.metadata.model_sources.clear();
+        let err = unnamed
+            .kv_share_digest(COMMIT)
+            .expect_err("an export that names no checkpoint has only its files");
+        assert!(err.contains("records no model source"), "{err}");
+    }
+
+    /// The share key of a fixed export of every cache kind. Engines of two
+    /// builds share blocks only when their keys agree, so a change here
+    /// rekeys every share in production. Bump `artifact-kv-share/v1` with
+    /// it, then update the literal.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn the_kv_share_digest_of_a_fixed_export_does_not_move() {
+        let leaf = |leaf_id: &str, group, bytes_per_page| KVPoolLeaf {
+            leaf_id: leaf_id.into(),
+            group,
+            window_size: None,
+            bytes_per_page,
+            stride_alignment: None,
+            request_private: false,
+            replayed_window: false,
+            sparse_offload: false,
+        };
+        let dir = write_artifact(
+            &temp_artifact("kv-share-pin"),
+            &graphs(),
+            &serde_json::json!({}),
+        );
+        let mut artifact = PipelineArtifact::load(&dir).expect("load artifact");
+        std::fs::remove_dir_all(&dir).expect("remove artifact");
+        artifact.metadata.max_version = "26.1.0.dev0".into();
+        artifact.metadata.export_inputs = Some(serde_json::json!({
+            "pipeline": {
+                "model": {"model_path": "org/model", "quantization_encoding": "float8_e4m3fn"},
+                "runtime": {"ep_node_id": 1, "ep_size": 16, "prefer_module_v3": true},
+            },
+        }));
+        artifact.metadata.model_sources = vec![HuggingFaceRef {
+            repo_id: "org/model".into(),
+            revision: "a".repeat(40),
+            path: None,
+        }];
+        artifact.kv_cache = KVCacheLayout {
+            page_size: 128,
+            caches: vec![
+                KVCache::Mha(MHAKVCache {
+                    name: "attention".into(),
+                    dtype: "float8_e4m3fn".into(),
+                    num_layers: 4,
+                    held_layers: None,
+                    n_kv_heads: 8,
+                    num_q_heads: Some(64),
+                    attention_mask_window: None,
+                    head_dim: 128,
+                    v_head_dim: None,
+                    window_size: Some(4096),
+                    allow_kv_head_replication: false,
+                    slots_per_page: 128,
+                    stride_alignment: Some(256),
+                    scratch: false,
+                    kvcache_quant_config: Some(KVCacheQuantization {
+                        scale_dtype: "float32".into(),
+                        quantization_granularity: 128,
+                        fp8_tail_dim: 0,
+                    }),
+                    speculative_method: Some("mtp".into()),
+                    num_draft_tokens: 3,
+                    leaves: vec![leaf("swa", KVPoolGroup::SlidingWindow, 1 << 20)],
+                    context_parallel: Some(ContextParallel {
+                        degree: 2,
+                        interleave: 64,
+                    }),
+                    dispatch: None,
+                }),
+                KVCache::Mla(MLAKVCache {
+                    name: "mla".into(),
+                    dtype: "bfloat16".into(),
+                    num_layers: 2,
+                    held_layers: None,
+                    num_q_heads: 128,
+                    head_dim: 576,
+                    v_head_dim: Some(512),
+                    window_size: None,
+                    slots_per_page: 64,
+                    sparse_indices_stride: Some(2048),
+                    sparse_kv_form: Some(SparseKvForm::ScaledFp8),
+                    stride_alignment: None,
+                    scratch: false,
+                    kvcache_quant_config: None,
+                    speculative_method: None,
+                    num_draft_tokens: 0,
+                    leaves: vec![leaf("full", KVPoolGroup::Full, 147_456)],
+                    context_parallel: None,
+                    dispatch: None,
+                }),
+                KVCache::Recurrent(RecurrentStateCache {
+                    name: "ssm".into(),
+                    regions: vec![StateRegion {
+                        leaf_id: "conv".into(),
+                        num_layers: 3,
+                        held_layers: None,
+                        row_shape: vec![4, 2048],
+                        dtype: "bfloat16".into(),
+                        scratch: false,
+                        checkpoint: RegionCheckpoint::Written { granularity: 256 },
+                    }],
+                    leaves: vec![leaf("conv", KVPoolGroup::Recurrent, 49_152)],
+                    checkpoint_slots: 4,
+                }),
+            ],
+        };
+        assert_eq!(
+            artifact
+                .kv_share_digest("0123456789abcdef0123456789abcdef01234567")
+                .expect("a named checkpoint"),
+            "f778661acaed77e6bb5a0415defc564c7f39a8e3a3f91d86be67751639244695"
+        );
     }
 
     #[test]

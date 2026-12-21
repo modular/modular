@@ -46,6 +46,7 @@ pub fn engine_config() -> serde_json::Value {
             "enable_variable_logits": false,
             "enable_penalties": false,
             "enable_min_tokens": false,
+            "label_scores": false,
         },
         "speculative": null,
     })
@@ -79,12 +80,14 @@ pub fn engine() -> EngineConfig {
             enable_variable_logits: false,
             enable_penalties: false,
             enable_min_tokens: false,
+            label_scores: false,
         },
         speculative: None,
         prefill_context_parallel: None,
         prefix_caching: true,
         step_limits: None,
         pipeline_partition: None,
+        watermark: None,
     }
 }
 
@@ -381,24 +384,6 @@ pub fn minimax_m3_1(n_devices: usize) -> KVCacheLayout {
     }
 }
 
-/// Builds a full-storage cache for depth-64 capture tests.
-#[must_use]
-pub fn d64_mha(name: &str, kv_heads: usize, tp: usize, dtype: Dtype) -> MHAKVCache {
-    let mut cache = mha(name, 1);
-    cache.head_dim = 64;
-    cache.dtype = dtype.max_dtype_name().expect("a named cache dtype").into();
-    cache.n_kv_heads = kv_heads;
-    cache.num_q_heads = Some(8 * kv_heads);
-    cache.allow_kv_head_replication = kv_heads < tp;
-    cache.leaves[0].bytes_per_page = 2
-        * cache.num_layers
-        * cache.slots_per_page
-        * kv_heads.div_ceil(tp)
-        * cache.head_dim
-        * dtype.size_bytes();
-    cache
-}
-
 /// An artifact holding one fake MEF per `(role, bytes)`, with the typed
 /// `engine` and `kv_cache` sections in place of the defaults, checked as
 /// [`PipelineArtifact::load`] checks the engine config.
@@ -446,6 +431,7 @@ pub fn captured_host_inputs() -> BTreeMap<String, CapturedHostInput> {
         "ragged_batch.host_row_offsets",
         "ragged_batch.host_input_row_offsets",
         "ragged_batch.return_n_logits",
+        "ragged_batch.logit_rows",
     ]
     .map(|name| (name.to_owned(), how(HostInputMode::Shape, None)));
     let bitmask = how(HostInputMode::Staged, None);
@@ -620,10 +606,11 @@ pub fn write_artifact(
     dir.to_path_buf()
 }
 
-/// Writes an artifact at `dir` whose `decoder` role is servable end to
-/// end: the counted batch inputs of `tokens` and `rows`, a static
-/// `next_token_logits` output of `vocab` columns, and a `weight_loader`
-/// entry naming the target checkpoint. Returns the directory.
+/// Writes an artifact at `dir` whose `decoder` role declares the counted
+/// batch inputs of `tokens` and `rows`, a `logit_rows` input, a static
+/// `logits` output of `vocab` columns, and a `weight_loader` entry naming
+/// the `target` checkpoint. The MEFs are placeholders. Returns the
+/// directory.
 ///
 /// # Panics
 /// On any filesystem error: this is test scaffolding.
@@ -642,16 +629,16 @@ pub fn write_serving_decoder(dir: &Path, tokens: i64, rows: i64, vocab: i64) -> 
     )
 }
 
-/// One servable decoder graph: the counted batch inputs, the logit-count
-/// scalar every `ragged_batch` group must name, and a static
-/// `next_token_logits` output of `vocab` columns.
+/// One servable decoder graph: the counted batch inputs, the logit-rows
+/// input every `ragged_batch` group must name, and a static
+/// `logits` output of `vocab` columns.
 fn serving_graph(tokens: i64, rows: i64, vocab: i64) -> serde_json::Value {
     let inputs = vec![
         static_layout("int64", &[tokens], "gpu"),
         static_layout("uint32", &[rows], "gpu"),
-        static_layout("int64", &[1], "cpu"),
+        static_layout("int32", &[rows], "cpu"),
     ];
-    let keys = vec!["tokens", "row_offsets", "return_n_logits"];
+    let keys = vec!["tokens", "row_offsets", "logit_rows"];
     let leaves = vec![leaf(), leaf(), leaf()];
     serde_json::json!({
         "in_layouts": inputs,
@@ -668,7 +655,7 @@ fn serving_graph(tokens: i64, rows: i64, vocab: i64) -> serde_json::Value {
         "out_layouts": [static_layout("float32", &[rows, vocab], "gpu")],
         "out_tree": {
             "kind": "node", "type": "decoder_outputs", "keys": ["logits"], "children": [
-                {"kind": "node", "type": "logits", "keys": ["next_token_logits"], "children": [
+                {"kind": "node", "type": "logits", "keys": ["logits"], "children": [
                     {"kind": "leaf"},
                 ]},
             ]
@@ -840,6 +827,19 @@ fn default_in_tree(role: &str) -> serde_json::Value {
 pub fn set_in_layouts(dir: &Path, role: &str, layouts: &[serde_json::Value]) {
     edit_graph(dir, role, |graph| {
         graph["in_layouts"] = serde_json::Value::Array(layouts.to_vec());
+    });
+}
+
+/// Replaces the output layouts of `role` in the artifact at `dir`, returned
+/// as a tuple.
+///
+/// # Panics
+/// On any filesystem error: this is test scaffolding.
+pub fn set_out_layouts(dir: &Path, role: &str, layouts: &[serde_json::Value]) {
+    let leaves = vec![serde_json::json!({"kind": "leaf"}); layouts.len()];
+    edit_graph(dir, role, |graph| {
+        graph["out_layouts"] = serde_json::Value::Array(layouts.to_vec());
+        graph["out_tree"] = serde_json::json!({"kind": "tuple", "children": leaves});
     });
 }
 

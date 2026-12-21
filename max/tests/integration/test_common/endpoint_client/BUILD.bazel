@@ -1,0 +1,59 @@
+# A client for tests that run against an OpenAI-compatible endpoint, and a
+# scripted server for tests of code that uses the client.
+
+load(
+    "//bazel:api.bzl",
+    "modular_py_library",
+    "modular_py_test",
+    "requirement",
+)
+
+package(default_visibility = [
+    "//:__pkg__",
+    "//max/tests:__subpackages__",
+    "//oss/modular/max/tests:__subpackages__",
+])
+
+modular_py_library(
+    name = "endpoint_client",
+    testonly = True,
+    srcs = [
+        "client.py",
+        "responses.py",
+    ],
+    imports = ["../.."],
+    deps = [
+        requirement("httpx"),
+    ],
+)
+
+modular_py_library(
+    name = "stub_server",
+    testonly = True,
+    srcs = ["stub_server.py"],
+    imports = ["../.."],
+)
+
+modular_py_test(
+    name = "test_client",
+    size = "small",
+    srcs = ["test_client.py"],
+    # pytest loads the plugin that runs the async tests; no test imports it.
+    ignore_extra_deps = [requirement("pytest-asyncio")],
+    deps = [
+        ":endpoint_client",
+        ":stub_server",
+        requirement("httpx"),
+        requirement("pytest-asyncio"),
+    ],
+)
+
+modular_py_test(
+    name = "test_stub_server",
+    size = "small",
+    srcs = ["test_stub_server.py"],
+    deps = [
+        ":stub_server",
+        requirement("httpx"),
+    ],
+)

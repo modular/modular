@@ -294,6 +294,7 @@ struct Span[
         self = rebind[type_of(self)](other)
 
     @always_inline("builtin")
+    @stable(since="1.4")
     def __init__(
         out self,
         *,
@@ -714,7 +715,7 @@ struct Span[
         }
 
     # TODO(MSTDL-3326): Promote to a safe implicit conversion, once the compiler
-    #   can prove `Self.origin` is not `UntrackedOrigin`.
+    #   can prove `Self.origin` is not `UnsafeUntrackedOrigin`.
     @inline(.always)
     def _as_origin_superset[
         target_origin: Origin[mut=Self.mut]
@@ -731,10 +732,11 @@ struct Span[
 
         Safety:
 
-        The `contains` constraint does not reject `UntrackedOrigin`, because the
-        empty origin is contained by every origin. Do not call this on a span
-        whose origin is `UntrackedOrigin` (or `UnsafeAnyOrigin`); doing so
-        silently attaches an arbitrary tracked origin to untracked memory.
+        The `contains` constraint does not reject `UnsafeUntrackedOrigin`,
+        because the empty origin is contained by every origin. Do not call
+        this on a span whose origin is `UnsafeUntrackedOrigin` (or
+        `UnsafeAnyOrigin`); doing so silently attaches an arbitrary tracked
+        origin to untracked memory.
         """
         return self.unsafe_origin_cast[target_origin]()
 
@@ -763,6 +765,7 @@ struct Span[
         return self._data.unsafe_offset(idx)[]
 
     @always_inline("builtin")
+    @stable(since="1.4")
     def unsafe_ptr(
         self,
     ) -> Pointer[
@@ -776,9 +779,17 @@ struct Span[
 
         Returns:
             The pointer to the underlying memory.
+
+        Safety:
+
+        - The pointer does not carry the span's length. Dereferencing it, or
+          an offset from it, is undefined behavior unless the result is in
+          `[0, len(self))` elements from the start. When the span is empty,
+          the pointer dangles and must not be dereferenced at all.
         """
         return self._data
 
+    @deprecated(use=unsafe_ptr)
     @inline(.always)
     def as_ref(
         self,
@@ -795,10 +806,14 @@ struct Span[
         return self._data
 
     @inline(.always)
-    @__allow_legacy_custom_self_type
+    @stable(since="1.4")
     def copy_from(
-        self: MutSpan[Self.T, _], other: Span[Self.T, _]
-    ) where conforms_to(Self.T, Copyable & Deinitable):
+        self, other: ImmSpan[Self.T, _], /
+    ) where (
+        conforms_to(Self.T, Copyable & Deinitable)
+        and Self.mut
+        and Self.address_space == .generic
+    ):
         """
         Performs an element wise copy from all elements of `other` into all elements of `self`.
 
@@ -806,6 +821,14 @@ struct Span[
             other: The `Span` to copy all elements from.
         """
         assert len(self) == len(other), "Spans must be of equal length"
+        # The `where` clause guarantees a mutable span in the generic address
+        # space, but doesn't narrow `Self`.
+        # TODO(MOCO-4220): Drop the cast once `Self.mut` narrows the origin.
+        var dest = (
+            rebind[Span[Self.T, Self.origin]](self)
+            .unsafe_ptr()
+            .unsafe_mut_cast[True]()
+        )
         # For trivial types, unsafe_uninit_copy_n is a single memcpy (no destroy
         # needed). For non-trivial types, we keep the single-pass assignment
         # loop rather than unsafe_destroy_n + unsafe_uninit_copy_n, which would
@@ -814,14 +837,15 @@ struct Span[
             Self.T
         ]:
             unsafe_uninit_copy_n[overlapping=False](
-                dest=self.unsafe_ptr(),
+                dest=dest,
                 src=other.unsafe_ptr(),
                 count=len(self),
             )
         else:
             for i in range(len(self)):
-                self[i] = other[i].copy()
+                dest.unsafe_offset(i)[] = other[i].copy()
 
+    @stable(since="1.4")
     def __bool__(self) -> Bool __accesses(none Self.origin):
         """Checks if a span is non-empty.
 
@@ -831,53 +855,86 @@ struct Span[
         # FIXME(accesses): Use len() once it preserves no-access contracts.
         return self._len > 0
 
+    @__unsafe_nested_origins_read_only
+    @__allow_legacy_custom_self_type
+    def _eq(
+        self: ImmSpan[Self.T, _], rhs: ImmSpan[Self.T, _], /
+    ) -> Bool where conforms_to(Self.T, Equatable):
+        """Shared implementation of all `__eq__` and `__ne__` overloads.
+
+        Two `__eq__`/`__ne__` overload pairs exist: one taking `Self`, which
+        `Equatable` requires, and one taking a span of any origin. A
+        positional-only call with operands of identical type matches both,
+        so one overload cannot call the other unambiguously. Keeping the
+        comparison in this separately named method lets every overload
+        delegate to one implementation.
+
+        `self` and `rhs` may have different origins, so this method also
+        serves the cross-origin overloads directly.
+        """
+        if len(self) != len(rhs):
+            return False
+        # Shortcut for empty spans and spans with the same pointer.
+        if len(self) == 0 or self.unsafe_ptr() == rhs.unsafe_ptr():
+            return True
+        for i in range(len(self)):
+            if self[i] != rhs[i]:
+                return False
+        return True
+
     # These methods also promise read-only access to origins nested in `T`.
     # Explicit access sets cannot name those origins through `Equatable` yet.
     # TODO: We require these first two overload of `__eq/ne__` to conform to the
     # `Equatable` trait as the `__eq/ne__` signature must match exactly. Ideally
-    # we don't need overloads to have origins work correctly.
+    # we wouldn't need a separate overload to match origins and conform to the
+    # trait.
     @__unsafe_nested_origins_read_only
     @inline(.always)
+    @stable(since="1.4")
     def __eq__(
-        self, rhs_same_origin: Self
+        self, rhs_exact: Self, /
     ) -> Bool where (
         conforms_to(Self.T, Equatable) and Self.address_space == .generic
     ):
-        """Verifies if span is equal to another span with the same origin.
+        """Verifies if span is equal to another span of exactly the same type.
 
         Args:
-            rhs_same_origin: The span to compare against.
+            rhs_exact: The span to compare against.
 
         Returns:
             True if the spans are equal in length and contain the same
             elements, False otherwise.
         """
         comptime Generic = Span[Self.T, Self.origin]
-        # The `other=` keyword argument selects the cross-origin overload.
-        return rebind[Generic](self).__eq__(
-            other=rebind[Generic](rhs_same_origin)
+        return (
+            rebind[Generic](self)
+            .as_imm()
+            ._eq(rebind[Generic](rhs_exact).as_imm())
         )
 
     @__unsafe_nested_origins_read_only
     @inline(.always)
+    @stable(since="1.4")
     def __ne__(
-        self, rhs_same_origin: Self
+        self, rhs_exact: Self, /
     ) -> Bool where (
         conforms_to(Self.T, Equatable) and Self.address_space == .generic
     ):
-        """Verifies if span is not equal to another span with the same origin.
+        """Verifies if span is not equal to another span of exactly the same
+        type.
 
         Args:
-            rhs_same_origin: The span to compare against.
+            rhs_exact: The span to compare against.
 
         Returns:
             True if the spans are not equal in length or contents, False
             otherwise.
         """
         comptime Generic = Span[Self.T, Self.origin]
-        # The `other=` keyword argument selects the cross-origin overload.
-        return rebind[Generic](self).__ne__(
-            other=rebind[Generic](rhs_same_origin)
+        return (
+            not rebind[Generic](self)
+            .as_imm()
+            ._eq(rebind[Generic](rhs_exact).as_imm())
         )
 
     # TODO: These follow two overloads of `__eq/ne__` are required so that we
@@ -885,51 +942,54 @@ struct Span[
     # single eq/ne method that handles origins and conforms to the `Equatable`
     # trait properly.
     @__unsafe_nested_origins_read_only
-    @__allow_legacy_custom_self_type
+    @inline(.always)
+    @stable(since="1.4")
     def __eq__(
-        self: Span[Self.T, _],
-        other: Span[Self.T, _],
-    ) -> Bool where conforms_to(Self.T, Equatable):
+        self, rhs: ImmSpan[Self.T, _], /
+    ) -> Bool where (
+        conforms_to(Self.T, Equatable) and Self.address_space == .generic
+    ):
         """Verifies if span is equal to another span.
 
+        Overload resolution selects this overload when the two spans have
+        different origins. Spans of identical type use the `rhs_exact`
+        overload.
+
         Args:
-            other: The span to compare against.
+            rhs: The span to compare against.
 
         Returns:
-            True if the spans are equal in length and contain the same elements, False otherwise.
+            True if the spans are equal in length and contain the same
+            elements, False otherwise.
         """
-        # both empty
-        if not self and not other:
-            return True
-        if len(self) != len(other):
-            return False
-        # same pointer and length, so equal
-        if self.unsafe_ptr() == other.unsafe_ptr():
-            return True
-        for i in range(len(self)):
-            if self[i] != other[i]:
-                return False
-        return True
+        return rebind[Span[Self.T, Self.origin]](self).as_imm()._eq(rhs)
 
-    @inline(.always)
-    @__allow_legacy_custom_self_type
     @__unsafe_nested_origins_read_only
+    @inline(.always)
+    @stable(since="1.4")
     def __ne__(
-        self: Span[Self.T, _],
-        other: Span[Self.T, _],
-    ) -> Bool where conforms_to(Self.T, Equatable):
+        self, rhs: ImmSpan[Self.T, _], /
+    ) -> Bool where (
+        conforms_to(Self.T, Equatable) and Self.address_space == .generic
+    ):
         """Verifies if span is not equal to another span.
 
+        Overload resolution selects this overload when the two spans have
+        different origins. Spans of identical type use the `rhs_exact`
+        overload.
+
         Args:
-            other: The span to compare against.
+            rhs: The span to compare against.
 
         Returns:
-            True if the spans are not equal in length or contents, False otherwise.
+            True if the spans are not equal in length or contents, False
+            otherwise.
         """
-        return not self == other
+        return not rebind[Span[Self.T, Self.origin]](self).as_imm()._eq(rhs)
 
+    @stable(since="1.4")
     def fill(
-        self, value: Self.T
+        self, value: Self.T, /
     ) where Self.mut and (
         (
             Self.address_space == .generic
@@ -1007,10 +1067,10 @@ struct Span[
             b: The second argument index.
 
         Raises:
-            If a or b are larger than the length of the span.
+            If `a` or `b` is greater than or equal to the length of the span.
         """
         var length = len(self)
-        if a > length or b > length:
+        if a >= length or b >= length:
             raise Error(
                 "index out of bounds (length: ",
                 length,
@@ -1525,15 +1585,14 @@ struct Span[
             data.unsafe_offset(i).unsafe_write(init_with=lambda () {ref}: f(i))
         return {unsafe_ptr = data, length = len(self)}
 
-    # TODO(https://github.com/modular/modular/issues/7637): Merge into the
-    # non-raising overload above and drop `Movable` from the `U` constraint
-    # once a raising call can construct its result in place behind a
-    # `Pointer`. The non-raising overload builds each element in place, so it
-    # also accepts types that aren't `Movable`.
+    # TODO: Merge into the non-raising overload above once a call that
+    # `raises Never` counts as non-raising. Until then, a merged overload
+    # can't run in a comptime initializer, and its cleanup on error requires
+    # `U: Deinitable` even when `E` is `Never`.
     @inline(.always)
     @__allow_legacy_custom_self_type
     def unsafe_init_with[
-        U: Movable & Deinitable, E: Movable, //
+        U: Deinitable, E: Movable, //
     ](
         self: MutSpan[MaybeUninit[U], _, address_space=Self.address_space],
         f: Some[def(Int) raises E -> U],
@@ -1546,8 +1605,9 @@ struct Span[
         """Initializes every element with the result of `f(i)`, where `f` can
         raise.
 
-        If `f` raises, this destroys the elements it already initialized and
-        propagates the error, leaving every element uninitialized.
+        `U` does not need to be `Movable`. If `f` raises, this destroys the
+        elements it already initialized and propagates the error, leaving
+        every element uninitialized.
 
         Constraints:
             The span must be in the generic address space unless `U`
@@ -1595,7 +1655,9 @@ struct Span[
             for i in range(len(self)):
                 # SAFETY: `i` is in bounds, and the caller accepts that the
                 # write does not destroy what the element held.
-                data.unsafe_offset(i).unsafe_write(f(i))
+                data.unsafe_offset(i).unsafe_write(
+                    init_with=lambda () raises E {ref}: f(i)
+                )
                 initialized += 1
         except e:
             # Other address spaces hold only `TrivialRegisterPassable`

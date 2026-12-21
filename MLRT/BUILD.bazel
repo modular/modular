@@ -1287,6 +1287,7 @@ modular_cc_library(
         ":Driver/DeviceContextAPI",
         ":Driver/DeviceContextInternal",
         ":Driver/MemoryManager",
+        "//AsyncRT:RuntimeGlobals.static",
         "//Support:Base",
         "//Support:SymbolExport",
         "@llvm-project//llvm:Support",

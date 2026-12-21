@@ -223,9 +223,9 @@ then fail; see
 
    @export
    def add_u8(
-       dst: MutPointer[UInt8, MutUntrackedOrigin],
-       a: ImmPointer[UInt8, ImmUntrackedOrigin],
-       b: ImmPointer[UInt8, ImmUntrackedOrigin],
+       dst: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+       a: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+       b: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
        n: Int,
    ) abi(.c):
        for i in range(0, n, WIDTH):
@@ -278,7 +278,7 @@ For Dragonfly:
 
 - `//:install` copies the Dragonfly compiler plugin to the path that the
   generated `modular.cfg` names,
-  `<repo>/.derived/build-bazel/bin/libmojo-compiler-plugin.so`, only under a
+  `<repo>/.derived/lib/libmojo-compiler-plugin.so`, only under a
   Dragonfly platform config such as `--config=local-ai100`. After
   `./bazelw run --config=local-ai100 //:install`, `mojo` loads the plugin with
   no variable set. The installed tools link through `bazel-bin`, so keep
@@ -497,7 +497,7 @@ causes in order:
   `modular.cfg`. Add the plugin's path to the variable, or unset it.
 - The configured path doesn't exist. After
   `./bazelw run //:install`, the generated config names
-  `.derived/build-bazel/bin/libmojo-compiler-plugin.so`, but that file isn't
+  `.derived/lib/libmojo-compiler-plugin.so`, but that file isn't
   there. The commands under
   [Registering the compiler plugin](#registering-the-compiler-plugin) show the
   path and whether it exists.

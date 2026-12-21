@@ -22,7 +22,7 @@ from std.testing import assert_equal
 
 def native_stream_ptr(
     stream: DeviceStream,
-) raises -> Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]:
+) raises -> Optional[Pointer[NoneType, UnsafeUntrackedOrigin[mut=True]]]:
     comptime if default_accelerator().is_nvidia_gpu():
         return unsafe_cast[Type=NoneType](CUDA(stream))
     else:
@@ -73,7 +73,7 @@ def main() raises:
         # Note: DeviceStream currently only runs pre-compiled kernels, so the
         # compilation step here is needed.
         var func = ctx.compile_function[
-            scale_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+            scale_kernel[ImmUnsafeUntrackedOrigin, MutUnsafeUntrackedOrigin]
         ]()
         stream.enqueue_function(
             func,

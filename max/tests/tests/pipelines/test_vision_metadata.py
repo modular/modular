@@ -44,13 +44,13 @@ from max._artifact.vision import (
 from max.pipelines.architectures.deepseekV41.registration import (
     deepseek_v41_vision_metadata,
 )
-from max.pipelines.architectures.gemma4.image_processor import (
+from max.pipelines.architectures.gemma4_modulev3.image_processor import (
     Gemma4ImageProcessor,
 )
-from max.pipelines.architectures.gemma4.video_processor import (
+from max.pipelines.architectures.gemma4_modulev3.video_processor import (
     Gemma4VideoProcessor,
 )
-from max.pipelines.architectures.gemma4.vision_model.vision_spec import (
+from max.pipelines.architectures.gemma4_modulev3.vision_model.vision_spec import (
     gemma4_vision_metadata,
 )
 from max.pipelines.architectures.glm5_next.vision.artifact import (

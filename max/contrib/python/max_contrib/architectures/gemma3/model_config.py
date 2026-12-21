@@ -22,7 +22,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParamInterface, MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.quant_config import QuantConfig
 from max.nn.rope_scaling import LinearScalingParams
 from max.pipelines.kv_cache import cache_dtype_for_encoding
@@ -137,8 +137,11 @@ class Gemma3Config(
     interleaved_rope_weights: bool
     """True if the rope weights are in interleaved complex format."""
 
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    """Whether to return the last token, all logits, or a variable number of logits."""
+    logit_row_kind: LogitRows = LogitRows.LAST
+    """The rows of the batch's hidden states the head projects."""
+
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the decoder returns, one output each."""
 
     kv_params: KVCacheParamInterface
     """KV cache parameters."""
@@ -384,7 +387,8 @@ class Gemma3Config(
             self,
             tie_word_embeddings=tie_word_embeddings,
             quant_config=quant_config,
-            return_logits=outputs.return_logits,
+            logit_row_kind=outputs.logit_row_kind,
+            taps=tuple(outputs.taps),
         )
 
 

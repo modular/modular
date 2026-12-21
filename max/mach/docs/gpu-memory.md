@@ -8,9 +8,13 @@ vars control the budget:
 | `MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE_PERCENT` | `95`    | Budget as % of free GPU memory at init.              |
 | `MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE`         | `0`     | Absolute budget in bytes (overrides percent if set). |
 
-For large models (Gemma-4-31B and up) set
-`MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE_PERCENT=85` to leave headroom for
-the CUDA runtime. Applies to both `engine-cli` and `engine-benchmark`.
+Leave the percent at its default. The serving memory ledger measures what the
+forwards allocate, so the budget needs no extra headroom, and the KV pool is a
+fraction of the manager's total (see [KV sizing](#kv-sizing-one-knob)), so the
+two percentages multiply: at 85, a MiMo-V2.6-Pro TP8 engine on B200 boots with
+a 72 GiB KV pool per GPU instead of 89 GiB. Lower it only when something
+outside the manager, such as another process on the device, needs the room.
+Applies to both `engine-cli` and `engine-benchmark`.
 
 ## What the engine actually used
 

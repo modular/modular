@@ -77,9 +77,9 @@ a shape past this rather than letting an offset wrap."""
 def _cp_pack_partials_kernel[
     dcp: Int, lanes: Int, dtype: DType
 ](
-    output: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    lse: ImmPointer[Scalar[.float32], ImmUntrackedOrigin],
-    packed: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    output: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    lse: ImmPointer[Scalar[.float32], ImmUnsafeUntrackedOrigin],
+    packed: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     heads: Int32,
     depth: Int32,
     total: Int32,
@@ -130,9 +130,9 @@ def _cp_merge_partials_kernel[
     gate_layout: TensorLayout,
     has_gate: Bool = False,
 ](
-    received: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    merged: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    gate: ImmTileTensor[dtype, gate_layout, ImmUntrackedOrigin],
+    received: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    merged: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    gate: ImmTileTensor[dtype, gate_layout, ImmUnsafeUntrackedOrigin],
     heads: Int32,
     depth: Int32,
 ):
@@ -314,9 +314,9 @@ def cp_pack_partials[
         )
     comptime kernel = _cp_pack_partials_kernel[dcp, lanes, dtype]
     ctx.enqueue_function[kernel](
-        output.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
-        lse.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
-        packed.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        output.unsafe_ptr().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        lse.unsafe_ptr().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        packed.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         Int32(per_rank),
         Int32(depth),
         Int32(total),
@@ -410,8 +410,8 @@ def cp_merge_partials[
         dcp, lanes, dtype, gate_layout, has_gate
     ]
     ctx.enqueue_function[kernel](
-        received.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
-        merged.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        received.unsafe_ptr().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        merged.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         gate,
         Int32(heads),
         Int32(depth),

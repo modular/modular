@@ -31,7 +31,7 @@ def _align_up[alignment: Int](value: Int) -> Int:
 struct VTCMAllocator[
     DefaultType: AnyType = UInt8, DefaultAlignment: Int = HVX_VECTOR_SIZE
 ]:
-    var base: Pointer[UInt8, MutUntrackedOrigin]
+    var base: Pointer[UInt8, MutUnsafeUntrackedOrigin]
     var size: Int
     var offset: Int
 
@@ -44,7 +44,7 @@ struct VTCMAllocator[
         assert (
             Int(base) % Self.DefaultAlignment == 0
         ), "VTCM base is not aligned to the allocator's alignment"
-        self.base = base.unsafe_origin_cast[MutUntrackedOrigin]()
+        self.base = base.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         self.size = size
         self.offset = 0
 

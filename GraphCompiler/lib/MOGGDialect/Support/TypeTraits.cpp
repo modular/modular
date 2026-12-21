@@ -174,3 +174,30 @@ ErrorOr<TypeTraits> TypeTraits::lookupType(Type type) {
 bool TypeTraits::isSupportedMOGGType(Type type) {
   return !lookupType(type).isError();
 }
+
+bool M::MOGG::convertsExactly(Type from, Type to) {
+  if (from == to)
+    return true;
+  if (auto toFloat = dyn_cast<FloatType>(to)) {
+    if (auto fromFloat = dyn_cast<FloatType>(from))
+      return llvm::APFloatBase::isRepresentableBy(fromFloat.getFloatSemantics(),
+                                                  toFloat.getFloatSemantics());
+    if (auto fromInteger = dyn_cast<IntegerType>(from))
+      return fromInteger.getWidth() <=
+             static_cast<unsigned>(toFloat.getFPMantissaWidth());
+    return false;
+  }
+  auto fromInteger = dyn_cast<IntegerType>(from);
+  auto toInteger = dyn_cast<IntegerType>(to);
+  if (!fromInteger || !toInteger)
+    return false;
+  // A bool (signless i1) is 0 or 1, as an unsigned value.
+  auto isUnsigned = [](IntegerType type) {
+    return type.isUnsigned() || type.getWidth() == 1;
+  };
+  if (isUnsigned(fromInteger) == isUnsigned(toInteger))
+    return fromInteger.getWidth() <= toInteger.getWidth();
+  // An unsigned value needs one more bit in a signed type.
+  return isUnsigned(fromInteger) &&
+         fromInteger.getWidth() < toInteger.getWidth();
+}

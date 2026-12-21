@@ -59,10 +59,20 @@ from max._driver.max_license.device_context_dispatch.device_context import (
 )
 from max.gpu.host.info import try_default_accelerator_succeeds
 from max._driver.max_license.hal.extensions.traits import try_extension
+from max._driver.max_license.hal.extensions.allocation_range import (
+    RawPluginAllocationRange,
+)
+from max._driver.max_license.hal.extensions.dmabuf_export import (
+    RawPluginDmabufExport,
+)
 from max._driver.max_license.hal.extensions.host_register import (
     RawPluginHostRegister,
 )
-from max._driver.max_license.hal.plugins import MemoryHandle
+from max._driver.max_license.hal.plugins import (
+    M_driver_memory_view,
+    MemoryHandle,
+)
+from max._driver.max_license.hal.status import STATUS_UNSUPPORTED
 from max.gpu.host import (
     _CString,
     DeviceAttribute,
@@ -84,37 +94,41 @@ from std.memory import (
 # ===---------------------------------------------------------------------=== #
 # Every handle the C++ shim exchanges with this file is a pointer to a
 # heap-boxed Mojo value, so the handle types name their actual pointee (the
-# analogue of the legacy `_DeviceContextCpp` marker structs, with the real
-# type available). `MutUntrackedOrigin` throughout: box lifetimes are managed
-# by the create/release protocol across the ABI (Mojo allocates, the C++
-# shim's refcounted wrapper releases), not by Mojo's origin tracking.
+# analogue of the legacy `_DeviceContextCpp` marker structs, with the real type
+# available). `MutUnsafeUntrackedOrigin` throughout: box lifetimes are managed
+# by the create/release protocol across the ABI (Mojo allocates, the C++ shim's
+# refcounted wrapper releases), not by Mojo's origin tracking.
 
 comptime _DeviceContextBoxPtr = Pointer[
-    DeviceContext.Unknown, MutUntrackedOrigin
+    DeviceContext.Unknown, MutUnsafeUntrackedOrigin
 ]
 # Buffer handles are layout-punned: `_MmapBox` and `_PinnedBox` keep a
 # `DeviceBuffer[DType.uint8]` as their leading field, so every buffer handle
 # reads as a pointer to that view; the release entries bitcast back to the
 # concrete box type.
-comptime _DeviceBufferBoxPtr = Pointer[DeviceBuffer[.uint8], MutUntrackedOrigin]
-comptime _DeviceStreamBoxPtr = Pointer[DeviceStream.Unknown, MutUntrackedOrigin]
-comptime _DeviceEventBoxPtr = Pointer[DeviceEvent, MutUntrackedOrigin]
+comptime _DeviceBufferBoxPtr = Pointer[
+    DeviceBuffer[.uint8], MutUnsafeUntrackedOrigin
+]
+comptime _DeviceStreamBoxPtr = Pointer[
+    DeviceStream.Unknown, MutUnsafeUntrackedOrigin
+]
+comptime _DeviceEventBoxPtr = Pointer[DeviceEvent, MutUnsafeUntrackedOrigin]
 comptime _DeviceContextScopeBoxPtr = Pointer[
-    _DeviceContextScope[CompilationTarget._unknown()], MutUntrackedOrigin
+    _DeviceContextScope[CompilationTarget._unknown()], MutUnsafeUntrackedOrigin
 ]
 # The C++ flag holds one reference; Mojo `CompletionFlag`s share the rest.
 comptime _CompletionFlagBoxPtr = Pointer[
-    ArcPointer[_CompletionFlagBox], MutUntrackedOrigin
+    ArcPointer[_CompletionFlagBox], MutUnsafeUntrackedOrigin
 ]
 
 # Raw device or host memory crossing the ABI as untyped bytes.
-comptime _RawMemoryPtr = Pointer[Byte, MutUntrackedOrigin]
+comptime _RawMemoryPtr = Pointer[Byte, MutUnsafeUntrackedOrigin]
 
 # An out-parameter slot the export writes for the C++ caller.
-comptime _OutPtr = Pointer[mut=True, _, MutUntrackedOrigin]
+comptime _OutPtr = Pointer[mut=True, _, MutUnsafeUntrackedOrigin]
 
 
-def _alloc_cstr(msg: String) -> Pointer[c_char, MutUntrackedOrigin]:
+def _alloc_cstr(msg: String) -> Pointer[c_char, MutUnsafeUntrackedOrigin]:
     """Copies `msg` into a heap-allocated null-terminated C string.
 
     Freed by the C++ caller via `MojoHAL_strfree`.
@@ -151,7 +165,7 @@ def MojoHAL_strfree(s: _CString[]) abi(.c):
         # below matches it. The C++ caller hands each string back once.
         # `CStringSpan` holds an immutable pointer, so the owning pointer is
         # rebuilt from its address.
-        var p = Pointer[UInt8, MutUntrackedOrigin](
+        var p = Pointer[UInt8, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(s.ptr())
         )
         dealloc(
@@ -163,7 +177,7 @@ def MojoHAL_strfree(s: _CString[]) abi(.c):
 
 @export
 def MojoHAL_Device_numberOfDevices(
-    api: Pointer[mut=False, c_char, ImmUntrackedOrigin],
+    api: Pointer[mut=False, c_char, ImmUnsafeUntrackedOrigin],
 ) abi(.c) -> Int32:
     return Int32(
         DeviceContext.number_of_devices(api=String(unsafe_from_utf8_ptr=api))
@@ -234,8 +248,8 @@ def MojoHAL_DeviceContext_enablePeerAccess(
 
 @export
 def MojoHAL_Device_getApiAndArch(
-    out_api: _OutPtr[Pointer[c_char, MutUntrackedOrigin]],
-    out_arch: _OutPtr[Pointer[c_char, MutUntrackedOrigin]],
+    out_api: _OutPtr[Pointer[c_char, MutUnsafeUntrackedOrigin]],
+    out_arch: _OutPtr[Pointer[c_char, MutUnsafeUntrackedOrigin]],
     device_id: Int32,
 ) abi(.c) -> _CString[]:
     try:
@@ -250,7 +264,7 @@ def MojoHAL_Device_getApiAndArch(
 @export
 def MojoHAL_DeviceContext_create(
     out_ctx: _OutPtr[_DeviceContextBoxPtr],
-    api: Pointer[mut=False, c_char, ImmUntrackedOrigin],
+    api: Pointer[mut=False, c_char, ImmUnsafeUntrackedOrigin],
     device_id: Int32,
 ) abi(.c) -> _CString[]:
     comptime assert not use_legacy_backend(), "HAL backend only"
@@ -389,7 +403,9 @@ def MojoHAL_DeviceContext_createHostBuffer(
     try:
         var buf = HostBuffer[.uint8](ctx[], Int(byte_size))
         # The box below owns the buffer after this call returns.
-        out_ptr[] = buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        out_ptr[] = buf.unsafe_ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ]()
         var boxed = alloc(Layout[HostBuffer[.uint8]].single())
         boxed.unsafe_ptr().unsafe_write(buf^)
         # Host-buffer boxes travel through the same buffer handle; the C++
@@ -529,7 +545,7 @@ def MojoHAL_DeviceContext_enqueueSetMemory(
 
 @export
 def MojoHAL_DeviceContext_getArchName(
-    out_name: _OutPtr[Pointer[c_char, MutUntrackedOrigin]],
+    out_name: _OutPtr[Pointer[c_char, MutUnsafeUntrackedOrigin]],
     ctx: _DeviceContextBoxPtr,
 ) abi(.c) -> _CString[]:
     try:
@@ -575,6 +591,29 @@ def MojoHAL_DeviceContext_maxAllocationSize(
 
 
 @export
+def MojoHAL_DeviceContext_uuid(
+    out_has_uuid: _OutPtr[Bool],
+    out_uuid: _OutPtr[UInt8],
+    ctx: _DeviceContextBoxPtr,
+) abi(.c) -> _CString[]:
+    try:
+        ref device = ctx[].unwrap_hal()._device[]
+        var uuid = (
+            device._core[]
+            ._raw[]
+            .get_optional_device_property["uuid", SIMD[DType.uint8, 16]](
+                device._core[]._handle
+            )
+        )
+        out_has_uuid[] = Bool(uuid)
+        if case .some(bytes) = uuid:
+            out_uuid.unsafe_store[16](bytes)
+        return None
+    except e:
+        return _err_cstr(String(e))
+
+
+@export
 def MojoHAL_DeviceContext_maxContextsPerDevice(
     out_has_limit: _OutPtr[Bool],
     out_limit: _OutPtr[Int64],
@@ -598,7 +637,7 @@ def MojoHAL_DeviceContext_isCompatible(
 
 @export
 def MojoHAL_DeviceContext_getName(
-    out_name: _OutPtr[Pointer[c_char, MutUntrackedOrigin]],
+    out_name: _OutPtr[Pointer[c_char, MutUnsafeUntrackedOrigin]],
     ctx: _DeviceContextBoxPtr,
 ) abi(.c) -> _CString[]:
     try:
@@ -610,7 +649,7 @@ def MojoHAL_DeviceContext_getName(
 
 @export
 def MojoHAL_DeviceContext_getApi(
-    out_api: _OutPtr[Pointer[c_char, MutUntrackedOrigin]],
+    out_api: _OutPtr[Pointer[c_char, MutUnsafeUntrackedOrigin]],
     ctx: _DeviceContextBoxPtr,
 ) abi(.c) -> _CString[]:
     # The concrete device API ("cuda"/"hip"/"metal"/"cpu"), as opposed to the
@@ -646,6 +685,51 @@ def MojoHAL_DeviceContext_canAccess(
             return False
     else:
         return False
+
+
+@export
+def MojoHAL_DeviceContext_bytesToAllocationEnd(
+    out_bytes: _OutPtr[UInt64],
+    ctx: _DeviceContextBoxPtr,
+    buf: _DeviceBufferBoxPtr,
+    offset: UInt64,
+) abi(.c) -> _CString[]:
+    comptime assert not use_legacy_backend(), "HAL backend only"
+    out_bytes[] = 0
+    comptime if try_default_accelerator_succeeds():
+        # Another target's device, such as the host CPU, cannot answer.
+        if ctx[].api() != DeviceContext[]._default_api():
+            return None
+        var hal: DeviceContext[]._HAL
+        try:
+            hal = DeviceContext[](try_cast_target=ctx[]).unwrap_hal()
+        except e:
+            return _err_cstr(String(e))
+        comptime Ext = type_of(hal._context[].extensions())
+        comptime if Ext.has[RawPluginAllocationRange]():
+            ref hal_ctx = hal._context[]
+            if case .some(group) = try_extension[RawPluginAllocationRange](
+                hal_ctx.extensions()
+            ):
+                var hal_buf = buf[].unwrap_hal()
+                try:
+                    out_bytes[] = group.bytes_to_allocation_end(
+                        hal_ctx.raw_driver()[],
+                        hal_ctx.handle(),
+                        hal_buf._inner[]._buffer._core._handle,
+                        offset,
+                    )
+                except e:
+                    return _err_cstr(String(e))
+                # Zero means "cannot answer" to the caller, so a plugin that
+                # answers zero is broken, not unsupported.
+                if out_bytes[] == 0:
+                    return _err_cstr(
+                        String(
+                            "the plugin reported no bytes to the allocation end"
+                        )
+                    )
+    return None
 
 
 @export
@@ -792,7 +876,7 @@ def MojoHAL_DeviceContext_memmapFile(
     out_ptr: _OutPtr[_RawMemoryPtr],
     out_size: _OutPtr[UInt64],
     ctx: _DeviceContextBoxPtr,
-    path: Pointer[mut=False, c_char, ImmUntrackedOrigin],
+    path: Pointer[mut=False, c_char, ImmUnsafeUntrackedOrigin],
 ) abi(.c) -> _CString[]:
     # Mirrors CpuDeviceContext::memmapFileImpl: read-only mapping of the whole
     # file; the mapping is released (munmap) when the buffer box is released.
@@ -811,7 +895,7 @@ def MojoHAL_DeviceContext_memmapFile(
         _ = external_call["close", Int32](fd)
         return _err_cstr("failed to query file size")
     # NULL address hint, modeled as Optional's null niche.
-    var no_hint = Optional[Pointer[NoneType, MutUntrackedOrigin]](None)
+    var no_hint = Optional[Pointer[NoneType, MutUnsafeUntrackedOrigin]](None)
     var base = external_call["mmap", _RawMemoryPtr](
         no_hint,
         UInt64(size),
@@ -881,6 +965,7 @@ def MojoHAL_DeviceContext_wrapHostMemory(
     ctx: _DeviceContextBoxPtr,
     host_ptr: _RawMemoryPtr,
     byte_size: UInt64,
+    flags: UInt32,
 ) abi(.c) -> _CString[]:
     comptime assert not use_legacy_backend(), "HAL backend only"
     comptime if try_default_accelerator_succeeds():
@@ -890,6 +975,10 @@ def MojoHAL_DeviceContext_wrapHostMemory(
             var device_ctx = DeviceContext[](try_cast_target=ctx[])
             var hal = device_ctx.unwrap_hal()
             comptime Ext = type_of(hal._context[].extensions())
+            if flags & ~Ext.HostRegisterFlags:
+                return _err_cstr(
+                    "registration flags are not supported on this device"
+                )
             comptime if Ext.has[RawPluginHostRegister]():
                 ref hal_ctx = hal._context[]
                 if case .some(group) = try_extension[RawPluginHostRegister](
@@ -900,6 +989,7 @@ def MojoHAL_DeviceContext_wrapHostMemory(
                         hal_ctx._core[]._handle,
                         host_ptr.unsafe_bitcast[NoneType](),
                         byte_size,
+                        flags,
                     )
                     var view: DeviceBuffer[.uint8]
                     try:
@@ -957,6 +1047,45 @@ def MojoHAL_HostRegisterBuffer_release(
         return _unsupported_cstr("host_register_release")
 
 
+@export
+def MojoHAL_DeviceContext_exportDmaBuf(
+    out_fd: _OutPtr[Int32],
+    ctx: _DeviceContextBoxPtr,
+    buf: _DeviceBufferBoxPtr,
+) abi(.c) -> _CString[]:
+    comptime assert not use_legacy_backend(), "HAL backend only"
+    out_fd[] = -1
+    comptime if try_default_accelerator_succeeds():
+        # Another target's device, such as the host CPU, cannot export.
+        if ctx[].api() != DeviceContext[]._default_api():
+            return None
+        var hal: DeviceContext[]._HAL
+        try:
+            hal = DeviceContext[](try_cast_target=ctx[]).unwrap_hal()
+        except e:
+            return _err_cstr(String(e))
+        comptime Ext = type_of(hal._context[].extensions())
+        comptime if Ext.has[RawPluginDmabufExport]():
+            ref hal_ctx = hal._context[]
+            if case .some(group) = try_extension[RawPluginDmabufExport](
+                hal_ctx.extensions()
+            ):
+                var hal_buf = buf[].unwrap_hal()
+                ref memory = hal_buf._inner[]._buffer
+                try:
+                    out_fd[] = group.export_dmabuf(
+                        hal_ctx.raw_driver()[],
+                        hal_ctx.handle(),
+                        M_driver_memory_view(
+                            memory._core._handle, 0, memory._core.byte_size
+                        ),
+                    )
+                except e:
+                    if e.status != STATUS_UNSUPPORTED:
+                        return _err_cstr(String(e))
+    return None
+
+
 # ===---------------------------------------------------------------------=== #
 # Streams / events / thread binding
 # ===---------------------------------------------------------------------=== #
@@ -976,6 +1105,21 @@ def MojoHAL_DeviceContext_stream(
     boxed.unsafe_ptr().unsafe_write(stream^)
     out_stream[] = boxed^.unsafe_leak()
     return None
+
+
+@export
+def MojoHAL_DeviceContext_streamPriorityRange(
+    out_least: _OutPtr[Int32],
+    out_greatest: _OutPtr[Int32],
+    ctx: _DeviceContextBoxPtr,
+) abi(.c) -> _CString[]:
+    try:
+        var r = ctx[].stream_priority_range()
+        out_least[] = Int32(r.least)
+        out_greatest[] = Int32(r.greatest)
+        return None
+    except e:
+        return _err_cstr(String(e))
 
 
 @export
@@ -1056,7 +1200,7 @@ def MojoHAL_DeviceStream_nativeHandle(
             ._native_stream()
             .unsafe_bitcast[Byte]()
             .unsafe_mut_cast[True]()
-            .unsafe_origin_cast[MutUntrackedOrigin]()
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         )
         return None
     except e:
@@ -1344,8 +1488,8 @@ def MojoHAL_CompletionFlag_reset(
 @export
 def MojoHAL_DeviceStream_launchHostFunc(
     stream: _DeviceStreamBoxPtr,
-    func: def(OpaquePointer[MutUntrackedOrigin]) thin -> None,
-    user_data: OpaquePointer[MutUntrackedOrigin],
+    func: def(OpaquePointer[MutUnsafeUntrackedOrigin]) thin -> None,
+    user_data: OpaquePointer[MutUnsafeUntrackedOrigin],
 ) abi(.c) -> _CString[]:
     try:
         stream[].unwrap_hal()._stream[].enqueue_host_func(func, user_data)

@@ -29,11 +29,10 @@ from layout import (
     row_major,
 )
 from linalg.grouped_matmul import grouped_matmul
-from linalg.swiglu_activation import swiglu_activation_type
+from linalg.swiglu_activation import fused_silu_kernel, swiglu_activation_type
 from max.algorithm import elementwise
 from max.gpu.host import DeviceContext
 from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_attributes
-from shmem.ep_comm import fused_silu_kernel
 
 from nn.moe import moe_finalize
 
@@ -212,7 +211,7 @@ def moe_expert_ffn[
     # that reads this view, is enqueued. Its free is scheduled on the same
     # stream, after that launch.
     var gate_up = TileTensor(
-        gate_up_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        gate_up_buf.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         row_major(rows, Idx[gate_up_dim]),
     )
     grouped_matmul(
@@ -243,7 +242,7 @@ def moe_expert_ffn[
     # kernel only reads it.
     var row_offsets = TileTensor(
         expert_start_indices.unsafe_ptr().unsafe_origin_cast[
-            ImmUntrackedOrigin
+            ImmUnsafeUntrackedOrigin
         ](),
         expert_start_indices.layout,
     )
@@ -252,7 +251,7 @@ def moe_expert_ffn[
     # that reads this view is enqueued, and its free is scheduled on the same
     # stream.
     var act = TileTensor(
-        act_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        act_buf.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         row_major(rows, Idx[moe_dim]),
     )
     var gate_up_in = gate_up.as_imm()
@@ -285,7 +284,9 @@ def moe_expert_ffn[
         # SAFETY: `down_buf` lives until `moe_finalize`, its last reader, is
         # enqueued, and its free is scheduled on the same stream.
         var down = TileTensor(
-            down_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+            down_buf.unsafe_ptr().unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ](),
             row_major(rows, Idx[hidden]),
         )
         grouped_matmul(

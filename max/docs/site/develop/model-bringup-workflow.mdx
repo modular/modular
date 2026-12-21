@@ -88,9 +88,12 @@ Each file serves a distinct role:
   architecture's pipeline model, and override the parts that differ.
 - `batch_processor.py` (optional): batch processor that prepares model inputs
   for each scheduled batch and declares the input types your module compiles
-  against. Role-registered decoders use MAX's built-in batching and don't need
-  one. A custom pipeline model does: the pipeline model base ships no batch
-  processor, so register one through the
+  against. Role-registered text decoders use MAX's built-in batching and don't
+  need one. A registration that also carries a `GraphRole.VISION` module does
+  need one: its processor implements
+  [`VisionBatchProcessor`](/api/python/generated/max.pipelines.lib.module_registration.VisionBatchProcessor/),
+  as `gemma4_modulev3`'s does. A custom pipeline model does too: the pipeline
+  model base ships no batch processor, so register one through the
   [`batching`](/api/python/generated/max.pipelines.lib.registry.SupportedArchitecture/#max.pipelines.lib.registry.SupportedArchitecture.batching)
   field in `arch.py` (a family's processor when batching matches an existing
   family, your own `batch_processor.py` when it doesn't), or set
@@ -150,12 +153,14 @@ to size the KV cache before the decoder is built:
 from max.pipelines.architectures.llama3_modulev3.llama3 import Llama3Decoder
 from max.pipelines.architectures.llama3_modulev3.model_config import Llama3Config
 from max.pipelines.context import TextContext
+from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
 -->
 
 ```python title="model.py"
 from typing import Any, ClassVar
 
 from max.pipelines.lib import ModuleV3PipelineModelWithKVCache
+from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
 
 
 class Llama3Model(ModuleV3PipelineModelWithKVCache[TextContext]):
@@ -168,7 +173,9 @@ class Llama3Model(ModuleV3PipelineModelWithKVCache[TextContext]):
         model_config.finalize(
             huggingface_config=self.huggingface_config,
             state_dict=state_dict,
-            return_logits=self.return_logits,
+            outputs=ModelOutputConfig(
+                logit_row_kind=self.logit_row_kind, taps=self.taps
+            ),
         )
         return model_config
 
@@ -474,7 +481,7 @@ tree, which the cache manager consumes through the shared
 
 ### Pass the cache into the module
 
-A decoder module's `forward()` receives a `DecoderInputs`. Its `kv` field
+A decoder module's `forward()` receives a `RowDecoderInputs`. Its `kv` field
 holds the flat cache inputs, which `forward()` unflattens with
 `self.kv_params`. For a single cache, call
 `self.kv_params.unflatten_kv_inputs()`. For a sliding-window and global
@@ -488,18 +495,19 @@ from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
 from max.nn.kv_cache import MultiKVCacheParams
 from max.pipelines.architectures.olmo3.model_config import Olmo3Config
 from max.pipelines.architectures.olmo3.olmo3 import Olmo3TextModel
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.output_tail import TailOutputs
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 -->
 
 ```python title="olmo3.py"
-class Olmo3(Module[[DecoderInputs], DecoderOutputs]):
+class Olmo3(Module[[RowDecoderInputs], TailOutputs]):
     def __init__(self, config: Olmo3Config) -> None:
         super().__init__()
         self.language_model = Olmo3TextModel(config)
         self.config = config
         self.kv_params = config.kv_params
 
-    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs) -> TailOutputs:
         kv_inputs = iter(kv_input_values(inputs.kv))
         assert isinstance(self.kv_params, MultiKVCacheParams)
         sliding_inputs, global_inputs = self.kv_params.unflatten_basic_kv_tree(
@@ -515,7 +523,7 @@ class Olmo3(Module[[DecoderInputs], DecoderOutputs]):
             inputs.tokens,
             sliding_kv,
             global_kv,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
         )
 ```
@@ -765,13 +773,14 @@ fake_module("yourpkg.arch", your_model_arch=your_model_arch)
 assert your_model_arch.pipeline_model is YourModel
 -->
 
-If your decoder implements the role contract (`Module[[DecoderInputs],
-DecoderOutputs]`, as `Olmo3` does above), you can skip `model.py` and
+If your decoder implements the role contract (`Module[[RowDecoderInputs],
+TailOutputs]`, as `Olmo3` does above), you can skip `model.py` and
 `batch_processor.py`. Register `modules={GraphRole.DECODER: YourDecoder}`
 (importing `GraphRole` from `max.pipelines.lib`) instead of `pipeline_model`
-and `batching`, and MAX builds the pipeline around your module. Keep a custom
-pipeline model when your architecture needs serving behavior the shared
-decoder path doesn't provide.
+and `batching`, and MAX builds the pipeline around your module. A
+vision-language registration still needs a batch processor (see above). Keep
+a custom pipeline model when your architecture needs serving behavior the
+shared decoder path doesn't provide.
 
 After you create a `SupportedArchitecture` instance, expose it through your
 package's `__init__.py` so MAX can register it when serving:

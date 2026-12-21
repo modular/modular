@@ -29,16 +29,14 @@ from max.nn.activation import GatedActivation
 from max.nn.common_layers.quant_moe import QuantizedMoE
 from max.nn.common_layers.quant_tensor import NVFP4Tensor
 from max.nn.kv_cache import MHAKVCacheParams, MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.nn.quant_config import QuantConfig
+from max.nn.rope_scaling import ProportionalScalingParams
 from max.pipelines.architectures.gemma4_modulev3.gemma4 import Gemma4TextModel
 from max.pipelines.architectures.gemma4_modulev3.layers import moe as moe_layers
 from max.pipelines.architectures.gemma4_modulev3.layers.moe import (
     Gemma4MoE,
     Gemma4StackedExperts,
-)
-from max.pipelines.architectures.gemma4_modulev3.layers.rotary_embedding import (
-    ProportionalScalingParams,
 )
 from max.pipelines.architectures.gemma4_modulev3.layers.transformer_block import (
     Gemma4TransformerBlock,
@@ -136,7 +134,7 @@ def _model_config(
         layer_types=_LAYER_TYPES,
         quant_config=quant_config,
     )
-    text_config.return_logits = ReturnLogits.LAST_TOKEN
+    text_config.logit_row_kind = LogitRows.LAST
     return Gemma4Config(
         devices=devices,
         # uint8 = packed float4_e2m1fnx2, as the pipeline resolves it.

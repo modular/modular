@@ -13,6 +13,7 @@
 //
 #include "Device.h"
 #include "HAL/M_driver_device.h"
+#include "HAL/M_driver_peer.h"
 #include "llvm/ADT/StringRef.h"
 
 #include "HAL/M_driver_device.h"
@@ -77,6 +78,35 @@ CUresult M_driver_device::peerAccess(CUDALoader &cuda, CUdevice from,
   return CUDA_SUCCESS;
 }
 
+M_driver_status_t M_driver_device::peerProperty(const M_driver_device &peer,
+                                                llvm::StringRef name,
+                                                int64_t *value) const {
+  if (deviceId == peer.deviceId)
+    return M_DRIVER_STATUS_INVALID_ARG;
+  CUdevice_P2PAttribute attribute;
+  if (name == M_DRIVER_PEER_PROPERTY_ACCESS)
+    attribute = CU_DEVICE_P2P_ATTRIBUTE_ACCESS_SUPPORTED;
+  else if (name == M_DRIVER_PEER_PROPERTY_NATIVE_ATOMICS)
+    attribute = CU_DEVICE_P2P_ATTRIBUTE_NATIVE_ATOMIC_SUPPORTED;
+  else
+    return M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME;
+  int result = 0;
+  if (CUresult r = driver.rawCuda.cuDeviceGetP2PAttribute(
+          &result, attribute, deviceId, peer.deviceId);
+      r != CUDA_SUCCESS)
+    return cudaErrorStatus(&driver, r, "cuDeviceGetP2PAttribute");
+  *value = result;
+  return M_DRIVER_STATUS_SUCCESS;
+}
+
+bool M_driver_device::canExportDmaBuf() {
+  int supported = 0;
+  return driver.rawCuda.cuDeviceGetAttribute(
+             &supported, CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED, deviceId) ==
+             CUDA_SUCCESS &&
+         supported != 0;
+}
+
 M_driver_status_t M_driver_device::property(llvm::StringRef name, void *value) {
   if (name.empty() || value == nullptr)
     return M_DRIVER_STATUS_INVALID_ARG;
@@ -117,6 +147,14 @@ M_driver_status_t M_driver_device::property(llvm::StringRef name, void *value) {
     if (M_driver_status_t status = attribute(18 /* INTEGRATED */, &integrated))
       return status;
     *static_cast<int64_t *>(value) = integrated != 0 ? 1 : 0;
+    return M_DRIVER_STATUS_SUCCESS;
+  }
+  if (name == M_DRIVER_DEVICE_PROPERTY_UUID) {
+    CUuuid uuid;
+    if (CUresult r = driver.rawCuda.cuDeviceGetUuid(&uuid, deviceId);
+        r != CUDA_SUCCESS)
+      return cudaErrorStatus(&driver, r, "cuDeviceGetUuid");
+    std::memcpy(value, uuid.bytes, sizeof(uuid.bytes));
     return M_DRIVER_STATUS_SUCCESS;
   }
   if (name == M_DRIVER_DEVICE_PROPERTY_DLPACK_DEVICE) {

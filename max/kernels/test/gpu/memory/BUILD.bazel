@@ -47,7 +47,7 @@ mojo_filecheck_test(
     srcs = ["test_shared_mem_barrier.mojo"],
     copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
-    override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin",
+    override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target",
     tags = ["gpu"],
     target_compatible_with = ["//:has_gpu"],
     deps = [
@@ -63,7 +63,7 @@ mojo_filecheck_test(
         name = src + ".test",
         srcs = [src],
         copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
-        override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin" if src in _NVIDIA_CODEGEN_TESTS else None,
+        override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target" if src in _NVIDIA_CODEGEN_TESTS else None,
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"],
         deps = [
@@ -179,7 +179,7 @@ mojo_test(
     tags = ["gpu"],
     target_compatible_with = select({
         "//:h100_gpu": [],
-        "//:b200_gpu": [],
+        "//:sm10x_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     deps = [
@@ -214,7 +214,7 @@ _GLOB_GPU_MEMORY = {
         exec_properties = {
             "test.resources:gpu-memory": _GLOB_GPU_MEMORY.get(src, "1"),
         },
-        override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin" if src in _NVIDIA_CODEGEN_TESTS else None,
+        override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target" if src in _NVIDIA_CODEGEN_TESTS else None,
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"] + _EXTRA_CONSTRAINTS.get(src, []),
         deps = [

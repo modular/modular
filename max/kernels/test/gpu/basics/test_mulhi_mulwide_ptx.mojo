@@ -69,26 +69,30 @@ def _assert_single_multiply(asm: String, instruction: StaticString) raises:
 
 def main() raises:
     _assert_single_multiply(
-        _compile_code[mulhi_u32[MutUntrackedOrigin], target=_SM80]().asm,
+        _compile_code[mulhi_u32[MutUnsafeUntrackedOrigin], target=_SM80]().asm,
         "mul.hi.u32",
     )
     _assert_single_multiply(
-        _compile_code[mulhi_s32[MutUntrackedOrigin], target=_SM80]().asm,
+        _compile_code[mulhi_s32[MutUnsafeUntrackedOrigin], target=_SM80]().asm,
         "mul.hi.s32",
     )
     _assert_single_multiply(
-        _compile_code[mulhi_u64[MutUntrackedOrigin], target=_SM80]().asm,
+        _compile_code[mulhi_u64[MutUnsafeUntrackedOrigin], target=_SM80]().asm,
         "mul.hi.u64",
     )
     _assert_single_multiply(
-        _compile_code[mulhi_s64[MutUntrackedOrigin], target=_SM80]().asm,
+        _compile_code[mulhi_s64[MutUnsafeUntrackedOrigin], target=_SM80]().asm,
         "mul.hi.s64",
     )
     _assert_single_multiply(
-        _compile_code[mulwide_u32[MutUntrackedOrigin], target=_SM80]().asm,
+        _compile_code[
+            mulwide_u32[MutUnsafeUntrackedOrigin], target=_SM80
+        ]().asm,
         "mul.wide.u32",
     )
     _assert_single_multiply(
-        _compile_code[mulwide_s32[MutUntrackedOrigin], target=_SM80]().asm,
+        _compile_code[
+            mulwide_s32[MutUnsafeUntrackedOrigin], target=_SM80
+        ]().asm,
         "mul.wide.s32",
     )

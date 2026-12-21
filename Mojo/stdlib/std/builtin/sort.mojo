@@ -37,7 +37,7 @@ def _insertion_sort[
     //,
 ](span: Span[T, origin], cmp_fn: Some[def(T, T) -> Bool]):
     """Sorts the array[start:end] slice"""
-    var array = span.as_ref().as_unsafe_any_origin()
+    var array = span.unsafe_ptr().as_unsafe_any_origin()
     var size = len(span)
 
     for i in range(1, size):
@@ -260,8 +260,8 @@ def _merge[
     T: Copyable,
     //,
 ](
-    span1: Span[T, MutUntrackedOrigin],
-    span2: Span[T, MutUntrackedOrigin],
+    span1: Span[T, MutUnsafeUntrackedOrigin],
+    span2: Span[T, MutUnsafeUntrackedOrigin],
     result: MutSpan[T, _],
     cmp_fn: Some[def(T, T) -> Bool],
 ):
@@ -281,9 +281,9 @@ def _merge[
     """
     var span1_size = len(span1)
     var span2_size = len(span2)
-    var span1_ptr = span1.as_ref()
-    var span2_ptr = span2.as_ref()
-    var res_ptr = result.as_ref()
+    var span1_ptr = span1.unsafe_ptr()
+    var span2_ptr = span2.unsafe_ptr()
+    var res_ptr = result.unsafe_ptr()
 
     assert span1_size + span2_size <= len(
         result
@@ -330,7 +330,7 @@ def _stable_sort_impl[
     # Remove the origin from the span so code below this can form multiple
     # slices into the same mutable span without exclusivity violations. We know
     # that the aliases formed are non-overlapping.
-    var span = in_span.unsafe_origin_cast[MutUntrackedOrigin]()
+    var span = in_span.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
     var size = len(span)
     if size <= 1:

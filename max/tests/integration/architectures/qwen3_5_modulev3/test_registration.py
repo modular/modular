@@ -21,7 +21,7 @@ from max.driver import CPU
 from max.dtype import DType
 from max.graph import DeviceRef, TensorType
 from max.nn.kv_cache import KVCacheInputsPerDevice
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures import register_all_models
 from max.pipelines.architectures.mtp_qwen3_5_modulev3 import (
     Qwen3_5MTP,
@@ -245,7 +245,7 @@ def _unbound_batching(mrope_enabled: bool) -> Qwen3_5BatchProcessor:
         BatchProcessorRuntime(
             pipeline_config=NonCallableMock(),
             devices=[CPU()],
-            return_logits=ReturnLogits.VARIABLE,
+            logit_row_kind=LogitRows.VERIFY,
             max_batch_size=1,
             max_seq_len=16,
             max_batch_input_tokens=16,

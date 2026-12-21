@@ -162,7 +162,7 @@ def test_the_kda_leaves_checkpoint_where_the_prefill_writes(
     """
     monkeypatch.setattr(
         hybrid_layout,
-        "kda_sm100_long_rows_servable",
+        "kda_sm100_checkpoints_servable",
         lambda heads, head_dim: heads == 8 and head_dim == HEAD_DIM,
     )
     state = _state(_cache_params(num_drafts=3, num_devices=8))
@@ -188,7 +188,7 @@ def test_the_kda_leaves_checkpoint_on_gfx950_without_speculation(
     graph's draft-free prefill runs the verify conv, which writes none.
     """
     monkeypatch.setattr(
-        hybrid_layout, "kda_sm100_long_rows_servable", lambda *_: False
+        hybrid_layout, "kda_sm100_checkpoints_servable", lambda *_: False
     )
     monkeypatch.setattr(
         hybrid_layout,
@@ -211,7 +211,7 @@ def test_no_leaf_checkpoints_off_the_chunk_prefills(
     """Checks a host with neither the SM100 prefill nor the gfx950 chunk
     pipeline asks for no checkpoints."""
     monkeypatch.setattr(
-        hybrid_layout, "kda_sm100_long_rows_servable", lambda *_: False
+        hybrid_layout, "kda_sm100_checkpoints_servable", lambda *_: False
     )
     monkeypatch.setattr(
         hybrid_layout, "amd_kda_chunk_eligible", lambda *_: False

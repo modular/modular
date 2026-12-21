@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Protocol, TypeVar, runtime_checkable
 from max.driver import Buffer, Device
 from max.graph import BufferType, TensorType, Value
 from max.nn.legacy.layer import Module
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import TapSpec
 from max.pipelines.context import TextContext
 
 if TYPE_CHECKING:
@@ -298,7 +298,7 @@ class TargetAdapter:
     """The KV leaf a driver dispatches the target over; ``""`` for a target
     with one leaf."""
 
-    verify: Callable[[Module, Any, ReturnHiddenStates, Any], VerifyFn]
+    verify: Callable[[Module, Any, TapSpec, Any], VerifyFn]
     """Returns how a built target module verifies under a driver."""
 
     ep_input_tree: Callable[[Any], object | None] = _default_ep_input_tree

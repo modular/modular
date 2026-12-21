@@ -14,13 +14,10 @@
 
 import max.functional as F
 import numpy as np
-from max import _interpreter
-from max.driver import CPU, Accelerator, Buffer
-from max.dtype import DType
+from _module_test_utils import run_compiled, run_eager
+from max.driver import CPU
 from max.nn import Module
 from max.tensor import Tensor
-from max.tensor import realization_context as rc
-from max.tensor.tensor import TensorType
 
 
 class _Softmax(Module[[Tensor], Tensor]):
@@ -37,35 +34,16 @@ def _reference(x: np.ndarray) -> np.ndarray:
 
 def test_modulev3_softmax_eager_matches_compiled() -> None:
     """Runs FP16 softmax through Module V3 eager and compiled execution."""
-    dev = Accelerator(0)
     rng = np.random.default_rng(seed=1)
     x_np = rng.standard_normal((8, 8)).astype(np.float16)
     expected = _reference(x_np)
     module = _Softmax()
 
-    compiled = module.compile(
-        TensorType(dtype=DType.float16, shape=x_np.shape, device=dev)
-    )
-    compiled_out = compiled(Tensor.from_dlpack(x_np).to(dev))
+    compiled_out = run_compiled(module, Tensor.from_dlpack(x_np))
     compiled_np = np.from_dlpack(compiled_out.to(CPU()))
 
-    ctx = rc.LazyRealizationContext()
-    with ctx, rc.realization_context(ctx):
-        eager_out = module(Tensor.from_dlpack(x_np).to(dev))
-        outputs, graph = ctx.finalize_graph()
-    # The eager arm must be interpreted, not compiled: run it through the
-    # interpreter so a missing Dragonfly interpreter softmax fails here.
-    assert _interpreter.can_execute(graph), (
-        "the interpreter must serve the eager arm"
-    )
-    inputs = [
-        ctx.sources[inp._mlir_value].driver_tensor for inp in graph.inputs
-    ]
-    results = _interpreter.execute(graph, inputs)
-    index = {id(tensor): i for i, tensor in enumerate(outputs)}
-    buffer = results[index[id(eager_out)]]
-    assert isinstance(buffer, Buffer)
-    eager_np = np.from_dlpack(Tensor(storage=buffer).to(CPU()))
+    eager_out = run_eager(module, Tensor.from_dlpack(x_np))
+    eager_np = np.from_dlpack(eager_out.to(CPU()))
 
     np.testing.assert_allclose(compiled_np, expected, rtol=1e-2, atol=2e-2)
     np.testing.assert_allclose(eager_np, expected, rtol=1e-2, atol=2e-2)

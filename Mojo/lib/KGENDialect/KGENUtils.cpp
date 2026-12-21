@@ -712,6 +712,18 @@ ParseResult KGEN::parseTypeParamValues(AsmParser &p,
       [&] { return parseTypeParamValue(p, values.emplace_back()); });
 }
 
+void KGEN::printBoolParamValues(AsmPrinter &p, ArrayRef<TypedAttr> values) {
+  llvm::interleaveComma(values, p,
+                        [&](TypedAttr value) { printParamValue(p, value); });
+}
+
+ParseResult KGEN::parseBoolParamValues(AsmParser &p,
+                                       SmallVector<TypedAttr> &values) {
+  Type boolType = SIMDType::getScalarBoolType(p.getContext());
+  return p.parseCommaSeparatedList(
+      [&] { return parseParamValue(p, values.emplace_back(), boolType); });
+}
+
 void KGEN::printTraitSymbol(AsmPrinter &p, TraitSymbolAttr trait) {
   p.printAttribute(trait.getSymbol());
   printParameterValues(p, trait.getParamValues());

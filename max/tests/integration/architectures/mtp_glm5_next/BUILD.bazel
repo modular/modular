@@ -122,6 +122,7 @@ modular_py_test(
     tags = [
         "gpu",
         "postsubmit",
+        "requires-device-graphs",
     ],
     deps = [
         "//max/python/max:tensor",
@@ -185,12 +186,16 @@ modular_py_test(
     name = "test_kda_mixed_verify",
     size = "large",
     srcs = ["test_kda_mixed_verify.py"],
-    # The fold must read each decode row's conv window where the mixed conv
-    # wrote it, at `b * (K + 1)` rather than at the row's verify offset, and
-    # the unfused norm must match the K-group op's fused one bit for bit:
-    # each op's own test passes when they disagree. The SM100 prefill that
-    # commits the prompt row needs a B200.
-    gpu_constraints = ["//:b200_gpu"],
+    exec_properties = {
+        "test.resources:gpu-memory": "3",
+    },
+    # Each op's own test passes while the fold reads a decode row's conv
+    # window at the verify offset, and gfx950 grades the prompt row loosely.
+    gpu_constraints = ["//:has_gpu"] + select({
+        "//:b200_gpu": [],
+        "//:mi355_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     precompile_mefs = True,
     tags = ["gpu"],
     deps = [
@@ -200,6 +205,24 @@ modular_py_test(
         "//max/python/max/dtype",
         "//max/python/max/graph",
         "//max/python/max/nn",
+        "//max/python/max/pipelines/architectures/glm5_next",
+        "//max/python/max/pipelines/speculative",
+        requirement("numpy"),
+    ],
+)
+
+modular_py_test(
+    name = "test_dp_mixed_verify",
+    size = "small",
+    srcs = ["test_dp_mixed_verify.py"],
+    # The two-replica wiring runs host slices on a CPU graph.
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
         "//max/python/max/pipelines/architectures/glm5_next",
         "//max/python/max/pipelines/speculative",
         requirement("numpy"),

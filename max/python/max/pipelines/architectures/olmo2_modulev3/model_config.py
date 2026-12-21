@@ -23,7 +23,6 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParamInterface
-from max.nn.outputs import ReturnLogits
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import (
@@ -35,6 +34,7 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithPermissiveMaxSeqLen,
     ArchConfigWithStoredKVParams,
     ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from max.pipelines.modeling.config_enums import (
@@ -57,6 +57,7 @@ class Olmo2Config(
     extracted from a HuggingFace configuration object.
     """
 
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "bfloat16"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {
         "bfloat16",
@@ -119,9 +120,6 @@ class Olmo2Config(
 
     interleaved_rope_weights: bool
     """True if the rope weights are in interleaved complex format."""
-
-    return_logits: ReturnLogits
-    """Whether to return the last token, all logits, or a variable number of logits."""
 
     kv_params: KVCacheParamInterface
     """KV cache parameters."""
@@ -231,7 +229,6 @@ class Olmo2Config(
             # Placeholder values; finalize() sets the real values once
             # we have the HuggingFace config and the weight state dict.
             tie_word_embeddings=False,
-            return_logits=ReturnLogits.LAST_TOKEN,
         )
 
     def finalize(
@@ -240,12 +237,13 @@ class Olmo2Config(
         state_dict: Mapping[str, WeightData],
         outputs: ModelOutputConfig,
     ) -> Self:
-        """Returns the config completed with checkpoint and output requirements.
+        """Returns the config completed with the checkpoint's requirements.
 
         Args:
             huggingface_config: The checkpoint's model configuration.
             state_dict: The adapted checkpoint weights.
-            outputs: The outputs the pipeline requires.
+            outputs: The outputs the pipeline requires; the decoder
+                projects the rows the host builds, so none is read.
 
         Returns:
             A copy of this config with the checkpoint-dependent fields set.
@@ -257,5 +255,4 @@ class Olmo2Config(
         return replace(
             self,
             tie_word_embeddings=tie_word_embeddings,
-            return_logits=outputs.return_logits,
         )

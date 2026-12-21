@@ -609,19 +609,22 @@ def ffn_mega_kernel[
         comptime if FFN_STAMP:
             tr.mark(FFN_EV_M_N1, n1_passes)
         for n1 in range(n1_passes):
-            comptime if FFN_STAMP:
-                tr.mark(FFN_EV_M_K, K1)
             # Rows the weight DMA really fills. `real_w` rounds that to the
             # crouton tile; the activation zeroes `[real_w, out_w)` itself, so
             # a pad-only pass needs no raw fill of its own.
             var real_rows = _clamp(cols - n1 * nc1, 0, nc1)
+            # A pad-only pass has nothing to convert or multiply: the
+            # activation below zeroes its columns. Uniform across threads.
+            var k_trips = K1 if real_rows > 0 else 0
+            comptime if FFN_STAMP:
+                tr.mark(FFN_EV_M_K, k_trips)
             var real_w = _round_up(real_rows, 32)
             # Split, the last pass also writes the pad `[round32(cols),
             # kpad)`, so a slice never takes a pad-only pass.
             var out_w = (
                 kpad - n1 * nc1 if n1 == n1_passes - 1 else nc1
             ) if SPLIT else _clamp(kpad - n1 * nc1, 0, nc1)
-            for k in range(K1):
+            for k in range(k_trips):
                 var step = n1 * K1 + k
                 var bs = step % 2
                 var kc_valid = _clamp(hidden - k * KC1, 0, KC1)

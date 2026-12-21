@@ -274,8 +274,8 @@ pub(crate) fn a_renderer_with_no_effort_setting_ignores_it(
 /// reads, splitting one prompt across as many cache entries as there are
 /// spellings.
 ///
-/// A renderer may refuse a word (DeepSeek V4.1's reference asserts on
-/// `medium`), render its default word exactly as saying nothing, and give two
+/// A renderer may refuse a word (Kimi K3's reference asserts on `medium`),
+/// render its default word exactly as saying nothing, and give two
 /// words one meaning (`xhigh` is `high`), so none of those count against it.
 /// What it may not do is render every accepted word alike: at least two
 /// different prompts must come out of the words it accepts.

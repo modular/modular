@@ -932,9 +932,15 @@ def _nvidia_f32_silu_bits_kernel[
     out_LT: TensorLayout,
     Engine: TensorEngine,
 ](
-    vals: TileTensor[.float32, vals_LT, MutUntrackedOrigin, Engine=Engine],
-    got_out: TileTensor[.float32, out_LT, MutUntrackedOrigin, Engine=Engine],
-    ref_out: TileTensor[.float32, out_LT, MutUntrackedOrigin, Engine=Engine],
+    vals: TileTensor[
+        .float32, vals_LT, MutUnsafeUntrackedOrigin, Engine=Engine
+    ],
+    got_out: TileTensor[
+        .float32, out_LT, MutUnsafeUntrackedOrigin, Engine=Engine
+    ],
+    ref_out: TileTensor[
+        .float32, out_LT, MutUnsafeUntrackedOrigin, Engine=Engine
+    ],
 ):
     """Compares the NVIDIA f32 SiLU approximation to `silu`, four lanes at a time.
     """

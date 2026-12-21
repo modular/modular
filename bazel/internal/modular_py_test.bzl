@@ -2,7 +2,7 @@
 
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 load("//bazel:config.bzl", "ALLOW_UNUSED_TAG")
-load("//bazel/internal:config.bzl", "GPU_TEST_ENV", "RUNTIME_SANITIZER_DATA", "env_for_available_tools", "get_default_exec_properties", "get_default_test_env", "get_resources_exec_properties", "get_resources_tags", "runtime_sanitizer_env", "validate_gpu_tags")  # buildifier: disable=bzl-visibility
+load("//bazel/internal:config.bzl", "GPU_TEST_ENV", "RUNTIME_SANITIZER_DATA", "device_graph_constraints", "env_for_available_tools", "get_default_exec_properties", "get_default_test_env", "get_resources_exec_properties", "get_resources_tags", "runtime_sanitizer_env", "validate_gpu_tags")  # buildifier: disable=bzl-visibility
 load("//bazel/pip:pip_requirement.bzl", requirement = "pip_requirement")
 load("//bazel/pip/pydeps:pydeps_test.bzl", "pydeps_test")
 load(":modular_py_venv.bzl", "modular_py_venv")
@@ -311,6 +311,10 @@ def modular_py_test(
             fail("precompile_mefs compiles for the accelerator the lane's toolchain names, so the test has to declare which lanes it runs on with `gpu_constraints`")
 
     validate_gpu_tags(tags, target_compatible_with + gpu_constraints)
+
+    # Only the tests and their recordings: `pydeps_test` and the venv run
+    # without a device and stay on every lane.
+    test_compatible_with = target_compatible_with + device_graph_constraints(tags)
     toolchains = [
         "//bazel/internal:current_gpu_toolchain",
     ]
@@ -442,6 +446,7 @@ def modular_py_test(
             test_name = test_name_prefix + src.replace(".py", "")
             test_names.append(test_name)
             test_srcs_with_runner = [src] + non_test_srcs + ["//bazel/internal:pytest_runner"]
+            src_compatible_with = test_compatible_with + per_test_target_compatible_with.get(src, []) + device_graph_constraints(per_test_tags.get(src, []))
             replay = _NOT_PRECOMPILED
             if precompile_mefs:
                 requested = precompile_shards.get(src) if type(precompile_shards) == "dict" else precompile_shards
@@ -457,7 +462,7 @@ def modular_py_test(
                     mojo_deps = mojo_deps,
                     imports = imports,
                     gpu_constraints = gpu_constraints,
-                    target_compatible_with = target_compatible_with + per_test_target_compatible_with.get(src, []),
+                    target_compatible_with = src_compatible_with,
                     exec_compatible_with = precompile_exec_compatible_with,
                 )
             py_test(
@@ -474,7 +479,7 @@ def modular_py_test(
                 shard_count = n_shards,
                 srcs = test_srcs_with_runner,
                 exec_properties = default_exec_properties | get_resources_exec_properties(test_name) | exec_properties,
-                target_compatible_with = gpu_constraints + target_compatible_with + per_test_target_compatible_with.get(src, []),
+                target_compatible_with = gpu_constraints + src_compatible_with,
                 tags = tags + get_resources_tags(test_name) + per_test_tags.get(src, []) + replay.tags,
                 imports = imports,
                 **kwargs,
@@ -514,7 +519,7 @@ def modular_py_test(
                 mojo_deps = mojo_deps,
                 imports = imports,
                 gpu_constraints = gpu_constraints,
-                target_compatible_with = target_compatible_with,
+                target_compatible_with = test_compatible_with,
                 exec_compatible_with = precompile_exec_compatible_with,
             )
 
@@ -534,7 +539,7 @@ def modular_py_test(
             shard_count = shard_count,
             srcs = srcs + ["//bazel/internal:pytest_runner"],
             exec_properties = default_exec_properties | get_resources_exec_properties(name) | exec_properties,
-            target_compatible_with = gpu_constraints + target_compatible_with,
+            target_compatible_with = gpu_constraints + test_compatible_with,
             tags = tags + get_resources_tags(name) + replay.tags,
             imports = imports,
             **kwargs,

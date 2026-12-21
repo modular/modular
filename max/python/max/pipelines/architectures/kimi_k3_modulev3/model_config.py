@@ -28,7 +28,7 @@ Deliberately leaves out the DSpark drafter itself. The speculative
 pieces that reach here are the draft-aware cache sizing (the MLA leaf's
 draft width and the verify ring's length, both sized in :mod:`spec_mla`)
 and the draft-tap stamps a pairing's build writes onto this config
-(:attr:`return_hidden_states`, :attr:`target_layer_ids`). What
+(:attr:`taps`). What
 stays here is the KV-cache tree and the attention-geometry byte
 accounting that's inseparable from it.
 """
@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any, ClassVar
 
@@ -55,7 +55,7 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
     RecurrentStateParams,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import TapSpec
 from max.nn.quant_config import QuantConfig
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import (
@@ -67,6 +67,7 @@ from max.pipelines.lib import (
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
+    LogitRowsConfig,
     ModelOutputConfig,
 )
 from max.pipelines.lib.registration_runtime import (
@@ -94,9 +95,11 @@ from .spec_mla import (
 from .state_cache import (
     ATTN_CACHE_KEY,
     INDEXER_CACHE_KEY,
+    KDA_CHECKPOINT_SLOTS,
     STATE_CACHE_KEY,
     attn_cache,
     indexer_cache_params,
+    kda_in_forward_checkpoints,
     kda_state_regions,
     sparse_mla_cache,
 )
@@ -293,7 +296,9 @@ def _check_indexer_cache_format(
 
 
 @dataclass(kw_only=True)
-class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
+class KimiK3Config(
+    LogitRowsConfig, ArchConfigWithKVCache, ExpertParallelDeploymentConfig
+):
     """Registry configuration for Kimi K3's text tower. See the module docstring."""
 
     takes_batch_context_lengths: ClassVar[bool] = True
@@ -377,20 +382,13 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
     recurrence precision across decode steps and prefill chunks; promoting
     only the arithmetic still rounds a BF16 pool on each call."""
 
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
-    """Which hidden states the forward returns beside the logits.
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the forward returns, one output each.
 
-    Serving leaves this ``NONE``. A speculative pairing's builder asks for
-    ``SELECTED_LAYERS`` hidden states, whose :meth:`finalize` stamps here
-    with :attr:`target_layer_ids`, and the forward then appends the tapped
-    features to its outputs.
+    Serving leaves this empty. A speculative pairing's builder asks for
+    the layers its draft reads, whose :meth:`finalize` stamps here, and
+    the forward then appends the tapped features to its outputs.
     """
-
-    target_layer_ids: list[int] = field(default_factory=list)
-    """Layers whose output ``SELECTED_LAYERS`` taps, MAX's post-layer
-    convention: id ``j`` taps the state after 0-based decoder layer ``j``
-    -- the same convention the DSpark draft's own ``target_layer_ids``
-    uses, with no shift."""
 
     tap_mode: KimiK3TapMode = KimiK3TapMode.MIXTURE
     """Which feature each tap reads off the attention-residual stream; see
@@ -413,9 +411,6 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
     :func:`~.spec_mla.kimi_k3_spec_num_draft_tokens` resolves, and
     :meth:`apply_runtime` sizes the draft-aware MLA plan cap from it.
     """
-
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    """The logits the tower returns, as the pipeline asks for them."""
 
     decode_context_parallel_degree: int = 1
     """Attention ranks that split each request's KV positions (1 = off).
@@ -496,9 +491,8 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             self,
             model=model,
             quant_config=quant_config,
-            return_logits=outputs.return_logits,
-            return_hidden_states=outputs.return_hidden_states,
-            target_layer_ids=list(outputs.target_layer_ids or ()),
+            logit_row_kind=outputs.logit_row_kind,
+            taps=outputs.taps,
         )
 
     @classmethod
@@ -908,6 +902,16 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
         conv_dtype, recurrent_dtype = KimiK3Config.declared_state_dtypes(
             pipeline_config, kv_cache_config
         )
+        # Whether every prompt path writes the KDA checkpoints in the
+        # forward, so the engine needs no page-boundary cut for them.
+        in_forward = kda_in_forward_checkpoints(
+            head_dim=model.kda_head_dim,
+            gate_lower_bound=model.kda_gate_lower_bound,
+            recurrent_dtype=recurrent_dtype,
+            page_size=attn.page_size,
+            staged=pipeline_config.model.pipeline_stage is not None,
+            speculative=pipeline_config.speculative is not None,
+        )
         state = RecurrentStateParams(
             regions=kda_state_regions(
                 num_kda_layers=len(model.kda_layer_indices),
@@ -919,9 +923,11 @@ class KimiK3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
                 recurrent_dtype=recurrent_dtype,
                 num_devices=len(devices),
                 ring_len=kimi_k3_verify_ring_len(pipeline_config),
+                in_forward_checkpoints=in_forward,
             ),
             devices=attn.devices,
             data_parallel_degree=attn.data_parallel_degree,
+            checkpoint_slots=KDA_CHECKPOINT_SLOTS if in_forward else 0,
         )
         leaves: dict[str, CacheLeafParamInterface] = {
             ATTN_CACHE_KEY: attn,

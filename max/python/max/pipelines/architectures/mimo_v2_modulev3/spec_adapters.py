@@ -31,19 +31,22 @@ from typing import TYPE_CHECKING, Any
 from max.graph import TensorValue
 from max.nn.common_layers.lm_head import mask_padded_tail
 from max.nn.ep import init as ep_init
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import TapSpec
+from max.pipelines.lib.role_contracts import VisionInputs
 from max.pipelines.speculative._tensor_compat import (
     as_graph_values,
     as_tensors,
 )
 from max.pipelines.speculative.block_driver import BlockBatch
+from max.pipelines.speculative.draft_prefix import merged_offsets_on_mesh
 from max.pipelines.speculative.driver import SequentialBatch
 from max.pipelines.speculative.spec_adapters.target_adapter import (
     TargetAdapter,
     always_takes_prefill_rows,
 )
-from max.pipelines.speculative.spec_target import Verified
+from max.pipelines.speculative.spec_target import Verified, require_tap
 from max.tensor import Tensor
+from max.tensor.sharding import DeviceMapping
 
 from .dflash import DFlashMiMoV2
 from .dflash.proposer import DFlashMiMoV2Proposer
@@ -115,14 +118,18 @@ class MiMoV2BlockTarget:
             FULL: as_graph_values(list(batch.kv_collections)),
             SLIDING: as_graph_values(list(batch.passthrough_kv[SLIDING])),
         }
+        # The driver's own per-device offsets, so no broadcast of its own.
+        offsets = merged_offsets_on_mesh(
+            batch.merged_offsets_per_dev, self.target.norm.weight.mesh
+        )
         replica_logits: list[Tensor] | None = None
         if batch.data_parallel_degree > 1:
             assert batch.host_merged_offsets is not None
             assert batch.data_parallel_splits is not None
-            per_replica, taps = self.target.replica_verify(
+            out = self.target.replica_verify(
                 batch.merged_tokens,
                 batch.return_n_logits,
-                batch.merged_offsets,
+                offsets,
                 kv_by_group,
                 ep,
                 batch.host_merged_offsets,
@@ -130,22 +137,25 @@ class MiMoV2BlockTarget:
                 batch.verify_lengths,
                 batch.merged_live_ends,
                 batch.data_parallel_degree,
+                vision=self._vision(batch),
             )
             replica_logits = [
-                self._sampleable(logits) for logits in per_replica
+                self._sampleable(logits) for logits in out.replica_logits
             ]
             logits = replica_logits[0]
         else:
-            joined, taps = self.target.verify(
+            out = self.target.verify(
                 batch.merged_tokens,
                 batch.return_n_logits,
-                batch.merged_offsets,
+                offsets,
                 kv_by_group,
                 ep=ep,
                 verify_lengths=batch.verify_lengths,
                 merged_live_ends=batch.merged_live_ends,
+                vision=self._vision(batch),
             )
-            logits = self._sampleable(joined.local_shards[0])
+            logits = self._sampleable(out.logits)
+        taps = out.hidden_states
         n_devices = batch.n_devs
         # Device-major, as the graph-API target's capture tail is: the
         # proposer rebuilds one tensor per tap from the copies -- replicated
@@ -166,11 +176,29 @@ class MiMoV2BlockTarget:
             logits, self.vocab_size, self.sampleable_vocab_size
         )
 
+    def _vision(self, batch: _Batch) -> VisionInputs[Tensor] | None:
+        """The step's media rows and their positions, replicated.
+
+        Returns:
+            ``None`` when the graph takes no media rows.
+        """
+        if not batch.vision_embeddings:
+            return None
+        replicated = DeviceMapping.replicated(self.target.norm.weight.mesh)
+        return VisionInputs(
+            embeddings=Tensor.from_shard_values(
+                batch.vision_embeddings, replicated
+            ),
+            scatter_indices=Tensor.from_shard_values(
+                batch.vision_scatter_indices, replicated
+            ),
+        )
+
 
 def verify(
     target: Any,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> VerifyFn:
     """Returns the verify of a ModuleV3 MiMo-V2 target, returning its taps.
@@ -179,12 +207,17 @@ def verify(
         ValueError: If the target wasn't built to return selected layers,
             which only block drafts read.
     """
-    if hidden_states != ReturnHiddenStates.SELECTED_LAYERS:
-        raise ValueError(
-            "A ModuleV3 MiMo-V2 target verifies only for block drafts, which"
-            f" read selected layers. Got {hidden_states.value}."
-        )
     assert isinstance(target, MiMoV2Decoder)
+    require_tap(
+        tap,
+        layers=tuple(target.target_layer_ids),
+        final_norm=False,
+        per_device=True,
+        message=(
+            "A ModuleV3 MiMo-V2 target verifies only for block drafts, which"
+            " read selected layers."
+        ),
+    )
     return MiMoV2BlockTarget(
         target,
         vocab_size=target_config.vocab_size,
@@ -222,6 +255,15 @@ def block_proposer(
     return proposer
 
 
+def _takes_vision_inputs(target_config: Any) -> bool:
+    """Returns whether the target takes image inputs.
+
+    It takes them only with a vision tower, as the registered decoder does,
+    so a text-only checkpoint's export keeps the text-only signature.
+    """
+    return target_config.vision_config is not None
+
+
 ADAPTER = TargetAdapter(
     primary_kv=FULL,
     verify=verify,
@@ -233,4 +275,5 @@ ADAPTER = TargetAdapter(
     # The per-row width read needs the merged-rows host marker to pin
     # merged_seq_len.
     merged_rows_marker_methods=frozenset({"dflash"}),
+    takes_vision_inputs=_takes_vision_inputs,
 )

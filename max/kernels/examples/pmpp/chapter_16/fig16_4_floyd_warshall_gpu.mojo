@@ -27,7 +27,7 @@ comptime INF_DIST = Float32.max
 
 
 def floyd_warshall_kernel(
-    A: MutPointer[Float32, MutUntrackedOrigin],
+    A: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     num_vertices_dev: Int32,
     curr_k_dev: Int32,
 ):

@@ -127,11 +127,11 @@ def test_qaic_compile() raises:
     print("Compiling vector_add_kernel...")
 
     # Get LLVM IR (for debugging)
-    var llvm_ir = compile_info_npu[vector_add_kernel, emission_kind="llvm"]()
+    var llvm_ir = compile_info_npu[vector_add_kernel, emission_kind=.llvm]()
     print("  LLVM IR size:", llvm_ir.asm.byte_length(), "bytes")
 
     # Get assembly (for inspection)
-    var asm = compile_info_npu[vector_add_kernel, emission_kind="asm"]()
+    var asm = compile_info_npu[vector_add_kernel, emission_kind=.asm]()
     print("  Assembly size:", asm.asm.byte_length(), "bytes")
     print("  Function name:", asm.function_name)
 
@@ -160,7 +160,7 @@ def test_qaic_compile() raises:
 
     # Compile relu kernel
     print("Compiling relu_kernel...")
-    var relu_asm = compile_info_npu[relu_kernel, emission_kind="asm"]()
+    var relu_asm = compile_info_npu[relu_kernel, emission_kind=.asm]()
     print("  Assembly size:", relu_asm.asm.byte_length(), "bytes")
 
     var relu_obj = compile_info_npu[relu_kernel]()
@@ -190,10 +190,10 @@ def test_qaic_compile() raises:
 
 def test_compile_options() raises:
     # disable-machine-cse affects the generated assembly.
-    var default_asm = compile_info_npu[vector_add_kernel, emission_kind="asm"]()
+    var default_asm = compile_info_npu[vector_add_kernel, emission_kind=.asm]()
     var no_machine_cse_asm = compile_info_npu[
         vector_add_kernel,
-        emission_kind="asm",
+        emission_kind=.asm,
         compile_options="disable-machine-cse=true",
     ]()
     assert_not_equal(String(default_asm.asm), String(no_machine_cse_asm.asm))

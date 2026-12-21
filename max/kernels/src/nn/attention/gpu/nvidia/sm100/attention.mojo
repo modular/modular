@@ -44,6 +44,17 @@ comptime MHA_PDL_LEVEL = PDLLevel.OVERLAP_AT_END if get_defined_bool[
 comptime SM100_RESERVED_SMEM_BYTES = 1024
 
 
+# Cluster split-K partition counts that `FA4Config.supported` accepts.
+comptime FA4_CLUSTER_SPLITK_SIZES: List[Int] = [2, 4, 6, 8, 10, 16]
+
+
+def _is_cluster_splitk_size(partitions: Int) -> Bool:
+    comptime for size in FA4_CLUSTER_SPLITK_SIZES:
+        if partitions == size:
+            return True
+    return False
+
+
 struct FA4Config[
     qkv_dtype: DType,
     *,
@@ -151,7 +162,8 @@ struct FA4Config[
 
     comptime MMA_K: Int = 16 if Self.qkv_dtype.is_half_float() else 32
     comptime sm100_smem_carveout = (
-        B200.shared_memory_per_multiprocessor - SM100_RESERVED_SMEM_BYTES
+        B200.gpu_info().shared_memory_per_multiprocessor
+        - SM100_RESERVED_SMEM_BYTES
     )
     comptime sm100_tmem_cols = 512
     comptime mbar_size = size_of[DType.int64]()
@@ -1929,12 +1941,7 @@ struct FA4Config[
                 # launchable on B200 without extra plumbing.
                 and (
                     self.splitk_partitions == 1
-                    or self.splitk_partitions == 2
-                    or self.splitk_partitions == 4
-                    or self.splitk_partitions == 6
-                    or self.splitk_partitions == 8
-                    or self.splitk_partitions == 10
-                    or self.splitk_partitions == 16
+                    or _is_cluster_splitk_size(self.splitk_partitions)
                 )
             )
         if self.pair_cta:

@@ -70,6 +70,7 @@ from max.nn.legacy.linear import MLP as DenseMLP
 from max.nn.legacy.linear import ColumnParallelLinear, Linear
 from max.nn.legacy.moe import MoE, MoEQuantized, forward_moe_sharded_layers
 from max.nn.legacy.norm import RMSNorm
+from max.nn.legacy.outputs import ReturnHiddenStates
 from max.nn.legacy.rotary_embedding import RotaryEmbedding
 from max.nn.legacy.transformer import (
     DecoderOutputs,
@@ -80,11 +81,7 @@ from max.nn.legacy.transformer.distributed_transformer import (
     DistributedLogitsPostprocessMixin,
     forward_sharded_layers,
 )
-from max.nn.outputs import ReturnHiddenStates
 from max.nn.rope_scaling import YarnScalingParams
-from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
-    ProportionalScalingParams,
-)
 from max.tree import Tree
 
 from .layers.attention import LagunaAttention
@@ -564,9 +561,7 @@ class Laguna(DistributedLogitsPostprocessMixin, Module):
             max_seq_len=config.max_seq_len,
             head_dim=head_dim,
             interleaved=False,
-            scaling_params=ProportionalScalingParams(
-                partial_rotary_factor=partial_rotary_factor,
-            ),
+            partial_rotary_factor=partial_rotary_factor,
         )
 
     @staticmethod

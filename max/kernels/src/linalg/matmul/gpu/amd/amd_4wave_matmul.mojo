@@ -47,7 +47,7 @@ from max.gpu import (
     lane_id,
     warp_id,
 )
-from max.gpu.host import DeviceContext, GridBlockLaunchConfig, dump_kernel
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from max.gpu.host.info import MI355X
 from max.gpu.intrinsics import AMDBufferResource, readfirstlane
 from max.gpu.sync import schedule_barrier, s_waitcnt
@@ -71,6 +71,7 @@ from structured_kernels.amd_tile_io_conv import (
 from ....utils import (
     ElementwiseComputeFn,
     ElementwiseEpilogueFn,
+    ElementwiseOutputEpilogueFn,
     no_compute_fn,
     no_epilogue_fn,
 )
@@ -681,7 +682,7 @@ struct AMD4WaveMatmul[
     # register allocation. Static `stack_allocation` works up to the
     # full 160 KB on CDNA4 — `amd_ping_pong_matmul` already runs at
     # 128 KB without `MAX_DYNAMIC_SHARED_SIZE_BYTES`.
-    comptime _SMEM_LIMIT_BYTES = MI355X.shared_memory_per_multiprocessor
+    comptime _SMEM_LIMIT_BYTES = MI355X.gpu_info().shared_memory_per_multiprocessor
 
     @staticmethod
     def is_valid_config() -> Bool:
@@ -1359,7 +1360,7 @@ struct AMD4WaveMatmul[
         a_engine: TensorEngine,
         b_engine: TensorEngine,
         c_engine: TensorEngine,
-        EpilogueFnType: ElementwiseEpilogueFn,
+        EpilogueFnType: ElementwiseOutputEpilogueFn,
         ComputeFnType: ElementwiseComputeFn,
         has_residual: Bool = False,
         has_epilogue_fn: Bool = False,
@@ -1433,8 +1434,9 @@ struct AMD4WaveMatmul[
                 dimension. Unused when `has_residual=False`.
             beta: Residual scale. Unused when `has_residual=False`.
             epilogue_fn: Post-residual epilogue that stores each output
-                chunk, matching the SM100 `D = lambda(Conv(A,B)) + beta * C`
-                ordering. Used when `has_epilogue_fn` is set.
+                chunk into `c`, matching the SM100
+                `D = lambda(Conv(A,B)) + beta * C` ordering. Used when
+                `has_epilogue_fn` is set.
             compute_fn: Pre-residual compute epilogue (bias / ReLU / SiLU
                 / GELU) applied to the post-cast `c_type` MMA output.
                 Used when `has_compute_fn` is set.
@@ -2075,8 +2077,8 @@ struct AMD4WaveMatmul[
                             var fused_f32 = v.cast[.float32]() + beta * skip
                             v = fused_f32.cast[Self.c_type]()
                         comptime if has_epilogue_fn:
-                            c_writer.store_with_epilogue_fn(
-                                epilogue_fn, v, m=m_dram, n=n_global
+                            c_writer.store_with_output_epilogue_fn(
+                                epilogue_fn, c, v, m=m_dram, n=n_global
                             )
                         else:
                             c_writer.store(v, m=m_dram, n=n_global)
@@ -2092,7 +2094,6 @@ def structured_4wave_matmul[
     block_m_override: Int = 0,
     block_n_override: Int = 0,
     block_k_override: Int = 0,
-    dump_asm_path: StaticString = "",
 ](
     a: TileTensor[mut=False, a_type, ...],
     b: TileTensor[mut=False, b_type, ...],
@@ -2150,9 +2151,6 @@ def structured_4wave_matmul[
             multiple of MMA_K (32 for bf16/fp16, 128 for FP8) and must
             satisfy K % (2*BK) == 0. Valid: 32, 64, 128 for bf16/fp16;
             128 for FP8.
-        dump_asm_path: If non-empty, dumps the compiled GCN assembly
-            to the given file path. Only used for ASM-level
-            diff-debugging.
 
     Args:
         a: Input tile-tensor for A.
@@ -2168,7 +2166,6 @@ def structured_4wave_matmul[
         block_m_override=block_m_override,
         block_n_override=block_n_override,
         block_k_override=block_k_override,
-        dump_asm_path=dump_asm_path,
         has_epilogue_fn=False,
         has_compute_fn=False,
     ](a, b, c, no_epilogue_fn, no_compute_fn, ctx)
@@ -2220,7 +2217,6 @@ def structured_4wave_matmul[
         block_m_override=block_m_override,
         block_n_override=block_n_override,
         block_k_override=block_k_override,
-        dump_asm_path="",
         has_epilogue_fn=True,
         has_compute_fn=False,
     ](a, b, c, epilogue_fn, no_compute_fn, ctx)
@@ -2272,7 +2268,6 @@ def structured_4wave_matmul[
         block_m_override=block_m_override,
         block_n_override=block_n_override,
         block_k_override=block_k_override,
-        dump_asm_path="",
         has_epilogue_fn=False,
         has_compute_fn=True,
     ](a, b, c, no_epilogue_fn, compute_fn, ctx)
@@ -2291,7 +2286,6 @@ def _structured_4wave_matmul_impl[
     block_m_override: Int,
     block_n_override: Int,
     block_k_override: Int,
-    dump_asm_path: StaticString,
     has_epilogue_fn: Bool,
     has_compute_fn: Bool,
 ](
@@ -2392,15 +2386,6 @@ def _structured_4wave_matmul_impl[
                     block_dim=config.num_threads(),
                 ),
                 host_args=(compute_fn,),
-            )
-        elif dump_asm_path != "":
-            dump_kernel[kernel, target=type_of(ctx).target, asm=dump_asm_path]()
-            ctx.enqueue_function[kernel](
-                a,
-                b,
-                c,
-                grid_dim=(num_blocks_n * num_blocks_m,),
-                block_dim=config.num_threads(),
             )
         else:
             ctx.enqueue_function[kernel](

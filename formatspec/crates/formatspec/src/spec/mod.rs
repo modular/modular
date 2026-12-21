@@ -536,10 +536,12 @@ impl GlmXmlDialect {
 /// What a chat template writes between a `parameter_tags` value and the tags
 /// around it, which the parser takes back off.
 ///
-/// The grammar admits one whitespace character at each end either way, as
-/// xgrammar's parameter style does, so under [`ValueSeam::Empty`] a string
-/// value keeps one the model wrote there, and a typed value no form reads raw
-/// reads as the one-whitespace seam would.
+/// Under [`ValueSeam::OneWhitespace`] the grammar admits one whitespace
+/// character at each end of a value. Under [`ValueSeam::Empty`] it admits none
+/// around a bounded string (a pattern, format, length or literal), which would
+/// otherwise read the whitespace in, but still one around any other value: an
+/// unbounded string keeps one the model wrote there, and a typed value no form
+/// reads raw reads as the one-whitespace seam would.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ValueSeam {
     /// One whitespace character at each end (Qwen 3.5's `\n`).
@@ -646,6 +648,9 @@ pub(crate) struct RawSpec {
     pub(crate) json_whitespace: JsonWhitespace,
     /// Whether a request that declares no tools still reads calls.
     pub(crate) parses_calls_without_tools: bool,
+    /// Whether a section begin written without its namespace still opens the
+    /// section when a namespaced invoke head follows it.
+    pub(crate) parses_section_opener_without_namespace: bool,
     /// The order the template writes JSON argument keys in.
     pub(crate) json_key_order: JsonKeyOrder,
     /// Strings the model must not write in content beside its calls when the
@@ -895,6 +900,16 @@ impl FormatSpec {
         self.spec.parses_calls_without_tools
     }
 
+    /// Whether a section-batch parser reads a section begin written without
+    /// its namespace as the section's opener, when a namespaced invoke head
+    /// follows it, for a checkpoint that drops the opener's namespace alone.
+    /// Only the parser reads this: no grammar admits the bare opener, and
+    /// without it the bare opener is the text it spells.
+    #[must_use]
+    pub fn parses_section_opener_without_namespace(&self) -> bool {
+        self.spec.parses_section_opener_without_namespace
+    }
+
     /// Returns the order the template writes JSON argument keys in.
     #[must_use]
     pub fn json_key_order(&self) -> JsonKeyOrder {
@@ -998,6 +1013,7 @@ pub struct FormatSpecBuilder {
     terminators: Vec<Marker>,
     json_whitespace: JsonWhitespace,
     parses_calls_without_tools: bool,
+    parses_section_opener_without_namespace: bool,
     json_key_order: JsonKeyOrder,
     content_in_tool_turn_excludes: Vec<String>,
 }
@@ -1095,6 +1111,15 @@ impl FormatSpecBuilder {
         self
     }
 
+    /// Sets whether a section begin without its namespace can open the
+    /// section (default `false`); see
+    /// [`FormatSpec::parses_section_opener_without_namespace`].
+    #[must_use]
+    pub fn parses_section_opener_without_namespace(mut self, parses: bool) -> Self {
+        self.parses_section_opener_without_namespace = parses;
+        self
+    }
+
     /// Sets the JSON argument key order (default [`JsonKeyOrder::Declared`]).
     #[must_use]
     pub fn json_key_order(mut self, json_key_order: JsonKeyOrder) -> Self {
@@ -1138,6 +1163,7 @@ impl FormatSpecBuilder {
             terminators: self.terminators,
             json_whitespace: self.json_whitespace,
             parses_calls_without_tools: self.parses_calls_without_tools,
+            parses_section_opener_without_namespace: self.parses_section_opener_without_namespace,
             json_key_order: self.json_key_order,
             content_in_tool_turn_excludes: self.content_in_tool_turn_excludes,
         };

@@ -53,7 +53,9 @@ def test_qaic_closure_mixed_captures() raises:
     # This list's last use is an async copy; keep it alive past the sync.
     _ = host^
 
-    var ptr = ptr_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var ptr = ptr_dev.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
     var add_offset: Float32 = 100.0
     var tile = TileTensor(tile_dev, row_major[1, N]()).as_unsafe_any_origin()
     var multiplier: Int32 = 7

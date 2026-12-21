@@ -491,9 +491,10 @@ than the text encoder's 262144-position architectural limit. The cap bounds
 device memory: every prompt token joins the DiT sequence, whose largest buffer
 is about 168 KB per row, and the text encoder's `[S, S]` f32 attention bias adds
 4 * S^2 bytes (4 GiB at 32768 tokens). The default keeps a 15 s request under
-90% of the default 160.75 GiB memory budget on one B200. A deployment with a
-larger budget or shorter clips can export a larger cap from this table (real
-checkpoint, 1344x768, 15 s, 2 steps, default 90% budget):
+the 160.75 GiB memory budget that a 90% setting gives on one B200 (the default
+is now 95%). A deployment with a larger budget or shorter clips can
+export a larger cap from this table (real checkpoint, 1344x768, 15 s, 2 steps,
+measured with a 90% budget):
 
 | Prompt tokens | Reported peak (`freeList`) | Live peak (allocs - frees) | Largest buffer |
 |---------------|----------------------------|----------------------------|----------------|

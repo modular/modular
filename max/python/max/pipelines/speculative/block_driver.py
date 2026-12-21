@@ -30,6 +30,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Any, Generic, Literal, Protocol, TypeVar
 
@@ -42,6 +43,7 @@ from max.graph import (
     DeviceRef,
     Dim,
     DimLike,
+    StaticDim,
     TensorType,
     TensorValue,
     Value,
@@ -88,6 +90,7 @@ from .driver import (
     TensorLike,
     _for_adapter,
     _from_adapter,
+    verify_width_scalar_of,
 )
 from .ragged_token_merger import (
     RaggedTokenMerger,
@@ -133,6 +136,8 @@ __all__ = [
     "SampledDraftSampler",
     "SpecWatermark",
     "TargetHeadBlockProposer",
+    "batch_verify_width",
+    "batch_verify_width_scalar",
     "block_dispatch_metadata",
     "block_kv_with_dispatch",
     "block_mla_dispatch_metadata",
@@ -310,6 +315,42 @@ Handed from :meth:`BlockProposer.forward_block` straight to
 """
 
 
+def _pad_draft_vocab(dists: TensorValue, vocab_size: int) -> TensorValue:
+    """Widens draft distributions to the target's padded vocabulary.
+
+    A drafter whose vocabulary stops at the model's real tokens never
+    proposes the ids the target pads its logits with, so their draft
+    probability is zero.
+
+    Args:
+        dists: The ``[..., drafter_vocab]`` draft distributions.
+        vocab_size: The target's logits width.
+
+    Returns:
+        The distributions, zero-padded to ``vocab_size`` when narrower.
+
+    Raises:
+        ValueError: If the drafter's width is not static or is wider than
+            ``vocab_size``. The caller labels the result ``vocab_size`` wide,
+            so passing such a tensor through would mislabel it.
+    """
+    width = dists.shape[-1]
+    if not isinstance(width, StaticDim):
+        raise ValueError(
+            f"draft distributions need a static vocabulary width to pad to"
+            f" {vocab_size}, got {width}"
+        )
+    if int(width) > vocab_size:
+        raise ValueError(
+            f"draft distributions are {int(width)} wide, wider than the"
+            f" target's {vocab_size}"
+        )
+    if int(width) == vocab_size:
+        return dists
+    missing = vocab_size - int(width)
+    return ops.pad(dists, [0, 0] * (dists.rank - 1) + [0, missing])
+
+
 @tree.dataclass(frozen=True)
 class BlockBatch(Generic[_T, _B, _V]):
     """One block spec-decode iteration's graph inputs, merged.
@@ -422,6 +463,14 @@ class BlockBatch(Generic[_T, _B, _V]):
     behind its last row's live end, so a consumer that wants a row's last
     live row reads this tensor instead of ``merged_offsets[j + 1]``."""
 
+    verify_width_scalar: Callable[[DeviceRef, DType], TensorValue] | None = None
+    """Builds the step's verify width as a device scalar, ``None`` off a
+    per-row export.
+
+    The driver builds it once, so the state kernels and
+    :func:`batch_verify_width_scalar` read one derivation of the width.
+    """
+
     no_proposals: TensorValue | None = None
     """Per-row only: each row without real drafts, computed once at the
     merge so the accept and the output phases share one build."""
@@ -486,6 +535,37 @@ class BlockBatch(Generic[_T, _B, _V]):
         if self.packed_verify_width is None:
             return self.num_draft_tokens
         return self.packed_verify_width
+
+
+def batch_verify_width(
+    batch: BlockBatch[_T, _B, _V] | SequentialBatch[_T, _B, _V],
+) -> Dim:
+    """Returns the draft width the target's verify reads this step.
+
+    State kernels that capture or roll back per draft use this width, not
+    ``K``: a per-row export binds ``K`` drafts even on a step that verifies
+    none.
+    """
+    if isinstance(batch, BlockBatch):
+        return batch.verify_width
+    if batch.verify_width is not None:
+        return Dim(batch.verify_width)
+    return batch.num_draft_tokens
+
+
+def batch_verify_width_scalar(
+    batch: BlockBatch[_T, _B, _V] | SequentialBatch[_T, _B, _V],
+    device: DeviceRef,
+    dtype: DType = DType.int64,
+) -> TensorValue:
+    """Returns :func:`batch_verify_width` as a scalar built on ``device``.
+
+    A per-row export reads the builder its driver stored, so the scalar and
+    the driver's own width read share one derivation.
+    """
+    if batch.verify_width_scalar is not None:
+        return batch.verify_width_scalar(device, dtype)
+    return _shape_to_scalar(batch_verify_width(batch), device, dtype)
 
 
 def batch_data_parallel_splits(
@@ -1562,7 +1642,7 @@ class BlockDriver(
         vision_embeddings: Sequence[TensorLike] | None = None,
         vision_scatter_indices: Sequence[TensorLike] | None = None,
         pinned_bitmask: TensorLike | None = None,
-        wait_payload: BufferLike | BufferValue | None = None,
+        wait_payload: TensorLike | None = None,
         device_bitmask_scratch: BufferLike | BufferValue | None = None,
         draft_slot_ids: TensorLike | None = None,
         draft_block_offsets: TensorLike | None = None,
@@ -1732,7 +1812,7 @@ class BlockDriver(
         vision_embeddings: list[TensorValue] | None = None,
         vision_scatter_indices: list[TensorValue] | None = None,
         pinned_bitmask: TensorValue | None = None,
-        wait_payload: BufferValue | None = None,
+        wait_payload: TensorValue | None = None,
         device_bitmask_scratch: BufferValue | None = None,
         draft_slot_ids: TensorValue | None = None,
         draft_block_offsets: TensorValue | None = None,
@@ -1784,6 +1864,9 @@ class BlockDriver(
         packed_verify_width: Dim | None = None
         prompt_chunk: TensorValue | None = None
         no_proposals: TensorValue | None = None
+        verify_width_scalar: (
+            Callable[[DeviceRef, DType], TensorValue] | None
+        ) = None
         if self._input_spec.include_per_row_verify:
             assert draft_scores is not None and draft_score_coeffs is not None
             num_draft_positions = self._input_spec.num_draft_positions
@@ -1801,24 +1884,14 @@ class BlockDriver(
             # The export binds `merged_seq_len` at the uniform merged
             # extent, so the packed count is that dim minus the prompt tokens.
             packed = Dim("merged_seq_len") - tokens.shape[0]
-
-            def width(device: DeviceRef, dtype: DType) -> TensorValue:
-                return _shape_to_scalar(packed, device, dtype) // (
-                    _shape_to_scalar(draft_tokens.shape[0], device, dtype)
-                )
-
+            verify_width_scalar = partial(
+                verify_width_scalar_of, packed, Dim(num_draft_positions)
+            )
             # The verify reads a zero width on a context step, as a fixed
             # export that binds no drafts there does.
-            host_packed = _shape_to_scalar(packed, DeviceRef.CPU(), DType.int64)
             packed_verify_width = ops.range(
                 start=0,
-                stop=ops.where(
-                    host_packed > 0,
-                    ops.constant(
-                        num_draft_positions, DType.int64, DeviceRef.CPU()
-                    ),
-                    ops.constant(0, DType.int64, DeviceRef.CPU()),
-                ),
+                stop=verify_width_scalar(DeviceRef.CPU(), DType.int64),
                 out_dim="verify_draft_width",
                 device=DeviceRef.CPU(),
                 dtype=DType.int64,
@@ -1827,7 +1900,15 @@ class BlockDriver(
             prompt_chunk = _shape_to_scalar(
                 tokens.shape[0], DeviceRef.CPU()
             ) > _shape_to_scalar(draft_tokens.shape[0], DeviceRef.CPU())
-            w = width(self.devices[0], DType.int32)
+
+            # The selection's per-row draft budget: the packed count over
+            # the rows, which a narrowed step shrinks below K.
+            def per_row_budget(device: DeviceRef, dtype: DType) -> TensorValue:
+                return _shape_to_scalar(packed, device, dtype) // (
+                    _shape_to_scalar(draft_tokens.shape[0], device, dtype)
+                )
+
+            w = per_row_budget(self.devices[0], DType.int32)
             no_proposals = rows_without_proposals(
                 draft_tokens,
                 Dim(num_draft_positions),
@@ -1883,7 +1964,7 @@ class BlockDriver(
                 compute_host_merged_offsets(
                     host_input_row_offsets,
                     (
-                        width(DeviceRef.CPU(), DType.uint32)
+                        per_row_budget(DeviceRef.CPU(), DType.uint32)
                         if verify_lengths is not None
                         else draft_tokens.shape[1]
                     ),
@@ -1907,6 +1988,7 @@ class BlockDriver(
             prompt_chunk=prompt_chunk,
             block_size=self.block_size,
             merged_live_ends=merged_live_ends,
+            verify_width_scalar=verify_width_scalar,
             no_proposals=no_proposals,
         )
 
@@ -2004,16 +2086,16 @@ class BlockDriver(
             if not getattr(self._proposer, "confidence_outputs", False):
                 return (
                     accepted.num_accepted,
-                    accepted.next_tokens,
-                    self._pad_skipped_rows(batch, headed),
+                    accepted.next_tokens.cast(DType.int32),
+                    self._pad_draft_ids(batch, headed),
                     *self._verify_length_outputs(batch),
                 )
             # A row with no real proposal carries no score to read.
             drafts, scores = headed
             return (
                 accepted.num_accepted,
-                accepted.next_tokens,
-                self._pad_skipped_rows(batch, drafts),
+                accepted.next_tokens.cast(DType.int32),
+                self._pad_draft_ids(batch, drafts),
                 self._pad_skipped_rows(batch, scores, fill=0),
                 *self._verify_length_outputs(batch),
             )
@@ -2059,23 +2141,23 @@ class BlockDriver(
             )
             return (
                 accepted.num_accepted,
-                accepted.next_tokens,
-                self._pad_skipped_rows(
-                    batch, next_draft_tokens.rebind([rows, n])
-                ),
-                *dists,
+                accepted.next_tokens.cast(DType.int32),
+                self._pad_draft_ids(batch, next_draft_tokens.rebind([rows, n])),
+                *(_pad_draft_vocab(dist, self._vocab_size) for dist in dists),
                 *self._watermark_outputs(watermarks),
             )
         return (
             accepted.num_accepted,
-            accepted.next_tokens,
-            self._pad_skipped_rows(batch, next_draft_tokens.rebind([rows, n])),
+            accepted.next_tokens.cast(DType.int32),
+            self._pad_draft_ids(batch, next_draft_tokens.rebind([rows, n])),
             # A skipped row proposes the invalid-draft sentinel, so it carries
             # no distribution: the verdict reads ``q == 0`` as none and never
             # divides by it.
             self._pad_skipped_rows(
                 batch,
-                sampler.distributions().rebind([rows, n, self._vocab_size]),
+                _pad_draft_vocab(
+                    sampler.distributions(), self._vocab_size
+                ).rebind([rows, n, self._vocab_size]),
                 fill=0,
             ),
             *self._watermark_outputs(watermarks),
@@ -2375,6 +2457,16 @@ class BlockDriver(
                 for i, replica in enumerate(batch.replica_of)
             ]
         return block_ids_flat, offsets
+
+    def _pad_draft_ids(
+        self, batch: BlockBatch, draft_ids: TensorValue
+    ) -> TensorValue:
+        """Returns a block's draft token ids as the graph's int32 output.
+
+        Draft tokens leave the graph as int32, whatever dtype the head
+        proposed them in, padded like any other draft output.
+        """
+        return self._pad_skipped_rows(batch, draft_ids.cast(DType.int32))
 
     def _pad_skipped_rows(
         self,

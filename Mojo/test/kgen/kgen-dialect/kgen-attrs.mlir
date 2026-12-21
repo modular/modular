@@ -697,3 +697,14 @@ kgen.generator @get_target_plugin_folds<t0: target>() {
 "test.trait_ref_roundtrip"() {
   ref = #kgen.trait_ref<[@"##__mojo_closure_mut__##"<7>, @PlainTrait]> : !kgen.type
 } : () -> ()
+
+"some.op"() {
+  // CHECK: a = #kgen.type_tree.rec<[typevalue<#kgen.trait_ref<[@A]>>, type], #kgen.gen<#kgen.param_list.size<:param_list<index> *(0,1)>> : !kgen.generator<<type, param_list<index>>index>, T> : index
+  a = #kgen.type_tree.rec<#kgen.type<typevalue<#kgen.trait_ref<[@A]>>, type> : !kgen.type, #kgen.gen<#kgen.param_list.size<:!kgen.param_list<index> *(0,1)>> : !kgen.generator<<!kgen.type, !kgen.param_list<index>> index>, #kgen.param.decl.ref<"T"> : !kgen.type> : index
+} : () -> ()
+
+// The attribute's trait `[@A, @C]` implies the step's trait `[@A]`.
+"some.op"() {
+  // CHECK: a = #kgen.type_tree.rec<trait<@A, @C>, #kgen.gen<1> : !kgen.generator<<trait<@A>, param_list<index>>index>, T> : index
+  a = #kgen.type_tree.rec<#kgen.type<!lit.trait<@A, @C>> : !kgen.type, #kgen.gen<1> : !kgen.generator<<!lit.trait<@A>, !kgen.param_list<index>> index>, #kgen.param.decl.ref<"T"> : !kgen.type> : index
+} : () -> ()

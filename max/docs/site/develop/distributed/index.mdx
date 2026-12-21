@@ -93,9 +93,17 @@ x: DType.float32 [8, 4] with DeviceMapping(DeviceMesh(dp=2, tp=2), [Replicated()
 The header line lists the placements in mesh-axis order, so the entry for `dp`
 comes first and the entry for `tp` second. `Sharded(0)` names a tensor axis: the
 rows of the tensor split across the devices on `tp`, and each `dp` group keeps a
-full copy.
+full copy. Each device grid shows the rows that device holds.
+
+<figure>
 
 <MeshGridViz />
+
+<figcaption><b>Figure 1.</b> A 2 × 2 mesh with <code>Replicated()</code> on
+<code>dp</code> and <code>Sharded(0)</code> on <code>tp</code>. A dimmed row
+sits on another device, so devices 0 and 2 hold the same rows, and so do
+devices 1 and 3.</figcaption>
+</figure>
 
 [`local_shards`](/api/python/generated/max.tensor.Tensor/#max.tensor.Tensor.local_shards)
 returns each device's value as an unsharded tensor that wraps that device's

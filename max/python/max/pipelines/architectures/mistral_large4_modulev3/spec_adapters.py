@@ -45,7 +45,7 @@ from max.graph import TensorValue
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.ep import init as ep_init
 from max.nn.kv_cache import KVCacheInputsPerDevice
-from max.nn.legacy.transformer import ReturnHiddenStates
+from max.nn.outputs import TapSpec
 from max.pipelines.speculative._tensor_compat import (
     as_graph_values,
     as_tensors,
@@ -55,12 +55,16 @@ from max.pipelines.speculative.block_driver import (
     BlockBatch,
     DraftSampler,
 )
+from max.pipelines.speculative.draft_prefix import (
+    merged_offsets_on_mesh,
+    verify_rows,
+)
 from max.pipelines.speculative.driver import SequentialBatch, TensorAdapter
 from max.pipelines.speculative.spec_adapters.target_adapter import (
     TargetAdapter,
     always_takes_prefill_rows,
 )
-from max.pipelines.speculative.spec_target import Verified
+from max.pipelines.speculative.spec_target import Verified, require_tap
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh
 
@@ -190,18 +194,20 @@ class MistralLarge4BlockTarget:
             kv_by_group[NOPE_MLA_GROUP] = as_graph_values(
                 list(batch.passthrough_kv[NOPE_MLA_GROUP])
             )
-        logits, _, taps = self.target.verify(
+        offsets = merged_offsets_on_mesh(batch.merged_offsets_per_dev, mesh)
+        tail = self.target.verify(
             batch.merged_tokens,
-            batch.return_n_logits,
-            batch.merged_offsets,
+            verify_rows(offsets, batch.return_n_logits, broadcast_range=True),
+            offsets,
             kv_by_group,
             ep=ep,
         )
         # One concatenated tap tensor per rank, replicated over tensor
         # parallelism: the drafter's projection does not shard its columns, so
         # every rank reads every tap.
-        hidden = [taps.local_shards[d] for d in range(batch.n_devs)]
-        return Verified(logits=logits, hidden=hidden)
+        (tap,) = tail.hidden_states
+        hidden = list(tap.local_shards) if tap.is_distributed else [tap]
+        return Verified(logits=tail.logits, hidden=hidden)
 
 
 class DSparkMistralLarge4Proposer(TensorAdapter):
@@ -277,7 +283,9 @@ class DSparkMistralLarge4Proposer(TensorAdapter):
         # device; every rank holds the same rows, so both stage onto the mesh
         # before the per-row position builder reads them.
         tokens = self._broadcast(batch.merged_tokens)
-        row_offsets = self._broadcast(batch.merged_offsets)
+        row_offsets = merged_offsets_on_mesh(
+            batch.merged_offsets_per_dev, self.mesh
+        )
         positions = row_positions(tokens, row_offsets, ctx.cache_lengths)
         if self.mesh.num_devices > 1:
             # Every rank holds every merged row, so each row's position is the
@@ -366,15 +374,9 @@ class DSparkMistralLarge4Proposer(TensorAdapter):
         # so the row count only needs naming as the driver's sequence count.
         #
         # The chain drafts in int32, because the Markov gather indexes with the
-        # token, but the engine's draft-token slot -- and the overlap feed that
-        # stages it -- are int64. The head is where a block leaves the drafter,
-        # so it is where the exported dtype is chosen; the steps above keep the
-        # narrow tokens they need.
-        return (
-            tokens[0]
-            .reshape([batch.num_draft_seqs, self.block_size])
-            .cast(DType.int64)
-        )
+        # token, and draft tokens leave the graph as int32, so the block is
+        # returned as it was drafted.
+        return tokens[0].reshape([batch.num_draft_seqs, self.block_size])
 
     def _write_context(
         self,
@@ -481,7 +483,7 @@ class DSparkMistralLarge4Proposer(TensorAdapter):
 def verify(
     target: Any,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> VerifyFn:
     """Returns the verify of a ModuleV3 Mistral Large 4 target.
@@ -491,12 +493,25 @@ def verify(
             only block drafts read.
     """
     del draft_config
-    if hidden_states != ReturnHiddenStates.SELECTED_LAYERS:
-        raise ValueError(
-            "A Mistral Large 4 target verifies only for block drafts, which"
-            f" read selected layers. Got {hidden_states.value}."
-        )
     assert isinstance(target, MistralLarge4Decoder)
+    tower = target.model.language_model
+    layers = tuple(tower.target_layer_ids)
+    message = (
+        "A Mistral Large 4 target verifies only for block drafts, which"
+        " read selected layers on every device."
+    )
+    require_tap(
+        tap,
+        layers=layers,
+        final_norm=False,
+        per_device=True,
+        message=message,
+    )
+    if tower.taps != (tap,):
+        raise ValueError(
+            "A Mistral Large 4 target captures its sole selected-layer tap."
+            f" Got {tower.taps}."
+        )
     return MistralLarge4BlockTarget(
         target.model, vocab_size=int(target_config.vocab_size)
     )

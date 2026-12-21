@@ -376,7 +376,12 @@ def _heuristic_and_outliers_dispatch_impl[
                 num_accum_pipeline_stages=tuning_config.num_accum_pipeline_stages,
                 num_clc_pipeline_stages=tuning_config.num_clc_pipeline_stages,
                 k_group_size=tuning_config.k_group_size,
-                num_split_k=tuning_config.num_split_k,
+                # A fused closure needs the tile's output in the epilogue, so
+                # the split-K sum cannot feed it.
+                num_split_k=(
+                    1 if has_epilogue_fn
+                    or has_compute_fn else tuning_config.num_split_k
+                ),
                 num_pipeline_stages=Optional(
                     tuning_config.num_pipeline_stages
                 ) if tuning_config.num_pipeline_stages
@@ -436,7 +441,7 @@ def _heuristic_and_outliers_dispatch_impl[
     # Skipping small-BN exposes heuristic misses to the vendor fallback.
     comptime two_m_tiles_fit_one_wave = (
         scaling_kind != UMMAKind.KIND_MXF8F6F4
-        or ceildiv(static_N, 128) * 2 <= B200.sm_count
+        or ceildiv(static_N, 128) * 2 <= B200.gpu_info().sm_count
     )
     if m <= 8 or (m <= 16 and two_m_tiles_fit_one_wave):
         # Larger k-groups shorten the mainloop for this latency-bound skinny

@@ -28,9 +28,9 @@ comptime IN_TILE_DIM = OUT_TILE_DIM + ((STENCIL_WIDTH - 1) // STENCIL_ORDER)
 
 # ========================== KERNEL CODE (REGISTER TILING) ==========================
 def stencil_kernel(
-    d_in: ImmPointer[Float32, ImmUntrackedOrigin],
-    d_out: MutPointer[Float32, MutUntrackedOrigin],
-    d_c: ImmPointer[Float32, ImmUntrackedOrigin],  # Stencil coefficients
+    d_in: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    d_out: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    d_c: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],  # Stencil coefficients
     n_dev: Int32,
 ):
     """3D stencil kernel with register tiling.

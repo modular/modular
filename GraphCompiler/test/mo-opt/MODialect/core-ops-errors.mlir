@@ -108,39 +108,39 @@ mo.graph @constant_dtype_bool() -> !mo.tensor<[], bool> {
 // IfOp and YieldOp
 //===----------------------------------------------------------------------===//
 
-mo.graph @if_op_missing_yield(%arg0: !mo.tensor<[2, ?, 1], f32>, %arg1: !mo.tensor<[2, ?, 1], f32>, %cond : !mo.tensor<[], bool>) -> (!mo.tensor<[2, ?, 1], f32>) {
+mo.graph @if_op_missing_yield<D>(%arg0: !mo.tensor<[2, D, 1], f32>, %arg1: !mo.tensor<[2, D, 1], f32>, %cond : !mo.tensor<[], bool>) -> (!mo.tensor<[2, D, 1], f32>) {
   // expected-note@+2 {{region branch point}}
   // expected-error@+1 {{'mo.if' op along control flow edge from Operation mo.yield to Operation mo.if: region branch point has 0 operands, but region successor needs 1 inputs}}
-  %0 = mo.if(%cond : !mo.tensor<[], bool>) -> !mo.tensor<[2, ?, 1], f32> {
-    mo.yield %arg0 : !mo.tensor<[2, ?, 1], f32>
+  %0 = mo.if(%cond : !mo.tensor<[], bool>) -> !mo.tensor<[2, D, 1], f32> {
+    mo.yield %arg0 : !mo.tensor<[2, D, 1], f32>
   } else {
   }
-  mo.output %0 : !mo.tensor<[2, ?, 1], f32>
+  mo.output %0 : !mo.tensor<[2, D, 1], f32>
 }
 
 // -----
 
-mo.graph @if_op_cond_mismatch(%arg0: !mo.tensor<[2, ?, 1], f32>, %arg1: !mo.tensor<[2, ?, 1], f32>, %cond : !mo.tensor<[5], bool>) -> (!mo.tensor<[2, ?, 1], f32>) {
+mo.graph @if_op_cond_mismatch<D>(%arg0: !mo.tensor<[2, D, 1], f32>, %arg1: !mo.tensor<[2, D, 1], f32>, %cond : !mo.tensor<[5], bool>) -> (!mo.tensor<[2, D, 1], f32>) {
     // expected-error@+1 {{'mo.if' op operand #0 must be rank 0 and boolean element type or boolean scalar, but got '!mo.tensor<[5], bool>'}}
-  %0 = mo.if(%cond : !mo.tensor<[5], bool>) -> !mo.tensor<[2, ?, 1], f32> {
-    mo.yield %arg0 : !mo.tensor<[2, ?, 1], f32>
+  %0 = mo.if(%cond : !mo.tensor<[5], bool>) -> !mo.tensor<[2, D, 1], f32> {
+    mo.yield %arg0 : !mo.tensor<[2, D, 1], f32>
   } else {
-    mo.yield %arg1 : !mo.tensor<[2, ?, 1], f32>
+    mo.yield %arg1 : !mo.tensor<[2, D, 1], f32>
   }
-  mo.output %0 : !mo.tensor<[2, ?, 1], f32>
+  mo.output %0 : !mo.tensor<[2, D, 1], f32>
 }
 
 // -----
 
-mo.graph @if_op_type_mismatch(%arg0: !mo.tensor<[2, ?, 1], f32>, %arg1: !mo.tensor<[3, ?, 1], f32>, %cond : !mo.tensor<[], bool>) -> (!mo.tensor<[2, ?, 1], f32>) {
-  // expected-error@+1 {{'mo.if' op along control flow edge from Operation mo.yield to Operation mo.if: successor operand type #0 '!mo.tensor<[3, ?, 1], f32>' should match successor input type #0 '!mo.tensor<[2, ?, 1], f32>'}}
-  %0 = mo.if(%cond : !mo.tensor<[], bool>) -> !mo.tensor<[2, ?, 1], f32> {
-    mo.yield %arg0 : !mo.tensor<[2, ?, 1], f32>
+mo.graph @if_op_type_mismatch<D>(%arg0: !mo.tensor<[2, D, 1], f32>, %arg1: !mo.tensor<[3, D, 1], f32>, %cond : !mo.tensor<[], bool>) -> (!mo.tensor<[2, D, 1], f32>) {
+  // expected-error@+1 {{'mo.if' op along control flow edge from Operation mo.yield to Operation mo.if: successor operand type #0 '!mo.tensor<[3, D, 1], f32>' should match successor input type #0 '!mo.tensor<[2, D, 1], f32>'}}
+  %0 = mo.if(%cond : !mo.tensor<[], bool>) -> !mo.tensor<[2, D, 1], f32> {
+    mo.yield %arg0 : !mo.tensor<[2, D, 1], f32>
   } else {
     // expected-note@+1 {{region branch point}}
-    mo.yield %arg1 : !mo.tensor<[3, ?, 1], f32>
+    mo.yield %arg1 : !mo.tensor<[3, D, 1], f32>
   }
-  mo.output %0 : !mo.tensor<[2, ?, 1], f32>
+  mo.output %0 : !mo.tensor<[2, D, 1], f32>
 }
 
 // -----

@@ -90,6 +90,9 @@ _MHA_MASK_VARIANT_TO_ATTENTION_MASK = {
     MHAMaskVariant.SLIDING_WINDOW_NONCAUSAL_MASK: (
         AttentionMaskVariant.SLIDING_WINDOW_NONCAUSAL_MASK
     ),
+    MHAMaskVariant.SLIDING_WINDOW_BAND_MASK: (
+        AttentionMaskVariant.SLIDING_WINDOW_BAND_MASK
+    ),
 }
 
 KEY_CACHE_INDEX = 0
@@ -7703,8 +7706,8 @@ def flash_attention_ragged(
 
     On NVIDIA GPUs, the op splits a mixed batch at the KV collection's
     mixed-step split record and runs its decode rows and prefill rows on
-    separate routes into one output. A call with ``rel_logits`` runs as one
-    launch.
+    separate routes into one output, with ``rel_logits`` and ``token_sink``
+    too.
 
     A scaled quantized cache takes ``attention.mha.ragged.paged.scaled``,
     which reads the per-block scales after the cache's own operands and
@@ -7948,6 +7951,7 @@ def flash_attention_ragged_gpu(
     scale: float,
     local_window_size: int = -1,
     segment_ids: TensorValueLike | None = None,
+    sink_weights: TensorValueLike | None = None,
 ) -> TensorValue:
     """Computes flash attention for ragged inputs without a KV cache.
 
@@ -7970,13 +7974,20 @@ def flash_attention_ragged_gpu(
         mask_variant: The mask variant to use for attention.
         scale: The scaling factor for attention scores.
         local_window_size: The local window size for sliding window
-            attention. Defaults to ``-1``.
+            attention. With ``SLIDING_WINDOW_BAND_MASK``, a query sees the
+            keys of its own sequence less than this many positions away on
+            either side. Defaults to ``-1``.
         segment_ids: The optional int32 segment id of each token, of shape
             ``[total_seq_len]``. With it, a segment mask applies, and
             ``mask_variant`` must be ``NULL_MASK`` with no window. A query
             sees a key if and only if either token's id is -1 or the ids are
             equal. Within each sequence the ids must be nondecreasing, with
             -1 the only negative id.
+        sink_weights: The optional attention sink logit of each head, of shape
+            ``[num_heads]`` and ``q``'s dtype. It acts as one extra key per
+            head with no value: ``exp(sink)`` joins every query's softmax
+            denominator and adds nothing to the output. It works with every
+            mask variant but not with ``segment_ids``.
 
     Returns:
         The output tensor, with the shape and dtype of ``q``.
@@ -8161,6 +8172,23 @@ def flash_attention_ragged_gpu(
         max_seq_len,
         ops.constant(scale, dtype=DType.float32, device=DeviceRef.CPU()),
     ]
+    op_name = "attention.mha.ragged.no_cache"
+    if sink_weights is not None:
+        if segment_ids is not None:
+            raise ValueError(
+                "sink_weights is not supported together with segment_ids"
+            )
+        sink_weights = TensorValue(sink_weights)
+        _check_rank(1, sink_weights=sink_weights)
+        _check_same_dtype(q=q, sink_weights=sink_weights)
+        if sink_weights.shape[0] != num_heads:
+            raise ValueError(
+                f"expected sink_weights to have shape [{num_heads}], "
+                f"got {sink_weights.shape}"
+            )
+        op_name = "attention.mha.ragged.no_cache.sink_weights"
+        # The mask's operands, if any, trail the sink.
+        values.append(sink_weights)
     parameters: dict[str, int | str | DType]
     if segment_ids is None:
         parameters = _mha_parameters(
@@ -8195,7 +8223,7 @@ def flash_attention_ragged_gpu(
         values += [segment_ids, input_row_offsets]
 
     return ops.custom(
-        "attention.mha.ragged.no_cache",
+        op_name,
         values=values,
         out_types=[
             TensorType(
@@ -10813,9 +10841,14 @@ def moe_create_indices(
 
     Sorts the slots of ``topk_ids`` by expert id so that each expert's
     slots are contiguous. Returns the maps between slot order and group
-    order. Every expert in ``[0, num_local_experts)`` gets a group, in
-    ascending id order, including experts with no slots. The order of slots
-    within a group is unspecified. The op requires a GPU.
+    order. Every expert in ``[0, num_local_experts)`` gets one group,
+    including empty experts. When ``slots >= num_local_experts - 1``,
+    groups are in ascending expert id order. When
+    ``slots < num_local_experts - 1``, non-empty experts come first in
+    ascending id order, empty experts follow in unspecified order, and the
+    last expert stays in the last group. Slot order within each group is
+    unspecified. Always read each group's expert from ``expert_ids[g]``.
+    The op requires a GPU.
 
     Args:
         topk_ids: The int32 expert id of each routed slot, ``[slots]``. A
@@ -15034,7 +15067,9 @@ def grouped_matmul_block_scaled(
             ``[num_experts, ceildiv(N, 128), K_groups, 32, 4, 4]``, in the
             dtype of ``a_scales``.
         expert_start_indices: The rank-1 ``uint32`` row offset where each
-            expert group starts in ``hidden_states``.
+            expert group starts in ``hidden_states``. Offsets must be
+            non-decreasing. Any group order is valid. Placing empty groups
+            before the last group lets the kernel skip them.
         a_scale_offsets: The rank-1 ``uint32`` offset of each group's first
             scale tile in ``a_scales``.
         expert_ids: The rank-1 ``int32`` expert ID of each group.
@@ -15776,8 +15811,8 @@ def megaffn_mimo_w4a8(
 
     Every operand arrives pre-quantized, as the routed batch's routing pass
     leaves it: :func:`moe_create_indices` produces ``expert_start_indices``,
-    ``a_scale_offsets`` and ``expert_ids`` (identity ids, one group a slot
-    including the empty ones, so a group with no tokens is a zero-width range;
+    ``a_scale_offsets`` and ``expert_ids`` (one group per expert, including
+    the empty ones, so a group with no tokens is a zero-width range;
     a ``-1`` id is also accepted and marks a slot the walk skips), and the
     row-indices grouped quantize
     (:func:`grouped_quantize_dynamic_block_scaled_with_row_indices`) produces
@@ -15801,9 +15836,9 @@ def megaffn_mimo_w4a8(
     halves.
 
     Args:
-        hidden_states: The routed token rows, expert-major, E4M3. Shape
-            ``[M, K1]``; expert ``e`` holds rows ``expert_start_indices[e]`` up
-            to ``expert_start_indices[e + 1]``.
+        hidden_states: The routed token rows, group-major, E4M3. Shape
+            ``[M, K1]``; group ``g`` holds rows ``expert_start_indices[g]`` up
+            to ``expert_start_indices[g + 1]``.
         w13: The gate-up weights as packed E2M1, two values a byte, pre-permuted
             on the N axis with ``sigma(2i) = i, sigma(2i+1) = N1 // 2 + i`` so
             that output column ``2i`` carries gate row ``i`` and column
@@ -15823,9 +15858,9 @@ def megaffn_mimo_w4a8(
         a_scale_offsets: Each group's first 128-row scale group minus its first
             token row's, ``uint32 [E]``.
         expert_ids: ``moe_create_indices``' weight index per group, ``int32
-            [E]``. Identity at MoE, where a group with no tokens is a
-            zero-width range the walk skips; ``-1`` marks a slot with no
-            weights, which the walk also skips.
+            [E]``. A group with no tokens is a zero-width range the walk
+            skips; ``-1`` marks a slot with no weights, which the walk also
+            skips.
         expert_scales_l1: The gate-up leg's output scale per expert id,
             ``float32 [E]``, or ``None`` for a scale of 1.0 on every expert,
             which is what the chain's grouped matmul substitutes for MXFP4 and
@@ -16199,9 +16234,9 @@ def megaffn_dsv41_w4a8(
     trunk.
 
     Args:
-        hidden_states: The routed rows in expert order, E4M3
-            ``[M, K1]``. Expert ``e`` holds rows
-            ``expert_start_indices[e]`` up to ``expert_start_indices[e + 1]``.
+        hidden_states: The routed rows in group order, E4M3
+            ``[M, K1]``. Group ``g`` holds rows
+            ``expert_start_indices[g]`` up to ``expert_start_indices[g + 1]``.
         w13: The gate-up weights as packed E2M1, ``[E, N1, K1 / 2]``,
             sigma-permuted on the N axis.
         w2: The down weights as packed E2M1, ``[E, N2, K2 / 2]``.
@@ -19444,8 +19479,10 @@ def moe_sort_gather_quantize_dynamic_block_scaled(
     once over a dynamic token count, so the slot count is only known at
     execution.
 
-    ``expert_start_indices``, ``expert_ids`` and ``expert_usage_stats``
-    match :func:`moe_create_indices`'s byte for byte. ``token_expert_order``
+    ``expert_start_indices`` and ``expert_ids`` give each expert the same
+    slots as :func:`moe_create_indices`, but the groups can come in another
+    order. ``expert_usage_stats`` matches it byte for byte.
+    ``token_expert_order``
     and ``restore_token_order`` hold a stable grouping -- per-group
     membership, bijection, and ``restore == order^-1`` -- whose intra-expert
     positions were never load-bearing (the reference kernel's follow a
@@ -19984,6 +20021,153 @@ def rms_norm_quantize_mxfp8_q_kv(
         ],
     )
     return result[0].tensor, result[1].tensor, result[2].tensor
+
+
+def _rms_norm_quant_mxfp8_validate(
+    x: TensorValue, gamma: TensorValue
+) -> StaticDim:
+    """Shared operand checks for the fused RMSNorm + MXFP8 quantize ops.
+
+    Returns the static column width ``x`` and ``gamma`` share.
+    """
+    if not _is_sm10x_gpu():
+        raise ValueError("rms_norm_quant_mxfp8 requires an NVIDIA SM100 GPU")
+    if x.rank != 2 or x.dtype != DType.bfloat16:
+        raise ValueError("x must be a rank 2 bfloat16 tensor")
+    cols = x.shape[1]
+    if not isinstance(cols, StaticDim):
+        raise ValueError(f"x.shape[1] must be static, got {cols}")
+    # The kernel owns 8 columns per thread over 256-thread blocks and reduces a
+    # block scale across a warp, so a row must be a whole number of warps of
+    # pieces: cols / 8 a multiple of 32, i.e. cols a multiple of 256. From 8192
+    # columns the graph's rms_norm may sum a row in a different order.
+    if int(cols) % 256 or int(cols) >= 8192:
+        raise ValueError(
+            f"x.shape[1] must be a multiple of 256 below 8192, got {cols}"
+        )
+    if gamma.dtype != DType.bfloat16 or list(gamma.shape) != [cols]:
+        raise ValueError(f"gamma must be a bfloat16 tensor of shape [{cols}]")
+    return cols
+
+
+def rms_norm_quant_mxfp8(
+    x: TensorValue,
+    gamma: TensorValue,
+    epsilon: float,
+) -> tuple[TensorValue, TensorValue]:
+    """RMS-normalizes each row of ``x`` and quantizes it to MXFP8.
+
+    One kernel computes what :func:`~max.graph.ops.rms_norm` (Gemma-style,
+    ``weight_offset=1``, ``multiply_before_cast=True``) then
+    :func:`quantize_dynamic_block_scaled` would, without writing the
+    normalized rows out. The codes and scales equal that unfused chain bit for
+    bit. It is the local (single-device) form of
+    :func:`~max.graph.ops.allgather_rms_norm_quant_mxfp8` with no gather, for
+    the TP=1 input-norm boundary. Runs on NVIDIA SM100.
+
+    Args:
+        x: The bfloat16 input, ``[M, cols]`` with a static ``cols`` that is a
+            multiple of 256 and below 8192.
+        gamma: The bfloat16 RMSNorm weight, ``[cols]``.
+        epsilon: Added to each row's mean square.
+
+    Returns:
+        The float8_e4m3fn codes ``[M, cols]`` and their float8_e8m0fnu scales
+        in the rank-5 interleaved layout
+        :func:`quantize_dynamic_block_scaled` produces on SM100/SM120.
+
+    Raises:
+        ValueError: If the GPU is not SM100, ``cols`` is not a multiple of 256
+            below 8192, or the shapes and dtypes are not as above.
+    """
+    cols = _rms_norm_quant_mxfp8_validate(x, gamma)
+    out_types = _block_scaled_quantize_out_types(
+        x.shape[0],
+        cols,
+        "x.shape[1]",
+        32,
+        DType.float8_e8m0fnu,
+        DType.float8_e4m3fn,
+        x.device,
+    )
+    result = ops.custom(
+        "quantization.rms_norm.quantize.mxfp8",
+        device=x.device,
+        values=[
+            x,
+            gamma,
+            ops.constant(epsilon, DType.float32, device=DeviceRef.CPU()),
+        ],
+        out_types=out_types,
+    )
+    return result[0].tensor, result[1].tensor
+
+
+def rms_norm_quant_mxfp8_dual(
+    x0: TensorValue,
+    x1: TensorValue,
+    gamma: TensorValue,
+    epsilon: float,
+) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue]:
+    """:func:`rms_norm_quant_mxfp8` of two inputs sharing one weight, one launch.
+
+    Each input's codes and scales equal what :func:`rms_norm_quant_mxfp8`
+    writes for it alone. The two inputs must have the same shape, device and
+    dtype. Runs on NVIDIA SM100.
+
+    Args:
+        x0: The first bfloat16 input, ``[M, cols]`` with a static ``cols`` that
+            is a multiple of 256 and below 8192.
+        x1: The second bfloat16 input, the same shape as ``x0``.
+        gamma: The bfloat16 RMSNorm weight both inputs share, ``[cols]``.
+        epsilon: Added to each row's mean square.
+
+    Returns:
+        ``(codes0, scales0, codes1, scales1)``: each input's float8_e4m3fn
+        codes ``[M, cols]`` and float8_e8m0fnu rank-5 interleaved scales.
+
+    Raises:
+        ValueError: If the GPU is not SM100, ``cols`` is not a multiple of 256
+            below 8192, the shapes and dtypes are not as above, or ``x0`` and
+            ``x1`` differ in shape or device.
+    """
+    cols = _rms_norm_quant_mxfp8_validate(x0, gamma)
+    if x1.shape != x0.shape or x1.dtype != x0.dtype:
+        raise ValueError(
+            f"x0 and x1 must share a shape and dtype; got {x0.shape}/{x0.dtype}"
+            f" and {x1.shape}/{x1.dtype}"
+        )
+    if x1.device != x0.device:
+        raise ValueError(
+            f"x0 and x1 must be on the same device; got {x0.device} and"
+            f" {x1.device}"
+        )
+    out0 = _block_scaled_quantize_out_types(
+        x0.shape[0],
+        cols,
+        "x0.shape[1]",
+        32,
+        DType.float8_e8m0fnu,
+        DType.float8_e4m3fn,
+        x0.device,
+    )
+    result = ops.custom(
+        "quantization.rms_norm.quantize.mxfp8.dual",
+        device=x0.device,
+        values=[
+            x0,
+            x1,
+            gamma,
+            ops.constant(epsilon, DType.float32, device=DeviceRef.CPU()),
+        ],
+        out_types=[*out0, *out0],
+    )
+    return (
+        result[0].tensor,
+        result[1].tensor,
+        result[2].tensor,
+        result[3].tensor,
+    )
 
 
 def grouped_quantize_dynamic_block_scaled(
@@ -22881,7 +23065,7 @@ def launch_host_func(payload: BufferValue, device: DeviceRef) -> None:
 
 
 def wait_host_value_with_dep(
-    payload: BufferValue,
+    payload: TensorValue,
     dep: BufferValue,
     device: DeviceRef,
 ) -> None:
@@ -22901,9 +23085,9 @@ def wait_host_value_with_dep(
     flag, producing one-iter-stale data at the consumer.
 
     Args:
-        payload: CPU buffer of shape ``[2]`` and dtype ``int64`` holding
-            ``[CompletionFlag._unsafe_ptr, expected_value]``. Same as
-            :func:`wait_host_value`'s ``payload``.
+        payload: CPU tensor of shape ``[2]`` and dtype ``int64`` holding
+            ``[CompletionFlag._unsafe_ptr, expected_value]``, read on the
+            host when the op runs or records.
         dep: The buffer the downstream op mutates. Threaded through as
             a fake mutable operand here to register a data dependency;
             not otherwise touched by this op.
@@ -24623,6 +24807,177 @@ def mhc_post(
         ],
         parameters={"hc_mult": hc_mult, "hidden_size": hidden_size},
     )[0].tensor
+
+
+def mhc_post_pre(
+    streams: TensorValue,
+    y: TensorValue,
+    post: TensorValue,
+    comb: TensorValue,
+    hc_fn: TensorValue,
+    base: TensorValue,
+    scale: TensorValue,
+    *,
+    hc_sinkhorn_iters: int,
+    rms_eps: float,
+    hc_eps: float,
+    gamma: TensorValue | None = None,
+    norm_eps: float | None = None,
+) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue, TensorValue]:
+    r"""Writes a sublayer output back into the streams, then runs the next mHC site.
+
+    Equals :func:`mhc_post` on ``streams``, ``y``, ``post`` and ``comb``
+    followed by :func:`mhc_pre` on the updated streams, bit for bit, in one
+    op. At decode-sized token counts the write-back runs inside the projection
+    launch, which saves one kernel launch per site. gfx950 only; the streams
+    and ``hc_fn`` follow :func:`mhc_pre_supports`.
+
+    Args:
+        streams: The incoming residual streams, bfloat16. Shape:
+            ``[total_seq_len, hc_mult, hidden_size]``.
+        y: The sublayer output, bfloat16. Shape: ``[total_seq_len,
+            hidden_size]``.
+        post: The previous site's ``post``, float32. Shape:
+            ``[total_seq_len, hc_mult]``.
+        comb: The previous site's stream mixer, float32. Shape:
+            ``[total_seq_len, hc_mult, hc_mult]``.
+        hc_fn: The new site's stream projection, as for :func:`mhc_pre`.
+        base: The new site's per-output bias, as for :func:`mhc_pre`.
+        scale: The new site's per-output scale, as for :func:`mhc_pre`.
+        hc_sinkhorn_iters: The number of Sinkhorn-Knopp iterations.
+        rms_eps: The epsilon of the unweighted RMS scale on the projection.
+        hc_eps: The epsilon guarding the gates and the Sinkhorn divisions.
+        gamma: The weight of an RMSNorm on the collapsed row, or ``None``.
+        norm_eps: The epsilon of that RMSNorm; required with ``gamma``.
+
+    Returns:
+        ``(streams, post, comb, collapsed, pre)``: the updated streams, and
+        the new site's outputs as :func:`mhc_pre` returns them.
+
+    Raises:
+        ValueError: If a dtype, rank, shape or device does not match, as for
+            :func:`mhc_pre` and :func:`mhc_post`.
+    """
+    _check_rank(3, streams=streams, comb=comb)
+    _check_rank(2, y=y, post=post, hc_fn=hc_fn)
+    _check_rank(1, base=base, scale=scale)
+    _check_dtype(DType.bfloat16, streams=streams, y=y)
+    _check_dtype(DType.float32, post=post, comb=comb)
+    _check_same_device(
+        streams=streams,
+        y=y,
+        post=post,
+        comb=comb,
+        hc_fn=hc_fn,
+        base=base,
+        scale=scale,
+    )
+    # The new site's checks are `mhc_pre`'s, which this op shares.
+    if not streams.device.is_gpu():
+        raise ValueError(f"mhc_post_pre runs on GPU only, got {streams.device}")
+    hc_dim, hidden_dim = streams.shape[1], streams.shape[2]
+    if not isinstance(hc_dim, StaticDim) or not isinstance(
+        hidden_dim, StaticDim
+    ):
+        raise ValueError(
+            "expected static hc_mult and hidden_size in streams, got"
+            f" {streams.shape}"
+        )
+    hc_mult, hidden_size = int(hc_dim), int(hidden_dim)
+    if hc_mult != _MHC_PRE_HC_MULT or not _mhc_pre_supports_hidden_size(
+        hidden_size
+    ):
+        raise ValueError(
+            f"expected hc_mult {_MHC_PRE_HC_MULT} and a hidden_size multiple"
+            f" of {_MHC_PRE_HIDDEN_STEP} in [{_MHC_PRE_HIDDEN_STEP},"
+            f" {_MHC_PRE_MAX_HIDDEN}], got streams {streams.shape}"
+        )
+    if (
+        y.shape[1] != hidden_size
+        or post.shape[1] != hc_mult
+        or comb.shape[1] != hc_mult
+        or comb.shape[2] != hc_mult
+    ):
+        raise ValueError(
+            f"expected y [T, {hidden_size}], post [T, {hc_mult}] and comb"
+            f" [T, {hc_mult}, {hc_mult}] for streams {streams.shape}, got"
+            f" {y.shape}, {post.shape} and {comb.shape}"
+        )
+    mix_width = 2 * hc_mult + hc_mult**2
+    if (
+        hc_fn.dtype not in (DType.float32, DType.bfloat16)
+        or hc_fn.shape[0] != mix_width
+        or hc_fn.shape[1] != hc_mult * hidden_size
+        or base.shape[0] != mix_width
+        or scale.shape[0] != 3
+    ):
+        raise ValueError(
+            f"expected float32 or bfloat16 hc_fn [{mix_width},"
+            f" {hc_mult * hidden_size}], base [{mix_width}] and scale [3],"
+            f" got {hc_fn.dtype} {hc_fn.shape}, {base.shape} and {scale.shape}"
+        )
+    _check_dtype(DType.float32, base=base, scale=scale)
+    if (gamma is None) != (norm_eps is None):
+        raise ValueError("expected gamma and norm_eps together")
+    if hc_sinkhorn_iters < 1:
+        raise ValueError(
+            f"expected hc_sinkhorn_iters >= 1, got {hc_sinkhorn_iters}"
+        )
+
+    device = streams.device
+    if gamma is None:
+        gamma = ops.constant([0.0], streams.dtype, device=device)
+    else:
+        _check_rank(1, gamma=gamma)
+        _check_same_dtype(streams=streams, gamma=gamma)
+        _check_same_device(streams=streams, gamma=gamma)
+        if gamma.shape[0] != hidden_size:
+            raise ValueError(
+                f"expected gamma [{hidden_size}], got {gamma.shape}"
+            )
+
+    rows = streams.shape[0]
+    results = ops.custom(
+        "hyper_connection.mhc.post_pre",
+        device=device,
+        values=[
+            streams,
+            y,
+            post,
+            comb,
+            hc_fn,
+            base,
+            scale,
+            gamma,
+            ops.constant(rms_eps, DType.float32, device=DeviceRef.CPU()),
+            ops.constant(hc_eps, DType.float32, device=DeviceRef.CPU()),
+            ops.constant(
+                0.0 if norm_eps is None else norm_eps,
+                DType.float32,
+                device=DeviceRef.CPU(),
+            ),
+        ],
+        out_types=[
+            TensorType(streams.dtype, streams.shape, device=device),
+            TensorType(DType.float32, [rows, hc_mult], device=device),
+            TensorType(DType.float32, [rows, hc_mult, hc_mult], device=device),
+            TensorType(streams.dtype, [rows, hidden_size], device=device),
+            TensorType(DType.float32, [rows, hc_mult], device=device),
+        ],
+        parameters={
+            "hc_mult": hc_mult,
+            "hidden_size": hidden_size,
+            "hc_sinkhorn_iters": hc_sinkhorn_iters,
+            "has_norm": norm_eps is not None,
+        },
+    )
+    return (
+        results[0].tensor,
+        results[1].tensor,
+        results[2].tensor,
+        results[3].tensor,
+        results[4].tensor,
+    )
 
 
 MEGA_MHC_COUNTERS = 1136

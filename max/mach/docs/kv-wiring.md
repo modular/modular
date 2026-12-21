@@ -30,14 +30,8 @@ The page ops are not part of the step: the cache keeps the `Zero`, `Copy` and
 `PeerCopy` ops a step owes, and the executor applies them before the forward
 (`UnifiedKv::apply_step_ops`).
 
-The split-K partition count in `per_group_dispatch` depends on the device's
-multiprocessor count. The engine reads that count from the runtime at startup
-and hands it to the cache at construction (`UnifiedKvCache::from_layout`);
-graph-capture warmup enumerates the shapes it captures from the cache's count,
-so the records a batch carries and the keys warmup captured under cannot
-disagree.
-
-On the pipeline artifact path the kernels size the split, not the engine:
+The kernels size the split-K partition count in `per_group_dispatch`, not
+the engine:
 
 - A cache record in the artifact carries a `dispatch` object, which MAX
   writes from the cache params' own descriptor.

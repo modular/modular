@@ -278,7 +278,7 @@ class SpecDecodeGraphInputs(Generic[_T, _B, _V]):
     block driver's per-row width read. ``None`` unless the spec set
     ``include_merged_rows_marker``. Its bytes are never read."""
     pinned_bitmask: _T | None = None
-    wait_payload: _B | None = None
+    wait_payload: _T | None = None
     device_bitmask_scratch: _B | None = None
     watermark: Watermark[_V] | None = None
     """The watermark's inputs, ``None`` unless the spec declared them."""
@@ -534,7 +534,7 @@ def declared_spec_decode_inputs(
             else None
         ),
         wait_payload=(
-            BufferType(DType.int64, shape=[2], device=cpu)
+            TensorType(DType.int64, shape=[2], device=cpu)
             if structured
             else None
         ),
@@ -913,7 +913,7 @@ def decode_spec_decode_input_values(
         ),
         pinned_bitmask=(bitmask["pinned_bitmask"].tensor if bitmask else None),
         watermark=named.get("watermark"),
-        wait_payload=bitmask["wait_payload"].buffer if bitmask else None,
+        wait_payload=bitmask["wait_payload"].tensor if bitmask else None,
         device_bitmask_scratch=(
             bitmask["device_bitmask_scratch"].buffer if bitmask else None
         ),

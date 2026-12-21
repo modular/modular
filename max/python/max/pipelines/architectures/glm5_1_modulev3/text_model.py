@@ -16,20 +16,17 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 
 from max import functional as F
 from max.driver import CPU
 from max.dtype import DType
-from max.graph import BufferValue, TensorValue, ops
+from max.graph import BufferValue, TensorValue
 from max.nn import Module, as_subgraph
 from max.nn.common_layers.embedding import VocabParallelEmbedding
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.common_layers.linear import ColumnParallelLinear
-from max.nn.common_layers.lm_head import (
-    gather_replica_rows,
-    mask_padded_tail,
-    replica_logits,
-)
+from max.nn.common_layers.lm_head import masked_logits, replica_scorer
 from max.nn.common_layers.mesh_axis import DP, TP
 from max.nn.common_layers.multi_latent_attention import MLAPrefillMetadata
 from max.nn.common_layers.quant_moe import QuantizedMoE
@@ -37,26 +34,25 @@ from max.nn.common_layers.rotary_embedding import RotaryEmbedding
 from max.nn.ep import EPBuffers
 from max.nn.ep_config import EPConfig
 from max.nn.kernels import mla_sparse_selection_rows
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows
 from max.nn.rope_scaling import DeepseekYarnRopeScalingParams
-from max.pipelines.lib import ModuleV3Outputs
 from max.pipelines.lib.data_parallel import (
     DataParallelBatch,
     replica_mapping,
     split_replicas,
 )
-from max.pipelines.lib.utils import _replica_live_ends
-from max.pipelines.speculative.driver import (
-    gather_variable_rows,
-    gather_verify_prefix,
-    replica_size,
-    replica_variable_rows,
-    replica_verify_prefix,
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    gather_vocabulary,
+    unified_tail,
 )
+from max.pipelines.speculative.driver import replica_size
 from max.tensor import Tensor
 from max.tensor.sharding import (
     DeviceMapping,
-    DeviceMesh,
     Replicated,
 )
 
@@ -80,23 +76,18 @@ from .model_config import (
 )
 
 
-def gather_last_tokens(h: Tensor, input_row_offsets: Tensor) -> Tensor:
-    """Gathers the last token of each request from the ragged batch, per shard.
+@dataclass(frozen=True)
+class Glm5_1Trunk:
+    """What the decoder stack leaves for the tail."""
 
-    Under data parallelism ``input_row_offsets`` is rebased into each replica's
-    local frame, so its values only address that replica's own rows; the gather
-    runs on each device's own rows, never through the auto-sharded
-    ``F.gather``.
-    """
+    h: Tensor
+    """The final hidden states; under data parallelism, each replica's."""
 
-    def _body(h: TensorValue, offsets: TensorValue) -> TensorValue:
-        return ops.gather(h, offsets[1:] - 1, axis=0)
+    row_offsets: Tensor
+    """The row offsets of ``h``; under data parallelism, each replica's own."""
 
-    if not h.is_distributed:
-        return F.gather(h, input_row_offsets[1:] - 1, axis=0)
-    # The rule-less body runs on each device's own rows; its result keeps h's
-    # placements.
-    return F.functional(_body)(h, input_row_offsets).rebind_mapping(h.mapping)
+    hand_off: tuple[Tensor, ...] | None = None
+    """A stage before the last hands its streams and token positions on."""
 
 
 def rotary_embedding(config: Glm5_1Config) -> RotaryEmbedding:
@@ -137,7 +128,7 @@ def rotary_embedding(config: Glm5_1Config) -> RotaryEmbedding:
     )
 
 
-class Glm5_1TextModel(Module[..., tuple[Tensor, ...]]):
+class Glm5_1TextModel(Module[..., tuple[Tensor, ...] | TailOutputs]):
     """The GLM-5.x language model.
 
     An MLA MoE decoder with sparse attention: a lightning indexer selects the keys each
@@ -216,12 +207,7 @@ class Glm5_1TextModel(Module[..., tuple[Tensor, ...]]):
         self.kv_params = config.kv_params
         self.config = config
         self.mesh = config.mesh
-        # A unified spec-decode graph sets these itself:
-        # it reads VARIABLE logits and every token's normalized hidden state,
-        # and skips the last-token projection it never uses.
-        self.return_logits = ReturnLogits.LAST_TOKEN
-        self.return_hidden_states = ReturnHiddenStates.NONE
-        self.emit_last_token_logits = True
+        self.taps = tuple(config.taps)
 
     @property
     def first_layer(self) -> Glm5_1TransformerBlock:
@@ -233,7 +219,7 @@ class Glm5_1TextModel(Module[..., tuple[Tensor, ...]]):
         tokens: Tensor,
         kv_collection: PagedCacheValues,
         indexer_kv_collection: PagedCacheValues,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         batch_context_length: Tensor,
         data_parallel_splits: Tensor | None = None,
@@ -241,21 +227,54 @@ class Glm5_1TextModel(Module[..., tuple[Tensor, ...]]):
         ep: EPBuffers | None = None,
         hisparse: HiSparseInputs | None = None,
         boundary: Sequence[Tensor] | None = None,
-        verify_lengths: Tensor | None = None,
-        live_ends: Tensor | None = None,
-    ) -> tuple[Tensor, ...]:
-        """Runs the embedding and decoder stack over the tokens.
+    ) -> tuple[Tensor, ...] | TailOutputs:
+        """Runs the trunk, then the tail over the rows ``logit_rows`` names.
+
+        A stage before the last returns its trunk's hand-off in place of the
+        logits.
+        """
+        run = self.trunk(
+            tokens,
+            kv_collection,
+            indexer_kv_collection,
+            input_row_offsets,
+            batch_context_length,
+            data_parallel_splits,
+            input_row_offsets_i64,
+            ep,
+            hisparse,
+            boundary,
+        )
+        if run.hand_off is not None:
+            return run.hand_off
+        return self.tail(run.h, logit_rows, run.row_offsets)
+
+    def trunk(
+        self,
+        tokens: Tensor,
+        kv_collection: PagedCacheValues,
+        indexer_kv_collection: PagedCacheValues,
+        input_row_offsets: Tensor,
+        batch_context_length: Tensor,
+        data_parallel_splits: Tensor | None = None,
+        input_row_offsets_i64: Tensor | None = None,
+        ep: EPBuffers | None = None,
+        hisparse: HiSparseInputs | None = None,
+        boundary: Sequence[Tensor] | None = None,
+    ) -> Glm5_1Trunk:
+        """Runs the embedding, the replica split and the decoder stack.
 
         A pipeline stage after the first starts from ``boundary``, each
         device's hidden states from the previous stage. A stage before the
-        last returns its own, in the same form, in place of the logits.
+        last returns its own, in the same form, as ``hand_off``.
         """
         if self.mesh is not None:
             if self.mesh.num_devices > 1:
                 tokens = F.distributed_broadcast(tokens, self.mesh)
-                input_row_offsets = F.distributed_broadcast(
-                    input_row_offsets, self.mesh
-                )
+                if not input_row_offsets.is_distributed:
+                    input_row_offsets = F.distributed_broadcast(
+                        input_row_offsets, self.mesh
+                    )
             else:
                 # The broadcast collective needs signal buffers, which are
                 # only allocated for multi-device runs. Onto a single-device
@@ -277,7 +296,6 @@ class Glm5_1TextModel(Module[..., tuple[Tensor, ...]]):
             n = self.mesh.num_devices
             h = Tensor.from_shard_values(boundary[:n], replicated)
             carried = Tensor.from_shard_values(boundary[n:], replicated)
-        global_offsets = input_row_offsets
         if self.config.data_parallel_degree > 1:
             assert data_parallel_splits is not None
             assert input_row_offsets_i64 is not None
@@ -287,15 +305,6 @@ class Glm5_1TextModel(Module[..., tuple[Tensor, ...]]):
                 input_row_offsets,
                 DataParallelBatch(input_row_offsets_i64, data_parallel_splits),
                 group_size=replica_size(self.mesh),
-            )
-        if live_ends is not None:
-            assert self.mesh is not None
-            live_ends = _replica_live_ends(
-                live_ends,
-                global_offsets,
-                data_parallel_splits,
-                self.mesh,
-                self.config.data_parallel_degree,
             )
 
         freqs_cis = F.cast(self.rope.freqs_cis, h.dtype)
@@ -359,29 +368,52 @@ class Glm5_1TextModel(Module[..., tuple[Tensor, ...]]):
         if not self.last:
             # The next stage's first block applies its own input norm.
             assert isinstance(selection, CarriedSelection)
-            return (*h.local_shards, *selection.positions.local_shards)
-
-        self._check_output_modes()
-        outputs: list[Tensor] = []
-        if self.emit_last_token_logits:
-            last_token_h = gather_last_tokens(h, input_row_offsets)
-            if self.config.data_parallel_degree > 1:
-                last_token_h = gather_replica_rows(last_token_h)
-            outputs.append(self._project(last_token_h))
-        if self.return_logits is ReturnLogits.VARIABLE:
-            outputs.extend(
-                self._variable_logits(
-                    h,
-                    input_row_offsets,
-                    return_n_logits,
-                    verify_lengths,
-                    data_parallel_splits,
-                    live_ends,
-                )
+            return Glm5_1Trunk(
+                h,
+                input_row_offsets,
+                (*h.local_shards, *selection.positions.local_shards),
             )
-        if self.return_hidden_states is ReturnHiddenStates.ALL_NORMALIZED:
-            outputs.append(self.norm(h))
-        return tuple(outputs)
+
+        return Glm5_1Trunk(h, input_row_offsets)
+
+    def tail(
+        self,
+        h: Tensor,
+        logit_rows: LogitRowsArg,
+        input_row_offsets: Tensor,
+    ) -> TailOutputs:
+        """Projects the last stage's rows and returns its taps.
+
+        Under data parallelism ``input_row_offsets`` are each replica's own,
+        as the trunk returns them.
+        """
+        if self.config.data_parallel_degree > 1:
+            for tap in self.taps:
+                # Each replica hands a tap its whole row set, so only
+                # ``ALL`` rows have one meaning across replicas.
+                if tap.rows is not LogitRows.ALL:
+                    raise ValueError(
+                        "data-parallel GLM5.1 hands each replica's whole row "
+                        f"set to a tap, so it serves no {tap.rows.value}-rows "
+                        "tap"
+                    )
+        return unified_tail(
+            h,
+            logit_rows,
+            TapRecorder(self.taps),
+            self._head(),
+            rows=self.config,
+            input_row_offsets=input_row_offsets,
+        )
+
+    def _head(self) -> LogitsHead:
+        """Returns the head over this model's current weights."""
+        return LogitsHead(
+            norm=self.norm,
+            project=self._project,
+            replica=self._replica_logits,
+            convert=self._convert,
+        )
 
     def _run_layers(
         self,
@@ -487,144 +519,18 @@ class Glm5_1TextModel(Module[..., tuple[Tensor, ...]]):
             norm_h = rest[0] if rest else None
         return h, topk_indices
 
-    def module_outputs(self, outputs: tuple[Tensor, ...]) -> ModuleV3Outputs:
-        """Names the outputs of :meth:`forward` for the pipeline model."""
-        if not self.emit_last_token_logits:
-            raise ValueError(
-                "The pipeline model reads the last-token logits, which this"
-                " model was configured to skip."
-            )
-        rest = iter(outputs)
-        next_token_logits = next(rest)
-        logits = logit_offsets = hidden_states = None
-        if self.return_logits is ReturnLogits.VARIABLE:
-            if self.config.data_parallel_degree > 1:
-                raise ValueError(
-                    "Under data parallelism the VARIABLE logits are each"
-                    " replica's own, which only the speculative verify reads."
-                )
-            logits, logit_offsets = next(rest), next(rest)
-        if self.return_hidden_states is ReturnHiddenStates.ALL_NORMALIZED:
-            hidden_states = next(rest)
-        return ModuleV3Outputs(
-            next_token_logits=next_token_logits,
-            logits=logits,
-            logit_offsets=logit_offsets,
-            hidden_states=hidden_states,
-        )
+    def _project(self, rows: Tensor) -> Tensor:
+        return gather_vocabulary(self.lm_head(rows))
 
-    def _check_output_modes(self) -> None:
-        supported_logits = (ReturnLogits.LAST_TOKEN, ReturnLogits.VARIABLE)
-        supported_hidden = (
-            ReturnHiddenStates.NONE,
-            ReturnHiddenStates.ALL_NORMALIZED,
+    def _convert(self, logits: Tensor) -> Tensor:
+        return masked_logits(
+            logits, self.config.vocab_size, self.config.unpadded_vocab_size
         )
-        if (
-            self.return_logits not in supported_logits
-            or self.return_hidden_states not in supported_hidden
-        ):
-            raise NotImplementedError(
-                f"return_logits={self.return_logits} with "
-                f"return_hidden_states={self.return_hidden_states} is not "
-                "implemented."
-            )
-        if not self.emit_last_token_logits and (
-            self.return_logits is not ReturnLogits.VARIABLE
-        ):
-            raise ValueError(
-                "Skipping the last-token logits requires VARIABLE logits."
-            )
 
     def _replica_logits(self, rows: Tensor) -> list[Tensor]:
-        return replica_logits(
-            self.norm(rows),
-            self.lm_head.weight,
-            self.config.unpadded_vocab_size,
-        )
-
-    def _project(self, h: Tensor) -> Tensor:
-        return project_to_logits(
-            h,
-            self.norm,
-            self.lm_head,
-            self.mesh,
-            self.config.vocab_size,
-            self.config.unpadded_vocab_size,
-        )
-
-    def _variable_logits(
-        self,
-        h: Tensor,
-        input_row_offsets: Tensor,
-        return_n_logits: Tensor,
-        verify_lengths: Tensor | None = None,
-        data_parallel_splits: Tensor | None = None,
-        live_ends: Tensor | None = None,
-    ) -> tuple[Tensor, ...]:
-        """Returns the logits the verify reads.
-
-        Under data parallelism each replica's logits, of its own rows, sit on
-        its first device, where the driver judges that replica's drafts.
-        Otherwise the logits and their offsets.
-        """
-        assert self.mesh is not None
-        degree = self.config.data_parallel_degree
-        if degree > 1:
-            if verify_lengths is not None:
-                assert data_parallel_splits is not None
-                rows = replica_verify_prefix(
-                    h,
-                    input_row_offsets,
-                    verify_lengths,
-                    data_parallel_splits,
-                    return_n_logits,
-                    self.mesh,
-                    degree,
-                    live_ends=live_ends,
-                )
-            else:
-                rows = replica_variable_rows(
-                    h, input_row_offsets, return_n_logits, self.mesh
-                )
-            return tuple(self._replica_logits(rows))
-        if verify_lengths is not None:
-            variable_h, offsets = gather_verify_prefix(
-                h,
-                input_row_offsets,
-                verify_lengths,
-                return_n_logits,
-                self.mesh,
-                live_ends=live_ends,
-            )
-        else:
-            variable_h, offsets = gather_variable_rows(
-                h, input_row_offsets, return_n_logits, self.mesh
-            )
-        return self._project(variable_h), offsets
-
-
-def project_to_logits(
-    h: Tensor,
-    norm: Callable[[Tensor], Tensor],
-    lm_head: Callable[[Tensor], Tensor],
-    mesh: DeviceMesh | None,
-    vocab_size: int,
-    unpadded_vocab_size: int | None,
-) -> Tensor:
-    """Returns the float32 logits of ``h`` on the first device of ``mesh``.
-
-    Vocabulary rows at or past ``unpadded_vocab_size`` are masked to negative
-    infinity. ``h`` must hold the whole batch on every device of ``lm_head``,
-    whose vocabulary may be split over every device: a data-parallel caller
-    joins its replicas' rows with
-    :func:`~max.nn.common_layers.lm_head.gather_replica_rows` first.
-    """
-    logits = lm_head(norm(h))
-    if mesh is not None:
-        logits = logits.to(mesh.devices[0])
-    return mask_padded_tail(
-        logits.cast(DType.float32), vocab_size, unpadded_vocab_size
-    )
+        return replica_scorer(
+            self.lm_head.weight, None, self.config.unpadded_vocab_size
+        )(rows)
 
 
 def hisparse_inputs_from_values(

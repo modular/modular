@@ -26,6 +26,9 @@ from max.pipelines.modeling.types import (
     ReasoningParser,
 )
 
+_NAME = r"[\w.-]{1,64}"
+_ATTRIBUTES = rf'(?: {_NAME}="[^"]{{0,256}}"){{0,16}}'
+
 
 @register("kimi_k3")
 class KimiK3ReasoningParser(ReasoningParser):
@@ -40,6 +43,17 @@ class KimiK3ReasoningParser(ReasoningParser):
 
     REASONING_START: ClassVar[str] = "<|open|>think<|sep|>"
     REASONING_END: ClassVar[str] = "<|close|>think<|sep|>"
+    # The same frames as text, which the detokenizer keeps. An opening header
+    # may carry ``key="value"`` attributes; the bounds cap how much text a
+    # partial frame holds back.
+    REASONING_START_PATTERN: ClassVar[str] = (
+        rf"<\|open\|>think{_ATTRIBUTES}<\|sep\|>"
+    )
+    REASONING_END_PATTERN: ClassVar[str] = r"<\|close\|>think<\|sep\|>"
+    DROP_PATTERN: ClassVar[str] = (
+        rf"<\|open\|>{_NAME}{_ATTRIBUTES}<\|sep\|>"
+        rf"|<\|close\|>{_NAME}<\|sep\|>|<\|end_of_msg\|>"
+    )
 
     def __init__(
         self,

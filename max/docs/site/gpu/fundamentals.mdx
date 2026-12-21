@@ -123,7 +123,7 @@ comptime num_elements = 20
 
 
 def scalar_add(
-    vector: MutPointer[Float32, MutUntrackedOrigin],
+    vector: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     size: Int32,
     scalar: Float32,
 ):
@@ -471,7 +471,7 @@ process out-of-bounds elements:
 from max.gpu import global_idx
 
 def process_vector(
-    vector: MutPointer[Float32, MutUntrackedOrigin], size: Int32
+    vector: MutPointer[Float32, MutUnsafeUntrackedOrigin], size: Int32
 ):
     if global_idx.x < Int(size):
         # Process vector[global_idx.x] in some way

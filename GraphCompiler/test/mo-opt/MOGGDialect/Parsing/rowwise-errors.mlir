@@ -358,3 +358,19 @@ func.func @cacheOffsetNotShared(%shape: !mogg.shape, %ctx: !mogg.context, %x: !m
   }
   return
 }
+
+// -----
+
+// bf16 does not hold every f16 value, so a fold can't accumulate an f16
+// contribution in a bf16 `accum`.
+func.func @accumLosesContribution(%shape: !mogg.shape, %ctx: !mogg.context, %x: !mogg.tensor, %out: !mogg.tensor) {
+  // expected-error @below{{accumulates in 'bf16', which does not hold every 'f16' contribution exactly}}
+  mogg.call.rowwise shape(%shape) axis(1) context(%ctx) (%row : !map.index<2>) capturing {%cx = %x : !mogg.tensor, %co = %out : !mogg.tensor} device = "cpu" attributes {accum = bf16} {
+    %acc = mogg.rowwise.reduce @builtin_kernels.monoids.ReduceSum (%i : !map.index<2>) -> !mogg.simd<f16> {
+      %v = mogg.tensor.load %cx[%i] : !mogg.tensor, !map.index<2> -> !mogg.simd<f16>
+      mogg.yield %v : !mogg.simd<f16>
+    }
+    mogg.tensor.store %co[%row] = %acc : !mogg.tensor, !map.index<2>, !mogg.simd<f16>
+  }
+  return
+}

@@ -39,7 +39,7 @@ from dflash2_pairing_harness import (
 )
 from max.graph import DeviceRef
 from max.nn.legacy.layer import Module
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.dflash2_qwen3_5 import DFlash2Qwen3_5
 from max.pipelines.architectures.dflash2_qwen3_5.model_config import (
     dflash2_draft_width,
@@ -242,9 +242,9 @@ def test_the_target_is_put_into_tap_mode_and_out_of_subgraph_mode() -> None:
     """
     geometry = Geometry()
     draft = draft_config(geometry)
-    assert (
-        proposers.target_hidden_states(_speculative(), draft)
-        == ReturnHiddenStates.SELECTED_LAYERS
+    tap = proposers.target_hidden_states(_speculative(), draft)
+    assert tap == TapSpec(
+        tuple(geometry.tap_ids), rows=LogitRows.ALL, per_device=True
     )
     assert proposers.capture_layers(_speculative(), draft) == tuple(
         geometry.tap_ids
@@ -254,21 +254,14 @@ def test_the_target_is_put_into_tap_mode_and_out_of_subgraph_mode() -> None:
     target.use_subgraphs = True
     module = cast("Module", SimpleNamespace())
     method = "dflash2"
-    spec_adapters.verify_for(
-        TARGET_ARCH,
-        module,
-        target,
-        ReturnHiddenStates.SELECTED_LAYERS,
-        draft,
-        method,
-    )
+    spec_adapters.verify_for(TARGET_ARCH, module, target, tap, draft, method)
     assert target.use_subgraphs is False
     with pytest.raises(ValueError, match="selected layers"):
         spec_adapters.verify_for(
             TARGET_ARCH,
             module,
             target,
-            ReturnHiddenStates.LAST,
+            TapSpec((-1,), rows=LogitRows.ALL, per_device=True),
             draft,
             method,
         )

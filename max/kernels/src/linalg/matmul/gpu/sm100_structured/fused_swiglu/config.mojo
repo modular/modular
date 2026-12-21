@@ -169,7 +169,7 @@ struct FusedSwiGLUMatmulConfig[
 
         # Compute max pipeline stages based on SMEM budget.
         # For SMEM→TMA path subtract the SwiGLU half-tile overhead first.
-        comptime b200_smem = B200.shared_memory_per_multiprocessor - 1024
+        comptime b200_smem = B200.gpu_info().shared_memory_per_multiprocessor - 1024
         var output_smem = (
             Int(self.output_tile_shape[0])
             * Int(self.output_tile_shape[1])

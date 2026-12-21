@@ -249,6 +249,7 @@ async fn integration_get_model_info_wire() {
         diffusion: None,
         vision_config: None,
         supports_label_scoring: false,
+        watermark_profile: None,
     };
     let svc = InferenceServiceImpl::new(Arc::new(FakeEngine::new(vec![])), 128, info);
 

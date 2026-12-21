@@ -47,9 +47,7 @@ from max.pipelines.architectures.qwen3_5.state_cache import (
     linear_state_regions,
     ring_len_for_window,
 )
-from max.pipelines.architectures.qwen3_5_modulev3.spec_adapters import (
-    _verify_width,
-)
+from max.pipelines.speculative.block_driver import batch_verify_width
 from max.pipelines.speculative.driver import SequentialBatch
 
 NUM_DRAFTS = 3
@@ -311,7 +309,7 @@ def _per_row_context_width() -> int:
             verify_width=Dim(0),
         )
         graph.output()
-    return int(_verify_width(batch))
+    return int(batch_verify_width(batch))
 
 
 def _host(value: Any) -> np.ndarray:

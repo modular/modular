@@ -98,9 +98,6 @@ static void addFnTypeMismatchReason(MojoInflightDiag &diag,
             if (d.actual.isThrows() != d.expected.isThrows())
               rules.push_back(d.expected.isThrows() ? "must be 'raises'"
                                                     : "must not be 'raises'");
-            if (d.actual.isAsync() != d.expected.isAsync())
-              rules.push_back(d.expected.isAsync() ? "must be 'async'"
-                                                   : "must not be 'async'");
             if (d.actual.isCABI() != d.expected.isCABI())
               rules.push_back(d.expected.isCABI() ? "must be 'abi(\"C\")'"
                                                   : "must not be 'abi(\"C\")'");
@@ -254,7 +251,7 @@ ParamMatcher::ParamMatcher(const ExprNode *expr, InferenceState &state,
     : expr(expr), state(state), shared(state.shared),
       allowImplicitConversions(allowImplicitConversions) {}
 
-ParamMatcher::FailableScope::FailableScope(ParamMatcher &matcher)
+ParamMatcher::InvertibleScope::InvertibleScope(ParamMatcher &matcher)
     : matcher(matcher),
       inferredIdx(matcher.state.evaluator.getNumIndexBindings()),
       numImplicitConversions(matcher.state.numImplicitConversions) {
@@ -291,9 +288,7 @@ ParamMatcher::FailableScope::FailableScope(ParamMatcher &matcher)
 // although matcher returns failure, `origin` has been inferred, and the
 // implicit convertibility is then tested against parameter inferred from a
 // failed match.
-void ParamMatcher::FailableScope::revert() {
-  assert(matcher.failureReason && "not in error state");
-
+void ParamMatcher::InvertibleScope::revert() {
   // Reset any inferred bindings that were not inferred when the scope was
   // created.
   for (unsigned i = 0, e = inferredIdx.size(); i != e; ++i)
@@ -480,13 +475,13 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
   // If the actual function is not throwing, and the expected function is,
   // then we can infer the Error type to be Never.
   if (!actualMightThrows && expectedEffects.isThrows()) {
-    FailableScope failableScope(*this);
+    InvertibleScope invertibleScope(*this);
 
     // Match the expected error type to Never, but allow this to fail: it may
     // already be some concrete type like Error and that is ok.
     if (failed(matchPartialType(NeverType::get(expectedFnTp.getContext()),
                                 expectedFnTp.getUserThrownType()))) {
-      failableScope.revert();
+      invertibleScope.revert();
     }
     actualEffects.setThrows(true);
   }
@@ -724,10 +719,10 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
       // TODO: this seems quite similar to how we match variadic in general,
       // refactoring this out.
       IREmitter emitter(state.getDeclScope(), EC_TypeParamValue);
-      FailableScope failableScope(*this);
+      InvertibleScope invertibleScope(*this);
       if (failed(matchTypes(ASTType(actualValueAstType).extractMetaType(),
                             variadicElType))) {
-        failableScope.revert();
+        invertibleScope.revert();
         return error(FnMismatch{FnMismatch::VariadicElementTypeMismatch{
             actualArgIndex, nameOrEmpty(actualFnTp.getArgName(actualArgIndex)),
             actualValueAstType, variadicElType}});
@@ -760,7 +755,7 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
 
   // Match the result. When implicit conversions are allowed we allow them here.
   if (!isa<UnresolvedType>(actualResultType)) {
-    FailableScope failableScope(*this);
+    InvertibleScope invertibleScope(*this);
     if (failed(matchTypes(actualResultType, expectedResultType))) {
       if (!allowImplicitConversions || isPartiallyTypedActual)
         return failure();
@@ -776,7 +771,7 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
               {UnknownAttr::get(actualResultType), expr}, expectedResultType,
               state.declScope, shared.noAssumptions))
         return failure();
-      failableScope.revert();
+      invertibleScope.revert();
     }
   }
 
@@ -1079,7 +1074,7 @@ LogicalResult ParamMatcher::matchParams(TypedAttr actualAttr,
   if (isEqualCanon(actualAttr.getType(), expectedAttr.getType())) {
     // If the types of both attributes are the same, no adjustment is needed.
   } else {
-    FailableScope failableScope(*this);
+    InvertibleScope invertibleScope(*this);
     auto result = matchTypes(actualAttr.getType(), expectedAttr.getType());
     if (succeeded(result)) {
       // If they are different types but compatible then upcast actualAttr to
@@ -1107,7 +1102,7 @@ LogicalResult ParamMatcher::matchParams(TypedAttr actualAttr,
       }
     } else {
       // Ok something failed, swallow the error and try the next option.
-      failableScope.revert();
+      invertibleScope.revert();
 
       // If this is a type expression, try align the type (if possible) before
       // concluding type inconvertibility. This turns things like:

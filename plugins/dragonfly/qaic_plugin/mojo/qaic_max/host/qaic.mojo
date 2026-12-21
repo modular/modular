@@ -67,9 +67,13 @@ from qaic_max.target import (
     _NpuWrappedKernelType,
     _is_npu_target,
     compile_info_npu,
+    is_aic200,
+    looks_like_dma_pointer,
 )
+from qaic_max._qaic_target_info import default_qaic_gpu_info
 from qaic_sdk.host.qaic_api_jit import (
     QAIC_DEV_BUF_ADDR_MODE_HSV32,
+    QAIC_DEV_BUF_ADDR_MODE_HSV39,
     QAIC_DEV_BUF_AUTO_MAP,
     QAIC_DEV_BUF_DEFERRED_MAP,
     QAIC_DEV_BUF_RESIDENT_CMD_BUF,
@@ -822,7 +826,7 @@ def qaic_load_jit_function(
         ```mojo
 
         # Compile kernel to ELF
-        var elf = compile_info[my_kernel, emission_kind="object", target=default_qaic_accelerator()]()
+        var elf = compile_info[my_kernel, emission_kind=.object, target=default_qaic_accelerator()]()
 
         # Load into device
         var func = qaic_load_jit_function(
@@ -1582,6 +1586,41 @@ def _launch_descriptors(
             qaic_release_jit_function(func)
 
 
+comptime _is_dma_pointer[T: AnyType] = looks_like_dma_pointer[T]()
+
+
+def _has_dma_pointers[
+    declared_arg_types: TypeList[Trait=AnyType, ...]
+]() -> Bool:
+    """Returns whether a kernel with these argument types declares at least
+    one `DMAPointer`."""
+    return declared_arg_types.any[_is_dma_pointer]()
+
+
+def _with_dma_pointers_hsv39[
+    declared_arg_types: TypeList[Trait=AnyType, ...]
+](
+    per_core_descs: Pointer[QAicBufferDescriptor, _],
+    num_args: Int,
+    num_cores: Int,
+) -> List[QAicBufferDescriptor]:
+    """Copies `per_core_descs`, mapping every argument the kernel declares as
+    a `DMAPointer` as HSV39."""
+    var descs = List(
+        length=num_args * num_cores,
+        fill_with=lambda (i: Int) {
+            imm per_core_descs
+        } -> QAicBufferDescriptor: per_core_descs.unsafe_offset(i)[],
+    )
+    comptime for arg in range(declared_arg_types.length):
+        comptime if looks_like_dma_pointer[declared_arg_types[arg]]():
+            for core in range(num_cores):
+                descs[
+                    core * num_args + arg
+                ].addr_mode = QAIC_DEV_BUF_ADDR_MODE_HSV39
+    return descs^
+
+
 def qaic_launch[
     declared_arg_types: TypeList[Trait=AnyType, ...],
     //,
@@ -1620,17 +1659,14 @@ def qaic_launch[
     Raises:
         If the launch fails.
     """
-    var elf = compile_info_npu[kernel]()
-    _launch_descriptors(
+    qaic_launch[kernel](
         ctx,
-        elf.asm,
-        elf.function_name,
         per_core_descs,
         num_args,
         num_cores,
         thread_mask,
-        ImmSpan[QAicJitScalarArg, ImmStaticOrigin](),
-        wait,
+        scalar_args=ImmSpan[QAicJitScalarArg, ImmStaticOrigin](),
+        wait=wait,
     )
 
 
@@ -1654,7 +1690,9 @@ def qaic_launch[
     The overload without `scalar_args` describes the descriptors. An argument
     whose entry in `scalar_args` has data passes those bytes instead, and its
     descriptors are placeholders. The launch reads `scalar_args` and the bytes
-    its entries point to before it returns.
+    its entries point to before it returns. On a part that supports HSV39,
+    the launch maps every argument the kernel declares as a `DMAPointer` as
+    HSV39, whatever address mode its descriptors name.
 
     Parameters:
         declared_arg_types: The kernel's argument types (inferred).
@@ -1673,17 +1711,37 @@ def qaic_launch[
         If the launch fails.
     """
     var elf = compile_info_npu[kernel]()
-    _launch_descriptors(
-        ctx,
-        elf.asm,
-        elf.function_name,
-        per_core_descs,
-        num_args,
-        num_cores,
-        thread_mask,
-        scalar_args,
-        wait,
-    )
+    # Only the v81 NSP arch (AI200) maps a DMA buffer as HSV39.
+    comptime if is_aic200[
+        default_qaic_gpu_info().arch_name
+    ]() and _has_dma_pointers[declared_arg_types]():
+        var descs = _with_dma_pointers_hsv39[declared_arg_types](
+            per_core_descs, num_args, num_cores
+        )
+        _launch_descriptors(
+            ctx,
+            elf.asm,
+            elf.function_name,
+            descs.unsafe_ptr(),
+            num_args,
+            num_cores,
+            thread_mask,
+            scalar_args,
+            wait,
+        )
+        _ = descs^
+    else:
+        _launch_descriptors(
+            ctx,
+            elf.asm,
+            elf.function_name,
+            per_core_descs,
+            num_args,
+            num_cores,
+            thread_mask,
+            scalar_args,
+            wait,
+        )
 
 
 def qaic_launch[

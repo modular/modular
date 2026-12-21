@@ -57,10 +57,6 @@ public:
     return emitError(getToken().getLoc(), message);
   }
 
-  /// Warn if `tok` is the unprefixed `async` or `await` spelling of the
-  /// unstable `__async` or `__await` keyword.
-  void warnIfUnprefixedAsyncSpelling(const Token &tok);
-
   //===--------------------------------------------------------------------===//
   // Location Handling
   //===--------------------------------------------------------------------===//
@@ -275,7 +271,6 @@ public:
     kTerm,       // infix: *, @, /, //, %
     kFactor,     // prefix: +, -, ~
     kPower,      // infix: **
-    kAwait,      // prefix: await
     kPrimary,    // prefix: foo, "123", 123, 1.23, True, False, foo(1),
                  //         foo.bar, foo[bar], lambda
 

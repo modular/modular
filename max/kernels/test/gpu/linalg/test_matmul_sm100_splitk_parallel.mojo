@@ -98,13 +98,13 @@ def _vendor[
 
 def _untracked[
     t: DType
-](buf: DeviceBuffer[t]) -> MutPointer[Scalar[t], MutUntrackedOrigin]:
+](buf: DeviceBuffer[t]) -> MutPointer[Scalar[t], MutUnsafeUntrackedOrigin]:
     # vendor BLAS takes a mutable output tensor; the caller keeps every
     # buffer alive past the call.
     return (
         buf.unsafe_ptr()
         .unsafe_mut_cast[True]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     )
 
 
@@ -452,7 +452,7 @@ def test_dispatch_f32_out[
 
 
 def _late_fill_kernel(
-    a: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    a: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     n: Int32,
     spin_ns: Int64,
 ):
@@ -469,8 +469,8 @@ def _late_fill_kernel(
 
 
 def _slow_copy_kernel(
-    src: ImmPointer[Scalar[DType.float32], ImmUntrackedOrigin],
-    dst: MutPointer[Scalar[DType.float32], MutUntrackedOrigin],
+    src: ImmPointer[Scalar[DType.float32], ImmUnsafeUntrackedOrigin],
+    dst: MutPointer[Scalar[DType.float32], MutUnsafeUntrackedOrigin],
     n: Int32,
     spin_ns: Int64,
 ):

@@ -26,6 +26,7 @@ use tokenizer_core::{
 };
 
 use crate::{
+    EncoderError,
     cache::Config,
     python::python_truthy,
     raw::{RawContent, RawMessage, RawPart, normalize_tool_arguments},
@@ -294,6 +295,8 @@ impl Default for DeepSeekV41 {
 pub(crate) fn invalid<T>() -> Result<T, i32> {
     Err(crate::EncoderError::InvalidRequest.to_code())
 }
+/// The refusal when the rendered prompt does not place each image once.
+const IMAGES_UNPLACED: &str = "each image must appear exactly once in the prompt";
 pub(crate) fn to_json(value: &Value) -> String {
     json_dumps(value, ", ", ": ")
 }
@@ -310,20 +313,28 @@ pub(crate) fn content_text(value: &Value) -> String {
         String::new()
     }
 }
+/// The refusal for an effort this model does not serve, worded as MAX's
+/// `_resolve_budget` words it so both serving paths answer alike.
+const INVALID_EFFORT: &str = "invalid value for 'reasoning_effort'; supported values are none, \
+     minimal, low, medium, high, xhigh, max and ultra, or an integer from 1 to 100";
 fn effort(kwargs: Option<&Map<String, Value>>) -> Result<u64, i32> {
-    match kwargs.and_then(|k| k.get("reasoning_effort")) {
-        None | Some(Value::Null) => Ok(75),
-        Some(Value::String(s)) => match s.as_str() {
-            "low" => Ok(50),
-            "high" | "xhigh" => Ok(75),
-            "max" => Ok(100),
+    let value = match kwargs.and_then(|k| k.get("reasoning_effort")) {
+        None | Some(Value::Null) => return Ok(75),
+        Some(value) => value,
+    };
+    let budget = match value {
+        Value::String(s) => match s.as_str() {
+            "minimal" | "low" => Some(50),
+            "medium" | "high" | "xhigh" => Some(75),
+            "max" | "ultra" => Some(100),
             // Resolved to chat mode before rendering, so the budget is unused.
-            "none" => Ok(75),
-            _ => invalid(),
+            "none" => Some(75),
+            _ => None,
         },
-        Some(Value::Number(n)) => n.as_u64().filter(|n| (1..=100).contains(n)).ok_or(5),
-        _ => invalid(),
-    }
+        Value::Number(n) => n.as_u64().filter(|n| (1..=100).contains(n)),
+        _ => None,
+    };
+    budget.ok_or_else(|| EncoderError::reject(INVALID_EFFORT))
 }
 /// Whether the request thinks, read from kwargs the reasoning resolution already ran over.
 ///
@@ -361,27 +372,58 @@ fn validate_effective(
         Ok(())
     }
 }
-fn qualified_name(function: &Map<String, Value>, namespace: Option<&Value>) -> Result<String, i32> {
-    let name = function.get("name").and_then(Value::as_str).ok_or(5)?;
+/// `field` names where the function sits in the request (`tools.function` or
+/// `tool_calls.function`), for the refusal message.
+fn qualified_name(
+    function: &Map<String, Value>,
+    namespace: Option<&Value>,
+    field: &str,
+) -> Result<String, i32> {
+    let name = function
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            EncoderError::reject(format!(
+                "invalid value for '{field}.name'; expected a string"
+            ))
+        })?;
     let namespace = namespace
         .filter(|v| !v.is_null())
         .or_else(|| function.get("namespace").filter(|v| !v.is_null()));
     let namespace = match namespace {
         Some(Value::String(s)) => Some(s.as_str()),
-        Some(Value::Object(o)) => Some(o.get("name").and_then(Value::as_str).ok_or(5)?),
+        Some(Value::Object(o)) => Some(o.get("name").and_then(Value::as_str).ok_or_else(|| {
+            EncoderError::reject(format!(
+                "invalid value for '{field}.namespace.name'; expected a string"
+            ))
+        })?),
         None => None,
-        _ => return invalid(),
+        _ => {
+            return Err(EncoderError::reject(format!(
+                "invalid value for '{field}.namespace'; expected a string or an object"
+            )));
+        }
     };
     let (namespace, name) = if let Some((prefix, bare)) = name.split_once("::") {
-        if namespace.is_some_and(|n| n != prefix) {
-            return invalid();
+        if let Some(namespace) = namespace.filter(|n| *n != prefix) {
+            return Err(EncoderError::reject(format!(
+                "invalid value for '{field}.namespace'; '{namespace}' conflicts with the \
+                 '{prefix}' namespace in the tool name"
+            )));
         }
         (Some(prefix), bare)
     } else {
         (namespace, name)
     };
-    if name.contains("::") || namespace.is_some_and(|n| n.contains("::")) {
-        return invalid();
+    if name.contains("::") {
+        return Err(EncoderError::reject(format!(
+            "invalid value for '{field}.name'; a tool name may contain at most one '::'"
+        )));
+    }
+    if namespace.is_some_and(|n| n.contains("::")) {
+        return Err(EncoderError::reject(format!(
+            "invalid value for '{field}.namespace'; a namespace must not contain '::'"
+        )));
     }
     Ok(namespace.map_or_else(|| name.to_owned(), |n| format!("{n}::{name}")))
 }
@@ -391,19 +433,29 @@ fn render_tools(tools: &[Value]) -> Result<Prompt, i32> {
         let mut function = tool
             .get("function")
             .and_then(Value::as_object)
-            .ok_or(5)?
+            .ok_or_else(|| {
+                EncoderError::reject("invalid value for 'tools.function'; expected an object")
+            })?
             .clone();
         if let Some(namespace) = tool.get("namespace").filter(|v| !v.is_null()) {
             function.insert("namespace".into(), namespace.clone());
         }
-        let name = qualified_name(&function, None)?;
+        let name = qualified_name(&function, None, "tools.function")?;
         function.insert("name".into(), Value::String(name));
         if let Some(Value::Object(namespace)) = function.shift_remove("namespace")
             && let Some(description) = namespace.get("description").filter(|v| python_truthy(v))
         {
-            let description = description.as_str().ok_or(5)?;
+            let description = description.as_str().ok_or_else(|| {
+                EncoderError::reject(
+                    "invalid value for 'tools.namespace.description'; expected a string",
+                )
+            })?;
             let previous = match function.get("description").filter(|v| python_truthy(v)) {
-                Some(value) => value.as_str().ok_or(5)?,
+                Some(value) => value.as_str().ok_or_else(|| {
+                    EncoderError::reject(
+                        "invalid value for 'tools.function.description'; expected a string",
+                    )
+                })?,
                 None => "",
             };
             function.insert(
@@ -438,10 +490,17 @@ fn render_calls(calls: &[Value]) -> Result<Prompt, i32> {
         if index > 0 {
             prompt.text("\n");
         }
-        let function = call.get("function").and_then(Value::as_object).ok_or(5)?;
+        let function = call
+            .get("function")
+            .and_then(Value::as_object)
+            .ok_or_else(|| {
+                EncoderError::reject("invalid value for 'tool_calls.function'; expected an object")
+            })?;
         let namespace = call.get("namespace").filter(|v| python_truthy(v));
-        let name = qualified_name(function, namespace)?;
-        let original = function.get("arguments").ok_or(5)?;
+        let name = qualified_name(function, namespace, "tool_calls.function")?;
+        let original = function
+            .get("arguments")
+            .ok_or_else(|| EncoderError::reject("tool_calls.function.arguments is required"))?;
         let mut arguments = original.clone();
         for _ in 0..2 {
             let Some(s) = arguments.as_str() else { break };
@@ -454,7 +513,16 @@ fn render_calls(calls: &[Value]) -> Result<Prompt, i32> {
             arguments = json!({"arguments":original});
         }
         push_dsml_tag(&mut prompt, "<", &format!(" invoke name=\"{name}\">\n"));
-        for (index, (key, value)) in arguments.as_object().ok_or(5)?.iter().enumerate() {
+        for (index, (key, value)) in arguments
+            .as_object()
+            .ok_or_else(|| {
+                EncoderError::reject(
+                    "invalid value for 'tool_calls.function.arguments'; expected an object",
+                )
+            })?
+            .iter()
+            .enumerate()
+        {
             let (is_string, body) = match value {
                 Value::String(s) => ("true", s.clone()),
                 _ => ("false", to_json(value)),
@@ -504,7 +572,10 @@ fn process_blocks<F: FnMut() -> String>(
                         .any(|k| object.get(*k).is_some_and(python_truthy))
                 };
                 if !valid {
-                    return invalid();
+                    return Err(EncoderError::reject(
+                        "invalid image content part; expected a nonempty 'image_url.url', \
+                         'source', 'url' or 'data'",
+                    ));
                 }
                 *block = json!({"type":"text","text":image_text()});
             }
@@ -539,7 +610,7 @@ fn process_images<F: FnMut() -> String>(
                     .iter()
                     .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
                     .map(|b| match b.get("text") {
-                        Some(v) => v.as_str().map(str::to_owned).ok_or(5),
+                        Some(v) => v.as_str().map(str::to_owned).ok_or_else(text_not_a_string),
                         None => Ok(String::new()),
                     })
                     .collect::<Result<Vec<_>, i32>>()?;
@@ -687,15 +758,21 @@ fn drop_history(messages: Vec<Message>) -> Vec<Message> {
         })
         .collect()
 }
+fn block_not_an_object() -> i32 {
+    EncoderError::reject("invalid value for 'content'; expected an array of content-part objects")
+}
+fn text_not_a_string() -> i32 {
+    EncoderError::reject("invalid value for 'content.text'; expected a string")
+}
 pub(crate) fn render_blocks(blocks: &[Value]) -> Result<String, i32> {
     let mut parts = Vec::new();
     for block in blocks {
-        let object = block.as_object().ok_or(5)?;
+        let object = block.as_object().ok_or_else(block_not_an_object)?;
         let kind = object.get("type").and_then(Value::as_str);
         match kind {
             Some("text") => parts.push(
                 match object.get("text") {
-                    Some(v) => v.as_str().ok_or(5)?,
+                    Some(v) => v.as_str().ok_or_else(text_not_a_string)?,
                     None => "",
                 }
                 .to_owned(),
@@ -716,11 +793,11 @@ pub(crate) fn render_blocks(blocks: &[Value]) -> Result<String, i32> {
 fn render_blocks_as_text(blocks: &[Value]) -> Result<String, i32> {
     let mut parts = Vec::new();
     for block in blocks {
-        let object = block.as_object().ok_or(5)?;
+        let object = block.as_object().ok_or_else(block_not_an_object)?;
         parts.push(
             if object.get("type").and_then(Value::as_str) == Some("text") {
                 match object.get("text") {
-                    Some(v) => v.as_str().ok_or(5)?,
+                    Some(v) => v.as_str().ok_or_else(text_not_a_string)?,
                     None => "",
                 }
                 .to_owned()
@@ -795,7 +872,11 @@ fn render_message(
                 prompt.control(EOS);
             }
         }
-        _ => return invalid(),
+        role => {
+            return Err(EncoderError::reject(format!(
+                "'{role}' is not a supported role"
+            )));
+        }
     }
     if index + 1 < messages.len() {
         if !matches!(
@@ -815,7 +896,12 @@ fn render_message(
             "domain" => "<｜domain｜>",
             "title" => "<｜title｜>",
             "read_url" => "<｜read_url｜>",
-            _ => return invalid(),
+            _ => {
+                return Err(EncoderError::reject(
+                    "invalid value for 'task'; supported values are action, query, authority, \
+                     domain, title and read_url",
+                ));
+            }
         };
         if task == "action" {
             prompt.control(ASSISTANT);
@@ -888,7 +974,9 @@ fn render(
         effort(kwargs)?
     };
     let context: Vec<Message> = match get("context").filter(|v| python_truthy(v)) {
-        Some(value) => serde_json::from_value(value.clone()).map_err(|_| 5)?,
+        Some(value) => serde_json::from_value(value.clone()).map_err(|_| {
+            EncoderError::reject("invalid value for 'context'; expected an array of messages")
+        })?,
         None => Vec::new(),
     };
     let context_original_len = context.len();
@@ -971,10 +1059,10 @@ fn place_images(prompt: Prompt, marker: &str, image_count: usize) -> Result<Rend
             let start = cursor + offset;
             let index_start = start + marker.len();
             let Some(index_len) = marked[index_start..].find(IMAGE_MARKER_END) else {
-                return invalid();
+                return Err(EncoderError::reject(IMAGES_UNPLACED));
             };
             let Ok(image_index) = marked[index_start..index_start + index_len].parse() else {
-                return invalid();
+                return Err(EncoderError::reject(IMAGES_UNPLACED));
             };
             rendered.text.push_str(&marked[cursor..start]);
             let offset = rendered.text.len();
@@ -995,7 +1083,7 @@ fn place_images(prompt: Prompt, marker: &str, image_count: usize) -> Result<Rend
         .collect();
     indices.sort_unstable();
     if !indices.into_iter().eq(0..image_count) {
-        return invalid();
+        return Err(EncoderError::reject(IMAGES_UNPLACED));
     }
     Ok(rendered)
 }
@@ -1051,7 +1139,7 @@ impl WholePromptFraming for DeepSeekV41Framing {
         validate_effective(len, tools, kwargs)
     }
     /// MAX's render resolves the effort on every request — its
-    /// `resolve_reasoning_effort` rejects `0`, `false` and `"medium"` even
+    /// `resolve_reasoning_effort` rejects `0`, `false` and `"brutal"` even
     /// for a conversation that renders nothing and with thinking off — so
     /// the wire path checks the raw effort unconditionally, before generic
     /// reasoning translation can consume it.
@@ -1249,10 +1337,16 @@ mod tests {
             let kwargs = case["kwargs"].as_object().unwrap();
             let agp = case["add_generation_prompt"].as_bool().unwrap();
             let mut encoder = DeepSeekV41::new();
+            crate::take_request_rejection();
             let result = encoder.encode_messages(&messages, tools, agp, Some(kwargs));
             if case.get("ref_error").is_some() {
                 refused += 1;
                 assert_eq!(result, Err(5), "refusal {name}");
+                // The reason is what the client's 400 reads.
+                assert!(
+                    crate::take_request_rejection().is_some(),
+                    "refusal {name} records no reason"
+                );
             } else {
                 let rendered = encoder
                     .render_prompt(&messages, tools, agp, Some(kwargs))
@@ -1278,7 +1372,7 @@ mod tests {
         assert_eq!(official, 5);
         // The reference's refusals of a typed image placeholder are the
         // deviations; every other refusal stands.
-        assert!(refused >= 29);
+        assert!(refused >= 28);
         assert_eq!(deviated, 5);
     }
     #[test]
@@ -1747,9 +1841,103 @@ mod tests {
         assert_eq!(ids(json!("xhigh")), ids(json!("high")));
         assert_eq!(ids(json!("high")), ids(json!(75)));
         assert_ne!(ids(json!("low")), ids(json!("high")));
+        // DeepSeek's API mapping for the efforts V4.1 has no level of its own.
+        assert_eq!(ids(json!("minimal")), ids(json!("low")));
+        assert_eq!(ids(json!("medium")), ids(json!("high")));
+        assert_eq!(ids(json!("ultra")), ids(json!("max")));
+        assert_ne!(ids(json!("max")), ids(json!("high")));
         assert!(ids(json!("none")).unwrap().ends_with(&[128804, 128822]));
-        for word in ["medium", "minimal", "None", "HIGH"] {
+        for word in ["brutal", "None", "HIGH"] {
             assert_eq!(ids(json!(word)), Err(5), "{word}");
+        }
+    }
+    /// Each refusal records a reason that names the field or value at fault.
+    #[test]
+    fn a_refusal_records_why() {
+        let tool = |function: Value| json!({"type": "function", "function": function});
+        let cases = [
+            (
+                json!([{"role": "user", "content": "Hi"}]),
+                Some(vec![json!({"type": "function"})]),
+                "invalid value for 'tools.function'; expected an object",
+            ),
+            (
+                json!([{"role": "user", "content": "Hi"}]),
+                Some(vec![tool(json!({"name": "a::b::c"}))]),
+                "invalid value for 'tools.function.name'; a tool name may contain at most one '::'",
+            ),
+            (
+                json!([{"role": "user", "content": "Hi"}]),
+                Some(vec![tool(
+                    json!({"name": "space::f", "namespace": "other"}),
+                )]),
+                "invalid value for 'tools.function.namespace'; 'other' conflicts with the 'space' \
+                 namespace in the tool name",
+            ),
+            (
+                json!([{"role": "narrator", "content": "Hi"}]),
+                None,
+                "'narrator' is not a supported role",
+            ),
+            (
+                json!([{"role": "user", "content": [{"type": "image_url", "image_url": {"url": ""}}]}]),
+                None,
+                "invalid image content part; expected a nonempty 'image_url.url', 'source', 'url' \
+                 or 'data'",
+            ),
+            (
+                json!([{"role": "user", "content": [{"type": "text", "text": 5}]}]),
+                None,
+                "invalid value for 'content.text'; expected a string",
+            ),
+            (
+                json!([{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "",
+                    "tool_calls": [{"type": "function"}]}]),
+                None,
+                "invalid value for 'tool_calls.function'; expected an object",
+            ),
+            (
+                json!([{"role": "user", "content": "Hi"}]),
+                None,
+                INVALID_EFFORT,
+            ),
+        ];
+        for (messages, tools, reason) in cases {
+            let messages: Vec<Message> = serde_json::from_value(messages).unwrap();
+            // Only the effort case reads the kwargs; every other case fails first.
+            let kwargs = kwargs_of(json!({"reasoning_effort": "brutal"}));
+            let kwargs = (reason == INVALID_EFFORT).then_some(&kwargs);
+            crate::take_request_rejection();
+            assert_eq!(
+                DeepSeekV41::new().encode_messages(&messages, tools.as_deref(), true, kwargs),
+                Err(5),
+                "{reason}"
+            );
+            assert_eq!(crate::take_request_rejection().as_deref(), Some(reason));
+        }
+    }
+    /// Every way an effort can be invalid gets the same message, which names the
+    /// field and the accepted values, through the wire path a client reaches.
+    #[test]
+    fn a_refused_effort_names_the_field_and_the_accepted_values() {
+        let mut encoder = DeepSeekV41::new();
+        let raw = user_wire("Hi");
+        for effort in [
+            json!("brutal"),
+            json!("HIGH"),
+            json!(0),
+            json!(101),
+            json!(50.0),
+            json!(true),
+        ] {
+            crate::take_request_rejection();
+            let kwargs = kwargs_of(json!({"reasoning_effort": effort}));
+            assert_eq!(encoder.encode_chat(&raw, None, true, Some(&kwargs)), Err(5));
+            assert_eq!(
+                crate::take_request_rejection().as_deref(),
+                Some(INVALID_EFFORT),
+                "{effort}"
+            );
         }
     }
     #[test]
@@ -1850,7 +2038,7 @@ mod tests {
         )))
         .unwrap();
         let rows = table["rows"].as_array().unwrap();
-        assert_eq!(rows.len(), 6 * 3 * 6 * 5);
+        assert_eq!(rows.len(), 6 * 3 * 11 * 5);
         let mut encoder = DeepSeekV41::new();
         let raw = user_wire("Hi");
         let messages = hi();
@@ -1907,13 +2095,13 @@ mod tests {
         assert!(prompt.contains("Reasoning Effort: 50"), "{prompt}");
         assert!(!prompt.contains("Reasoning Effort: 75"));
         for (kwargs, tools) in [
-            (json!({"reasoning_effort": "medium"}), Some(&tools[..])),
+            (json!({"reasoning_effort": "brutal"}), Some(&tools[..])),
             (
-                json!({"reasoning_effort": "medium", "thinking": false}),
+                json!({"reasoning_effort": "brutal", "thinking": false}),
                 Some(&tools[..]),
             ),
             (
-                json!({"reasoning_effort": "medium", "response_format": {"type": "object"}}),
+                json!({"reasoning_effort": "brutal", "response_format": {"type": "object"}}),
                 None,
             ),
             // Spellings MAX's resolver does not consume, so the reference sees
@@ -1944,7 +2132,7 @@ mod tests {
                 .render_prompt(&[], Some(&tools), true, Some(&kwargs))
                 .is_ok()
         );
-        let kwargs = kwargs_of(json!({"reasoning_effort": "medium"}));
+        let kwargs = kwargs_of(json!({"reasoning_effort": "brutal"}));
         assert_eq!(
             encoder
                 .render_prompt(&[], None, true, Some(&kwargs))
@@ -2169,7 +2357,7 @@ mod tests {
     #[test]
     fn wire_validates_the_raw_effort_even_for_an_empty_conversation() {
         let mut encoder = DeepSeekV41::new();
-        for effort in [json!(0), json!(false), json!("medium")] {
+        for effort in [json!(0), json!(false), json!("brutal")] {
             let kwargs = kwargs_of(json!({"reasoning_effort": effort}));
             assert_eq!(
                 encoder.encode_chat(&[], None, true, Some(&kwargs)),
@@ -2185,7 +2373,7 @@ mod tests {
             .to_vec();
         assert_eq!(ids, deepseek_v41().encode(BOS, None));
         // A request that does not think still refuses an unknown effort.
-        let kwargs = kwargs_of(json!({"thinking": false, "reasoning_effort": "medium"}));
+        let kwargs = kwargs_of(json!({"thinking": false, "reasoning_effort": "brutal"}));
         assert_eq!(
             encoder.encode_chat(&user_wire("Hi"), None, true, Some(&kwargs)),
             Err(5)

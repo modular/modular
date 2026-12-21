@@ -2186,13 +2186,13 @@ struct PagedKVCache[
         Self.dtype,
         Self.kv_params,
         Self.page_size,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         Self.blocks_engine,
         Self.cache_lengths_origin,
         Self.cache_lengths_engine,
         Self.lookup_table_origin,
         Self.lookup_table_engine,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         Self.scales_engine,
         scale_dtype_=Self.scale_dtype_,
         quantization_granularity_=Self.quantization_granularity,
@@ -2287,10 +2287,10 @@ struct PagedKVCache[
         # origins together, so this must rebuild the cache view field by field.
         var scales: OptionalReg[Self.UntrackedOriginType.scales_tt_type] = None
         if case .some(value) = self.scales:
-            scales = value.unsafe_origin_cast[MutUntrackedOrigin]()
+            scales = value.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
         return Self.UntrackedOriginType(
-            self.blocks.unsafe_origin_cast[MutUntrackedOrigin](),
+            self.blocks.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
             self.cache_lengths,
             self.lookup_table,
             self.max_seq_length,

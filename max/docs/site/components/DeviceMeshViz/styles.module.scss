@@ -5,28 +5,22 @@
   --viz-muted: var(--secondary-txt, var(--ifm-color-emphasis-700));
   --viz-device-zero: var(--color-mod-blue);
   --viz-device-one: var(--color-mod-nebula);
-  --viz-device-two: var(--color-mod-super-nebula);
-  --viz-device-three: var(--color-mod-light-blue);
+  --viz-device-two: var(--color-mod-supernova);
+  --viz-device-three: var(--color-mod-nebula-shade-22);
   --viz-selection-border: var(--color-mod-blue);
   --cell-accent: var(--viz-device-zero);
 
-  margin: 0 0 1rem;
+  margin: 0;
   color: var(--ifm-font-color-base);
   font-family: var(--inter, var(--ifm-font-family-base));
-}
-
-.instructions {
-  margin: 1rem 0 0;
-  color: var(--viz-muted);
-  font-size: 0.8125rem;
-  line-height: 1.4;
+  container-type: inline-size;
 }
 
 .scene {
   display: grid;
   grid-template-columns:
     minmax(180px, 0.85fr)
-    minmax(64px, 0.32fr)
+    minmax(96px, 0.4fr)
     minmax(340px, 1.45fr);
   gap: 16px;
   align-items: center;
@@ -78,7 +72,8 @@
   margin-bottom: 10px;
   font-family: var(--roboto, var(--ifm-font-family-monospace));
   font-size: 0.75rem;
-  white-space: nowrap;
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 
 .connectorLine {
@@ -91,10 +86,9 @@
 .connectorArrow {
   order: 3;
   align-self: flex-end;
-  margin-top: -11px;
-  font-size: 1.125rem;
-  line-height: 1;
-  background: var(--viz-surface);
+  width: 9px;
+  height: 12px;
+  margin-top: -6.5px;
 }
 
 .devices {
@@ -178,18 +172,6 @@ button.tensorCell {
 }
 
 
-.sceneHeading {
-  margin: 0 0 8px;
-  font-size: 0.8125rem;
-
-  code {
-    padding: 0;
-    color: var(--ifm-heading-color);
-    background: transparent;
-    border: 0;
-  }
-}
-
 .reshardScene {
   padding: 0.75rem 0 0;
 }
@@ -210,10 +192,17 @@ button.tensorCell {
 }
 
 .sideHeading {
-  margin: 0 0 8px;
+  margin: 0 0 2px;
   color: var(--ifm-heading-color);
   font-family: var(--roboto, var(--ifm-font-family-monospace));
   font-size: 0.8125rem;
+}
+
+.sidePlacement {
+  margin: 0 0 8px;
+  color: var(--viz-muted);
+  font-family: var(--roboto, var(--ifm-font-family-monospace));
+  font-size: 0.75rem;
 }
 
 .sideCue {
@@ -229,14 +218,17 @@ button.tensorCell {
 }
 
 .sideCueArrow {
+  flex: none;
+  width: 18px;
+  height: 12px;
   color: var(--color-mod-blue);
-  font-size: 1.125rem;
-  line-height: 1;
 }
 
 .mapping {
   overflow-wrap: anywhere;
   margin-top: 12px;
+  color: var(--viz-muted);
+  font-size: 0.8125rem;
 
   code {
     padding: 0;
@@ -259,7 +251,7 @@ button.tensorCell {
   border: 0;
 }
 
-@media (max-width: 760px) {
+@container (max-width: 760px) {
   .scene {
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;
@@ -271,7 +263,7 @@ button.tensorCell {
   }
 
   .connector {
-    width: 70px;
+    width: min(100%, 200px);
     margin: 0 auto;
   }
 
@@ -286,7 +278,7 @@ button.tensorCell {
 
   .connectorArrow {
     align-self: center;
-    margin-top: -9px;
+    margin-top: -10px;
     transform: rotate(90deg);
   }
 
@@ -312,7 +304,7 @@ button.tensorCell {
   }
 }
 
-@media (max-width: 560px) {
+@container (max-width: 560px) {
   .scene {
     gap: 8px;
   }

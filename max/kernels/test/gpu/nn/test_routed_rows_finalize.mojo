@@ -41,7 +41,7 @@ comptime SENTINEL = Float32(-12288.0)
 
 
 def _in[T: DType](b: DeviceBuffer[T]) -> In[T]:
-    return b.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin]()
+    return b.unsafe_ptr().unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
 
 
 def launch[
@@ -63,7 +63,7 @@ def launch[
             _in(offsets),
             _in(restore),
             _in(weight),
-            dst.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+            dst.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
             Int64(tokens),
             Int64(GROUPS - 1),
             EPS,

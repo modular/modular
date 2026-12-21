@@ -16,7 +16,6 @@ from dataclasses import dataclass
 from typing import ClassVar, Literal
 
 from max.graph.weights import WeightData
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines.architectures.llama3_modulev3.model_config import (
     Llama3DecoderConfig,
 )
@@ -42,8 +41,7 @@ class OlmoConfig(Llama3DecoderConfig):
         self,
         huggingface_config: AutoConfig,
         state_dict: dict[str, WeightData],
-        return_logits: ReturnLogits | ModelOutputConfig,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        outputs: ModelOutputConfig,
         norm_method: Literal["rms_norm", "layer_norm"] = "rms_norm",
         attention_bias: bool = False,
     ) -> None:
@@ -51,8 +49,7 @@ class OlmoConfig(Llama3DecoderConfig):
         super().finalize(
             huggingface_config=huggingface_config,
             state_dict=state_dict,
-            return_logits=return_logits,
-            return_hidden_states=return_hidden_states,
+            outputs=outputs,
             norm_method="layer_norm",
             attention_bias=attention_bias,
         )

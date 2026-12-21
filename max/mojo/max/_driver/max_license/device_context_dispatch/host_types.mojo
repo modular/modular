@@ -44,7 +44,6 @@ from max._driver.max_license.hal.event import EVENT_FLAG_CPU_VISIBLE
 from max._driver.max_license.hal.context import (
     _comptime_assert_known_static_target,
 )
-from max._driver.max_license.hal.execution_config import _config_dumps
 from .device_context import use_legacy_backend
 from max.gpu.host._legacy.device_context import (
     LegacyCompletionFlag,
@@ -448,7 +447,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -542,7 +541,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             DeviceContext[Self.target].MaxPlugin.FunctionWrapper,
             target=Self.target,
         ](self._impl._ctx)
-        gpu_f._dump[_config_dumps[ExecutionConfigType]()]()
+        gpu_f._dump()
         gpu_f._do_call_with_pack_checked(
             self._impl._stream[],
             execution_config,
@@ -599,7 +598,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -956,9 +955,11 @@ struct CompletionFlag(ImplicitlyCopyable):
         self._impl = Self._HAL(
             external_call[
                 "AsyncRT_CompletionFlag_mojoBox",
-                Pointer[ArcPointer[_CompletionFlagBox], MutUntrackedOrigin],
+                Pointer[
+                    ArcPointer[_CompletionFlagBox], MutUnsafeUntrackedOrigin
+                ],
             ](
-                OpaquePointer[MutUntrackedOrigin](
+                OpaquePointer[MutUnsafeUntrackedOrigin](
                     unsafe_from_address=unsafe_from_address
                 )
             )[]
@@ -1391,12 +1392,11 @@ struct DeviceContextArray[
         """
         self.device_contexts = {uninitialized = True}
         var ptr = self.device_contexts.unsafe_ptr()
-        comptime for i in range(__literal_size__):
-            ptr.unsafe_offset(i).unsafe_write_move_from(
-                Pointer(to=device_contexts[i])
-            )
-        # Do not destroy the elements when their backing storage goes away.
-        device_contexts^._annihilate()
+
+        def init_elt(idx: Int, var elt: DeviceContext[Self.target]) {ptr}:
+            ptr.unsafe_offset(idx).unsafe_write(elt^)
+
+        device_contexts^.consume_elements(init_elt)
 
     def __getitem_param__[index: Int](self) -> DeviceContext[Self.target]:
         """Returns the context at a compile-time index.

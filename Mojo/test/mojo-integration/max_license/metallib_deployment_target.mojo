@@ -36,7 +36,7 @@ def main():
     print(
         _compile_code[
             kernel,
-            emission_kind="object",
+            emission_kind=.object,
             target=get_gpu_target["metal:1"](),
         ]()
     )

@@ -123,23 +123,23 @@ def selective_scan_fwd_gpu[
     group_size: Int32,
     delta_softplus: Int8,
     output: TileTensor[
-        kernel_dtype, output_LT, MutUntrackedOrigin, Engine=Engine
+        kernel_dtype, output_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
-    x: TileTensor[kernel_dtype, x_LT, MutUntrackedOrigin, Engine=Engine],
+    x: TileTensor[kernel_dtype, x_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
     out_z: TileTensor[
-        kernel_dtype, out_z_LT, MutUntrackedOrigin, Engine=Engine
+        kernel_dtype, out_z_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
-    u: TileTensor[kernel_dtype, u_LT, MutUntrackedOrigin, Engine=Engine],
+    u: TileTensor[kernel_dtype, u_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
     delta: TileTensor[
-        kernel_dtype, delta_LT, MutUntrackedOrigin, Engine=Engine
+        kernel_dtype, delta_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
-    A: TileTensor[kernel_dtype, A_LT, MutUntrackedOrigin, Engine=Engine],
-    B: TileTensor[kernel_dtype, B_LT, MutUntrackedOrigin, Engine=Engine],
-    C: TileTensor[kernel_dtype, C_LT, MutUntrackedOrigin, Engine=Engine],
-    D: TileTensor[kernel_dtype, D_LT, MutUntrackedOrigin, Engine=Engine],
-    z: TileTensor[kernel_dtype, z_LT, MutUntrackedOrigin, Engine=Engine],
+    A: TileTensor[kernel_dtype, A_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
+    B: TileTensor[kernel_dtype, B_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
+    C: TileTensor[kernel_dtype, C_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
+    D: TileTensor[kernel_dtype, D_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
+    z: TileTensor[kernel_dtype, z_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
     delta_bias: TileTensor[
-        kernel_dtype, delta_bias_LT, MutUntrackedOrigin, Engine=Engine
+        kernel_dtype, delta_bias_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
 ):
     """GPU kernel for selective scan forward pass.
@@ -421,16 +421,16 @@ def selective_scan_fwd_gpu_minimal[
     group_size: Int32,
     delta_softplus: Int8,
     output: TileTensor[
-        kernel_dtype, output_LT, MutUntrackedOrigin, Engine=Engine
+        kernel_dtype, output_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
-    x: TileTensor[kernel_dtype, x_LT, MutUntrackedOrigin, Engine=Engine],
-    u: TileTensor[kernel_dtype, u_LT, MutUntrackedOrigin, Engine=Engine],
+    x: TileTensor[kernel_dtype, x_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
+    u: TileTensor[kernel_dtype, u_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
     delta: TileTensor[
-        kernel_dtype, delta_LT, MutUntrackedOrigin, Engine=Engine
+        kernel_dtype, delta_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
-    A: TileTensor[kernel_dtype, A_LT, MutUntrackedOrigin, Engine=Engine],
-    B: TileTensor[kernel_dtype, B_LT, MutUntrackedOrigin, Engine=Engine],
-    C: TileTensor[kernel_dtype, C_LT, MutUntrackedOrigin, Engine=Engine],
+    A: TileTensor[kernel_dtype, A_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
+    B: TileTensor[kernel_dtype, B_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
+    C: TileTensor[kernel_dtype, C_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
 ):
     """Minimal GPU kernel for selective scan forward - no D, z, or delta_bias.
 
@@ -592,23 +592,25 @@ def selective_scan_update_gpu[
     group_size: Int32,
     delta_softplus: Int8,
     state_out: TileTensor[
-        kernel_dtype, state_out_LT, MutUntrackedOrigin, Engine=Engine
+        kernel_dtype, state_out_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     output: TileTensor[
-        kernel_dtype, output_LT, MutUntrackedOrigin, Engine=Engine
+        kernel_dtype, output_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     state_in: TileTensor[
-        kernel_dtype, state_in_LT, MutUntrackedOrigin, Engine=Engine
+        kernel_dtype, state_in_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
-    x: TileTensor[kernel_dtype, x_LT, MutUntrackedOrigin, Engine=Engine],
-    dt: TileTensor[kernel_dtype, dt_LT, MutUntrackedOrigin, Engine=Engine],
-    A: TileTensor[kernel_dtype, A_LT, MutUntrackedOrigin, Engine=Engine],
-    B: TileTensor[kernel_dtype, B_LT, MutUntrackedOrigin, Engine=Engine],
-    C: TileTensor[kernel_dtype, C_LT, MutUntrackedOrigin, Engine=Engine],
-    D: TileTensor[kernel_dtype, D_LT, MutUntrackedOrigin, Engine=Engine],
-    z: TileTensor[kernel_dtype, z_LT, MutUntrackedOrigin, Engine=Engine],
+    x: TileTensor[kernel_dtype, x_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
+    dt: TileTensor[
+        kernel_dtype, dt_LT, MutUnsafeUntrackedOrigin, Engine=Engine
+    ],
+    A: TileTensor[kernel_dtype, A_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
+    B: TileTensor[kernel_dtype, B_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
+    C: TileTensor[kernel_dtype, C_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
+    D: TileTensor[kernel_dtype, D_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
+    z: TileTensor[kernel_dtype, z_LT, MutUnsafeUntrackedOrigin, Engine=Engine],
     dt_bias: TileTensor[
-        kernel_dtype, dt_bias_LT, MutUntrackedOrigin, Engine=Engine
+        kernel_dtype, dt_bias_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
 ):
     """GPU kernel for selective scan update (single step).

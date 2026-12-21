@@ -184,7 +184,7 @@ def _hash_find[
 
 @inline(.always)
 def _paged_row(
-    table_row: ImmPointer[UInt32, ImmUntrackedOrigin],
+    table_row: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     slot: Int,
     page_size: Int,
 ) -> Int32:
@@ -209,13 +209,13 @@ def _hisparse_resolve_kernel[
     max_misses: Int,
     hash_capacity: Int,
 ](
-    physical: MutPointer[Int32, MutUntrackedOrigin],
-    logical: ImmPointer[Int32, ImmUntrackedOrigin],
-    row_offsets: ImmPointer[UInt32, ImmUntrackedOrigin],
-    lookup_table: ImmPointer[UInt32, ImmUntrackedOrigin],
-    host_table: ImmPointer[Int32, ImmUntrackedOrigin],
-    hot_table: ImmPointer[UInt32, ImmUntrackedOrigin],
-    cache: MutPointer[UInt8, MutUntrackedOrigin],
+    physical: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    logical: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
+    row_offsets: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    lookup_table: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    host_table: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
+    hot_table: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    cache: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
     page_stride_bytes_arg: Int64,
     lut_cols_arg: Int32,
     top_k_arg: Int32,
@@ -443,9 +443,9 @@ def _hisparse_gather_kernel[
     max_misses: Int,
     hash_capacity: Int,
 ](
-    cache: MutPointer[UInt8, MutUntrackedOrigin],
-    host: ImmPointer[UInt8, ImmUntrackedOrigin],
-    hot_table: ImmPointer[UInt32, ImmUntrackedOrigin],
+    cache: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+    host: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+    hot_table: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     page_stride_bytes_arg: Int64,
     host_page_bytes_arg: Int64,
     layer_offset_bytes_arg: Int64,
@@ -609,13 +609,13 @@ def hisparse_resolve[
         page_size, hot_pages, num_groups, max_misses, hash_capacity
     ]
     ctx.enqueue_function[kernel](
-        physical.unsafe_origin_cast[MutUntrackedOrigin](),
-        logical.unsafe_origin_cast[ImmUntrackedOrigin](),
-        row_offsets.unsafe_origin_cast[ImmUntrackedOrigin](),
-        lookup_table.unsafe_origin_cast[ImmUntrackedOrigin](),
-        host_table.unsafe_origin_cast[ImmUntrackedOrigin](),
-        hot_table.unsafe_origin_cast[ImmUntrackedOrigin](),
-        cache.unsafe_origin_cast[MutUntrackedOrigin](),
+        physical.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        logical.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        row_offsets.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        lookup_table.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        host_table.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        hot_table.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        cache.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         Int64(page_stride_bytes),
         Int32(lut_cols),
         Int32(top_k),
@@ -683,9 +683,9 @@ def hisparse_gather_group[
         page_size, hot_pages, num_groups, max_misses, hash_capacity
     ]
     ctx.enqueue_function[kernel](
-        cache.unsafe_origin_cast[MutUntrackedOrigin](),
-        host.unsafe_origin_cast[ImmUntrackedOrigin](),
-        hot_table.unsafe_origin_cast[ImmUntrackedOrigin](),
+        cache.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        host.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        hot_table.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         Int64(page_stride_bytes),
         Int64(host_page_bytes),
         Int64(first_layer_offset_bytes),

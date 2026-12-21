@@ -473,7 +473,17 @@ fn an_import_copies_the_peer_prefix_and_leaves_the_transfers_pages_alone() {
         .plan_import(RequestId(3), b"handle", &wide, &[])
         .expect("plan");
     let reused = kv
-        .start_import(RequestId(3), &t, &[], imported as u32, 0, true, &[], &[])
+        .start_import(
+            RequestId(3),
+            &t,
+            &[],
+            imported as u32,
+            0,
+            true,
+            &[],
+            &[],
+            None,
+        )
         .expect("start");
     assert_eq!(reused, 80, "the five pages replica 1 holds");
     let _ = kv.build_step_for(

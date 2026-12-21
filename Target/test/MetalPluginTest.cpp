@@ -491,11 +491,23 @@ TEST_F(DriverPluginTest, OptionalGroups) {
   EXPECT_FALSE(tensor_map_group.present());
   EXPECT_TRUE(current_context_group.present());
   EXPECT_FALSE(host_func_group.present());
+  EXPECT_FALSE(queue_priority_group.present());
   EXPECT_TRUE(completion_flag_group.present());
   EXPECT_TRUE(completion_flag_reset_group.present());
   EXPECT_FALSE(completion_flag_address_group.present());
   EXPECT_TRUE(device_print_group.present());
   EXPECT_FALSE(vmm_group.present());
+  EXPECT_FALSE(allocation_range_group.present());
+  EXPECT_FALSE(dmabuf_export_group.present());
+  EXPECT_TRUE(host_register_group.present());
+}
+
+TEST_F(DriverPluginDeviceTest, ReportsNoHostRegisterFlags) {
+  for (M_driver_device_t device : devices) {
+    uint32_t flags = ~0u;
+    ASSERT_SUCCESS(memory_host_register_flags(device, &flags));
+    EXPECT_EQ(flags, uint32_t{M_DRIVER_HOST_REGISTER_FLAG_NONE});
+  }
 }
 
 // Requesting more dynamic threadgroup (shared) memory than the device supports
@@ -1343,6 +1355,25 @@ TEST_F(DriverPluginQueueTest, AsyncAllocNullArgs) {
   EXPECT_EQ(M_DRIVER_STATUS_BAD_QUEUE, memory_alloc_async(nullptr, 8, &unused));
 }
 
+// A buffer belongs to the context that allocated it. A free through another
+// context fails and leaves the buffer to its owner.
+TEST_F(DriverPluginQueueTest, FreeOnOtherContextFails) {
+  M_driver_context_t other = nullptr;
+  ASSERT_SUCCESS(context_create(devices[0], &other));
+  auto destroyOther = llvm::scope_exit([&] { context_destroy(other); });
+  M_driver_queue_t otherQueue = nullptr;
+  ASSERT_SUCCESS(queue_create(other, &otherQueue));
+  auto destroyOtherQueue =
+      llvm::scope_exit([&] { queue_destroy(other, otherQueue); });
+
+  M_driver_memory_t memory = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], 256, &memory));
+  EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY, memory_free_sync(other, memory));
+  EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY, memory_free_async(otherQueue, memory));
+  ASSERT_SUCCESS(memory_free_async(queues[0], memory));
+  ASSERT_SUCCESS(queue_synchronize(queues[0]));
+}
+
 // free_async is queue-ordered: it returns while a launch that reads the buffer
 // is still running, and that launch still completes.
 TEST_F(DriverMetalPluginEventTest, FreeAsyncWaitsForPriorWork) {
@@ -1368,6 +1399,43 @@ TEST_F(DriverMetalPluginEventTest, FreeAsyncWaitsForPriorWork) {
     ASSERT_SUCCESS(queue_synchronize(queue));
     EXPECT_EQ(outHost[0], 5u);
     EXPECT_EQ(outHost[kLength - 1], 5u);
+  }
+}
+
+// A queue signal behind a long kernel lands only after the kernel's stores,
+// and once the host loads the value it sees every store without a sync.
+TEST_F(DriverMetalPluginEventTest, QueueSignalPublishesKernelWrites) {
+  for (size_t i = 0; i < contexts.size(); i++) {
+    M_driver_context_t context = contexts[i];
+    M_driver_queue_t queue = queues[i];
+
+    M_driver_memory_t out, iters;
+    volatile uint32_t *outHost, *itersHost;
+    allocWords(context, &out, &outHost);
+    allocWords(context, &iters, &itersHost);
+    fillIters(itersHost, kLongIters);
+
+    M_driver_flag_t timeline = nullptr;
+    ASSERT_SUCCESS(flag_create(context, &timeline));
+    auto destroyFlag = llvm::scope_exit([&] {
+      EXPECT_SUCCESS(queue_synchronize(queue));
+      EXPECT_SUCCESS(flag_destroy(context, timeline));
+    });
+
+    launchStore(queue, functions[i], out, iters, /*marker=*/7);
+    ASSERT_SUCCESS(queue_signal_flag(queue, timeline, 1));
+
+    uint64_t value = 1;
+    ASSERT_SUCCESS(flag_load(timeline, &value));
+    EXPECT_EQ(value, 0u) << "the signal landed while the kernel ran";
+
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    do {
+      ASSERT_SUCCESS(flag_load(timeline, &value));
+    } while (value < 1 && std::chrono::steady_clock::now() < deadline);
+    ASSERT_EQ(value, 1u) << "the signal did not land";
+    for (uint32_t lane = 0; lane < kLength; ++lane)
+      ASSERT_EQ(outHost[lane], 7u) << "lane " << lane;
   }
 }
 
@@ -1527,6 +1595,32 @@ TEST_F(DriverMetalPluginFlagTest, FlagSignalLowerRejected) {
   EXPECT_EQ(value, 5u);
   EXPECT_SUCCESS(signal(flag, 5));
   EXPECT_SUCCESS(destroyFlag(contexts[0], flag));
+}
+
+// An `MTLSharedEvent` cannot decrease, so a queue signal below the value the
+// flag already holds is rejected when it is enqueued.
+TEST_F(DriverMetalPluginFlagTest, QueueSignalLowerRejected) {
+  M_driver_flag_t flag = nullptr;
+  ASSERT_SUCCESS(create(contexts[0], &flag));
+  ASSERT_SUCCESS(queue_signal_flag(queues[0], flag, 5));
+  ASSERT_SUCCESS(queue_synchronize(queues[0]));
+  EXPECT_EQ(queue_signal_flag(queues[0], flag, 4), M_DRIVER_STATUS_INVALID_ARG);
+  uint64_t value = 0;
+  ASSERT_SUCCESS(load(flag, &value));
+  EXPECT_EQ(value, 5u);
+  EXPECT_SUCCESS(destroyFlag(contexts[0], flag));
+}
+
+// The command buffer holds its own reference to the event, so a flag can go
+// before a queue signal of it runs.
+TEST_F(DriverMetalPluginFlagTest, FlagDestroyWithQueuedSignal) {
+  for (int i = 0; i < 100; ++i) {
+    M_driver_flag_t flag = nullptr;
+    ASSERT_SUCCESS(create(contexts[0], &flag));
+    ASSERT_SUCCESS(queue_signal_flag(queues[0], flag, 1));
+    ASSERT_SUCCESS(destroyFlag(contexts[0], flag));
+  }
+  ASSERT_SUCCESS(queue_synchronize(queues[0]));
 }
 
 // The queue holds its own reference to the event, so a flag can go before the

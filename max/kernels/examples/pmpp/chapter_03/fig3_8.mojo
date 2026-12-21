@@ -23,8 +23,8 @@ from std.itertools import product
 
 
 def blur_kernel(
-    input: MutPointer[UInt8, MutUntrackedOrigin],
-    output: MutPointer[UInt8, MutUntrackedOrigin],
+    input: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+    output: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
     m_dev: Int32,
     n_dev: Int32,
 ):

@@ -69,6 +69,9 @@ from linalg.matmul.gpu.sm100.block_scaled_matmul import (
     _blackwell_block_scaled_matmul_impl,
 )
 from linalg.matmul.gpu.sm100.config import BlockScaledMatmulConfig
+from linalg.matmul.gpu.sm100_structured.structured_kernels.tile_scheduler_splitk import (
+    SPLITK_COUNTER_SLOTS,
+)
 from linalg.utils import _as_compute_fn, no_compute_fn, no_epilogue_fn
 
 
@@ -611,6 +614,190 @@ def test_prefill_compute_precision[
                     )
 
 
+def test_splitk_matches_single_k[
+    NType: CoordLike, KType: CoordLike, //, num_split_k: Int
+](ctx: DeviceContext, m: Int, n: NType, k: KType) raises:
+    """Runs the swap-AB 256 x 64 tile with `num_split_k` K splits and with one,
+    on the same operands, and requires the outputs to agree to one bfloat16
+    rounding: the splits sum their fp32 partials in a different order."""
+    comptime scales_type = MXFP8_SF_DTYPE
+    comptime SF_VECTOR_SIZE = MXFP8_SF_VECTOR_SIZE
+    var N = Int(n)
+    var K = Int(k)
+    print(t"split-K={num_split_k} vs 1: M={m} N={N} K={K}")
+
+    var a_shape = row_major(m, Idx[KType.static_value])
+    var b_shape = row_major(Idx[NType.static_value], Idx[KType.static_value])
+    var c_shape = row_major(m, Idx[NType.static_value])
+    var a_scales_shape = row_major(
+        ceildiv(m, SF_MN_GROUP_SIZE),
+        Idx[ceildiv(KType.static_value, SF_VECTOR_SIZE * SF_ATOM_K)],
+        Idx[SF_ATOM_M[0]],
+        Idx[SF_ATOM_M[1]],
+        Idx[SF_ATOM_K],
+    )
+    var b_scales_shape = row_major(
+        Idx[ceildiv(NType.static_value, SF_MN_GROUP_SIZE)],
+        Idx[ceildiv(KType.static_value, SF_VECTOR_SIZE * SF_ATOM_K)],
+        Idx[SF_ATOM_M[0]],
+        Idx[SF_ATOM_M[1]],
+        Idx[SF_ATOM_K],
+    )
+    var a_host = ctx.enqueue_create_host_buffer[.float8_e4m3fn](m * K)
+    var b_host = ctx.enqueue_create_host_buffer[.float8_e4m3fn](N * K)
+    var a_scales_host = ctx.enqueue_create_host_buffer[scales_type](
+        a_scales_shape.product()
+    )
+    var b_scales_host = ctx.enqueue_create_host_buffer[scales_type](
+        b_scales_shape.product()
+    )
+    rand(a_host.unsafe_ptr(), m * K)
+    rand(b_host.unsafe_ptr(), N * K)
+    var a_scales_tt = TileTensor(a_scales_host, a_scales_shape)
+    var b_scales_tt = TileTensor(b_scales_host, b_scales_shape)
+    # Every K block of every row gets its own scale, so a split that read the
+    # scales of the wrong K range would show.
+    for idx0 in range(align_up(m, SF_MN_GROUP_SIZE)):
+        for idx1 in range(
+            0, align_up(K, SF_VECTOR_SIZE * SF_ATOM_K), SF_VECTOR_SIZE
+        ):
+            var value = Scalar[scales_type](0.0)
+            if idx0 < m and idx1 < K:
+                value = (
+                    (1 << random_ui64(0, 3))
+                    .cast[.float32]()
+                    .cast[scales_type]()
+                )
+            set_scale_factor[SF_VECTOR_SIZE=SF_VECTOR_SIZE](
+                a_scales_tt, idx0, idx1, value
+            )
+    for idx0 in range(align_up(N, SF_MN_GROUP_SIZE)):
+        for idx1 in range(
+            0, align_up(K, SF_VECTOR_SIZE * SF_ATOM_K), SF_VECTOR_SIZE
+        ):
+            var value = Scalar[scales_type](0.0)
+            if idx0 < N and idx1 < K:
+                value = (
+                    (1 << random_ui64(0, 3))
+                    .cast[.float32]()
+                    .cast[scales_type]()
+                )
+            set_scale_factor[SF_VECTOR_SIZE=SF_VECTOR_SIZE](
+                b_scales_tt, idx0, idx1, value
+            )
+
+    var a_device = ctx.enqueue_create_buffer[.float8_e4m3fn](m * K)
+    var b_device = ctx.enqueue_create_buffer[.float8_e4m3fn](N * K)
+    var a_scales_device = ctx.enqueue_create_buffer[scales_type](
+        a_scales_shape.product()
+    )
+    var b_scales_device = ctx.enqueue_create_buffer[scales_type](
+        b_scales_shape.product()
+    )
+    var c_split_device = ctx.enqueue_create_buffer[.bfloat16](m * N)
+    var c_single_device = ctx.enqueue_create_buffer[.bfloat16](m * N)
+    ctx.enqueue_copy(a_device, a_host)
+    ctx.enqueue_copy(b_device, b_host)
+    ctx.enqueue_copy(a_scales_device, a_scales_host)
+    ctx.enqueue_copy(b_scales_device, b_scales_host)
+    var a = TileTensor(a_device, a_shape)
+    var b = TileTensor(b_device, b_shape)
+    var a_scales = TileTensor(a_scales_device, a_scales_shape)
+    var b_scales = TileTensor(b_scales_device, b_scales_shape)
+    var c_split = TileTensor(c_split_device, c_shape)
+    var c_single = TileTensor(c_single_device, c_shape)
+
+    comptime config_split = BlockScaledMatmulConfig[
+        .float8_e4m3fn,
+        .float8_e4m3fn,
+        .bfloat16,
+        scales_type,
+        scales_type,
+        True,
+    ](
+        scaling_kind=UMMAKind.KIND_MXF8F6F4,
+        mma_shape=(256, 64, 32),
+        cta_group=2,
+        cluster_shape=(2, 1, 1),
+        AB_swapped=True,
+        num_accum_pipeline_stages=2,
+        num_clc_pipeline_stages=0,
+        num_split_k=num_split_k,
+    )
+    comptime config_single = BlockScaledMatmulConfig[
+        .float8_e4m3fn,
+        .float8_e4m3fn,
+        .bfloat16,
+        scales_type,
+        scales_type,
+        True,
+    ](
+        scaling_kind=UMMAKind.KIND_MXF8F6F4,
+        mma_shape=(256, 64, 32),
+        cta_group=2,
+        cluster_shape=(2, 1, 1),
+        AB_swapped=True,
+        num_accum_pipeline_stages=2,
+        num_clc_pipeline_stages=0,
+    )
+    # Three launches of the split kernel in a row check that the counters
+    # come back to a state the next launch can use.
+    for _ in range(3):
+        _block_scaled_matmul_with_epilogue[
+            SF_VECTOR_SIZE=SF_VECTOR_SIZE,
+            transpose_b=True,
+            config=config_split,
+        ](
+            c_split,
+            a,
+            b,
+            a_scales,
+            b_scales,
+            Float32(1.0),
+            no_epilogue_fn,
+            no_compute_fn,
+            ctx,
+        )
+    _block_scaled_matmul_with_epilogue[
+        SF_VECTOR_SIZE=SF_VECTOR_SIZE,
+        transpose_b=True,
+        config=config_single,
+    ](
+        c_single,
+        a,
+        b,
+        a_scales,
+        b_scales,
+        Float32(1.0),
+        no_epilogue_fn,
+        no_compute_fn,
+        ctx,
+    )
+    var host_split = ctx.enqueue_create_host_buffer[.bfloat16](m * N)
+    var host_single = ctx.enqueue_create_host_buffer[.bfloat16](m * N)
+    ctx.enqueue_copy(host_split, c_split_device)
+    ctx.enqueue_copy(host_single, c_single_device)
+    ctx.synchronize()
+    var nonzero = 0
+    var differing = 0
+    for i in range(m * N):
+        var x = host_split[i].cast[.float32]()
+        var y = host_single[i].cast[.float32]()
+        if x != y:
+            differing += 1
+        if y != 0:
+            nonzero += 1
+    assert_true(nonzero > 0)
+    assert_almost_equal(
+        host_split.unsafe_ptr(),
+        host_single.unsafe_ptr(),
+        m * N,
+        atol=0.0,
+        rtol=1.0 / 128.0,
+    )
+    print("  -> PASSED, differing elements:", differing, "of", m * N)
+
+
 def test_tuned_decode_shape[N: Int, K: Int](ctx: DeviceContext) raises:
     # M inside and at the edges of the shape's tuning-table rows, plus one
     # past the last row. PDL on turns on the rows' weight prefetch.
@@ -635,6 +822,24 @@ def main() raises:
         test_tuned_decode_shape[5120, 2304](ctx)
         test_tuned_decode_shape[5120, 8192](ctx)
         test_tuned_decode_shape[32768, 1280](ctx)
+        test_tuned_decode_shape[7168, 24576](ctx)
+
+        # K splits against one: the decode o_proj row, at both ends of its M
+        # range and at a ragged one, plus a K that does not split evenly into
+        # whole K groups.
+        for m in range(17, 65):
+            test_splitk_matches_single_k[2](ctx, m, Idx[1024], Idx[6144])
+        for m in [17, 33, 42, 64]:
+            test_splitk_matches_single_k[2](ctx, m, Idx[7168], Idx[24576])
+        test_splitk_matches_single_k[2](ctx, 42, Idx[2048], Idx[3200])
+
+        # Each context takes one of the device's split-K counter slots, so the
+        # last of these runs on per-call partials and counters.
+        for _ in range(SPLITK_COUNTER_SLOTS):
+            with DeviceContext() as extra_ctx:
+                test_splitk_matches_single_k[2](
+                    extra_ctx, 42, Idx[1024], Idx[6144]
+                )
 
         # Heuristic-covered shape (M <= 8192): exercises the Mojo block-scaled
         # kernel path and guards against a regression there.

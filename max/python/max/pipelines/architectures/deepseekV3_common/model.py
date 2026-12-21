@@ -26,7 +26,7 @@ from max.engine import InferenceSession
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import KVCacheParams
 from max.nn.legacy.layer import Module
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import ReturnHiddenStates, ReturnLogits, legacy_modes
 from max.pipelines.lib import (
     AlwaysSignalBuffersMixin,
     GraphRole,
@@ -113,13 +113,16 @@ class DeepseekV3Model(AlwaysSignalBuffersMixin, DeepseekV2Model):
         state_dict = parse_state_dict_from_weights(
             pipeline_config, context.weights, context.adapter
         )
+        return_logits, return_hidden_states = legacy_modes(
+            context.logit_row_kind, context.taps
+        )
         config = cls.finalized_config(
             pipeline_config,
             state_dict,
             max_seq_len=context.max_seq_len,
             max_batch_total_tokens=context.max_batch_total_tokens,
-            return_logits=context.return_logits,
-            return_hidden_states=context.return_hidden_states,
+            return_logits=return_logits,
+            return_hidden_states=return_hidden_states,
         )
         if context.kv_params is not None:
             assert isinstance(context.kv_params, KVCacheParams)
@@ -136,13 +139,16 @@ class DeepseekV3Model(AlwaysSignalBuffersMixin, DeepseekV2Model):
     @override
     def _create_model_config(self, state_dict: dict[str, Any]) -> Any:
         """Create model configuration from huggingface config."""
+        return_logits, return_hidden_states = legacy_modes(
+            self.logit_row_kind, self.taps
+        )
         return self.finalized_config(
             self.pipeline_config,
             state_dict,
             max_seq_len=self.max_seq_len,
             max_batch_total_tokens=self.planned_max_batch_total_tokens,
-            return_logits=self.return_logits,
-            return_hidden_states=self.return_hidden_states,
+            return_logits=return_logits,
+            return_hidden_states=return_hidden_states,
         )
 
     @classmethod
@@ -367,17 +373,16 @@ class DeepseekV3Model(AlwaysSignalBuffersMixin, DeepseekV2Model):
             return ModelOutputs(
                 next_token_logits=model_outputs[0],
                 logits=model_outputs[1],
-                logit_offsets=model_outputs[2],
-                hidden_states=model_outputs[3],
+                hidden_states=(model_outputs[3],),
             )
         elif num_outputs == 3:
             assert isinstance(model_outputs[0], Buffer)
             assert isinstance(model_outputs[1], Buffer)
             assert isinstance(model_outputs[2], Buffer)
+            # The host row builder supplies the rows, so the graph's offsets output is ignored.
             return ModelOutputs(
                 next_token_logits=model_outputs[0],
                 logits=model_outputs[1],
-                logit_offsets=model_outputs[2],
             )
         elif num_outputs == 2:
             assert isinstance(model_outputs[0], Buffer)
@@ -385,7 +390,7 @@ class DeepseekV3Model(AlwaysSignalBuffersMixin, DeepseekV2Model):
             return ModelOutputs(
                 next_token_logits=model_outputs[0],
                 logits=model_outputs[0],
-                hidden_states=model_outputs[1],
+                hidden_states=(model_outputs[1],),
             )
         else:
             assert isinstance(model_outputs[0], Buffer)

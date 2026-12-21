@@ -214,28 +214,31 @@ impl Engine {
             .collect()
     }
 
-    /// The joint hit, in pages, an admission of a `len`-token request would
-    /// have over the pages held here, `peer`'s and the tier's `presence`: the
-    /// depth up to which a peer's pages are copied. `path` holds the chain
-    /// entries already resolved, one per page a hit may cover.
+    /// The joint hit, in pages, an admission (a disaggregated import's, with
+    /// `import`) of a `len`-token request would have over the pages held
+    /// here, `peer`'s and the tier's `presence`: the depth up to which a
+    /// peer's pages are copied. `path` holds the chain entries already
+    /// resolved, one per page a hit may cover.
     fn hit_pages_on(
         &self,
         path: &[Option<NodeIdx>],
         len: u32,
         presence: Option<&TierPresence>,
         peer: &PeerPresence,
+        import: bool,
     ) -> u32 {
         let cap = u32::try_from(path.len()).unwrap_or(u32::MAX);
-        super::hit::joint_hit(&self.rules, cap, len, &|l, p| {
+        super::hit::joint_hit(self.hit_rules(import), cap, len, &|l, p| {
             self.present(path, presence, Some(peer), l, p)
         })
     }
 
-    /// The peer pages an admission of a `len`-token request over the pages
-    /// here, `peer`'s and the tier's `presence` copies in: per leaf, the pages
-    /// its rule reads at the joint hit (every page of a full leaf, the last
-    /// window of a window leaf, the part below the hit of a replayed window's
-    /// prompt-end window, the rung of a recurrent leaf), and at the depth a
+    /// The peer pages an admission (a disaggregated import's, with `import`)
+    /// of a `len`-token request over the pages here, `peer`'s and the tier's
+    /// `presence` copies in: per leaf, the pages its rule reads at the joint
+    /// hit (every page of a full leaf, the last window of a window leaf, the
+    /// part below the hit of a replayed window's prompt-end window, the rung
+    /// of a recurrent leaf, which an import never copies), and at the depth a
     /// peer alone reaches. `keys` are the chained page keys, at most the pages
     /// a hit may cover.
     #[must_use]
@@ -245,8 +248,9 @@ impl Engine {
         len: u32,
         presence: Option<&TierPresence>,
         peer: &PeerPresence,
+        import: bool,
     ) -> Vec<(LeafId, PeerPage)> {
-        self.peer_pages_copied_on(&self.chain.path(keys), len, presence, peer)
+        self.peer_pages_copied_on(&self.chain.path(keys), len, presence, peer, import)
     }
 
     /// [`Engine::peer_pages_copied`] of the chain entries `path` already
@@ -258,14 +262,19 @@ impl Engine {
         len: u32,
         presence: Option<&TierPresence>,
         peer: &PeerPresence,
+        import: bool,
     ) -> Vec<(LeafId, PeerPage)> {
-        let t_pages = self.hit_pages_on(path, len, presence, peer);
+        let t_pages = self.hit_pages_on(path, len, presence, peer, import);
         let p_pages = match presence {
-            Some(_) => self.hit_pages_on(path, len, None, peer),
+            Some(_) => self.hit_pages_on(path, len, None, peer, import),
             None => t_pages,
         };
         let mut out = Vec::new();
-        for r in self.rules.iter().filter(|r| r.kind != RuleKind::Always) {
+        for r in self
+            .hit_rules(import)
+            .iter()
+            .filter(|r| r.kind != RuleKind::Always)
+        {
             let (nt, np) = (
                 super::hit::needed_range(r.kind, t_pages, len),
                 super::hit::needed_range(r.kind, p_pages, len),

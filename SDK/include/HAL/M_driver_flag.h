@@ -21,37 +21,45 @@ extern "C" {
 #endif
 
 /**
- * A completion flag is a 64-bit counter the host writes and a queue waits on.
- * CUDA and HIP back it with a pinned host slot the device polls, Metal with an
- * `MTLSharedEvent`.
+ * A completion flag is a 64-bit counter that the host or a queue writes and a
+ * queue or the host reads. CUDA and HIP back it with a pinned host slot the
+ * device polls, Metal with an `MTLSharedEvent`.
  *
  * The extension is optional. A plugin exports every symbol of a capability
  * group or none of them; a caller treats a missing group as absent, and the
  * plugin still loads:
  *
  * - CompletionFlagV1: `M_driver_flag_create`, `M_driver_flag_destroy`,
- *   `M_driver_flag_signal`, `M_driver_flag_load`, `M_driver_flag_conditions`
- *   and `M_driver_queue_wait_flag`.
+ *   `M_driver_flag_signal`, `M_driver_flag_load`, `M_driver_flag_conditions`,
+ *   `M_driver_queue_wait_flag` and `M_driver_queue_signal_flag`.
  * - CompletionFlagResetV1: `M_driver_flag_reset`. Requires CompletionFlagV1.
  * - CompletionFlagAddressV1: `M_driver_flag_device_address`. Requires
  *   CompletionFlagV1.
  *
  * Values never decrease between resets. Keep values below 2^63: HIP compares
- * them as signed.
+ * them as signed. A flag has one signaler: the host or one queue. A flag that
+ * both the host and a queue signal, or that two queues signal, has undefined
+ * values.
  *
- * `M_driver_flag_signal` is a release; `M_driver_flag_load` and a satisfied
- * queue wait are acquires.
+ * `M_driver_flag_signal` is a release. `M_driver_queue_signal_flag` is a
+ * release of all work enqueued before it on its queue. `M_driver_flag_load`
+ * and a satisfied queue wait are acquires.
+ *
+ * A queue of any context of the plugin can wait on or signal a flag. A plugin
+ * that cannot support a queue of another context returns
+ * M_DRIVER_STATUS_UNSUPPORTED from `M_driver_queue_wait_flag` and
+ * `M_driver_queue_signal_flag`.
  *
  * A queue wait stays pending until the queue has executed past it, for example
  * after `M_driver_queue_synchronize` or once an event recorded after the wait
  * completes, even if the flag already holds a value that satisfies it.
  *
- * Destroying a flag while a wait on it is pending is undefined behavior. On
- * CUDA and HIP, destroy frees pinned memory, which synchronizes the device, so
- * destroying any flag while a wait on any flag on that device is pending is
- * undefined behavior. On Metal it is memory-safe: a queued wait holds its own
- * reference to the event. A wait that the flag did not satisfy before destroy
- * blocks the queue forever.
+ * Destroying a flag while a wait on it or a queue signal of it is pending is
+ * undefined behavior. On CUDA and HIP, destroy frees pinned memory, which
+ * synchronizes the device, so destroying any flag while a wait on any flag on
+ * that device is pending is undefined behavior. On Metal it is memory-safe: a
+ * queued wait or signal holds its own reference to the event. A wait that the
+ * flag did not satisfy before destroy blocks the queue forever.
  *
  * A null `M_driver_flag_t` argument returns M_DRIVER_STATUS_INVALID_ARG.
  */
@@ -155,11 +163,12 @@ typedef M_driver_status_t (*M_driver_flag_conditions_func_ptr_t)(
  * satisfies `condition` against `value`. The queue evaluates the wait; this
  * call does not block the host.
  *
- * While the wait is pending, the thread that will signal the flag must not
+ * While the wait is pending, a host thread that will signal the flag must not
  * make a call that waits for the queue or the device: synchronize, a copy to
  * or from pageable host memory (small host-to-device copies may return on
  * CUDA and HIP), freeing pinned or device memory, or destroying a flag. On
- * Metal, memset and fill also wait.
+ * Metal, memset and fill also wait. A flag that a queue signals has no such
+ * rule.
  *
  * @param[in] queue The queue that waits.
  * @param[in] flag The flag to test.
@@ -182,12 +191,40 @@ typedef M_driver_status_t (*M_driver_queue_wait_flag_func_ptr_t)(
     M_driver_flag_condition_t condition);
 
 /**
+ * Make `queue` set the flag to `value` after all work enqueued on it before
+ * this call completes, and make that work's writes visible to a host load or
+ * a queue wait that sees `value`. This call does not block the host.
+ *
+ * `value` must not be lower than one signaled since creation or the last
+ * reset. A plugin whose flag cannot decrease returns
+ * M_DRIVER_STATUS_INVALID_ARG if the flag holds a higher value at the call;
+ * any other lower value is undefined behavior.
+ *
+ * Do not record or capture this operation for replay. A replay writes the
+ * same value again, after the flag has moved past it.
+ *
+ * @param[in] queue The queue that signals.
+ * @param[in] flag The flag to set.
+ * @param[in] value The new value. Keep it below 2^63: HIP compares flag
+ *            values as signed.
+ * @return Standard Status Protocol, M_DRIVER_STATUS_BAD_QUEUE if `queue` is
+ *         not valid, or M_DRIVER_STATUS_INVALID_ARG if `flag` is null.
+ */
+M_DRIVER_API_EXPORT
+M_driver_status_t M_driver_queue_signal_flag(M_driver_queue_t queue,
+                                             M_driver_flag_t flag,
+                                             uint64_t value);
+
+typedef M_driver_status_t (*M_driver_queue_signal_flag_func_ptr_t)(
+    M_driver_queue_t queue, M_driver_flag_t flag, uint64_t value);
+
+/**
  * CompletionFlagResetV1 (optional): set the value back to 0 so later signals
  * may start low again. The flag keeps its identity and, with
  * CompletionFlagAddressV1, its device address.
  *
- * Resetting while a wait on the flag is pending, as defined above, is
- * undefined behavior.
+ * Resetting while a wait on the flag or a queue signal of it is pending, as
+ * defined above, is undefined behavior.
  *
  * @param[in] flag The flag to reset.
  * @return Standard Status Protocol, M_DRIVER_STATUS_INVALID_ARG if `flag` is

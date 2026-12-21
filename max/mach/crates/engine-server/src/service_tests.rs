@@ -25,6 +25,21 @@ use super::*;
 use crate::instrumentation::drain_and_record_metrics;
 
 #[test]
+fn a_watermark_starts_after_the_reasoning_delimiter() {
+    let tracker = RequestTracker::new();
+    tracker.record_watermark(WatermarkAdmission::Applied { marker: Some(9) });
+    let mut segment = WatermarkSegment::new(&tracker);
+    for token in [7, 9] {
+        segment.observe(token);
+        assert_eq!(segment.status(), WatermarkStatus::Skipped as i32);
+    }
+    for token in [8, 9] {
+        segment.observe(token);
+        assert_eq!(segment.status(), WatermarkStatus::Watermarked as i32);
+    }
+}
+
+#[test]
 fn a_pipeline_hand_off_carries_a_grant_on_either_pool() {
     // Schema 1 is a complete engine's handle; 2 the class-based pipeline's,
     // 3 the unified pool's.
@@ -54,6 +69,65 @@ macro_rules! inert_engine {
 
 fn make_service(tokens: Vec<i64>) -> InferenceServiceImpl {
     InferenceServiceImpl::new(Arc::new(FakeEngine::new(tokens)), 128, ModelInfo::default())
+}
+
+/// Stands in for the engine's `submit`, which records the watermark decision
+/// on the request's tracker before it returns the stream.
+struct WatermarkEngine {
+    admission: WatermarkAdmission,
+    tokens: Vec<i64>,
+}
+
+impl EngineHandle for WatermarkEngine {
+    fn submit(&self, request: Submission<'_>) -> Result<Arc<AsyncTokenStream>, EngineError> {
+        let Submission { tracker, kind, .. } = request;
+        kind.text_only()?;
+        if let Some(tracker) = &tracker {
+            tracker.record_watermark(self.admission);
+        }
+        let stream = Arc::new(AsyncTokenStream::new(RequestId(0)));
+        for &token in &self.tokens {
+            stream
+                .push_token(token)
+                .expect("WatermarkEngine: buffer full");
+        }
+        stream.mark_done();
+        Ok(stream)
+    }
+
+    fn cancel(&self, _: RequestId) {}
+    inert_engine!();
+}
+
+#[tokio::test]
+async fn a_watermarked_answer_reports_its_status_on_every_frame() {
+    let engine = Arc::new(WatermarkEngine {
+        admission: WatermarkAdmission::Applied { marker: Some(9) },
+        tokens: vec![7, 9, 8],
+    });
+    let info = ModelInfo {
+        watermark_profile: Some("synthid_dual_key"),
+        ..ModelInfo::default()
+    };
+    let svc = InferenceServiceImpl::new(engine, 128, info);
+    let frames = collect(&svc, generate_request(vec![1, 2, 3]))
+        .await
+        .expect("generate");
+    let (skipped, marked) = (
+        WatermarkStatus::Skipped as i32,
+        WatermarkStatus::Watermarked as i32,
+    );
+    // The answer starts after the delimiter 9, and the terminal frame reports
+    // the text the stream ended on.
+    let statuses: Vec<i32> = frames.iter().map(|frame| frame.watermark_status).collect();
+    assert_eq!(statuses, [skipped, skipped, marked, marked]);
+    assert!(frames.last().is_some_and(|frame| frame.done));
+    let info = svc
+        .get_model_info(Request::new(GetModelInfoRequest {}))
+        .await
+        .expect("get_model_info")
+        .into_inner();
+    assert_eq!(info.watermark_profile, "synthid_dual_key");
 }
 
 #[test]
@@ -1139,6 +1213,48 @@ async fn an_empty_cache_hint_is_treated_as_no_hint() {
 }
 
 #[tokio::test]
+async fn conflicting_watermark_fields_are_invalid_even_for_opt_out() {
+    let svc = make_service(vec![1]);
+    for enabled in [false, true] {
+        let req = GenerateRequest {
+            watermark_request_enabled: Some(enabled),
+            watermark: Some(engine_proto::WatermarkRequest {
+                key: Some("secret-sentinel".into()),
+                ..Default::default()
+            }),
+            ..generate_request(vec![1])
+        };
+        let err = collect(&svc, req).await.unwrap_err();
+        assert_eq!(err.code(), Code::InvalidArgument);
+        assert!(!err.message().contains("secret-sentinel"));
+    }
+}
+
+#[test]
+fn watermark_intent_distinguishes_omission_opt_out_and_parameters() {
+    let mut req = generate_request(vec![1]);
+    assert!(take_watermark(&mut req).unwrap().is_none());
+    req.watermark_request_enabled = Some(false);
+    assert!(matches!(
+        take_watermark(&mut req).unwrap(),
+        Some(WatermarkRequest::Deployment(false))
+    ));
+    req.watermark_request_enabled = None;
+    req.watermark = Some(engine_proto::WatermarkRequest {
+        enabled: Some(true),
+        hash_key: Some(u64::MAX),
+        message: Some("001".into()),
+        ..Default::default()
+    });
+    let Some(WatermarkRequest::Parameters(params)) = take_watermark(&mut req).unwrap() else {
+        panic!("expected typed parameters");
+    };
+    assert_eq!(params.enabled, Some(true));
+    assert_eq!(params.hash_key, Some(u64::MAX));
+    assert_eq!(params.message.as_deref(), Some("001"));
+}
+
+#[tokio::test]
 async fn invalid_sampling_returns_invalid_argument_with_context() {
     let svc = InferenceServiceImpl::new(
         Arc::new(SamplingSpyEngine::new()),
@@ -1692,6 +1808,7 @@ async fn structured_output_rejected_when_grammar_unsupported() {
             diffusion: None,
             vision_config: None,
             supports_label_scoring: false,
+            watermark_profile: None,
         },
     );
     let req = GenerateRequest {
@@ -1758,6 +1875,7 @@ async fn structured_output_accepted_when_grammar_supported() {
             diffusion: None,
             vision_config: None,
             supports_label_scoring: false,
+            watermark_profile: None,
         },
     );
     let req = GenerateRequest {
@@ -1798,6 +1916,7 @@ async fn the_grammar_frame_is_forwarded_verbatim() {
             diffusion: None,
             vision_config: None,
             supports_label_scoring: false,
+            watermark_profile: None,
         },
     );
     let frame = r#"{"xgrammar":{"schema_version":1,"tag":{},"gate":{"trigger":[48]}}}"#;
@@ -1833,6 +1952,7 @@ async fn unconstrained_request_unaffected_by_grammar_capability() {
             diffusion: None,
             vision_config: None,
             supports_label_scoring: false,
+            watermark_profile: None,
         },
     );
     let req = GenerateRequest {
@@ -2088,6 +2208,7 @@ async fn get_model_info_reports_configured_capability() {
         diffusion: None,
         vision_config: None,
         supports_label_scoring: false,
+        watermark_profile: None,
     };
     let svc = InferenceServiceImpl::new(Arc::new(FakeEngine::new(vec![])), 128, info).with_limits(
         RequestLimits {
@@ -2784,6 +2905,7 @@ async fn get_model_info_is_unavailable_once_the_loop_is_gone() {
         diffusion: None,
         vision_config: None,
         supports_label_scoring: false,
+        watermark_profile: None,
     };
     let svc = InferenceServiceImpl::new(Arc::new(DeadLoopEngine), 128, info);
     let status = svc
@@ -2818,6 +2940,7 @@ async fn get_model_info_reports_served_name() {
         diffusion: None,
         vision_config: None,
         supports_label_scoring: false,
+        watermark_profile: None,
     };
     let svc = InferenceServiceImpl::new(Arc::new(FakeEngine::new(vec![])), 128, info);
     let resp = svc
@@ -3614,6 +3737,7 @@ async fn get_model_info_without_grammar_support() {
         diffusion: None,
         vision_config: None,
         supports_label_scoring: false,
+        watermark_profile: None,
     };
     let svc = InferenceServiceImpl::new(Arc::new(FakeEngine::new(vec![])), 128, info);
     let resp = svc
@@ -3853,8 +3977,8 @@ fn import_request(handle: Vec<u8>) -> GenerateRequest {
 }
 
 /// Stands in for an engine that scores labels: it records each scoring
-/// submit's candidates, streams one token the service must discard, and
-/// publishes `outcome` before the stream completes, as the scheduler does.
+/// submit's candidates, publishes `outcome`, and completes the stream with no
+/// token, as the scheduler does.
 struct ScoringEngine {
     outcome: Option<Result<Vec<f32>, LabelScoringError>>,
     seen: Arc<std::sync::Mutex<Vec<Vec<i64>>>>,
@@ -3879,7 +4003,9 @@ impl EngineHandle for ScoringEngine {
         if let Some(outcome) = &self.outcome {
             scoring.publish(outcome.clone());
         }
-        Ok(completed_stream_with_token())
+        let stream = Arc::new(AsyncTokenStream::new(RequestId(0)));
+        stream.mark_done();
+        Ok(stream)
     }
 
     fn cancel(&self, _: RequestId) {}
@@ -3893,6 +4019,7 @@ fn scoring_service(engine: Arc<ScoringEngine>, info: ModelInfo) -> InferenceServ
         128,
         ModelInfo {
             supports_label_scoring: true,
+            watermark_profile: None,
             ..info
         },
     )
@@ -3936,10 +4063,6 @@ async fn label_scores_ride_the_terminal_message_and_no_token_is_streamed() {
 #[tokio::test]
 async fn a_scoring_failure_ends_the_rpc_with_a_status() {
     for (outcome, code) in [
-        (
-            Some(Err(LabelScoringError::CandidateOutOfVocab(9))),
-            Code::InvalidArgument,
-        ),
         (Some(Err(LabelScoringError::UnusableLogits)), Code::Internal),
         // The executor never scored the row.
         (None, Code::Internal),

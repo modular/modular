@@ -69,9 +69,15 @@ def main() raises:
 
 
 def vector_addition(
-    lhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
-    rhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
-    out_tensor: MutTileTensor[float_dtype, type_of(layout), MutUntrackedOrigin],
+    lhs_tensor: ImmTileTensor[
+        float_dtype, type_of(layout), ImmUnsafeUntrackedOrigin
+    ],
+    rhs_tensor: ImmTileTensor[
+        float_dtype, type_of(layout), ImmUnsafeUntrackedOrigin
+    ],
+    out_tensor: MutTileTensor[
+        float_dtype, type_of(layout), MutUnsafeUntrackedOrigin
+    ],
     size_dev: Int32,
 ):
     """The calculation to perform across the vector on the GPU."""

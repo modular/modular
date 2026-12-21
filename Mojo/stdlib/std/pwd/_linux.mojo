@@ -23,21 +23,21 @@ comptime gid_t = UInt32
 @__annotation(CStruct(rename="passwd"))
 struct _CPasswd(ImplicitlyCopyable, RegisterPassable):
     @__annotation(CField(c_type="char *"))
-    var pw_name: Optional[CStringSpan[ImmUntrackedOrigin]]
+    var pw_name: Optional[CStringSpan[ImmUnsafeUntrackedOrigin]]
 
     @__annotation(CField(c_type="char *"))
-    var pw_passwd: Optional[CStringSpan[ImmUntrackedOrigin]]
+    var pw_passwd: Optional[CStringSpan[ImmUnsafeUntrackedOrigin]]
     var pw_uid: uid_t
     var pw_gid: gid_t
 
     @__annotation(CField(c_type="char *"))
-    var pw_gecos: Optional[CStringSpan[ImmUntrackedOrigin]]
+    var pw_gecos: Optional[CStringSpan[ImmUnsafeUntrackedOrigin]]
 
     @__annotation(CField(c_type="char *"))
-    var pw_dir: Optional[CStringSpan[ImmUntrackedOrigin]]
+    var pw_dir: Optional[CStringSpan[ImmUnsafeUntrackedOrigin]]
 
     @__annotation(CField(c_type="char *"))
-    var pw_shell: Optional[CStringSpan[ImmUntrackedOrigin]]
+    var pw_shell: Optional[CStringSpan[ImmUnsafeUntrackedOrigin]]
 
 
 def _build_pw_struct(passwd_ptr: ImmPointer[_CPasswd, _]) -> Passwd:
@@ -55,7 +55,7 @@ def _build_pw_struct(passwd_ptr: ImmPointer[_CPasswd, _]) -> Passwd:
 
 def _getpw_linux(uid: UInt32) raises -> Passwd:
     var passwd_ptr = external_call[
-        "getpwuid", Optional[Pointer[_CPasswd, UntrackedOrigin[mut=True]]]
+        "getpwuid", Optional[Pointer[_CPasswd, UnsafeUntrackedOrigin[mut=True]]]
     ](uid)
     try:
         return _build_pw_struct(passwd_ptr[])
@@ -65,7 +65,7 @@ def _getpw_linux(uid: UInt32) raises -> Passwd:
 
 def _getpw_linux(var name: String) raises -> Passwd:
     var passwd_ptr = external_call[
-        "getpwnam", Optional[Pointer[_CPasswd, UntrackedOrigin[mut=True]]]
+        "getpwnam", Optional[Pointer[_CPasswd, UnsafeUntrackedOrigin[mut=True]]]
     ](name.as_c_string_span())
     try:
         return _build_pw_struct(passwd_ptr[])

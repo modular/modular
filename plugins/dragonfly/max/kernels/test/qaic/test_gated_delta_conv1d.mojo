@@ -28,9 +28,10 @@ with an fp32 pool, and fp16 for both. The fallback also runs at kernel size
   window.
 - Slots no sequence names are left untouched.
 - With `WRITE_STATE=False` the output is the same and the pool is untouched.
+- With `SILU`, at fp32 activations, each output is SiLU of the host sum.
 """
 
-from std.math import sin
+from std.math import exp, sin
 from std.sys import exit
 
 from qaic_max import DeviceContext  # extend DeviceContext
@@ -72,6 +73,7 @@ def _run_case[
     nseq: Int,
     *,
     K: Int = 4,
+    SILU: Bool = False,
 ](
     ctx: DeviceContext,
     name: String,
@@ -130,7 +132,9 @@ def _run_case[
     ctx.enqueue_copy(slot_d, slot_ids)
 
     comptime if VECTOR:
-        gated_delta_conv1d_fwd_npu[KERNEL_SIZE=K, WRITE_STATE=WRITE_STATE](
+        gated_delta_conv1d_fwd_npu[
+            KERNEL_SIZE=K, WRITE_STATE=WRITE_STATE, SILU=SILU
+        ](
             out_d.unsafe_ptr().as_unsafe_any_origin(),
             qkv_d.unsafe_ptr().as_unsafe_any_origin(),
             w_d.unsafe_ptr().as_unsafe_any_origin(),
@@ -144,7 +148,7 @@ def _run_case[
         )
     else:
         gated_delta_conv1d_fwd_scalar_npu[
-            KERNEL_SIZE=K, WRITE_STATE=WRITE_STATE
+            KERNEL_SIZE=K, WRITE_STATE=WRITE_STATE, SILU=SILU
         ](
             out_d.unsafe_ptr().as_unsafe_any_origin(),
             qkv_d.unsafe_ptr().as_unsafe_any_origin(),
@@ -186,6 +190,9 @@ def _run_case[
                         c,
                         t + k,
                     )
+                comptime if SILU:
+                    var sum = Float64(want_f)
+                    want_f = Float32(sum / (1.0 + exp(-sum)))
                 # The kernel sums in fp32 and rounds to `work_dtype` once, so
                 # the reference is rounded the same way. An HVX sum can differ
                 # from it by a couple of fp32 ulps, which flips the rounding of
@@ -304,6 +311,21 @@ def _check[
     ok &= _run_case[work_dtype, state_dtype, False, True](
         ctx, label + " scalar padded rows", 40, seq_lens, slots, 9, 24
     )
+    comptime if work_dtype == DType.float32:
+        ok &= _run_case[work_dtype, state_dtype, True, True, SILU=True](
+            ctx, label + " vector silu", 2 * lanes, seq_lens, slots, 9
+        )
+        ok &= _run_case[work_dtype, state_dtype, True, True, SILU=True](
+            ctx,
+            label + " vector decode silu",
+            2 * lanes,
+            decode_lens,
+            decode_slots,
+            3,
+        )
+        ok &= _run_case[work_dtype, state_dtype, False, True, SILU=True](
+            ctx, label + " scalar silu", 40, seq_lens, slots, 9
+        )
     ok &= _run_case[work_dtype, state_dtype, False, True, K=2](
         ctx, label + " scalar k2", 40, seq_lens, slots, 9
     )

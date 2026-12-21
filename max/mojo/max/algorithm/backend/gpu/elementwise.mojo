@@ -165,6 +165,7 @@ struct _ClcKernel[
     simd_width: Int,
     block_size: Int,
     elems_per_thread: Int,
+    pdl_level: PDLLevel = PDLLevel.ON,
     trace_description: StaticString = "",
 ](ImplicitlyCopyable, RegisterPassable, def() -> None):
     """Work-stealing CLC kernel as a callable struct.
@@ -221,7 +222,7 @@ struct _ClcKernel[
                 clusterlaunchcontrol_try_cancel(result, mbar)
             _ = mbarrier_arrive_expect_tx_relaxed(mbar, Int32(16))
 
-        with PDL():
+        with PDL[Self.pdl_level == PDLLevel.OVERLAP_AT_BEGINNING]():
             # Work-stealing loop.
             while True:
                 # Process current tile — each thread handles multiple packed
@@ -316,6 +317,7 @@ def _elementwise_impl_gpu_clc[
     elems_per_thread: Int,
     *,
     trace_description: StaticString = "",
+    pdl_level: PDLLevel = PDLLevel.ON,
 ](
     func: FuncType,
     shape: DynamicCoord[.int64, rank],
@@ -343,6 +345,7 @@ def _elementwise_impl_gpu_clc[
             tile. Higher values increase instruction-level parallelism and
             reduce CLC cancel frequency.
         trace_description: Description of the trace.
+        pdl_level: Programmatic dependent launch level of the kernel.
 
     Args:
         func: The closure carrying the captured state of the body function.
@@ -378,6 +381,7 @@ def _elementwise_impl_gpu_clc[
             block_size=block_size,
             elems_per_thread=elems_per_thread,
             trace_description=trace_description,
+            pdl_level=pdl_level,
         ](
             func,
             shape,
@@ -389,7 +393,7 @@ def _elementwise_impl_gpu_clc[
             k,
             grid_dim=num_tiles,
             block_dim=block_size,
-            attributes=pdl_launch_attributes(_PDL_LEVEL),
+            attributes=pdl_launch_attributes(pdl_level),
         )
 
     unswitch(Int(shape[rank - 1]) % simd_width != 0, launch)
@@ -412,6 +416,7 @@ struct _GridStrideKernel[
     simd_width: Int,
     block_size: Int,
     elems_per_thread: Int,
+    pdl_level: PDLLevel = PDLLevel.ON,
     trace_description: StaticString = "",
 ](ImplicitlyCopyable, RegisterPassable, def() -> None):
     """Grid-stride elementwise kernel as a callable struct.
@@ -439,7 +444,7 @@ struct _GridStrideKernel[
         var tid = thread_idx.x + Self.block_size * block_idx.x
         var stride = Self.block_size * grid_dim.x
 
-        with PDL():
+        with PDL[Self.pdl_level == PDLLevel.OVERLAP_AT_BEGINNING]():
             for base_idx in range(
                 tid,
                 self.num_packed_elems,
@@ -495,6 +500,7 @@ def _elementwise_impl_gpu_grid_stride[
     elems_per_thread: Int,
     *,
     trace_description: StaticString = "",
+    pdl_level: PDLLevel = PDLLevel.ON,
 ](
     func: FuncType,
     shape: DynamicCoord[.int64, rank],
@@ -517,6 +523,7 @@ def _elementwise_impl_gpu_grid_stride[
         elems_per_thread: Number of packed elements each thread processes per
             stride iteration for instruction-level parallelism.
         trace_description: Description of the trace.
+        pdl_level: Programmatic dependent launch level of the kernel.
 
     Args:
         func: The closure carrying the captured state of the body function.
@@ -561,6 +568,7 @@ def _elementwise_impl_gpu_grid_stride[
             block_size=block_size,
             elems_per_thread=elems_per_thread,
             trace_description=trace_description,
+            pdl_level=pdl_level,
         ](
             func,
             shape,
@@ -572,7 +580,7 @@ def _elementwise_impl_gpu_grid_stride[
             k,
             grid_dim=num_blocks,
             block_dim=block_size,
-            attributes=pdl_launch_attributes(_PDL_LEVEL),
+            attributes=pdl_launch_attributes(pdl_level),
         )
 
     unswitch(Int(shape[rank - 1]) % simd_width != 0, launch)
@@ -828,6 +836,7 @@ def _elementwise_impl_gpu[
     & RegisterPassable
     & def[width: Int, alignment: Int = 1](Coord) -> None,
     trace_description: StaticString,
+    pdl_level: PDLLevel = PDLLevel.ON,
 ](func: FuncType, *, shape: Coord, ctx: DeviceContext) raises:
     """Executes `func[width](indices)` as sub-tasks for a suitable
     combination of width and indices so as to cover shape on the GPU.
@@ -837,6 +846,7 @@ def _elementwise_impl_gpu[
             rows may run narrower (see `_row_bounded_simd_width`).
         FuncType: The body function type.
         trace_description: Description of the trace.
+        pdl_level: Programmatic dependent launch level of the kernels.
 
     Args:
         func: The closure carrying the captured state of the body function.
@@ -870,14 +880,16 @@ def _elementwise_impl_gpu[
     comptime warp_size = hw_info.warp_size
     comptime default_block_size = (
         128 if ctx.default_device_info
-        == B200 else block_size_unrounded - (block_size_unrounded % warp_size)
+        == B200.gpu_info() else block_size_unrounded
+        - (block_size_unrounded % warp_size)
     )
     comptime block_size = get_defined_int[
         "MOJO_ELEMENTWISE_BLOCK_SIZE", default_block_size
     ]()
     comptime short_row_block_size = get_defined_int[
         "MOJO_ELEMENTWISE_SHORT_ROW_BLOCK_SIZE",
-        64 if ctx.default_device_info == B200 else default_block_size,
+        64 if ctx.default_device_info
+        == B200.gpu_info() else default_block_size,
     ]()
     comptime elems_per_thread = get_defined_int[
         "MOJO_ELEMENTWISE_ELEMS_PER_THREAD",
@@ -924,6 +936,7 @@ def _elementwise_impl_gpu[
                     threads_per_multiprocessor=threads_per_multiprocessor,
                     elems_per_thread=elems_per_thread,
                     trace_description=trace_description,
+                    pdl_level=pdl_level,
                 ](func=func, shape=shape_idx, ctx=ctx)
             else:
                 _elementwise_impl_gpu_grid_stride[
@@ -937,6 +950,7 @@ def _elementwise_impl_gpu[
                     threads_per_multiprocessor=threads_per_multiprocessor,
                     elems_per_thread=elems_per_thread,
                     trace_description=trace_description,
+                    pdl_level=pdl_level,
                 ](func=func, shape=shape_idx, ctx=ctx)
         else:
             if use_32bit:
@@ -948,6 +962,7 @@ def _elementwise_impl_gpu[
                     block_size=block_size,
                     elems_per_thread=elems_per_thread,
                     trace_description=trace_description,
+                    pdl_level=pdl_level,
                 ](func=func, shape=shape_idx, ctx=ctx)
             else:
                 _elementwise_impl_gpu_clc[
@@ -958,6 +973,7 @@ def _elementwise_impl_gpu[
                     block_size=block_size,
                     elems_per_thread=elems_per_thread,
                     trace_description=trace_description,
+                    pdl_level=pdl_level,
                 ](func=func, shape=shape_idx, ctx=ctx)
     else:
         if use_32bit:
@@ -972,6 +988,7 @@ def _elementwise_impl_gpu[
                 threads_per_multiprocessor=threads_per_multiprocessor,
                 elems_per_thread=elems_per_thread,
                 trace_description=trace_description,
+                pdl_level=pdl_level,
             ](func=func, shape=shape_idx, ctx=ctx)
         else:
             _elementwise_impl_gpu_grid_stride[
@@ -985,6 +1002,7 @@ def _elementwise_impl_gpu[
                 threads_per_multiprocessor=threads_per_multiprocessor,
                 elems_per_thread=elems_per_thread,
                 trace_description=trace_description,
+                pdl_level=pdl_level,
             ](func=func, shape=shape_idx, ctx=ctx)
 
 
@@ -1043,7 +1061,8 @@ def _dual_elementwise_impl_gpu[
     comptime warp_size = hw_info.warp_size
     comptime default_block_size = (
         128 if ctx.default_device_info
-        == B200 else block_size_unrounded - (block_size_unrounded % warp_size)
+        == B200.gpu_info() else block_size_unrounded
+        - (block_size_unrounded % warp_size)
     )
     comptime block_size = get_defined_int[
         "MOJO_ELEMENTWISE_BLOCK_SIZE", default_block_size

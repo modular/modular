@@ -74,7 +74,7 @@ def _collection[
     MutAnyOrigin,
     ImmAnyOrigin,
     ImmAnyOrigin,
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
 ]:
     return PagedKVCacheCollection[
         bf16,
@@ -83,7 +83,7 @@ def _collection[
         MutAnyOrigin,
         ImmAnyOrigin,
         ImmAnyOrigin,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
     ](
         TileTensor(
             rebind[Pointer[Scalar[bf16], MutAnyOrigin]](blocks.unsafe_ptr()),

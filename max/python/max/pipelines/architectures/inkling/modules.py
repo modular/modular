@@ -24,9 +24,9 @@ from max.nn import Module
 from max.nn.legacy.graph_groups import VisionRows
 from max.pipelines.lib.config import PipelineConfig
 from max.pipelines.lib.graph_specs import GraphSpec
+from max.pipelines.lib.output_tail import TailOutputs
 from max.pipelines.lib.role_contracts import (
-    DecoderInputs,
-    DecoderOutputs,
+    RowDecoderInputs,
     VisionInputs,
 )
 from max.tensor import Tensor, default_dtype
@@ -41,7 +41,7 @@ from .preprocess_graph import (
 )
 
 
-class InklingDecoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
+class InklingDecoder(Module[[RowDecoderInputs[Tensor]], TailOutputs]):
     """Runs Inkling from semantic tokens, positions, vision and cache inputs."""
 
     graph_name = "inkling"
@@ -50,17 +50,14 @@ class InklingDecoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
         "tokens",
         "input_row_offsets",
         "return_n_logits",
+        "logit_rows",
         "vision",
         "kv",
     )
 
     def __init__(self, config: InklingConfig) -> None:
         super().__init__()
-        self.model = Inkling(
-            config,
-            return_logits=config.outputs.return_logits,
-            return_hidden_states=config.outputs.return_hidden_states,
-        )
+        self.model = Inkling(config)
         self.model.name_transparent = True
 
     @classmethod
@@ -80,21 +77,16 @@ class InklingDecoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
             ),
         )
 
-    def forward(self, inputs: DecoderInputs[Tensor]) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs[Tensor]) -> TailOutputs:
         """Runs both attention and convolution state from the shared KV tree."""
         assert inputs.vision is not None
-        output = self.model(
+        return self.model(
             inputs.tokens,
             inputs.input_row_offsets,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.vision.embeddings,
             inputs.vision.scatter_indices,
             *tree.leaves(inputs.kv),
-        )
-        return DecoderOutputs(
-            next_token_logits=output.next_token_logits,
-            logits=output.logits,
-            logit_offsets=output.logit_offsets,
         )
 
 

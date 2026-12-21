@@ -42,7 +42,7 @@ from max import functional as F
 from max.graph import DeviceRef, TensorValue
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.kv_cache import RecurrentStateInputsPerDevice
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import TapSpec
 from max.pipelines.speculative._tensor_compat import (
     as_graph_values,
     as_tensors,
@@ -55,13 +55,14 @@ from max.pipelines.speculative.block_driver import (
     block_kv_with_dispatch,
 )
 from max.pipelines.speculative.config import SpeculativeConfig
+from max.pipelines.speculative.draft_prefix import merged_offsets_on_mesh
 from max.pipelines.speculative.driver import SequentialBatch
 from max.pipelines.speculative.ragged_token_merger import shape_to_scalar
 from max.pipelines.speculative.spec_adapters.target_adapter import (
     TargetAdapter,
     always_takes_prefill_rows,
 )
-from max.pipelines.speculative.spec_target import Verified
+from max.pipelines.speculative.spec_target import Verified, require_tap
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh
 
@@ -109,8 +110,15 @@ def _sample_next(sampler: DraftSampler) -> Callable[[Tensor, int], Tensor]:
     """
 
     def sample(step_logits: Tensor, position: int) -> Tensor:
-        picked = sampler.sample_next(TensorValue(step_logits), position)
-        return Tensor.from_graph_value(picked)
+        if not step_logits.is_distributed:
+            picked = sampler.sample_next(TensorValue(step_logits), position)
+            return Tensor.from_graph_value(picked)
+        # Every device holds the same logits. The sampler draws once, on the
+        # first device, where the step's other per-row inputs live, and the
+        # pick is replicated so every device drafts the same token.
+        first = step_logits.local_shards[0]
+        picked = sampler.sample_next(TensorValue(first), position)
+        return _replicate(Tensor.from_graph_value(picked), step_logits.mesh)
 
     return sample
 
@@ -138,7 +146,9 @@ class Inkling2BlockTarget:
             conv.append(device)
         out = model.run_layers_on(
             b.merged_tokens,
-            b.merged_offsets,
+            merged_offsets_on_mesh(
+                b.merged_offsets_per_dev, model.norm.weight.mesh
+            ),
             None,
             {
                 GLOBAL_ATTENTION: b.kv_collections,
@@ -244,7 +254,12 @@ class Inkling2DSparkProposer:
         model = self.model
         anchor_embeds = model.embed_norm(model.embed(anchors))
         block = self.drafter.embed_block(anchor_embeds)
-        block_offsets = _replicate(as_tensors(offsets[0]), self.mesh)
+        # A captured block hands one copy, which still needs the broadcast.
+        block_offsets = (
+            merged_offsets_on_mesh(as_tensors(offsets), self.mesh)
+            if len(offsets) == self.mesh.num_devices
+            else _replicate(as_tensors(offsets[0]), self.mesh)
+        )
         return self.drafter.forward(
             block,
             self._with_local(batch, block_kv_with_dispatch(list(block_kv), k)),
@@ -299,7 +314,7 @@ class Inkling2DSparkProposer:
 def verify(
     target: Any,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> Inkling2BlockTarget:
     """Returns Inkling 2's verify, which returns the DSpark taps.
@@ -309,14 +324,19 @@ def verify(
             DSpark block draft does.
     """
     del target_config
-    if hidden_states != ReturnHiddenStates.SELECTED_LAYERS:
-        raise ValueError(
-            "An Inkling 2 target verifies only for its DSpark block draft,"
-            f" which reads selected layers. Got {hidden_states.value}."
-        )
     assert isinstance(target, Inkling2Decoder)
     assert isinstance(draft_config, Inkling2DSparkDraftConfig)
     assert draft_config.dspark is not None
+    require_tap(
+        tap,
+        layers=tuple(draft_config.target_layer_ids),
+        final_norm=False,
+        per_device=True,
+        message=(
+            "An Inkling 2 target verifies only for its DSpark block draft,"
+            " which reads selected layers."
+        ),
+    )
     return Inkling2BlockTarget(
         target.model, tuple(draft_config.dspark.target_layer_ids)
     )

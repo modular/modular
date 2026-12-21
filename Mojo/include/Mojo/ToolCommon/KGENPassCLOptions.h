@@ -83,6 +83,7 @@ public:
   DEFINE_CL_OPTION_GETTER(size_t, kgenVerifierMaxErrors);
   DEFINE_CL_OPTION_GETTER(size_t, rotateLoopsMaxOps);
   DEFINE_CL_OPTION_GETTER(std::string, filterPrintFuncs);
+  DEFINE_CL_OPTION_GETTER(unsigned, minMemcpySize);
 
 private:
   struct PassOptions {
@@ -127,6 +128,11 @@ private:
                      "Restrict every --mlir-print-ir-* dump to the symbols "
                      "whose name this regex matches. A pass that reaches no "
                      "matching symbol prints nothing.")
+
+    DEFINE_CL_OPTION(unsigned, minMemcpySize, "kgen-min-memcpy-size",
+                     "The minimum number of bytes a copy run must cover for "
+                     "MemoryCopyOptimizer to rewrite it as `pop.memcpy`. "
+                     "It overrides the pass option.")
   };
 
   // One copy per process: the host and every `dlopen`'d compiler plugin

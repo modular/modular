@@ -42,7 +42,7 @@ from max.gpu.host.compile import _compile_code
 
 
 def cp_async_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
+    src: Pointer[Float32, ImmUnsafeUntrackedOrigin, address_space=.global]
 ):
     var smem = OwnedGPUTensor[.float32, .shared](row_major[1, 4]())
     comptime A = CpAsync[.float32, 16]
@@ -55,7 +55,7 @@ def cp_async_kernel(
 
 
 def cp_async_sealed_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
+    src: Pointer[Float32, ImmUnsafeUntrackedOrigin, address_space=.global]
 ):
     comptime if _is_sm_100x_or_newer():
         comptime A = CpAsync[.float32, 16]
@@ -69,7 +69,7 @@ def cp_async_sealed_kernel(
 
 
 def cp_async_bulk_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin, address_space=.global]
+    src: Pointer[Float32, ImmUnsafeUntrackedOrigin, address_space=.global]
 ):
     # The test binary also elaborates kernels for the host, where the
     # instruction's sm_100 check fails.
@@ -88,7 +88,8 @@ def test_cp_async_description() raises:
     comptime A = CpAsync[.float32, 16]
     assert_equal(A.shape[0], 4)
     assert_true(A.src_map.encoding == AddressEncoding.BYTES)
-    assert_equal(A.dst_map.fixed(UInt64(3)), UInt64(12))
+    assert_equal(A.dst_map.extent(0), 4)
+    assert_equal(A.dst_map.stride(0), 4)
     assert_equal(A.dst_map.avoid, UInt64(15))
     comptime E = A.AsyncEngine
     assert_true(conforms_to(E, HasGroups))
@@ -100,16 +101,26 @@ def test_cp_async_description() raises:
 
 
 def test_cp_async_bulk_description() raises:
-    comptime A = CpAsyncBulk[.float32, 256, MutUntrackedOrigin]
+    comptime A = CpAsyncBulk[.float32, 256, MutUnsafeUntrackedOrigin]
     assert_equal(A.shape[0], 64)
-    assert_equal(A.src_map.fixed(UInt64(63)), UInt64(252))
+    # One contiguous run: a value mode of 64 four-byte elements.
+    assert_equal(A.src_map.extent(0), 64)
+    assert_equal(A.src_map.stride(0), 4)
+    assert_equal(A.src_map.extent(1), 1)
+    # Free lanes keep clear of the run's bytes.
     assert_equal(A.src_map.avoid, UInt64(255))
+    comptime Odd = CpAsyncBulk[.bfloat16, 10240, MutUnsafeUntrackedOrigin]
+    assert_equal(Odd.dst_map.avoid, UInt64(16383))
     comptime E = A.AsyncEngine
     assert_true(conforms_to(E, HasBarrier))
     assert_true(conforms_to(E.Barrier, Arrives))
     assert_false(conforms_to(E, HasCount))
     assert_false(conforms_to(E, HasGroups))
     assert_false(conforms_to(E, HasHandles))
+    # A run need not be a power of two: 10240 bytes, an Engram row.
+    comptime Row = CpAsyncBulk[.bfloat16, 10240, MutUnsafeUntrackedOrigin]
+    assert_equal(Row.shape[0], 5120)
+    assert_equal(Row.dst_map.extent(0), 5120)
 
 
 def _assert_moka_row[
@@ -125,7 +136,7 @@ def _assert_moka_row[
 def test_engines_match_moka_rows() raises:
     _assert_moka_row[CpAsync[.float32, 16].AsyncEngine](False, False, False)
     _assert_moka_row[
-        CpAsyncBulk[.float32, 256, MutUntrackedOrigin].AsyncEngine
+        CpAsyncBulk[.float32, 256, MutUnsafeUntrackedOrigin].AsyncEngine
     ](False, False, False)
 
 

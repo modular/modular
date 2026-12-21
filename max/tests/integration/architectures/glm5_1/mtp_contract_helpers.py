@@ -14,7 +14,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -40,9 +41,10 @@ from max.pipelines.architectures.glm5_1_modulev3.nextn import (
 )
 from max.pipelines.architectures.glm5_1_modulev3.text_model import (
     Glm5_1TextModel,
+    Glm5_1Trunk,
 )
-from max.pipelines.lib.utils import _replica_live_ends
-from max.pipelines.speculative import driver as spec_driver
+from max.pipelines.lib.output_tail import TailOutputs, gather_per_shard
+from max.pipelines.speculative import draft_prefix
 from max.pipelines.speculative.draft_prefix import merged_live_ends
 from max.pipelines.speculative.driver import (
     DistributedInputs,
@@ -159,6 +161,7 @@ def text_model(mesh: DeviceMesh) -> Glm5_1TextModel:
     model.mesh = mesh
     model.config = cpu_config(mesh)
     model.ep_config = None
+    model.taps = model.config.taps
     return model
 
 
@@ -253,7 +256,7 @@ def _prefix_fixture(
         # per-row merge leaves holds only the first k_r of the drafts.
         values = [[float(rank * 100 + i)] for i in range(1 + k)]
         # Unequal k_r across the batch: 0, K, and spread between.
-        k_r = [0, k, k // 2, max(k // 3, 1)][rank % 4] if dp > 1 else k // 2
+        k_r = _verified_count(rank, dp, k)
         for _ in range(devices_per_replica):
             rows.append(Tensor(np.array(values, dtype=np.float32)))
             offsets.append(Tensor([0, 1 + k_r], dtype=DType.uint32))
@@ -276,35 +279,35 @@ def _prefix_fixture(
     return h, query, verify_lengths, expected, counts
 
 
-def _spy_gather_prefix_rows() -> Callable[..., Tensor]:
-    """Returns the shared prefix gather, checking the lengths' mesh.
+def _verified_count(rank: int, dp: int, k: int) -> int:
+    """Returns the verified draft count of replica ``rank``'s request."""
+    return [0, k, k // 2, max(k // 3, 1)][rank % 4] if dp > 1 else k // 2
 
-    A simulated CPU mesh cannot reject a host tensor itself, so the spy
-    checks the placement the real GPU failure turns on, then calls
-    through.
+
+@contextmanager
+def _placed_lengths(mesh: DeviceMesh) -> Iterator[list[Tensor]]:
+    """Records the verify lengths the shared builder places on ``mesh``.
+
+    A simulated CPU mesh cannot reject a host tensor itself, so the check
+    reads the placement the real GPU failure turns on.
     """
-    real = spec_driver._gather_prefix_rows
+    placed: list[Tensor] = []
+    real = draft_prefix.place_on_mesh
 
-    def spy(
-        h: Tensor,
-        input_row_offsets: Tensor,
-        verify_lengths: Tensor,
-        return_n_logits: Tensor,
-        mesh: DeviceMesh,
-        live_ends: Tensor | None = None,
-    ) -> Tensor:
-        assert verify_lengths.mapping.mesh.devices == mesh.devices
-        assert verify_lengths.is_distributed == (mesh.num_devices > 1)
-        return real(
-            h,
-            input_row_offsets,
-            verify_lengths,
-            return_n_logits,
-            mesh,
-            live_ends,
-        )
+    def spy(tensor: Tensor, target: DeviceMesh) -> Tensor:
+        result = real(tensor, target)
+        if tensor.dtype == DType.int32:
+            placed.append(result)
+        return result
 
-    return spy
+    with patch.object(draft_prefix, "place_on_mesh", spy):
+        yield placed
+    if mesh.num_devices == 1:
+        return
+    assert placed, "the shared builder placed no lengths"
+    for lengths in placed:
+        assert lengths.mapping.mesh.devices == mesh.devices
+        assert lengths.is_distributed
 
 
 def _check_hidden_shards(shards: list[Tensor], expected: Tensor) -> None:
@@ -359,6 +362,16 @@ def check_verified_prefix(
         return_n_logits=Tensor([k + 1], dtype=DType.int64),
         merged_live_ends=live_ends,
     )
+    if dp == 1:
+        # One replica's merge compacts: each request spans its prompt row
+        # and the drafts it keeps, so the span end is the live end.
+        compact = Tensor([0, 1 + _verified_count(0, dp, k)], dtype=DType.uint32)
+        batch = replace(
+            batch,
+            merged_offsets=compact,
+            merged_offsets_per_dev=[compact] * mesh.num_devices,
+            query_offsets_per_dev=[compact] * mesh.num_devices,
+        )
     target_hidden = (
         batch_shards(target_hidden_rows, mesh)
         if target_hidden_rows is not None
@@ -366,45 +379,38 @@ def check_verified_prefix(
     )
     language_model = text_model(mesh)
 
-    def forward(
-        tokens: Tensor,
-        kv: spec_adapters.PagedCacheValues,
-        indexer: spec_adapters.PagedCacheValues,
-        n: Tensor,
-        merged_offsets: Tensor,
-        context: Tensor,
-        boundaries: Tensor | None,
-        host: Tensor,
-        ep: object,
-        hisparse: object,
-        boundary: object = None,
-        verify_lengths: Tensor | None = None,
-        live_ends: Tensor | None = None,
-    ) -> tuple[Tensor, ...]:
-        assert hisparse is None
-        assert boundary is None
-        assert verify_lengths is not None
+    def check_every_shard(rows: Tensor) -> None:
+        # Each device of a replica holds that replica's rows, so a wrong
+        # non-leader shard fails here and not only the leader's.
+        per_replica = mesh.num_devices // dp
+        for device, shard in enumerate(rows.local_shards):
+            replica = device // per_replica
+            expect_values(
+                shard, expected[replica * (k + 1) : (replica + 1) * (k + 1)]
+            )
+
+    def trunk(*args: object, **kwargs: object) -> Glm5_1Trunk:
+        assert args[8] is None  # no HiSparse tables
+        assert kwargs["boundary"] is None
+        return Glm5_1Trunk(h, query)
+
+    def tail(
+        run_h: Tensor, logit_rows: Tensor, row_offsets: Tensor
+    ) -> TailOutputs:
+        assert run_h is h and row_offsets is query
 
         def project(selected: Tensor) -> Tensor:
             assert all(p == Replicated() for p in selected.mapping.placements)
             return selected.local_shards[0]
 
-        with patch.object(language_model, "_project", side_effect=project):
-            rebased = (
-                _replica_live_ends(
-                    live_ends,
-                    merged_offsets,
-                    boundaries,
-                    mesh,
-                    language_model.config.data_parallel_degree,
-                )
-                if live_ends is not None
-                else None
+        rows = gather_per_shard(h, logit_rows, degree=dp)
+        check_every_shard(rows)
+        if dp > 1:
+            heads = language_model._replica_logits(rows)
+            return TailOutputs(
+                heads[0], (target_hidden,), replica_logits=tuple(heads)
             )
-            outputs = language_model._variable_logits(
-                h, query, n, verify_lengths, boundaries, rebased
-            )
-        return (*outputs, target_hidden)
+        return TailOutputs(project(rows), (target_hidden,))
 
     def decode(
         batch: SequentialBatch[Tensor, Tensor, Tensor],
@@ -419,7 +425,12 @@ def check_verified_prefix(
         _check_hidden_shards(hidden, h)
         return h, h, query
 
+    def project_draft(rows: Tensor) -> Tensor:
+        check_every_shard(rows)
+        return rows.local_shards[0]
+
     def leaders(rows: Tensor, *_args: object) -> list[Tensor]:
+        check_every_shard(rows)
         # Each replica's rows, as its first device holds them.
         return list(rows.local_shards[:: mesh.num_devices // dp])
 
@@ -430,27 +441,20 @@ def check_verified_prefix(
     proposer.mesh = mesh
     proposer.reuse = None
     with (
-        patch.object(language_model, "forward", side_effect=forward),
+        patch.object(language_model, "trunk", side_effect=trunk),
+        patch.object(language_model, "tail", side_effect=tail),
         patch.object(proposer, "_decode", side_effect=decode),
-        patch.object(
-            proposer,
-            "_project",
-            side_effect=lambda rows: rows.local_shards[0],
-        ),
+        patch.object(proposer, "_project", side_effect=project_draft),
         patch.object(proposer, "_replica_project", side_effect=leaders),
         patch.object(language_model, "_replica_logits", side_effect=leaders),
-        patch.object(
-            spec_driver,
-            "_gather_prefix_rows",
-            _spy_gather_prefix_rows(),
-        ),
     ):
-        verified = spec_adapters.Glm5_1Target(target)._verify(batch)
-        draft_hidden = verified.hidden
-        if target_hidden_rows is not None:
-            _check_hidden_shards(verified.hidden, target_hidden)
-            draft_hidden = list(h.local_shards)
-        result = proposer.prefill(batch, batch.merged_tokens, draft_hidden)
+        with _placed_lengths(mesh):
+            verified = spec_adapters.Glm5_1Target(target)._verify(batch)
+            draft_hidden = verified.hidden
+            if target_hidden_rows is not None:
+                _check_hidden_shards(verified.hidden, target_hidden)
+                draft_hidden = list(h.local_shards)
+            result = proposer.prefill(batch, batch.merged_tokens, draft_hidden)
     if dp == 1:
         expect_values(verified.logits, expected)
         assert result.logits is not None
@@ -461,9 +465,9 @@ def check_verified_prefix(
         expected[replica * (k + 1) : (replica + 1) * (k + 1)]
         for replica in range(dp)
     ]
-    for rows in (verified.replica_logits, result.replica_logits):
-        assert rows is not None
-        for got, want in zip(rows, per_replica, strict=True):
+    for replica_rows in (verified.replica_logits, result.replica_logits):
+        assert replica_rows is not None
+        for got, want in zip(replica_rows, per_replica, strict=True):
             expect_values(got, want)
 
 

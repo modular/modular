@@ -23,8 +23,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use engine_batch::{Binding, Device, Dim, Field, Kind, Node, Slot};
 use engine_core::{
-    DeclaredTensor, Dtype, LOOKBACK_DEPTH, mixed_step_split::MIXED_STEP_SPLIT_SIZE,
+    DeclaredTensor, Dtype, LOOKBACK_DEPTH,
+    mixed_step_split::MIXED_STEP_SPLIT_SIZE,
+    ready_batch::LogitRows,
     tree_signature::check_leaves,
+    watermark::{WatermarkLayout, WatermarkProfileId},
 };
 
 /// The devices the engine runs a decoder on, which the plan checks each leaf
@@ -46,25 +49,63 @@ pub struct DecoderPlan {
     pub outputs: Vec<Slot>,
     /// The leaf shapes the graph declares, by input slot.
     pub shapes: Vec<Vec<Dim>>,
+    /// Profile-specific bindings, checked before allocating any state.
+    pub watermark: Option<WatermarkLayout>,
     /// The trees the plan came from, kept to check against the compiled graph.
     input_tree: Node,
     output_tree: Option<Node>,
+    /// The rows the artifact declares its head gathers; `None` only on a
+    /// graph that takes no `logit_rows` input.
+    pub(crate) row_kind: Option<LogitRows>,
 }
 
 impl DecoderPlan {
     /// Plans `inputs` (and `outputs`, if recorded) and checks the plan against
-    /// what the engine allocates for it.
+    /// what the engine allocates for it, for a decoder without a watermark or
+    /// gathered logit rows.
     ///
     /// # Errors
-    /// A message naming the leaf the engine cannot feed, or the first leaf
-    /// whose declared shape or dtype disagrees with the model.
+    /// As [`Self::gathering`] with no recorded row kind.
     pub fn new(
         inputs: &Node,
         output_tree: Option<&Node>,
         dims: &BTreeMap<String, i64>,
         resources: &Resources,
     ) -> Result<Self, String> {
-        let slots =
+        Self::gathering(inputs, output_tree, dims, resources, None)
+    }
+
+    /// [`Self::new`] for a graph whose head gathers the `row_kind` rows its
+    /// artifact records.
+    ///
+    /// # Errors
+    /// A message naming the leaf the engine cannot feed, or the first leaf
+    /// whose declared shape or dtype disagrees with the model, or a
+    /// `logit_rows` input with no recorded kind.
+    pub fn gathering(
+        inputs: &Node,
+        output_tree: Option<&Node>,
+        dims: &BTreeMap<String, i64>,
+        resources: &Resources,
+        row_kind: Option<LogitRows>,
+    ) -> Result<Self, String> {
+        Self::plan(inputs, output_tree, dims, resources, row_kind, None)
+    }
+
+    /// [`Self::new`] for a decoder with its recorded `row_kind` and `watermark`.
+    ///
+    /// # Errors
+    /// As [`Self::gathering`], or the decoder's watermark inputs disagree with
+    /// the recorded profile.
+    pub(crate) fn plan(
+        inputs: &Node,
+        output_tree: Option<&Node>,
+        dims: &BTreeMap<String, i64>,
+        resources: &Resources,
+        row_kind: Option<LogitRows>,
+        watermark: Option<WatermarkProfileId>,
+    ) -> Result<Self, String> {
+        let mut slots =
             engine_batch::plan_on(inputs, dims, resources.compute).map_err(|e| e.to_string())?;
         let outputs = match output_tree {
             Some(node) => {
@@ -72,18 +113,32 @@ impl DecoderPlan {
             }
             None => Vec::new(),
         };
-        let shapes = engine_batch::tree::leaves(inputs)
+        let shapes: Vec<_> = engine_batch::tree::leaves(inputs)
             .into_iter()
             .map(|(_, t)| t.shape.clone())
             .collect();
         let plan = Self {
+            watermark: WatermarkLayout::from_inputs(
+                &mut slots,
+                &shapes,
+                dims,
+                resources.data_parallel_degree,
+                resources.n_devices,
+                watermark,
+            )?,
             inputs: slots,
             outputs,
             shapes,
             input_tree: inputs.clone(),
             output_tree: output_tree.cloned(),
+            row_kind,
         };
         plan.check(resources)?;
+        if row_kind.is_none() && plan.input(Field::LogitRows).is_some() {
+            return Err(
+                "the graph gathers logit rows, but the artifact records no logit_row_kind".into(),
+            );
+        }
         Ok(plan)
     }
 
@@ -91,15 +146,15 @@ impl DecoderPlan {
     /// device list, which is the accelerator it feeds even when the leaf
     /// itself lives on the host. A workspace buffer is on the device it
     /// declares, since a decoder may declare several per device, and so is a
-    /// device batch-context leaf or a draft distributions input, whose list
-    /// position is its replica rather than a device, and a pipeline stage's
-    /// boundary input, whose list position is its order in the hand-off. A
-    /// host batch-context leaf (`length`, `total_length`) is listed per
-    /// device, so its position is its device.
+    /// device batch-context leaf, a draft distributions or watermark input,
+    /// whose list position is its replica rather than a device, and a pipeline
+    /// stage's boundary input, whose list position is its order in the
+    /// hand-off. A host batch-context leaf (`length`, `total_length`) is
+    /// listed per device, so its position is its device.
     #[must_use]
     pub fn device_of(slot: &Slot) -> usize {
         let declared = match slot.kind {
-            Kind::EpPayload | Kind::DecoderScratch | Kind::StageBoundary => true,
+            Kind::EpPayload | Kind::DecoderScratch | Kind::StageBoundary | Kind::Watermark => true,
             Kind::BatchContext => matches!(slot.device, Device::Gpu(_)),
             _ => slot.field == Field::DraftProbs,
         };
@@ -267,12 +322,11 @@ impl DecoderPlan {
             .map(|(_, tensor)| tensor.shape.len())
     }
 
-    /// The forward's output that holds each row's next-token logits, named
-    /// as the runtime names graph outputs, or `None` when the artifact records
-    /// no output tree.
+    /// The runtime name of the forward's logits output, `output{slot}`, or
+    /// `None` when the graph names no logits output.
     #[must_use]
     pub fn logits_output(&self) -> Option<&'static str> {
-        self.output_name(Field::NextTokenLogits)
+        self.output_name(Field::Logits)
     }
 
     /// The forward's output of `field`, named as the runtime names graph
@@ -287,7 +341,7 @@ impl DecoderPlan {
         for (slot, shape) in self.inputs.iter().zip(&self.shapes) {
             check_leaf(slot, shape, model)?;
         }
-        if let Some(i) = self.output(Field::NextTokenLogits)
+        if let Some(i) = self.output(Field::Logits)
             && i >= OUTPUT_NAMES.len()
         {
             return Err(format!(
@@ -422,6 +476,7 @@ fn narrow_dtype(field: Field) -> Option<Dtype> {
 /// The dtype [`crate::artifact::planned_input_set`] stages for a per-step `field`, or
 /// `None` for one bound from a resource the engine owns.
 #[must_use]
+#[allow(clippy::too_many_lines)] // Keep the staging decision exhaustive over Field.
 pub fn staged_dtype(field: Field) -> Option<Dtype> {
     Some(match field {
         Field::Tokens
@@ -468,6 +523,7 @@ pub fn staged_dtype(field: Field) -> Option<Dtype> {
         | Field::WriteFloor
         | Field::ReplaySkip
         | Field::ReplayRowIndices
+        | Field::LogitRows
         | Field::CheckpointTokens
         | Field::HiSparseHostTable => Dtype::Int32,
         Field::WindowRows
@@ -491,14 +547,8 @@ pub fn staged_dtype(field: Field) -> Option<Dtype> {
         | Field::HiSparseHostMirror
         | Field::AtomicCounters
         | Field::EplbExpertLoad
-        | Field::NextTokenLogits
         | Field::Logits
-        | Field::LogitOffsets
-        | Field::LastHiddenState
-        | Field::LastHiddenStatePerDevice
-        | Field::AllHiddenStates
-        | Field::AllNormalizedHiddenStates
-        | Field::SelectedLayerHiddenStates
+        | Field::HiddenStateTap
         | Field::StageBoundaryOutputs
         | Field::StageBoundaryInputs
         | Field::ConvStates
@@ -517,11 +567,13 @@ pub fn staged_dtype(field: Field) -> Option<Dtype> {
         | Field::NextDraftScores
         | Field::VerifyLengths
         | Field::NextDraftProbs
+        | Field::NextWatermarkState
         | Field::BlockDiffusionTokens
         | Field::BlockDiffusionRowOffsets
         | Field::BlockDiffusionScLogits
         | Field::BlockDiffusionScEnabled
-        | Field::BlockDiffusionTemperature => return None,
+        | Field::BlockDiffusionTemperature
+        | Field::WatermarkInput => return None,
     })
 }
 
@@ -555,39 +607,98 @@ mod tests {
             {"name": "batch", "kind": "ragged_batch", "children": [
                 {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
                 {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-                {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+                {"name": "logit_rows", "dtype": "int32", "shape": ["logit_rows"], "device": "cpu:0"}
             ]}
         ]))
         .expect("inputs");
         let outputs: Node = serde_json::from_value(outputs).expect("outputs");
-        let dims = BTreeMap::from([("total_seq_len".to_string(), 8), ("rows".to_string(), 3)]);
-        DecoderPlan::new(&inputs, Some(&outputs), &dims, &one_gpu()).expect("plan")
+        let dims = BTreeMap::from([
+            ("total_seq_len".to_string(), 8),
+            ("rows".to_string(), 3),
+            ("logit_rows".to_string(), 16),
+        ]);
+        DecoderPlan::gathering(
+            &inputs,
+            Some(&outputs),
+            &dims,
+            &one_gpu(),
+            Some(LogitRows::Last),
+        )
+        .expect("plan")
+    }
+
+    const TAP: &str = "tap:layers=31:final_norm=1:rows=last:per_device=1";
+
+    #[test]
+    fn a_fused_spec_graph_feeds_its_int64_count() {
+        let tree = |count: serde_json::Value| -> Node {
+            serde_json::from_value(serde_json::json!([
+                {"name": "batch", "kind": "ragged_batch", "children": [
+                    {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
+                    {"name": "input_row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
+                    count
+                ]}
+            ]))
+            .expect("inputs")
+        };
+        let dims = BTreeMap::from([
+            ("total_seq_len".to_string(), 8),
+            ("rows".to_string(), 3),
+            ("return_n_logits".to_string(), 1),
+            ("logit_rows".to_string(), 16),
+        ]);
+        let spec = tree(serde_json::json!(
+            {"name": "return_n_logits", "dtype": "int64",
+             "shape": ["return_n_logits"], "device": "cpu:0"}
+        ));
+        let plan = DecoderPlan::new(&spec, None, &dims, &one_gpu()).expect("the spec plan");
+        assert_eq!(plan.input(Field::ReturnNLogits), Some(2));
+
+        let decoder = tree(serde_json::json!(
+            {"name": "logit_rows", "dtype": "int32",
+             "shape": ["logit_rows"], "device": "gpu:0"}
+        ));
+        let plan = DecoderPlan::gathering(&decoder, None, &dims, &one_gpu(), Some(LogitRows::Last))
+            .expect("the decoder plan");
+        assert_eq!(plan.input(Field::LogitRows), Some(2));
+        assert_eq!(staged_dtype(Field::LogitRows), Some(Dtype::Int32));
     }
 
     fn logits_after(leading: usize) -> serde_json::Value {
         let hidden: Vec<_> = (0..leading)
-            .map(|_| serde_json::json!({"name": "last", "dtype": "bfloat16", "shape": [4, 8], "device": "gpu:0"}))
+            .map(|_| serde_json::json!({"name": TAP, "dtype": "bfloat16", "shape": [4, 8], "device": "gpu:0"}))
             .collect();
         serde_json::json!([
             {"name": "logits", "kind": "logits", "children": [
-                {"name": "next_token_logits", "dtype": "float32", "shape": [4, 16], "device": "gpu:0"}
+                {"name": "logits", "dtype": "float32", "shape": [4, 16], "device": "gpu:0"}
             ]},
             {"name": "hidden_states", "kind": "hidden_states", "children": hidden}
         ])
     }
 
+    /// The runtime names graph outputs positionally, in leaf order, so the
+    /// sampler reads the logits under `output{slot}`, not the tree's leaf.
     #[test]
-    fn the_logits_output_is_named_by_its_position_in_the_output_tree() {
+    fn the_logits_output_is_named_positionally() {
         assert_eq!(llama_plan(logits_after(0)).logits_output(), Some("output0"));
         let reordered = serde_json::json!([
             {"name": "hidden_states", "kind": "hidden_states", "children": [
-                {"name": "last", "dtype": "bfloat16", "shape": [4, 8], "device": "gpu:0"}
+                {"name": TAP, "dtype": "bfloat16", "shape": [4, 8], "device": "gpu:0"}
             ]},
             {"name": "logits", "kind": "logits", "children": [
-                {"name": "next_token_logits", "dtype": "float32", "shape": [4, 16], "device": "gpu:0"}
+                {"name": "logits", "dtype": "float32", "shape": [4, 16], "device": "gpu:0"}
             ]}
         ]);
         assert_eq!(llama_plan(reordered).logits_output(), Some("output1"));
+    }
+
+    #[test]
+    fn a_tap_is_read_by_its_declaration() {
+        let plan = llama_plan(logits_after(1));
+        let tap = (plan.outputs.iter())
+            .find(|slot| slot.field == Field::HiddenStateTap)
+            .expect("the plan names the tap");
+        assert_eq!(tap.name, TAP);
     }
 
     #[test]
@@ -596,7 +707,7 @@ mod tests {
             {"name": "batch", "kind": "ragged_batch", "children": [
                 {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
                 {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-                {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+                {"name": "logit_rows", "dtype": "int32", "shape": ["logit_rows"], "device": "cpu:0"}
             ]},
             {"name": "scratch", "kind": "decoder_scratch", "children": [
                 {"name": "buffers", "children": [
@@ -605,7 +716,11 @@ mod tests {
             ]}
         ]))
         .expect("inputs");
-        let dims = BTreeMap::from([("total_seq_len".to_string(), 8), ("rows".to_string(), 3)]);
+        let dims = BTreeMap::from([
+            ("total_seq_len".to_string(), 8),
+            ("rows".to_string(), 3),
+            ("logit_rows".to_string(), 16),
+        ]);
         let err = DecoderPlan::new(&inputs, None, &dims, &one_gpu()).expect_err("a dynamic size");
         assert_eq!(
             err,
@@ -613,24 +728,27 @@ mod tests {
         );
     }
 
-    /// A per-replica draft distributions input is indexed by its replica and
-    /// lives on the device it declares, the replica's first.
+    /// A per-replica draft distributions or watermark input is indexed by its
+    /// replica and lives on the device it declares, the replica's first.
     #[test]
-    fn a_replicas_draft_distributions_live_on_their_declared_device() {
-        let slot = Slot {
-            path: "spec.draft_probs_full.1".into(),
-            kind: Kind::SpecDecode,
-            group: "spec".into(),
-            group_path: "spec".into(),
-            field: Field::DraftProbs,
-            name: "draft_probs_full".into(),
+    fn a_replicas_inputs_live_on_their_declared_device() {
+        let slot = |kind: Kind, group: &str, field: Field| Slot {
+            path: format!("{group}.{}.1", field.as_str()),
+            kind,
+            group: group.into(),
+            group_path: group.into(),
+            field,
+            name: field.as_str().into(),
             index: vec![1],
             device: Device::Gpu(4),
             dtype: "float32".into(),
             binding: Binding::DeviceView,
             max_shape: None,
         };
-        assert_eq!(DecoderPlan::device_of(&slot), 4);
+        let draft_probs = slot(Kind::SpecDecode, "spec", Field::DraftProbs);
+        assert_eq!(DecoderPlan::device_of(&draft_probs), 4);
+        let watermark_input = slot(Kind::Watermark, "watermark", Field::WatermarkInput);
+        assert_eq!(DecoderPlan::device_of(&watermark_input), 4);
     }
 
     /// A paged-KV leaf may declare `float16`: the check refuses a dtype the
@@ -675,14 +793,14 @@ mod tests {
     }
 
     /// The signature `llama_plan` compiles to: tokens, row offsets and the
-    /// logit-count scalar, and one logits output.
+    /// logit-rows buffer, and one logits output.
     fn compiled() -> Signature {
         let gpu = DeclaredDevice::Gpu(0);
         Signature {
             inputs: vec![
                 tensor(Dtype::Int64, &[-1], gpu),
                 tensor(Dtype::Uint32, &[-1], gpu),
-                tensor(Dtype::Int64, &[1], DeclaredDevice::Cpu),
+                tensor(Dtype::Int32, &[-1], DeclaredDevice::Cpu),
             ],
             outputs: vec![tensor(Dtype::Float32, &[4, 16], gpu)],
         }
@@ -718,12 +836,12 @@ mod tests {
                 .unwrap_err()
                 .starts_with("batch.tokens: the tree declares [total_seq_len]")
         );
-        let mut dynamic = compiled();
-        dynamic.inputs[2].shape = Some(vec![None]);
+        let mut fixed_rows = compiled();
+        fixed_rows.inputs[2].shape = Some(vec![Some(16)]);
         assert!(
-            check(&dynamic)
+            check(&fixed_rows)
                 .unwrap_err()
-                .starts_with("batch.return_n_logits: the tree declares [1]")
+                .starts_with("batch.logit_rows: the tree declares [logit_rows]")
         );
     }
 
@@ -757,8 +875,12 @@ mod tests {
             {"name": "batch", "kind": "ragged_batch", "children": leaves}
         ]))
         .expect("inputs");
-        let dims = BTreeMap::from([("total_seq_len".to_string(), 8), ("rows".to_string(), 3)]);
-        DecoderPlan::new(&inputs, None, &dims, &one_gpu())
+        let dims = BTreeMap::from([
+            ("total_seq_len".to_string(), 8),
+            ("rows".to_string(), 3),
+            ("logit_rows".to_string(), 16),
+        ]);
+        DecoderPlan::gathering(&inputs, None, &dims, &one_gpu(), Some(LogitRows::Last))
     }
 
     #[test]
@@ -766,7 +888,7 @@ mod tests {
         let tokens = |dtype: &str| serde_json::json!({"name": "tokens", "dtype": dtype, "shape": ["total_seq_len"], "device": "gpu:0"});
         let rest = [
             serde_json::json!({"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"}),
-            serde_json::json!({"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}),
+            serde_json::json!({"name": "logit_rows", "dtype": "int32", "shape": ["logit_rows"], "device": "cpu:0"}),
         ];
         let leaves = |first: serde_json::Value, extra: Option<serde_json::Value>| {
             serde_json::Value::Array(
@@ -802,7 +924,7 @@ mod tests {
                 {"name": "batch", "kind": "ragged_batch", "children": [
                     leaf("tokens", "int32", serde_json::json!(["total_seq_len"]), "gpu:0"),
                     leaf("row_offsets", "uint32", serde_json::json!(["rows"]), "gpu:0"),
-                    leaf("return_n_logits", "int64", serde_json::json!([1]), "cpu:0"),
+                    leaf("return_n_logits", "int64", serde_json::json!(["return_n_logits"]), "cpu:0"),
                 ]},
                 {"name": "spec", "kind": "spec_decode", "children": [
                     leaf("draft_tokens", drafts, serde_json::json!(["rows", 2]), "gpu:0"),
@@ -816,7 +938,11 @@ mod tests {
                 ]}
             ]))
             .expect("inputs");
-            let dims = BTreeMap::from([("total_seq_len".to_string(), 8), ("rows".to_string(), 3)]);
+            let dims = BTreeMap::from([
+                ("total_seq_len".to_string(), 8),
+                ("rows".to_string(), 3),
+                ("return_n_logits".to_string(), 1),
+            ]);
             DecoderPlan::new(&inputs, None, &dims, &one_gpu())
         };
         for (drafts, thinking) in [("int64", "bool"), ("int32", "uint8"), ("int32", "bool")] {

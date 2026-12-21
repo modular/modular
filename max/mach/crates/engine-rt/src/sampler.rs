@@ -34,14 +34,13 @@ use engine_core::{
     phase::Phase,
     ready_batch::{ReadyBatch, SequenceInfo},
     token::SampledToken,
-    traits::{LabelLogits, RuntimeBridge, Sampler, SamplerCapabilities},
+    traits::{RuntimeBridge, Sampler, SamplerCapabilities},
 };
 use smallvec::{SmallVec, smallvec};
 use tracing::warn;
 
-use crate::{
-    graph_input_stager::{DeviceBacking, GraphInputStager, InputDescriptor, Staging, as_bytes},
-    label_scores::score_label_rows,
+use crate::graph_input_stager::{
+    DeviceBacking, GraphInputStager, InputDescriptor, Staging, as_bytes,
 };
 
 /// Output-map keys the sampler probes to locate the logits tensor, in
@@ -69,9 +68,9 @@ const BITMASK_SLOT: usize = PLAIN_SAMPLER_INPUT_COUNT;
 const PENALTY_INPUT_COUNT: usize = 7;
 type PenaltyInput<'a> = (&'a str, &'a [u8], SmallVec<[i64; 2]>, Dtype);
 
-/// A persistent device buffer behind one penalty input, sized in elements and
-/// grown by powers of two.
-struct PenaltyBuffer {
+/// A persistent device buffer behind one per-step graph input, sized in
+/// elements and grown by powers of two.
+pub(crate) struct StagingBuffer {
     base: TensorHandle,
     capacity: usize,
     dtype: Dtype,
@@ -82,9 +81,9 @@ struct PenaltyBuffer {
 /// step costs more than the copy once a batch holds many unique prompt tokens.
 /// The allocation skips the stream wait: the copy that follows writes
 /// every byte the graph reads.
-fn stage_penalty_tensor(
+pub(crate) fn stage_tensor(
     rt: &mut dyn RuntimeBridge,
-    buffer: &mut Option<PenaltyBuffer>,
+    buffer: &mut Option<StagingBuffer>,
     name: &str,
     bytes: &[u8],
     shape: &[i64],
@@ -101,7 +100,7 @@ fn stage_penalty_tensor(
     if stale {
         let capacity_i64 = i64::try_from(capacity).expect("buffer capacity fits in i64");
         let base = rt.alloc_gpu_tensor_uninitialized_on(name, &[capacity_i64], dtype, 0);
-        *buffer = Some(PenaltyBuffer {
+        *buffer = Some(StagingBuffer {
             base,
             capacity,
             dtype,
@@ -437,14 +436,10 @@ fn read_host_token_bytes(
     parse_sampled_tokens(bytes, dtype, batch_size, what)
 }
 
-/// Byte width of a sampled-token dtype the parsers accept: the sampler MEF emits
-/// `int64`, and `int32` is widened.
+/// Byte width of the sampled-token dtype the parsers accept: the sampler MEF
+/// emits `int32`.
 pub(crate) fn token_dtype_width(dtype: Dtype) -> Option<usize> {
-    match dtype {
-        Dtype::Int64 => Some(8),
-        Dtype::Int32 => Some(4),
-        _ => None,
-    }
+    (dtype == Dtype::Int32).then_some(4)
 }
 
 /// Parse host-resident sampled-token bytes into one token per batch row.
@@ -459,26 +454,17 @@ pub(crate) fn parse_sampled_tokens(
     batch_size: usize,
     what: &'static str,
 ) -> SmallVec<[SampledToken; 32]> {
-    let ids: SmallVec<[i64; 32]> = match dtype {
-        Dtype::Int64 => bytes
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .take(batch_size)
-            .map(|c| i64::from_ne_bytes(*c))
-            .collect(),
-        Dtype::Int32 => bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .take(batch_size)
-            .map(|c| i64::from(i32::from_ne_bytes(*c)))
-            .collect(),
-        other => {
-            warn!(dtype = ?other, "{what}: unexpected token dtype");
-            return SmallVec::from_elem(SampledToken::unusable(), batch_size);
-        }
-    };
+    if dtype != Dtype::Int32 {
+        warn!(dtype = ?dtype, "{what}: unexpected token dtype");
+        return SmallVec::from_elem(SampledToken::unusable(), batch_size);
+    }
+    let ids: SmallVec<[i64; 32]> = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .take(batch_size)
+        .map(|c| i64::from(i32::from_ne_bytes(*c)))
+        .collect();
 
     let mut out: SmallVec<[SampledToken; 32]> = ids.into_iter().map(SampledToken::new).collect();
     out.resize(batch_size, SampledToken::unusable());
@@ -596,11 +582,11 @@ pub struct GPUSampler {
     /// the rest change only with the batch size. Their address changes when a
     /// buffer grows, so a device-graph capture of the sampler would have to
     /// key on the base or capacity; the sampler is never captured today.
-    penalty_buffers: [Option<PenaltyBuffer>; PENALTY_INPUT_COUNT],
+    penalty_buffers: [Option<StagingBuffer>; PENALTY_INPUT_COUNT],
     /// The EOS ids MAX's `min_tokens_mask`, the MEF's last input, blocks.
     /// `None` when the MEF has no such input.
     min_tokens_eos: Option<SmallVec<[i64; 4]>>,
-    min_tokens_buffer: Option<PenaltyBuffer>,
+    min_tokens_buffer: Option<StagingBuffer>,
     min_tokens_tensor: Option<TensorHandle>,
     min_tokens_host: Vec<Box<[u64]>>,
     /// The rows the wired mask was built for while it held no pair.
@@ -615,9 +601,6 @@ pub struct GPUSampler {
     compiled_model: CompiledModelHandle,
 
     vocab_size: usize,
-    /// Exclusive bound on real token ids, which label scoring normalizes over
-    /// (`sampleable` holds the same bound as a mask, which cannot be read back).
-    sampleable_vocab: usize,
     max_batch_size: usize,
     cached_output_name: Option<&'static str>,
     /// The forward output the artifact's plan names as the next-token
@@ -1009,7 +992,6 @@ impl GPUSampler {
             model_handle,
             compiled_model,
             vocab_size,
-            sampleable_vocab,
             max_batch_size,
             cached_output_name: None,
             logits_output: None,
@@ -1130,7 +1112,7 @@ impl GPUSampler {
                 .into_iter()
                 .enumerate()
                 .map(|(slot, (name, bytes, shape, dtype))| {
-                    stage_penalty_tensor(
+                    stage_tensor(
                         rt,
                         &mut self.penalty_buffers[slot],
                         name,
@@ -1186,7 +1168,7 @@ impl GPUSampler {
         let n = i64::try_from(pairs.len()).expect("mask pairs fit in i64");
         let bytes = as_bytes(pairs.as_flattened());
         if self.host_inputs.is_empty() {
-            let tensor = stage_penalty_tensor(
+            let tensor = stage_tensor(
                 rt,
                 &mut self.min_tokens_buffer,
                 "_samp_min_tokens_mask",
@@ -1427,34 +1409,6 @@ impl Sampler for GPUSampler {
         self.sample_from(rt, output_map, batch)
     }
 
-    fn score_labels(
-        &mut self,
-        rt: &mut dyn RuntimeBridge,
-        output_map: &mut TensorMapHandle,
-        batch: &ReadyBatch,
-    ) {
-        let logits = self.extract_logits(rt, output_map);
-        score_label_rows(
-            rt,
-            logits.as_ref(),
-            self.vocab_size,
-            self.sampleable_vocab,
-            batch,
-        );
-    }
-
-    fn label_logits(
-        &mut self,
-        rt: &mut dyn RuntimeBridge,
-        output_map: &mut TensorMapHandle,
-    ) -> Option<LabelLogits> {
-        Some(LabelLogits {
-            logits: self.extract_logits(rt, output_map)?,
-            vocab_size: self.vocab_size,
-            sampleable_vocab: self.sampleable_vocab,
-        })
-    }
-
     fn dispatch_async_from(
         &mut self,
         rt: &mut dyn RuntimeBridge,
@@ -1633,9 +1587,9 @@ mod tests {
         bridge.set_tensor_meta(
             1,
             FakeTensorMeta {
-                dtype: Dtype::Int64,
+                dtype: Dtype::Int32,
                 num_elements: 1,
-                data: 7_i64.to_ne_bytes().to_vec(),
+                data: 7_i32.to_ne_bytes().to_vec(),
             },
         );
         assert_eq!(
@@ -1643,21 +1597,23 @@ mod tests {
             [Some(7), None, None],
         );
 
-        // Unreadable dtype.
-        let mut bridge = CoreFakeBridge::new();
-        bridge.set_map_lookup("output0", 1);
-        bridge.set_tensor_meta(
-            1,
-            FakeTensorMeta {
-                dtype: Dtype::Float32,
-                num_elements: 2,
-                data: vec![0_u8; 8],
-            },
-        );
-        assert_eq!(
-            ids(&decode_sampler_output(&mut bridge, &mut map, 2, "test")),
-            [None, None],
-        );
+        // Unreadable dtype, int64 included: the sampler emits int32.
+        for dtype in [Dtype::Float32, Dtype::Int64] {
+            let mut bridge = CoreFakeBridge::new();
+            bridge.set_map_lookup("output0", 1);
+            bridge.set_tensor_meta(
+                1,
+                FakeTensorMeta {
+                    dtype,
+                    num_elements: 2,
+                    data: vec![0_u8; 16],
+                },
+            );
+            assert_eq!(
+                ids(&decode_sampler_output(&mut bridge, &mut map, 2, "test")),
+                [None, None],
+            );
+        }
     }
 
     #[test]
@@ -1667,12 +1623,12 @@ mod tests {
         let mut bridge = CoreFakeBridge::new();
         let mut map = TensorMapHandle::null();
         bridge.set_map_lookup("output0", 1);
-        let mut data = 5_i64.to_ne_bytes().to_vec();
-        data.extend_from_slice(&(-3_i64).to_ne_bytes());
+        let mut data = 5_i32.to_ne_bytes().to_vec();
+        data.extend_from_slice(&(-3_i32).to_ne_bytes());
         bridge.set_tensor_meta(
             1,
             FakeTensorMeta {
-                dtype: Dtype::Int64,
+                dtype: Dtype::Int32,
                 num_elements: 2,
                 data,
             },
@@ -1868,9 +1824,6 @@ mod tests {
             _: &[*const u8],
         ) -> ModelHandle {
             ModelHandle::null()
-        }
-        fn gpu_sm_count(&self) -> usize {
-            0
         }
         fn free_gpu_memory_bytes_on(&self, _index: usize) -> usize {
             0
@@ -2535,11 +2488,11 @@ mod tests {
         let mut buffer = None;
         let small = [0_u8; 16]; // [2, 2] Int32
         let large = [0_u8; 32]; // [4, 2] Int32
-        stage_penalty_tensor(&mut rt, &mut buffer, "_x", &small, &[2, 2], Dtype::Int32);
+        stage_tensor(&mut rt, &mut buffer, "_x", &small, &[2, 2], Dtype::Int32);
         assert_eq!(rt.alloc_log.len(), 1);
-        stage_penalty_tensor(&mut rt, &mut buffer, "_x", &large, &[4, 2], Dtype::Int32);
+        stage_tensor(&mut rt, &mut buffer, "_x", &large, &[4, 2], Dtype::Int32);
         assert_eq!(rt.alloc_log.len(), 2, "growth allocates once");
-        stage_penalty_tensor(&mut rt, &mut buffer, "_x", &small, &[2, 2], Dtype::Int32);
+        stage_tensor(&mut rt, &mut buffer, "_x", &small, &[2, 2], Dtype::Int32);
         assert_eq!(rt.alloc_log.len(), 2, "a smaller step reuses the buffer");
         assert_eq!(rt.copies.last().map(Vec::len), Some(16));
         assert_eq!(

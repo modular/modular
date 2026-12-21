@@ -185,11 +185,11 @@ def test_memory_wrap_unwrap() raises:
 
 
 def _layout_kernel(
-    data: ImmPointer[Float32, ImmUntrackedOrigin],
+    data: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
     scale: Float32,
     n: Int64,
     flag: UInt8,
-    tail: MutPointer[Float32, MutUntrackedOrigin],
+    tail: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     pass
 
@@ -299,8 +299,8 @@ def test_dense_arg_packer_aligns_host_slots() raises:
 
 
 def _two_pointer_kernel(
-    a: ImmPointer[Float32, ImmUntrackedOrigin],
-    b: ImmPointer[Float32, ImmUntrackedOrigin],
+    a: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    b: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
 ):
     pass
 
@@ -894,9 +894,37 @@ def test_peer_access_mock() raises:
         assert_false(
             ext.can_access_peer(raw[], dev0[].handle(), dev1[].handle())
         )
+        assert_equal(
+            ext.peer_property["access"](
+                raw[], dev0[].handle(), dev1[].handle()
+            ),
+            0,
+        )
+        assert_equal(
+            ext.peer_property["native_atomics"](
+                raw[], dev0[].handle(), dev1[].handle()
+            ),
+            0,
+        )
+        assert_equal(
+            ext.peer_property["native_atomics"](
+                raw[], dev1[].handle(), dev0[].handle()
+            ),
+            0,
+        )
+        # `assert_raises` does not catch the typed `HALError`.
+        var self_raised = False
+        try:
+            _ = ext.peer_property["access"](
+                raw[], dev0[].handle(), dev0[].handle()
+            )
+        except e:
+            self_raised = True
+            assert_equal(e.status, STATUS_INVALID_ARG)
+            assert_true("query peer property" in e.message, e.message)
+        assert_true(self_raised, "a self pair was accepted")
         var ctx0 = dev0[].get_context()
         var ctx1 = dev1[].get_context()
-        # `assert_raises` does not catch the typed `HALError`.
         var enable_raised = False
         try:
             ext.enable_peer_access(raw[], ctx0[].handle(), ctx1[].handle())

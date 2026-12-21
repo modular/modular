@@ -548,6 +548,50 @@ def test_tau2_rows_index_tasks_by_id_and_trials_from_zero() -> None:
     assert [r["error"] for r in rows] == [None, "agent_error"]
 
 
+def test_tau2_rows_index_banking_tasks_by_their_number() -> None:
+    log = json.loads(json.dumps(TAU2_LOG))
+    for sim, task_id in zip(
+        log["simulations"], ["task_017", "custom"], strict=True
+    ):
+        sim["task_id"] = task_id
+    rows, _ = exacto_report.parse_tau2_log(log)
+    assert [r["prompt_index"] for r in rows] == [17, None]
+
+
+def test_a_banking_simulation_tau2_gave_up_on_is_an_error() -> None:
+    log = json.loads(json.dumps(TAU2_LOG))
+    log["simulations"][1]["termination_reason"] = "infrastructure_error"
+    rows, summary = exacto_report.parse_tau2_log(log)
+    assert [r["error"] for r in rows] == [None, "infrastructure_error"]
+    assert summary["errors"] == 1
+
+
+def test_a_full_banking_run_records_no_sample_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The fixture's one errored simulation is over the default budget.
+    monkeypatch.setenv("EVAL_MAX_ERROR_RATE", "1")
+    log_path = tmp_path / "tau2-results.json"
+    log_path.write_text(json.dumps(TAU2_LOG))
+
+    def sample_size(full_task_count: int) -> int | None:
+        out = tmp_path / str(full_task_count)
+        exacto_report.main(
+            [
+                "--harness=tau2",
+                f"--log={log_path}",
+                "--dataset=tau3_banking",
+                f"--out-dir={out}",
+                "--metric-prefix=TAU3_BANKING",
+                f"--full-task-count={full_task_count}",
+            ]
+        )
+        return json.loads((out / "config.json").read_text())["sample_size"]
+
+    assert sample_size(2) is None
+    assert sample_size(97) == 2
+
+
 def _agent_turn(
     completion_tokens: int | None, finish_reason: str = "stop"
 ) -> dict[str, Any]:
@@ -793,7 +837,7 @@ def test_reasoning_passback_is_recorded_and_splits_the_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The fixture's one errored simulation is over the default budget.
-    monkeypatch.setenv("EVAL_MAX_ERROR_RATE", "0")
+    monkeypatch.setenv("EVAL_MAX_ERROR_RATE", "1")
     log_path = tmp_path / "tau2-results.json"
     log_path.write_text(json.dumps(TAU2_LOG))
 
@@ -826,7 +870,7 @@ def test_reasoning_passback_is_recorded_and_splits_the_config(
 def test_harness_lock_and_package_versions_reach_the_score(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("EVAL_MAX_ERROR_RATE", "0")
+    monkeypatch.setenv("EVAL_MAX_ERROR_RATE", "1")
     log_path = tmp_path / "tau2-results.json"
     log_path.write_text(json.dumps(TAU2_LOG))
     lock = tmp_path / "harness.lock"
@@ -1068,3 +1112,24 @@ def test_tau2_outputs_with_no_matching_call_are_kept() -> None:
     assert turns[0]["tool_calls"] == [
         {"id": "stray", "output": "x", "error": None}
     ]
+
+
+def test_a_zero_error_rate_allows_no_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("EVAL_MAX_ERROR_RATE", "0")
+    exacto_report._enforce_error_budget({"total": 10, "errors": 0})
+    with pytest.raises(SystemExit):
+        exacto_report._enforce_error_budget({"total": 10, "errors": 1})
+    with pytest.raises(SystemExit):
+        exacto_report._enforce_error_budget(
+            {"total": 10, "errors": 0, "model_errors_scored_wrong": 1}
+        )
+
+
+def test_an_error_rate_outside_zero_to_one_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("EVAL_MAX_ERROR_RATE", "-1")
+    with pytest.raises(ValueError, match="between 0 and 1"):
+        exacto_report._enforce_error_budget({"total": 10, "errors": 0})

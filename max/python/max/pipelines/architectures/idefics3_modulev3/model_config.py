@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass, replace
 from typing import Any, ClassVar
 
@@ -33,6 +33,7 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchVLConfigWithTextSubconfig,
     ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from max.pipelines.lib.registration_runtime import DeploymentConfig
@@ -140,6 +141,7 @@ class Idefics3Config(
 ):
     """Configuration for Idefics3 models (ModuleV3)."""
 
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "bfloat16"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {"bfloat16"}
 
@@ -247,7 +249,7 @@ class Idefics3Config(
     def finalize(
         self,
         huggingface_config: AutoConfig,
-        state_dict: Mapping[str, Any],
+        state_dict: MutableMapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> None:
         """Finalizes the text tower without mutating the planning config."""
@@ -261,10 +263,9 @@ class Idefics3Config(
                 for name, value in state_dict.items()
                 if name.startswith("decoder.")
             },
+            outputs=outputs,
             norm_method="rms_norm",
             attention_bias=False,
-            return_logits=outputs.return_logits,
-            return_hidden_states=outputs.return_hidden_states,
         )
 
 

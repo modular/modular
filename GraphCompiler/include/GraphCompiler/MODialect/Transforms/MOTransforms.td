@@ -236,6 +236,19 @@ def SupportConversionsTest : Pass<"mo-support-conversions-test", "ModuleOp"> {
   ];
 }
 
+def MaterializeSignalBuffers
+    : Pass<"mo-materialize-signal-buffers", "GraphOp"> {
+  let summary = "Supply signal buffers and an ordering chain to collectives";
+  let description = [{
+    Replaces each op that implements `MOSignalBufferOpInterface` with the
+    equivalent op that takes signal buffers and a chain. Creates one
+    `mo.signal_buffers.create` per graph, with one buffer for each device any
+    of these collectives runs on, and threads one chain through the
+    collectives in program order, so every device runs them in the same
+    order.
+  }];
+}
+
 def ValidateDevicesPass : Pass<"mo-validate-devices", "GraphOp"> {
   let summary = "Validates that each data type an op computes on can be "
                 "implemented on the target device.";

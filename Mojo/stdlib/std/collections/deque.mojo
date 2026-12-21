@@ -96,7 +96,7 @@ struct Deque[ElementType: Movable](
     # Fields
     # ===-------------------------------------------------------------------===#
 
-    var _data: Pointer[Self.ElementType, MutUntrackedOrigin]
+    var _data: Pointer[Self.ElementType, MutUnsafeUntrackedOrigin]
     """The underlying storage for the deque."""
 
     var _head: Int

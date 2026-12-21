@@ -103,10 +103,12 @@ def check_resize[
         var compiled = ctx.compile_function[kernel]()
         ctx.enqueue_function(
             compiled,
-            output_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+            output_dev.unsafe_ptr().unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ](),
             input_dev.unsafe_ptr()
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             out_dims,
             in_dims,
             num_cores,

@@ -43,8 +43,8 @@ that need no GPU compile.
 Which loads `ptxas` hoists depends on its version, so the SASS comes from the
 runtime's own PTX compiler (the bundled `libNVPTX.so`, at the options the
 runtime passes it) and the `nvdisasm` release that matches it, both from the
-test's runfiles, rather than from `/usr/local/cuda` as `_to_sass` and
-`DUMP_GPU_SASS` do. A missing tool or an empty dump fails the test. Nothing is
+test's runfiles, rather than from `/usr/local/cuda` as `_to_sass` and the
+`asm` dump form do. A missing tool or an empty dump fails the test. Nothing is
 launched.
 """
 
@@ -115,8 +115,8 @@ def canary(
 
 
 def canary_plain(
-    src: MutPointer[Int32, MutUntrackedOrigin],
-    output: MutPointer[Int32, MutUntrackedOrigin],
+    src: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    output: MutPointer[Int32, MutUnsafeUntrackedOrigin],
 ):
     """Reads global memory through a plain pointer before the wait."""
     var v = src.unsafe_offset(block_idx.x).unsafe_load()
@@ -127,7 +127,7 @@ def canary_plain(
 
 def canary_branch(
     count: Int32,
-    output: MutPointer[Int32, MutUntrackedOrigin],
+    output: MutPointer[Int32, MutUnsafeUntrackedOrigin],
 ):
     """Runs a loop with a data-dependent trip count before the wait."""
     # The loop has stores and no loads, so only the branch is above the wait.
@@ -231,10 +231,10 @@ def _mha_kernel_ptx[
                 num_heads=cfg.num_kv_heads, head_size=cfg.qk_depth
             ),
             cfg.page_size,
-            MutUntrackedOrigin,
-            ImmUntrackedOrigin,
-            ImmUntrackedOrigin,
-            MutUntrackedOrigin,
+            MutUnsafeUntrackedOrigin,
+            ImmUnsafeUntrackedOrigin,
+            ImmUnsafeUntrackedOrigin,
+            MutUnsafeUntrackedOrigin,
         ].CacheType
     ]
     comptime Scheduler = TransientScheduler[

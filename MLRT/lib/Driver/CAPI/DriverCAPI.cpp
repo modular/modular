@@ -27,6 +27,7 @@
 
 #include "MLRT/Driver/CAPI/DriverCAPI.h"
 
+#include "AsyncRT/Runtime/Globals/VirtualDeviceGlobals.h"
 #include "MLRT/Driver/CAPI/ArchitectureVersion.h"
 #include "MLRT/Driver/CAPI/DriverCAPIHandles.h"
 #include "MLRT/Driver/DeviceContext/ChunkedStagingRegion.h"
@@ -64,6 +65,7 @@ using M::Driver::DeviceContextRef;
 using M::Driver::DeviceEvent;
 using M::Driver::DeviceEventRef;
 using M::Driver::DeviceStreamRef;
+using M::Driver::HostRegisterFlags;
 
 /// The message of the most recent failure on this thread. Thread-local, so
 /// concurrent callers cannot read each other's errors; cleared by the next
@@ -437,11 +439,6 @@ M_DriverStatus M_DriverDeviceUuid(const M_DriverDevice *device,
                                   uint8_t out_uuid[16]) {
   if (device == nullptr || out_uuid == nullptr)
     return fail(M_DRIVER_INVALID_ARGUMENT, "device or out_uuid is null");
-#if MODULAR_HAL_DEVICE_CONTEXT
-  return fail(M_DRIVER_NOT_SUPPORTED,
-              "M_DriverDeviceUuid is not available in a HAL device context "
-              "build");
-#else
   ErrorOr<std::optional<std::array<uint8_t, 16>>> uuid =
       contextOf(*device).device().getUuid();
   if (uuid.isError())
@@ -453,7 +450,6 @@ M_DriverStatus M_DriverDeviceUuid(const M_DriverDevice *device,
                 "M_DriverDeviceUuid: this device has no UUID to report");
   std::memcpy(out_uuid, uuid.get()->data(), uuid.get()->size());
   return succeed();
-#endif
 }
 
 M_DriverStatus M_DriverDeviceEnablePeerAccess(const M_DriverDevice *device,
@@ -648,24 +644,6 @@ M_DriverStatus M_DriverDeviceGetAttribute(const M_DriverDevice *device,
   return succeed();
 }
 
-M_DriverStatus M_DriverDeviceAllocationRange(const M_DriverDevice *device,
-                                             const void *address,
-                                             void **out_base,
-                                             uint64_t *out_size) {
-  if (device == nullptr || out_base == nullptr || out_size == nullptr)
-    return fail(M_DRIVER_INVALID_ARGUMENT,
-                "device, out_base or out_size is null");
-  if (address == nullptr)
-    return fail(M_DRIVER_INVALID_ARGUMENT, "address is null");
-  ErrorOr<Device::AllocationRange> range =
-      contextOf(*device).device().allocationRange(const_cast<void *>(address));
-  if (range.isError())
-    return fail(range, "M_DriverDeviceAllocationRange");
-  *out_base = range.get().base;
-  *out_size = static_cast<uint64_t>(range.get().size);
-  return succeed();
-}
-
 M_DriverStatus M_DriverEnableAllPeerAccess(void) {
   return reportIfError(Device::enableAllPeerAccess(),
                        "M_DriverEnableAllPeerAccess");
@@ -715,8 +693,10 @@ void M_DriverUnbindFromCurrentThread(void) {
 // Streams
 //===----------------------------------------------------------------------===//
 
-M_DriverStatus M_DriverStreamCreate(const M_DriverDevice *device,
-                                    M_DriverStream **out) {
+static M_DriverStatus createStreamImpl(const char *call,
+                                       const M_DriverDevice *device,
+                                       M_DriverStreamPriority priority,
+                                       M_DriverStream **out) {
   if (out == nullptr)
     return fail(M_DRIVER_INVALID_ARGUMENT, "out is null");
   // Cleared before any other check, so a refused call never leaves a stale
@@ -724,32 +704,66 @@ M_DriverStatus M_DriverStreamCreate(const M_DriverDevice *device,
   *out = nullptr;
   if (device == nullptr)
     return fail(M_DRIVER_INVALID_ARGUMENT, "device is null");
+  // A caller built against a newer header can pass a value this library does
+  // not know, so the mapping refuses anything the enum does not name.
+  if (priority != M_DRIVER_STREAM_PRIORITY_DEFAULT &&
+      priority != M_DRIVER_STREAM_PRIORITY_HIGH &&
+      priority != M_DRIVER_STREAM_PRIORITY_LOW)
+    return fail(M_DRIVER_NOT_SUPPORTED,
+                std::string(call) + ": unknown stream priority " +
+                    std::to_string(static_cast<int>(priority)));
   // A fresh context, on the device's shared memory: copies through it are
   // its own queue's, but they land in the same allocator MAX uses.
   ErrorOr<DeviceContextRef> ctx = contextOf(*device).device().createContext();
   if (ctx.isError())
-    return fail(ctx, "M_DriverStreamCreate");
+    return fail(ctx, call);
   DeviceContextRef streamCtx = ctx.takeValue();
-#if !MODULAR_HAL_DEVICE_CONTEXT
-  // A CUDA/HIP context's base stream is blocking, but the pool streams
-  // createStream adds are not, so take a view of a fresh one. The context is
-  // private to this call, so the pool index cannot race. The HAL shim keeps
-  // its base queue, as it did before every stream became non blocking.
   const Device::API api = streamCtx->device().api();
   if (api == Device::cudaAPI || api == Device::hipAPI) {
-    ErrorOr<DeviceStreamRef> pooled = streamCtx->createStream();
-    if (pooled.isError())
-      return fail(pooled, "M_DriverStreamCreate");
-    ErrorOr<DeviceContextRef> view =
-        streamCtx->selectStream(streamCtx->numStreams() - 1);
-    if (view.isError())
-      return fail(view, "M_DriverStreamCreate");
-    streamCtx = view.takeValue();
+    int rawPriority = 0;
+    if (priority != M_DRIVER_STREAM_PRIORITY_DEFAULT) {
+      int least = 0;
+      int greatest = 0;
+      M::ErrorOrSuccess range =
+          streamCtx->streamPriorityRange(&least, &greatest);
+      if (range.isError())
+        return fail(range, call);
+      rawPriority =
+          priority == M_DRIVER_STREAM_PRIORITY_HIGH ? greatest : least;
+    }
+    // A legacy CUDA/HIP context's base stream is blocking, so every stream
+    // comes from the pool. The HAL base queue is already non-blocking at
+    // priority 0, and a device without priorities (a virtual device, or a
+    // plugin without the queue_priority group) reports the range (0, 0), so
+    // only a nonzero priority needs a pooled stream. The context is private
+    // to this call, so the pool index cannot race.
+    if (!MODULAR_HAL_DEVICE_CONTEXT || rawPriority != 0) {
+      ErrorOr<DeviceStreamRef> pooled = streamCtx->createStream(rawPriority);
+      if (pooled.isError())
+        return fail(pooled, call);
+      ErrorOr<DeviceContextRef> view =
+          streamCtx->selectStream(streamCtx->numStreams() - 1);
+      if (view.isError())
+        return fail(view, call);
+      streamCtx = view.takeValue();
+    }
   }
-#endif
   *out = new M_DriverStream{std::move(streamCtx), DeviceStreamRef(),
                             DeviceContextRef::copy(device->ctx.getPointer())};
   return succeed();
+}
+
+M_DriverStatus M_DriverStreamCreate(const M_DriverDevice *device,
+                                    M_DriverStream **out) {
+  return createStreamImpl("M_DriverStreamCreate", device,
+                          M_DRIVER_STREAM_PRIORITY_DEFAULT, out);
+}
+
+M_DriverStatus M_DriverStreamCreateWithPriority(const M_DriverDevice *device,
+                                                M_DriverStreamPriority priority,
+                                                M_DriverStream **out) {
+  return createStreamImpl("M_DriverStreamCreateWithPriority", device, priority,
+                          out);
 }
 
 M_DriverStatus M_DriverDeviceStream(const M_DriverDevice *device,
@@ -1270,16 +1284,63 @@ M_DriverStatus M_DriverBufferIsHost(const M_DriverBuffer *buffer, bool *out) {
   return succeed();
 }
 
+M_DriverStatus M_DriverBufferBytesToAllocationEnd(const M_DriverBuffer *buffer,
+                                                  uint64_t offset,
+                                                  uint64_t *out_bytes) {
+  if (buffer == nullptr || out_bytes == nullptr || !buffer->buffer.getPointer())
+    return fail(M_DRIVER_INVALID_ARGUMENT, "buffer or out_bytes is null");
+  DeviceBuffer &memory = *buffer->buffer;
+  if (offset >= memory.byteSize())
+    return fail(M_DRIVER_INVALID_ARGUMENT,
+                "M_DriverBufferBytesToAllocationEnd: offset is not inside the "
+                "buffer");
+  // Both builds refuse host memory before asking, so neither reaches the
+  // vendor.
+  if (memory.isHost())
+    return fail(
+        M_DRIVER_INVALID_ARGUMENT,
+        "M_DriverBufferBytesToAllocationEnd: the buffer is host memory");
+#if MODULAR_HAL_DEVICE_CONTEXT
+  ErrorOr<std::optional<size_t>> bytes =
+      memory.context().bytesToAllocationEnd(memory, offset);
+  if (bytes.isError())
+    return fail(bytes, "M_DriverBufferBytesToAllocationEnd");
+  if (!bytes.get().has_value())
+    return fail(M_DRIVER_NOT_SUPPORTED,
+                "M_DriverBufferBytesToAllocationEnd: this device cannot report "
+                "the allocation that holds a buffer");
+  *out_bytes = static_cast<uint64_t>(*bytes.get());
+#else
+  const Device &device = memory.context().device();
+  // TODO(DRIV-211): this name list must track the legacy devices that override
+  // `allocationRange`; it goes away with the legacy driver. Virtual mode makes
+  // every accelerator a virtual device that reports the API it emulates.
+  if (M::AsyncRT::isVirtualDeviceMode() ||
+      (device.api() != Device::cudaAPI && device.api() != Device::hipAPI))
+    return fail(M_DRIVER_NOT_SUPPORTED,
+                "M_DriverBufferBytesToAllocationEnd: this device cannot report "
+                "the allocation that holds a buffer");
+  const uintptr_t at = reinterpret_cast<uintptr_t>(memory.ptr()) + offset;
+  ErrorOr<Device::AllocationRange> range =
+      device.allocationRange(reinterpret_cast<void *>(at));
+  if (range.isError())
+    return fail(range, "M_DriverBufferBytesToAllocationEnd");
+  const uintptr_t end =
+      reinterpret_cast<uintptr_t>(range.get().base) + range.get().size;
+  if (end <= at)
+    return fail(M_DRIVER_RUNTIME_ERROR,
+                "M_DriverBufferBytesToAllocationEnd: the driver reported an "
+                "allocation that does not hold the offset");
+  *out_bytes = end - at;
+#endif
+  return succeed();
+}
+
 M_DriverStatus M_DriverBufferExportDmaBuf(const M_DriverBuffer *buffer,
                                           int *fd) {
   if (buffer == nullptr || fd == nullptr || !buffer->buffer.getPointer())
     return fail(M_DRIVER_INVALID_ARGUMENT, "buffer or fd is null");
   *fd = -1;
-#if MODULAR_HAL_DEVICE_CONTEXT
-  return fail(M_DRIVER_NOT_SUPPORTED,
-              "M_DriverBufferExportDmaBuf is not available in a HAL device "
-              "context build");
-#else
   DeviceBuffer &memory = *buffer->buffer;
   const uintptr_t page = llvm::sys::Process::getPageSizeEstimate();
   if (memory.isHost() || reinterpret_cast<uintptr_t>(memory.ptr()) % page ||
@@ -1296,7 +1357,6 @@ M_DriverStatus M_DriverBufferExportDmaBuf(const M_DriverBuffer *buffer,
                 "dma-bufs");
   *fd = *exported.get();
   return succeed();
-#endif
 }
 
 //===----------------------------------------------------------------------===//
@@ -1666,6 +1726,15 @@ M_DriverStatus M_DriverDeviceAllocatorHeadroom(const M_DriverDevice *device,
 M_DriverStatus M_DriverMemoryRegister(const M_DriverDevice *device,
                                       void *pointer, uint64_t byte_size,
                                       M_DriverMapping **out) {
+  return M_DriverMemoryRegisterWithFlags(device, pointer, byte_size,
+                                         M_DRIVER_MEMORY_REGISTER_NONE, out);
+}
+
+M_DriverStatus M_DriverMemoryRegisterWithFlags(const M_DriverDevice *device,
+                                               void *pointer,
+                                               uint64_t byte_size,
+                                               uint32_t flags,
+                                               M_DriverMapping **out) {
   if (device == nullptr || out == nullptr)
     return fail(M_DRIVER_INVALID_ARGUMENT, "device or out is null");
   *out = nullptr;
@@ -1673,16 +1742,22 @@ M_DriverStatus M_DriverMemoryRegister(const M_DriverDevice *device,
     return fail(M_DRIVER_INVALID_ARGUMENT, "pointer is null");
   if (byte_size == 0)
     return fail(M_DRIVER_INVALID_ARGUMENT, "byte_size is 0");
+  if (flags & ~uint32_t{M_DRIVER_MEMORY_REGISTER_IO_MEMORY})
+    return fail(M_DRIVER_INVALID_ARGUMENT, "unknown registration flags");
+  uint32_t registerBits = 0;
+  if (flags & M_DRIVER_MEMORY_REGISTER_IO_MEMORY)
+    registerBits |= static_cast<uint32_t>(HostRegisterFlags::IoMemory);
+  auto registerFlags = static_cast<HostRegisterFlags>(registerBits);
   ErrorOr<Service *> service = serviceFor(contextOf(*device));
   if (service.isError())
-    return fail(service, "M_DriverMemoryRegister");
+    return fail(service, "M_DriverMemoryRegisterWithFlags");
   // Registering reads the pending error a concurrent
   // `M_DriverMappingDestroySync` is about to report as its own.
   std::lock_guard<std::mutex> lock((*service)->pollMutex);
   ErrorOr<DeviceBufferRef> mapping =
-      (*service)->ctx->wrapHostMemory(pointer, byte_size);
+      (*service)->ctx->wrapHostMemory(pointer, byte_size, registerFlags);
   if (mapping.isError())
-    return fail(mapping, "M_DriverMemoryRegister");
+    return fail(mapping, "M_DriverMemoryRegisterWithFlags");
   auto *registered =
       new M_DriverMapping{mapping.takeValue(), *service, pointer, {}};
   {

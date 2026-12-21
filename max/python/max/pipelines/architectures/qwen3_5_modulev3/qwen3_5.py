@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, ClassVar
 
+import numpy as np
 from max import functional as F
 from max import tree
 from max.driver import CPU
@@ -43,13 +44,18 @@ from max.nn.kv_cache import (
     RecurrentLeafInputs,
     RecurrentStateInputsPerDevice,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.quant_config import QuantConfig
 from max.nn.sequential import ModuleList
-from max.pipelines.lib import ModuleV3Outputs
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    finish_logits,
+    unified_tail,
+)
 from max.pipelines.lib.role_contracts import (
-    DecoderInputs,
-    DecoderOutputs,
+    RowDecoderInputs,
     VisionInputs,
 )
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
@@ -212,8 +218,19 @@ def distributed_state(
 
     A pool holds its own device's heads, so it is split on its head axis;
     a request's rows are the same on every device, so they take the
-    replicated ``mapping``.
+    replicated ``mapping``, as do the in-forward checkpoint rows and
+    offsets when the cache declares them.
     """
+
+    def replicated(values: list[TensorValue | None]) -> Tensor | None:
+        present = [value for value in values if value is not None]
+        if not present:
+            return None
+        assert len(present) == len(values), (
+            "every device's state carries the in-forward checkpoints or none"
+        )
+        return cache_tensor(present, mapping)
+
     leaves: list[RecurrentLeafInputs[Tensor, Tensor]] = []
     for index in range(len(per_device[0].leaves)):
         pools = [device.leaves[index].pool for device in per_device]
@@ -228,12 +245,23 @@ def distributed_state(
                     ],
                     mapping,
                 ),
+                checkpoint_row_ids=replicated(
+                    [
+                        device.leaves[index].checkpoint_row_ids
+                        for device in per_device
+                    ]
+                ),
             )
         )
-    return RecurrentStateInputsPerDevice(leaves=tuple(leaves))
+    return RecurrentStateInputsPerDevice(
+        leaves=tuple(leaves),
+        checkpoint_tokens=replicated(
+            [device.checkpoint_tokens for device in per_device]
+        ),
+    )
 
 
-class Qwen3_5TextModel(Module[..., ModuleV3Outputs]):
+class Qwen3_5TextModel(Module[..., TailOutputs]):
     """The embedding, the hybrid layer stack, the final norm and the head.
 
     Every Nth layer is full attention, with a KV cache; the rest are Gated
@@ -326,9 +354,9 @@ class Qwen3_5TextModel(Module[..., ModuleV3Outputs]):
         *,
         vision: VisionInputs[Tensor] | None = None,
         position_ids: Tensor | None = None,
-        capture_layers: Sequence[int] = (),
+        recorder: TapRecorder,
         subgraphs: bool = True,
-    ) -> tuple[Tensor, list[Tensor]]:
+    ) -> Tensor:
         """Returns every token's last hidden state, before the final norm.
 
         Args:
@@ -342,13 +370,13 @@ class Qwen3_5TextModel(Module[..., ModuleV3Outputs]):
             position_ids: ``[3, total_seq_len]`` M-RoPE positions, replicated.
                 ``None`` keeps the static table, indexed by
                 ``cache_length + token_idx``.
-            capture_layers: The layers whose output to return as well.
+            recorder: Records the output of each layer the taps read.
             subgraphs: Whether layers of one kind share a subgraph. A
                 speculative verify turns it off: what each linear layer
                 captures for the rollback can't leave a subgraph.
 
         Returns:
-            The hidden states, and the captured layers' outputs in order.
+            The hidden states.
         """
         mesh = tokens.mesh
         h = self.embed_tokens(tokens)
@@ -376,8 +404,6 @@ class Qwen3_5TextModel(Module[..., ModuleV3Outputs]):
         # The conv window, the recurrent state and, in a verify, the ring.
         leaves = state.leaves if state is not None else ()
 
-        captures: list[Tensor] = []
-        capture_set = set(capture_layers)
         attention_index = 0
         linear_index = 0
         for index, layer in enumerate(self.layers):
@@ -399,6 +425,16 @@ class Qwen3_5TextModel(Module[..., ModuleV3Outputs]):
                 # own rows here.
                 conv, recurrent = leaves[:2]
                 ring = leaves[2] if len(leaves) > 2 else None
+                assert state is not None
+                checkpoint_tokens = state.checkpoint_tokens
+                # The cache declares the tables for both live leaves or for
+                # neither (`linear_state_regions`). The layer reads its own
+                # row only in a step that can take a checkpoint.
+                assert (
+                    (checkpoint_tokens is None)
+                    == (conv.checkpoint_row_ids is None)
+                    == (recurrent.checkpoint_row_ids is None)
+                )
                 mixer_args = (
                     GatedDeltaStateAccess(
                         conv_pool=conv.pool,
@@ -411,6 +447,16 @@ class Qwen3_5TextModel(Module[..., ModuleV3Outputs]):
                             if ring is None
                             else ring.live_row_ids[linear_index]
                         ),
+                        checkpoint_tokens=checkpoint_tokens,
+                        conv_checkpoint_rows=conv.checkpoint_row_ids,
+                        recurrent_checkpoint_rows=recurrent.checkpoint_row_ids,
+                        checkpoint_layer=None
+                        if checkpoint_tokens is None
+                        else F.constant(
+                            np.array([linear_index], dtype=np.int32),
+                            DType.int32,
+                            device=mesh,
+                        ),
                     ),
                     input_row_offsets,
                 )
@@ -420,13 +466,11 @@ class Qwen3_5TextModel(Module[..., ModuleV3Outputs]):
                 if subgraphs and self.use_subgraphs
                 else layer
             )
-            h = call(h, *mixer_args)
-            if index in capture_set:
-                captures.append(h)
-        return h, captures
+            h = recorder(index, call(h, *mixer_args))
+        return h
 
-    def head(self, x: Tensor) -> Tensor:
-        """Returns the head's logits of ``x``, gathered on the first device.
+    def _gathered(self, x: Tensor) -> Tensor:
+        """Returns the head's logits, gathered over the vocabulary.
 
         Each device projects onto its share of the vocabulary.
         """
@@ -434,94 +478,50 @@ class Qwen3_5TextModel(Module[..., ModuleV3Outputs]):
             logits = x @ self.embed_tokens.weight.T
         else:
             logits = self.lm_head(x)
-        return F.allgather(logits, tensor_axis=-1).local_shards[0]
+        return F.allgather(logits, tensor_axis=-1)
 
-    def logits(self, h: Tensor) -> Tensor:
-        """Returns float32 logits of the normed ``h``, on the first device."""
-        return self.head(self.norm(h)).cast(DType.float32)
+    def head(self, x: Tensor) -> Tensor:
+        """Returns the head's logits of ``x`` on the first device, uncast."""
+        return finish_logits(self._gathered(x))
 
-    @staticmethod
-    def window_rows(input_row_offsets: Tensor, count: Tensor) -> Tensor:
-        """Returns the rows of each sequence's last ``count`` tokens.
-
-        Args:
-            input_row_offsets: The ragged row offsets.
-            count: The host scalar count of rows per sequence.
-        """
-        distance = F.range(
-            count,
-            0,
-            -1,
-            out_dim="return_n_logits_range",
-            dtype=DType.int64,
-            device=input_row_offsets.mesh,
+    def logits_head(self) -> LogitsHead:
+        """Returns the final norm and the float32 projection of its rows."""
+        return LogitsHead(
+            norm=self.norm,
+            project=self._gathered,
         )
-        return (input_row_offsets[1:].unsqueeze(-1) - distance).reshape([-1])
 
     def forward(
         self,
         tokens: Tensor,
         input_row_offsets: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         kv_collection: PagedCacheValues,
         state: RecurrentStateInputsPerDevice[Tensor, Tensor] | None,
         vision: VisionInputs[Tensor] | None = None,
         position_ids: Tensor | None = None,
-    ) -> ModuleV3Outputs:
-        """Runs the decoder and returns the logits it was built to."""
-        config = self.config
-        capture = (
-            list(config.target_layer_ids or ())
-            if config.return_hidden_states == ReturnHiddenStates.SELECTED_LAYERS
-            else []
-        )
-        h, captures = self.hidden_states(
+    ) -> TailOutputs:
+        """Runs the decoder and returns the logits of the host's rows."""
+        recorder = TapRecorder(self.config.taps)
+        h = self.hidden_states(
             tokens,
             input_row_offsets,
             kv_collection,
             state,
             vision=vision,
             position_ids=position_ids,
-            capture_layers=capture,
+            recorder=recorder,
         )
-        last_rows = input_row_offsets[1:] - 1
-        last = self.logits(F.gather(h, last_rows, axis=0))
-        logits: Tensor | None = None
-        offsets: Tensor | None = None
-        if config.return_logits == ReturnLogits.ALL:
-            logits = self.logits(h)
-            offsets = input_row_offsets.local_shards[0]
-        elif config.return_logits == ReturnLogits.VARIABLE:
-            count = return_n_logits[0]
-            rows = self.window_rows(input_row_offsets, count)
-            logits = self.logits(F.gather(h, rows, axis=0))
-            offsets = F.range(
-                0,
-                rows.shape[0] + count,
-                count,
-                out_dim="logit_offsets",
-                dtype=DType.int64,
-                device=tokens.local_shards[0].device,
-            )
-        hidden: Tensor | None = None
-        mode = config.return_hidden_states
-        if mode == ReturnHiddenStates.LAST:
-            hidden = F.gather(h, last_rows, axis=0)
-        elif mode == ReturnHiddenStates.ALL:
-            hidden = h
-        elif mode == ReturnHiddenStates.ALL_NORMALIZED:
-            hidden = self.norm(h)
-        elif mode == ReturnHiddenStates.SELECTED_LAYERS:
-            hidden = F.concat(captures, axis=-1)
-        return ModuleV3Outputs(
-            next_token_logits=last,
-            logits=logits,
-            logit_offsets=offsets,
-            hidden_states=None if hidden is None else hidden.local_shards[0],
+        return unified_tail(
+            h,
+            logit_rows,
+            recorder,
+            self.logits_head(),
+            input_row_offsets=input_row_offsets,
         )
 
 
-class Qwen3_5Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
+class Qwen3_5Decoder(Module[[RowDecoderInputs[Tensor]], TailOutputs]):
     """The registered Qwen3.5 decoder.
 
     It takes the image rows the ``VISION`` module encodes and, on a checkpoint
@@ -536,6 +536,7 @@ class Qwen3_5Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
         "tokens",
         "input_row_offsets",
         "return_n_logits",
+        "logit_rows",
         "signals",
         "kv",
         "vision",
@@ -561,7 +562,7 @@ class Qwen3_5Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
             return None
         return TensorType(DType.int64, [3, "total_seq_len"], device=device_ref)
 
-    def forward(self, inputs: DecoderInputs[Tensor]) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs[Tensor]) -> TailOutputs:
         """Runs the decoder over the batch."""
         mesh = self.model.mesh
         tokens = replicate(inputs.tokens, mesh)
@@ -592,7 +593,7 @@ class Qwen3_5Decoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
         return self.model(
             tokens,
             input_row_offsets,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             kv_collection,
             state,
             inputs.vision,

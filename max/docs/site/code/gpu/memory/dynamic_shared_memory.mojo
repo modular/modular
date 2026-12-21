@@ -34,8 +34,8 @@ comptime TARGET_BYTES = 128 * 1024
 
 
 def reverse_in_shared_memory(
-    input: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    output: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    input: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     count: Int32,
 ):
     # The launch's `shared_mem_bytes` argument sets the size of this memory.

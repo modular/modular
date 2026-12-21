@@ -29,7 +29,10 @@ from max.driver import DeviceSpec
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache.cache_params import MHAKVCacheParams, MultiKVCacheParams
+from max.nn.legacy.graph_groups import HiddenStates, Logits
+from max.nn.legacy.transformer import DecoderOutputs
 from max.pipelines.architectures import hf_config_shims  # noqa: F401
+from max.pipelines.architectures.gemma4.gemma4 import last_token_outputs
 from max.pipelines.architectures.gemma4.model_config import (
     Gemma4ForConditionalGenerationConfig,
     Gemma4TextConfig,
@@ -287,3 +290,17 @@ def test_only_the_modulev3_config_replicates_kv_heads(
         for leaf in params.children.values():
             assert isinstance(leaf, MHAKVCacheParams)
             assert leaf.n_kv_heads_per_device == 1
+
+
+def test_a_last_token_decoder_returns_the_shared_logits_entry() -> None:
+    """Mach plans one ``logits`` field, not ``next_token_logits``."""
+    taps = (object(),)
+    outputs = DecoderOutputs(
+        logits=Logits(next_token_logits=object()),
+        hidden_states=HiddenStates({"last": taps}),
+    )
+    renamed = last_token_outputs(outputs)
+    assert list(renamed) == ["logits", "hidden_states"]
+    assert list(renamed.logits) == ["logits"]
+    assert renamed.logits["logits"] is outputs.logits["next_token_logits"]
+    assert renamed["hidden_states"] is outputs["hidden_states"]

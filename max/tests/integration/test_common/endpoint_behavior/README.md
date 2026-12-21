@@ -1,0 +1,1275 @@
+# Endpoint behavior tests
+
+This directory holds the framework for endpoint behavior tests: tests that
+send requests to an OpenAI-compatible endpoint and record what it does. The
+framework is a pytest plugin. It gives every test exactly one row in a
+results file and judges each row against a baseline.
+
+Read this page before you write a behavior test or change the plugin. When
+you change what the plugin does, change this page in the same commit.
+
+## How a run works
+
+A run is one pytest session with the plugin loaded. It has these steps:
+
+1. The plugin checks the session settings and every collected test, and it
+   reads the model profile if the run names one. A test or a profile file
+   that breaks a rule stops the run before any request is sent.
+2. The plugin sends one health check to the endpoint. If it fails, no test
+   runs. A health check is one chat request with the message `ping` and one
+   output token.
+3. Each test runs, reports one result, and gets one row in the results file.
+   After each test the plugin sends another health check. A test that stops
+   before the plugin's own setup is done gets none, and the check then comes
+   before the next test. That is a test that the profile gives no baseline,
+   or a test whose fixture of class, module or session scope fails. A test
+   whose own fixture of function scope fails still gets its check.
+4. The plugin judges each result against its baseline and writes the
+   conclusion of the run: pass, fail or incomplete.
+
+A test observes and the baseline judges. A test never decides whether its
+own result is correct for one model.
+
+The baseline of a test comes from the model profile of the run, which is a
+file with one row for each test. A run without a profile judges each result
+against the default in the test's marker. See [Model profiles](#model-profiles).
+
+## Write a test
+
+A behavior test is an `async def` pytest function with the `@behavior_test`
+marker. It takes the `report` fixture and reports exactly one result.
+
+```python
+from test_common.endpoint_behavior.gate import ResultType
+from test_common.endpoint_behavior.markers import behavior_test, group
+from test_common.endpoint_behavior.plugin import Report
+from test_common.endpoint_client.client import EndpointClient
+
+QUESTION = [{"role": "user", "content": "What is the weather in Paris?"}]
+
+
+@group(description="Tool calling through the chat completions API")
+class TestToolCalling:
+    @behavior_test(
+        description="tool_choice=required produces a tool call",
+        result=ResultType.VERDICT,
+        default=True,
+    )
+    async def test_required_produces_call(
+        self, client: EndpointClient, report: Report
+    ) -> None:
+        response = await client.chat(
+            QUESTION, tools=[WEATHER_TOOL], tool_choice="required"
+        )
+        report.verdict(
+            bool(response.tool_calls), "no tool call in the response"
+        )
+```
+
+The suite in `max/tests/integration/accuracy/endpoint_behavior` is written
+with the plugin, and it runs against real endpoints. The file
+`specimens/specimen_pass.py` is a small suite that the framework's own tests
+run, so it always works with the current plugin.
+
+### The marker
+
+`@behavior_test` takes three required arguments:
+
+- `description`: what the test observes, in one sentence.
+- `result`: the result type, as a member of `ResultType`.
+- `default`: the baseline that most models must match. Its form depends on
+  the result type. It judges the result in a run without a profile. A row in
+  a profile that expects another value gives a reason.
+
+Two more arguments are for a new test whose values are not collected yet:
+
+- `pending=True`: the result is recorded and does not gate. See
+  [Pending results](#pending-results).
+- `deadline`: the last day on which the pending result is not overdue, as a
+  date or as text such as `"2027-01-15"`. Only a pending test has one.
+
+### Result types and baselines
+
+The following table lists the three result types.
+
+| Result type           | Report with                         | Baseline form             | Matches when            |
+|-----------------------|-------------------------------------|---------------------------|-------------------------|
+| `ResultType.VERDICT`  | `report.verdict(value)`             | `True` or `False`         | The values are equal    |
+| `ResultType.NUMBER`   | `report.number(value, unit="...")`  | An interval as a string   | The value is inside     |
+| `ResultType.CATEGORY` | `report.category(label)`            | `{"one_of": ["a", "b"]}`  | The label is in the set |
+
+Choose the type from what the test can observe:
+
+- Use a verdict when there are two outcomes, such as "the response has a
+  tool call."
+- Use a number for a count, a measurement or a pass rate. A pass rate is a
+  number from 0 to 1.
+- Use a category when there are several named outcomes, such as a request
+  that the server may reject, truncate or accept.
+
+A number baseline is an interval in the standard notation, written as a
+string. A square bracket includes the end and a round bracket excludes it.
+
+| Baseline       | Meaning                               |
+|----------------|---------------------------------------|
+| `"[0.95, 1]"`  | From 0.95 to 1, with both ends        |
+| `"[41, 41]"`   | Exactly 41                            |
+| `"(0, 1]"`     | Above 0 and up to 1, with 1           |
+| `"[0, 200)"`   | From 0 up to 200, with 0, without 200 |
+| `"[100, inf)"` | 100 or more                           |
+
+Both ends are limits. A value above the upper end does not match, so
+`"[0.95, 1]"` fits a pass rate and not a count or a time.
+
+The baseline `"any"` accepts every value of the type. Use it for a result
+that you record and do not gate on.
+
+Each `report` method takes an optional message as its second argument. The
+message is a note for the person who reads the result, such as the counts
+behind a pass rate. It is recorded as text, so you can pass an exception.
+
+### Groups and test ids
+
+A test class or a test module is a group. The `@group` marker describes it:
+put it on a class, or assign it to `pytestmark` in a module.
+
+The group of a test is the nearest class or module that has a `@group`
+marker. Without a marker, it is the class of the test, or the module if the
+test is not in a class. So a class without its own marker, in a module that
+has one, belongs to the group of the module.
+
+The group name comes from the first of these that applies:
+
+1. The `name` argument of the marker.
+2. For a class, the class name without `Test`, in snake case:
+   `TestToolCalling` gives `tool_calling`.
+3. For a module, the file name without `test_`: `test_chat.py` gives `chat`.
+
+A test id is the group name, a slash, and the function name without
+`test_`, such as `tool_calling/required_produces_call`. The id does not hold
+the file path, so you can move a file without changing ids. A parametrized
+test has one id for each parameter, such as
+`sampling/temperature_is_accepted[zero]`.
+
+An id is a key in a baseline file and a name on the command line, so its
+characters are limited:
+
+- A group name and a test name have lower case letters, digits and
+  underscores.
+- A parameter id has those and hyphens.
+
+### Fixtures
+
+The plugin provides four fixtures:
+
+- `client`: the one `EndpointClient` of the run. Every test and every
+  fixture uses the same client.
+- `report`: takes the one result of the test.
+- `profile`: the parameters of the run's model profile, such as
+  `profile.max_context_length`. A test reads them as inputs.
+- `rng`: a `random.Random` for the random inputs of the test. See
+  [Use random inputs](#use-random-inputs).
+
+`client` and `profile` have session scope, so a fixture of any scope can
+take them. `report` and `rng` belong to one test, so a fixture of class,
+module or session scope cannot take them.
+
+You can write your own fixtures at any scope. They must be `async def` if
+they use the client.
+
+## Patterns
+
+These examples show the cases that are easy to get wrong.
+
+### Observe, do not judge
+
+Report what the endpoint did. Do not assert that it did the right thing.
+
+```python
+# Correct: the baseline decides whether False is right for this model.
+report.verdict(bool(response.tool_calls))
+
+# Wrong: a model without tools gets status error, and no baseline can
+# accept that.
+assert response.tool_calls
+report.verdict(True)
+```
+
+Use `assert` only for a step that must hold before the test can observe
+anything. A failed `assert` gives the test status `error`, and an error
+never matches a baseline.
+
+### Report a rejection as a category
+
+The client returns a rejection, such as a 400 status, as a response. Read
+the status and report which outcome happened.
+
+```python
+@behavior_test(
+    description="A request over the context length",
+    result=ResultType.CATEGORY,
+    default={"one_of": ["rejected"]},
+)
+async def test_over_length_request(client, report):
+    response = await client.chat(LONG_PROMPT)
+    report.category("rejected" if response.status == 400 else "accepted")
+```
+
+### Observe a failure of the endpoint
+
+The client raises an `EndpointError` when the endpoint itself fails. Leave
+it uncaught, and the test gets status `error`. Catch it only when the
+failure is what the test observes. `EndpointError` and its subclasses, such
+as `StreamError`, are in `test_common.endpoint_client.responses`.
+
+```python
+@behavior_test(
+    description="A stream ends with the [DONE] marker",
+    result=ResultType.CATEGORY,
+    default={"one_of": ["complete"]},
+)
+async def test_stream_ends_with_the_marker(client, report):
+    try:
+        await client.chat_stream(QUESTION)
+    except StreamError as error:
+        report.category("incomplete", error)
+    else:
+        report.category("complete")
+```
+
+### Share one request between tests
+
+Send an expensive request once in a class-scoped fixture. Each test of the
+class reports one aspect of what the fixture returns.
+
+```python
+@group(description="One streamed request", name="streaming")
+class TestStream:
+    @pytest.fixture(scope="class")
+    async def stream(self, client):
+        return await client.chat_stream(QUESTION)
+
+    @behavior_test(
+        description="The stream has a finish reason",
+        result=ResultType.CATEGORY,
+        default={"one_of": ["stop"]},
+    )
+    async def test_finish_reason(self, stream, report):
+        report.category(stream.finish_reason or "none")
+
+    @behavior_test(
+        description="The stream reports token usage",
+        result=ResultType.VERDICT,
+        default=True,
+    )
+    async def test_reports_usage(self, stream, report):
+        report.verdict(stream.usage is not None)
+```
+
+A test must not depend on a test that ran before it. Take shared state from
+a fixture, so that a test still works when it is selected alone.
+
+### Report a pass rate
+
+A test that samples model output flakes if it reports one verdict. Write a
+loop, report the fraction as a number, and put the counts in the message.
+
+```python
+ATTEMPTS = 10
+
+
+@behavior_test(
+    description="Tool call arguments parse as JSON",
+    result=ResultType.NUMBER,
+    default="[0.9, 1]",
+)
+async def test_tool_arguments_parse(client, report):
+    passed = 0
+    for _ in range(ATTEMPTS):
+        response = await client.chat(
+            QUESTION, tools=[WEATHER_TOOL], tool_choice="required"
+        )
+        passed += arguments_parse(response)
+    report.number(passed / ATTEMPTS, f"{passed} of {ATTEMPTS}")
+```
+
+The baseline is an interval on the fraction and not on a count, so it stays
+valid when you change the number of attempts.
+
+`attempts` in `attempts.py` writes the loop for you. It runs one attempt
+several times, one after the other, and counts the passes:
+
+```python
+from test_common.endpoint_behavior.attempts import attempts
+
+
+async def test_tool_arguments_parse(client, report):
+    async def attempt() -> bool:
+        response = await client.chat(
+            QUESTION, tools=[WEATHER_TOOL], tool_choice="required"
+        )
+        assert response.tool_calls, "no tool call in the response"
+        return arguments_parse(response)
+
+    tally = await attempts(ATTEMPTS, attempt)
+    report.number(tally.rate, tally.summary)
+```
+
+The following rules apply to an attempt:
+
+- It passes when it returns `True`. It fails when it returns `False` or
+  when an `assert` in it fails. Any other return value raises a
+  `TypeError`, so an attempt that forgets its `return` does not count as a
+  pass or as a failure.
+- An `assert` that fails in a function the attempt calls counts too. That
+  lets attempts share a check as a function. It also holds for an `assert`
+  of a library, which the loop cannot tell from one of yours.
+- An `EndpointError` is not a failed attempt. It leaves the loop, and the
+  test gets status `error`. A fault of the endpoint that passes before the
+  test ends would otherwise be recorded as a lower pass rate of the model.
+- Any other exception is not a failed attempt either. It leaves the loop as an
+  `AttemptError`, and the test gets status `error`. Such an exception is most
+  often a mistake in the test, and a pass rate of 0 from a test that observed
+  nothing would match a baseline of `"[0, 0]"` or `any`. The error of the row
+  names the attempt, and the `location` of the row is the line in the attempt
+  that raised:
+
+  ```text
+  test_common.endpoint_behavior.attempts.AttemptError: attempt 4 of 10 raised, after 3 of 3 passed: KeyError: 'arguments'
+  ```
+
+- So an attempt that can get output that it cannot read, such as arguments
+  that are not JSON, turns that into `False` or a failed `assert` itself.
+  Without that, one such response ends the test with status `error`.
+- `tally.summary` is the text for the message of the report: the counts,
+  and the first attempt in which an `assert` failed. An attempt that
+  returns `False` has no message, so an earlier attempt than the one in
+  the summary can have failed.
+- The message of an attempt is the first line of its exception, cut at 200
+  characters. pytest adds the values of a failed `assert` on further lines,
+  and a row is not the place for a response. The whole response is in
+  `client.exchanges`.
+- `tally.outcomes` holds each attempt, with `passed` and `message`, and
+  `tally.passed` is the number of attempts that passed.
+- `attempts` raises a `ValueError` for a count below 1.
+
+A summary looks like this:
+
+```text
+7 of 10. First exception, attempt 3: AssertionError: no tool call in the response
+```
+
+### Parametrize with explicit ids
+
+Give each parameter an id when pytest's own id has characters that an id
+does not allow, such as the dot in `0.5`.
+
+```python
+@pytest.mark.parametrize(
+    "temperature",
+    [pytest.param(0.0, id="zero"), pytest.param(0.5, id="half")],
+)
+@behavior_test(
+    description="A temperature is accepted",
+    result=ResultType.VERDICT,
+    default=True,
+)
+async def test_temperature_is_accepted(temperature, client, report):
+    response = await client.chat(QUESTION, temperature=temperature)
+    report.verdict(response.ok)
+```
+
+### Read the records of a test's own requests
+
+Most tests need only the response that the client returned. The list
+`client.exchanges` holds a record of every request that a test or a fixture
+sent in the whole run, in order. The health checks of the plugin are not in
+it, and the plugin never empties it. To read your own records, note the
+length of the list before you send.
+
+```python
+before = len(client.exchanges)
+await client.chat(QUESTION)
+own = client.exchanges[before:]
+```
+
+Do not read the list from the front, and do not count it. What is there
+depends on which tests and fixtures ran before.
+
+### Read a parameter of the profile
+
+A test that needs a fact about the model takes the `profile` fixture. This
+test builds a prompt that is longer than the context of the model, whatever
+that length is:
+
+```python
+@behavior_test(
+    description="A request over the context length",
+    result=ResultType.CATEGORY,
+    default={"one_of": ["rejected"]},
+)
+async def test_over_length_request(client, profile, report):
+    prompt = "word " * (profile.max_context_length + 1000)
+    response = await client.chat([{"role": "user", "content": prompt}])
+    report.category("rejected" if response.status == 400 else "accepted")
+```
+
+Do not use a parameter to decide whether the test runs or what is correct.
+A parameter is an input of the request.
+
+### Use random inputs
+
+A test that needs a random input takes it from the `rng` fixture, which is
+a `random.Random`. Do not call the functions of the `random` module, and do
+not make a generator of your own. A run with the seed of an earlier run then
+sends the same inputs.
+
+```python
+@behavior_test(
+    description="A limit on the output tokens is obeyed",
+    result=ResultType.VERDICT,
+    default=True,
+)
+async def test_output_token_limit_is_obeyed(client, rng, report):
+    limit = rng.randrange(1, 17)
+    response = await client.chat(QUESTION, max_tokens=limit)
+    usage = response.usage
+    assert usage is not None and usage.completion_tokens is not None
+    report.verdict(usage.completion_tokens <= limit, f"limit {limit}")
+```
+
+The verdict of this test does not depend on the text that the model
+samples, because every answer must obey the limit. A test whose result
+depends on that text reports a pass rate, with or without random inputs.
+See [Report a pass rate](#report-a-pass-rate).
+
+The generator comes from the seed of the run and the id of the test. So a
+test gets the same inputs when it runs alone, with other tests or in
+another order. `--seed` gives the seed. A run without the flag picks one,
+writes it to the run record and prints it in the summary.
+
+The seed fixes the inputs of the tests and not the answers of the model. A
+test that wants the endpoint to sample with a seed sends one in its request.
+
+`rng` belongs to one test. A fixture with a wider scope, such as one that
+sends a request for a whole class, cannot take it.
+
+## Model profiles
+
+A model profile is one YAML file. It describes one model in one deployment
+recipe. It holds the name of the profile, the parameters that tests read,
+and one baseline row for each test.
+
+```yaml
+profile: example-model-8xb200
+description: Example model on 8xB200 with the production recipe
+parameters:
+  model: example-org/example-model
+  max_context_length: 131072
+  max_output_tokens: 32768
+baselines:
+  chat/prompt_tokens_fixed_prompt:
+    expect: pending
+    deadline: 2027-01-15
+  context/over_length_request:
+    expect: {one_of: [rejected]}
+  structured_output/json_schema_subset:
+    expect: "[0.95, 1]"
+  tool_calling/required_produces_call:
+    expect: true
+  vision/image_input_accepted:
+    expect: false
+    reason: Text-only deployment. The server rejects image parts with a 400.
+```
+
+The file follows these rules:
+
+- The file name is the profile name plus `.yaml`. The name has lower case
+  letters and digits, with single hyphens, dots or underscores between them.
+- The four top-level keys are required, and no other key is allowed.
+- `parameters` holds exactly the parameters that the framework defines:
+  `model`, `max_context_length` and `max_output_tokens`. The client sends
+  `model` as the model name of every request. The other two are whole
+  numbers above zero.
+- Each key of `baselines` is a test id. Write `baselines: {}` for a profile
+  without rows.
+- A row has `expect`, and it can have `reason` and `deadline`. Only a row
+  with `expect: pending` can have a `deadline`. No other key is allowed.
+- A test id that is written twice is an error.
+
+A parameter is an input and not a capability. No parameter says that a model
+supports tools or images. The tests run on every profile, and the rows say
+what to expect.
+
+### Rows
+
+`expect` has the same forms as a default in a marker:
+
+- `true` or `false` for a verdict.
+- An interval in quotes for a number, such as `"[0.95, 1]"`. The quotes are
+  required, because YAML reads `[0.95, 1]` as a list.
+- `{one_of: [...]}` for a category. Write a label that YAML reads as
+  another type in quotes, such as `"yes"`, `"no"`, `"on"`, `"off"`, `"null"`
+  or `"1"`.
+- `any`, which accepts every value of the type.
+- `pending`, for a value that is not settled. See
+  [Pending results](#pending-results).
+
+A row that expects something other than the test's default gives a `reason`.
+A reason is text that is not empty.
+A capability that a deployment does not have is the usual case: the row
+expects `false`, and the reason says why. Comments in the file are not a
+safe place for a reason, because a tool will rewrite these files.
+
+A row without a reason still judges its test with its own value. So a
+change to a default breaks no profile: the rows that kept the old value now
+differ from the default, and they gate as before. The summary at the end of
+the run names such rows in a line that starts with `note:`. Add the reasons
+when you see that line.
+
+### Pending results
+
+A pending result is recorded and does not gate. The summary of the run
+counts it. There are two ways to make a result pending:
+
+- Mark the test with `pending=True`. The test then needs no row in any
+  profile. Use this for a new test while its values are collected.
+- Give a row `expect: pending`. Use this for a new profile, or for one
+  profile whose value changes, such as during a rollout.
+
+The plugin finds the baseline of a test in this order, and the first rule
+that applies wins:
+
+1. A row with a value judges the result, also when the test is marked
+   pending. So a profile starts to gate a new test as soon as its file has a
+   value for it.
+2. A row with `expect: pending` makes the result pending.
+3. Without a row, a test that is marked pending is pending.
+4. Without a row, a test that is not marked pending has no baseline. In a
+   run with a profile it gets status `error` and does not run. In a run
+   without a profile it is judged against its default.
+
+A pending result can have a deadline, on the row or on the marker. The two
+do not combine: where a profile has a row, only the row counts. A pending
+result after its deadline has the outcome `overdue`, which fails the run.
+The deadline itself is the last day that is not overdue, in UTC.
+
+Pending covers a value that is not settled. It does not cover a test that
+gives no value: a pending test that raises still gets status `error`, and
+the run fails.
+
+### A run without a profile
+
+A local run can leave the profile out, for an endpoint that has no profile
+yet. Pass `--model`. Each result is judged against the default in its
+marker, and a test that is marked pending is pending. The deadline of a
+marker counts here too, so a pending test after its deadline is overdue and
+fails the run. If a test of the run takes the `profile` fixture, also pass
+`--max-context-length` and `--max-output-tokens`. A test that `--tests`,
+`-k` or `-m` leaves out is not a test of the run.
+
+## What is not allowed
+
+Each of these stops the run at collection, before any request is sent. The
+plugin lists every problem in one message.
+
+- A test without the `@behavior_test` marker. Every test of a session with
+  the plugin is a behavior test. Keep ordinary tests in a target that does
+  not load the plugin.
+- A marker without a description, with a result type that is not a
+  `ResultType`, or with a default of the wrong form.
+- A `pending` argument that is not `True` or `False`, a `deadline` that is
+  not a date, or a `deadline` on a test that is not marked pending.
+- A test that is not `async def`. A sync test that drives the client with
+  its own event loop breaks the client for the next test.
+- A `@pytest.mark.asyncio` marker with a `loop_scope`, or the older `scope`,
+  other than `session`. The client belongs to the session's loop.
+- A `@group` marker without a description, or two `@group` markers that
+  give one group name two descriptions.
+- Two tests with the same id.
+- A group name, test name or parameter id with characters outside its set.
+- A profile file that breaks one of the rules in
+  [Model profiles](#model-profiles), or a `--profile` name that no file has.
+
+Each of these gives the test status `error`, and the run fails. The `error`
+of the row is the first line of the reason, cut at 200 characters, because
+a reason can hold a text of the endpoint or of an exception. pytest's output
+has the whole reason.
+
+- An uncaught exception, in the test or in a fixture. A failed `assert` is
+  one. The `location` of the row is the line of the test's file, and the
+  whole traceback is in pytest's output.
+- `pytest.skip()` or `pytest.xfail()` inside the test, or an xfail marker.
+  A skip would remove the test's row. Every test runs on every model, and
+  the baseline says what to expect where a model lacks a feature.
+- A test that returns without a report, reports twice, or calls the method
+  of another result type.
+- A value that its type does not allow: a number that is not finite, an
+  empty label, or a unit that is not a string.
+- A task that the test started and did not wait for. The plugin cancels it.
+- A test that the profile of the run gives no baseline: the profile has no
+  row and the test is not marked pending, or the row's value has the form of
+  another result type. Such a test does not run. It gets its error after the
+  health checks, so with an endpoint that is down it is `not_run` like every
+  other test.
+
+## Run a suite
+
+A suite runs as one pytest session. The session needs the plugin, pytest in
+asyncio auto mode, and one event loop for the whole session, because every
+test shares one client.
+
+```bash
+python -m pytest path/to/suite \
+  -p test_common.endpoint_behavior.plugin \
+  --asyncio-mode=auto \
+  -o asyncio_default_fixture_loop_scope=session \
+  -o asyncio_default_test_loop_scope=session \
+  --url http://localhost:8000 \
+  --profile example-model-8xb200 \
+  --profiles-dir path/to/suite/profiles
+```
+
+The session needs pytest-asyncio 0.26 or newer. The plugin stops a session
+that lacks one of these settings with a message that names them.
+
+For a run without a profile, replace the last two lines with
+`--model my-model`.
+
+The program `suite.py` gives pytest the plugin and these settings, so a
+caller gives only the directories of the suite and the arguments of the run:
+
+```bash
+python -m test_common.endpoint_behavior.suite \
+  --suite-tests path/to/suite/tests \
+  --suite-profiles path/to/suite/profiles \
+  --url http://localhost:8000 \
+  --profile example-model-8xb200
+```
+
+A relative directory is relative to the working directory.
+
+The program keeps the session apart from the tree above the suite, which
+differs between a checkout and a build tree. It gives pytest an empty
+configuration file, and it stops the search for `conftest.py` at the
+directory of the tests. The root directory of the session alone does
+neither. So a suite keeps its `conftest.py` in the directory of its tests,
+and a setting that a suite needs goes into the arguments.
+
+A suite in this repository runs through a Bazel binary that starts this
+program. See [Build targets for a suite](#build-targets-for-a-suite).
+
+The following table lists the plugin's flags.
+
+| Flag                      | Meaning                                                         | Default                                       |
+|---------------------------|-----------------------------------------------------------------|-----------------------------------------------|
+| `--url URL`               | The root URL of the endpoint, with or without `/v1`             | Required                                      |
+| `--profile NAME`          | The model profile of the run                                    | No profile                                    |
+| `--profiles-dir DIR`      | A directory that holds profile files. Repeat the flag for more. | Required with `--profile`                     |
+| `--model NAME`            | The model name that every request carries, without a profile    | Required without `--profile`                  |
+| `--max-context-length N`  | The parameter of that name, without a profile                   | Required if a test of the run takes `profile` |
+| `--max-output-tokens N`   | The parameter of that name, without a profile                   | Required if a test of the run takes `profile` |
+| `--tests ID_OR_GROUP`     | Run only this test id or group. Repeat the flag for more.       | Every test                                    |
+| `--seed N`                | The seed of the random inputs from `rng`, from 0 to 4294967295  | The run picks one and records it              |
+| `--results-file PATH`     | Where to write the results                                      | `endpoint_behavior_results.jsonl`             |
+| `--recovery-wait SECONDS` | How long to wait for the endpoint after a failed health check   | 60                                            |
+
+The id of a parametrized test without its parameter selects every
+parameter: `--tests sampling/temperature_is_accepted`.
+
+A profile gives the model name and the parameters, so `--model` and the two
+parameter flags cannot go with `--profile`. The plugin looks for
+`NAME.yaml` in every profile directory, and exactly one directory must have
+it.
+
+If the endpoint needs an API key, set the environment variable
+`ENDPOINT_API_KEY`. There is no flag for it, because a flag shows in the
+process list and in logs.
+
+The following table lists the exit codes.
+
+| Code | Meaning                                                                   |
+|------|---------------------------------------------------------------------------|
+| 0    | Pass: every result matches its baseline or is pending                     |
+| 1    | Fail: a result does not match or is overdue, or a test has status `error` |
+| 10   | Incomplete: no result failed, and some tests did not run                  |
+| 4    | A usage error, such as a test that breaks a collection rule               |
+| 3    | An internal error in pytest or a plugin                                   |
+| 2    | pytest was interrupted, or a test file failed to import                   |
+| 5    | No test ran: the files hold none, or a filter fits none                   |
+
+Code 4 is the code of a usage error in pytest. The program of a suite gives
+the same code when its arguments or the directories of the suite are not
+usable.
+
+### Build targets for a suite
+
+The macro `endpoint_behavior_suite` in `suite.bzl` makes the build targets
+of a suite. With every default, a suite is one package with this layout and
+one call of the macro:
+
+```text
+<suite>/
+  BUILD.bazel
+  tests/               the behavior tests, and a conftest.py if there is one
+  profiles/            the profile files
+  internal/profiles/   the profile files of private models
+```
+
+```python
+load(
+    "//max/tests/integration/test_common/endpoint_behavior:suite.bzl",
+    "endpoint_behavior_suite",
+)
+
+endpoint_behavior_suite(name="my_suite")
+```
+
+`example_suite/` in this directory is such a suite, with one test and one
+profile. Copy its `tests/`, its `profiles/` and the first call in its build
+file to start a new suite. The second call and the `more/` directory are
+there to test the parameters of the macro.
+
+Run the suite against an endpoint with `bazel run`. The arguments after `--`
+go to pytest and the plugin:
+
+```bash
+./bazelw run //path/to/suite:my_suite -- \
+  --url http://localhost:8000 \
+  --profile example-model-8xb200
+```
+
+The following table lists the parameters of the macro. Only `name` is
+required.
+
+| Parameter       | Meaning                                                                | Default                             |
+|-----------------|------------------------------------------------------------------------|-------------------------------------|
+| `name`          | The name of the binary                                                 | Required                            |
+| `tests_dir`     | The directory of the test files, relative to the package               | `"tests"`                           |
+| `profiles_dirs` | The directories of the profile files, relative to the package          | `["profiles", "internal/profiles"]` |
+| `deps`          | What the tests import, apart from the framework, the client and pytest | `[]`                                |
+| `data`          | The files that the tests read, such as a prompt or an image            | `[]`                                |
+| `args`          | More arguments for pytest and the plugin in every run                  | `[]`                                |
+| `profile_check` | Whether to make the check of the profile files                         | `True`                              |
+| `run_check`     | Whether to make the check that starts the binary                       | `True`                              |
+| `tags`          | Tags for every target                                                  | `[]`                                |
+| `visibility`    | The visibility of the binary                                           | The default of the package          |
+
+A directory of `profiles_dirs` can be absent. The public tree does not have
+`internal/profiles/`, and the default names it for that reason.
+
+The macro makes these targets:
+
+- `<name>`: the binary that runs the suite in one pytest session. It has
+  the profile files in its `data`. The macro writes its program, which
+  holds the directories of the suite and the `args`, so the binary needs no
+  argument to find them.
+- `<name>.tests`: a library that holds every Python file below `tests_dir`,
+  and the files of the `data` parameter. A file that a test reads needs an
+  entry in `data`, also when it is beside the test. The macro does not
+  take every file of the directory, because that would include a file that
+  is not in the repository, such as an editor's swap file.
+- `<name>.profiles`: the profile files.
+- `<name>.program`: the rule that writes `<name>_main.py`, the program of
+  the binary, into the package. A suite must not have a file of that name
+  in its package. Bazel gives no error for it: the name then means the
+  written program, and the file of the suite is not used.
+- `<name>.profile_check` and `<name>.run_check`: the two presubmit checks.
+  See [Check a suite in presubmit](#check-a-suite-in-presubmit).
+
+The test files are a library and not a `modular_py_test`. That macro makes
+one test target for each test file, so each file would run in a session of
+its own and write a results file that looks complete. Do not split the
+tests of a suite into shards or into more than one session for the same
+reason.
+
+The run is a binary and not a test for these reasons:
+
+- A run needs an endpoint, so it must not be in presubmit.
+- Bazel keeps the result of a test that passed. A second run against the
+  endpoint would then send no request.
+- `bazel test` has one exit code for every failed test. After a build that
+  succeeds, `bazel run` returns the exit code of the program, so a caller
+  can tell an incomplete run from a failed one.
+
+A build that fails also ends `bazel run` with exit code 1, which is the code
+of a failed run. A caller that acts on the exit code takes two steps:
+
+1. Build the binary with `bazel build`, and stop if that build fails.
+2. Start the run with `bazel run`. It finds the binary built, so its exit
+   code is the code of the program.
+
+The second step is `bazel run` and not the built file under `bazel-bin`.
+This repository builds no runfiles directory with `bazel build`, so the
+built file cannot start until `bazel run` has made that directory.
+
+The results file does not show a build that failed: the run wrote no file,
+and the file of an earlier run in the same directory is still there. The
+default name of the results file is in `.gitignore`.
+
+A run with `bazel run` starts in the runfiles directory of the binary, and
+Bazel gives the directory of the caller in `BUILD_WORKING_DIRECTORY`. The
+program reads a relative `--results-file` or `--profiles-dir` of the caller
+from that directory, and gives pytest the absolute path. It does not change
+to that directory: pytest prints the path of each test file from the
+directory in which it started, and from the directory of the caller that
+path goes through Bazel's output tree.
+
+### A suite without the macro
+
+The macro is one way to use the framework, and each part below it works
+alone:
+
+- The plugin needs only pytest and the settings in the command at the start
+  of this section. It does not know the program or the macro. The
+  framework's own tests run each specimen suite in this way.
+- The program `suite.py` needs only the directories of a suite, as
+  absolute paths or as paths from the working directory.
+- The checks are functions. `check_suite` in `consistency.py` takes what
+  pytest gets to collect the tests, and the directories of the profiles.
+  `check_profiles` and `check_run` in `suite_check.py` take a `Suite`, which
+  `locate` in `suite.py` makes from the directories.
+
+A suite whose layout the macro does not fit writes its own targets. Its
+tests or its profile files can be in another package, for example. Such
+targets must do the following:
+
+- Run all the test files in one session, with the plugin flag, the three
+  asyncio arguments and `--profiles-dir` for each directory of profiles. A
+  session that runs only some of the files writes a results file that looks
+  complete, unless a profile has a row for a test in the files that were
+  left out. Then the run is marked partial.
+- Have the profile files in the `data` of the target that runs the suite.
+- Depend on `//max/tests/integration/test_common/endpoint_behavior`.
+- Run each check with the files of the target that runs the suite. A check
+  that lists the profile files in its own `data` passes for a binary that
+  lost them.
+
+## Read the results file
+
+The results file is JSON Lines. The binary of a suite writes it to the
+directory in which the caller ran the command. In a Bazel test it goes to
+the test's undeclared outputs directory. The field `record` says what each
+line is:
+
+1. The first line is the `run` record.
+2. Each test adds one `result` line when it ends. A test that did not run
+   gets its line at the end of the session, before the conclusion.
+3. The last line is the `conclusion`.
+
+A file without a conclusion is a run that died. The rows that it wrote are
+still valid, and it has no row for a test that did not start.
+
+A run that stops at collection writes no file at all. That is the case for
+a usage error, for a test file that fails to import, for files that hold no
+test and for a filter that fits no test. Such a run also leaves the file of
+an earlier run at the same path as it is, so read the exit code first.
+
+The `run` record holds what the run was asked to do. The fields that need an
+explanation are these:
+
+- `profile`: the name of the model profile, or `null` for a run that was
+  judged against the defaults.
+- `parameters`: the parameters of the profile. In a run without a profile
+  these are the values of the flags, with `null` for a flag that was not
+  given.
+- `seed`: the seed of the random inputs. Give it to `--seed` to send the
+  same inputs again.
+- `selection`: the names given to `--tests`.
+- `arguments`: the files and node ids that pytest was given. One inside
+  pytest's root directory is written relative to it. One outside it is
+  recorded as given.
+- `keyword_filter` and `marker_filter`: the expressions of `-k` and `-m`.
+- `partial`: `true` when the run left tests out. A filter, a node id or a
+  plugin that drops tests sets it. So does a profile that has a row without
+  a test in the files that pytest collected. The summary names such rows in
+  a line that starts with `partial:`. Either the run was given only some
+  files of the suite, or the test of the row no longer exists. The row of a
+  test that a filter left out is not in that line. A run with a node id has
+  no such line, because pytest then collects only the named tests. The
+  conclusion of a partial run covers only the tests that ran.
+- `groups`: the description of each group, or `null` for a group without a
+  marker.
+
+The record also has `url`, `model`, `started_at` and `version`. The version
+is 1.
+
+The following table lists the fields of a `result` line.
+
+| Field         | Meaning                                                                                                                           |
+|---------------|-----------------------------------------------------------------------------------------------------------------------------------|
+| `test_id`     | The id of the test                                                                                                                |
+| `group`       | The group name                                                                                                                    |
+| `description` | The description from the marker                                                                                                   |
+| `result_type` | `verdict`, `number` or `category`                                                                                                 |
+| `value`       | The reported value, or `null` unless the status is `ok`                                                                           |
+| `unit`        | The unit of a number, if the test gave one                                                                                        |
+| `message`     | The note that the test gave with its result                                                                                       |
+| `status`      | `ok`, `error` or `not_run`                                                                                                        |
+| `error`       | Why a test with status `error` failed: the first line of the reason, cut at 200 characters                                        |
+| `phase`       | Where it failed: `setup`, `call`, `teardown` or `health_check`                                                                    |
+| `location`    | For an exception, the last line of the test's file that it passed, as `file:line`. `null` if it passed none.                      |
+| `outcome`     | `match`, `mismatch`, `error`, `pending`, `overdue` or `not_run`                                                                   |
+| `direction`   | `below` or `above` for a number outside its interval                                                                              |
+| `baseline`    | The baseline that judged the result, as it was written. `pending` for a pending result, and `null` for a test without a baseline. |
+| `default`     | The default from the test's marker, which is the proposal for a pending result                                                    |
+| `reason`      | The reason on the profile's row, if it has one                                                                                    |
+| `deadline`    | The deadline of a pending result, if it has one                                                                                   |
+| `duration_s`  | How long the test body ran. `null` for a test that did not reach its body.                                                        |
+| `position`    | The place of the test among those that started, from 1. `null` for a test with status `not_run`.                                  |
+
+The `conclusion` record has `conclusion`, `counts` with the number of rows
+for each outcome that occurred, and `finished_at`. The conclusion follows
+from the outcomes:
+
+- Fail: any outcome is `mismatch`, `error` or `overdue`.
+- Incomplete: no outcome failed, and at least one is `not_run`.
+- Pass: every outcome is `match` or `pending`.
+
+A results file always has at least one row, because a session in which no
+test is left writes no file and exits with 5. The gate gives an empty set of
+outcomes the conclusion incomplete, because a run without a result checked
+nothing.
+
+## Check a suite in presubmit
+
+A run finds a row that does not fit its test only when it reaches an
+endpoint, and that is after the change has merged. Two checks find such
+problems without an endpoint, on CPU. The macro makes a test target for
+each. One runs the binary of the suite with `--check=profiles`, and the
+other with `--check=run`:
+
+| Target                 | What it does                                                          | It fails for                                                                                                         |
+|------------------------|-----------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------|
+| `<name>.profile_check` | Collects the tests, reads every profile file and compares them        | A row without a test, a test without a row, a row of the wrong form, a file that a run would refuse                  |
+| `<name>.run_check`     | Starts a run with one profile against a port that refuses connections | A program that does not start the session, a profile file that the binary does not get, a relative path that is lost |
+
+No test sends a request in the run of the second check. Each test gets a
+row with status `not_run`, and the exit code is 10. The check starts two
+runs, whatever the number of profiles: one with a profile of the suite, and
+one with a copy of that profile in a relative directory of the caller.
+
+Both checks run the binary itself, so they read the files that the binary
+has. Each check collects the tests with the arguments that keep a run apart
+from the tree above the suite, so it sees the tests as a run does. A change
+to a test file or a profile file changes an input of both targets, so
+presubmit runs them for that change.
+
+Run the checks of a suite with this command:
+
+```bash
+./bazelw test //path/to/suite:all
+```
+
+Turn a check off with `profile_check = False` or `run_check = False`. A
+suite without a profile needs both off, because each check refuses a suite
+that has none. Without the check of the profile files, a row without a test
+and a test without a row show only in a run against an endpoint.
+
+No check runs the bodies of the behavior tests. Only a run against an
+endpoint does that.
+
+The rest of this section is about the check of the profile files.
+`check_suite` in `consistency.py` is the function behind it. It collects
+the tests of the suite with pytest and the plugin, reads every profile
+file, and compares them.
+
+### Call the check from a test of your own
+
+A suite without the macro can call `check_suite` from one ordinary test.
+The test is in a directory beside the behavior tests and not above them:
+
+```text
+<suite>/
+  tests/      the behavior tests
+  profiles/   the profile files
+  check/      test_profile_files.py, with its own BUILD.bazel
+```
+
+```python
+from pathlib import Path
+
+from test_common.endpoint_behavior.consistency import check_suite
+
+SUITE = Path(__file__).parent.parent
+
+
+def test_profile_files_fit_the_tests() -> None:
+    check = check_suite(
+        [str(SUITE / "tests")],
+        [SUITE / "profiles", SUITE / "internal" / "profiles"],
+    )
+    print(check.report())
+    assert not check.problems
+```
+
+The directories matter because `modular_py_test` gives pytest the directory
+of the target's package, and pytest collects every test file below it. The
+session of the check does not load the plugin:
+
+- With the check above `tests/`, that session also collects the behavior
+  tests, and each one fails with `fixture 'client' not found`.
+- With the check among the behavior tests, the collection that `check_suite`
+  starts also collects the check, and raises a `CollectionError`.
+
+The target of the check must do the following:
+
+- Depend on the library that holds the suite's test files, and name it in
+  `ignore_extra_deps`, because the check imports none of them. The library
+  brings the test files and the libraries that they import. Without the
+  test files, `check_suite` raises a `CollectionError`.
+- Have the target that runs the suite in its `data`, and not the profile
+  files. That target brings the profile files that are in its own `data`.
+  If it loses them, the check fails with
+  `The profile directories hold no profile`. With the files in the `data`
+  of the check, a target without them would pass.
+- Depend on `//max/tests/integration/test_common/endpoint_behavior`.
+
+If the suite has a `conftest.py`, keep it in `tests/`. The collection that
+`check_suite` starts loads it there. A `conftest.py` in the suite's top
+directory is also loaded by the session of the check, which has no plugin.
+
+A change to a test file or a profile file then changes an input of the
+target, so presubmit runs the check for that change.
+
+Give `check_suite` the whole suite. With only some of its files, the rows
+of the other tests look like rows without a test. The first list goes to
+pytest, so it can also hold an option that the collection needs. If the
+suite runs through `suite.py`, add the arguments from `isolation_arguments`
+in `suite.py` to that list, so that the check collects the tests as the run
+does.
+
+A directory that does not exist holds no profile, so a suite can name an
+internal directory that the public tree does not have. The check fails only
+when no directory holds a profile.
+
+This route is the only one today for a suite whose profiles are all
+internal, because the macro cannot make its checks only in the internal
+tree. If every profile of a suite is internal, keep the check and its target
+internal too, in `<suite>/internal/check/`. In the public tree the check
+would have nothing to read, and it would fail. The test is then one
+directory deeper, and it names one directory of profiles:
+
+```python
+SUITE = Path(__file__).parent.parent.parent
+
+
+def test_profile_files_fit_the_tests() -> None:
+    check = check_suite(
+        [str(SUITE / "tests")], [SUITE / "internal" / "profiles"]
+    )
+    print(check.report())
+    assert not check.problems
+```
+
+The following table lists the problems, which fail the check.
+
+| Problem                                                                                      | Fix                                                                                                 |
+|----------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------|
+| `the profile ... has no row for this test, and the test is not marked pending`               | Add a row with `expect: pending` to the profile, or mark the test pending                           |
+| `the profile ... has a row for this id, and no test has it`                                  | Remove the row. If the test was renamed, the row of the new id starts as pending.                   |
+| `the row of this test in the profile ... is not a number baseline` (or verdict, or category) | Write the row's `expect` in the form of the test's result type                                      |
+| `The profile file ... breaks these rules` or `... cannot be read`                            | Fix the file. See [Model profiles](#model-profiles).                                                |
+| `The profile ... has more than one file`                                                     | Keep one of the files                                                                               |
+| `The profile directories hold no profile`                                                    | Pass the directories that hold the profile files, and have the target that runs the suite in `data` |
+
+The check also writes notes. A note does not fail the check:
+
+- A pending result after its deadline. A run with that profile fails on it,
+  but this check does not. A check that fails on a date blocks changes that
+  did not cause it, and its result does not fit the build cache.
+- A row that differs from the default of its test and has no reason.
+- Each test that is marked pending, with the profiles that have no row for
+  it. When every profile has a row, the note says that the flag can go. The
+  check does not say this while a profile file cannot be read, because that
+  file can lack the row.
+
+Presubmit shows the notes to nobody. The test prints them, and Bazel shows
+the output of a passing test only on request. To read them, run the target
+of the check yourself:
+
+```bash
+./bazelw test <target of the check> --test_output=all --nocache_test_results
+```
+
+A run with a profile also reports the first two kinds of note, as an
+`overdue` outcome and as a `note:` line of its summary. The third kind has
+no other place.
+
+`check_suite` raises a `CollectionError` with pytest's output when pytest
+cannot collect the tests, for example when a test breaks a rule of
+[What is not allowed](#what-is-not-allowed).
+
+## Messages and fixes
+
+The first table lists the messages that stop a run before it starts. A
+message about one test starts with the pytest node id of the test, under the
+line `These tests cannot run as endpoint behavior tests:`. A message about a
+flag, a setting or a profile file names no test.
+
+| Message                                                                        | Fix                                                                                                                    |
+|--------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------|
+| `it has no @behavior_test marker`                                              | Add the marker, or move the test to a target without the plugin                                                        |
+| `it has no description`                                                        | Give the marker a description that is not empty                                                                        |
+| `its result type ... is not a ResultType`                                      | Pass a member of `ResultType`, not a string                                                                            |
+| `its default is not a verdict` (or number, or category)                        | Write the default in the form of the result type                                                                       |
+| `it is not an async def`                                                       | Make the test `async def` and await the client                                                                         |
+| `its asyncio marker asks for the ... loop`                                     | Remove `loop_scope` from the marker, or remove the marker                                                              |
+| `its group has no description`                                                 | Give the `@group` marker a description                                                                                 |
+| `its group ... has another description at ...`                                 | Use one description for one group name                                                                                 |
+| `its group name ... has characters other than ...`                             | Pass a `name` with lower case letters, digits and underscores                                                          |
+| `its name ... has characters other than ...`                                   | Rename the test function                                                                                               |
+| `its parameter id ... has characters other than ...`                           | Give the parameter an id with `pytest.param(..., id="...")`                                                            |
+| `its id ... is also the id of ...`                                             | Rename one test, or put it in another group                                                                            |
+| `--tests names no test id and no group`                                        | Build the id from the group name and the function name. `--collect-only` lists pytest's node ids and not the test ids. |
+| `its pending flag ... is not True or False`                                    | Pass `pending=True`, or remove the argument                                                                            |
+| `it has a deadline and is not marked pending`                                  | Add `pending=True`, or remove the deadline                                                                             |
+| `its deadline ... is not a date such as 2027-01-15`                            | Write the deadline as `"YYYY-MM-DD"`                                                                                   |
+| `--url is required`                                                            | Pass the flag                                                                                                          |
+| `--model or --profile is required`                                             | Name a profile, or pass `--model` for a run without one                                                                |
+| `--profile needs --profiles-dir`                                               | Pass the directory that holds the profile files                                                                        |
+| `... cannot go with --profile`                                                 | Remove the flag. The profile gives the model name and the parameters.                                                  |
+| `No profile has the name ...`                                                  | Use one of the names that the message lists, or add the profile file                                                   |
+| `The profile ... has more than one file`                                       | Keep one of the files                                                                                                  |
+| `The profile file ... breaks these rules`                                      | Fix each rule that the message lists. See [Model profiles](#model-profiles).                                           |
+| `The profile file ... cannot be read`                                          | Fix the YAML. A key that is written twice is one cause.                                                                |
+| `The profile file ... is not a mapping with the keys ...`                      | Write the four keys at the top level. An empty file is one cause.                                                      |
+| `... or --profile is required, because these tests read the profile fixture`   | Name a profile, or pass the parameter flags                                                                            |
+| `pytest-asyncio is not active`                                                 | Do not pass `-p no:asyncio`, and install pytest-asyncio 0.26 or newer                                                  |
+| `... is not a known setting`                                                   | Raise pytest-asyncio to 0.26 or newer                                                                                  |
+| `... is ... and not 'session'`                                                 | Pass both `-o asyncio_default_..._loop_scope=session` arguments                                                        |
+| `The asyncio mode is not auto`                                                 | Pass `--asyncio-mode=auto`                                                                                             |
+| `--seed is ... and not from 0 to 4294967295`                                   | Pass a seed in that range                                                                                              |
+| `the parameter ... is ... and not a whole number above zero` (or `not a name`) | Fix the value of the parameter flag                                                                                    |
+| `A test file failed to import, so there is no complete run to record`          | Fix the import, and do not pass `--continue-on-collection-errors`                                                      |
+
+The second table lists what the `error` field of a row can hold.
+
+| Error                                                                                                                          | Cause and fix                                                                                            |
+|--------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------|
+| The text of an exception                                                                                                       | The test or a fixture raised. Fix the test, or catch the error if the failure is what the test observes. |
+| `pytest.skip and pytest.xfail are not allowed`                                                                                 | Remove the skip or xfail. Let the test run and report.                                                   |
+| `[XPASS(strict)]`                                                                                                              | The test passed with an xfail marker. Remove the marker.                                                 |
+| `the test returned without a report`                                                                                           | Call one `report` method on every path through the test                                                  |
+| `the test reported 2 results`                                                                                                  | Call `report` exactly once                                                                               |
+| `the test reported a number, and its marker declares a verdict`                                                                | Call the method of the declared result type                                                              |
+| `a number is an int or a float`, `a number is finite`, `a verdict is True or False`, `a category is a label that is not empty` | Report a value that the type allows                                                                      |
+| `a unit is a string`                                                                                                           | Pass the unit as a string                                                                                |
+| `the test left 1 task(s) running`                                                                                              | Await every task that the test starts, or cancel it                                                      |
+| `the endpoint failed the health check after the test`                                                                          | The endpoint went down during or after this test. Look at the endpoint's logs.                           |
+| `the profile ... has no row for this test, and the test is not marked pending`                                                 | Add a row for the test to the profile file, or mark the test pending while its values are collected.     |
+| `the row of this test in the profile ... is not a number baseline` (or verdict, or category)                                   | Write the row's `expect` in the form of the test's result type.                                          |
+| `the endpoint behavior plugin failed`                                                                                          | A fault in the plugin. The test may be correct. Report it to the owners of this directory.               |
+
+A mismatch is not an error: its row has status `ok` and the outcome
+`mismatch`. pytest shows the test as failed with the text `the result ...
+does not match the baseline ...`, and with `(below)` or `(above)` for a
+number.
+
+An overdue result is not an error either: its row has status `ok` and the
+outcome `overdue`. pytest shows the test as failed with the text `the result
+... is pending, and its deadline ... has passed`. Write the observed value
+into the row, or move the deadline and say why in the reason.
+
+A row with status `not_run` has no error. The summary at the end of pytest's
+output says why the run stopped: the endpoint failed the health check before
+the first test, or it did not recover after a failed check. If pytest
+stopped the run itself, for example with `-x`, the summary has no `stopped:`
+line.
+
+## What the client returns and raises
+
+A test reads a response to report a value, so a response that says the
+endpoint failed must not reach the test as a value. The client decides
+which is which:
+
+- It returns a response when the request itself can cause the status: a
+  200, or a 4xx such as 400, 404, 413 or 422.
+- It raises an `EndpointError` for everything else: a 5xx status, a 401,
+  403, 408 or 429 status, a request that passes its time limit, a
+  connection that fails, a stream that has an error event or ends without
+  the `[DONE]` marker, and a status 200 whose body is an error.
+
+The docstring of `EndpointClient` in `../endpoint_client/client.py` is the
+full reference.
+
+## Change the framework
+
+The plugin's own tests are in `test_plugin.py`, the gate's are in
+`test_gate.py`, the tests for profile files are in `test_profiles.py`, the
+tests for the presubmit check are in `test_consistency.py`, the tests for
+the repeat loop are in `test_attempts.py`, and the tests for the program of
+a suite are in `test_suite.py`. The macro has no test file: the checks of
+`example_suite/` are its tests, with every default and with each directory
+in another place. Run them all with this command:
+
+```bash
+./bazelw test //max/tests/integration/test_common/endpoint_behavior/...
+```
+
+The client and its stub server have their own tests in
+`../endpoint_client/`, which that command does not run:
+
+```bash
+./bazelw test //max/tests/integration/test_common/endpoint_client/...
+```
+
+The plugin's tests do not use the plugin to judge themselves. They work as
+follows:
+
+- A specimen suite in `specimens/` is written with the plugin, like a real
+  suite. Its files are named `specimen_*.py`, so pytest does not collect
+  them with the framework's tests.
+- Each specimen test declares the row that it must produce with
+  `@expect_row`.
+- `test_plugin.py` runs each specimen suite in its own pytest session
+  against a stub server, and compares the results file, the exit code and
+  the output with the declarations.
+
+To change what the plugin does for a test, add a specimen test with its
+`@expect_row` to `specimens/specimen_rows.py`. To add a collection rule,
+add a case to `COLLECTION_PROBLEMS` in `test_plugin.py`.
+
+`specimens/specimen_profile.py` is the suite that runs with a profile. Its
+`PROFILE` constant is the profile file, so each row sits in the same file as
+the test that it judges. To change how a row is judged, add a test and its
+row there. To add a rule for the profile file itself, add a case to
+`BROKEN_RULES` in `test_profiles.py`.
+
+The rules live in two modules that do not import pytest, so that a command
+that runs no test can use them. `gate.py` judges a result against a
+baseline. `profiles.py` reads a profile file and finds the baseline of a
+test. To add a parameter, add a `str` or `int` field to `Parameters` in
+`profiles.py`: the flag and the check of the profile file follow from the
+field. A field of another type also needs its own check in
+`parameter_problem`, which raises a `TypeError` until it has one.
+
+`suite.py` is the program of a run and imports nothing that imports the
+plugin, because pytest must import the plugin itself. For that reason a
+check runs in a process of its own, from `suite_check.py`.
+
+`consistency.py` is the check of the profile files. It gets the tests of a
+suite from `collect_tests` in `plugin.py`, which runs pytest's collection
+with the plugin and runs no test. So the check sees the tests as a run
+does, with the same collection rules. `check_profile` holds the rules for
+one profile and touches no file.
+
+The stub server cannot know the order of the requests, because another
+process sends them. A specimen test names the answer that it wants in its
+message, and `specimens/endpoint_script.py` picks the reply from that.
+
+## Not built yet
+
+Do not rely on these. Each one is planned and has no code:
+
+- A command that adds rows to profile files and writes observed values into
+  them. Until then, edit a profile file by hand.
+- A suite whose profiles are all internal. With the checks on, both fail
+  in the public tree, which has no profile. With them off, the internal
+  tree has no check. The macro cannot make the checks only where the
+  internal directory exists.
+- A random generator for a fixture with a wider scope than one test.
+- Tags on a group.
+- A rule for `pytest.mark.skip` and `pytest.mark.skipif`. Today such a test
+  gets status `error`.
+- A saved copy of the exchanges of a failed row.

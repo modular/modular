@@ -20,11 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use engine_core::{
-    kv_sizing::DeviceMemory,
-    memory_ledger::{ClaimSource, Ledger, Measurement},
-    traits::RuntimeBridge as _,
-};
+use engine_core::memory_ledger::{ClaimSource, Ledger, Measurement};
 use engine_pp::worker::WorkerConfig;
 use engine_proto::v1::PipelineIdentity;
 use engine_rt::{PipelineActivationTransport, PipelineNcclChannel, RuntimeBridge};
@@ -93,7 +89,9 @@ pub struct Bootstrap {
     pub replica_id: String,
     pub epoch: u64,
     pub stage_id: usize,
-    pub device_uuid: String,
+    /// The GPUs the stage's process sees, in the order the stage numbers
+    /// its devices.
+    pub device_uuids: Vec<String>,
     pub endpoint: String,
     /// One NCCL unique ID per stage boundary: edge `s` joins stages `s` and
     /// `s + 1`.
@@ -164,6 +162,29 @@ impl Bootstrap {
         let endpoint = self.dkv_endpoint.as_deref()?;
         let share = self.dkv_advertise_endpoint.as_deref().unwrap_or(endpoint);
         Some((endpoint, share))
+    }
+
+    #[cfg(feature = "dkv")]
+    fn stage_dkv_endpoints(&self, devices: usize) -> Option<(&str, &str)> {
+        let endpoints = self.dkv_endpoints()?;
+        // TODO(FDE-1592): A load fills only device 0. Register every arena
+        // with the fabric and use the stage's TP degree in the control plane,
+        // share hash and host tier replica shape.
+        if devices > 1 {
+            tracing::warn!(
+                stage = self.stage_id,
+                devices,
+                "pipeline stage dKV tier skipped: a stage of several devices does not load \
+                 from dKV yet; the stage misses every lookup"
+            );
+            engine_telemetry::metrics::record_dkv_tier_bring_up(
+                engine_telemetry::metrics::DkvTierOutcome::Refused(
+                    engine_telemetry::metrics::DkvTierRefusal::StageDevices,
+                ),
+            );
+            return None;
+        }
+        Some(endpoints)
     }
 
     /// The bounds every dKV control plane of this stage's tier takes.
@@ -282,7 +303,7 @@ pub fn worker_config(
         artifact_digest: bootstrap.artifact_digest.clone(),
         stage_id: u32::try_from(bootstrap.stage_id).map_err(|e| e.to_string())?,
         num_stages: u32::try_from(num_stages).map_err(|e| e.to_string())?,
-        device_uuids: vec![bootstrap.device_uuid.clone()],
+        device_uuids: bootstrap.device_uuids.clone(),
         leaf_ratios: agreed.leaves.iter().map(|l| l.ratio).collect(),
         huge_pages: agreed.huge_pages,
         max_rows,
@@ -321,9 +342,31 @@ pub fn stage_export(
     }
 }
 
+/// Why a stage of `devices` devices does not serve the tiers the operator
+/// asked for, or `None` when it does. A tier load fills a stage's first
+/// device alone, so a stage of several devices serves neither the host tier
+/// nor a decoder's share, both of which the operator named.
+#[must_use]
+pub fn unserved_tier(devices: usize, host_tier: bool, decoder_shares: bool) -> Option<String> {
+    if devices <= 1 {
+        return None;
+    }
+    let flag = if host_tier {
+        "--host-offload-max-gb"
+    } else if decoder_shares {
+        "--dkv-decoder-share"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "{flag} is set, and a tier load fills only the first of a stage's {devices} devices"
+    ))
+}
+
 /// The stage's tier over its `layers`, or `None` (logged) when it cannot come
-/// up: the stage then misses every lookup and fails every transfer, so the
-/// coordinator recomputes rather than serve from a tier some stage lacks. A
+/// up or the stage runs on several devices: the stage then misses every
+/// lookup and fails every transfer, so the coordinator recomputes rather than
+/// serve from a tier some stage lacks. A
 /// dKV share keys on the pipeline's `identity` and reads `decoders`' shares
 /// past its own. The host tier (`--host-offload-max-gb`) is not best effort:
 /// a tier the operator asked for that cannot come up fails the stage's boot,
@@ -355,11 +398,13 @@ pub fn stage_tier(
         );
         return Ok(Some(tier));
     }
-    let Some((endpoint, advertise_endpoint)) = bootstrap.dkv_endpoints() else {
-        return Ok(None);
-    };
     #[cfg(feature = "dkv")]
     {
+        let Some((endpoint, advertise_endpoint)) =
+            bootstrap.stage_dkv_endpoints(cache.derived().n_devices)
+        else {
+            return Ok(None);
+        };
         match super::stage_tier::bring_up(
             rt,
             cache,
@@ -403,15 +448,7 @@ pub fn stage_tier(
     }
     #[cfg(not(feature = "dkv"))]
     {
-        let _ = (
-            rt,
-            cache,
-            identity,
-            decoders,
-            endpoint,
-            advertise_endpoint,
-            layers,
-        );
+        let _ = (rt, cache, identity, decoders, bootstrap, layers);
         Ok(None)
     }
 }
@@ -419,28 +456,25 @@ pub fn stage_tier(
 /// The file the supervisor writes once it has agreed the stages' plans.
 pub const AGREED_PLAN_FILE: &str = "agreed-plan.json";
 
-/// A stage's one device, its device 0, as the runtime reports it.
+/// The ledger a measured stage of `n_devices` devices sizes its pool from:
+/// each device's measured peak (the executor's persistent inputs and the
+/// forward's transients), the boundary activation buffers, and the margin.
+/// Without a measurement, the offer the stand-in is planned for: the
+/// activation buffers alone. The buffers are on the stage's first device,
+/// where every boundary tensor crosses a cut.
 #[must_use]
-pub fn stage_device(rt: &RuntimeBridge) -> DeviceMemory {
-    DeviceMemory {
-        free_bytes: rt.free_gpu_memory_bytes_on(0),
-        total_bytes: rt.total_gpu_memory_bytes_on(0),
-    }
-}
-
-/// The ledger a measured stage sizes its pool from: the measured peak (the
-/// executor's persistent inputs and the forward's transients), the boundary
-/// activation buffers, and the margin. Without a measurement, the offer the
-/// stand-in is planned for: the activation buffers alone.
-#[must_use]
-pub fn stage_ledger(measurement: Option<&Measurement>, activation_bytes: u64) -> Ledger {
+pub fn stage_ledger(
+    measurement: Option<&Measurement>,
+    activation_bytes: u64,
+    n_devices: usize,
+) -> Ledger {
     let mut ledger = measurement.map_or_else(
-        || Ledger::new(1),
-        |measurement| Ledger::from_measurement(measurement, 1),
+        || Ledger::new(n_devices),
+        |measurement| Ledger::from_measurement(measurement, n_devices),
     );
     ledger.claim(
         "pipeline boundary activation buffers",
-        None,
+        Some(0),
         activation_bytes,
         ClaimSource::Engine,
     );
@@ -470,7 +504,7 @@ pub fn new_nccl_id() -> Result<Vec<u8>, String> {
 mod tests {
     use engine_core::kv_sizing::DeviceMemory;
 
-    use super::{Bootstrap, nccl_edge_ids, stage_ledger};
+    use super::{Bootstrap, nccl_edge_ids, stage_ledger, unserved_tier};
 
     const GIB: u64 = 1 << 30;
 
@@ -493,7 +527,7 @@ mod tests {
         };
         let pool = |peak: u64| {
             let m = Measurement::new(&[probe(GIB / 2), probe(peak)], None);
-            stage_ledger(Some(&m), GIB)
+            stage_ledger(Some(&m), GIB, 1)
                 .budget(&[device], 0.75)
                 .unwrap()
                 .pool_bytes
@@ -504,8 +538,48 @@ mod tests {
         assert_eq!(pool(3 * GIB), offered - 3 * GIB - GIB - margin);
         assert_eq!(pool(3 * GIB) - pool(4 * GIB), GIB);
         // The offer the stand-in plans for claims only the activation buffers.
-        let reference = stage_ledger(None, GIB).budget(&[device], 0.75).unwrap();
+        let reference = stage_ledger(None, GIB, 1).budget(&[device], 0.75).unwrap();
         assert_eq!(reference.pool_bytes, offered - GIB);
+    }
+
+    /// A stage of several devices holds its boundary activation buffers on
+    /// its first device alone, and its pool is what its tightest device
+    /// leaves.
+    #[test]
+    fn a_stage_of_several_devices_claims_its_boundary_on_the_first() {
+        let device = DeviceMemory {
+            free_bytes: 60 << 30,
+            total_bytes: 80 << 30,
+        };
+        let offered = 40 * GIB;
+        let pool = |devices: &[DeviceMemory]| {
+            stage_ledger(None, GIB, devices.len())
+                .budget(devices, 0.75)
+                .unwrap()
+                .pool_bytes
+        };
+        assert_eq!(pool(&[device; 4]), offered - GIB);
+        // A later device with less free than the first bounds the pool,
+        // and carries no boundary buffers.
+        let tight = DeviceMemory {
+            free_bytes: 50 << 30,
+            total_bytes: 80 << 30,
+        };
+        assert_eq!(pool(&[device, device, tight, device]), offered - 10 * GIB);
+    }
+
+    /// A stage of several devices refuses the tiers an operator names,
+    /// whose loads would fill its first device alone; a stage of one device
+    /// serves both.
+    #[test]
+    fn a_stage_of_several_devices_refuses_the_named_tiers() {
+        assert_eq!(unserved_tier(1, true, true), None);
+        assert_eq!(unserved_tier(4, false, false), None);
+        let host = unserved_tier(4, true, false).expect("the host tier");
+        assert!(host.contains("--host-offload-max-gb"), "{host}");
+        assert!(host.contains("4 devices"), "{host}");
+        let shares = unserved_tier(4, false, true).expect("the decoder shares");
+        assert!(shares.contains("--dkv-decoder-share"), "{shares}");
     }
 
     fn bootstrap(nccl_edge_ids: &[Vec<u8>]) -> Bootstrap {
@@ -515,7 +589,7 @@ mod tests {
                 "capture_decode": false,
             },
             "artifact_digest": [], "replica_id": "r",
-            "epoch": 1, "stage_id": 0, "device_uuid": "GPU-0", "endpoint": "127.0.0.1:0",
+            "epoch": 1, "stage_id": 0, "device_uuids": ["GPU-0"], "endpoint": "127.0.0.1:0",
             "nccl_edge_ids": nccl_edge_ids, "window": 1,
             "run_directory": "/tmp", "startup_timeout_secs": 1,
             "work_timeout_secs": 1,
@@ -592,6 +666,15 @@ mod tests {
                 max_pending_lookups: 0,
             }
         );
+    }
+
+    #[cfg(feature = "dkv")]
+    #[test]
+    fn only_a_single_device_stage_can_load_from_dkv() {
+        let mut stage = bootstrap(&[]);
+        stage.dkv_endpoint = Some("ipc:///run/dkv.sock".into());
+        assert!(stage.stage_dkv_endpoints(1).is_some());
+        assert_eq!(stage.stage_dkv_endpoints(4), None);
     }
 
     /// A stage names the dKV endpoint it connects at for its share unless
