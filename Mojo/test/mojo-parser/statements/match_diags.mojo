@@ -687,6 +687,95 @@ def match_exhaustivity_diags(flag: Bool, opt: Optional[Int], pair: BoolPair):
     case _:
         pass
 
+@fieldwise_init
+struct Mixed:
+    var flag: Bool
+    var value: Int
+
+
+@fieldwise_init
+struct OpaquePair:
+    var first: Int
+    var second: Int
+
+
+def match_mixed_product_exhaustive(opt: Optional[Int], n: Int, flag: Bool):
+    # Wildcards cover open-ended fields when the finite fields are exhaustive.
+    # Ref https://github.com/modular/modular/issues/8043
+    match (opt, 13):
+    case (.none, _): pass
+    case (.some(_), _): pass
+
+    match n, opt:
+    case (_, .none): pass
+    case (value, .some(_)): _ = value
+    # expected-warning @+1 {{case is unreachable; previous cases cover every value of the match subject}}
+    case _: pass
+
+    match flag, n, opt:
+    case (True, _, .none): pass
+    case (False, _, .some(_)): pass
+    case (_, _, .none): pass
+    case (_, _, .some(_)): pass
+
+    match (opt, (n, flag)):
+    case (.none, (_, _)): pass
+    case (.some(_), (_, True)): pass
+    case (.some(_), (_, False)): pass
+
+    match Mixed(flag, n):
+    case Mixed(flag=True): pass
+    case Mixed(flag=False): pass
+
+    match opt, n:
+    case (.none, _) | (.some(_), _): pass
+
+    match flag, OpaquePair(n, n):
+    case (True, OpaquePair(first=_, second=_)): pass
+    case (False, _): pass
+
+
+def match_mixed_product_partial(
+    opt: Optional[Int], n: Int, flag: Bool, color: OpenColor, var values: List[Int]
+):
+    # Refutable patterns and guards do not cover the whole open-ended field.
+    match opt, n: # expected-warning {{'match' is not exhaustive; missing case for 'some, _'}}
+    case (.none, _): pass
+    case (.some(_), 13): pass
+
+    match opt, n: # expected-warning {{'match' is not exhaustive; missing case for 'some, _'}}
+    case (.none, _): pass
+    case (.some(0), _): pass
+
+    match opt, n: # expected-warning {{'match' is not exhaustive; missing case for 'some, _'}}
+    case (.none, _): pass
+    case (.some(_), _) if flag: pass
+
+    match flag, n, opt: # expected-warning {{'match' is not exhaustive; missing cases for 'False, _, some' and 'True, _, none'}}
+    case (True, _, .some(_)): pass
+    case (False, _, .none): pass
+
+    match opt, n:
+    case (.some(_), 13): pass
+    case (.some(_), 14): pass
+    case (.none, _): pass
+    case (.some(_), _): pass
+
+    match flag, color: # expected-warning {{'match' is not exhaustive; missing cases for 'False, _' and 'True, _'}}
+    case (True, .red): pass
+    case (True, .green): pass
+    case (False, .red): pass
+    case (False, .green): pass
+
+    match flag, values^: # expected-warning {{'match' is not exhaustive; missing case for 'True, _'}}
+    case (False, _): pass
+    case (True, [_]): pass
+
+    match flag, OpaquePair(n, n): # expected-warning {{'match' is not exhaustive; missing case for 'True, _'}}
+    case (False, _): pass
+    case (True, OpaquePair(first=0, second=_)): pass
+
+
 def match_exhaustivity_literal_subjects(n: Int, s: String):
     # Int/String are open universes: literal patterns require a catch-all.
     # Duplicate / already-covered literal cases are still diagnosed.

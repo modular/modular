@@ -574,7 +574,7 @@ def match_color(c: Color):
 # CHECK:         hlcf.yield
 # CHECK:       }
 def match_color_complex(tc: Tuple[Color, Int]):
-    # expected-warning @+1 {{'match' is not exhaustive; add a '_' case}}
+    # expected-warning @+1 {{'match' is not exhaustive; missing cases for 'red, _' and 'green, _'}}
     match tc:
     case (Color.red, 0):
         case_callee[0]()

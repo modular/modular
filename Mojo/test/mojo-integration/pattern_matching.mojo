@@ -1108,6 +1108,56 @@ def test_comptime_match():
     comptime_guard_does_not_enter_else[True]()
 
 
+def classify_mixed_product(opt: Optional[Int], n: Int, flag: Bool) -> Int:
+    match opt, n:
+        case (.some(0), _):
+            return 1
+        case (.some(_), 13):
+            return 2
+        case (.some(_), _) if flag:
+            return 3
+        case (.none, _):
+            return 4
+        case (.some(_), _):
+            return 5
+
+
+def classify_correlated_product(opt: Optional[Int], n: Int, flag: Bool) -> Int:
+    match flag, n, opt:
+        case (True, _, .none):
+            return 1
+        case (False, _, .some(_)):
+            return 2
+        case (_, _, .none):
+            return 3
+        case (_, _, .some(_)):
+            return 4
+
+
+def test_mixed_product():
+    # Exhaustiveness must not skip earlier refinements or correlated cases.
+    # CHECK-LABEL: == test_mixed_product
+    print("== test_mixed_product")
+    # CHECK-NEXT: 1
+    print(classify_mixed_product(Optional[Int](0), 13, False))
+    # CHECK-NEXT: 2
+    print(classify_mixed_product(Optional[Int](1), 13, False))
+    # CHECK-NEXT: 3
+    print(classify_mixed_product(Optional[Int](1), 14, True))
+    # CHECK-NEXT: 4
+    print(classify_mixed_product(Optional[Int](), 13, False))
+    # CHECK-NEXT: 5
+    print(classify_mixed_product(Optional[Int](1), 14, False))
+    # CHECK-NEXT: 1
+    print(classify_correlated_product(Optional[Int](), 17, True))
+    # CHECK-NEXT: 2
+    print(classify_correlated_product(Optional[Int](1), 17, False))
+    # CHECK-NEXT: 3
+    print(classify_correlated_product(Optional[Int](), 17, False))
+    # CHECK-NEXT: 4
+    print(classify_correlated_product(Optional[Int](1), 17, True))
+
+
 def main():
     test_optional()
     test_guard()
@@ -1121,3 +1171,4 @@ def main():
     test_if_case()
     test_while_case()
     test_comptime_match()
+    test_mixed_product()
