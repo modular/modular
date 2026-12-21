@@ -107,6 +107,7 @@ from ..qshmem_allreduce import _ar_require_pow2
 from ..rope_split_store import (
     rope_split_store_paged_ragged_rows_device,
     mxint8_block,
+    mxint8_row_stride,
 )
 from ..matmul.matmul_multi import (
     MultiSegs,
@@ -784,7 +785,7 @@ struct QsaArgs:
 
 @inline(.never)
 def _attention_stage[
-    num_cores: Int, n_q: Int, head_dim: Int
+    num_cores: Int, n_q: Int, head_dim: Int, KV_I8: Bool = False
 ](
     q: F16Ptr,
     kv_blocks: F16Ptr,
@@ -809,7 +810,11 @@ def _attention_stage[
     pf3l: Bool = False,
 ):
     """`attention.qsa.ragged.paged`'s body: a prefill launch's item partition.
+    With `KV_I8` the cache is int8 codes with their fp16 scales in the row.
     """
+    comptime assert (
+        not KV_I8 or head_dim % 128 == 0
+    ), "int8 KV needs head_dim % 128"
     if not participates[Int(FA_THREAD_MASK_SB)](UInt32(npu_thread_idx())):
         return
     debug_assert(
@@ -823,7 +828,8 @@ def _attention_stage[
     var q_p = ImmPointer[Float16, ImmUnsafeUntrackedOrigin](
         unsafe_from_address=Int(q)
     )
-    var kv_p = ImmPointer[Float16, ImmUnsafeUntrackedOrigin](
+    comptime kv_dtype = DType.int8 if KV_I8 else DType.float16
+    var kv_p = ImmPointer[Scalar[kv_dtype], ImmUnsafeUntrackedOrigin](
         unsafe_from_address=Int(kv_blocks)
     )
     var out_p = MutPointer[Float16, MutUnsafeUntrackedOrigin](
@@ -850,7 +856,14 @@ def _attention_stage[
         )
         if pf3l:
             qsa_msa_dense_entry[
-                num_cores, n_q, 1, head_dim, QSA_V3_LONG_PAGES, True, True
+                num_cores,
+                n_q,
+                1,
+                head_dim,
+                QSA_V3_LONG_PAGES,
+                True,
+                True,
+                kv_dtype=kv_dtype,
             ](
                 q_p,
                 kv_p,
@@ -872,7 +885,14 @@ def _attention_stage[
             return
         if gate_fused:
             qsa_msa_dense_entry[
-                num_cores, n_q, 1, head_dim, QSA_V3_PAGES, True, True
+                num_cores,
+                n_q,
+                1,
+                head_dim,
+                QSA_V3_PAGES,
+                True,
+                True,
+                kv_dtype=kv_dtype,
             ](
                 q_p,
                 kv_p,
@@ -893,7 +913,13 @@ def _attention_stage[
             )
         else:
             qsa_msa_dense_entry[
-                num_cores, n_q, 1, head_dim, QSA_V3_PAGES, True
+                num_cores,
+                n_q,
+                1,
+                head_dim,
+                QSA_V3_PAGES,
+                True,
+                kv_dtype=kv_dtype,
             ](
                 q_p,
                 kv_p,
@@ -921,6 +947,7 @@ def _attention_stage[
             0,
             sort_selection=True,
             key_tile=QSA_PF2_KEY_TILE,
+            kv_dtype=kv_dtype,
         ](
             q_p,
             kv_p,
@@ -948,6 +975,7 @@ def _attention_stage[
         0,
         0,
         sort_selection=QSA_PREFILL_SORT_SELECTION,
+        kv_dtype=kv_dtype,
     ](
         q_p,
         kv_p,
@@ -1096,6 +1124,7 @@ def _qsa_mixer[
     score_scale: Float32,
     DBG: Int,
     dense_mx: Bool = False,
+    KV_I8: Bool = False,
 ](
     a: QsaArgs,
     r: QsaRegions,
@@ -1526,7 +1555,9 @@ def _qsa_mixer[
     # Rotate q and k, store k and v, then the selected attention.
     comptime if PREFILL:
         rope_split_store_paged_ragged_rows_device[
-            num_cores=num_cores, interleaved=False
+            num_cores=num_cores,
+            interleaved=False,
+            mx_block=mxint8_block[head_dim]() if KV_I8 else 0,
         ](
             qkv_k,
             _f16(a.freqs),
@@ -1548,7 +1579,7 @@ def _qsa_mixer[
             _i32(a.rope_base),
         )
     else:
-        qsa_rope_store_stage[num_cores, n_q, head_dim](
+        qsa_rope_store_stage[num_cores, n_q, head_dim, KV_I8](
             qkv_k,
             _f16(a.freqs),
             q_roped,
@@ -1580,7 +1611,7 @@ def _qsa_mixer[
     var hvx_attn = False
     comptime if not PREFILL:
         hvx_attn = True
-        qsa_attn_decode_partial_stage[num_cores, n_q, head_dim, _WIDTH](
+        qsa_attn_decode_partial_stage[num_cores, n_q, head_dim, _WIDTH, KV_I8](
             q_roped,
             _f16(a.kv_blocks),
             region[Float32](arena, r.partials),
@@ -1600,7 +1631,7 @@ def _qsa_mixer[
             region[Float32](arena, r.partials), qg, gated, rows
         )
     else:
-        _attention_stage[num_cores, n_q, head_dim](
+        _attention_stage[num_cores, n_q, head_dim, KV_I8](
             q_roped,
             _f16(a.kv_blocks),
             attn_dst,
@@ -1750,6 +1781,7 @@ def _decode_body[
     w_e: Int = FFN_W_MXFP6,
     lwf: Int = 0,
     hc_once: Bool = False,
+    KV_I8: Bool = False,
 ](a: QsaArgs, first: Bool, last: Bool, part: Int, row0: Int):
     """The decode body for one row group (`tokens == batch`); `lwf` is the
     `w_fmt` slice (see the GDN kernel). `part` masks `_P_A`, `_P_MIX` and
@@ -1843,6 +1875,7 @@ def _decode_body[
             score_scale,
             _dbg_stage[ar_stage],
             dense_mx,
+            KV_I8,
         ](a, sc.r, x_a, arena)
         comptime if _dbg_stage[ar_stage] != 0:
             if last:
@@ -2036,6 +2069,7 @@ def _prefill_a_body[
     score_scale: Float32,
     ar_stage: Int,
     lwf: Int = 0,
+    KV_I8: Bool = False,
 ](a: QsaArgs):
     """The prefill read half: site A read through `o_proj`; `attn_out` is this
     rank's partial. `lwf` bit 0 (`WF_DENSE_MX8`): the site read and the five
@@ -2128,6 +2162,7 @@ def _prefill_a_body[
         score_scale,
         _dbg_stage[ar_stage],
         dense_mx,
+        KV_I8,
     ](
         a,
         sc.r,
@@ -2412,6 +2447,7 @@ def _qsa_layer_body[
     moe_impl: Int = 0,
     w_e: Int = FFN_W_MXFP6,
     lwf: Int = 0,
+    KV_I8: Bool = False,
 ](var a: QsaArgs):
     """Picks the phase's body at compile time, so each kernel instance holds
     only its own stages (and its own `_msa_selected_entry` specialisation).
@@ -2500,6 +2536,7 @@ def _qsa_layer_body[
                 w_e,
                 lwf,
                 hc_once,
+                KV_I8,
             ](a, first, last, part, g * MR if part == _P_MIX else 0)
             comptime if hc_once:
                 if part == _P_MIX and g + 1 < groups:
@@ -2534,6 +2571,7 @@ def _qsa_layer_body[
             score_scale,
             ar_stage,
             lwf,
+            KV_I8,
         ](a)
     elif PHASE == PHASE_PREFILL_B:
         _prefill_b_body[
@@ -2577,6 +2615,7 @@ def qwen4_exp_qsa_layer_kernel[
     w_e: Int = FFN_W_MXFP6,
     lwf: Int = 0,
     IDX_I8: Bool = False,
+    KV_I8: Bool = False,
 ](
     out_hs: F16Ptr,
     hs: F16Ptr,
@@ -2652,7 +2691,8 @@ def qwen4_exp_qsa_layer_kernel[
     signals: U32Ptr,
 ):
     """The entry of every phase (`PHASE`); see the module docstring.
-    `IDX_I8` marks an int8 index cache (`idx_blocks` codes, `idx_scales`)."""
+    `IDX_I8` marks an int8 index cache (`idx_blocks` codes, `idx_scales`),
+    `KV_I8` an int8 main cache (`kv_blocks` rows of codes then fp16 scales)."""
     _qsa_layer_body[
         PHASE,
         num_cores,
@@ -2673,6 +2713,7 @@ def qwen4_exp_qsa_layer_kernel[
         moe_impl,
         w_e,
         lwf,
+        KV_I8,
     ](
         QsaArgs(
             out_hs,
@@ -3166,6 +3207,7 @@ def _qsa_layer_launch[
     sp_hc: Bool = False,
     idx_i8: Bool = False,
     map_kv: Int = 0,
+    kv_i8: Bool = False,
 ](
     ctx: DeviceContext,
     ptrs: StaticTuple[Pointer[NoneType, MutUnsafeAnyOrigin], _NPTR],
@@ -3313,6 +3355,7 @@ def _qsa_layer_launch[
             w_e,
             lwf,
             idx_i8,
+            kv_i8,
         ]
         _qsa_enqueue[kernel](
             ctx, all_ptrs, ints, rank, n_ranks, windowed, deltas, lengths
@@ -3474,6 +3517,7 @@ def _qsa_layer_launch[
         FFN_W_MXFP6,
         lwf,
         idx_i8,
+        kv_i8,
     ]
     comptime kernel_b = qwen4_exp_qsa_layer_prefill_b_kernel[
         _LAYER_CORES,
@@ -3854,7 +3898,10 @@ struct Qwen4ExpQsaLayer:
         comptime assert type_of(idx_rotary_table).rank == 2
         comptime assert type_of(o_proj).dtype == dense_dtype
         comptime assert type_of(o_proj).rank == 2
-        comptime assert type_of(kv_blocks).dtype == DType.float16
+        comptime kv_i8 = type_of(kv_blocks).dtype == DType.int8
+        comptime assert (
+            type_of(kv_blocks).dtype == DType.float16 or kv_i8
+        ), "qwen4_exp.qsa_layer: kv_blocks must be fp16 or int8"
         comptime assert type_of(kv_blocks).rank == 6
         comptime assert type_of(cache_lengths).dtype == DType.uint32
         comptime assert type_of(cache_lengths).rank == 1
@@ -4005,6 +4052,20 @@ struct Qwen4ExpQsaLayer:
                     ": an int8 index cache is [pages, 1, layers, page, 1,",
                     " idx_dim] with scales [pages, 1, layers, page, 1,",
                     " idx_dim / mxint8_block] and page % ratio == 0",
+                )
+        comptime if kv_i8:
+            # Two planes (K, V) of fused rows: a token's int8 codes, then its
+            # fp16 scales.
+            if (
+                Int(kv_blocks.shape()[1].value()) != 2
+                or Int(kv_blocks.shape()[4].value()) != 1
+                or Int(kv_blocks.shape()[5].value())
+                != mxint8_row_stride[head_dim]()
+            ):
+                raise Error(
+                    name,
+                    ": an int8 main cache is [pages, 2, layers, page, 1,",
+                    " mxint8_row_stride(head_dim)]",
                 )
         if num_ranks < 2:
             raise Error(name, ": needs at least two ranks, got ", num_ranks)
@@ -4227,7 +4288,7 @@ struct Qwen4ExpQsaLayer:
                     * Int(kv_blocks.shape()[3].value())
                     * Int(kv_blocks.shape()[4].value())
                     * Int(kv_blocks.shape()[5].value())
-                    * 2,
+                    * (1 if kv_i8 else 2),
                 ),
                 (
                     Int(idx_blocks.shape()[0].value()),
@@ -4285,6 +4346,7 @@ struct Qwen4ExpQsaLayer:
             sp_last=sp_last != 0,
             sp_hc=sp_hc != 0,
             idx_i8=idx_i8,
+            kv_i8=kv_i8,
             map_kv=map_kv,
         ](
             ctx,
