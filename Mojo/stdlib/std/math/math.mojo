@@ -1827,10 +1827,9 @@ def cos[
     comptime if hook:
         return comptime (hook.value())(x)
 
-    comptime if size_of[dtype]() < size_of[DType.float32]():
-        return cos(x.cast[.float32]()).cast[dtype]()
-
-    return _llvm_unary_fn["llvm.cos"](x)
+    comptime if bit_width_of[dtype]() < 32:
+        return _narrow_from_f32[dtype](cos(x.cast[.float32]()))
+    return _cos_impl(x)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -1864,10 +1863,9 @@ def sin[
     comptime if hook:
         return comptime (hook.value())(x)
 
-    comptime if size_of[dtype]() < size_of[DType.float32]():
-        return sin(x.cast[.float32]()).cast[dtype]()
-
-    return _llvm_unary_fn["llvm.sin"](x)
+    comptime if bit_width_of[dtype]() < 32:
+        return _narrow_from_f32[dtype](sin(x.cast[.float32]()))
+    return _sin_impl(x)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -4217,6 +4215,27 @@ def _rem_pio2[
         hi = large.select(neg.select(-big[1], big[1]), hi)
         lo = large.select(neg.select(-big[2], big[2]), lo)
     return (n, hi, lo)
+
+
+@inline(.always)
+def _sin_impl[dtype: DType, //](x: SIMD[dtype, _]) -> type_of(x):
+    var red = _rem_pio2(x)
+    var sc = _sincos_kernel(red[1], red[2])
+    var q = red[0]
+    var res = (q & 1).ne(0).select(sc[1], sc[0])
+    res = (q & 2).ne(0).select(-res, res)
+    res = x.eq(0).select(x, res)
+    return isfinite(x).select(res, x - x)
+
+
+@inline(.always)
+def _cos_impl[dtype: DType, //](x: SIMD[dtype, _]) -> type_of(x):
+    var red = _rem_pio2(x)
+    var sc = _sincos_kernel(red[1], red[2])
+    var q = red[0]
+    var res = (q & 1).ne(0).select(sc[0], sc[1])
+    res = ((q + 1) & 2).ne(0).select(-res, res)
+    return isfinite(x).select(res, x - x)
 
 
 @inline(.always)
