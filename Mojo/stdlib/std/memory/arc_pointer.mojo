@@ -203,7 +203,7 @@ struct ArcPointer[T: AnyType](
     """Convenience alias: `WeakPointer[T]` for this `ArcPointer[T]`."""
 
     comptime _inner_type = _ArcPointerInner[Self.T]
-    var _inner: Pointer[Self._inner_type, MutUntrackedOrigin]
+    var _inner: Pointer[Self._inner_type, MutUnsafeUntrackedOrigin]
 
     def __init__(
         out self, var value: Self.T
@@ -245,7 +245,7 @@ struct ArcPointer[T: AnyType](
         self._inner[].payload.unsafe_write(init_with=init_with^)
 
     @staticmethod
-    def _alloc_inner() -> Pointer[Self._inner_type, MutUntrackedOrigin]:
+    def _alloc_inner() -> Pointer[Self._inner_type, MutUnsafeUntrackedOrigin]:
         """Allocates a control block whose payload the caller must initialize.
 
         Returns:
@@ -260,7 +260,9 @@ struct ArcPointer[T: AnyType](
     def __init__(
         out self,
         *,
-        unsafe_from_raw_pointer: Pointer[Self._inner_type, MutUntrackedOrigin],
+        unsafe_from_raw_pointer: Pointer[
+            Self._inner_type, MutUnsafeUntrackedOrigin
+        ],
     ):
         """Constructs an `ArcPointer` from a raw pointer.
 
@@ -302,7 +304,7 @@ struct ArcPointer[T: AnyType](
     def __init__(
         out self,
         *,
-        _inner: Pointer[Self._inner_type, MutUntrackedOrigin],
+        _inner: Pointer[Self._inner_type, MutUnsafeUntrackedOrigin],
     ):
         """Internal: construct from an already-incremented inner pointer.
 
@@ -553,7 +555,9 @@ struct WeakPointer[T: AnyType](ImplicitlyCopyable, RegisterPassable):
     """
 
     comptime _inner_type = _ArcPointerInner[Self.T]
-    comptime _inner_ptr_type = Pointer[Self._inner_type, MutUntrackedOrigin]
+    comptime _inner_ptr_type = Pointer[
+        Self._inner_type, MutUnsafeUntrackedOrigin
+    ]
     var _inner: Optional[Self._inner_ptr_type]
 
     def __init__(

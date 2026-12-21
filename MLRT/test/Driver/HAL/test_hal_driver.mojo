@@ -29,6 +29,9 @@ from max._driver.max_license.hal.extensions.completion_flag import (
 )
 from max._driver.max_license.hal.extensions.cuda import CUDAHALExtensions
 from max._driver.max_license.hal.extensions.hip import HIPHALExtensions
+from max._driver.max_license.hal.extensions.host_register import (
+    RawPluginHostRegister,
+)
 from max._driver.max_license.hal.extensions.metal import MetalHALExtensions
 from max._driver.max_license.hal.extensions.peer_access import (
     RawPluginPeerAccess,
@@ -116,6 +119,28 @@ def test_completion_flag_tiers() raises:
     comptime assert FlagCondition.eq in CUDAHALExtensions.FlagConditions
     comptime assert FlagCondition.eq in HIPHALExtensions.FlagConditions
     comptime assert FlagCondition.eq not in MetalHALExtensions.FlagConditions
+
+
+def test_host_register_flags[target: CompilationTarget]() raises:
+    comptime IO = RawPluginHostRegister.IO_MEMORY
+    comptime assert CUDAHALExtensions.HostRegisterFlags & IO != 0
+    comptime assert HIPHALExtensions.HostRegisterFlags & IO != 0
+    comptime assert MetalHALExtensions.HostRegisterFlags & IO == 0
+    var host = Host()
+    var dev = host.driver(0)[].get_device[0, target]()
+    comptime Ext = type_of(dev[].extensions())
+    comptime if Ext.has[RawPluginHostRegister]():
+        guard case .some(group) = try_extension[RawPluginHostRegister](
+            dev[].extensions()
+        ) else:
+            raise Error("in-tree plugin lacks host registration")
+        # The loaded plugin reports the flags its vendor set promises.
+        assert_equal(
+            group.supported_flags(dev[].raw_driver()[], dev[].handle()),
+            Ext.HostRegisterFlags,
+        )
+    else:
+        print("extension set has no host registration; skipping")
 
 
 def test_completion_flag_round_trip[target: CompilationTarget]() raises:
@@ -219,4 +244,5 @@ def run_hal_driver_tests[target: CompilationTarget]() raises:
     test_peer_access[target]()
     test_completion_flag_tiers()
     test_completion_flag_round_trip[target]()
+    test_host_register_flags[target]()
     test_stream_signal_flag[target]()

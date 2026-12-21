@@ -31,10 +31,10 @@ from qaic_max import NPUExecutionConfiguration
 def scatter_1d_skip_oob_kernel[
     dtype: DType, index_dtype: DType
 ](
-    output: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    data: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    updates: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    indices: ImmPointer[Scalar[index_dtype], ImmUntrackedOrigin],
+    output: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    data: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    updates: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    indices: ImmPointer[Scalar[index_dtype], ImmUnsafeUntrackedOrigin],
     size: Int,
     num_updates: Int,
 ):
@@ -84,25 +84,25 @@ struct ScatterNDSkipNegIndices:
                 var output_ptr = (
                     output.to_tile_tensor()
                     .unsafe_ptr()
-                    .unsafe_origin_cast[MutUntrackedOrigin]()
+                    .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
                 )
                 var input_ptr = (
                     input.to_tile_tensor[dtype]()
                     .unsafe_ptr()
                     .as_imm()
-                    .unsafe_origin_cast[ImmUntrackedOrigin]()
+                    .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
                 )
                 var updates_ptr = (
                     updates.to_tile_tensor[dtype]()
                     .unsafe_ptr()
                     .as_imm()
-                    .unsafe_origin_cast[ImmUntrackedOrigin]()
+                    .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
                 )
                 var indices_ptr = (
                     indices.to_tile_tensor()
                     .unsafe_ptr()
                     .as_imm()
-                    .unsafe_origin_cast[ImmUntrackedOrigin]()
+                    .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
                 )
                 comptime kernel = scatter_1d_skip_oob_kernel[dtype, index_dtype]
                 var compiled = ctx.compile_function[kernel]()

@@ -66,10 +66,10 @@ comptime POISONS = 3
 group, 3 skips the last slot's weight. Every fault writes in bounds, so the
 tests can run under a sanitizer and under the redzone allocator."""
 
-comptime In[T: DType] = Pointer[Scalar[T], ImmUntrackedOrigin]
-comptime Out[T: DType] = Pointer[Scalar[T], MutUntrackedOrigin]
+comptime In[T: DType] = Pointer[Scalar[T], ImmUnsafeUntrackedOrigin]
+comptime Out[T: DType] = Pointer[Scalar[T], MutUnsafeUntrackedOrigin]
 comptime Smem = Pointer[
-    UInt32, MutUntrackedOrigin, address_space=AddressSpace.shared
+    UInt32, MutUnsafeUntrackedOrigin, address_space=AddressSpace.shared
 ]
 
 
@@ -264,7 +264,7 @@ def _moe_indices_packed[
     var table = (
         external_memory[UInt8, address_space=.shared, alignment=16]()
         .unsafe_bitcast[UInt32]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     )
     var totals = table.unsafe_offset(WARPS * groups)
     var starts = totals.unsafe_offset(groups)

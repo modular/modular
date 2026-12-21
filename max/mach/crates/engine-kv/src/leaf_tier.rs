@@ -45,6 +45,13 @@ use crate::{
     pool::{LeafId, LoadId, LoadPlan, ReqId, SaveId, SaveItem, TierPresence, TierQuery, TouchItem},
 };
 
+/// The most hashes a store that serves imports ([`LeafStore::serves_imports`])
+/// is asked inline, on the engine thread, by one import's lookup, and the
+/// bound an in-process store answers a queued ask within before it hands it
+/// to a worker. A probe costs tens of nanoseconds per hash, so a lookup of
+/// this many stalls a step by well under a millisecond.
+pub const INLINE_LOOKUP_HASHES: usize = 4096;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandleState {
     Pending,
@@ -181,6 +188,14 @@ pub trait LeafStore: Send + Sync {
     /// [`LeafTier::rung_saves`].
     fn rung_saves(&self) -> RungSaves {
         RungSaves::None
+    }
+
+    /// Whether a disaggregated import may load from this store, through
+    /// [`LeafTier::serves_imports`]: only an in-process store, whose
+    /// [`lookup_leaves`](Self::lookup_leaves) answers inline, on the engine
+    /// thread, within [`INLINE_LOOKUP_HASHES`] hashes.
+    fn serves_imports(&self) -> bool {
+        false
     }
 
     /// Which of each ask's `hashes` the tier holds for its leaf, positionally
@@ -1217,6 +1232,17 @@ impl<S: LeafStore + ?Sized> LeafTier<S> {
     /// Which rungs the tier takes. Read once, when the tier is attached.
     pub fn rung_saves(&self) -> RungSaves {
         self.store.rung_saves()
+    }
+
+    /// Whether a disaggregated import may load its prefix from this tier
+    /// (`UnifiedKvCache::start_import`). Read once, when the tier is
+    /// attached. Only an in-process tier says yes: the import asks it
+    /// through [`Self::lookup`], inline on the engine thread, for at most
+    /// [`INLINE_LOOKUP_HASHES`] pages and without a cordon, and the pages it
+    /// holds load beside the import's read. A remote tier (dKV) keeps the
+    /// store's default and is never asked for an import.
+    pub fn serves_imports(&self) -> bool {
+        self.store.serves_imports()
     }
 
     /// Drop every page the tier holds, for a prefix cache reset. A tier that

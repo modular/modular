@@ -28,7 +28,7 @@ from max.graph import (
     ops,
 )
 from max.nn.kv_cache import KVCacheParams, PagedCacheValues
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import ReturnHiddenStates, ReturnLogits
 from max.tree import Tree
 
 from ..embedding import Embedding

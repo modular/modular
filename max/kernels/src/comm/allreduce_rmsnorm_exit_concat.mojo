@@ -917,7 +917,7 @@ def allreduce_rmsnorm_exit_concat[
                     vendor_ccl.wait_for_comms(ngpus)
                 # The vendor collective takes default-engine tiles.
                 comptime VendorInput = TileTensor[
-                    in_dtype, in_layout, ImmUntrackedOrigin
+                    in_dtype, in_layout, ImmUnsafeUntrackedOrigin
                 ]
                 var vendor_inputs = Array[VendorInput, ngpus](
                     fill_with_unrolled=lambda [i](): rebind[VendorInput](

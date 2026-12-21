@@ -349,7 +349,7 @@ def _lane_ramp[dtype: DType, width: Int](start: Int) -> SIMD[dtype, width]:
 def _flat_view[
     dtype: DType, n: Int
 ](
-    ptr: Pointer[Scalar[dtype], MutUntrackedOrigin],
+    ptr: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     out result: ManagedTensorSlice[
         mut=True,
         io_spec=IOSpec.Unknown,
@@ -364,7 +364,7 @@ def _flat_view[
 def _flat_output[
     dtype: DType, n: Int
 ](
-    ptr: Pointer[Scalar[dtype], MutUntrackedOrigin],
+    ptr: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     out result: ManagedTensorSlice[
         io_spec=IOSpec.Output,
         static_spec=get_row_major_tensor_spec_static[dtype, 1, n](),
@@ -376,7 +376,7 @@ def _flat_output[
 def _flat_input[
     dtype: DType, n: Int
 ](
-    ptr: Pointer[Scalar[dtype], MutUntrackedOrigin],
+    ptr: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     out result: ManagedTensorSlice[
         io_spec=IOSpec.Input,
         static_spec=get_row_major_tensor_spec_static[dtype, 1, n](),
@@ -395,7 +395,7 @@ def _fill_ramp[
 def _check_value_form_rank1[dtype: DType]() raises:
     comptime N = 32
     var storage = Array[Scalar[dtype], N](fill={})
-    var base = storage.ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var base = storage.ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     var out = _flat_output[dtype, N](base)
     var view = _flat_view[dtype, N](base)
 
@@ -462,7 +462,7 @@ def test_foreach_value_form_rank2() raises:
 def _check_capture_outer_tensor[dtype: DType]() raises:
     comptime N = 32
     var storage = Array[Scalar[dtype], 2 * N](fill={})
-    var base = storage.ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var base = storage.ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     var in_ptr = base
     var out_ptr = base.unsafe_offset(N)
 
@@ -500,7 +500,7 @@ def test_foreach_captures_outer_tensor() raises:
 def _check_capture_tensor_and_scalar[dtype: DType]() raises:
     comptime N = 32
     var storage = Array[Scalar[dtype], 2 * N](fill={})
-    var base = storage.ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var base = storage.ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     var in_ptr = base
     var out_ptr = base.unsafe_offset(N)
 
@@ -533,8 +533,8 @@ def test_foreach_captures_tensor_and_scalar() raises:
 def _foreach_over_input[
     dtype: DType, N: Int
 ](
-    in_ptr: Pointer[Scalar[dtype], MutUntrackedOrigin],
-    out_ptr: Pointer[Scalar[dtype], MutUntrackedOrigin],
+    in_ptr: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    out_ptr: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
 ) raises:
     """Runs a `foreach` whose body captures an `IOSpec.Input` tensor.
 
@@ -567,8 +567,10 @@ def _check_capture_input_tensor[dtype: DType]() raises:
     # varies per index.
     var in_storage = Array[Scalar[dtype], N](fill=Scalar[dtype](FILL))
     var out_storage = Array[Scalar[dtype], N](fill={})
-    var in_ptr = in_storage.ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    var out_ptr = out_storage.ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var in_ptr = in_storage.ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+    var out_ptr = out_storage.ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
 
     _foreach_over_input[dtype, N](in_ptr, out_ptr)
 
@@ -587,7 +589,7 @@ def test_foreach_captures_input_tensor() raises:
 def _check_simd_width_one[dtype: DType]() raises:
     comptime N = 32
     var storage = Array[Scalar[dtype], N](fill={})
-    var base = storage.ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var base = storage.ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     var out = _flat_output[dtype, N](base)
     var view = _flat_view[dtype, N](base)
     var one = Scalar[dtype](1)
@@ -619,7 +621,7 @@ struct _MarkingOutFusion[fusion_dtype: DType](OutputFusion):
     """Records stores through the fusion path, offset by 100 so a store that
     bypassed the fusion is distinguishable from one that used it."""
 
-    var dst: Pointer[Scalar[Self.fusion_dtype], MutUntrackedOrigin]
+    var dst: Pointer[Scalar[Self.fusion_dtype], MutUnsafeUntrackedOrigin]
 
     def store[
         dtype: DType,
@@ -640,7 +642,7 @@ def _check_fused_store[dtype: DType]() raises:
     # writes. A `foreach` that stored straight to the data pointer would fill
     # `direct` and leave `fused` untouched — the regression this guards.
     var storage = Array[Scalar[dtype], 2 * N](fill={})
-    var base = storage.ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var base = storage.ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     var direct_ptr = base
     var fused_ptr = base.unsafe_offset(N)
 
@@ -697,7 +699,7 @@ struct _GuardedBuffer[dtype: DType](Movable):
     past the last element faults instead of silently returning garbage."""
 
     var _base: Int
-    var ptr: Pointer[Scalar[Self.dtype], MutUntrackedOrigin]
+    var ptr: Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
 
     def __init__(out self, count: Int) raises:
         comptime read_write = Int32(3)
@@ -726,7 +728,7 @@ struct _GuardedBuffer[dtype: DType](Movable):
         )
         if guard_value != 0:
             raise Error("mprotect failed")
-        self.ptr = Pointer[Scalar[Self.dtype], MutUntrackedOrigin](
+        self.ptr = Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin](
             unsafe_from_address=self._base + _GUARD_PAGE_BYTES - bytes
         )
 
@@ -744,7 +746,7 @@ def _ramp_value[dtype: DType](i: Int) -> Scalar[dtype]:
 def _check_view[
     dtype: DType, stride: Int, width: Int
 ](
-    ptr: Pointer[Scalar[dtype], MutUntrackedOrigin],
+    ptr: Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     rows: Int,
     cols: Int,
     row_stride: Int,

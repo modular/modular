@@ -93,8 +93,16 @@ with a replicated mapping runs the allreduce that adds them.
 block with `mode="silent"` or `mode="warn"`, MAX allreduces `y` first, and
 `relu()` returns a `Replicated()` result. Apply the activation between the
 column-parallel and row-parallel layers to keep every collective at the end.
+The allreduce adds the two `64.0` terms `y` holds and leaves `128.0` on each
+device.
+
+<figure>
 
 <PartialSumViz rows={4} columns={4} partialValue="64.0" totalValue="128.0" />
+
+<figcaption><b>Figure 1.</b> An allreduce over a <code>Partial()</code> axis
+sums the two terms and copies the total to each device.</figcaption>
+</figure>
 
 ## Split the batch for data parallelism
 

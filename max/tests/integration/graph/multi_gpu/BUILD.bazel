@@ -24,6 +24,12 @@ modular_py_test(
         "test.resources:gpu-memory": "3",
     },
     gpu_constraints = ["//:has_multi_gpu"],
+    per_test_tags = {
+        "test_allreduce_post_norm_residual_rms_norm.py": ["requires-device-graphs"],
+        "test_allreduce_rms_norm_quant_device_graph.py": ["requires-device-graphs"],
+        "test_collectives_device_graph.py": ["requires-device-graphs"],
+        "test_engine_device_graph.py": ["requires-device-graphs"],
+    },
     per_test_target_compatible_with = {
         # Needs mo.composite.distributed.matmul_reduce_scatter.sum, registered only by the closed-source kernels.
         "test_matmul_reducescatter.py": REQUIRES_INTERNAL_KERNELS,

@@ -440,16 +440,14 @@ queued when the loop exits gets no answer, and the RPC returns `UNAVAILABLE`.
 
 ## Label scoring
 
-A step with a `score_labels` row ([label scoring](serving.md#label-scoring))
-reads its logits before its sampler. The sampler MEF runs on the same stream and
-can edit the logits in place (penalties, the sampleable-vocabulary bitmask),
-and the scorer reads them as the model produced them. So the launch copies the
-logits into a page-locked pad on the stream behind the forward, then
-dispatches the sampler behind the copy (`LabelReadback`); the retire scores
-the rows once the step's event has fired. No launch waits for the forward.
-Where the backend grants no pad, the launch scores with a blocking copy
-before it dispatches the sampler. A batch with no scoring
-row pays one O(rows) scan.
+A label-scoring artifact's step ([label scoring](serving.md#label-scoring))
+rides the chain as a sampled step does, with its scorer in the sampler's
+place. The launch dispatches the scorer over the forward's logits and copies
+its `[rows, labels]` float32 scores into a page-locked pad behind it, and the
+retire publishes each scoring row's scores once the step's event has fired.
+The step samples no token, and no row continues from it, so no feed reads it.
+Warmup pre-sizes two pads for a full batch of 64-candidate rows; where the
+backend grants no pad, the retire reads the scores with a blocking copy.
 
 ## Error paths
 

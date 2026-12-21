@@ -62,6 +62,7 @@ from std.bit import (
 )
 from std.math import align_down, align_up, ceildiv
 from std.memory import bitcast
+from std.os import abort
 from std.sys import size_of
 from std.sys._assembly import inlined_assembly
 from std.sys.info import _is_sm_100x_or_newer
@@ -78,7 +79,13 @@ from max.gpu import (
     warp_id,
 )
 from max.gpu.host import DeviceContext, Dim, FuncAttribute
-from max.gpu.host.info import B200, H100
+from max.gpu.host.info import (
+    B200,
+    H100,
+    GPUInfo,
+    _gpc_sm_counts,
+    _max_resident_clusters,
+)
 from max.gpu.memory import (
     cp_async_bulk_shared_cluster_global,
     external_memory,
@@ -105,7 +112,6 @@ from layout.tma_async import SharedMemBarrier
 
 from std.utils.static_tuple import StaticTuple
 
-from nn.attention.gpu.nvidia.sm100.attention_utils import clusters_per_wave
 from nn.topk_bitonic import (
     PERSISTENT_TOPK_MAX_N,
     _assert_scores_16b_aligned,
@@ -1470,7 +1476,7 @@ def _ctopk_solo_select[
     out_base: Int,
     count: UInt32,
     K: UInt32,
-    smem: Pointer[UInt8, MutUntrackedOrigin, address_space=.shared],
+    smem: Pointer[UInt8, MutUnsafeUntrackedOrigin, address_space=.shared],
 ):
     """One CTA selects a row of at most `W` groups of live columns, in
     registers.
@@ -1750,7 +1756,7 @@ def _ctopk_solo_entry[
     out_base: Int,
     count: Int,
     K: Int,
-    smem: Pointer[UInt8, MutUntrackedOrigin, address_space=.shared],
+    smem: Pointer[UInt8, MutUnsafeUntrackedOrigin, address_space=.shared],
 ):
     """The single-CTA path's dispatch on payload width, kept out of line.
 
@@ -2561,22 +2567,28 @@ def _topk_cluster_bounded_kernel[
 comptime _CTOPK_CLUSTER_SIZES: List[Int] = [2, 3, 4, 5, 6, 8, 10, 16]
 
 
-def _ctopk_resident_clusters[sm_count: Int](cs: Int) -> Int:
-    """Clusters of `cs` ranks that can be resident at once on `sm_count` SMs.
+def _ctopk_resident_clusters[gpu: GPUInfo](cs: Int) -> Int:
+    """Clusters of `cs` ranks that can be resident at once on `gpu`.
 
     A rank holds a whole SM (1024 threads, the full shared-memory opt-in) and
-    a cluster must fit inside one GPC, so the count is `clusters_per_wave`'s
-    per-GPC packing, which on B200 equals `cudaOccupancyMaxActiveClusters`
-    for this kernel at every size and puts the measured second-wave cliff of
-    each size exactly where it predicts. A part `clusters_per_wave` does not
-    model (H100 among them) gets the power-of-two counts scaled from B200 by
-    SM count, an estimate. A row past the count waits for a second wave,
-    which costs about 1.5x.
+    a cluster must fit inside one GPC, so the count is the per-GPC packing of
+    `_max_resident_clusters`, which on B200 equals
+    `cudaOccupancyMaxActiveClusters` for this kernel at every size and puts
+    the measured second-wave cliff of each size exactly where it predicts. A
+    GPU with no GPC layout (H100 among them) gets the power-of-two counts
+    scaled from B200 by SM count, an estimate. A row past the count waits for
+    a second wave, which costs about 1.5x.
     """
-    comptime if sm_count == 148 or sm_count == 160:
+    comptime if _gpc_sm_counts(gpu):
         comptime for c in _CTOPK_CLUSTER_SIZES:
             if cs == c:
-                return clusters_per_wave[c, sm_count]()
+                guard case .some(resident) = materialize[
+                    _max_resident_clusters[gpu](c)
+                ]() else:
+                    abort(
+                        "a GPU with a GPC layout has a resident cluster count"
+                    )
+                return resident
         return 0
     else:
         var at_148: Int
@@ -2586,15 +2598,15 @@ def _ctopk_resident_clusters[sm_count: Int](cs: Int) -> Int:
             at_148 = 33
         else:
             at_148 = 15
-        return at_148 * sm_count // 148
+        return at_148 * gpu.sm_count // 148
 
 
-def _ctopk_max_rows[sm_count: Int]() -> Int:
+def _ctopk_max_rows[gpu: GPUInfo]() -> Int:
     """The most rows the launcher sends to the cluster kernel: as many as
     clusters of two keep resident in one wave. Past it a row waits for a
     second wave, and the selects that give each row one CTA, which then fill
     the GPU, are faster."""
-    return _ctopk_resident_clusters[sm_count](2)
+    return _ctopk_resident_clusters[gpu](2)
 
 
 def _ctopk_passes(N: Int, cs: Int) -> Int:
@@ -2603,12 +2615,11 @@ def _ctopk_passes(N: Int, cs: Int) -> Int:
     return ceildiv(ceildiv(N, cs), _CTOPK_BLOCK * _HSEL_SCAN_ITEMS)
 
 
-def _choose_topk_cluster_size[sm_count: Int](rows: Int, N: Int) -> Int:
-    """Cluster size for a launch of `rows` rows of stride `N` on `sm_count`
-    SMs.
+def _choose_topk_cluster_size[gpu: GPUInfo](rows: Int, N: Int) -> Int:
+    """Cluster size for a launch of `rows` rows of stride `N` on `gpu`.
 
     The widest of 8, 6, 5, 4, 3 and 2 that keeps every row resident in one
-    wave (8, 4 and 2 on a part `clusters_per_wave` does not model), so on
+    wave (8, 4 and 2 on a GPU with no GPC layout), so on
     B200 8 up to 15 rows, 6 up to 22, 5 up to 26, 4 up to 33, 3 up to 45 and
     2 beyond. Where 8 fits, 10 replaces it if it fits too and its slices
     take one pass fewer than 8's, and 16 replaces either if it fits and even
@@ -2624,18 +2635,18 @@ def _choose_topk_cluster_size[sm_count: Int](rows: Int, N: Int) -> Int:
     stride that `_ctopk_solo_cap` covers launches without a cluster at any
     size.
     """
-    comptime modeled = sm_count == 148 or sm_count == 160
+    comptime modeled = Bool(_gpc_sm_counts(gpu))
     var cs = 8
-    while cs > 2 and rows > _ctopk_resident_clusters[sm_count](cs):
+    while cs > 2 and rows > _ctopk_resident_clusters[gpu](cs):
         cs = (6 if cs == 8 else cs - 1) if modeled else cs // 2
     comptime if modeled:
         if cs == 8:
             if (
-                rows <= _ctopk_resident_clusters[sm_count](16)
+                rows <= _ctopk_resident_clusters[gpu](16)
                 and _ctopk_passes(N, 10) > 1
             ):
                 return 16
-            if rows <= _ctopk_resident_clusters[sm_count](10) and _ctopk_passes(
+            if rows <= _ctopk_resident_clusters[gpu](10) and _ctopk_passes(
                 N, 10
             ) < _ctopk_passes(N, 8):
                 return 10

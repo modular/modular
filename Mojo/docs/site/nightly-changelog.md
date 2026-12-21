@@ -61,6 +61,15 @@ This version is still a work in progress.
   `case _` arm. A `Level` can no longer be built from an integer, and its
   `_value` field is gone.
 
+- The new `std.enums` package converts `enum` values to and from the names
+  of their cases. `enum_to_string()` returns the name of a value's case, such
+  as `"green"`, without the type name that the default `write_to()` writes.
+  `string_to_enum[T](name)` returns an `Optional` holding the `enum` value
+  whose case is named `name`, or `None` for an unknown name;
+  `string_to_enum[T, name]()` takes the name as a compile-time parameter and
+  rejects an unknown name at compile time, as does `string_to_enum[T](name)`
+  when `name` is a string literal.
+
 - `Span.as_ref()` is deprecated. Use `Span.unsafe_ptr()`, which returns the
   same pointer.
 
@@ -91,6 +100,17 @@ This version is still a work in progress.
   the type relies on to keep its invariants. `forget_deinit()` remains as a
   deprecated alias.
 
+- `Optional.or_else()` has a new overload that takes a closure and calls it
+  only when the `Optional` is empty, so an expensive fallback is computed only
+  when needed: `opt.or_else(lambda: compute_default())`. Unlike the overload
+  that takes a value, it also accepts element types that aren't `Deinitable`.
+
+- `UntrackedOrigin`, `ImmUntrackedOrigin`, and `MutUntrackedOrigin` are renamed
+  to `UnsafeUntrackedOrigin`, `ImmUnsafeUntrackedOrigin`, and
+  `MutUnsafeUntrackedOrigin`. The `Unsafe` prefix marks this origin usage as
+  explicitly unsafe, since the compiler cannot properly track lifetimes of
+  values or enforce exclusivity checking through this origin.
+
 ## GPU programming
 
 ## Tooling changes
@@ -116,6 +136,10 @@ This version is still a work in progress.
 
 - The experimental `__guard` spelling is no longer supported. Use `guard`
   instead.
+
+- The unstable `__async def` functions, the `__await` expression and their
+  unprefixed `async`/`await` spellings are removed, along with the private
+  `Coroutine` type they produced.
 
 ## Fixed
 
@@ -168,3 +192,6 @@ This version is still a work in progress.
   on. A bool vector packs one bit per element in memory, so
   `size_of[SIMD[DType.bool, 8]]()` and its `align_of` are 1 byte rather than 8
   bytes. A scalar `Bool` still takes 1 byte.
+
+- `reduce_max` and `reduce_min` now correctly work for `SIMD[DType.bool, N]`
+  vectors on non-x86 targets.

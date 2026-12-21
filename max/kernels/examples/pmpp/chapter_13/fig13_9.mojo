@@ -94,11 +94,11 @@ def local_subset_merge(
 
 
 def merge_basic_kernel(
-    A: ImmPointer[Int32, ImmUntrackedOrigin],
+    A: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
     m_dev: Int32,
-    B: ImmPointer[Int32, ImmUntrackedOrigin],
+    B: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
     n_dev: Int32,
-    C: MutPointer[Int32, MutUntrackedOrigin],
+    C: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     block_dim_x_dev: Int32,
     grid_dim_x_dev: Int32,
 ):

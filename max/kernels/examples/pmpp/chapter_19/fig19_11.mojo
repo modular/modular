@@ -44,9 +44,9 @@ def conv_layer_mm_kernel(
     W_dev: Int32,
     K_dev: Int32,
     N_batch_dev: Int32,
-    F: ImmPointer[Float32, ImmUntrackedOrigin],
-    X: ImmPointer[Float32, ImmUntrackedOrigin],
-    Y: MutPointer[Float32, MutUntrackedOrigin],
+    F: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    X: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    Y: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     """Tiled matrix multiplication kernel for convolution.
 

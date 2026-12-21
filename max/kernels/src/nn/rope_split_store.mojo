@@ -419,7 +419,9 @@ def rope_split_store_paged_ragged[
     var v_cache: OptionalReg[type_of(k_cache)] = kv_collection.get_value_cache(
         layer_idx_cast
     ).unsafe_origin_cast()
-    var q_output_untracked = q_output.unsafe_origin_cast[MutUntrackedOrigin]()
+    var q_output_untracked = q_output.unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
 
     return _rope_split_store_ragged[interleaved=interleaved,](
         qkv,
@@ -584,7 +586,9 @@ def rope_split_store_paged_ragged_with_position_ids[
     var v_cache: OptionalReg[type_of(k_cache)] = kv_collection.get_value_cache(
         layer_idx_cast
     ).unsafe_origin_cast()
-    var q_output_untracked = q_output.unsafe_origin_cast[MutUntrackedOrigin]()
+    var q_output_untracked = q_output.unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
 
     return _rope_split_store_ragged_with_position_ids[
         interleaved=interleaved,

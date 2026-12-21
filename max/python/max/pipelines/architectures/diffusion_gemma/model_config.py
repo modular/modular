@@ -30,7 +30,7 @@ from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParamInterface, MultiKVCacheParams
 from max.nn.legacy.quant_config import QuantConfig
 from max.nn.legacy.rotary_embedding import LinearScalingParams
-from max.nn.legacy.transformer import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import TapSpec
 from max.nn.rope_scaling import ProportionalScalingParams
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
@@ -43,7 +43,9 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithPermissiveMaxSeqLen,
     ArchConfigWithStoredKVParams,
     ArchConfigWithVisionCache,
+    LogitRowsConfig,
     ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.pipeline_parallel import (
     ArchConfigWithPartitionSpec,
@@ -63,6 +65,7 @@ from .hybrid_kv_params import hybrid_swa_full_kv_params
 
 @dataclass(kw_only=True)
 class Gemma3Config(
+    LogitRowsConfig,
     ArchConfigWithPermissiveMaxSeqLen,
     ArchConfigWithStoredKVParams,
     ArchConfigWithKVCache,
@@ -150,8 +153,8 @@ class Gemma3Config(
     interleaved_rope_weights: bool
     """True if the rope weights are in interleaved complex format."""
 
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    """Whether to return the last token, all logits, or a variable number of logits."""
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the forward returns, one output each."""
 
     kv_params: KVCacheParamInterface
     """KV cache parameters."""
@@ -356,7 +359,7 @@ class Gemma3Config(
         self,
         huggingface_config: AutoConfig,
         state_dict: Mapping[str, WeightData],
-        return_logits: ReturnLogits | ModelOutputConfig,
+        outputs: ModelOutputConfig,
         quant_config: QuantConfig | None = None,
     ) -> None:
         """Define parameters that can't be determined just from the pipeline config.
@@ -367,15 +370,12 @@ class Gemma3Config(
         Args:
             huggingface_config: The HuggingFace model configuration object.
             state_dict: The model's state dictionary containing weights.
-            return_logits: Whether to return the last token, all tokens or a
-                variable number of logits, or the outputs the pipeline
-                requires. Given the outputs, as a registered ``DECODER``'s
-                config is, the scaled quantization config is read from
-                ``state_dict``.
+            outputs: The outputs the pipeline requires. As a registered
+                ``DECODER``'s config is, the scaled quantization config is
+                read from ``state_dict``.
             quant_config: Scaled quantization configuration (optional).
         """
-        if isinstance(return_logits, ModelOutputConfig):
-            return_logits = return_logits.return_logits
+        if quant_config is None:
             quant_config = parse_quant_config(
                 huggingface_config,
                 state_dict,
@@ -392,7 +392,8 @@ class Gemma3Config(
 
         self.tie_word_embeddings = tie_word_embeddings
         self.quant_config = quant_config
-        self.return_logits = return_logits
+        self.logit_row_kind = outputs.logit_row_kind
+        self.taps = outputs.taps
 
 
 _HIDDEN_ACTIVATION_MAP = {
@@ -526,13 +527,10 @@ class Gemma4TextConfig(Gemma3Config):
     sliding_window_rope_theta: float = 10000.0
     """Rope theta used for the RoPE embeddings used in sliding window attention."""
 
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
-    """Which hidden states the text model returns alongside logits."""
-
     target_layer_ids: list[int] | None = None
-    """For ``ReturnHiddenStates.SELECTED_LAYERS``, the zero-based layer
-    indices whose post-block hidden states are captured and concatenated
-    along the feature dimension (used by spec-decode drafters)."""
+    """The zero-based layer indices whose post-block hidden states are
+    captured and concatenated along the feature dimension (used by
+    spec-decode drafters)."""
 
     layer_types: list[str]
 
@@ -1133,7 +1131,7 @@ class Gemma4ForConditionalGenerationConfig(
         self,
         huggingface_config: AutoConfig,
         state_dict: dict[str, WeightData],
-        return_logits: ReturnLogits,
+        outputs: ModelOutputConfig,
     ) -> None:
         """Finalize with state_dict-dependent fields.
 
@@ -1143,7 +1141,7 @@ class Gemma4ForConditionalGenerationConfig(
         Args:
             huggingface_config: HuggingFace model configuration.
             state_dict: Model weights dictionary.
-            return_logits: Return logits configuration.
+            outputs: The outputs the pipeline requires.
         """
         hf_text_config = getattr(huggingface_config, "text_config", None)
         if hf_text_config is None:
@@ -1170,7 +1168,7 @@ class Gemma4ForConditionalGenerationConfig(
         self.text_config.finalize(
             huggingface_config=hf_text_config,
             state_dict=state_dict,
-            return_logits=return_logits,
+            outputs=outputs,
             quant_config=quant_config,
         )
 
@@ -1294,6 +1292,7 @@ class DiffusionGemmaForBlockDiffusionConfig(
     which reads them through the view installed by ``initialize_from_config``.
     """
 
+    tap_layers: ClassVar[TapLayers] = TapLayers.FINAL
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "float4_e2m1fnx2"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {
         "float4_e2m1fnx2",
@@ -1337,11 +1336,11 @@ class DiffusionGemmaForBlockDiffusionConfig(
         self,
         huggingface_config: AutoConfig,
         state_dict: dict[str, WeightData],
-        return_logits: ReturnLogits,
+        outputs: ModelOutputConfig,
     ) -> None:
         """Delegates to the parent with the diffusion config view."""
         super().finalize(
             _diffusion_hf_config_view(huggingface_config),
             state_dict,
-            return_logits,
+            outputs,
         )

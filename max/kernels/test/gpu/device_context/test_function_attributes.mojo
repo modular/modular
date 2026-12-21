@@ -23,7 +23,7 @@ def test_function_attributes() raises:
         x[0] = thread_idx.x
 
     with DeviceContext() as ctx:
-        var func = ctx.compile_function[kernel[MutUntrackedOrigin]]()
+        var func = ctx.compile_function[kernel[MutUnsafeUntrackedOrigin]]()
         assert_equal(func.get_attribute(Attribute.LOCAL_SIZE_BYTES), 0)
 
 

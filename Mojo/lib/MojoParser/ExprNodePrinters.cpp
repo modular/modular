@@ -124,8 +124,6 @@ static StringRef stringifyExprKind(ExprNode::Kind kind) {
     return "Unpack";
   case ExprNode::kBoolNot:
     return "BoolNot";
-  case ExprNode::kAwait:
-    return "Await";
   case ExprNode::kTransfer:
     return "Transfer";
   case ExprNode::kVarPat:

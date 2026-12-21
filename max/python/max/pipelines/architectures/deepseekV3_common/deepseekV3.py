@@ -61,6 +61,7 @@ from max.nn.legacy.linear import MLP, ColumnParallelLinear
 from max.nn.legacy.moe import MoE, MoEQuantized
 from max.nn.legacy.moe.expert_parallel import forward_moe_sharded_layers
 from max.nn.legacy.norm import RMSNorm
+from max.nn.legacy.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.legacy.rotary_embedding import (
     DeepseekYarnRotaryEmbedding,
     RotaryEmbedding,
@@ -74,7 +75,6 @@ from max.nn.legacy.transformer.distributed_transformer import (
     extract_hs,
     forward_sharded_layers,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.parallelism import ParallelismMode
 from max.nn.rope_scaling import DeepseekYarnRopeScalingParams
 from max.pipelines.lib.interfaces.batch_processor import (

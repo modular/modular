@@ -131,7 +131,7 @@ struct SharedToken(RegisterPassable):
 # doesn't move it out first
 # CHECK-LABEL: lit.fn @"discard_shared_token
 def discard_shared_token(
-    p: Pointer[mut=True, SharedToken, MutUntrackedOrigin, address_space=.shared]
+    p: Pointer[mut=True, SharedToken, MutUnsafeUntrackedOrigin, address_space=.shared]
 ):
     # CHECK: [[SRC:%[^ ]+]] = lit.ref.assume_referent_lifetime {{.*}} <take_ownership>
     # CHECK-NEXT: lit.ownership.use [[SRC]]

@@ -13,54 +13,80 @@
 
 """Options that select which outputs a transformer model returns."""
 
+from dataclasses import dataclass
 from enum import Enum
 
 
-class ReturnLogits(str, Enum):
-    """Which logits a transformer model returns per sequence.
+class LogitRows(str, Enum):
+    """Which rows of the batch's hidden states carry logits.
 
-    ``LAST_TOKEN`` returns only the final position's logits, ``VARIABLE``
-    returns ``return_n_logits`` trailing positions, and ``ALL`` returns
-    every position.
+    The graph gathers rows by index. The caller uploads the indices each
+    step, except for three cases. ``LAST`` in every layout is derived from
+    the batch's row offsets. ``ALL`` in every layout takes no input. A plain
+    ``VERIFY`` on a mesh whose layout has a count takes only that width, and
+    each device builds its rows from its own offsets; a layout with no count
+    uploads the rows. A request shorter than the width repeats its own last
+    row, as the host builder does. A fused verify builds its own rows from a
+    merged window and keeps its row indices in ``int64``.
     """
-
-    LAST_TOKEN = "last_token"
-    """Return only the final token's logits."""
-
-    VARIABLE = "variable"
-    """Return ``return_n_logits`` trailing positions' logits."""
-
-    ALL = "all"
-    """Return every token's logits."""
-
-
-class ReturnHiddenStates(str, Enum):
-    """Which hidden states a transformer model returns per sequence.
-
-    ``NONE`` returns none, ``LAST`` returns the final token's hidden
-    states, and ``ALL`` returns every token's. See each member's
-    description for the other modes.
-    """
-
-    NONE = "none"
-    """Return no hidden states."""
 
     LAST = "last"
-    """Return the final token's hidden states."""
+    """The final row of every request."""
 
-    # Like LAST but returns the post-allgather per-device tensors rather
-    # than collapsing to a single copy. Lets callers consume the data that
-    # was already placed on every device by the allgather, avoiding a
-    # redundant broadcast.
-    LAST_PER_DEVICE = "last_per_device"
-    """Return the final token's hidden states as per-device tensors,
-    one per device, without collapsing identical replicas."""
-
-    ALL_NORMALIZED = "all_normalized"
-    """Return every token's hidden states after the model's final norm."""
+    VERIFY = "verify"
+    """The final ``n`` rows of every request, padded to a fixed width."""
 
     ALL = "all"
-    """Return every token's hidden states."""
+    """Every row of the batch."""
 
-    SELECTED_LAYERS = "selected_layers"
-    """Return hidden states captured at specific layer indices."""
+
+@dataclass(frozen=True)
+class TapSpec:
+    """One hidden-state tap: the layers, rows and norm its output carries.
+
+    A tap is declared at export, so a decoder never branches on a mode.
+    Its output concatenates the tapped layers' hidden states on the last
+    axis, in the order :attr:`layers` names them.
+    """
+
+    layers: tuple[int, ...]
+    """The layers whose hidden states the tap returns, in declaration order.
+
+    ``(-1,)`` names the final layer, without the model's layer count.
+    """
+
+    final_norm: bool = False
+    """Whether the model's final norm applies to the tap's rows."""
+
+    rows: LogitRows = LogitRows.LAST
+    """The rows of those layers the tap returns."""
+
+    per_device: bool = False
+    """Whether every device's shard is returned rather than the first."""
+
+    def __post_init__(self) -> None:
+        if not self.layers:
+            raise ValueError("a hidden-state tap names at least one layer")
+        if any(layer < -1 for layer in self.layers):
+            raise ValueError(
+                f"the tap {self.name}: a layer below -1 names no layer; "
+                "use -1 for the final one"
+            )
+        if self.final_norm and len(self.layers) > 1:
+            raise ValueError(
+                f"the tap {self.name}: the final norm applies to one "
+                "layer's rows, not to several joined layers"
+            )
+
+    @property
+    def name(self) -> str:
+        """Returns the declaration an exported graph names this tap's leaf by.
+
+        The engine reads a tap by its declaration, so the name carries all
+        four fields, in this order.
+        """
+        layers = ",".join(str(layer) for layer in self.layers)
+        return (
+            f"tap:layers={layers}:final_norm={int(self.final_norm)}"
+            f":rows={self.rows.value}:per_device={int(self.per_device)}"
+        )

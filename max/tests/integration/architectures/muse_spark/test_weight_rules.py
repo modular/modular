@@ -37,7 +37,7 @@ from max.dtype import DType
 from max.graph import DeviceRef, Shape
 from max.graph.weights import WeightData, Weights
 from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures import hf_config_shims
 from max.pipelines.architectures.dspark_muse_spark import (
     muse_spark_dspark_draft_arch,
@@ -281,8 +281,8 @@ def test_the_drafter_names_its_checkpoint_through_one_entry() -> None:
         weights=Mock(),
         adapter=adapter,
         memory_plan=Mock(),
-        return_logits=ReturnLogits.LAST_TOKEN,
-        return_hidden_states=ReturnHiddenStates.NONE,
+        logit_row_kind=LogitRows.LAST,
+        taps=(),
     )
     builder = _module_builder(muse_spark_dspark_draft_arch, GraphRole.DRAFT)
     config = MuseSparkDraftConfig.from_huggingface_config(hf)
@@ -354,8 +354,8 @@ def test_the_fused_graph_names_the_drafter_checkpoint(
         footprint=0,
         planned_max_length=8192,
     )
-    model.return_logits = ReturnLogits.VARIABLE
-    model.return_hidden_states = ReturnHiddenStates.SELECTED_LAYERS
+    model.logit_row_kind = LogitRows.VERIFY
+    model.taps = (TapSpec(layers=(0,)),)
     model.devices = [CPU()]
     model.device_refs = [DeviceRef.CPU()]
     model.compiled_modules = {}

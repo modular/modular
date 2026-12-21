@@ -22,7 +22,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParamInterface, MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import ReturnHiddenStates, ReturnLogits, legacy_modes
 from max.nn.quant_config import QuantConfig
 from max.pipelines.architectures.gemma_common.model_config import (
     _HIDDEN_ACTIVATION_MAP,
@@ -579,7 +579,9 @@ class Gemma4TextConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
             quant_config: Scaled quantization configuration (optional).
         """
         if isinstance(return_logits, ModelOutputConfig):
-            return_logits = return_logits.return_logits
+            return_logits = legacy_modes(
+                return_logits.logit_row_kind, return_logits.taps
+            )[0]
             quant_config = parse_quant_config(
                 huggingface_config,
                 state_dict,

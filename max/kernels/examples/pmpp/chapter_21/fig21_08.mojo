@@ -31,8 +31,8 @@ comptime COARSEN_FACTOR = 4
 
 
 def cenergy_coarsening_kernel(
-    energygrid: MutPointer[Float32, MutUntrackedOrigin],
-    atoms: ImmPointer[Float32, ImmUntrackedOrigin],
+    energygrid: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    atoms: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
     grid_x_dev: Int32,
     grid_y_dev: Int32,
     gridspacing: Float32,

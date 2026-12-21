@@ -103,8 +103,8 @@ struct _NaiveMatmulTileAdapter[
     )
     comptime frag_layout = type_of(row_major[1, 1]())
 
-    var a: TileTensor[Self.a_dtype, Self.ALayout, ImmUntrackedOrigin]
-    var b: TileTensor[Self.b_dtype, Self.BLayout, ImmUntrackedOrigin]
+    var a: TileTensor[Self.a_dtype, Self.ALayout, ImmUnsafeUntrackedOrigin]
+    var b: TileTensor[Self.b_dtype, Self.BLayout, ImmUnsafeUntrackedOrigin]
     var k_dim: Int
     # The non-terminal `tile_operation`, if bound, transforms the fragment; the
     # terminal `tile_consumer` owns the store.
@@ -196,9 +196,9 @@ def _matmul_tile_sm100_kernel[
     has_epilogue_fusion: Bool,
 ](
     c: CHost.device_type,
-    c_tile: TileTensor[c_dtype, CLayout, MutUntrackedOrigin],
-    a: TileTensor[a_dtype, ALayout, ImmUntrackedOrigin],
-    b: TileTensor[b_dtype, BLayout, ImmUntrackedOrigin],
+    c_tile: TileTensor[c_dtype, CLayout, MutUnsafeUntrackedOrigin],
+    a: TileTensor[a_dtype, ALayout, ImmUnsafeUntrackedOrigin],
+    b: TileTensor[b_dtype, BLayout, ImmUnsafeUntrackedOrigin],
     k_dim_dev: Int64,
 ):
     comptime assert conforms_to(

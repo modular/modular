@@ -79,8 +79,8 @@ comptime _SENTINEL = Int32(-1)
 def publish_after_delay[
     dtype: DType
 ](
-    dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    src: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    dst: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    src: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     n: Int32,
 ):
     """Releases dependents at once, then publishes `src` into `dst` late."""
@@ -843,7 +843,7 @@ def test_grouped_gemm_successor(num_tokens: Int, ctx: DeviceContext) raises:
     assert_buffers_equal(ctx, c, want, slots * N, "grouped GEMM output")
 
 
-def stamp_around_wait(times: MutPointer[UInt64, MutUntrackedOrigin]):
+def stamp_around_wait(times: MutPointer[UInt64, MutUnsafeUntrackedOrigin]):
     """Records the device clock before and after this grid's own wait."""
     var before = global_perf_counter_ns()
     wait_on_dependent_grids()

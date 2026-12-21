@@ -87,9 +87,9 @@ def _require_packed(
 
 @inline(.never)
 def _last_key_cache_lengths_kernel(
-    shifted: MutPointer[UInt32, MutUntrackedOrigin],
-    cache_lengths: ImmPointer[UInt32, ImmUntrackedOrigin],
-    kv_input_row_offsets: ImmPointer[UInt32, ImmUntrackedOrigin],
+    shifted: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    cache_lengths: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    kv_input_row_offsets: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     batch_size: Int,
     num_lengths: Int,
 ):
@@ -308,10 +308,12 @@ def cross_attention_ragged_paged[
                 num_cores=1, core_thread_mask=UInt32(NPU_ALL_THREADS)
             ),
             ctx.compile_function[_last_key_cache_lengths_kernel](),
-            shifted.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-            cache_lengths.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
+            shifted.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+            cache_lengths.unsafe_ptr().unsafe_origin_cast[
+                ImmUnsafeUntrackedOrigin
+            ](),
             kv_input_row_offsets.unsafe_ptr().unsafe_origin_cast[
-                ImmUntrackedOrigin
+                ImmUnsafeUntrackedOrigin
             ](),
             batch_size,
             num_lengths,
@@ -321,9 +323,11 @@ def cross_attention_ragged_paged[
             q,
             kv_blocks,
             q_input_row_offsets,
-            TileTensor[.uint32, cache_lengths.LayoutType, MutUntrackedOrigin](
+            TileTensor[
+                .uint32, cache_lengths.LayoutType, MutUnsafeUntrackedOrigin
+            ](
                 ptr=shifted.unsafe_ptr().unsafe_origin_cast[
-                    MutUntrackedOrigin
+                    MutUnsafeUntrackedOrigin
                 ](),
                 layout=cache_lengths.layout,
             ),

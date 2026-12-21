@@ -145,7 +145,7 @@ def _moe_create_indices_kernel(
     # so no barrier is required).
     if Int(npu_thread_idx()) != 0:
         return
-    var ids = topk_ids.unsafe_origin_cast[MutUntrackedOrigin]()
+    var ids = topk_ids.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     _sort_slots_by_expert(
         lambda (i: Int) {ids} -> Int: Int(ids.unsafe_load(i)),
         token_expert_order,

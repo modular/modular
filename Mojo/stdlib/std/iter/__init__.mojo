@@ -642,7 +642,7 @@ struct _ZipIterator[origin: Origin, *Ts: Iterator](
         origin: The origin from which the inner iterators were produced.
             Used by the `zip()` factory overloads to thread lifetime info
             into the borrowed iterator types in `Ts`, and set to
-            `MutUntrackedOrigin` by the owning overload since its iterators
+            `MutUnsafeUntrackedOrigin` by the owning overload since its iterators
             own their data.
         Ts: The inner iterator types being zipped. Each must conform to
             `Iterator` and its `Element` must be `Deinitable`.
@@ -746,7 +746,7 @@ def zip[
 ](
     var *iterables: *Ts,
     out res: _ZipIterator[
-        MutUntrackedOrigin, *_iterable_owned_to_iterator[*Ts]
+        MutUnsafeUntrackedOrigin, *_iterable_owned_to_iterator[*Ts]
     ],
 ) where res.Ts.all_conforms_to[Deinitable]():
     """Returns an iterator that yields tuples of the elements of the original

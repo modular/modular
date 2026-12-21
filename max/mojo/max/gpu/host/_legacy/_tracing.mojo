@@ -221,8 +221,8 @@ struct _C_EventAttributes[message_origin: ImmOrigin](TrivialRegisterPassable):
 
 def c_event_attrs_ffi(
     attrs: _C_EventAttributes[_],
-) -> _C_EventAttributes[ImmUntrackedOrigin]:
-    return rebind[_C_EventAttributes[ImmUntrackedOrigin]](attrs)
+) -> _C_EventAttributes[ImmUnsafeUntrackedOrigin]:
+    return rebind[_C_EventAttributes[ImmUnsafeUntrackedOrigin]](attrs)
 
 
 @inline(.always)
@@ -257,7 +257,9 @@ struct EventAttributes[message_origin: ImmOrigin](TrivialRegisterPassable):
             resolved_color = color_from_category(category)
         self._value = _C_EventAttributes(
             version=NVTXVersion,
-            size=UInt16(size_of[_C_EventAttributes[ImmUntrackedOrigin]]()),
+            size=UInt16(
+                size_of[_C_EventAttributes[ImmUnsafeUntrackedOrigin]]()
+            ),
             category=UInt32(category),
             color_type=Color.FORMAT,
             color=UInt32(Int(resolved_color)),
@@ -285,7 +287,7 @@ struct _dylib_function[fn_name: StaticString, fn_type: TrivialRegisterPassable](
 comptime _nvtxMarkEx = _dylib_function[
     "nvtxMarkEx",
     def(
-        Pointer[_C_EventAttributes[ImmUntrackedOrigin], ImmAnyOrigin]
+        Pointer[_C_EventAttributes[ImmUnsafeUntrackedOrigin], ImmAnyOrigin]
     ) thin -> NoneType,
 ]
 
@@ -293,7 +295,7 @@ comptime _nvtxMarkEx = _dylib_function[
 comptime _nvtxRangeStartEx = _dylib_function[
     "nvtxRangeStartEx",
     def(
-        Pointer[_C_EventAttributes[ImmUntrackedOrigin], ImmAnyOrigin]
+        Pointer[_C_EventAttributes[ImmUnsafeUntrackedOrigin], ImmAnyOrigin]
     ) thin -> RangeID,
 ]
 

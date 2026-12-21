@@ -25,9 +25,9 @@ from max.gpu.memory import external_memory
 
 
 def matrixMulKernel(
-    M: MutPointer[Float32, MutUntrackedOrigin],
-    N: MutPointer[Float32, MutUntrackedOrigin],
-    P: MutPointer[Float32, MutUntrackedOrigin],
+    M: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    N: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    P: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     width_dim: Int32,
     tile_width_dim: Int32,
 ):
@@ -46,7 +46,7 @@ def matrixMulKernel(
     # Allocate shared memory using external_memory (following working pattern)
     # Use max tile size of 32x32 for allocation
     var Mds = rebind[
-        MutPointer[Float32, MutUntrackedOrigin, address_space=.shared]
+        MutPointer[Float32, MutUnsafeUntrackedOrigin, address_space=.shared]
     ](
         external_memory[
             Float32,

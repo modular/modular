@@ -137,7 +137,7 @@ def _run(
         rebind[ImmPointer[Int32, ImmAnyOrigin]](bounds_buf.unsafe_ptr())
     )
     var cs = cs_arg if cs_arg > 0 else topk_cluster_det_cluster_size[
-        B200.gpu_info().sm_count
+        B200.gpu_info()
     ](rows)
 
     @inline(.always)
@@ -174,8 +174,8 @@ def _run(
     def cluster() raises {imm}:
         topk_cluster_det(
             ctx,
-            rebind[ImmPointer[BFloat16, ImmUntrackedOrigin]](scores),
-            rebind[MutPointer[Int32, MutUntrackedOrigin]](out_idxs),
+            rebind[ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin]](scores),
+            rebind[MutPointer[Int32, MutUnsafeUntrackedOrigin]](out_idxs),
             N,
             K,
             rows,
@@ -188,8 +188,8 @@ def _run(
     def cluster_col() raises {imm}:
         topk_cluster_det(
             ctx,
-            rebind[ImmPointer[BFloat16, ImmUntrackedOrigin]](scores),
-            rebind[MutPointer[Int32, MutUntrackedOrigin]](col_idxs),
+            rebind[ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin]](scores),
+            rebind[MutPointer[Int32, MutUnsafeUntrackedOrigin]](col_idxs),
             N,
             K,
             rows,

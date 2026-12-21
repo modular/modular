@@ -673,7 +673,7 @@ dependencies = [
  "kv-core-pyo3",
  "kv-tier-connector",
  "kv-tier-connector-pyo3",
- "libloading 0.8.9",
+ "max-driver",
  "max-profiler",
  "parking_lot",
  "ring",
@@ -1370,15 +1370,19 @@ dependencies = [
 name = "engine-telemetry"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "http-body-util",
  "hyper",
  "hyper-util",
  "opentelemetry",
+ "opentelemetry-http",
  "opentelemetry-otlp",
  "opentelemetry-prometheus",
  "opentelemetry_sdk",
  "pprof",
  "prometheus",
+ "reqwest 0.13.4",
+ "rustls",
  "serde",
  "serde_json",
  "tokio",
@@ -2321,7 +2325,7 @@ dependencies = [
  "itertools 0.14.0",
  "kv-core",
  "libc",
- "libloading 0.8.9",
+ "max-driver",
  "max-profiler",
  "parking_lot",
  "ring",
@@ -2508,6 +2512,13 @@ checksum = "3f607c237553f086e7043417a51df26b2eb899d3caff94e6a67592ff992fedc7"
 dependencies = [
  "autocfg",
  "rawpointer",
+]
+
+[[package]]
+name = "max-driver"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]

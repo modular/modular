@@ -46,6 +46,7 @@ from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import DeviceRef, Graph
 from max.nn import _graph_ops as kernels
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures.mimo_v2_modulev3.mimo_v2 import MiMoV2Decoder
 from max.pipelines.architectures.mimo_v2_modulev3.model_config import (
     MiMoV2Config,
@@ -144,10 +145,11 @@ def test_full_width_production_fuses_only_moe_attention_allreduces(
                 parameter.dtype, list(shape)
             )
         weights[name] = zeros[key]
-    staged, registry = _DecoderGraph(model).stage(
+    staged, registry = _DecoderGraph(model, derived_rows=LogitRows.LAST).stage(
         decoder_input_types(
             config.kv_params,
             config.devices[0],
+            derived_rows=LogitRows.LAST,
             input_layout=MiMoV2Decoder.input_layout,
         ),
         weights=weights,

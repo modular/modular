@@ -25,7 +25,8 @@ from max.graph import DeviceRef
 from max.graph.weights import Weights, WeightsAdapter
 from max.nn.kv_cache import MHAKVCacheParams
 from max.nn.kv_cache.cache_params import KVCacheParamInterface
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import legacy_modes
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import LogProbabilities, TextContext
 from max.pipelines.lib import (
     KVCacheConfig,
@@ -103,10 +104,11 @@ class MambaModel(PipelineModelWithKVCache[TextContext]):
         *,
         memory_plan: MemoryPlan,
         adapter: WeightsAdapter | None = None,
-        return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        logit_row_kind: LogitRows = LogitRows.LAST,
+        taps: tuple[TapSpec, ...] = (),
         max_batch_size: int = 1,
     ) -> None:
+        self.return_logits = legacy_modes(logit_row_kind, taps)[0]
         super().__init__(
             pipeline_config,
             session,
@@ -114,8 +116,8 @@ class MambaModel(PipelineModelWithKVCache[TextContext]):
             kv_cache_config,
             weights,
             adapter=adapter,
-            return_logits=return_logits,
-            return_hidden_states=return_hidden_states,
+            logit_row_kind=logit_row_kind,
+            taps=taps,
             max_batch_size=max_batch_size,
             memory_plan=memory_plan,
         )

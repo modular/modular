@@ -42,6 +42,7 @@ use engine_kv::pool::{
     accounting::huge_pages_needed,
     ops::Op,
     recurrent::{Phase, Stamp},
+    request::GrowError,
     window_start_page,
 };
 use engine_pp::{
@@ -574,8 +575,9 @@ struct ShutdownState {
 type PrefixCacheResets = mpsc::UnboundedReceiver<oneshot::Sender<usize>>;
 
 /// The coordinator's pool: admission is gated on the worst case of every
-/// request it seats, so a seated request's later `grow` never runs out of pages
-/// (nothing preempts in a pipeline).
+/// request it seats, so a seated request's later `grow` should not run out of
+/// pages (nothing preempts in a pipeline). If it does, `dispatch` fails that
+/// request alone with `KvAdmissionExhausted`.
 struct KvPool {
     engine: Engine,
 }
@@ -2271,29 +2273,40 @@ fn dispatch(
         if count <= usize::from(replay)
             || count > budget
             || rows.len() >= config.microbatch_rows
-            || *verifies.get_or_insert(verify) != verify
+            || verifies.is_some_and(|mode| mode != verify)
         {
             ready.push_back(key);
             continue;
         }
-        budget -= count;
-        // The reservation made at admission covers this growth; the replayed
-        // position's page is already there, so the first query of the
-        // request's oldest chunk in flight, not the committed length, prices
-        // the window it keeps. That chunk started at the committed length,
-        // a token earlier if it replayed.
+        // Admission reserves this growth; a short grow fails only this
+        // request, below. The replayed position's page is already there, so
+        // the first query of the request's oldest chunk in flight, not the
+        // committed length, prices the window it keeps. That chunk started
+        // at the committed length, a token earlier if it replayed.
         let oldest_query = if request.in_flight > 0 {
             request.cached - usize::from(config.replays_successors() && request.cached > 0)
         } else {
             start
         };
-        pool.engine
-            .grow(
-                ReqId(key),
-                u32::try_from(end).map_err(|e| e.to_string())?,
-                u32::try_from(oldest_query).map_err(|e| e.to_string())?,
-            )
-            .map_err(|e| format!("reserved KV pages were not available: {e}"))?;
+        match pool.engine.grow(
+            ReqId(key),
+            u32::try_from(end).map_err(|e| e.to_string())?,
+            u32::try_from(oldest_query).map_err(|e| e.to_string())?,
+        ) {
+            Ok(()) => {}
+            Err(GrowError::Oom(short)) => {
+                tracing::error!(request = key, %short, "pipeline KV reservation exhausted");
+                record_pipeline_admission_refusal(PipelineRefusal::GrowShortfall);
+                // Earlier chunks may still be running. Normal retirement waits
+                // until every stage has stopped using the request's pages.
+                request.done = true;
+                request.submission.fail(StreamError::KvAdmissionExhausted);
+                continue;
+            }
+            Err(error) => return Err(format!("reserved KV pages were not available: {error}")),
+        }
+        verifies = Some(verify);
+        budget -= count;
         // The row's first ticket carries the ops its admission queued; a
         // paged leaf's fresh pages the stages zero themselves. The stamp's
         // rung copy rides the same plan, ahead of the forward.

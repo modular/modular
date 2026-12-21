@@ -60,7 +60,7 @@ from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import MLAKVCacheParams, MultiKVCacheParams
 from max.nn.legacy.graph_groups import BatchContext, DecoderGraphInputs
 from max.nn.legacy.quant_config import QuantConfig
-from max.nn.legacy.transformer import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.quant_config import DISABLE_FUSED_SWIGLU_NVFP4_ENV
 from max.pipelines.architectures.mistral_large4_modulev3 import (
     config as ml4_config,
@@ -78,7 +78,6 @@ from max.pipelines.architectures.mistral_large4_modulev3.layers.sparse_mla impor
 )
 from max.pipelines.architectures.mistral_large4_modulev3.mistral_large4 import (
     _log_row_invariance_off,
-    concat_taps,
 )
 from max.pipelines.architectures.mistral_large4_modulev3.model_config import (
     ML4_DSPARK_VERIFY_ROWS,
@@ -92,6 +91,7 @@ from max.pipelines.lib.module_registration import (
     _DecoderGraph,
     decoder_input_types,
 )
+from max.pipelines.lib.output_tail import TapRecorder, concat_taps
 from max.pipelines.lib.registration_runtime import (
     batch_context_length_types,
     ep_input_tree,
@@ -325,7 +325,9 @@ def _build(
     )
     config.target_layer_ids = list(taps)
     if taps:
-        config.return_hidden_states = ReturnHiddenStates.SELECTED_LAYERS
+        config.taps = (
+            TapSpec(layers=tuple(taps), rows=LogitRows.ALL, per_device=True),
+        )
     n_devices = len(devices)
     mesh = DeviceMesh(
         tuple(Accelerator(i) for i in range(n_devices)), (n_devices,), ("tp",)
@@ -351,6 +353,7 @@ def _build(
             if config.ep_config is None
             else ep_input_tree(config, config.ep_config)
         ),
+        logit_rows=True,
         input_layout=MistralLarge4Decoder.input_layout,
     )
     return decoder, inputs
@@ -360,7 +363,7 @@ def _trace(decoder: MistralLarge4Decoder, inputs: DecoderGraphInputs) -> str:
     """Stages the registered decoder graph as the framework does."""
     graph = _DecoderGraph(
         decoder,
-        return_hidden_states=decoder.model.language_model.return_hidden_states,
+        taps=decoder.model.language_model.taps,
         ep_mesh=decoder.model.config.mesh,
     )
     return str(graph.trace(inputs))
@@ -1222,29 +1225,27 @@ def test_the_tap_arm_emits_the_concatenated_taps(
 
 
 class _TapConcat(Module[..., Tensor]):
-    """Traces one tap concat, so its column order is read off the graph."""
-
-    def __init__(self, order: tuple[int, ...]) -> None:
-        """Records the declared order to concatenate in."""
-        super().__init__()
-        self.order = order
+    """Traces one tap's concat, so its column order is read off the graph."""
 
     def forward(self, first: Tensor, second: Tensor) -> Tensor:
-        """Concatenates the two taps in the declared order."""
-        # Keyed in the opposite order on purpose: the columns follow ``order``,
-        # not the mapping's insertion order.
-        return concat_taps({3: second, 1: first}, self.order)
+        """Joins layer 1's and layer 3's captures as the tap declares."""
+        recorder = TapRecorder((TapSpec((1, 3), rows=LogitRows.ALL),))
+        # Recorded in the opposite order on purpose: the columns follow the
+        # declared layers, not the order the layers ran in.
+        recorder(3, second)
+        recorder(1, first)
+        return concat_taps(recorder.captures(first))
 
 
 def test_the_taps_are_concatenated_in_the_declared_order() -> None:
-    """Tap ``1``'s columns come before tap ``3``'s, as the checkpoint names them.
+    """Layer 1's columns come before layer 3's, as the tap declares them.
 
     The drafter's projection columns are order-dependent, so this reads the
     staged concat's operand order rather than trusting the list literal.
     """
     cpu = DeviceRef.CPU()
     with F.lazy():
-        module = _TapConcat((1, 3))
+        module = _TapConcat()
     graph = str(
         module.trace(
             TensorType(DType.bfloat16, ["rows", 8], device=cpu),
@@ -1253,9 +1254,8 @@ def test_the_taps_are_concatenated_in_the_declared_order() -> None:
     )
     concat = [line.strip() for line in graph.splitlines() if "concat" in line]
     assert len(concat) == 1, graph
-    # The operands are the op's parenthesized list; the trace names the first
-    # input ``%arg0`` and the second ``%arg1``, so the declared order is the one
-    # that lists ``%arg0`` first.
+    # The trace names the first input ``%arg0`` and the second ``%arg1``, so
+    # the declared order is the one that lists ``%arg0`` first.
     operands = re.search(r"concat\(([^)]*)\)", concat[0])
     assert operands is not None, concat[0]
     first, second = [

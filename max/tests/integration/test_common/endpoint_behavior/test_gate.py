@@ -249,6 +249,7 @@ def test_pending_result_does_not_gate_until_its_deadline_has_passed(
     pending = Pending(deadline)
 
     assert pending.written == "pending"
+    assert pending.overdue(TODAY) is (outcome is Outcome.OVERDUE)
     for value in (True, False, 0.5, "rejected"):
         assert judge(Status.OK, value, pending, TODAY) == Judgement(outcome)
 

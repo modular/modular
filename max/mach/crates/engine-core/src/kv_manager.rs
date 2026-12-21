@@ -676,8 +676,8 @@ pub struct KvStats {
     pub rungs_published: u64,
     /// Rungs written at a page boundary inside a forward, ones skipped
     /// because no page was free, and prefill forwards of a plan that writes
-    /// them that started inside a page with a rung due, which the old cut
-    /// at the page boundary lands instead (`max.kv.events{event=
+    /// them that started off its checkpoint granularity with a rung due,
+    /// which the old cut at the page boundary lands instead (`max.kv.events{event=
     /// "rungs_in_forward"|"rungs_in_forward_skipped"|"in_forward_cut_fallbacks"}`).
     pub rungs_in_forward: u64,
     pub rungs_in_forward_skipped: u64,

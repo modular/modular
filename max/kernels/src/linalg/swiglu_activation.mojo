@@ -269,9 +269,15 @@ def fused_silu_kernel[
     activation: swiglu_activation_type = swiglu[0.0],
     interleaved: Bool = False,
 ](
-    output_tensor: TileTensor[output_dtype, output_layout, MutUntrackedOrigin],
-    input_tensor: TileTensor[input_dtype, input_layout, ImmUntrackedOrigin],
-    row_offsets: TileTensor[.uint32, row_offsets_layout, ImmUntrackedOrigin],
+    output_tensor: TileTensor[
+        output_dtype, output_layout, MutUnsafeUntrackedOrigin
+    ],
+    input_tensor: TileTensor[
+        input_dtype, input_layout, ImmUnsafeUntrackedOrigin
+    ],
+    row_offsets: TileTensor[
+        .uint32, row_offsets_layout, ImmUnsafeUntrackedOrigin
+    ],
 ):
     """Performs the gated activation for all MLPs in an MoE FFN or EP module.
 

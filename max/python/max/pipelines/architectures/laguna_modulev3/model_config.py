@@ -35,7 +35,7 @@ from max.nn.kv_cache import (
     KVCacheQuantizationConfig,
     MultiKVCacheParams,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.quant_config import QuantConfig
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import (
@@ -617,8 +617,8 @@ class LagunaDecoderConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     rms_norm_eps: float | None = None
     tie_word_embeddings: bool = False
     quant_config: QuantConfig | None = None
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the decoder returns, one output each."""
 
     @classmethod
     def construct_kv_params(
@@ -804,8 +804,6 @@ class LagunaDecoderConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
                 speculative verify, or the checkpoint's attention weights are
                 quantized.
         """
-        return_logits = outputs.return_logits
-        return_hidden_states = outputs.return_hidden_states
         if len(self.devices) != 1:
             raise NotImplementedError(
                 "Laguna on ModuleV3 runs on a single GPU; got "
@@ -813,14 +811,13 @@ class LagunaDecoderConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
             )
         # A speculative verify scores every row it checks, and is the only
         # build that taps layers.
-        if return_logits != ReturnLogits.LAST_TOKEN and not (
-            return_logits == ReturnLogits.VARIABLE
-            and return_hidden_states == ReturnHiddenStates.SELECTED_LAYERS
+        if outputs.logit_row_kind is not LogitRows.LAST and not (
+            outputs.logit_row_kind is LogitRows.VERIFY and outputs.taps
         ):
             raise NotImplementedError(
-                "Laguna on ModuleV3 returns last-token logits, or variable"
-                " logits for a speculative verify; got "
-                f"{return_logits}."
+                "Laguna on ModuleV3 returns last-token logits, or verify rows"
+                " for a speculative verify; got "
+                f"{outputs.logit_row_kind}."
             )
         if self.data_parallel_degree > 1:
             raise NotImplementedError(
@@ -838,8 +835,7 @@ class LagunaDecoderConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
                 or "lm_head.weight" not in checkpoint
             )
         self.rms_norm_eps = huggingface_config.rms_norm_eps
-        self.return_logits = return_logits
-        self.return_hidden_states = return_hidden_states
+        self.taps = outputs.taps
         # Dtype detection first: the quant resolution reads the attention
         # dtype it finds.
         detect_state_dict_dtypes(self, checkpoint)

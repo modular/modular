@@ -35,7 +35,7 @@ from max.nn.kv_cache import (
     RecurrentStateParams,
     RecurrentStateRegion,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.quant_config import QuantConfig
 from max.nn.rope_scaling import Llama3RopeScalingParams
 from max.pipelines.kv_cache import cache_dtype_for_encoding

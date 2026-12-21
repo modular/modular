@@ -22,7 +22,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParamInterface, MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.quant_config import QuantConfig
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import (
@@ -176,8 +176,11 @@ class Gemma3ForConditionalGenerationConfig(
     mm_tokens_per_image: int
     """The number of tokens per image embedding"""
 
-    return_logits: ReturnLogits
-    """Whether to return the last token, all logits, or a variable number of logits."""
+    logit_row_kind: LogitRows = LogitRows.LAST
+    """The rows of the batch's hidden states the head projects."""
+
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the decoder returns, one output each."""
 
     tie_word_embeddings: bool
     """Whether to tie weight embeddings. When true, the output linear layer
@@ -348,7 +351,6 @@ class Gemma3ForConditionalGenerationConfig(
             dtype=dtype,
             devices=device_refs,
             interleaved_rope_weights=interleaved_rope_weights,
-            return_logits=ReturnLogits.LAST_TOKEN,  # Default, will be updated in finalize
             kv_params=kv_params,
             vision_config=vision_config,
             text_config=text_config,
@@ -384,7 +386,6 @@ class Gemma3ForConditionalGenerationConfig(
             if key.startswith("decoder.")
             for name in (key.removeprefix("decoder."),)
         }
-        return_logits = outputs.return_logits
         # Parse the float8 config from compressed-tensors
         layer_name_prefix = "language_model.model."
         quant_config = parse_quant_config(
@@ -396,7 +397,8 @@ class Gemma3ForConditionalGenerationConfig(
         )
 
         self.quant_config = quant_config
-        self.return_logits = return_logits
+        self.logit_row_kind = outputs.logit_row_kind
+        self.taps = tuple(outputs.taps)
 
         # Finalize text config
         hf_text_config = getattr(huggingface_config, "text_config", None)
@@ -405,6 +407,6 @@ class Gemma3ForConditionalGenerationConfig(
         self.text_config = self.text_config.finalize(
             huggingface_config=hf_text_config,
             state_dict=state_dict,
-            outputs=ModelOutputConfig(return_logits=return_logits),
+            outputs=outputs,
             quant_config=quant_config,
         )

@@ -315,7 +315,7 @@ def apple_gemv[
 
     var transposed_b_alloc = Optional[ManagedAllocation[Scalar[b.dtype]]]()
     var transposed_b = TileTensor(
-        MutPointer[Scalar[b.dtype], MutUntrackedOrigin].unsafe_dangling(),
+        MutPointer[Scalar[b.dtype], MutUnsafeUntrackedOrigin].unsafe_dangling(),
         row_major(Int(0), Int(0)),
     )
 
@@ -327,7 +327,7 @@ def apple_gemv[
             {length = b.num_elements()}
         ).into_managed()
         transposed_b = TileTensor(
-            managed.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+            managed.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
             row_major(transposed_b_shape[0], transposed_b_shape[1]),
         )
         transposed_b_alloc = managed^

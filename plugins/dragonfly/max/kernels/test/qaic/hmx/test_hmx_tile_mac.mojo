@@ -49,9 +49,9 @@ def _chained_mac_kernel[
     C_LT: TensorLayout,
     reduction: Int,
 ](
-    a_ddr: MutTileTensor[DType.float16, A_LT, MutUntrackedOrigin],
-    b_ddr: MutTileTensor[DType.float16, B_LT, MutUntrackedOrigin],
-    c_ddr: MutTileTensor[DType.float16, C_LT, MutUntrackedOrigin],
+    a_ddr: MutTileTensor[DType.float16, A_LT, MutUnsafeUntrackedOrigin],
+    b_ddr: MutTileTensor[DType.float16, B_LT, MutUnsafeUntrackedOrigin],
+    c_ddr: MutTileTensor[DType.float16, C_LT, MutUnsafeUntrackedOrigin],
 ):
     """Computes one 32x32 HMX product with reduction depth `reduction`.
 
@@ -224,9 +224,9 @@ def _back_to_back_tiles_kernel[
     tiles: Int,
     reduction: Int,
 ](
-    a_ddr: MutTileTensor[DType.float16, A_LT, MutUntrackedOrigin],
-    b_ddr: MutTileTensor[DType.float16, B_LT, MutUntrackedOrigin],
-    c_ddr: MutTileTensor[DType.float16, C_LT, MutUntrackedOrigin],
+    a_ddr: MutTileTensor[DType.float16, A_LT, MutUnsafeUntrackedOrigin],
+    b_ddr: MutTileTensor[DType.float16, B_LT, MutUnsafeUntrackedOrigin],
+    c_ddr: MutTileTensor[DType.float16, C_LT, MutUnsafeUntrackedOrigin],
 ):
     """Computes `tiles` 32x32 products back to back with a single `clear`.
 

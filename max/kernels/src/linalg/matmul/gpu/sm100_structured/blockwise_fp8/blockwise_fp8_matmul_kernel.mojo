@@ -129,11 +129,11 @@ struct SwapOutput[c_type: DType](DevicePassable, TrivialRegisterPassable):
 
     comptime device_type: AnyType = Self
 
-    var ptr: MutPointer[Scalar[Self.c_type], MutUntrackedOrigin]
+    var ptr: MutPointer[Scalar[Self.c_type], MutUnsafeUntrackedOrigin]
 
     @inline(.always)
     def __init__(
-        out self, ptr: MutPointer[Scalar[Self.c_type], MutUntrackedOrigin]
+        out self, ptr: MutPointer[Scalar[Self.c_type], MutUnsafeUntrackedOrigin]
     ):
         self.ptr = ptr
 

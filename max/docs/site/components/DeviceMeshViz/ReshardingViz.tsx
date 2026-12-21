@@ -1,42 +1,42 @@
-import React, { useId } from 'react';
+import React from 'react';
 import { TensorGrid } from './TensorGrid';
 import { sideRowStart } from './steps';
 import styles from './styles.module.scss';
 
 type ReshardSide = {
+  tensorName: string;
   label: string;
   activeRows: number;
-  caption: string;
   description: string;
   cellValue?: string;
 };
 
 type ReshardScenario = {
-  tensorName: string;
   rows: number;
   columns: number;
   collective: string;
+  mapping: string;
   showCoordinates?: boolean;
   from: ReshardSide;
   to: ReshardSide;
 };
 
 const SHARDED_TO_REPLICATED: ReshardScenario = {
-  tensorName: 'x',
   rows: 8,
   columns: 4,
   collective: 'allgather()',
+  mapping: 'y = transfer_to(x, DeviceMapping(mesh, (Replicated(),)))',
   showCoordinates: true,
   from: {
+    tensorName: 'x',
     label: 'Sharded(0)',
     activeRows: 4,
-    caption: 'x: Sharded(0)',
     description: 'Each device holds one 4-row shard of x.',
   },
   to: {
+    tensorName: 'y',
     label: 'Replicated()',
     activeRows: 8,
-    caption: 'y = transfer_to(x, DeviceMapping(mesh, (Replicated(),)))',
     description:
       'transfer_to() returns y with all 8 rows on each device. x remains Sharded(0).',
   },
@@ -47,11 +47,10 @@ export function ReshardingViz({
 }: {
   scenario?: ReshardScenario;
 }) {
-  const captionId = useId();
-
   const renderSide = (side: ReshardSide) => (
     <div className={styles.side}>
-      <p className={styles.sideHeading}>{side.label}</p>
+      <p className={styles.sideHeading}>{side.tensorName}.local_shards</p>
+      <p className={styles.sidePlacement}>{side.label}</p>
       <div className={styles.devices}>
         {[0, 1].map((device) => (
           <div className={styles.device} key={device}>
@@ -72,7 +71,7 @@ export function ReshardingViz({
               activeRowCount={side.activeRows}
               showCoordinates={scenario.showCoordinates}
               cellValue={side.cellValue}
-              label={`${scenario.tensorName}.local_shards[${device}]`}
+              label={`${side.tensorName}.local_shards[${device}]`}
             />
           </div>
         ))}
@@ -81,27 +80,34 @@ export function ReshardingViz({
   );
 
   return (
-    <figure className={styles.root} aria-describedby={captionId}>
+    <div className={styles.root}>
+      <span className={styles.srOnly}>
+        {scenario.from.description} {scenario.to.description}
+      </span>
       <div className={styles.reshardScene}>
-        <p className={styles.sceneHeading}>
-          <code>{scenario.tensorName}.local_shards</code>
-        </p>
         <div className={styles.twoSides}>
           {renderSide(scenario.from)}
           <div className={styles.sideCue} aria-hidden="true">
             <span>{scenario.collective}</span>
-            <span className={styles.sideCueArrow}>→</span>
+            <svg
+              className={styles.sideCueArrow}
+              viewBox="0 0 18 12"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.25"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M1 6 H16.5 M11.5 1.5 L16.5 6 L11.5 10.5" />
+            </svg>
           </div>
           {renderSide(scenario.to)}
         </div>
       </div>
-      <figcaption className={styles.mapping} id={captionId}>
-        <span className={styles.srOnly}>
-          {scenario.from.description} {scenario.to.description}
-        </span>
-        <code>{scenario.to.caption}</code>
-      </figcaption>
-    </figure>
+      <div className={styles.mapping}>
+        <code>{scenario.mapping}</code>
+      </div>
+    </div>
   );
 }
 
@@ -117,22 +123,22 @@ export function PartialSumViz({
   totalValue: string;
 }) {
   const scenario: ReshardScenario = {
-    tensorName: 'y',
     rows,
     columns,
     collective: 'allreduce()',
+    mapping: 'y.to(DeviceMapping(mesh, (Replicated(),)))',
     showCoordinates: false,
     from: {
+      tensorName: 'y',
       label: 'Partial()',
       activeRows: rows,
-      caption: 'y: Partial()',
       description: `Each device holds one term of the sum: ${partialValue} in every element.`,
       cellValue: partialValue,
     },
     to: {
+      tensorName: 'y',
       label: 'Replicated()',
       activeRows: rows,
-      caption: 'y.to(DeviceMapping(mesh, (Replicated(),)))',
       description: `The allreduce adds the terms, so every device holds ${totalValue} in every element.`,
       cellValue: totalValue,
     },

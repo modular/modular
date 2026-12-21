@@ -29,8 +29,8 @@ from std.testing import assert_equal
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 
-comptime _I32Ptr = Pointer[Int32, MutUntrackedOrigin]
-comptime _I64Ptr = Pointer[Int64, MutUntrackedOrigin]
+comptime _I32Ptr = Pointer[Int32, MutUnsafeUntrackedOrigin]
+comptime _I64Ptr = Pointer[Int64, MutUnsafeUntrackedOrigin]
 
 comptime _S0: Float32 = 1.25
 comptime _S1: Float32 = -3.5
@@ -110,7 +110,7 @@ def main() raises:
             Holder(
                 _VALUE,
                 targets.unsafe_ptr()
-                .unsafe_origin_cast[MutUntrackedOrigin]()
+                .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
                 .unsafe_offset(1),
             ),
             out,

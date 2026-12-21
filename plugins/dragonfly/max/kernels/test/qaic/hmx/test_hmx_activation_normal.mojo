@@ -60,7 +60,7 @@ from qaic_max.target import hmx_mask, is_hmx, npu_thread_idx
 
 
 def _activation_normal_weight_normal_kernel(
-    result: MutPointer[Float32, MutUntrackedOrigin]
+    result: MutPointer[Float32, MutUnsafeUntrackedOrigin]
 ):
     """Shows the regular activation and regular weight filter paths.
 
@@ -171,7 +171,7 @@ def _activation_normal_weight_normal_kernel(
 
 
 def _activation_normal_weight_deep_kernel(
-    result: MutPointer[Float32, MutUntrackedOrigin]
+    result: MutPointer[Float32, MutUnsafeUntrackedOrigin]
 ):
     """Shows weight `:deep` producing two output-channel groups.
 

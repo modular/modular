@@ -26,7 +26,7 @@ from max.graph.weights import WeightData
 from max.nn._graph_ops.data_parallel import split_batch
 from max.nn.kv_cache import KVCacheInputsPerDevice
 from max.nn.legacy.layer import Module
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import ReturnHiddenStates, ReturnLogits, legacy_modes
 from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.lib.module_registration import finalize_config
@@ -63,8 +63,9 @@ class Llama3DecoderConfig(Llama3Config):
     ) -> None:
         """Completes the config in place with checkpoint-dependent fields."""
         if isinstance(return_logits, ModelOutputConfig):
-            return_hidden_states = return_logits.return_hidden_states
-            return_logits = return_logits.return_logits
+            return_logits, return_hidden_states = legacy_modes(
+                return_logits.logit_row_kind, return_logits.taps
+            )
         self.huggingface_model_type = getattr(
             huggingface_config, "model_type", "llama3"
         )
@@ -171,6 +172,7 @@ class Llama3Decoder(Module):
             self.kv_params.unflatten_kv_inputs(iter(tree.leaves(inputs.kv))),
             leaf=KVCacheInputsPerDevice,
         )
+        assert inputs.return_n_logits is not None
         if isinstance(self.model, _DataParallelLlama):
             assert inputs.data_parallel_splits is not None
             tokens, row_offsets = split_batch(
@@ -251,8 +253,7 @@ class Llama3TargetDecoder(Llama3Decoder):
             context.huggingface_config,
             state_dict,
             ModelOutputConfig(
-                return_logits=context.return_logits,
-                return_hidden_states=context.return_hidden_states,
+                logit_row_kind=context.logit_row_kind, taps=context.taps
             ),
         )
         assert isinstance(config, Llama3Config)

@@ -56,23 +56,23 @@ row is at most 128 heads."""
 struct _Res2(TrivialRegisterPassable):
     """Pointers into the resident region, laid out by `_res2`."""
 
-    var state: Pointer[Float32, MutUntrackedOrigin]
-    var vwin: Pointer[Float32, MutUntrackedOrigin]
-    var vw16: Pointer[Float16, MutUntrackedOrigin]
-    var qkwin: Pointer[Float32, MutUntrackedOrigin]
-    var qkw16: Pointer[Float16, MutUntrackedOrigin]
-    var dt16: Pointer[Float16, MutUntrackedOrigin]
-    var al16: Pointer[Float16, MutUntrackedOrigin]
-    var ab16: Pointer[Float16, MutUntrackedOrigin]
-    var part: Pointer[Float32, MutUntrackedOrigin]
-    var fac: Pointer[Float32, MutUntrackedOrigin]
+    var state: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var vwin: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var vw16: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var qkwin: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var qkw16: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var dt16: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var al16: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var ab16: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var part: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var fac: Pointer[Float32, MutUnsafeUntrackedOrigin]
 
 
 @always_inline
 def _res2[
     KD: Int, VD: Int
 ](
-    base: Pointer[UInt8, MutUntrackedOrigin],
+    base: Pointer[UInt8, MutUnsafeUntrackedOrigin],
     items: Int,
     units: Int,
     pairs: Int,
@@ -145,7 +145,7 @@ def decode_core2_resident_bytes[
 @always_inline
 def _res_of[
     KD: Int, VD: Int
-](plan: _ColPlan, base: Pointer[UInt8, MutUntrackedOrigin]) -> _Res2:
+](plan: _ColPlan, base: Pointer[UInt8, MutUnsafeUntrackedOrigin]) -> _Res2:
     """The prefetch region of this core's plan."""
     return _res2[KD, VD](
         base,
@@ -162,7 +162,7 @@ def _col_plan2[
     batch: Int,
     nv: Int,
     nk: Int,
-    base: Pointer[UInt8, MutUntrackedOrigin],
+    base: Pointer[UInt8, MutUnsafeUntrackedOrigin],
     conv_stride: Int = 0,
 ) -> _ColPlan:
     """`_col_plan` with the buffers the prefetch fills (state, value and key
@@ -185,7 +185,7 @@ def _prefetch_cols2[
     KD: Int, VD: Int
 ](
     plan: _ColPlan,
-    base: Pointer[UInt8, MutUntrackedOrigin],
+    base: Pointer[UInt8, MutUnsafeUntrackedOrigin],
     conv_weight: Pointer[Float16, MutUnsafeAnyOrigin],
     conv_pool: Pointer[Float32, MutUnsafeAnyOrigin],
     conv_rows: Pointer[UInt32, MutUnsafeAnyOrigin],
@@ -284,7 +284,7 @@ def _stage_load_cols2[
     KD: Int, VD: Int
 ](
     plan: _ColPlan,
-    base: Pointer[UInt8, MutUntrackedOrigin],
+    base: Pointer[UInt8, MutUnsafeUntrackedOrigin],
     qkv: Pointer[Float16, MutUnsafeAnyOrigin],
     a: Pointer[Float16, MutUnsafeAnyOrigin],
     b: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -350,7 +350,7 @@ def _stage_load_cols2[
 @inline(.never)
 def _stage_conv_cols2[
     KD: Int, VD: Int
-](plan: _ColPlan, base: Pointer[UInt8, MutUntrackedOrigin]):
+](plan: _ColPlan, base: Pointer[UInt8, MutUnsafeUntrackedOrigin]):
     """Stage 1: `_stage_conv_cols` with the gates' `a`, `b`, `dt_bias` and
     `A_log` read from the VTCM copies the DMA thread staged."""
     comptime P = _PIECE
@@ -428,7 +428,7 @@ def _stage_prep_cols2[KD: Int, VD: Int](plan: _ColPlan):
 @inline(.never)
 def _stage_recurrence_cols2[
     KD: Int, VD: Int
-](plan: _ColPlan, base: Pointer[UInt8, MutUntrackedOrigin]):
+](plan: _ColPlan, base: Pointer[UInt8, MutUnsafeUntrackedOrigin]):
     """Stage 3: the one-token gated delta rule on each item's `[KD, 64]` state
     over every compute thread."""
     comptime H = VD // _PIECE

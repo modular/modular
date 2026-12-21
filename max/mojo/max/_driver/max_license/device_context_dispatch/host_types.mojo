@@ -44,7 +44,6 @@ from max._driver.max_license.hal.event import EVENT_FLAG_CPU_VISIBLE
 from max._driver.max_license.hal.context import (
     _comptime_assert_known_static_target,
 )
-from max._driver.max_license.hal.execution_config import _config_dumps
 from .device_context import use_legacy_backend
 from max.gpu.host._legacy.device_context import (
     LegacyCompletionFlag,
@@ -542,7 +541,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             DeviceContext[Self.target].MaxPlugin.FunctionWrapper,
             target=Self.target,
         ](self._impl._ctx)
-        gpu_f._dump[_config_dumps[ExecutionConfigType]()]()
+        gpu_f._dump()
         gpu_f._do_call_with_pack_checked(
             self._impl._stream[],
             execution_config,
@@ -956,9 +955,11 @@ struct CompletionFlag(ImplicitlyCopyable):
         self._impl = Self._HAL(
             external_call[
                 "AsyncRT_CompletionFlag_mojoBox",
-                Pointer[ArcPointer[_CompletionFlagBox], MutUntrackedOrigin],
+                Pointer[
+                    ArcPointer[_CompletionFlagBox], MutUnsafeUntrackedOrigin
+                ],
             ](
-                OpaquePointer[MutUntrackedOrigin](
+                OpaquePointer[MutUnsafeUntrackedOrigin](
                     unsafe_from_address=unsafe_from_address
                 )
             )[]

@@ -65,6 +65,32 @@ Similarly, the `Equatable` trait provides defaults for `__eq__()` and
 For types without a natural ordering (like complex numbers), only implement
 `Equatable`, and not `Comparable`.
 
+## Call syntax
+
+Define a `__call__()` method to make instances of a struct callable, as you
+would call a method or function. The call operator (`()`) invokes this
+method:
+
+```mojo
+struct Scale:
+    var multiplier: Int
+
+    def __init__(out self, multiplier: Int):
+        self.multiplier = multiplier
+
+    def __call__(self, value: Int) -> Int:
+        return self.multiplier * value
+
+
+def main():
+    var doubler = Scale(2) # Create a scaling instance with a 2 multiplier
+    print(doubler(21)) # called on an instance with argument 21, returns 42
+```
+
+The `__call__()` method can access the struct's fields and perform
+computations using its stored state. In this example, it multiplies the input
+value by the stored multiplier.
+
 ## Subscript operators
 
 Implement `__getitem__()` for reads and `__setitem__()` for writes. Both

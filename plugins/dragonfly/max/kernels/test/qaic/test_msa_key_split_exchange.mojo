@@ -122,7 +122,7 @@ def _bar(thread_id: UInt32):
     sync_threads[Int(FA_THREAD_MASK_SB), long_pause=False](thread_id)
 
 
-def exchange_probe_kernel(rec: MutPointer[UInt32, MutUntrackedOrigin]):
+def exchange_probe_kernel(rec: MutPointer[UInt32, MutUnsafeUntrackedOrigin]):
     var core_id = Int(npu_core_idx())
     var thread_id = UInt32(npu_thread_idx())
     var tid = Int(thread_id)

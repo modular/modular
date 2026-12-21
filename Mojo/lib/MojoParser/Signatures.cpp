@@ -1779,16 +1779,6 @@ ParseResult ParsedArgumentList::parseArgumentListAndEffects(ParserBase &p,
       p.emitError(loc, "unknown function effect '")
           << spelling << "', expected 'raises' or 'thin'";
     } else if (spelling == "raises") {
-      // A raising async function would need a coroutine type that carries the
-      // error out of the frame, and the compiler only synthesizes the
-      // non-raising one. Reject the combination rather than fail later with an
-      // internal error.
-      if (effects.isAsync()) {
-        p.emitError(loc,
-                    "'raises' is not supported on an '__async' function; "
-                    "remove 'raises' and handle the error inside the function");
-        return failure();
-      }
       handleEffect(&FnEffects::isThrows, &FnEffects::setThrows);
       p.consumeIdentifier();
 
@@ -2624,20 +2614,11 @@ static void typeCheckResult(ParsedArgument resultArg, DefASTDecl *fnDecl,
   // If a result origin is specified with `ref [life] Ty`, then form a ref
   // result.
   if (resultArg.convention == ParsedArgument::kConventionRef) {
-    if (tcSignature.argList.effects.isAsync()) {
-      // TODO(MOCO-787): Async functions don't support ref results yet. We need
-      // to define a `CoroutineRef` or support perfect forwarding in generic
-      // results.
-      shared.emitError(resultArg.refOriginExpr->getLoc())
-          << "TODO: ref results aren't supported in async functions yet";
-      resultArg.refOriginExpr = nullptr;
-    } else {
-      resultType = processRefOriginSpecifier(
-          resultArg.refOriginExpr, resultType,
-          // TODO: Use the name of the return slot if present.
-          "__result__", tcSignature.paramList, RefSpecifierKind::kRefResult);
-      tcSignature.argList.effects.setRefResult(isa<RefType>(resultType));
-    }
+    resultType = processRefOriginSpecifier(
+        resultArg.refOriginExpr, resultType,
+        // TODO: Use the name of the return slot if present.
+        "__result__", tcSignature.paramList, RefSpecifierKind::kRefResult);
+    tcSignature.argList.effects.setRefResult(isa<RefType>(resultType));
   }
 
   // Remember the user-declared result type.
@@ -2785,10 +2766,6 @@ static void typeCheckResult(ParsedArgument resultArg, DefASTDecl *fnDecl,
     // The result value is always returned through memory.
     useResultSlot = true;
   }
-
-  // Async functions always use in-memory results.
-  if (tcSignature.argList.effects.isAsync())
-    useResultSlot = true;
 
   // "out" arguments with specified origins or address spaces use a result slot.
   if (resultArg.refOriginExpr &&
@@ -3190,15 +3167,6 @@ TypeCheckedFnSignature::TypeCheckedFnSignature(TypeCheckedParamList &paramList,
       shared.emitError(
           fnDecl->getLoc(),
           "__init__ method must return Self type with 'out' argument");
-      return failure();
-    }
-
-    // TODO(MOCO-789): Async initializers require a `byref_result` thunk to be
-    // emitted. Just forbid them for now.
-    if (argList.effects.isAsync()) {
-      shared.emitError(fnDecl->getLoc())
-          << "TODO: async constructors are not yet supported";
-      argList.effects.setAsync(false);
       return failure();
     }
 

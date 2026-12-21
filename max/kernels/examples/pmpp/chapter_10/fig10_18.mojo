@@ -52,8 +52,8 @@ def warp_reduce(val: Float32) -> Float32:
 
 
 def reduce_kernel(
-    input: ImmPointer[Float32, ImmUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    input: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     N: UInt32,
 ):
     """Multi-block sum reduction kernel using atomics.

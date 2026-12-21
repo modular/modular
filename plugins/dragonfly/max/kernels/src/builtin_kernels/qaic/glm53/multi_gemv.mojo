@@ -312,8 +312,8 @@ def _handle_off[G: Int]() -> Int:
 
 
 @always_inline
-def _vtcm_word(off: Int) -> Pointer[Int32, MutUntrackedOrigin]:
-    return Pointer[Int32, MutUntrackedOrigin](
+def _vtcm_word(off: Int) -> Pointer[Int32, MutUnsafeUntrackedOrigin]:
+    return Pointer[Int32, MutUnsafeUntrackedOrigin](
         unsafe_from_address=Int(qshim_get_base_vtcm_addr()) + off
     )
 
@@ -381,7 +381,7 @@ def _submit_tile[
     G: Int, NSEG: Int
 ](
     i: Int,
-    seq: Pointer[Int32, MutUntrackedOrigin],
+    seq: Pointer[Int32, MutUnsafeUntrackedOrigin],
     b: StaticTuple[F16Ptr, NSEG],
     rows: StaticTuple[Int, NSEG],
     cores: Int,

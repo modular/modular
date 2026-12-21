@@ -36,6 +36,7 @@ struct CUDAHALExtensions(
 ):
     """`HALExtensions` implementation for NVIDIA CUDA backends."""
 
+    comptime HostRegisterFlags = RawPluginHostRegister.IO_MEMORY
     comptime FlagConditions = FlagConditionSet(
         FlagCondition.geq, FlagCondition.eq
     )

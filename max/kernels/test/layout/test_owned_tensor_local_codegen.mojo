@@ -33,8 +33,8 @@ comptime _COLS = 4
 
 
 def static_index_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin],
-    dst: Pointer[Float32, MutUntrackedOrigin],
+    src: Pointer[Float32, ImmUnsafeUntrackedOrigin],
+    dst: Pointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     var owned = OwnedGPUTensor[.float32, .local](row_major[_ROWS, _COLS]())
     var tile = TileTensor(owned)
@@ -50,8 +50,8 @@ def static_index_kernel(
 
 
 def dynamic_index_kernel(
-    src: Pointer[Float32, ImmUntrackedOrigin],
-    dst: Pointer[Float32, MutUntrackedOrigin],
+    src: Pointer[Float32, ImmUnsafeUntrackedOrigin],
+    dst: Pointer[Float32, MutUnsafeUntrackedOrigin],
     row: Int,
 ):
     var owned = OwnedGPUTensor[.float32, .local](row_major[_ROWS, _COLS]())

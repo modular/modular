@@ -23,6 +23,39 @@ Before you add or change a compiler test, read the
 Follow the [compiler style guide](docs/contributing/compiler/code-style.md) for
 every compiler change.
 
+### Compiler coding policy
+
+These rules apply to every compiler change an agent writes.
+
+- Change the compiler's model of the problem, not only the behavior a user
+  sees. A fix that makes one program work but breaks the internal model is
+  wrong even when the tests pass. Agree a plan for the code with the user
+  before you write it.
+- Split the work into PRs by the component they change, as the style guide's
+  PR stack section says. Don't land a whole user-facing feature in one PR.
+- Before you open a PR, have a fresh agent review the diff, without the
+  context of the agent that wrote the code. Inside Modular, use the
+  `code-review` skill. Fix what the review finds, or say in the PR why a
+  finding is wrong.
+
+When the user is on another Modular team, not the compiler team, also check
+these before you write code, and stop and tell the user when one fails:
+
+- The change unblocks urgent work for the user's team. The PR description
+  says what it unblocks and how urgent it is, and the change's size matches
+  that urgency.
+- An issue exists, no one else is assigned to it, and no one on the
+  compiler team is working on it. If the issue has a discussion, its
+  participants agree to the user taking it. File an issue if there is none.
+- The change is a bug fix. Anything else needs a design doc that the compiler
+  team approved first, and a language change always starts with a design, not
+  an implementation.
+- In the PR, say what you are unsure about.
+
+When the user works outside Modular, in the public repository, follow the
+[contributor guide](https://mojolang.org/community/contributing/) instead of
+the checks above.
+
 ## Essential Commands
 
 ### Building the Standard Library

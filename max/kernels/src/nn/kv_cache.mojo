@@ -3455,7 +3455,7 @@ def generic_get_paged_cache[
         blocks.origin,
         cache_lengths.origin,
         lookup_table.origin,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
     ],
 ):
     """Builds a paged KV cache collection from projected tiles of any
@@ -3764,7 +3764,7 @@ def paged_cache_rows[
         MutAnyOrigin,
         ImmAnyOrigin,
         ImmAnyOrigin,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
     ],
 ):
     """Builds the paged cache over batch rows `[first_row, first_row +
@@ -3831,8 +3831,9 @@ def generic_get_paged_cache[
         cache_lengths.origin,
         lookup_table.origin,
         # No scales on this (non-quantized) path: matches the constructor's
-        # default `scales=None`, whose untracked origin is MutUntrackedOrigin.
-        MutUntrackedOrigin,
+        # default `scales=None`, whose untracked origin is
+        # MutUnsafeUntrackedOrigin.
+        MutUnsafeUntrackedOrigin,
     ],
 ):
     # Thread the input tensors' origins into the collection so the borrow

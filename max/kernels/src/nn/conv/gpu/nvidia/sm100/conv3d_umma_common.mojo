@@ -164,7 +164,7 @@ def pack_filter_fcqrs_kernel[
     SrcEngine: TensorEngine,
 ](
     src: TileTensor[dtype, SrcLayoutType, src_origin, Engine=SrcEngine],
-    dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    dst: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
 ):
     """Permutes a filter FCQRS `[F, C, Q*R*S]` to `[F, Q*R*S, C]`.
 
@@ -222,7 +222,7 @@ def pack_filter_qrscf_kernel[
     SrcEngine: TensorEngine,
 ](
     src: TileTensor[dtype, SrcLayoutType, src_origin, Engine=SrcEngine],
-    dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    dst: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     reduction: Int32,
     outputs: Int32,
 ):

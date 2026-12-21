@@ -28,7 +28,8 @@ from typing import TYPE_CHECKING, Any, cast
 from max.graph import DeviceRef, TensorValue, ops
 from max.nn.kv_cache import PagedCacheValues
 from max.nn.legacy.layer import Module
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.legacy.outputs import ReturnHiddenStates, legacy_modes
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.speculative.block_driver import (
     Accepted,
     BlockBatch,
@@ -54,7 +55,7 @@ PRIMARY_KV = "swa"
 def verify(
     target: Module,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> VerifyFn:
     """Returns the verify of a DeepSeek-V4 trunk, returning DSpark's states.
@@ -64,6 +65,7 @@ def verify(
             which only block drafts read.
     """
     del target_config, draft_config
+    _, hidden_states = legacy_modes(LogitRows.VERIFY, (tap,))
     if hidden_states != ReturnHiddenStates.SELECTED_LAYERS:
         raise ValueError(
             "A DeepSeek-V4 target verifies only for block drafts, which read"

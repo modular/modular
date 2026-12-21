@@ -151,9 +151,11 @@ def _vtcm_address(pointer: Pointer[_, _, address_space=.shared]) -> UInt32:
 @inline(.always)
 def _intrinsic_pointer(
     pointer: Pointer[_, _, address_space=.shared]
-) -> Pointer[UInt8, MutUntrackedOrigin]:
+) -> Pointer[UInt8, MutUnsafeUntrackedOrigin]:
     """Returns `pointer` in the generic address space the intrinsics take."""
-    return Pointer[UInt8, MutUntrackedOrigin](unsafe_from_address=Int(pointer))
+    return Pointer[UInt8, MutUnsafeUntrackedOrigin](
+        unsafe_from_address=Int(pointer)
+    )
 
 
 @inline(.always)
@@ -503,7 +505,7 @@ def init_matmul_bias[dtype: DType = .float16]():
     comptime identity = UInt32(
         (0x3F80 if dtype == .bfloat16 else 0x3C00) if is_aic200() else 64
     )
-    var bias = Pointer[UInt32, MutUntrackedOrigin, address_space=.shared](
+    var bias = Pointer[UInt32, MutUnsafeUntrackedOrigin, address_space=.shared](
         unsafe_from_address=_vtcm_base()
     )
     for channel in range(output_channels):
@@ -664,11 +666,11 @@ def hmx_matmul_bias_init_16b(is_bf16: Bool = False) -> UInt32:
 def _shared[
     dtype: DType
 ](address: Int) -> Pointer[
-    Scalar[dtype], MutUntrackedOrigin, address_space=.shared
+    Scalar[dtype], MutUnsafeUntrackedOrigin, address_space=.shared
 ]:
-    return Pointer[Scalar[dtype], MutUntrackedOrigin, address_space=.shared](
-        unsafe_from_address=address
-    )
+    return Pointer[
+        Scalar[dtype], MutUnsafeUntrackedOrigin, address_space=.shared
+    ](unsafe_from_address=address)
 
 
 @inline(.always)

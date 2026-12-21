@@ -32,6 +32,16 @@ Modules
    MLPHiddenCorrection
    MTPFusion
 
+Types
+-----
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/class.rst
+
+   SlotScore
+
 Functions
 ---------
 
@@ -42,6 +52,8 @@ Functions
 
    block_sparse_rows
    checkpoint_dfly_keys
+   head_free_score
    mlp_hidden_correction
    narrow_draft_config
+   scored_draw
    serial_corrected_head

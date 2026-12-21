@@ -52,7 +52,7 @@ struct _Accumulator[
     comptime _size = Self.num_rows * Self.num_cols * Self.simd_width
 
     # The output buffer, should have num_rows x num_cols x simd_width.
-    var _storage: MutPointer[Scalar[Self.dtype], MutUntrackedOrigin]
+    var _storage: MutPointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
 
     @inline(.always)
     def __init__(out self):
@@ -76,7 +76,9 @@ struct _Accumulator[
             and (Self.num_rows > 0)
             and (Self.simd_width > 0)
         )
-        self._storage = other_storage.unsafe_origin_cast[MutUntrackedOrigin]()
+        self._storage = other_storage.unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ]()
 
     # NOTE: This is NOT a deepcopy; self uses the same _storage as copy.
     @inline(.always)

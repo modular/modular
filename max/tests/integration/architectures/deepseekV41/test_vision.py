@@ -32,7 +32,7 @@ from max import functional as F
 from max.driver import CPU, Buffer
 from max.dtype import DType
 from max.graph import DeviceRef
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures.deepseekV41.batch_processor import (
     DeepseekV41BatchProcessor,
     image_token_mask,
@@ -303,14 +303,15 @@ def _processor(config: object) -> DeepseekV41BatchProcessor:
         pipeline_config=cast(
             Any,
             SimpleNamespace(
+                artifact_export=False,
                 model=SimpleNamespace(
                     huggingface_config=abi_contract.hf_config("f1"),
                     data_parallel_degree=1,
-                )
+                ),
             ),
         ),
         devices=[CPU()],
-        return_logits=ReturnLogits.LAST_TOKEN,
+        logit_row_kind=LogitRows.LAST,
         max_batch_size=8,
         max_seq_len=64,
         max_batch_input_tokens=64,

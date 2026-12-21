@@ -26,8 +26,8 @@ comptime COARSE_FACTOR = 4
 
 # ========================== KERNEL CODE ==========================
 def histogram_kernel(
-    image: ImmPointer[UInt8, ImmUntrackedOrigin],
-    bins: MutPointer[UInt32, MutUntrackedOrigin],
+    image: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+    bins: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     width: UInt32,
     height: UInt32,
 ):

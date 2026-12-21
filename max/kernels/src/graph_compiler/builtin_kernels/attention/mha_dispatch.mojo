@@ -93,7 +93,7 @@ def _execute_mha_ragged_paged_scalar_args[
     context: DeviceContext,
     sink_weights: OptionalReg[
         TileTensor[
-            q_dtype, SinkLayoutType, ImmUntrackedOrigin, Engine=SinkEngine
+            q_dtype, SinkLayoutType, ImmUnsafeUntrackedOrigin, Engine=SinkEngine
         ]
     ] = None,
 ) raises:

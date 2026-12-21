@@ -289,7 +289,7 @@ def run_combine(
 ) raises:
     comptime ptrs_layout = row_major[WORLD]()
     var combined_tt = TileTensor(
-        MutPointer[BFloat16, MutUntrackedOrigin](
+        MutPointer[BFloat16, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(rank.combined.unsafe_ptr())
         ),
         row_major((n, Idx[HIDDEN])),
@@ -868,7 +868,7 @@ def profile_dispatch_shape(
     @__allow_legacy_any_origin_fields
     def per_rank(r: Int) raises {imm}:
         var trace = GmemTrace(
-            MutPointer[UInt64, MutUntrackedOrigin](
+            MutPointer[UInt64, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(traces[r].unsafe_ptr())
             )
         )

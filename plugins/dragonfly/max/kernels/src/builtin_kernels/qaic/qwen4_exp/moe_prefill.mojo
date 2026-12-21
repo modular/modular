@@ -2148,6 +2148,20 @@ def _pack_tile(t: FFNTileShape) -> Tuple[Int, Int]:
     return (w0, w1)
 
 
+def _widest_nc1(tile: FFNTileShape, hidden: Int) -> FFNTileShape:
+    """`tile` with the widest gate|up pass that fits VTCM: the kernel skips a
+    pad-only pass, so the fewest passes wins. `ffn_find_tile` keeps its padded
+    width cost so the tile points of its other callers do not change."""
+    var t = tile
+    var nc1 = tile.leg()
+    while nc1 > tile.nc1:
+        t.nc1 = nc1
+        if tile.leg() % nc1 == 0 and FFNArena(t, hidden).fits():
+            return t
+        nc1 -= 32
+    return tile
+
+
 def qwen_mega_plan(
     hidden: Int,
     moe_dim: Int,
@@ -2156,13 +2170,18 @@ def qwen_mega_plan(
     rows: Int,
     mxfp4: Bool,
 ) raises -> StaticTuple[Int, 4]:
-    """The four launch words of `qwen4_exp_moe_prefill_mega_body`, computed on
-    the host as `_ffn_mega_launch` would: words 0-1 the routed call's tile
-    point (`ffn_select_tile` over a first pass's `top_k * rows` slots."""
+    """The four launch words of `qwen4_exp_moe_prefill_mega_body`: words 0-1
+    the routed tile (`ffn_select_tile` over `top_k * rows` slots), 2-3 the
+    shared one, each widened by `_widest_nc1` on top of `ffn_select_tile`."""
     var n = min(rows, MOE_PREFILL_MEGA_ROWS)
-    var routed = ffn_select_tile(hidden, moe_dim, n * top_k, True, mxfp4=mxfp4)
-    var shared = ffn_select_tile(
-        hidden, shared_dim, n, True, mc_cap=_MEGA_SHARED_MC, mxfp8=True
+    var routed = _widest_nc1(
+        ffn_select_tile(hidden, moe_dim, n * top_k, True, mxfp4=mxfp4), hidden
+    )
+    var shared = _widest_nc1(
+        ffn_select_tile(
+            hidden, shared_dim, n, True, mc_cap=_MEGA_SHARED_MC, mxfp8=True
+        ),
+        hidden,
     )
     var words = StaticTuple[Int, 4](fill=0)
     var r = _pack_tile(routed)

@@ -1,6 +1,6 @@
 # Inkling 2 Small
 
-Mach serves `thinkingmachines/Inkling-2-Small` at TP4 through
+Mach serves `thinkingmachines/Inkling-2-Small` at TP8 through
 `engine-executor`, from a `max export` pipeline artifact of MAX's
 `Inkling2ForConditionalGeneration_ModuleV3` architecture
 ([serving a pipeline artifact](../serving.md#serving-a-pipeline-artifact)).
@@ -9,7 +9,7 @@ tower and its image preprocessing graph, the image layout, the KV cache and
 the conv-state leaves.
 
 The checkpoint is 24 shards, 390,056,448,320 bytes (363 GiB), so four B200s
-are the smallest count its weights fit.
+are the smallest count its weights fit. The default is eight.
 
 Inkling 2 Small has 48 layers of hidden 4608, with 48 attention heads and 8 KV
 heads of 128. Layers 5, 11, 17, 23, 29, 35, 41 and 47 attend the whole
@@ -32,6 +32,11 @@ Past 8192 positions the queries and the relative states scale up by
   declares one coupled leaf per site and layer kind, eight in all; see
   [recurrent state](../recurrent-state.md#graph-input-layout). Under TP the K
   and V rings split by channel, and the residual rings stay full width.
+- In-forward checkpoints: every leaf is `written` at `G = 1`, `C = 2`, with and
+  without DSpark. `short_conv_ring` and the fused K/V prologue copy a row's ring
+  as of each requested token into its checkpoint page in the same launch, so the
+  engine never cuts a prompt's last forward at a page boundary
+  ([in-forward checkpoints](../recurrent-state.md#in-forward-checkpoints)).
 - Positions: the graph derives each ragged token's position from its row's
   offsets and the row's cached length, with no host position input.
 
@@ -48,18 +53,20 @@ The checkpoint ships its DSpark drafter beside the target. Neither a
 target-only export nor a load by shard filename brings it in: once the
 `model.llm.` prefix is stripped, the drafter's `norm.weight` collides with the
 target's final norm, so the drafter's shards are dropped instead of merged.
+A DSpark export loads the drafter on its own; see
+[Speculative decoding](#speculative-decoding).
 
 ## Export
 
-Export the checkpoint on four B200s at the context length the benchmark cells
+Export the checkpoint on eight B200s at the context length the benchmark cells
 serve.
 
 ```bash
 ./bazelw run --config=release //max/python/max/_entrypoints:pipelines -- export \
-  --model-path thinkingmachines/Inkling-2-Small --devices gpu:0,1,2,3 \
+  --model-path thinkingmachines/Inkling-2-Small --devices gpu:0,1,2,3,4,5,6,7 \
   --prefer-module-v3 --kv-cache-format bfloat16 --max-length 262144 \
   --max-batch-size 64 --max-batch-input-tokens 8192 \
-  --enable-structured-output --output inkling-2-small-tp4-262144.m
+  --enable-structured-output --output inkling-2-small-tp8-262144.m
 ```
 
 The artifact holds the decoder, the vision tower and its `vision_preprocess`
@@ -73,18 +80,28 @@ Boot the artifact, then front it with the orchestrator.
 ```bash
 ./bazelw run --config=release //max/mach:run -- release \
   --model-id thinkingmachines/Inkling-2-Small --weights <checkpoint snapshot> \
-  --model ~/artifacts/inkling-2-small-tp4-262144.m \
+  --model ~/artifacts/inkling-2-small-tp8-262144.m \
   --device-memory-utilization 0.85 --device-graph-capture \
   --address 0.0.0.0:50051
 ```
 
-The artifact records the devices, sizing, KV cache, conv-state leaves and image
-layout, so an artifact boot honors only the model directory, the weights path,
-the memory utilization and the graph-capture flags. `--devices` is refused by
-name. Serve it behind the orchestrator in `universal` tokenizer mode with
+The artifact records the devices, sizing, KV cache, conv-state leaves and
+image layout. The engine rejects `--devices` at boot. For a DSpark artifact,
+also supply the drafter path as described below.
+
+Serve it behind the orchestrator in `universal` tokenizer mode with
 `--format-spec inkling`; see [orchestrator serving](../orchestrator-serving.md).
 The artifact records the same `inkling` FormatSpec, so `max serve` on Mach
 reads replies by its frames too.
+
+## Speculative decoding
+
+The checkpoint's DSpark drafter drafts 7 tokens a step. Add
+`--speculative-method dspark` to the export, which builds the fused
+`spec_decoder` graph, and boot the artifact with `--spec-model-path` set to
+the same checkpoint snapshot as `--weights`. To match the TP8 DSpark
+variant, export with `--max-batch-size 128` and
+`--max-batch-input-tokens 16384` and enable overlap scheduling.
 
 ## Images
 
@@ -105,9 +122,7 @@ spans several prefill chunks.
 - Serve with `--device-memory-utilization 0.85`. At the default, the first
   8192-token prefill step of a 64-row batch runs out of memory on device 0.
 - TP4 on B200 is the smallest count measured. The weights alone are 363 GiB, so
-  a B200 pair cannot hold them.
-- No speculative decoding yet. The DSpark drafter needs its own fused
-  speculative export, and none exists for this checkpoint.
+  a B200 pair cannot hold them. TP8 is the default.
 
 ## Related docs
 

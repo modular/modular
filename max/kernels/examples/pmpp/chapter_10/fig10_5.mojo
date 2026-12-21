@@ -24,8 +24,8 @@ comptime BLOCK_DIM = 256
 
 # ========================== KERNEL CODE ==========================
 def simple_sum_reduction_kernel(
-    input: MutPointer[Float32, MutUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    input: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     """Simple sum reduction with divergent threads (loop unrolled).
 

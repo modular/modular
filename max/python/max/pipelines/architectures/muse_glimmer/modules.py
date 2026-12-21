@@ -29,9 +29,9 @@ from max.nn.image_preprocess import image_preprocess_input_types
 from max.pipelines.lib.config import MAXModelConfig, PipelineConfig
 from max.pipelines.lib.graph_specs import GraphSpec
 from max.pipelines.lib.module_registration import decoder_vision_input_types
+from max.pipelines.lib.output_tail import TailOutputs
 from max.pipelines.lib.role_contracts import (
-    DecoderInputs,
-    DecoderOutputs,
+    RowDecoderInputs,
     VisionInputs,
 )
 from max.tensor import Tensor, default_dtype
@@ -46,7 +46,7 @@ from .tokenizer import load_processor_config
 from .vision import MuseGlimmerVisionModel, vision_input_tree
 
 
-class MuseGlimmerDecoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
+class MuseGlimmerDecoder(Module[[RowDecoderInputs[Tensor]], TailOutputs]):
     """Runs the existing hybrid-KV text tower with semantic role inputs."""
 
     graph_name = "MuseGlimmer"
@@ -54,6 +54,7 @@ class MuseGlimmerDecoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
     input_layout = (
         "tokens",
         "return_n_logits",
+        "logit_rows",
         "input_row_offsets",
         "vision",
         "kv",
@@ -74,21 +75,16 @@ class MuseGlimmerDecoder(Module[[DecoderInputs[Tensor]], DecoderOutputs]):
             mesh, config.dtype, config.text_config.hidden_size
         )
 
-    def forward(self, inputs: DecoderInputs[Tensor]) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs[Tensor]) -> TailOutputs:
         """Runs the text computation with the registered KV and image trees."""
         assert inputs.vision is not None
-        outputs = self.model(
+        return self.model(
             inputs.tokens,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
             inputs.vision.embeddings,
             inputs.vision.scatter_indices,
             *tree.leaves(inputs.kv),
-        )
-        return DecoderOutputs(
-            next_token_logits=outputs[0],
-            logits=outputs[1] if len(outputs) == 3 else None,
-            logit_offsets=outputs[2] if len(outputs) == 3 else None,
         )
 
 

@@ -491,6 +491,7 @@ TEST_F(DriverPluginTest, OptionalGroups) {
   EXPECT_FALSE(tensor_map_group.present());
   EXPECT_TRUE(current_context_group.present());
   EXPECT_FALSE(host_func_group.present());
+  EXPECT_FALSE(queue_priority_group.present());
   EXPECT_TRUE(completion_flag_group.present());
   EXPECT_TRUE(completion_flag_reset_group.present());
   EXPECT_FALSE(completion_flag_address_group.present());
@@ -498,6 +499,15 @@ TEST_F(DriverPluginTest, OptionalGroups) {
   EXPECT_FALSE(vmm_group.present());
   EXPECT_FALSE(allocation_range_group.present());
   EXPECT_FALSE(dmabuf_export_group.present());
+  EXPECT_TRUE(host_register_group.present());
+}
+
+TEST_F(DriverPluginDeviceTest, ReportsNoHostRegisterFlags) {
+  for (M_driver_device_t device : devices) {
+    uint32_t flags = ~0u;
+    ASSERT_SUCCESS(memory_host_register_flags(device, &flags));
+    EXPECT_EQ(flags, uint32_t{M_DRIVER_HOST_REGISTER_FLAG_NONE});
+  }
 }
 
 // Requesting more dynamic threadgroup (shared) memory than the device supports
@@ -1343,6 +1353,25 @@ TEST_F(DriverPluginQueueTest, AsyncAllocNullArgs) {
   EXPECT_EQ(M_DRIVER_STATUS_BAD_QUEUE, memory_free_async(nullptr, nullptr));
   M_driver_memory_t unused = nullptr;
   EXPECT_EQ(M_DRIVER_STATUS_BAD_QUEUE, memory_alloc_async(nullptr, 8, &unused));
+}
+
+// A buffer belongs to the context that allocated it. A free through another
+// context fails and leaves the buffer to its owner.
+TEST_F(DriverPluginQueueTest, FreeOnOtherContextFails) {
+  M_driver_context_t other = nullptr;
+  ASSERT_SUCCESS(context_create(devices[0], &other));
+  auto destroyOther = llvm::scope_exit([&] { context_destroy(other); });
+  M_driver_queue_t otherQueue = nullptr;
+  ASSERT_SUCCESS(queue_create(other, &otherQueue));
+  auto destroyOtherQueue =
+      llvm::scope_exit([&] { queue_destroy(other, otherQueue); });
+
+  M_driver_memory_t memory = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], 256, &memory));
+  EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY, memory_free_sync(other, memory));
+  EXPECT_EQ(M_DRIVER_STATUS_BAD_MEMORY, memory_free_async(otherQueue, memory));
+  ASSERT_SUCCESS(memory_free_async(queues[0], memory));
+  ASSERT_SUCCESS(queue_synchronize(queues[0]));
 }
 
 // free_async is queue-ordered: it returns while a launch that reads the buffer

@@ -36,7 +36,7 @@ from linalg.gemv import (
 def _fill[
     dtype: DType, integral: Bool
 ](
-    x: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    x: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     length: Int32,
     seed: Int32,
 ):

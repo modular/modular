@@ -28,8 +28,8 @@ comptime MIB_FLOATS = (1 << 20) // 4
 
 
 def _fill(
-    workspace: Pointer[Float32, MutUntrackedOrigin],
-    input: Pointer[Float32, MutUntrackedOrigin],
+    workspace: Pointer[Float32, MutUnsafeUntrackedOrigin],
+    input: Pointer[Float32, MutUnsafeUntrackedOrigin],
     n_dev: Int32,
     total_dev: Int64,
 ):
@@ -40,8 +40,8 @@ def _fill(
 
 
 def _read(
-    output: Pointer[Float32, MutUntrackedOrigin],
-    workspace: Pointer[Float32, MutUntrackedOrigin],
+    output: Pointer[Float32, MutUnsafeUntrackedOrigin],
+    workspace: Pointer[Float32, MutUnsafeUntrackedOrigin],
     n_dev: Int32,
     total_dev: Int64,
 ):
@@ -80,19 +80,23 @@ struct StreamWorkspace:
             return
         var total = max(mib * MIB_FLOATS, n)
         var workspace = ctx.enqueue_create_buffer[.float32](total)
-        var ws = workspace.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var ws = workspace.unsafe_ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ]()
         ctx.enqueue_function[_fill](
             ws,
             input_tile.unsafe_ptr()
             .unsafe_mut_cast[True]()
-            .unsafe_origin_cast[MutUntrackedOrigin](),
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
             Int32(n),
             Int64(total),
             grid_dim=ceildiv(total, BLOCK_THREADS),
             block_dim=BLOCK_THREADS,
         )
         ctx.enqueue_function[_read](
-            output_tile.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+            output_tile.unsafe_ptr().unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ](),
             ws,
             Int32(n),
             Int64(total),

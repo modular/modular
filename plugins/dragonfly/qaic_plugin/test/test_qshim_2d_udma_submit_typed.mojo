@@ -59,9 +59,9 @@ def typed_2d_kernel[
     fill_value: UInt32,
     ordered: Bool,
 ](
-    src: DMAPointer[.jit_ptr],
-    dst: DMAPointer[.jit_ptr],
-    result: MutPointer[UInt32, MutUntrackedOrigin],
+    src: DMAPointer[UInt8],
+    dst: DMAPointer[UInt8],
+    result: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
 ):
     if npu_thread_idx() != 0:
         return

@@ -13,33 +13,30 @@
 //! Label scoring: a request that asks for the log-probabilities of a few
 //! candidate tokens at the end of its prompt instead of generated text.
 //!
-//! The sampler scores the candidates from the last prompt position's logits
-//! and publishes them here, before the request's stream completes, so the
-//! service reads the outcome after the stream ends without racing the engine
-//! loop (the same hand-off as [`KvExport`](crate::disagg::KvExport)).
+//! The artifact's scoring graph scores the candidates from the last prompt
+//! position's logits, and the step's retire publishes them here, before the
+//! request's stream completes, so the service reads the outcome after the
+//! stream ends without racing the engine loop (the same hand-off as
+//! [`KvExport`](crate::disagg::KvExport)).
 
 use std::sync::OnceLock;
+
+/// The most candidate tokens one scoring request may carry. A decision model
+/// asks about a handful of labels, so this bounds the request and the scores
+/// a step reads back, not a real use.
+pub const MAX_SCORE_LABELS: usize = 64;
 
 /// Why a scoring request has no scores.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LabelScoringError {
-    /// A candidate lies outside the sampleable vocabulary, where its
-    /// log-probability is undefined (`lm_head` padding is not a token).
-    CandidateOutOfVocab(i64),
-    /// The row's logits cannot be normalized: a `NaN`, no finite maximum, a
-    /// missing logits tensor or a buffer too short to reach the row.
+    /// The row's scores are not numbers: its logits hold a `NaN` or no finite
+    /// maximum, or the scoring graph's output did not reach the row.
     UnusableLogits,
 }
 
 impl std::fmt::Display for LabelScoringError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::CandidateOutOfVocab(id) => {
-                write!(
-                    f,
-                    "candidate token {id} is outside the sampleable vocabulary"
-                )
-            }
             Self::UnusableLogits => f.write_str("the last prompt position's logits are unusable"),
         }
     }

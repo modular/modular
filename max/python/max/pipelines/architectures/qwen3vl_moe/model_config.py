@@ -23,7 +23,6 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParamInterface
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.quant_config import QuantConfig
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
@@ -34,6 +33,7 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithStoredKVParams,
     ArchConfigWithVisionCache,
     ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from max.pipelines.lib.registration_runtime import DeploymentConfig
@@ -153,6 +153,7 @@ class Qwen3VLConfig(
         "bfloat16",
         "float8_e4m3fn",
     }
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
 
     # The decoder binds its own names out of the whole checkpoint; the tower
     # takes the weights under its prefix.
@@ -207,8 +208,6 @@ class Qwen3VLConfig(
     norm_dtype: DType | None = None
     tie_word_embeddings: bool = False
     quant_config: QuantConfig | None = None
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
 
     @property
     def compute_dtype(self) -> DType:
@@ -382,6 +381,7 @@ class Qwen3VLConfig(
     ) -> Self:
         """Sets the fields that need the checkpoint's weights."""
         text_config = self._text_config(huggingface_config)
+        del outputs
         # The checkpoint keeps its quantization config at the top level.
         if hasattr(huggingface_config, "quantization_config"):
             text_config.quantization_config = (
@@ -403,6 +403,4 @@ class Qwen3VLConfig(
         self.tie_word_embeddings = getattr(
             huggingface_config, "tie_word_embeddings", False
         )
-        self.return_logits = outputs.return_logits
-        self.return_hidden_states = outputs.return_hidden_states
         return self

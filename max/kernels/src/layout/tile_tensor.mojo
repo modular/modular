@@ -70,7 +70,7 @@ from layout.coord import (
     CoordLike,
     _IntToComptimeInt,
     coord,
-    _CoordToDynamic,
+    _NestedDynamicCoord,
     _Multiply,
     _Divide,
     _CeilDiv,
@@ -2541,7 +2541,7 @@ struct TileTensor[
         from max.gpu.memory import async_copy_commit_group, async_copy_wait_all
         from max.gpu.sync import barrier
 
-        def kernel(src_ptr: ImmPointer[Float32, ImmUntrackedOrigin]):
+        def kernel(src_ptr: ImmPointer[Float32, ImmUnsafeUntrackedOrigin]):
             comptime thread_layout = row_major(Idx[2], Idx[2])
 
             var src = TileTensor(src_ptr, row_major[4, 4]())
@@ -3968,11 +3968,11 @@ struct TileTensor[
 
     comptime DynamicType[dyn_dtype: DType] = Self.ViewType[
         Layout[
-            shape_types=_CoordToDynamic[
-                dyn_dtype, Self.LayoutType._shape_types
+            shape_types=_NestedDynamicCoord[
+                dyn_dtype, *Self.LayoutType._shape_types
             ],
-            stride_types=_CoordToDynamic[
-                dyn_dtype, Self.LayoutType._stride_types
+            stride_types=_NestedDynamicCoord[
+                dyn_dtype, *Self.LayoutType._stride_types
             ],
         ],
     ]
@@ -4715,13 +4715,18 @@ def stack_allocation[
     address_space: AddressSpace = .generic,
     alignment: Int = align_of[dtype](),
 ](var layout: LayoutType) -> TileTensor[
-    dtype, LayoutType, MutUntrackedOrigin, address_space=address_space
+    dtype, LayoutType, MutUnsafeUntrackedOrigin, address_space=address_space
 ] where LayoutType.all_dims_known:
     """Allocate a TileTensor on the stack with the given layout.
 
     Creates a stack-allocated buffer sized for the layout and returns a
     TileTensor pointing to it. The layout must have all dimensions known
     at compile time.
+
+    The buffer holds `LayoutType.static_cosize` elements, the span of the
+    layout (its largest offset plus one). This can differ from the number of
+    elements: a padded layout such as `(2, 4):(6, 1)` spans more memory than
+    it has elements, and a broadcast layout such as `(4):(0)` spans less.
 
     Parameters:
         LayoutType: The layout type (inferred from layout argument).
@@ -4744,10 +4749,10 @@ def stack_allocation[
         All layout dimensions must be statically known.
     """
     return TileTensor[
-        dtype, LayoutType, MutUntrackedOrigin, address_space=address_space
+        dtype, LayoutType, MutUnsafeUntrackedOrigin, address_space=address_space
     ](
         _std_stack_allocation[
-            Coord[*LayoutType._shape_types].static_product,
+            LayoutType.static_cosize,
             Scalar[dtype],
             alignment=alignment,
             address_space=address_space,

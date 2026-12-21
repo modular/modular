@@ -537,7 +537,7 @@ struct Conv3dDepthUmma[
         var desc = Pointer(to=out_desc).unsafe_bitcast[NoneType]()
         var acc = RingCursor[Self.NACC]()
         var out_ptr = output.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
 
         for u in range(Self.UNITS):
@@ -1202,7 +1202,7 @@ struct Conv3dWindowUmma[
         var desc = Pointer(to=out_desc).unsafe_bitcast[NoneType]()
         var acc = RingCursor[Self.NACC]()
         var out_ptr = output.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
         var h_lane, w_lane = divmod(tid, Self.WP)
         var live_lane = h_lane < Self.HT and w_lane < Self.WT

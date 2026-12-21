@@ -106,7 +106,6 @@ public:
     kInvert,   // ~x
     kUnpack,   // *x
     kBoolNot,  // not x
-    kAwait,    // await x
     kTransfer, // x^
     kVarPat,   // var x
     kRefPat,   // ref x

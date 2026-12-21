@@ -120,7 +120,7 @@ def _st_load(p: SsdMi355Params, lds: Lds, mut tab: Table):
     var words = lds_at[UInt32](lds, OFF_END)
     var wts = Ring[W_DEPTH, LOAD_WAVES, MMA_WAVES](words, W_W)
     var keys = Ring[KEY_DEPTH, LOAD_WAVES, MMA_WAVES](words, W_KEYS)
-    var T = tab.items(Int(p.batch))
+    var T = tab.state_items(Int(p.batch))
     for k in range(T):
         var it = tab.fetch(Int(block_idx.x) + k * Int(grid_dim.x))
         var v = wts.acquire()
@@ -195,7 +195,7 @@ def _st_mma(p: SsdMi355Params, lds: Lds, mut tab: Table, wave: Int):
     var words = lds_at[UInt32](lds, OFF_END)
     var wts = Ring[W_DEPTH, LOAD_WAVES, MMA_WAVES](words, W_W)
     var keys = Ring[KEY_DEPTH, LOAD_WAVES, MMA_WAVES](words, W_KEYS)
-    var T = tab.items(Int(p.batch))
+    var T = tab.state_items(Int(p.batch))
     for k in range(T):
         var it = tab.fetch(Int(block_idx.x) + k * Int(grid_dim.x))
         var v = wts.wait()

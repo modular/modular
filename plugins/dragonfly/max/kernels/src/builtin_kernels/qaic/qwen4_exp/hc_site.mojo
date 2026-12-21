@@ -2075,7 +2075,7 @@ def hc_read_decode_body[
     comptime if mxfp8:
         # The column-sliced streaming read (`rows` is the same on every core).
         debug_assert(
-            rows <= HC_DECODE_MAX_ROWS, "the stream read takes up to 8 rows"
+            rows <= HCS_MAX_ROWS, "the stream read takes up to 24 rows"
         )
         hc_read_decode_stream_body[
             num_cores,
@@ -2283,6 +2283,12 @@ def hc_write_body[
 comptime HCS_PASS_ROWS: Int = 4
 """Rows one pass of the streaming body's scratch holds (137,216 of the 160 KiB
 `NORMED_SLOT`; 5 rows no longer fit). Wider batches run several passes."""
+comptime HCS_MAX_ROWS: Int = 24
+"""Most rows one streaming read takes (6 passes): the weights land once and
+every pass reuses them, so a launch's rows read them once between them."""
+comptime hc_once_for[lwf: Int]: Bool = (lwf & WF_DENSE_MX8) != 0
+"""Whether a layer kernel built for the `w_fmt` slice `lwf` reads and writes its
+HC sites once over all of a launch's rows (MXFP8 weights), not per row group."""
 comptime HCS_DBG_NO_MC: Int = 1
 """`dbg` bit: skip the multicast exchanges (the gathered data stays zero),
 to separate a weight-stream fault from an exchange fault. Results are wrong."""
@@ -3006,8 +3012,8 @@ def hc_read_decode_stream_body[
     lowrank: Int,
 ):
     """`hc_read_decode_body`'s MXFP8 arm, column-sliced and streamed (see the
-    section comment), `rows <= HC_DECODE_MAX_ROWS`."""
-    debug_assert(rows <= HC_DECODE_MAX_ROWS, "more rows than the decode cap")
+    section comment), `rows <= HCS_MAX_ROWS`."""
+    debug_assert(rows <= HCS_MAX_ROWS, "more rows than the stream read takes")
     var first = min(rows, HCS_PASS_ROWS)
     _hcs_pass[
         num_cores, eps, site, stamp_base, dbg, prefetched, stop, load_mask
@@ -3024,23 +3030,25 @@ def hc_read_decode_stream_body[
         hc,
         lowrank,
     )
-    var rest = rows - first
-    if rest > 0:
-        # Weights stay in the landing area; only the activations are redone.
-        # Unstamped: its time lands in the caller's read stage (stage order).
+    # Weights stay in the landing area; only the activations are redone.
+    # Unstamped: its time lands in the caller's read stage (stage order).
+    var done = first
+    while done < rows:
+        var n = min(HCS_PASS_ROWS, rows - done)
         _hcs_pass[num_cores, eps, site, -1, dbg, True, stop, load_mask](
-            x.unsafe_offset(first * hidden),
-            inject.unsafe_offset(first * hc),
-            hs.unsafe_offset(first * hc * hidden),
+            x.unsafe_offset(done * hidden),
+            inject.unsafe_offset(done * hc),
+            hs.unsafe_offset(done * hc * hidden),
             norm_w,
             w_down,
             w_up,
             w_inject,
-            rest,
+            n,
             hidden,
             hc,
             lowrank,
         )
+        done += n
 
 
 @fieldwise_init
@@ -3071,7 +3079,7 @@ def hcs_prefetch_begin[
     landing area, for a following `hc_read_decode_stream_body[prefetched]`
     (site B, during the mixer's allreduce)."""
     var res = HcsPrefetch.none()
-    if Int(npu_thread_idx()) != dma_thread_id() or rows > HC_DECODE_MAX_ROWS:
+    if Int(npu_thread_idx()) != dma_thread_id() or rows > HCS_MAX_ROWS:
         return res
     comptime assert site == HCS_SLOT, "not the landing area"
     var t = UInt32(dma_thread_id())

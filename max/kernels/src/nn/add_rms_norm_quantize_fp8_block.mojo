@@ -76,13 +76,13 @@ comptime _Piece = SIMD[DType.bfloat16, _W]
 )
 @__name("add_rms_norm_quantize_fp8_block_6144")
 def _add_normq_kernel(
-    x: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    y: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    gamma: ImmPointer[BFloat16, ImmUntrackedOrigin],
-    sum_out: MutPointer[BFloat16, MutUntrackedOrigin],
-    normed_out: MutPointer[BFloat16, MutUntrackedOrigin],
-    fp8_out: MutPointer[Scalar[.float8_e4m3fn], MutUntrackedOrigin],
-    scales: MutPointer[Float32, MutUntrackedOrigin],
+    x: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    y: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    gamma: ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin],
+    sum_out: MutPointer[BFloat16, MutUnsafeUntrackedOrigin],
+    normed_out: MutPointer[BFloat16, MutUnsafeUntrackedOrigin],
+    fp8_out: MutPointer[Scalar[.float8_e4m3fn], MutUnsafeUntrackedOrigin],
+    scales: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     epsilon: Float32,
     mpad: Int32,
 ):
@@ -229,13 +229,15 @@ def add_rms_norm_quantize_fp8_block(
     if rows == 0:
         return
     ctx.enqueue_function[_add_normq_kernel](
-        x.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        y.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        gamma.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin](),
-        sum_out.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        normed_out.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        fp8_out.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        scales.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        x.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        y.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        gamma.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        sum_out.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        normed_out.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        fp8_out.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        scales.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         epsilon,
         Int32(mpad),
         grid_dim=rows,

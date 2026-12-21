@@ -86,7 +86,7 @@ def _stack_allocation[
     name: Optional[StaticString],
     alignment: Int,
     address_space: AddressSpace,
-]() -> Pointer[T, MutUntrackedOrigin, address_space=address_space]:
+]() -> Pointer[T, MutUnsafeUntrackedOrigin, address_space=address_space]:
     comptime assert (
         address_space == AddressSpace.shared
     ), "QAIC Backend only handles SHARED address space stack allocation"
@@ -102,7 +102,7 @@ def _stack_allocation[
             count=count.__mlir_index__(),
             memoryType=__mlir_attr.`#pop.global_alloc_addr_space<gpu_shared>`,
             _type=Pointer[
-                T, MutUntrackedOrigin, address_space=address_space
+                T, MutUnsafeUntrackedOrigin, address_space=address_space
             ]._mlir_kgen_pointer_type,
             alignment=alignment.__mlir_index__(),
         ]()
@@ -217,7 +217,9 @@ struct QAICBackendHooks[target: CompilationTarget](PluginHooks):
             /,
             name: Optional[StaticString],
             alignment: Int,
-        ]() thin -> Pointer[T, MutUntrackedOrigin, address_space=address_space]
+        ]() thin -> Pointer[
+            T, MutUnsafeUntrackedOrigin, address_space=address_space
+        ]
     ] = _stack_allocation[
         address_space=address_space, ...
     ] if address_space == AddressSpace.shared else None

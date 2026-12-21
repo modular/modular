@@ -35,10 +35,10 @@ def _time(ctx: DeviceContext, batch: Int, rows: Int, cols: Int) raises:
     def launch() raises {imm}:
         ctx.enqueue_function(
             compiled,
-            output.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+            output.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
             input.unsafe_ptr()
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             batch,
             rows,
             cols,

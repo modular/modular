@@ -62,7 +62,6 @@ from max.gpu.host._vendor_handles import (
     hipStream_t,
 )
 from max.gpu.host._driver_common import (
-    _DumpPath,
     _check_dim_in_range,
 )
 from std.builtin.device_passable import DeviceTypeEncoder

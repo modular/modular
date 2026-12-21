@@ -196,15 +196,15 @@ def test_per_row_block_step_builds(
         n_devices=n_devices,
     )
     verify_lengths: list[object] = []
-    original = NemotronH.verify
+    original = spec_adapters.verify_rows
 
     def record(*args: Any, **kwargs: Any) -> Any:
-        # The per-row verify reaches the target only through its
-        # verify_lengths argument, the batch's own merged draft counts.
-        verify_lengths.append(kwargs.get("verify_lengths"))
+        # The per-row verify reaches the target through the rows built
+        # from the batch's own merged draft counts.
+        verify_lengths.append(kwargs.get("lengths"))
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(NemotronH, "verify", record)
+    monkeypatch.setattr(spec_adapters, "verify_rows", record)
     graph, _ = pair.stage(module)
     driver = module.driver_call().driver
     assert driver.input_spec.include_per_row_verify is per_row_verify

@@ -64,6 +64,8 @@ def kernel_thread_idx[
 
 def main() raises:
     test_codegen_memory[
-        kernel_mixed_dimensions[ptr_origin=MutUntrackedOrigin]
+        kernel_mixed_dimensions[ptr_origin=MutUnsafeUntrackedOrigin]
     ]()
-    test_codegen_memory[kernel_thread_idx[ptr_origin=MutUntrackedOrigin]]()
+    test_codegen_memory[
+        kernel_thread_idx[ptr_origin=MutUnsafeUntrackedOrigin]
+    ]()

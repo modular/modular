@@ -100,14 +100,20 @@ class EndpointScript:
         down: Whether the endpoint is down from the start.
         failures: How many requests an outage fails before the endpoint
             works again. ``None`` is an outage without an end.
+        down_reply: What the endpoint answers while it is down.
     """
 
     def __init__(
-        self, *, down: bool = False, failures: int | None = None
+        self,
+        *,
+        down: bool = False,
+        failures: int | None = None,
+        down_reply: Reply = _DOWN,
     ) -> None:
         self._down = down
         self._failures = failures
         self._left = failures
+        self._down_reply = down_reply
 
     def __call__(self, request: StubRequest) -> Reply | None:
         text = message_text(request)
@@ -120,6 +126,6 @@ class EndpointScript:
             if self._left != 0:
                 if self._left is not None:
                     self._left -= 1
-                return _DOWN
+                return self._down_reply
             self._down = False
         return _ANSWERS.get(text)

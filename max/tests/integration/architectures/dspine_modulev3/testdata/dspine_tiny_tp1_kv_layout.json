@@ -6,6 +6,7 @@
       "dispatch": {
         "head_dim": 128,
         "kind": "mha",
+        "kv_dtype": 0,
         "num_kv_heads": 1,
         "page_size": 128
       },
@@ -104,6 +105,7 @@
       "dispatch": {
         "head_dim": 16,
         "kind": "mha",
+        "kv_dtype": 0,
         "num_kv_heads": 2,
         "page_size": 128,
         "window_size": 8192

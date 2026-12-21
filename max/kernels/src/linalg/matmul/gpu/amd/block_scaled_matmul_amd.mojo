@@ -375,19 +375,19 @@ struct BlockScaledMmaOp[
     var _a_reg: TileTensor[
         .uint8,
         type_of(Self._a_reg_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
     var _b_reg: TileTensor[
         .uint8,
         type_of(Self._b_reg_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
     var _c_reg: TileTensor[
         .float32,
         type_of(Self._c_reg_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
 
@@ -400,13 +400,13 @@ struct BlockScaledMmaOp[
     var _a_scale_packed: TileTensor[
         .int32,
         type_of(Self._scale_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
     var _b_scale_packed: TileTensor[
         .int32,
         type_of(Self._scale_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
 

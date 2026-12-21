@@ -249,7 +249,7 @@ impl EngineParts {
             draft_query_len: 0,
         };
         let kv = Arc::new(
-            engine_kv::UnifiedKvCache::from_layout(&layout, &bounds, 0, rt.gpu_sm_count())
+            engine_kv::UnifiedKvCache::from_layout(&layout, &bounds, 0)
                 .map_err(|e| e.to_string())?,
         );
         info!("no KV leaves: the model stores no KV, so no pool is sized");
@@ -418,15 +418,19 @@ impl StageGatherAsk {
 
 /// What a dKV tier on an engine from parts is keyed on beside its KV layout:
 /// the store hash folds both, so two engines share blocks only when they
-/// computed them from the same model, export and checkpoint.
+/// computed them from the same model, checkpoint and engine build.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DkvParts {
     pub settings: DkvSettings,
     pub model_id: String,
     /// A digest of what computed the blocks that the layout does not say:
-    /// the graphs and the checkpoint revisions they were exported from.
-    /// Folded as the target term, so a re-export rekeys (purges) the share.
-    pub export_digest: String,
+    /// the engine build, the checkpoint revisions, the MAX build, the export
+    /// settings and the KV cache records (`PipelineArtifact::kv_share_digest`),
+    /// or the export digest of an engine whose image names no commit or an
+    /// export that names no checkpoint. Folded as the target term. It names
+    /// no graph, so expert parallel nodes, whose graphs hold different
+    /// experts, share blocks.
+    pub kv_share_digest: String,
     /// Whether the engine encodes images, whose embeddings fill the
     /// image-token pages media prefix caching shares.
     pub images: bool,
@@ -962,8 +966,8 @@ impl Engine {
     }
 
     /// Whether a [`SubmitKind::LabelScoring`] request is answered: the
-    /// executor scores before it samples on every path it runs, and no
-    /// speculation or hand-off role routes the prompt elsewhere.
+    /// artifact's sampler scores labels, and no speculation or hand-off role
+    /// routes the prompt elsewhere.
     #[must_use]
     pub fn supports_label_scoring(&self) -> bool {
         self.facts.label_scoring
@@ -1041,6 +1045,10 @@ impl Engine {
             // them, but a NIC may still write their pages.
             let outstanding = || cache.transfers_pending() || cache.transfers_settling();
             while outstanding() && Instant::now() < deadline {
+                // An import that loads part of its prefix from the tier
+                // stays pending until that load settled too, and only the
+                // tier's poll settles it.
+                let _ = cache.poll();
                 let _ = cache.poll_transfers();
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -1142,7 +1150,7 @@ impl Engine {
             &parts.settings,
             &engine_dkv::fabric_glue::artifact_identity(
                 &parts.model_id,
-                &parts.export_digest,
+                &parts.kv_share_digest,
                 parts.images,
             ),
             (1, 1),
@@ -1837,6 +1845,11 @@ impl Engine {
         let mut diffusion = None;
         let mut label_scoring = None;
         let text = match kind {
+            SubmitKind::Text(_) if self.facts.label_scoring => {
+                return Err(EngineError::FeatureNotSupported(
+                    "text generation on an artifact whose sampler scores labels".into(),
+                ));
+            }
             SubmitKind::Text(text) => {
                 let has_media =
                     !text.media.images.is_empty() || !text.media.content_keys.is_empty();
@@ -2016,7 +2029,10 @@ impl Engine {
                     )));
                 }
                 label_scoring = Some(scoring);
-                // One greedy prefill step whose token the caller discards.
+                // The step that ends the prompt scores it and ends the
+                // request, sampling no token. A one-token budget keeps the
+                // row out of a decode step built behind that step, and a
+                // greedy row asks the scorer for no sampling parameter.
                 TextSubmit {
                     max_new_tokens: 1,
                     sampling: SamplerOverrides {

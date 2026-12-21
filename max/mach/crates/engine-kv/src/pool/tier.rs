@@ -33,7 +33,10 @@ use std::sync::Arc;
 
 use page_hash::PageKey;
 
-use super::spec::{LeafId, LeafMask, LittleId, ReqId};
+use super::{
+    peer::PeerPresence,
+    spec::{LeafId, LeafMask, LittleId, ReqId},
+};
 
 /// Eviction saves staged per leaf per step: the budget
 /// [`Engine::save_before_evict`] spends, and the per-tick drain a dkv-sim parity
@@ -140,6 +143,24 @@ impl TierPresence {
             self.masks.resize(p + 1, 0);
         }
         self.masks[p] |= leaf.bit();
+    }
+
+    /// This answer to `query` with the pages `peer` holds withheld, as a
+    /// second lookup over the asks without them would answer: `None` when
+    /// the peer holds every page asked, as such a lookup is never made.
+    #[must_use]
+    pub fn withheld(&self, query: &TierQuery, peer: &PeerPresence) -> Option<TierPresence> {
+        let mut out = TierPresence::default();
+        let mut asked = false;
+        for ask in &query.asks {
+            for &p in ask.pages.iter().filter(|p| !peer.present(ask.leaf, **p)) {
+                asked = true;
+                if self.present(ask.leaf, p) {
+                    out.set(ask.leaf, p);
+                }
+            }
+        }
+        asked.then_some(out)
     }
 
     /// Reconcile the answers of several stages (pipeline parallelism): a leaf
@@ -267,6 +288,60 @@ mod tests {
         assert!(p.contains(TierBits::PEER_PENDING) && p.contains(TierBits::FROM_PEER));
         let p = p.without(TierBits::PEER_PENDING);
         assert!(!p.contains(TierBits::PEER_PENDING) && p.contains(TierBits::FROM_PEER));
+    }
+
+    /// The one answer with a peer's pages withheld: only the pages the peer
+    /// lacks are kept, present or not, and a peer that holds every page asked
+    /// leaves no answer at all.
+    #[test]
+    fn withheld_keeps_only_the_pages_the_peer_lacks() {
+        use super::super::peer::{PeerPage, PeerPresence};
+        let (kv, pad) = (LeafId(0), LeafId(1));
+        let query = TierQuery {
+            keys: Arc::from([]),
+            asks: vec![
+                LeafAsk {
+                    leaf: kv,
+                    pages: vec![0, 1, 2],
+                },
+                LeafAsk {
+                    leaf: pad,
+                    pages: vec![1, 2],
+                },
+            ],
+        };
+        // The tier holds kv 0..3 and pad 2.
+        let mut all = TierPresence::default();
+        for p in 0..3 {
+            all.set(kv, p);
+        }
+        all.set(pad, 2);
+        let src = PeerPage {
+            replica: 1,
+            id: LittleId(7),
+        };
+        // The peer holds kv 0, 1 and pad 1: kv 2 and pad 2 stay asked, both
+        // present; kv 0, 1 are withheld though present.
+        let mut peer = PeerPresence::default();
+        peer.set(kv, 0, src);
+        peer.set(kv, 1, src);
+        peer.set(pad, 1, src);
+        let w = all.withheld(&query, &peer).expect("pages stay asked");
+        assert!(w.present(kv, 2) && w.present(pad, 2));
+        assert!(!w.present(kv, 0) && !w.present(kv, 1) && !w.present(pad, 1));
+        // A page the peer lacks and the tier lacks stays asked, absent.
+        all.masks[2] = 0;
+        let w = all
+            .withheld(&query, &peer)
+            .expect("kv 2 and pad 2 stay asked");
+        assert!(!w.present(kv, 2) && !w.present(pad, 2) && !w.present(pad, 1));
+        // The peer holds every page asked: no answer.
+        peer.set(kv, 2, src);
+        peer.set(pad, 2, src);
+        assert_eq!(all.withheld(&query, &peer), None);
+        // Nothing asked: nothing answered either.
+        let empty = TierQuery::default();
+        assert_eq!(all.withheld(&empty, &PeerPresence::default()), None);
     }
 
     #[test]
@@ -465,12 +540,36 @@ impl Engine {
         len: usize,
         device: Option<&[Option<NodeIdx>]>,
     ) -> TierQuery {
+        self.tier_query_rules(keys, len, device, false)
+    }
+
+    /// [`tier_query`](Self::tier_query) for a disaggregated import whose
+    /// imported tokens (all but the prompt's last) are the `len`-token
+    /// sequence keyed `keys`: the pages its hit may cover, of the paged
+    /// leaves alone (`Engine::hit_rules`). The transfer writes the recurrent
+    /// leaves' live rows, so no rung is asked for.
+    #[must_use]
+    pub fn import_tier_query(&self, keys: &Arc<[PageKey]>, len: usize) -> TierQuery {
+        let cap = self.hit_cap_of(keys, len) as usize;
+        let path = self.chain.path(&keys[..cap]);
+        self.tier_query_rules(keys, len, Some(&path), true)
+    }
+
+    /// [`tier_query_on`](Self::tier_query_on) under the hit rules of an
+    /// admission: a disaggregated import's with `import`, else the pool's.
+    fn tier_query_rules(
+        &self,
+        keys: &Arc<[PageKey]>,
+        len: usize,
+        device: Option<&[Option<NodeIdx>]>,
+        import: bool,
+    ) -> TierQuery {
         if !self.tier.attached {
             return TierQuery::default();
         }
         let cap = self.hit_cap_of(keys, len);
         let mut asks = Vec::new();
-        for rule in &self.rules {
+        for rule in self.hit_rules(import) {
             let pages: Vec<u32> = match rule.kind {
                 // No tier holds a drafter's window (`LeafClass::tiered`).
                 RuleKind::Always | RuleKind::PromptEndWindow { .. } => continue,
@@ -934,8 +1033,12 @@ impl Engine {
                         self.release_page(*leaf, p);
                     }
                 }
-                req.rec[g].depth_tokens = ls.target_pages * page;
-                req.rec[g].retired_tokens = ls.target_pages * page;
+                // An import's live rows hold the state at its imported depth,
+                // which its transfer writes: the load moved paged leaves only.
+                if !req.rec[g].landing {
+                    req.rec[g].depth_tokens = ls.target_pages * page;
+                    req.rec[g].retired_tokens = ls.target_pages * page;
+                }
                 req.rec[g].last_rung_pages = ls.target_pages;
             }
             req.state = ReqState::Active;
@@ -1208,8 +1311,12 @@ impl Engine {
                 }
             }
             req.rec[g].restore_from = req.rec[g].fallback.take();
-            req.rec[g].depth_tokens = ls.local_pages * page;
-            req.rec[g].retired_tokens = ls.local_pages * page;
+            // An import's live rows stay at its imported depth (see
+            // `load_finished`).
+            if !req.rec[g].landing {
+                req.rec[g].depth_tokens = ls.local_pages * page;
+                req.rec[g].retired_tokens = ls.local_pages * page;
+            }
             req.rec[g].inflight.clear();
             req.rec[g].last_rung_pages = ls.local_pages;
         }

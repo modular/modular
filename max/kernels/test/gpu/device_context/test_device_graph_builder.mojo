@@ -144,7 +144,9 @@ def test_vec_add_kernel_node(ctx: DeviceContext[]) raises:
 
     var func = ctx.compile_function[
         Kernels.vec_add[
-            MutUntrackedOrigin, MutUntrackedOrigin, MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin,
+            MutUnsafeUntrackedOrigin,
+            MutUnsafeUntrackedOrigin,
         ]
     ]()
 
@@ -477,7 +479,9 @@ def test_add_function_with_dependencies(ctx: DeviceContext[]) raises:
     var buf_a = ctx.enqueue_create_buffer[.float32](length)
     var buf_b = ctx.enqueue_create_buffer[.float32](length)
 
-    var func = ctx.compile_function[Kernels.fill_constant[MutUntrackedOrigin]]()
+    var func = ctx.compile_function[
+        Kernels.fill_constant[MutUnsafeUntrackedOrigin]
+    ]()
 
     def build(mut builder: DeviceGraphBuilder) raises {imm}:
         # Sequence A on `buf_a`: write 1, then 2, then 3, internally chained
@@ -730,8 +734,12 @@ def test_region_with_dependencies(ctx: DeviceContext[]) raises:
 
     var buf = ctx.enqueue_create_buffer[.float32](length)
 
-    var fill = ctx.compile_function[Kernels.fill_constant[MutUntrackedOrigin]]()
-    var incr = ctx.compile_function[Kernels.add_in_place[MutUntrackedOrigin]]()
+    var fill = ctx.compile_function[
+        Kernels.fill_constant[MutUnsafeUntrackedOrigin]
+    ]()
+    var incr = ctx.compile_function[
+        Kernels.add_in_place[MutUnsafeUntrackedOrigin]
+    ]()
 
     def build(mut builder: DeviceGraphBuilder) raises {imm}:
         # Producer scope: fill `buf` with 5 (single kernel node, a graph root).
@@ -786,8 +794,12 @@ def test_region_passthrough_dependencies(
 
     var buf = ctx.enqueue_create_buffer[.float32](length)
 
-    var fill = ctx.compile_function[Kernels.fill_constant[MutUntrackedOrigin]]()
-    var incr = ctx.compile_function[Kernels.add_in_place[MutUntrackedOrigin]]()
+    var fill = ctx.compile_function[
+        Kernels.fill_constant[MutUnsafeUntrackedOrigin]
+    ]()
+    var incr = ctx.compile_function[
+        Kernels.add_in_place[MutUnsafeUntrackedOrigin]
+    ]()
 
     def build(mut builder: DeviceGraphBuilder) raises {imm}:
         # Producer scope: fill `buf` with 5.
@@ -972,8 +984,12 @@ def test_region_serializes_nodes(ctx: DeviceContext[]) raises:
 
     var buf = ctx.enqueue_create_buffer[.float32](length)
 
-    var fill = ctx.compile_function[Kernels.fill_constant[MutUntrackedOrigin]]()
-    var incr = ctx.compile_function[Kernels.add_in_place[MutUntrackedOrigin]]()
+    var fill = ctx.compile_function[
+        Kernels.fill_constant[MutUnsafeUntrackedOrigin]
+    ]()
+    var incr = ctx.compile_function[
+        Kernels.add_in_place[MutUnsafeUntrackedOrigin]
+    ]()
 
     def build(mut builder: DeviceGraphBuilder) raises {imm}:
         # Neither node names a dependency and both write `buf`, so only the
@@ -1019,8 +1035,12 @@ def test_region_chains_after_recording_context(ctx: DeviceContext[]) raises:
 
     var buf = ctx.enqueue_create_buffer[.float32](length)
 
-    var fill = ctx.compile_function[Kernels.fill_constant[MutUntrackedOrigin]]()
-    var incr = ctx.compile_function[Kernels.add_in_place[MutUntrackedOrigin]]()
+    var fill = ctx.compile_function[
+        Kernels.fill_constant[MutUnsafeUntrackedOrigin]
+    ]()
+    var incr = ctx.compile_function[
+        Kernels.add_in_place[MutUnsafeUntrackedOrigin]
+    ]()
 
     def build(mut builder: DeviceGraphBuilder) raises {imm}:
         # The fill is recorded through the recording context, so it never
@@ -1084,8 +1104,12 @@ def test_as_context_kernel_chain(ctx: DeviceContext[]) raises:
 
     var buf = ctx.enqueue_create_buffer[.float32](length)
 
-    var fill = ctx.compile_function[Kernels.fill_constant[MutUntrackedOrigin]]()
-    var incr = ctx.compile_function[Kernels.add_in_place[MutUntrackedOrigin]]()
+    var fill = ctx.compile_function[
+        Kernels.fill_constant[MutUnsafeUntrackedOrigin]
+    ]()
+    var incr = ctx.compile_function[
+        Kernels.add_in_place[MutUnsafeUntrackedOrigin]
+    ]()
 
     # Record fill(=5) then incr(+10) on the same buffer through the recording
     # context. The facade chains each enqueue after the previous one, so a
@@ -1133,10 +1157,10 @@ def _check_pdl_pair(
 ) raises:
     var state = ctx.enqueue_create_buffer[.int32](4)
     var primary = ctx.compile_function[
-        Kernels.pdl_primary[MutUntrackedOrigin]
+        Kernels.pdl_primary[MutUnsafeUntrackedOrigin]
     ]()
     var secondary = ctx.compile_function[
-        Kernels.pdl_secondary[MutUntrackedOrigin]
+        Kernels.pdl_secondary[MutUnsafeUntrackedOrigin]
     ]()
     var attrs = pdl_launch_attributes(PDLLevel.ON if pdl else PDLLevel.OFF)
     var timeout_ns = UInt64(100_000_000)
@@ -1383,7 +1407,7 @@ struct _HostValueInput(DeviceGraphInput, ImplicitlyCopyable, Movable):
     since recorded ops read the stable location while the build runs.
     """
 
-    var data: Pointer[Scalar[DType.uint8], MutUntrackedOrigin]
+    var data: Pointer[Scalar[DType.uint8], MutUnsafeUntrackedOrigin]
     var size: Int
 
     def write_graph_key(self, mut writer: Some[Writer]):
@@ -1398,7 +1422,9 @@ struct _HostValueInput(DeviceGraphInput, ImplicitlyCopyable, Movable):
         )
         # The graph retains the allocation (create_input_buffer registers it),
         # so returning just the pointer keeps the address reserved.
-        var dst = stable.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+        var dst = stable.unsafe_ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ]()
         for i in range(self.size):
             dst[i] = self.data[i]
         return Self(dst, self.size)
@@ -1418,7 +1444,8 @@ def test_add_host_input(ctx: DeviceContext[]) raises:
     var caller_buf = ctx.enqueue_create_host_buffer[DType.uint8](1)
     caller_buf[0] = 0x2B
     var caller_input = _HostValueInput(
-        caller_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), 1
+        caller_buf.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        1,
     )
 
     var cache = DeviceGraphCache()
@@ -1484,8 +1511,8 @@ def test_host_input_key_bakes_contents(ctx: DeviceContext[]) raises:
     b[0] = 1
     b[1] = 3
 
-    var a_ptr = a.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    var b_ptr = b.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var a_ptr = a.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+    var b_ptr = b.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     var key_a = DeviceGraphCache.make_key(build, _HostValueInput(a_ptr, 2))
     var key_b = DeviceGraphCache.make_key(build, _HostValueInput(b_ptr, 2))
     # Keeps the buffers alive: `_HostValueInput` holds an untracked pointer.
@@ -1497,7 +1524,7 @@ def test_host_input_key_bakes_contents(ctx: DeviceContext[]) raises:
     var a2 = ctx.enqueue_create_host_buffer[DType.uint8](2)
     a2[0] = 1
     a2[1] = 2
-    var a2_ptr = a2.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var a2_ptr = a2.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     assert_equal(
         key_a, DeviceGraphCache.make_key(build, _HostValueInput(a2_ptr, 2))
     )
@@ -1762,12 +1789,16 @@ def test_create_collective_two_graphs(ctx: DeviceContext[]) raises:
 
     var add_fn = ctx.compile_function[
         Kernels.vec_add[
-            MutUntrackedOrigin, MutUntrackedOrigin, MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin,
+            MutUnsafeUntrackedOrigin,
+            MutUnsafeUntrackedOrigin,
         ]
     ]()
     var scale_fn = ctx.compile_function[
         Kernels.scaled_vec_add[
-            MutUntrackedOrigin, MutUntrackedOrigin, MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin,
+            MutUnsafeUntrackedOrigin,
+            MutUnsafeUntrackedOrigin,
         ]
     ]()
     var scale = Float32(3.0)
@@ -1883,7 +1914,7 @@ def test_create_collective_stable_slots(ctx: DeviceContext[]) raises:
     def slot_contents(address: Int) raises {imm} -> Int:
         var view = DeviceBuffer[DType.uint64](
             ctx,
-            Pointer[Scalar[DType.uint64], MutUntrackedOrigin](
+            Pointer[Scalar[DType.uint64], MutUnsafeUntrackedOrigin](
                 unsafe_from_address=address
             ),
             1,

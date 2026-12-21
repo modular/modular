@@ -38,14 +38,17 @@ from max.pipelines.lib.config.model_config import (
     _select_quantization_encoding,
 )
 from max.pipelines.lib.interfaces import ArchConfigWithKVCache
-from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
+from max.pipelines.lib.interfaces.arch_config import (
+    ModelOutputConfig,
+    TapLayers,
+)
 from max.pipelines.lib.registration_runtime import DeploymentConfig
 from max.pipelines.lib.utils import upper_bounded_default
 from max.pipelines.modeling.config_enums import SupportedEncoding
 from transformers import AutoConfig, PretrainedConfig
 from typing_extensions import Self
 
-from .state_cache import ConvStateLayout
+from .state_cache import CONV_CHECKPOINT_SLOTS, ConvStateLayout
 from .vision import Inkling2VisionConfig
 
 _MAX_IMAGE_PIXELS = 64 * 2**20
@@ -337,6 +340,7 @@ class Inkling2TextConfig:
 class Inkling2Config(ArchConfigWithKVCache, DeploymentConfig):
     """Top-level Inkling 2 config for the registered decoder."""
 
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "bfloat16"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {
         "bfloat16",
@@ -454,6 +458,7 @@ class Inkling2Config(ArchConfigWithKVCache, DeploymentConfig):
             ).regions(),
             devices=devices,
             data_parallel_degree=pipeline_config.model.data_parallel_degree,
+            checkpoint_slots=CONV_CHECKPOINT_SLOTS,
         )
         return MultiKVCacheParams.from_params(
             {**attention.children, STATE_CACHE_KEY: state}

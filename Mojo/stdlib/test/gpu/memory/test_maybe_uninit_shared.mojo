@@ -24,7 +24,7 @@ comptime THREADS = 32
 # barrier every thread reads it back.
 
 
-def span_init_with_kernel(output: MutPointer[Int32, MutUntrackedOrigin]):
+def span_init_with_kernel(output: MutPointer[Int32, MutUnsafeUntrackedOrigin]):
     @__address_space(.shared)
     var storage = Array[Int32, THREADS].uninitialized()
     if thread_idx.x == 0:
@@ -51,8 +51,8 @@ def raise_at_two(i: Int) raises Int -> Int32:
 
 
 def span_init_with_raising_kernel(
-    output: MutPointer[Int32, MutUntrackedOrigin],
-    raised_at: MutPointer[Int32, MutUntrackedOrigin],
+    output: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    raised_at: MutPointer[Int32, MutUnsafeUntrackedOrigin],
 ):
     @__address_space(.shared)
     var storage = Array[Int32, THREADS].uninitialized()
@@ -74,7 +74,9 @@ def span_init_with_raising_kernel(
     output.unsafe_offset(i).unsafe_store(values[i])
 
 
-def span_init_copy_from_kernel(output: MutPointer[Int32, MutUntrackedOrigin]):
+def span_init_copy_from_kernel(
+    output: MutPointer[Int32, MutUnsafeUntrackedOrigin]
+):
     @__address_space(.shared)
     var storage = Array[Int32, THREADS].uninitialized()
     if thread_idx.x == 0:
@@ -88,7 +90,7 @@ def span_init_copy_from_kernel(output: MutPointer[Int32, MutUntrackedOrigin]):
     output.unsafe_offset(i).unsafe_store(values[i])
 
 
-def pointer_write_kernel(output: MutPointer[Int32, MutUntrackedOrigin]):
+def pointer_write_kernel(output: MutPointer[Int32, MutUnsafeUntrackedOrigin]):
     @__address_space(.shared)
     var storage = Array[Int32, 4].uninitialized()
     # SAFETY: Thread 0 writes every element before any thread reads one.
@@ -109,7 +111,7 @@ def pointer_write_kernel(output: MutPointer[Int32, MutUntrackedOrigin]):
 
 def parametric_address_space_kernel[
     address_space: AddressSpace
-](output: MutPointer[Int32, MutUntrackedOrigin]):
+](output: MutPointer[Int32, MutUnsafeUntrackedOrigin]):
     @__address_space(address_space)
     var storage = Array[Int32, 1].uninitialized()
     # SAFETY: Thread 0 writes the element before any thread reads it.

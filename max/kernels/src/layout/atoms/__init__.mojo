@@ -98,7 +98,6 @@ from layout.atoms import registers_map, run_map, vector_map
 """
 
 from layout import ImmTileTensor, MutTileTensor
-from layout.atoms.engine_ids import ENGINE_SYNCHRONOUS
 from layout.coord import DynamicCoord
 from layout.layout import Layout, TensorLayout
 from layout.tensor_engine import TensorEngine
@@ -747,9 +746,6 @@ def wait_batches[E: HasGroups, pending: Int = 0]():
 
 struct Synchronous(AsyncEngine):
     """No routes: the results are ready when the atom returns."""
-
-    comptime ID = ENGINE_SYNCHRONOUS
-    """This engine's id in the atom catalogs' rows: the one engine table."""
 
     comptime in_order = True
     """Each operation completes before the next issues."""

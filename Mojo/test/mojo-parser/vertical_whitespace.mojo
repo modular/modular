@@ -22,13 +22,6 @@ foo():
 
 # // -----
 
-__async
-# expected-error @+1 {{'def' keyword may not appear at the start of the line}}
-def foo():
-    pass
-
-# // -----
-
 # The argument list must begin on the function name's line.
 def with_args
 # expected-error @+1 {{argument list may not appear at the start of the line}}
@@ -98,13 +91,13 @@ import std
 
 import std.builtin._coroutine
 # expected-error @+1 {{'as' keyword may not appear at the start of the line}}
-as Coroutine
+as AnyCoroutine
 
 # // -----
 
 import std.builtin._coroutine as
 # expected-error @+1 {{bound import name may not appear at the start of the line}}
-Coroutine
+AnyCoroutine
 
 # // -----
 
@@ -122,25 +115,25 @@ import std as mystd
 
 from
 # expected-error @+1 {{module path may not appear at the start of the line}}
-std.builtin._coroutine import Coroutine
+std.builtin._coroutine import AnyCoroutine
 
 # // -----
 
 from std
 # expected-error @+1 {{module path may not appear at the start of the line}}
-.builtin._coroutine import Coroutine
+.builtin._coroutine import AnyCoroutine
 
 # // -----
 
 from std.
 # expected-error @+1 {{module path may not appear at the start of the line}}
-builtin._coroutine import Coroutine
+builtin._coroutine import AnyCoroutine
 
 # // -----
 
 from std.builtin._coroutine
 # expected-error @+1 {{'import' statement may not appear at the start of the line}}
-import Coroutine
+import AnyCoroutine
 
 # // -----
 
@@ -152,39 +145,39 @@ from std.builtin._coroutine import
 
 from std.builtin._coroutine import
 # expected-error @+1 {{construct name to import may not appear at the start of the line}}
-Coroutine
+AnyCoroutine
 
 # // -----
 
 from std.builtin._coroutine import
 # expected-error @+1 {{beginning of tuple import may not appear at the start of the line}}
-(Coroutine)
+(AnyCoroutine)
 
 # // -----
 
-from std.builtin._coroutine import Coroutine
+from std.builtin._coroutine import AnyCoroutine
 # expected-error @+1 {{'as' keyword may not appear at the start of the line}}
 as C
 
 # // -----
 
-from std.builtin._coroutine import Coroutine as
+from std.builtin._coroutine import AnyCoroutine as
 # expected-error @+1 {{bound import name may not appear at the start of the line}}
 C
 
 # // -----
 
 from std.builtin._coroutine import (
-        Coroutine as C
+        AnyCoroutine as C
 # expected-error @+1 {{comma may not appear at the start of the line}}
         ,
-        Coroutine as D)
+        AnyCoroutine as D)
 
 # // -----
 
 from std.builtin._coroutine import (
-        Coroutine as C, # ok
-        Coroutine as
+        AnyCoroutine as C, # ok
+        AnyCoroutine as
 # expected-error @+1 {{bound import name may not appear at the start of the line}}
         D)
 
@@ -193,7 +186,7 @@ from std.builtin._coroutine import (
 # A dangling comma with no following name reports the specific "expected
 # construct name" diagnostic, not the start-of-line one.
 # expected-error @+1 {{expected construct name to import}}
-from std.builtin._coroutine import Coroutine,
+from std.builtin._coroutine import AnyCoroutine,
 
 # // -----
 
@@ -201,13 +194,13 @@ from std.builtin._coroutine import Coroutine,
 
 # A parenthesized import list may span multiple lines.
 from std.builtin._coroutine import (
-    Coroutine,
+    AnyCoroutine,
 )
 
 
 from std.builtin._coroutine import (
-        Coroutine as C,
-        Coroutine as D,
+        AnyCoroutine as C,
+        AnyCoroutine as D,
         )
 
 # A multi-line argument list is fine; only the name is restricted.
@@ -228,4 +221,4 @@ backslash_decl():
 
 
 from std.builtin._coroutine import \
-    Coroutine
+    AnyCoroutine

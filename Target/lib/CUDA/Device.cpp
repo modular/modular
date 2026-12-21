@@ -149,6 +149,14 @@ M_driver_status_t M_driver_device::property(llvm::StringRef name, void *value) {
     *static_cast<int64_t *>(value) = integrated != 0 ? 1 : 0;
     return M_DRIVER_STATUS_SUCCESS;
   }
+  if (name == M_DRIVER_DEVICE_PROPERTY_UUID) {
+    CUuuid uuid;
+    if (CUresult r = driver.rawCuda.cuDeviceGetUuid(&uuid, deviceId);
+        r != CUDA_SUCCESS)
+      return cudaErrorStatus(&driver, r, "cuDeviceGetUuid");
+    std::memcpy(value, uuid.bytes, sizeof(uuid.bytes));
+    return M_DRIVER_STATUS_SUCCESS;
+  }
   if (name == M_DRIVER_DEVICE_PROPERTY_DLPACK_DEVICE) {
     auto *dl = static_cast<M_driver_dlpack_device *>(value);
     dl->device_type = kDLCUDA;

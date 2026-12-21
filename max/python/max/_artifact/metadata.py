@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from .codec import ref_from_dict, ref_to_dict
 from .value_types import ArtifactError, HuggingFaceRef, JsonValue
 
-ARTIFACT_VERSION = 6
+ARTIFACT_VERSION = 7
 """The artifact format version written at export and required at load.
 
 An artifact of another version is re-exported, not read.
@@ -44,6 +44,11 @@ FORMAT_CHANGES: Mapping[int, str] = {
     6: (
         "weight_loader can name a stage's graph's weights per stage, and"
         " stages that compile to one program share its MEF"
+    ),
+    7: (
+        "decoder heads name their output leaves logits and tap declarations,"
+        " and a decoder takes logit_rows or no row input where it took"
+        " return_n_logits"
     ),
 }
 """What each artifact format version changed, keyed by version.

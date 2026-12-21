@@ -92,7 +92,9 @@ def test_occupancy_max_active_blocks(ctx: DeviceContext) raises:
 
     # Compile the simple kernel for occupancy testing
     var simple_func = ctx.compile_function[
-        occupancy_test_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+        occupancy_test_kernel[
+            ImmUnsafeUntrackedOrigin, MutUnsafeUntrackedOrigin
+        ]
     ]()
 
     # Test with different block sizes
@@ -124,7 +126,7 @@ def test_occupancy_max_active_blocks(ctx: DeviceContext) raises:
 
     # Test with shared memory usage
     var shared_func = ctx.compile_function[
-        shared_memory_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+        shared_memory_kernel[ImmUnsafeUntrackedOrigin, MutUnsafeUntrackedOrigin]
     ]()
 
     print("\nTesting occupancy with different shared memory sizes:")

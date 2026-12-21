@@ -149,6 +149,7 @@ def test_tp4_staged_graph_holds_only_final_expert_stacks(
         inputs = decoder_input_types(
             config.kv_params,
             refs[0],
+            logit_rows=True,
             input_layout=MiMoV2Decoder.input_layout,
         )
     with F.lazy(), default_device(mesh), default_dtype(config.dtype):

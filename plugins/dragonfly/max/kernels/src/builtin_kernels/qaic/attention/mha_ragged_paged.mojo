@@ -2129,7 +2129,7 @@ def flash_attention_ragged_paged[
                             current_t = kv_len_b - 1
                         paged_meta.sparse_rows = (
                             token_rows.as_imm().unsafe_origin_cast[
-                                ImmUntrackedOrigin
+                                ImmUnsafeUntrackedOrigin
                             ]()
                         )
                         n_tiles = ceildiv(kv_len_b, hmx_dec_bn)

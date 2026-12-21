@@ -41,6 +41,7 @@
 #include <regex>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include <dlfcn.h>
@@ -137,7 +138,7 @@ TEST(DriverCApi, VersionMatchesTheHeader) {
                 (static_cast<uint32_t>(M_DRIVER_CAPI_VERSION_MINOR) << 16) |
                 static_cast<uint32_t>(M_DRIVER_CAPI_VERSION_PATCH));
   EXPECT_EQ(version >> 24, 2u);
-  EXPECT_EQ((version >> 16) & 0xffu, 3u);
+  EXPECT_EQ((version >> 16) & 0xffu, 4u);
   EXPECT_EQ(version & 0xffffu, 0u);
 
   // The query returns no status, so it leaves the message of an earlier
@@ -351,16 +352,20 @@ TEST(DriverCApi, AcceleratorUuidIsStableAndDistinct) {
   DeviceHandle first;
   ASSERT_EQ(M_DriverAcceleratorDeviceCreate(0, first.receive()), M_DRIVER_OK)
       << lastError();
+  char api[32] = {};
+  ASSERT_GT(M_DriverDeviceApi(first.get(), api, sizeof(api)), 1u);
   std::array<uint8_t, 16> uuid{};
   const M_DriverStatus status = M_DriverDeviceUuid(first.get(), uuid.data());
   if (status == M_DRIVER_NOT_SUPPORTED) {
-    // A vendor driver that predates the query cannot answer, but it must
-    // still say why.
     const std::string reason = lastError();
     EXPECT_FALSE(reason.empty()) << "refusing the query must explain why";
+    // The CI vendor drivers have the query, so a HAL refusal is a plugin gap.
+    if (MODULAR_HAL_DEVICE_CONTEXT &&
+        (std::strcmp(api, "cuda") == 0 || std::strcmp(api, "hip") == 0))
+      FAIL() << api << ": " << reason;
     GTEST_SKIP() << "this backend cannot report a device UUID: " << reason;
   }
-  ASSERT_EQ(status, M_DRIVER_OK) << lastError();
+  ASSERT_EQ(status, M_DRIVER_OK) << api << ": " << lastError();
   EXPECT_NE(uuid, (std::array<uint8_t, 16>{}))
       << "a reported UUID is never all zero";
 
@@ -1054,6 +1059,97 @@ TEST(DriverCApi, StreamCreateValidatesItsArguments) {
             M_DRIVER_INVALID_ARGUMENT);
   EXPECT_EQ(noDevice, nullptr);
   EXPECT_FALSE(lastError().empty());
+}
+
+TEST(DriverCApi, StreamCreateWithPriorityValidatesItsArguments) {
+  DeviceHandle device;
+  ASSERT_TRUE(makeCpuDevice(device));
+
+  // CPU has no stream priorities, so every known hint yields its usual queue.
+  for (M_DriverStreamPriority priority :
+       {M_DRIVER_STREAM_PRIORITY_DEFAULT, M_DRIVER_STREAM_PRIORITY_HIGH,
+        M_DRIVER_STREAM_PRIORITY_LOW}) {
+    StreamHandle stream;
+    ASSERT_EQ(M_DriverStreamCreateWithPriority(device.get(), priority,
+                                               stream.receive()),
+              M_DRIVER_OK)
+        << "priority " << priority << ": " << lastError();
+    EXPECT_NE(stream.get(), nullptr);
+    EXPECT_EQ(M_DriverStreamSynchronize(stream.get()), M_DRIVER_OK)
+        << lastError();
+  }
+
+  EXPECT_EQ(M_DriverStreamCreateWithPriority(
+                device.get(), M_DRIVER_STREAM_PRIORITY_HIGH, nullptr),
+            M_DRIVER_INVALID_ARGUMENT);
+  M_DriverStream *noDevice = reinterpret_cast<M_DriverStream *>(0x1);
+  EXPECT_EQ(M_DriverStreamCreateWithPriority(
+                nullptr, M_DRIVER_STREAM_PRIORITY_HIGH, &noDevice),
+            M_DRIVER_INVALID_ARGUMENT);
+  EXPECT_EQ(noDevice, nullptr);
+  EXPECT_FALSE(lastError().empty());
+
+  // A caller built against a newer header can pass a priority this library
+  // does not know, which the header treats as unsupported. The enum's fixed
+  // `int` type is what makes such a value valid in C++.
+  static_assert(
+      std::is_same_v<std::underlying_type_t<M_DriverStreamPriority>, int>);
+  M_DriverStream *unknown = reinterpret_cast<M_DriverStream *>(0x1);
+  EXPECT_EQ(
+      M_DriverStreamCreateWithPriority(
+          device.get(), static_cast<M_DriverStreamPriority>(99), &unknown),
+      M_DRIVER_NOT_SUPPORTED);
+  EXPECT_EQ(unknown, nullptr);
+  const std::string message = lastError();
+  EXPECT_NE(message.find("M_DriverStreamCreateWithPriority"), std::string::npos)
+      << message;
+  EXPECT_NE(message.find("99"), std::string::npos) << message;
+}
+
+TEST(DriverCApi, AcceleratorStreamsCreateAtEveryPriority) {
+  if (M_DriverAcceleratorCount() == 0)
+    GTEST_SKIP() << "no accelerator on this host";
+
+  DeviceHandle device;
+  ASSERT_EQ(M_DriverAcceleratorDeviceCreate(0, device.receive()), M_DRIVER_OK)
+      << lastError();
+  StreamHandle high;
+  ASSERT_EQ(M_DriverStreamCreateWithPriority(
+                device.get(), M_DRIVER_STREAM_PRIORITY_HIGH, high.receive()),
+            M_DRIVER_OK)
+      << lastError();
+  StreamHandle low;
+  ASSERT_EQ(M_DriverStreamCreateWithPriority(
+                device.get(), M_DRIVER_STREAM_PRIORITY_LOW, low.receive()),
+            M_DRIVER_OK)
+      << lastError();
+  StreamHandle normal;
+  ASSERT_EQ(M_DriverStreamCreateWithPriority(device.get(),
+                                             M_DRIVER_STREAM_PRIORITY_DEFAULT,
+                                             normal.receive()),
+            M_DRIVER_OK)
+      << lastError();
+  // Each call makes its own native stream whatever priority it applies, so
+  // this covers creation and use at every priority, not that the priority took
+  // effect. PluginTest checks the backends' priority range and creation.
+  void *highNative = nullptr;
+  void *lowNative = nullptr;
+  void *normalNative = nullptr;
+  ASSERT_EQ(M_DriverStreamNativeHandle(high.get(), &highNative), M_DRIVER_OK)
+      << lastError();
+  ASSERT_EQ(M_DriverStreamNativeHandle(low.get(), &lowNative), M_DRIVER_OK)
+      << lastError();
+  ASSERT_EQ(M_DriverStreamNativeHandle(normal.get(), &normalNative),
+            M_DRIVER_OK)
+      << lastError();
+  EXPECT_NE(highNative, nullptr);
+  EXPECT_NE(lowNative, nullptr);
+  EXPECT_NE(highNative, lowNative);
+  EXPECT_NE(highNative, normalNative);
+  EXPECT_NE(lowNative, normalNative);
+  expectRoundTrip(device.get(), high.get());
+  expectRoundTrip(device.get(), low.get());
+  expectRoundTrip(device.get(), normal.get());
 }
 
 TEST(DriverCApi, FreshStreamsAreNotCapturing) {
@@ -1830,6 +1926,51 @@ TEST(DriverCApi, RegisteringCallerMemoryMakesItDeviceAddressable) {
   ASSERT_EQ(M_DriverMappingDestroySync(afterQueued), M_DRIVER_OK)
       << lastError();
   free(other);
+  free(slab);
+}
+
+// Real I/O memory needs a peer device's BAR, so this checks the flag reaches
+// the backend and that a refused I/O registration leaves the range free.
+TEST(DriverCApi, RegisteringWithFlags) {
+  if (M_DriverAcceleratorCount() == 0)
+    GTEST_SKIP() << "memory registration needs an accelerator";
+
+  DeviceHandle device;
+  ASSERT_EQ(M_DriverAcceleratorDeviceCreate(0, device.receive()), M_DRIVER_OK);
+  char api[32] = {};
+  M_DriverDeviceApi(device.get(), api, sizeof(api));
+
+  constexpr size_t kBytes = 1 << 16;
+  void *slab = nullptr;
+  ASSERT_EQ(posix_memalign(&slab, 1 << 16, kBytes), 0);
+
+  M_DriverMapping *mapping = nullptr;
+  EXPECT_EQ(M_DriverMemoryRegisterWithFlags(device.get(), slab, kBytes,
+                                            1u << 31, &mapping),
+            M_DRIVER_INVALID_ARGUMENT);
+  EXPECT_EQ(mapping, nullptr);
+
+  M_DriverStatus io = M_DriverMemoryRegisterWithFlags(
+      device.get(), slab, kBytes, M_DRIVER_MEMORY_REGISTER_IO_MEMORY, &mapping);
+  if (io == M_DRIVER_OK) {
+    // CUDA and Metal refuse ordinary RAM as I/O memory; some HIP drivers
+    // accept it.
+    EXPECT_STREQ(api, "hip");
+    void *address = nullptr;
+    EXPECT_EQ(M_DriverMappingPointer(mapping, &address), M_DRIVER_OK);
+    EXPECT_NE(address, nullptr);
+    ASSERT_EQ(M_DriverMappingDestroySync(mapping), M_DRIVER_OK) << lastError();
+  } else {
+    EXPECT_EQ(io, M_DRIVER_RUNTIME_ERROR) << lastError();
+  }
+
+  mapping = nullptr;
+  ASSERT_EQ(M_DriverMemoryRegisterWithFlags(device.get(), slab, kBytes,
+                                            M_DRIVER_MEMORY_REGISTER_NONE,
+                                            &mapping),
+            M_DRIVER_OK)
+      << lastError();
+  ASSERT_EQ(M_DriverMappingDestroySync(mapping), M_DRIVER_OK) << lastError();
   free(slab);
 }
 

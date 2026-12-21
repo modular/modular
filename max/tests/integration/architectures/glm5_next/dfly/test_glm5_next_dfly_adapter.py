@@ -48,7 +48,7 @@ from max.graph import BufferType, DeviceRef, Dim, Graph, TensorType, ops
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.kv_cache import KVCacheParams
 from max.nn.norm import RMSNorm
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.sequential import ModuleList
 from max.pipelines.architectures.glm5_next import dfly, dfly_spec_adapters
 from max.pipelines.architectures.glm5_next.dfly import (
@@ -70,6 +70,7 @@ from max.pipelines.architectures.glm5_next.layers.decoder import (
 from max.pipelines.architectures.glm5_next.spec_adapters import (
     Glm5NextDFlyTaps,
 )
+from max.pipelines.lib.output_tail import no_norm
 from max.pipelines.lib.registration_dfly import NoOwnKvDraftConfig
 from max.pipelines.speculative import SpeculativeConfig, spec_adapters
 from max.pipelines.speculative.block_driver import (
@@ -96,9 +97,8 @@ def test_the_dfly_entry_pairs_with_the_targets_cache_and_states() -> None:
     speculative = SpeculativeConfig(
         speculative_method="dfly", num_speculative_tokens=_DRAFT_TOKENS
     )
-    assert (
-        arch.draft.target_hidden_states(speculative, None).mode
-        == ReturnHiddenStates.ALL_NORMALIZED
+    assert arch.draft.target_hidden_states(speculative, None).tap == TapSpec(
+        (-1,), final_norm=True, rows=LogitRows.ALL, per_device=True
     )
 
 
@@ -332,7 +332,7 @@ def forward_block_step() -> SimpleNamespace:
                 state,
             )
             assert state.rows is not None
-            calls.out_shape = [int(d) for d in out.shape]
+            calls.selections = out
             calls.rows_shape = [int(d) for d in state.rows.shape]
     return calls
 
@@ -341,17 +341,20 @@ def test_forward_block_gathers_each_selection_at_the_committed_rows(
     forward_block_step: SimpleNamespace,
 ) -> None:
     """forward_block gathers every drafter layer's selection at the one
-    set of committed rows ``source_rows`` names, and stacks them.
+    set of committed rows ``source_rows`` names, one tensor per layer.
 
     Each selection reading its own indices, or the rows built twice,
     would put a request's selection at another request's last
-    committed row.
+    committed row. A stack of the layers would hand the drafter slices
+    that can start off the 32-byte alignment its row math loads at.
     """
     (source,) = forward_block_step.source_rows
     # One gather per target selection, all at the same source rows.
     assert sum(index is source for index in forward_block_step.gathers) >= 3
+    selections = forward_block_step.selections
+    assert isinstance(selections, list)
     # Three layers' selections, one row per request, two entries wide.
-    assert forward_block_step.out_shape == [3, 2, 2]
+    assert [[int(d) for d in t.shape] for t in selections] == [[2, 2]] * 3
 
 
 def test_forward_block_context_rows_hold_no_block_slots(
@@ -479,11 +482,15 @@ def test_head_drafts_each_request_independently() -> None:
             embed_table = ops.constant(
                 np.eye(HID).tolist(), DType.float32, device=_CPU
             )
+
+            def lm_head(h: Tensor) -> Tensor:
+                return h @ ops.transpose(head_weight, 0, 1)
+
             target = SimpleNamespace(
                 mesh=DeviceMesh((CPU(),), (1,), ("tp",)),
                 config=SimpleNamespace(hidden_size=HID, vocab_size=vocab),
-                norm=lambda h: h,
-                lm_head=lambda h: h @ ops.transpose(head_weight, 0, 1),
+                norm=no_norm,
+                lm_head=lm_head,
                 embed_tokens=lambda ids: Tensor.from_graph_value(
                     ops.gather(embed_table, ops.cast(ids, DType.int64), axis=0)
                 ),
@@ -744,16 +751,12 @@ def test_drafter_collapses_with_the_last_ffn_pre() -> None:
             )
             drafter.final_norm = RMSNorm(HID, eps=1e-6)
             drafter.final_norm.weight = Tensor(norm_weight_np)
-            target_selection = F.stack(
+            out = drafter(
+                Tensor.from_graph_value(graph.inputs[0].tensor),
                 [
                     Tensor.from_graph_value(graph.inputs[i].tensor)
                     for i in (10, 11, 12)
                 ],
-                axis=0,
-            )
-            out = drafter(
-                Tensor.from_graph_value(graph.inputs[0].tensor),
-                target_selection,
                 kv,
                 Tensor.from_graph_value(graph.inputs[9].tensor),
                 Tensor.from_graph_value(graph.inputs[2].tensor),

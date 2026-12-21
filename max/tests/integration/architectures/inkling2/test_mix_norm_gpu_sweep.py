@@ -31,6 +31,14 @@ _CASES: list[tuple[int, int, int, DType]] = [
     (4608, 1, 1, DType.bfloat16),
     (4608, 1, 4, DType.float32),
     (100, 5, 4, DType.bfloat16),
+    # 2-3 blocks at >= 256 tokens take the native-staging, two-CTA fast path;
+    # 255 tokens and a hidden past the narrow CTA fall back.
+    (100, 256, 2, DType.bfloat16),
+    (100, 256, 3, DType.float32),
+    (4608, 256, 2, DType.float32),
+    (4608, 256, 3, DType.bfloat16),
+    (4608, 255, 3, DType.bfloat16),
+    (6000, 256, 3, DType.bfloat16),
 ]
 
 _KEYS: tuple[MixNormKey, ...] = (

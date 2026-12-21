@@ -151,6 +151,25 @@ struct Complex(
             raise "index out of bounds"
 
 
+# --- Call syntax: the call operator invokes `__call__()` ---
+
+
+struct Scale:
+    var multiplier: Int
+
+    def __init__(out self, multiplier: Int):
+        self.multiplier = multiplier
+
+    def __call__(self, value: Int) -> Int:
+        return self.multiplier * value
+
+
+def test_call_syntax() raises:
+    var doubler = Scale(2)
+    assert_equal(doubler(21), 42)
+    assert_equal(doubler(21), doubler.__call__(21))
+
+
 def test_complex() raises:
     var c = Complex(3.14, -2.72)
     assert_equal(c.re, 3.14)
@@ -213,4 +232,5 @@ def test_complex() raises:
 
 
 def main() raises:
+    test_call_syntax()
     test_complex()

@@ -20,6 +20,7 @@
 #include "llvm/ADT/ScopeExit.h"
 
 #include <chrono>
+#include <cstdint>
 #include <cstring>
 #include <thread>
 #include <vector>
@@ -30,12 +31,41 @@ TEST_F(DriverPluginTest, OptionalGroups) {
   EXPECT_TRUE(tensor_map_group.present());
   EXPECT_TRUE(current_context_group.present());
   EXPECT_TRUE(host_func_group.present());
+  EXPECT_TRUE(queue_priority_group.present());
   EXPECT_TRUE(completion_flag_group.present());
   EXPECT_TRUE(completion_flag_reset_group.present());
   EXPECT_TRUE(completion_flag_address_group.present());
   EXPECT_TRUE(vmm_group.present());
   EXPECT_TRUE(allocation_range_group.present());
   EXPECT_TRUE(dmabuf_export_group.present());
+  EXPECT_TRUE(host_register_group.present());
+}
+
+TEST_F(DriverPluginDeviceTest, ReportsHostRegisterFlags) {
+  for (M_driver_device_t device : devices) {
+    uint32_t flags = 0;
+    ASSERT_SUCCESS(memory_host_register_flags(device, &flags));
+    EXPECT_EQ(flags, uint32_t{M_DRIVER_HOST_REGISTER_FLAG_IO_MEMORY});
+  }
+}
+
+// Real I/O memory needs a peer device's BAR, so this checks that the flag
+// reaches the driver: CUDA refuses ordinary RAM registered as I/O memory.
+TEST_F(DriverPluginContextTest, HostRegisterIoMemoryRefusesRam) {
+  constexpr size_t kBytes = 1 << 16;
+  std::vector<uint8_t> storage(2 * kBytes);
+  void *page = reinterpret_cast<void *>(
+      (reinterpret_cast<uintptr_t>(storage.data()) + kBytes - 1) &
+      ~uintptr_t{kBytes - 1});
+  for (M_driver_context_t context : contexts) {
+    M_driver_memory_t registered = nullptr;
+    EXPECT_NE(memory_host_register(context, page, kBytes,
+                                   M_DRIVER_HOST_REGISTER_FLAG_IO_MEMORY,
+                                   &registered),
+              M_DRIVER_STATUS_SUCCESS);
+    ASSERT_SUCCESS(memory_host_register(context, page, kBytes, 0, &registered));
+    ASSERT_SUCCESS(memory_host_unregister(context, registered));
+  }
 }
 
 TEST_F(DriverPluginTest, CustomStatusMessage) {
@@ -60,6 +90,16 @@ TEST_F(DriverPluginDeviceTest, HostUnifiedPropertyIsImplemented) {
     ASSERT_SUCCESS(device_property(
         device, M_DRIVER_DEVICE_PROPERTY_HOST_UNIFIED, &unified));
     EXPECT_TRUE(unified == 0 || unified == 1) << "got " << unified;
+  }
+}
+
+TEST_F(DriverPluginDeviceTest, UuidPropertyIsImplemented) {
+  for (M_driver_device_t device : devices) {
+    uint8_t uuid[16] = {};
+    ASSERT_SUCCESS(
+        device_property(device, M_DRIVER_DEVICE_PROPERTY_UUID, uuid));
+    const uint8_t zero[16] = {};
+    EXPECT_NE(std::memcmp(uuid, zero, sizeof(uuid)), 0);
   }
 }
 

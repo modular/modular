@@ -236,7 +236,7 @@ def test_skip_a2a[
     var topk_ids_immut_ptr = (
         device_topk_buf.unsafe_ptr()
         .as_imm()
-        .unsafe_origin_cast[ImmUntrackedOrigin]()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
     )
 
     ep_fused_combine_kernel_api[

@@ -164,7 +164,7 @@ mojo_test(
         "manual",
     ],
     target_compatible_with = ["//:has_gpu"] + select({
-        "//:b200_gpu": [],
+        "//:sm10x_gpu": [],
         "//:mi355_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
@@ -901,7 +901,7 @@ mojo_test(
         "manual",
     ],
     target_compatible_with = ["//:has_gpu"] + select({
-        "//:b200_gpu": [],
+        "//:sm10x_gpu": [],
         "//:mi355_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),

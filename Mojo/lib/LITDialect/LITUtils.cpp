@@ -255,11 +255,11 @@ void OriginPrinter::print(raw_ostream &os, TypedAttr param,
   if (auto originUnion = dyn_cast<OriginUnionAttr>(param)) {
     if (originUnion.getNumOperands() == 0) {
       if (originUnion.getType().isMutableKnown(true))
-        os << "MutUntrackedOrigin";
+        os << "MutUnsafeUntrackedOrigin";
       else if (originUnion.getType().isMutableKnown(false))
-        os << "ImmUntrackedOrigin";
+        os << "ImmUnsafeUntrackedOrigin";
       else {
-        os << "UntrackedOrigin[";
+        os << "UnsafeUntrackedOrigin[";
         printParam(os, originUnion.getType().getIsMutable());
         os << "]";
       }

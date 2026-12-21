@@ -125,9 +125,13 @@ def _ep_wait_copy_kernel[
     warps_per_block: Int,
     aoff_origin: ImmOrigin,
 ](
-    output_tokens: TileTensor[quant_dtype, out_layout, MutUntrackedOrigin],
-    output_scales: TileTensor[scales_dtype, scales_layout, MutUntrackedOrigin],
-    recv_buf: Pointer[UInt8, MutUntrackedOrigin],
+    output_tokens: TileTensor[
+        quant_dtype, out_layout, MutUnsafeUntrackedOrigin
+    ],
+    output_scales: TileTensor[
+        scales_dtype, scales_layout, MutUnsafeUntrackedOrigin
+    ],
+    recv_buf: Pointer[UInt8, MutUnsafeUntrackedOrigin],
     a_offsets: TileTensor[.uint32, aoff_layout, aoff_origin],
     msg_bytes_dev: Int32,
     num_active_dev: Int32,

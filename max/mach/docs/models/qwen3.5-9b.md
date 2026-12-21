@@ -32,7 +32,13 @@ sizing.
   across the layers. See [recurrent state](../recurrent-state.md#state-pools).
 - **Prefix caching.** The conv and state leaves are the whole recurrence, so a
   hit resumes from a rung, as for Qwen3.8; see
-  [rungs](../recurrent-state.md#rungs-checkpoints-as-cached-pages).
+  [rungs](../recurrent-state.md#rungs-checkpoints-as-cached-pages). On SM100
+  with a bf16 pool the forward writes the prompt's rungs itself (the state at
+  16-token chunk ends, the conv window at any token), so a prefill that
+  starts on a page boundary takes no page-boundary cut. Other GPUs do the
+  same without speculation, writing the state at any token. The other cases
+  keep the cut; see the conditions in
+  [in-forward checkpoints](../recurrent-state.md#in-forward-checkpoints).
 
 ## Weights
 

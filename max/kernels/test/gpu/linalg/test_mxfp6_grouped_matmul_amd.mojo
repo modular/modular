@@ -73,12 +73,12 @@ def _mfma_format[fmt: FP6Format]() -> CDNA4F8F6F4MatrixFormat:
 def _mxfp6_matmul_ref[
     fmt: FP6Format
 ](
-    a_ptr: ImmPointer[UInt8, ImmUntrackedOrigin],
-    b_ptr: ImmPointer[UInt8, ImmUntrackedOrigin],
-    a_sf_ptr: ImmPointer[Float8_e8m0fnu, ImmUntrackedOrigin],
-    b_sf_ptr: ImmPointer[Float8_e8m0fnu, ImmUntrackedOrigin],
-    c_ptr: MutPointer[Float32, MutUntrackedOrigin],
-    mag_ptr: MutPointer[Float32, MutUntrackedOrigin],
+    a_ptr: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+    b_ptr: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+    a_sf_ptr: ImmPointer[Float8_e8m0fnu, ImmUnsafeUntrackedOrigin],
+    b_sf_ptr: ImmPointer[Float8_e8m0fnu, ImmUnsafeUntrackedOrigin],
+    c_ptr: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    mag_ptr: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     M_dev: Int32,
     N_dev: Int32,
     K_dev: Int32,

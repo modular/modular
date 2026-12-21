@@ -242,12 +242,10 @@ TEST(WrapHostMemoryTest, RejectsBadRanges) {
   EXPECT_ERR_MSG(ctx->wrapHostMemory(nullptr, hostPageSize()),
                  "pointer is null");
   EXPECT_ERR_MSG(ctx->wrapHostMemory(mapping.data(), 0), "byteSize is zero");
-  EXPECT_ERR(ctx->wrapHostMemory(mapping.data(), hostPageSize(),
-                                 static_cast<HostRegisterFlags>(UINT32_MAX)));
-  if (MODULAR_HAL_DEVICE_CONTEXT || ctx->device().api() == Device::metalAPI)
-    EXPECT_ERR_MSG(ctx->wrapHostMemory(mapping.data(), hostPageSize(),
-                                       HostRegisterFlags::IoMemory),
-                   "not supported");
+  EXPECT_ERR_MSG(
+      ctx->wrapHostMemory(mapping.data(), hostPageSize(),
+                          static_cast<HostRegisterFlags>(UINT32_MAX)),
+      "registration flags");
 
   // Metal aliases whole pages.
   if (ctx->device().api() == Device::metalAPI) {
@@ -256,6 +254,37 @@ TEST(WrapHostMemoryTest, RejectsBadRanges) {
     EXPECT_ERR_MSG(ctx->wrapHostMemory(mapping.data(), hostPageSize() / 2),
                    "multiple of the page size");
   }
+}
+
+// Real I/O memory needs a peer device's BAR, so this checks that `IoMemory`
+// reaches the backend, and that the range stays registrable either way.
+TEST(WrapHostMemoryTest, IoMemoryReachesTheBackend) {
+  ASSIGN_NO_ERR(DeviceContextRef, ctx, DeviceContext::create(Device::gpuAPI));
+  HostMapping mapping(hostPageSize());
+  ASSERT_NE(mapping.data(), nullptr);
+
+  {
+    ErrorOr<DeviceBufferRef> io = ctx->wrapHostMemory(
+        mapping.data(), hostPageSize(), HostRegisterFlags::IoMemory);
+    if (io.isError()) {
+      if (ctx->device().api() == Device::metalAPI)
+        EXPECT_THAT(io.getError(), testing::HasSubstr("not supported"));
+    } else {
+      // CUDA and Metal refuse ordinary RAM as I/O memory; some HIP drivers
+      // accept it.
+      EXPECT_EQ(ctx->device().api(), Device::hipAPI);
+      EXPECT_NE((*io)->ptr(), nullptr);
+    }
+  }
+  // The first sync runs the queued unregister, the second reports its error.
+  EXPECT_NO_ERR(ctx->synchronize());
+  EXPECT_NO_ERR(ctx->synchronize());
+
+  {
+    ASSIGN_NO_ERR(DeviceBufferRef, again,
+                  ctx->wrapHostMemory(mapping.data(), hostPageSize()));
+  }
+  EXPECT_NO_ERR(ctx->synchronize());
 }
 
 TEST(WrapHostMemoryTest, CpuDeviceRefuses) {

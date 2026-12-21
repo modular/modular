@@ -19,7 +19,7 @@ from typing import Any
 
 from max.graph.weights import WeightData, WeightsFormat
 from max.nn import Module
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import TextContext
 from max.pipelines.modeling.config_enums import SupportedEncoding
 from max.pipelines.modeling.types import PipelineTask, PipelineTokenizer
@@ -51,7 +51,9 @@ def _target_hidden_states(
 ) -> TargetHiddenStates:
     """Names no target layers: the verify taps what the drafter reads."""
     del speculative, draft_config
-    return TargetHiddenStates(mode=ReturnHiddenStates.ALL_NORMALIZED)
+    return TargetHiddenStates(
+        tap=TapSpec((-1,), final_norm=True, rows=LogitRows.ALL, per_device=True)
+    )
 
 
 def dfly_draft_arch(

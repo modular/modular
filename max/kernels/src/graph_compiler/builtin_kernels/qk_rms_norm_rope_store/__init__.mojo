@@ -66,7 +66,7 @@ def _in[T: DType, U: DType](t: Some[Input & Tensor]) -> In[U]:
         t.to_tile_tensor[T]()
         .unsafe_ptr()
         .unsafe_mut_cast[False]()
-        .unsafe_origin_cast[ImmUntrackedOrigin]()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         .unsafe_bitcast[Scalar[U]]()
     )
 
@@ -77,7 +77,7 @@ def _out[T: DType](t: Some[Output & Tensor]) -> Out[DType.bfloat16]:
     return (
         t.to_tile_tensor[T]()
         .unsafe_ptr()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         .unsafe_bitcast[BFloat16]()
     )
 
@@ -224,10 +224,10 @@ struct QKRMSNormRopeSplitStore:
                 _in[DType.uint32, DType.uint32](cache_lengths),
                 _in[DType.uint32, DType.uint32](kv_lookup_table),
                 k_cache.blocks.unsafe_ptr().unsafe_origin_cast[
-                    MutUntrackedOrigin
+                    MutUnsafeUntrackedOrigin
                 ](),
                 v_cache.blocks.unsafe_ptr().unsafe_origin_cast[
-                    MutUntrackedOrigin
+                    MutUnsafeUntrackedOrigin
                 ](),
                 Int64(Int(qkv_tt.layout.stride_coord()[0])),
                 Int64(tokens),

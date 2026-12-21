@@ -44,7 +44,7 @@ def static_alloc[
     *,
     alignment: Int = align_of[type](),
     name: StringSpan[ImmStaticOrigin],
-]() -> Pointer[type, MutUntrackedOrigin]:
+]() -> Pointer[type, MutUnsafeUntrackedOrigin]:
     return {
         kgen_pointer = __mlir_op.`pop.global_alloc`[
             name=_get_kgen_string[name](),

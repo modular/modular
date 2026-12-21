@@ -34,6 +34,7 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
 )
 from max.nn.kv_cache.cache_params import FP4_KV_CACHE_QUANTIZATION_GRANULARITY
+from max.nn.outputs import TapSpec
 from max.nn.quant_config import QuantConfig
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
@@ -41,7 +42,9 @@ from max.pipelines.lib.config.model_config import _select_quantization_encoding
 from max.pipelines.lib.data_parallel import check_data_parallel_experts
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
+    LogitRowsConfig,
     ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.pipeline_parallel import (
     PartitionSpec,
@@ -551,7 +554,9 @@ def latent_kv_params(
 
 
 @dataclass(kw_only=True)
-class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
+class Glm5_1Config(
+    LogitRowsConfig, ArchConfigWithKVCache, ExpertParallelDeploymentConfig
+):
     """Configuration for GLM-5.x models.
 
     GLM-5.x runs a DeepSeek-V3.2-style sparse-MLA decoder with standard RoPE
@@ -559,6 +564,7 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
     """
 
     takes_batch_context_lengths: ClassVar[bool] = True
+    tap_layers: ClassVar[TapLayers] = TapLayers.FINAL
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "float8_e4m3fn"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {
@@ -649,6 +655,9 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
 
     The padded tail is masked to ``-inf`` so it cannot be sampled.
     """
+
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the decoder returns, one output each."""
 
     # Lightning indexer parameters for DeepSeek Sparse Attention.
     index_head_dim: int = 128
@@ -1175,13 +1184,12 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
     ) -> Self:
         """Returns the config completed with the checkpoint's quantization.
 
-        The decoder returns only the last token's logits, whatever
-        ``outputs`` asks for; the fused MTP graph sets its own outputs.
+        The decoder's tail returns the declared taps beside the last token's
+        logits.
 
         Raises:
             KeyError: If a ``noaux_tc`` router has no correction bias.
         """
-        del outputs
         quant_config = None
         if self.dtype in (
             DType.float8_e4m3fn,
@@ -1208,6 +1216,8 @@ class Glm5_1Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             self,
             quant_config=quant_config,
             correction_bias_dtype=correction_bias_dtype,
+            logit_row_kind=outputs.logit_row_kind,
+            taps=outputs.taps,
         )
 
     def expert_parallel_config(self, runtime: ModuleRuntime) -> EPConfig:

@@ -1337,10 +1337,6 @@ TypedAttr CallEmitter::emitCallInParamContext(
     return emitter.emitErrorForDynamicValueInParameter(
         callExpr, "cannot call raising function");
   }
-  if (calleeSig.isAsync()) {
-    return emitter.emitErrorForDynamicValueInParameter(
-        callExpr, "cannot call async function");
-  }
 
   // Emitting a call in a parameter context. Generate an apply operator.
   SmallVector<TypedAttr> operands({callee.getIfPValue().get()});
@@ -2022,15 +2018,6 @@ CValue IREmitter::emitCallUnchecked(RValue callee,
         isa<ImplicitOriginRefAttr>(cast<RefType>(declaredArgType).getOrigin());
 
     if (isResultSlot(convention)) {
-      // Async function signatures have results slots even though they are not
-      // actually provided.
-      // TODO: Why are these in the signature, why do they take implicit
-      // origins for these things?
-      if (calleeSig.isAsync()) {
-        implicitOrigins.push_back(OriginUnionAttr::get(getContext()));
-        continue;
-      }
-
       // 'ref' results and typed errors can have origins derived from implicit
       // origins of earlier arguments.  Make sure to remap the implicit origins
       // into place.  This works because both result slots are at the end of the
@@ -2093,43 +2080,22 @@ CValue IREmitter::emitCallUnchecked(RValue callee,
   CValue callResult;
   Operation *callOp = nullptr;
   if (auto target = callee.getIfPValue()) {
-    if (calleeSig.isAsync()) {
-      // If the callee is an async function, emit an async call. Then wrap the
-      // `!co.routine<T>` result in a `Coroutine[T]` object.
-      auto call = AsyncCallOp::create(*builder, loc, target.get(),
-                                      implicitOrigins, callArgs);
-      exclusivityChecker.checkCall(*call);
-      // Emit the implicit conversion to Coroutine[T]. We emit into the call's
-      // destination to avoid an extra copy/move of the Coroutine object.
-      callResult = materializeAsyncCallAsCoroutine(
-          *this, call, callExpr, calleeSig, callOperands.dest);
-      if (!callResult)
-        return {};
-    } else {
-      auto call = CallOp::create(*builder, loc, resultType, target.get(),
-                                 implicitOrigins, callArgs);
-      callOp = call;
-      callResult = SRValue(call.getResult(0));
-      exclusivityChecker.checkCall(*call);
+    auto call = CallOp::create(*builder, loc, resultType, target.get(),
+                               implicitOrigins, callArgs);
+    callOp = call;
+    callResult = SRValue(call.getResult(0));
+    exclusivityChecker.checkCall(*call);
 
-      // Set the LLVM "tail" marker if the call may not access the caller's
-      // stack.  This flag doesn't force a tail call, it says the call is
-      // eligible because it doesn't access the current stack frame.
-      if (!exclusivityChecker.mayAccessCallerStack())
-        call.setTailKind(TailKind::Tail);
+    // Set the LLVM "tail" marker if the call may not access the caller's
+    // stack.  This flag doesn't force a tail call, it says the call is
+    // eligible because it doesn't access the current stack frame.
+    if (!exclusivityChecker.mayAccessCallerStack())
+      call.setTailKind(TailKind::Tail);
 
-      // If there are any callee-specific warnings to emit, do so after
-      // successfully emitting the call.
-      callEmitter.emitDirectCallWarnings(call, callOperands);
-    }
+    // If there are any callee-specific warnings to emit, do so after
+    // successfully emitting the call.
+    callEmitter.emitDirectCallWarnings(call, callOperands);
   } else {
-    // TODO(MOCO-788): We need a `lit.async.call_indirect` to model indirect
-    // async calls.
-    if (calleeSig.isAsync()) {
-      emitError(callExpr->getLoc())
-          << "TODO: indirect calls to async functions not yet supported";
-      return {};
-    }
     // If the callee isn't a PValue, it must be a dynamic callee.
     Value calleeVal = emitSRValue({callee, callExpr}, EC_CallCalleeValue);
     assert(calleeVal && "don't have a callee of expected type");
@@ -2156,7 +2122,7 @@ CValue IREmitter::emitCallUnchecked(RValue callee,
 
   // If there is a memory result slot, the value we filled in is our MRValue
   // result and we've already handled the ExprDest by emitting into it.
-  if (calleeSig.hasMemoryOnlyResult() && !calleeSig.isAsync()) {
+  if (calleeSig.hasMemoryOnlyResult()) {
     callResult = MRValue(callArgs.back());
   }
 

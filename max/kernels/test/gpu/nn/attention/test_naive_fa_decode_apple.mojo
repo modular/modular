@@ -155,7 +155,7 @@ def execute_decode_compare[
         dtype,
         kv_params,
         page_size,
-        scales_origin=MutUntrackedOrigin,
+        scales_origin=MutUnsafeUntrackedOrigin,
     ](
         # `mha_gpu_naive`/`naive_fa_decode_apple` read both the `k` and `v` cache
         # views, which are disjoint kv_idx halves of one `blocks` buffer sharing its

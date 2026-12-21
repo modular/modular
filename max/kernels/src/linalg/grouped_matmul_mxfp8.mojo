@@ -80,17 +80,17 @@ def mxfp8_grouped_prefill_kernel[
     AOffsetsLayout: TensorLayout,
     ExpertIdsLayout: TensorLayout,
 ](
-    c: TileTensor[mut=True, c_type, CLayout, MutUntrackedOrigin],
-    a: TileTensor[mut=False, a_type, ALayout, ImmUntrackedOrigin],
-    b: TileTensor[mut=False, .float8_e4m3fn, BLayout, ImmUntrackedOrigin],
+    c: TileTensor[mut=True, c_type, CLayout, MutUnsafeUntrackedOrigin],
+    a: TileTensor[mut=False, a_type, ALayout, ImmUnsafeUntrackedOrigin],
+    b: TileTensor[mut=False, .float8_e4m3fn, BLayout, ImmUnsafeUntrackedOrigin],
     b_scales: TileTensor[
-        mut=False, .float8_e8m0fnu, BScalesLayout, ImmUntrackedOrigin
+        mut=False, .float8_e8m0fnu, BScalesLayout, ImmUnsafeUntrackedOrigin
     ],
     a_offsets: TileTensor[
-        mut=False, .uint32, AOffsetsLayout, ImmUntrackedOrigin
+        mut=False, .uint32, AOffsetsLayout, ImmUnsafeUntrackedOrigin
     ],
     expert_ids: TileTensor[
-        mut=False, .int32, ExpertIdsLayout, ImmUntrackedOrigin
+        mut=False, .int32, ExpertIdsLayout, ImmUnsafeUntrackedOrigin
     ],
 ):
     """Computes one `tile_n`-wide block of one active expert's rows in row blocks.

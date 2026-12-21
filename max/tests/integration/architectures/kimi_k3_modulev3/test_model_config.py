@@ -27,14 +27,17 @@ from max.driver import CPU, DeviceSpec
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import (
+    CheckpointNone,
+    CheckpointWritten,
     KVCacheParams,
     MHAKVCacheParams,
     MLAKVCacheParams,
     MultiKVCacheParams,
     RecurrentStateParams,
 )
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.quant_config import QuantConfig
+from max.pipelines.architectures.kimi_k3_modulev3 import state_cache
 from max.pipelines.architectures.kimi_k3_modulev3.layers.vision.transformer import (
     KimiK3VisionEncoder,
 )
@@ -47,9 +50,12 @@ from max.pipelines.architectures.kimi_k3_modulev3.model_config import (
 )
 from max.pipelines.architectures.kimi_k3_modulev3.state_cache import (
     CONV_LEAF_ID,
+    KDA_CHECKPOINT_GRANULARITY,
+    KDA_CHECKPOINT_SLOTS,
     RECURRENT_LEAF_ID,
     STATE_CACHE_KEY,
     attn_cache,
+    kda_in_forward_checkpoints,
     kda_state_regions,
 )
 from max.pipelines.lib import (
@@ -177,6 +183,7 @@ def configs() -> tuple[Any, Any, Any]:
         dcp_q_replicate=None,
         prefill_context_parallel=None,
         deterministic=True,
+        pipeline_stage=None,
         huggingface_config=huggingface_config,
         max_length=_MAX_LENGTH,
         model_path="kimi-k3-modulev3-tiny",
@@ -396,6 +403,147 @@ def test_a_tp_degree_the_state_cannot_split_by_is_refused() -> None:
             conv_dtype=DType.bfloat16,
             recurrent_dtype=DType.float32,
             num_devices=3,
+        )
+
+
+def _gfx950_chunk(
+    monkeypatch: pytest.MonkeyPatch, configs: tuple[Any, Any, Any]
+) -> None:
+    """Stands this host in for a gfx950 one whose chunk pipeline takes the
+    fixture's heads under the safe gate and a float32 pool, and gives the
+    fixture that gate."""
+    monkeypatch.setattr(
+        state_cache,
+        "amd_kda_chunk_eligible",
+        lambda head_dim, gate_mode, pool_dtype: (
+            head_dim == _KDA_HEAD_DIM
+            and gate_mode == "safe"
+            and pool_dtype == DType.float32
+        ),
+    )
+    configs[0].text_config.linear_attn_config["gate_lower_bound"] = -5.0
+
+
+def _kv_checkpoints(
+    configs: tuple[Any, Any, Any],
+) -> tuple[dict[str, Any], int]:
+    """Each KDA leaf's checkpoint, and the cache's slots."""
+    huggingface_config, pipeline_config, model_config = configs
+    kv_params = KimiK3Config.construct_kv_params(
+        huggingface_config=huggingface_config,
+        pipeline_config=pipeline_config,
+        devices=[DeviceRef.CPU()],
+        kv_cache_config=model_config.kv_cache,
+        cache_dtype=DType.bfloat16,
+    )
+    assert isinstance(kv_params, MultiKVCacheParams)
+    state = kv_params.children[STATE_CACHE_KEY]
+    assert isinstance(state, RecurrentStateParams)
+    return (
+        {r.leaf_id: r.checkpoint for r in state.regions},
+        state.checkpoint_slots,
+    )
+
+
+def test_the_kda_leaves_checkpoint_in_the_forward_on_gfx950(
+    monkeypatch: pytest.MonkeyPatch, configs: tuple[Any, Any, Any]
+) -> None:
+    """Without speculation, every prompt path writes the KDA checkpoints:
+    the conv at any token, ``kda_decode_checkpoint`` at the chunk."""
+    _gfx950_chunk(monkeypatch, configs)
+    assert _kv_checkpoints(configs) == (
+        {
+            CONV_LEAF_ID: CheckpointWritten(granularity=1),
+            RECURRENT_LEAF_ID: CheckpointWritten(
+                granularity=KDA_CHECKPOINT_GRANULARITY
+            ),
+        },
+        KDA_CHECKPOINT_SLOTS,
+    )
+
+
+def test_a_speculative_cache_keeps_the_cut(
+    monkeypatch: pytest.MonkeyPatch, configs: tuple[Any, Any, Any]
+) -> None:
+    """The verify ops write no checkpoints, so a speculative cache declares
+    none even where the chunk pipeline would write them."""
+    _gfx950_chunk(monkeypatch, configs)
+    configs[1].speculative = SpeculativeConfig(speculative_method="eagle")
+    regions, slots = _kv_checkpoints(configs)
+    assert slots == 0
+    assert all(c == CheckpointNone() for c in regions.values())
+
+
+def test_a_pipeline_stage_keeps_the_cut(
+    monkeypatch: pytest.MonkeyPatch, configs: tuple[Any, Any, Any]
+) -> None:
+    """The engine stamps no in-forward checkpoint across stages, so a stage's
+    cache declares none even where the chunk pipeline would write them."""
+    _gfx950_chunk(monkeypatch, configs)
+    configs[2].pipeline_stage = SimpleNamespace(index=0)
+    regions, slots = _kv_checkpoints(configs)
+    assert slots == 0
+    assert all(c == CheckpointNone() for c in regions.values())
+
+
+def test_no_kda_leaf_checkpoints_off_the_gfx950_chunk_contract(
+    monkeypatch: pytest.MonkeyPatch, configs: tuple[Any, Any, Any]
+) -> None:
+    """Off the contract (here, the unbounded gate) the engine cuts."""
+    _gfx950_chunk(monkeypatch, configs)
+    configs[0].text_config.linear_attn_config["gate_lower_bound"] = None
+    assert _kv_checkpoints(configs) == (
+        {CONV_LEAF_ID: CheckpointNone(), RECURRENT_LEAF_ID: CheckpointNone()},
+        0,
+    )
+
+
+def test_the_in_forward_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every clause of the gate: the chunk contract, the page, no stage, no
+    speculation."""
+    monkeypatch.setattr(
+        state_cache,
+        "amd_kda_chunk_eligible",
+        lambda head_dim, gate_mode, pool_dtype: (
+            head_dim == 128
+            and gate_mode == "safe"
+            and pool_dtype == DType.float32
+        ),
+    )
+    base: dict[str, Any] = dict(
+        head_dim=128,
+        gate_lower_bound=-5.0,
+        recurrent_dtype=DType.float32,
+        page_size=128,
+        staged=False,
+        speculative=False,
+    )
+    assert kda_in_forward_checkpoints(**base)
+    for change in (
+        {"head_dim": 32},
+        {"gate_lower_bound": None},
+        {"recurrent_dtype": DType.bfloat16},
+        {"page_size": 48},
+        {"staged": True},
+        {"speculative": True},
+    ):
+        assert not kda_in_forward_checkpoints(**{**base, **change}), change
+
+
+def test_a_cache_with_a_verify_ring_takes_no_in_forward_checkpoints() -> None:
+    """The ring is a speculative cache's, whose verify writes none."""
+    with pytest.raises(ValueError, match="verify ring declares none"):
+        kda_state_regions(
+            num_kda_layers=len(_KDA_LAYERS),
+            conv_dim=3 * _KDA_NUM_HEADS * _KDA_HEAD_DIM,
+            conv_kernel_size=_KDA_CONV_KERNEL_SIZE,
+            num_heads=_KDA_NUM_HEADS,
+            head_dim=_KDA_HEAD_DIM,
+            conv_dtype=DType.bfloat16,
+            recurrent_dtype=DType.float32,
+            num_devices=1,
+            ring_len=2,
+            in_forward_checkpoints=True,
         )
 
 
@@ -892,13 +1040,12 @@ def test_the_running_stream_tap_may_name_the_last_layer(
     last = model.num_hidden_layers - 1
 
     assert _tap_layers(
-        model, ReturnHiddenStates.SELECTED_LAYERS, (last,), KimiK3TapMode.PREFIX
+        model, (TapSpec((last,), rows=LogitRows.ALL),), KimiK3TapMode.PREFIX
     ) == (last,)
     with pytest.raises(ValueError, match="mixture tap"):
         _tap_layers(
             model,
-            ReturnHiddenStates.SELECTED_LAYERS,
-            (last,),
+            (TapSpec((last,), rows=LogitRows.ALL),),
             KimiK3TapMode.MIXTURE,
         )
 

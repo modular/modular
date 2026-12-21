@@ -271,7 +271,9 @@ def mma_throughput_kernel[
 
     var a_smem = rebind[
         MutPointer[
-            Scalar[a_type], address_space=.shared, UntrackedOrigin[mut=True]
+            Scalar[a_type],
+            address_space=.shared,
+            UnsafeUntrackedOrigin[mut=True],
         ]
     ](
         external_memory[

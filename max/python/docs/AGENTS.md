@@ -16,6 +16,12 @@ Output: `bazel-bin/max/python/docs/python-api-docs_output/`
 `conf.py.in` is a Bazel-processed template (`modular_versioned_expand_template`)
 that becomes `conf.py` at build time.
 
+CLI reference pages render their option lists from Python with `.. click::`. A
+command's published options come from its `pipeline_config_options(command=...)`
+profile in `max/_entrypoints/cli/config.py`. Mark a shared option hidden there
+to keep it out of a command's help and docs. Don't filter options in the
+Sphinx configuration.
+
 ## Markdown output (sphinx-markdown-builder)
 
 Sphinx outputs **Markdown** (not HTML) so the pages can be consumed by

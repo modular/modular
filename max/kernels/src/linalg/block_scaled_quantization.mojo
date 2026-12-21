@@ -1697,7 +1697,7 @@ def grouped_quantize_dynamic_scaled_fp4_async_kernel[
     RowIndicesEngine: TensorEngine = DefaultEngine[element_width=1],
     row_indices_dtype: DType = .uint32,
     row_index_divisor: Int = 1,
-    row_indices_origin: ImmOrigin = ImmUntrackedOrigin,
+    row_indices_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
     num_threads: Int = 128,
     k_tiles_per_block: Int = 1,
 ](
@@ -2046,7 +2046,7 @@ def grouped_quantize_dynamic_scaled_fp4_async[
     RowIndicesEngine: TensorEngine = DefaultEngine[element_width=1],
     row_indices_dtype: DType = .uint32,
     row_index_divisor: Int = 1,
-    row_indices_origin: ImmOrigin = ImmUntrackedOrigin,
+    row_indices_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
 ](
     output_tensor: TileTensor[
         mut=True, output_dtype, address_space=.generic, ..., Engine=OutputEngine
@@ -2895,7 +2895,7 @@ def grouped_quantize_nvfp4_row_amax_kernel[
     row_indices_dtype: DType = .uint32,
     row_index_divisor: Int = 1,
     rows_per_block: Int = _ROW_AMAX_ROWS_PER_BLOCK,
-    row_indices_origin: ImmOrigin = ImmUntrackedOrigin,
+    row_indices_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
 ](
     output_tensor: TileTensor[
         output_dtype, output_layout, MutAnyOrigin, Engine=OutputEngine
@@ -3273,7 +3273,7 @@ def grouped_quantize_nvfp4_row_amax[
     row_indices_dtype: DType = .uint32,
     row_index_divisor: Int = 1,
     rows_per_block: Int = _ROW_AMAX_ROWS_PER_BLOCK,
-    row_indices_origin: ImmOrigin = ImmUntrackedOrigin,
+    row_indices_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
 ](
     output_tensor: TileTensor[
         mut=True, output_dtype, address_space=.generic, ..., Engine=OutputEngine

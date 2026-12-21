@@ -110,19 +110,19 @@ struct QuadrantMmaOp[
     var _a_reg: TileTensor[
         Self.in_type,
         type_of(Self._a_reg_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
     var _b_reg: TileTensor[
         Self.in_type,
         type_of(Self._b_reg_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
     var _c_reg: TileTensor[
         Self.out_type,
         type_of(Self._c_reg_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
 
@@ -256,7 +256,7 @@ struct QuadrantMmaOp[
     ) -> TileTensor[
         Self.out_type,
         type_of(Self._c_reg_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]:
         """Return the accumulator register tile."""
@@ -303,7 +303,10 @@ struct TiledMma[
         a_reg: TileTensor[Self.in_type, a_layout, _, address_space=.local],
         b_reg: TileTensor[Self.in_type, b_layout, _, address_space=.local],
         c_reg: TileTensor[
-            Self.out_type, c_layout, MutUntrackedOrigin, address_space=.local
+            Self.out_type,
+            c_layout,
+            MutUnsafeUntrackedOrigin,
+            address_space=.local,
         ],
     ):
         """Execute group_size MMA operations across the K dimension.
@@ -412,19 +415,19 @@ struct MmaOp[
     var _a_reg: TileTensor[
         Self.in_type,
         type_of(Self._a_reg_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
     var _b_reg: TileTensor[
         Self.in_type,
         type_of(Self._b_reg_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
     var _c_reg: TileTensor[
         Self.out_type,
         type_of(Self._c_reg_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
 

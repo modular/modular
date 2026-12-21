@@ -69,13 +69,13 @@ def _kernel_flush_subnormals[
 
 def _compile[func: _UnaryFn, target: CompilationTarget]():
     _ = _compile_code[
-        _kernel[func, .float32, MutUntrackedOrigin], target=target
+        _kernel[func, .float32, MutUnsafeUntrackedOrigin], target=target
     ]()
     _ = _compile_code[
-        _kernel[func, .float16, MutUntrackedOrigin], target=target
+        _kernel[func, .float16, MutUnsafeUntrackedOrigin], target=target
     ]()
     _ = _compile_code[
-        _kernel[func, .bfloat16, MutUntrackedOrigin], target=target
+        _kernel[func, .bfloat16, MutUnsafeUntrackedOrigin], target=target
     ]()
 
 
@@ -90,13 +90,16 @@ def _compile_all[target: CompilationTarget]():
     _compile[sin, target]()
     _compile[cos, target]()
     _ = _compile_code[
-        _kernel_flush_subnormals[.float32, MutUntrackedOrigin], target=target
+        _kernel_flush_subnormals[.float32, MutUnsafeUntrackedOrigin],
+        target=target,
     ]()
     _ = _compile_code[
-        _kernel_flush_subnormals[.float16, MutUntrackedOrigin], target=target
+        _kernel_flush_subnormals[.float16, MutUnsafeUntrackedOrigin],
+        target=target,
     ]()
     _ = _compile_code[
-        _kernel_flush_subnormals[.bfloat16, MutUntrackedOrigin], target=target
+        _kernel_flush_subnormals[.bfloat16, MutUnsafeUntrackedOrigin],
+        target=target,
     ]()
 
 

@@ -476,7 +476,7 @@ struct KVBuffer[
     comptime MMATileType = TileTensor[
         Self.kv_t.dtype,
         type_of(Self.mma_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
     comptime KVMmaOpType = KVMmaOp[
@@ -530,7 +530,7 @@ struct KVBuffer[
         * Self._IndexedLanes.num_strips if Self.kv_t.rows_indexed else 1
     )
     var _next_srcs: StaticTuple[
-        ImmPointer[Scalar[Self.kv_t.dtype], ImmUntrackedOrigin],
+        ImmPointer[Scalar[Self.kv_t.dtype], ImmUnsafeUntrackedOrigin],
         Self._indexed_num_srcs,
     ]
     var _next_srcs_ready: Bool
@@ -615,7 +615,7 @@ struct KVBuffer[
                             + row
                         ),
                     )
-                ).unsafe_origin_cast[ImmUntrackedOrigin]()
+                ).unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         return srcs
 
     @inline(.always)
@@ -700,7 +700,9 @@ struct KVBuffer[
                     tile_start_row + row_group * Self.warp_tile_rows
                 )
                 var srcs = StaticTuple[
-                    ImmPointer[Scalar[Self.kv_t.dtype], ImmUntrackedOrigin],
+                    ImmPointer[
+                        Scalar[Self.kv_t.dtype], ImmUnsafeUntrackedOrigin
+                    ],
                     num_strips,
                 ]()
                 var valid = StaticTuple[Bool, num_strips]()
@@ -712,7 +714,7 @@ struct KVBuffer[
                     )
                     srcs[strip] = row_ptr.unsafe_offset(
                         Self.head_dim_offset + col
-                    ).unsafe_origin_cast[ImmUntrackedOrigin]()
+                    ).unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
                     valid[strip] = named & (key < end)
 
                 @inline(.always)
@@ -916,7 +918,7 @@ struct KVBuffer[
     ](self) -> TileTensor[
         Self.kv_t.dtype,
         type_of(row_major[Self._rows_per_k_mma, Self.input_frag_size]()),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]:
         comptime reg_slot = bk_tile_idx % Self._reg_num_k_tiles
@@ -929,7 +931,7 @@ struct KVBuffer[
     ](self) -> TileTensor[
         Self.kv_t.dtype,
         type_of(row_major[Self._rows_per_k_mma, Self.input_frag_size]()),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]:
         """Alias for get_mma_tile, kept for decode-call-site symmetry.
@@ -1257,7 +1259,7 @@ struct DecodeStreamingKVBuffer[
     comptime MMATileType = TileTensor[
         Self.kv_t.dtype,
         type_of(Self.mma_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
     comptime KVMmaOpType = KVMmaOp[
@@ -1592,7 +1594,7 @@ struct DecodeStreamingKVBuffer[
     ](self) -> TileTensor[
         Self.kv_t.dtype,
         type_of(row_major[Self.num_mmas, Self.input_frag_size]()),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]:
         """Get register tile for one k_mma group within the single strip.
@@ -1777,7 +1779,7 @@ struct DecodeKVBuffer[
     comptime LoadTile = TileTensor[
         Self.dtype,
         type_of(Self._load_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
     var load_tile: Self.LoadTile
@@ -1789,7 +1791,7 @@ struct DecodeKVBuffer[
     comptime MmaTile = TileTensor[
         Self.dtype,
         type_of(Self._mma_layout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
     var mma_tile: Self.MmaTile

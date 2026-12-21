@@ -53,25 +53,26 @@ def test_prefetch_nvidia_generic() raises:
     assert_true(
         "prefetch.L2 ["
         in _compile_code[
-            do_prefetch[.float16, ImmUntrackedOrigin], target=_SM100A
+            do_prefetch[.float16, ImmUnsafeUntrackedOrigin], target=_SM100A
         ]()
     )
     assert_true(
         "prefetch.L2 ["
         in _compile_code[
-            do_prefetch[.float32, ImmUntrackedOrigin], target=_SM100A
+            do_prefetch[.float32, ImmUnsafeUntrackedOrigin], target=_SM100A
         ]()
     )
     assert_true(
         "prefetch.L2 ["
         in _compile_code[
-            do_prefetch[.int32, ImmUntrackedOrigin], target=_SM100A
+            do_prefetch[.int32, ImmUnsafeUntrackedOrigin], target=_SM100A
         ]()
     )
     assert_true(
         "prefetch.L2 ["
         in _compile_code[
-            do_prefetch[.int64, ImmUntrackedOrigin, offset=42], target=_SM100A
+            do_prefetch[.int64, ImmUnsafeUntrackedOrigin, offset=42],
+            target=_SM100A,
         ]()
     )
 
@@ -80,13 +81,13 @@ def test_prefetch_nvidia_address_spaces() raises:
     assert_true(
         "prefetch.global.L2 ["
         in _compile_code[
-            do_prefetch_global[ImmUntrackedOrigin], target=_SM100A
+            do_prefetch_global[ImmUnsafeUntrackedOrigin], target=_SM100A
         ]()
     )
     assert_true(
         "prefetch.local.L2 ["
         in _compile_code[
-            do_prefetch_stack[.local, MutUntrackedOrigin], target=_SM100A
+            do_prefetch_stack[.local, MutUnsafeUntrackedOrigin], target=_SM100A
         ]()
     )
     # PTX has no `prefetch` for shared or constant memory, so the hint is
@@ -95,13 +96,13 @@ def test_prefetch_nvidia_address_spaces() raises:
     assert_false(
         ".L2 ["
         in _compile_code[
-            do_prefetch_stack[.shared, MutUntrackedOrigin], target=_SM100A
+            do_prefetch_stack[.shared, MutUnsafeUntrackedOrigin], target=_SM100A
         ]()
     )
     assert_false(
         ".L2 ["
         in _compile_code[
-            do_prefetch_constant[ImmUntrackedOrigin], target=_SM100A
+            do_prefetch_constant[ImmUnsafeUntrackedOrigin], target=_SM100A
         ]()
     )
 
