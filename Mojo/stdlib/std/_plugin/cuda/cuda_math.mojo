@@ -14,6 +14,8 @@
 
 from std.collections import OptionalReg
 from std.math.math import (
+    _cos_impl,
+    _sin_impl,
     _UnaryMathOp,
     _UnaryMathPluginHookFnType,
     _llvm_unary_fn,
@@ -133,16 +135,13 @@ def _nvptx_unary_math_fn[
         case .log2:
             return comptime (_lowering[_log2, dtype == DType.float32])
         case .sin:
-            # float64 is claimed only so `_sin` rejects it, rather than
-            # letting the stdlib fall back to `llvm.sin`.
-            return comptime (
-                _lowering[_sin, dtype in (DType.float32, DType.float64)]
-            )
+            comptime if dtype == DType.float32:
+                return comptime (_MathFn(_sin))
+            return comptime (_lowering[_sin_impl, dtype == DType.float64])
         case .cos:
-            # As for `sin`, float64 is claimed only so `_cos` rejects it.
-            return comptime (
-                _lowering[_cos, dtype in (DType.float32, DType.float64)]
-            )
+            comptime if dtype == DType.float32:
+                return comptime (_MathFn(_cos))
+            return comptime (_lowering[_cos_impl, dtype == DType.float64])
         case .exp | .round:
             return None
 
@@ -252,9 +251,6 @@ def _log(x: SIMD) -> type_of(x):
 
 @inline(.always)
 def _sin(x: SIMD) -> type_of(x):
-    comptime assert (
-        x.dtype != DType.float64
-    ), "DType.float64 is not supported for sin on NVIDIA GPU"
     return _call_ptx_intrinsic[
         instruction="sin.approx.ftz.f32", constraints="=f,f"
     ](x)
@@ -262,9 +258,6 @@ def _sin(x: SIMD) -> type_of(x):
 
 @inline(.always)
 def _cos(x: SIMD) -> type_of(x):
-    comptime assert (
-        x.dtype != DType.float64
-    ), "DType.float64 is not supported for cos on NVIDIA GPU"
     return _call_ptx_intrinsic[
         instruction="cos.approx.ftz.f32", constraints="=f,f"
     ](x)
