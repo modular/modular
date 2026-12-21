@@ -333,8 +333,7 @@ struct TraitFusedLoadHostClosureNegative:
         # `Loadable & ImplicitlyCopyable` so the closure captures the host
         # proxy itself -- the case this negative is meant to reject.
         comptime assert conforms_to(
-            type_of(x),
-            Loadable & Deinitable & ImplicitlyCopyable & RegisterPassable,
+            type_of(x), Loadable & ImplicitlyCopyable & TrivialRegisterPassable
         )
 
         # Not the failing line, despite appearances, and neither is the call
@@ -1454,8 +1453,7 @@ struct AddFuseLHS:
         ctx: DeviceContext,
     ) raises:
         comptime assert conforms_to(
-            type_of(x),
-            Loadable & Deinitable & ImplicitlyCopyable & RegisterPassable,
+            type_of(x), Loadable & TrivialRegisterPassable
         )
         comptime assert conforms_to(type_of(y), TileTensorable)
         comptime dtype = type_of(z).dtype
@@ -1489,11 +1487,7 @@ struct AddComputeFusion:
 
         comptime if has_compute_lambda:
             comptime assert conforms_to(
-                type_of(z),
-                TileTensorable
-                & Deinitable
-                & ImplicitlyCopyable
-                & RegisterPassable,
+                type_of(z), TileTensorable & TrivialRegisterPassable
             )
             var zt = z.to_tile_tensor()
 
@@ -1514,8 +1508,7 @@ struct AddComputeFusion:
             elementwise[1](func, z.shape(), ctx)
         else:
             comptime assert conforms_to(
-                type_of(z),
-                Storable & Deinitable & ImplicitlyCopyable & RegisterPassable,
+                type_of(z), Storable & TrivialRegisterPassable
             )
 
             @inline(.always)
@@ -1687,8 +1680,7 @@ struct ElementwisePrintShape:
         ctx: DeviceContext,
     ) raises:
         comptime assert conforms_to(
-            type_of(x),
-            Loadable & Deinitable & ImplicitlyCopyable & RegisterPassable,
+            type_of(x), Loadable & TrivialRegisterPassable
         )
         comptime dtype = type_of(z).dtype
 
@@ -2111,8 +2103,7 @@ struct InplaceNoOutFunc:
         ctx: DeviceContext,
     ) raises:
         comptime assert conforms_to(
-            type_of(input),
-            Loadable & Deinitable & ImplicitlyCopyable & RegisterPassable,
+            type_of(input), Loadable & TrivialRegisterPassable
         )
         comptime dtype = type_of(output).dtype
         var out_tile = output.to_tile_tensor()

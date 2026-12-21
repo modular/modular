@@ -89,7 +89,7 @@ trait Fused:
     pass
 
 
-trait UnsafeFusedView(Deinitable, Fused, ImplicitlyCopyable, RegisterPassable):
+trait UnsafeFusedView(Fused, TrivialRegisterPassable):
     """Flags a fused trait argument whose host and device views share a
     byte-identical layout.
 
@@ -115,7 +115,7 @@ trait UnsafeFusedView(Deinitable, Fused, ImplicitlyCopyable, RegisterPassable):
     and the free function routes through it.
     """
 
-    comptime FusedViewType: Deinitable & ImplicitlyCopyable & RegisterPassable
+    comptime FusedViewType: TrivialRegisterPassable
 
 
 @inline(.always)

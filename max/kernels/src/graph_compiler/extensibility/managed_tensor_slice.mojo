@@ -244,9 +244,7 @@ def _get_unknown_tensor_spec[
 # ===----------------------------------------------------------------------=== #
 
 
-trait InputFusion(
-    Deinitable, DevicePassable, ImplicitlyCopyable, RegisterPassable
-):
+trait InputFusion(DevicePassable, TrivialRegisterPassable):
     """Trait for input fusion structs that provide custom load behavior.
 
     Conformers are `DevicePassable` so a GPU kernel callback can capture the
@@ -274,7 +272,7 @@ trait InputFusion(
         ...
 
 
-trait OutputFusion(Deinitable, ImplicitlyCopyable, RegisterPassable):
+trait OutputFusion(TrivialRegisterPassable):
     """Trait for output fusion structs that provide custom store behavior."""
 
     def store[
@@ -286,7 +284,7 @@ trait OutputFusion(Deinitable, ImplicitlyCopyable, RegisterPassable):
         ...
 
 
-trait ComputeOutputFusion(Deinitable, ImplicitlyCopyable, RegisterPassable):
+trait ComputeOutputFusion(TrivialRegisterPassable):
     """Trait for compute-output fusion structs that transform values before
     storing."""
 
@@ -301,7 +299,7 @@ trait ComputeOutputFusion(Deinitable, ImplicitlyCopyable, RegisterPassable):
         ...
 
 
-trait ElementwiseFusion(Deinitable, ImplicitlyCopyable, RegisterPassable):
+trait ElementwiseFusion(TrivialRegisterPassable):
     """Trait for pure elementwise fusion structs emitted by the graph
     compiler."""
 
@@ -363,7 +361,7 @@ struct _NoComputeFusion(ComputeOutputFusion):
         ), "compute() not implemented for this ComputeOutputFusion"
 
 
-trait ComputeOutputFusionTile(Deinitable, ImplicitlyCopyable, RegisterPassable):
+trait ComputeOutputFusionTile(TrivialRegisterPassable):
     """Trait for tile-based compute-output fusion structs that transform a
     TileTensor before storing."""
 
@@ -381,7 +379,7 @@ trait ComputeOutputFusionTile(Deinitable, ImplicitlyCopyable, RegisterPassable):
         ...
 
 
-trait OutputFusionTile(Deinitable, ImplicitlyCopyable, RegisterPassable):
+trait OutputFusionTile(TrivialRegisterPassable):
     """Trait for tile-based output fusion structs that provide custom store
     behavior for a `TileTensor`.
 
@@ -1282,7 +1280,7 @@ struct ManagedTensorSlice[
         OutFusion,
         ComputeFusion,
     ],
-](DevicePassable, ImplicitlyCopyable, RegisterPassable, Writable):
+](DevicePassable, TrivialRegisterPassable, Writable):
     """A view of a tensor that does not own the underlying allocated pointer.
     When the object lifetime ends it does not free the underlying pointer.
     Conversely, if a `ManagedTensorSlice` is created, it will not extend the
@@ -2337,7 +2335,7 @@ struct VariadicTensors[
     io_spec: IOSpec[mut, input],
     *,
     static_specs: StaticTensorSpecList[dtype=dtype, rank=rank, ...],
-](ImplicitlyCopyable, RegisterPassable, Sized):
+](Sized, TrivialRegisterPassable):
     """A tuple-like container of tensors representing variadic arguments from
     the graph compiler."""
 
@@ -2406,10 +2404,8 @@ struct VariadicTensors[
 
 
 @__transparent_wrapper
-struct _FusionPack[*Ts: Deinitable & ImplicitlyCopyable & RegisterPassable](
-    ImplicitlyCopyable, RegisterPassable
-):
-    """Register-passable heterogeneous pack for fusion structs.
+struct _FusionPack[*Ts: TrivialRegisterPassable](TrivialRegisterPassable):
+    """TrivialRegisterPassable heterogeneous pack for fusion structs.
 
     Unlike Tuple, this uses a value-based `!kgen.struct` (not reference-based),
     making it safe to pass across the host-device boundary via GPU closures.
@@ -2438,7 +2434,7 @@ struct _FusedInputVariadicTensors[
     //,
     *FusionTypes: InputFusion,
     static_specs: StaticTensorSpecList[dtype=dtype, rank=rank, ...],
-](ImplicitlyCopyable, RegisterPassable, Sized):
+](Sized, TrivialRegisterPassable):
     """Variadic input tensors with per-element heterogeneous fusion.
 
     Tensor data (ptr, shape, strides) is stored in a homogeneous StaticTuple.
@@ -2527,7 +2523,7 @@ struct _FusedOutputVariadicTensors[
     //,
     *FusionTypes: OutputFusion,
     static_specs: StaticTensorSpecList[dtype=dtype, rank=rank, ...],
-](ImplicitlyCopyable, RegisterPassable, Sized):
+](Sized, TrivialRegisterPassable):
     """Variadic output tensors with per-element heterogeneous fusion.
 
     Tensor data is stored in a homogeneous StaticTuple. Per-element fusion
@@ -2725,9 +2721,9 @@ def foreach[
     through `Storable.store`, which runs the fused consumer epilogue.
 
     Constraints:
-        `Z` conforms to `TileTensorable`, or to `Storable`, `Deinitable`,
-        `ImplicitlyCopyable` and `RegisterPassable`. A fused output runs only
-        on the CPU, because its host proxy cannot store a device.
+        `Z` conforms to `TileTensorable`, or to `Storable` and
+        `TrivialRegisterPassable`. A fused output runs only on the CPU, because
+        its host proxy cannot store on a device.
 
     Parameters:
         Z: The type of the output tensor argument.
@@ -2760,9 +2756,7 @@ def foreach[
             "foreach: a fused output that is not TileTensorable runs only on"
             " the CPU"
         )
-        comptime assert conforms_to(
-            Z, Storable & Deinitable & ImplicitlyCopyable & RegisterPassable
-        )
+        comptime assert conforms_to(Z, Storable & TrivialRegisterPassable)
 
         def fused_wrapper[
             width: Int, alignment: Int = 1

@@ -12,6 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 
 """Checks the shared-KV pipelined decoding kernel against host attention."""
+
+from std.collections import OptionalReg
 from std.math import exp
 from std.sys import size_of
 from std.testing import assert_almost_equal, assert_equal
@@ -58,7 +60,7 @@ def _decode_pipelined_kernel[
         Float32(0.125),
         keys,
         1,
-        Optional[ImmutTileTensor1D[dtype]](),
+        OptionalReg[ImmutTileTensor1D[dtype]](),
         NullMask(),
         0,
     )

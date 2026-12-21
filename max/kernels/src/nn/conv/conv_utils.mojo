@@ -173,7 +173,7 @@ compute epilogue."""
 # ===----------------------------------------------------------------------=== #
 
 
-struct ConvShape[rank: Int](ImplicitlyCopyable, RegisterPassable):
+struct ConvShape[rank: Int](TrivialRegisterPassable):
     """A shape struct describing the convolution dimensions.
 
     Parameters:

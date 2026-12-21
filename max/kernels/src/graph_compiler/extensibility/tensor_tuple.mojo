@@ -27,9 +27,7 @@ comptime _DeviceTypeOf[T: AnyType]: AnyType = downcast[
 """The device representation of a tuple element: its `device_type` when it is
 `DevicePassable`, otherwise the element type itself."""
 
-comptime _FusedViewOf[
-    T: AnyType
-]: Deinitable & ImplicitlyCopyable & RegisterPassable = downcast[
+comptime _FusedViewOf[T: AnyType]: TrivialRegisterPassable = downcast[
     T, UnsafeFusedView
 ].FusedViewType
 """The access-enabled view of a fused tuple element, `unsafe_fused_view`'s

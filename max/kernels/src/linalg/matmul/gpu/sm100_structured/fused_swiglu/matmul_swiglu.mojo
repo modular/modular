@@ -31,6 +31,7 @@ from layout import (
     TensorLayout,
     TileTensor,
 )
+from std.collections import OptionalReg
 from structured_kernels.tile_types import create_tma_tile
 from structured_kernels.kernel_common import _to_batched_3d
 
@@ -56,7 +57,7 @@ def _blackwell_matmul_swiglu[
     a_device: TileTensor,
     b_device: TileTensor,
     ctx: DeviceContext,
-    bias_tensor: Optional[
+    bias_tensor: OptionalReg[
         TileTensor[
             config.c_type,
             BiasLayoutType,
@@ -173,10 +174,10 @@ def _blackwell_matmul_swiglu[
     ](c_out.unsafe_ptr())
     var c_gmem_stride = UInt32(Int(c_out.dim[1]()))
 
-    var bias_1d_tile: Optional[KernelType.Bias1DTile]
+    var bias_1d_tile: OptionalReg[KernelType.Bias1DTile]
     comptime if config.use_bias:
         bias_1d_tile = KernelType.Bias1DTile(
-            bias_tensor.unsafe_value()._unsafe_storage_cast[
+            bias_tensor.value()._unsafe_storage_cast[
                 to_origin=ImmUnsafeUntrackedOrigin
             ](),
             KernelType.Bias1DTileLayout,

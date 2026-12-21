@@ -1388,7 +1388,7 @@ emitMapFusionFunctor(EmitMojoState &state, Region &region,
     auto declarations = state.file.enterDeclarations();
     state.file.declarations().structDecl(
         structNameVal, structParams,
-        {lane.traitName, "ImplicitlyCopyable", "RegisterPassable"},
+        {lane.traitName, "TrivialRegisterPassable"},
         [&](const MojoBuilder::StructBody &sb) {
           for (unsigned j = 0; j < numCaptures; ++j) {
             FusedCaptureInfo &capture = captureInfos[j];

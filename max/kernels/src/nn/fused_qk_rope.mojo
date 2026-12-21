@@ -11,6 +11,8 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 """Provides fused query/key rotary position embedding (RoPE) kernels with integrated KV-cache writes."""
+
+from std.collections import OptionalReg
 from std.math import gcd
 from std.sys.info import align_of, simd_width_of
 
@@ -319,7 +321,7 @@ def fused_qk_rope_ragged[
     input_row_offsets: TileTensor[.uint32, ...],
     kv_collection: collection_t,
     freqs_cis: TileTensor[freq_dtype, ...],
-    position_ids: Optional[
+    position_ids: OptionalReg[
         TileTensor[
             .uint32,
             PositionIdsLayoutType,

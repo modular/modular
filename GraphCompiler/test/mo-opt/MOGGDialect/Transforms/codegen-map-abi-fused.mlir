@@ -116,7 +116,7 @@ mo.graph @real_kernel_fused_dynamic(%a: !mo.tensor<[batch, 2], f32>, %b: !mo.ten
 // `__call__` takes a `Coord` index, and `value` gets rebound to the literal
 // dtype (not the method's own still-symbolic `dtype` param) so the store
 // type-checks against a concrete type. NO `@__parameter`.
-// CHECK:      struct OutputStoreFunctor{{[0-9_]*}}[[[SPEC:[a-zA-Z0-9_]+]]: {{.*}}StaticTensorSpec[DType.float32, _, ...]](OutputStoreFusion, ImplicitlyCopyable, RegisterPassable):
+// CHECK:      struct OutputStoreFunctor{{[0-9_]*}}[[[SPEC:[a-zA-Z0-9_]+]]: {{.*}}StaticTensorSpec[DType.float32, _, ...]](OutputStoreFusion, TrivialRegisterPassable):
 // CHECK-NEXT:     var [[TILEF:[a-zA-Z0-9_]+]]: layout.TileTensor[DType.float32, {{.*}}Layout[shape_types = Self.[[SPEC]].static_layout._shape_types, {{.*}}], MutUnsafeUntrackedOrigin]
 // CHECK:          @inline(.always)
 // CHECK-NEXT:     def __call__[dtype : DType, rank : Int, simd_width : Int, element_alignment : Int = 1](self, idx: layout.Coord, value: SIMD[dtype, simd_width]):
@@ -135,8 +135,8 @@ mo.graph @real_kernel_fused_dynamic(%a: !mo.tensor<[batch, 2], f32>, %b: !mo.ten
 // The generic check above already consumed the first functor, so walk past the
 // four single-capture ones that follow it by count and anchor on the last,
 // which is the only two-spec-param store functor.
-// CHECK-COUNT-4: struct OutputStoreFunctor{{[0-9_]*}}[{{[a-zA-Z0-9_]+}}: {{.*}}StaticTensorSpec[DType.float32, _, ...]](OutputStoreFusion, ImplicitlyCopyable, RegisterPassable):
-// CHECK:      struct OutputStoreFunctor{{[0-9_]*}}[[[SPEC0:[a-zA-Z0-9_]+]]: {{.*}}StaticTensorSpec[DType.float32, _, ...], [[SPEC1:[a-zA-Z0-9_]+]]: {{.*}}StaticTensorSpec[DType.float32, _, ...]](OutputStoreFusion, ImplicitlyCopyable, RegisterPassable):
+// CHECK-COUNT-4: struct OutputStoreFunctor{{[0-9_]*}}[{{[a-zA-Z0-9_]+}}: {{.*}}StaticTensorSpec[DType.float32, _, ...]](OutputStoreFusion, TrivialRegisterPassable):
+// CHECK:      struct OutputStoreFunctor{{[0-9_]*}}[[[SPEC0:[a-zA-Z0-9_]+]]: {{.*}}StaticTensorSpec[DType.float32, _, ...], [[SPEC1:[a-zA-Z0-9_]+]]: {{.*}}StaticTensorSpec[DType.float32, _, ...]](OutputStoreFusion, TrivialRegisterPassable):
 // CHECK-NEXT:     var [[TILEF0:[a-zA-Z0-9_]+]]: layout.TileTensor[DType.float32, {{.*}}Layout[shape_types = Self.[[SPEC0]].static_layout._shape_types, {{.*}}], MutUnsafeUntrackedOrigin]
 // CHECK-NEXT:     var [[TILEF1:[a-zA-Z0-9_]+]]: layout.TileTensor[DType.float32, {{.*}}Layout[shape_types = Self.[[SPEC1]].static_layout._shape_types, {{.*}}], MutUnsafeUntrackedOrigin]
 // CHECK:          def __call__[dtype : DType, rank : Int, simd_width : Int, element_alignment : Int = 1](self, idx: layout.Coord, value: SIMD[dtype, simd_width]):
@@ -152,7 +152,7 @@ mo.graph @real_kernel_fused_dynamic(%a: !mo.tensor<[batch, 2], f32>, %b: !mo.ten
 // emitted before any struct definitions, so these three land in different
 // sections; match them order-independently.
 // COMPUTE-DAG: _MoggLegacyComputeTensor[
-// COMPUTE-DAG: struct LegacyComputeFunctor{{[0-9_]*}}[{{.*}}](LegacyComputeFusion, ImplicitlyCopyable, RegisterPassable):
+// COMPUTE-DAG: struct LegacyComputeFunctor{{[0-9_]*}}[{{.*}}](LegacyComputeFusion, TrivialRegisterPassable):
 // COMPUTE-DAG: def __call__[{{.*}}](self, idx: {{.*}}, value: SIMD[dtype, simd_width]) -> SIMD[dtype, simd_width]:
 
 mo.graph @compute_lambda(%a: !mo.tensor<[2, 2], f32>, %b: !mo.tensor<[2, 2], f32>, %bias: !mo.tensor<[2, 2], f32>) -> !mo.tensor<[2, 2], f32> {

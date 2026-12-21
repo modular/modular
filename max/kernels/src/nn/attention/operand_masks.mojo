@@ -89,12 +89,8 @@ def aligned_load[
 
 @fieldwise_init
 struct AdditiveMask[
-    Bias: Loadable
-    & Tensor
-    & Deinitable
-    & ImplicitlyCopyable
-    & RegisterPassable = NoView,
-](ImplicitlyCopyable, MHAMask, RegisterPassable):
+    Bias: Loadable & Tensor & TrivialRegisterPassable = NoView,
+](MHAMask, TrivialRegisterPassable):
     """Adds `bias[b, q - p, k]` (rank 3) or `bias[b, h, q - p, k]` (rank 4) to
     the score, where `p` is the bias's key length minus its query length.
     Positions outside the bias are masked.
@@ -267,12 +263,9 @@ struct AdditiveMask[
 
 @fieldwise_init
 struct SegmentMask[
-    Ids: Loadable & Deinitable & ImplicitlyCopyable & RegisterPassable = NoView,
-    Offsets: Loadable
-    & Deinitable
-    & ImplicitlyCopyable
-    & RegisterPassable = NoView,
-](ImplicitlyCopyable, MHAMask, RegisterPassable):
+    Ids: Loadable & TrivialRegisterPassable = NoView,
+    Offsets: Loadable & TrivialRegisterPassable = NoView,
+](MHAMask, TrivialRegisterPassable):
     """Segment mask over ragged sequences: a query sees a key iff either
     token's segment id is -1 or the two ids are equal.
 
@@ -508,9 +501,9 @@ struct SegmentMask[
 
 
 @fieldwise_init
-struct SeqOffsetView[
-    T: Loadable & Tensor & Deinitable & ImplicitlyCopyable & RegisterPassable
-](ImplicitlyCopyable, Loadable, RegisterPassable, Tensor):
+struct SeqOffsetView[T: Loadable & Tensor & TrivialRegisterPassable](
+    Loadable, Tensor, TrivialRegisterPassable
+):
     """A rank-1 operand read at `base` + the index, so a batch view that starts
     at row `base` reads its rows of a whole-batch operand."""
 
@@ -538,25 +531,11 @@ struct SeqOffsetView[
 @fieldwise_init
 struct RelativeLogitsMask[
     window_size: Int = 0,
-    Bias: Loadable
-    & Tensor
-    & Deinitable
-    & ImplicitlyCopyable
-    & RegisterPassable = NoView,
-    CacheLengths: Loadable
-    & Deinitable
-    & ImplicitlyCopyable
-    & RegisterPassable = NoView,
-    RowOffsets: Loadable
-    & Deinitable
-    & ImplicitlyCopyable
-    & RegisterPassable = NoView,
-    Sink: Loadable
-    & Tensor
-    & Deinitable
-    & ImplicitlyCopyable
-    & RegisterPassable = NoView,
-](ImplicitlyCopyable, MHAMask, RegisterPassable):
+    Bias: Loadable & Tensor & TrivialRegisterPassable = NoView,
+    CacheLengths: Loadable & TrivialRegisterPassable = NoView,
+    RowOffsets: Loadable & TrivialRegisterPassable = NoView,
+    Sink: Loadable & Tensor & TrivialRegisterPassable = NoView,
+](MHAMask, TrivialRegisterPassable):
     """Causal (or sliding-window causal when `window_size > 0`) visibility,
     plus an additive bias by relative distance.
 

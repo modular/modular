@@ -1484,7 +1484,7 @@ struct BF16TokenFormat[
     _hid_dim: Int,
     _top_k: Int,
     _alignment: Int = 0,
-](ImplicitlyCopyable, RegisterPassable, TokenFormat):
+](TokenFormat, TrivialRegisterPassable):
     """Token format that transmits the full hidden state in BFloat16.
 
     Packs `hid_dim` BF16 elements directly into the wire buffer without
@@ -1652,7 +1652,7 @@ struct BlockwiseFP8TokenFormat[
     _hid_dim: Int,
     _top_k: Int,
     _alignment: Int = 0,
-](ImplicitlyCopyable, RegisterPassable, TokenFormat):
+](TokenFormat, TrivialRegisterPassable):
     """Token format that quantizes the hidden state to FP8 with block-wise scales.
 
     Each token is packed as FP8 quantized values followed by per-group scale
@@ -3207,7 +3207,7 @@ struct MXTokenFormat[
     _alignment: Int = 0,
     *,
     mx_format: MXFormat = MXFormat.from_dtype[quant_dtype](),
-](ImplicitlyCopyable, RegisterPassable, TokenFormat):
+](TokenFormat, TrivialRegisterPassable):
     """Token format for MX (microscaling) FP4 quantization.
 
     Packs each token as FP4 values with block-wise MX scale factors (one

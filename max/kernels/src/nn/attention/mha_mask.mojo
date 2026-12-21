@@ -29,6 +29,7 @@ from layout import (
     TensorLayout,
     row_major,
 )
+from std.collections import OptionalReg
 from std.builtin._enum import EnumLike
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.builtin.rebind import downcast
@@ -246,9 +247,7 @@ struct MaskStrategy(Equatable, TrivialRegisterPassable):
 # ===-----------------------------------------------------------------------===#
 
 
-trait MHAMask(
-    Copyable, Deinitable, DevicePassable, ImplicitlyCopyable, RegisterPassable
-):
+trait MHAMask(Copyable, DevicePassable, TrivialRegisterPassable):
     """The MHAMask trait describes masks for MHA kernels, such as the causal mask.
     """
 
@@ -640,7 +639,7 @@ trait MHAMask(
 
 comptime LoadView[T: LoadAccess] = downcast[
     downcast[T, UnsafeFusedView].FusedViewType,
-    Loadable & Tensor & Deinitable & ImplicitlyCopyable & RegisterPassable,
+    Loadable & Tensor & TrivialRegisterPassable,
 ]
 """The device view a mask stores for a graph operand of type `T`."""
 
@@ -2097,7 +2096,7 @@ struct SlidingWindowBandMask[window_size: Int](
 
 
 struct CausalPaddingMask[LayoutType: TensorLayout, origin_: ImmOrigin](
-    ImplicitlyCopyable, MHAMask, RegisterPassable
+    MHAMask, TrivialRegisterPassable
 ):
     """Causal mask combined with padding: a position (seq_id, head, q, k) is
     visible only when q >= k (causal) AND k < valid_lengths[seq_id] (padding).
@@ -2290,7 +2289,7 @@ struct CausalPaddingMask[LayoutType: TensorLayout, origin_: ImmOrigin](
 
 
 struct PaddingMask[LayoutType: TensorLayout, origin_: ImmOrigin](
-    ImplicitlyCopyable, MHAMask, RegisterPassable
+    MHAMask, TrivialRegisterPassable
 ):
     """Padding-only mask: a position (seq_id, head, q, k) is visible iff
     `k < valid_lengths[seq_id]`. No causal (q >= k) restriction is applied.
@@ -2448,7 +2447,7 @@ struct PaddingMask[LayoutType: TensorLayout, origin_: ImmOrigin](
 
 
 struct SparseRowsDecodeMask[base_t: MHAOperand, //, row_width: Int](
-    ImplicitlyCopyable, MHAMask, RegisterPassable
+    MHAMask, TrivialRegisterPassable
 ):
     """Padding mask for in-place sparse decode, plus a key-count bound.
 
@@ -2705,7 +2704,7 @@ def naively_get_first_nonempty_mask_col[
 
 struct MaterializedMask[
     dtype_: DType, layout_: TensorLayout, origin_: ImmOrigin
-](ImplicitlyCopyable, MHAMask, RegisterPassable):
+](MHAMask, TrivialRegisterPassable):
     """Mask that's backed by a materialized tensor.
 
     Parameters:
@@ -2723,7 +2722,7 @@ struct MaterializedMask[
     var mask_tensor: ImmTileTensor[Self.dtype_, Self.layout_, Self.origin_]
 
     @__allow_legacy_any_origin_fields
-    var start_pos: Optional[
+    var start_pos: OptionalReg[
         ImmTileTensor[.uint32, RowMajorLayout[Int64], ImmAnyOrigin]
     ]
     var is_multiple_of_2: Bool
@@ -2744,7 +2743,7 @@ struct MaterializedMask[
     def __init__(
         out self,
         mask_tensor: ImmTileTensor[Self.dtype_, Self.layout_, Self.origin_],
-        start_pos: Optional[
+        start_pos: OptionalReg[
             ImmTileTensor[.uint32, RowMajorLayout[Int64], ImmAnyOrigin]
         ] = None,
     ):

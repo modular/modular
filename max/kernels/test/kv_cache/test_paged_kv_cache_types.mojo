@@ -31,6 +31,7 @@ from std.testing import assert_true
 
 from std.utils.coord import dyn_coord
 from std.utils.index import IndexList
+from std.collections import OptionalReg
 
 comptime kv_params = KVCacheStaticParams(num_heads=16, head_size=16)
 comptime _rows_view_kv_params = KVCacheStaticParams(num_heads=1, head_size=4)
@@ -189,7 +190,7 @@ def do_test[
         scale_dtype_=scale_dtype,
     ]
 
-    var scales: Optional[Collection.scales_tt_type] = None
+    var scales: OptionalReg[Collection.scales_tt_type] = None
 
     comptime if scale_dtype == DType.float8_e4m3fn:
         # Use the same shape as the blocks.
@@ -475,7 +476,7 @@ def test_scales_resolve_through_their_own_lookup_table() raises:
 
     # Scales resolve through block 2 -- distinct from what lookup_table
     # points at, and only reachable through scales_lookup_table.
-    var scales_lookup_table_opt: Optional[
+    var scales_lookup_table_opt: OptionalReg[
         Collection.CacheType.lookup_table_tt_type
     ] = (
         TileTensor(Span(tables)[batch_size:], row_major(batch_size))
@@ -492,7 +493,7 @@ def test_scales_resolve_through_their_own_lookup_table() raises:
     # Block 2 -- where scales_lookup_table points -- holds the real value.
     scales[2, 0, 0, 0, 0, 0] = Scalar[Collection.scale_dtype](222.0)
 
-    var scales_opt: Optional[Collection.scales_tt_type] = scales
+    var scales_opt: OptionalReg[Collection.scales_tt_type] = scales
 
     var collection = Collection(
         blocks,
@@ -615,7 +616,7 @@ def _build_rows_view_collection[
         ),
     ).as_imm()
 
-    var scales_lookup_table_opt: Optional[
+    var scales_lookup_table_opt: OptionalReg[
         Collection.CacheType.lookup_table_tt_type
     ] = None
     comptime if distinct_scale_lut:
@@ -634,7 +635,7 @@ def _build_rows_view_collection[
                 scale_id_base + row * scale_lut_cols + col, 0, 0, 0, 0, 0
             ] = Scalar[Collection.scale_dtype](2000 + row * 10 + col)
 
-    var scales_opt: Optional[Collection.scales_tt_type] = scales
+    var scales_opt: OptionalReg[Collection.scales_tt_type] = scales
 
     return Collection(
         blocks,

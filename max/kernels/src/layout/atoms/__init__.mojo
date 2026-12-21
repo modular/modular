@@ -227,7 +227,7 @@ def index_layout(
     }
 
 
-struct OperandMap(Equatable, ImplicitlyCopyable, RegisterPassable, Writable):
+struct OperandMap(Equatable, TrivialRegisterPassable, Writable):
     """The part of an instruction's index map the hardware fixes for one
     operand.
 

@@ -889,7 +889,7 @@ struct _MlaKDmaPair[
     k_t: MHAOperand,
     //,
     config: MlaConfigV2,
-](ImplicitlyCopyable, RegisterPassable):
+](TrivialRegisterPassable):
     """One buffer-resource pair for both K-segments: mirrors the
     reference's single-base K pattern.
 

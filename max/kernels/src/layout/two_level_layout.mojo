@@ -522,8 +522,8 @@ struct _TwoLevelLayout[
     BitLinear,
     DevicePassable,
     ImplicitlyCopyable,
-    RegisterPassable,
     TensorLayout,
+    TrivialRegisterPassable,
     Writable,
 ):
     """The two-level layout struct behind `TwoLevelLayout`.
@@ -673,14 +673,16 @@ struct _TwoLevelLayout[
         comptime for i in range(Self.rank):
             comptime k = _InnerBitCount[Self.Inner, i]
             comptime if not Self._shape_types[i].is_static_value:
-                self._shape[i] = rebind[type_of(self._shape[i])](
-                    Scalar[Self._shape_types[i].DTYPE](
-                        Int(self._outer.shape_coord()[i]) << k
+                Pointer(to=self._shape[i]).write(
+                    rebind[type_of(self._shape[i])](
+                        Scalar[Self._shape_types[i].DTYPE](
+                            Int(self._outer.shape_coord()[i]) << k
+                        )
                     )
                 )
             comptime if not Self._stride_types[i].is_static_value:
-                self._stride[i] = rebind[type_of(self._stride[i])](
-                    self._outer.stride[i]()
+                Pointer(to=self._stride[i]).write(
+                    rebind[type_of(self._stride[i])](self._outer.stride[i]())
                 )
 
     @inline(.nodebug)
@@ -744,8 +746,8 @@ struct _TwoLevelLayout[
                     if ((low >> b) & 1) == 1:
                         inner_bits ^= _InnerImage[Self.Inner, i, b]
                 value = value >> k
-            outer_coord[i] = rebind[type_of(outer_coord[i])](
-                Scalar[.int64](value)
+            Pointer(to=outer_coord[i]).write(
+                rebind[type_of(outer_coord[i])](Scalar[.int64](value))
             )
 
         var result = Int(self._outer(outer_coord)) + (self._x0 ^ inner_bits)
@@ -795,7 +797,9 @@ struct _TwoLevelLayout[
                 coordinate = (outer_value << k) | inner
             else:
                 coordinate = outer_value
-            result[i] = rebind[ResultType.Ts[i]](Scalar[out_dtype](coordinate))
+            Pointer(to=result[i]).write(
+                rebind[ResultType.Ts[i]](Scalar[out_dtype](coordinate))
+            )
         return result
 
     @inline(.nodebug)

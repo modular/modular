@@ -33,6 +33,8 @@ so a dropped sink seed fails loudly. Spans multiple SplitSize=32 partitions
 (num_keys=64) to exercise the split-0-only seeding across the cross-split
 combine.
 """
+
+from std.collections import OptionalReg
 from max.gpu.host import DeviceContext, default_accelerator
 from std.math import exp
 from std.random import seed
@@ -167,7 +169,7 @@ def _run_sink_closed_form[
     var v_op = KVCacheMHAOperand(kv_collection.get_value_cache(layer_idx))
 
     var sink_dev = sink_managed.device_tensor()
-    var sink_opt = Optional[ImmutTileTensor1D[dtype]](
+    var sink_opt = OptionalReg[ImmutTileTensor1D[dtype]](
         immut_tile_tensor_1d(sink_dev.unsafe_ptr(), num_q_heads)
     )
     var valid_lengths_dev = valid_lengths.device_tensor()

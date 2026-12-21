@@ -39,6 +39,7 @@ from std.logger import Logger
 
 from std.utils.coord import Coord
 from std.utils.index import Index
+from std.collections import OptionalReg
 
 from .....utils import (
     ElementwiseComputeFn,
@@ -1204,7 +1205,7 @@ def select_and_launch_sm100_config[
         TileTensor[a_type, ...],
         TileTensor[b_type, ...],
         DeviceContext,
-        Optional[
+        OptionalReg[
             TileTensor[
                 c_type,
                 RowMajorLayout[Int64, Int64],
@@ -1227,7 +1228,7 @@ def select_and_launch_sm100_config[
     a: TileTensor[a_type, ...],
     b: TileTensor[b_type, ...],
     ctx: DeviceContext,
-    epilogue_tensor: Optional[
+    epilogue_tensor: OptionalReg[
         TileTensor[
             c_type,
             RowMajorLayout[Int64, Int64],
@@ -1894,7 +1895,7 @@ def _blackwell_matmul_with_epilogues[
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
     ctx: DeviceContext,
-    epilogue_tensor: Optional[
+    epilogue_tensor: OptionalReg[
         TileTensor[
             config.c_type,
             RowMajorLayout[Int64, Int64],
@@ -1942,7 +1943,7 @@ def sm100_heuristic_and_outliers_dispatch[
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
     ctx: DeviceContext,
-    epilogue_tensor: Optional[
+    epilogue_tensor: OptionalReg[
         TileTensor[
             c.dtype,
             RowMajorLayout[Int64, Int64],
@@ -2012,7 +2013,7 @@ def sm100_heuristic_and_outliers_dispatch[
         a_tensor: TileTensor[a_type, ...],
         b_tensor: TileTensor[b_type, ...],
         dispatch_ctx: DeviceContext,
-        dispatch_epilogue_tensor: Optional[
+        dispatch_epilogue_tensor: OptionalReg[
             TileTensor[
                 c_type,
                 RowMajorLayout[Int64, Int64],
@@ -2042,7 +2043,7 @@ def sm100_heuristic_and_outliers_dispatch[
             compute_fn,
             dispatch_ctx,
             epilogue_tensor=rebind[
-                Optional[
+                OptionalReg[
                     TileTensor[
                         config.c_type,
                         RowMajorLayout[Int64, Int64],

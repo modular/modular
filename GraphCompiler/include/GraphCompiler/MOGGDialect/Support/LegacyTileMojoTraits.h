@@ -79,11 +79,10 @@ struct _MoggLegacyTileStoreFusionTensor[
     Copyable,
     DevicePassable where _device_passable,
     Fused,
-    ImplicitlyCopyable,
     Movable,
     Output,
-    RegisterPassable,
     Tensor,
+    TrivialRegisterPassable,
     UnsafeFusedView,
     _LegacyTileStorable,
     _LegacyTileStoreAccess,
@@ -109,7 +108,7 @@ struct _MoggLegacyTileStoreFusionTensor[
         True,
     ]
 
-    comptime FusedViewType: Deinitable & ImplicitlyCopyable & RegisterPassable = Self.device_type
+    comptime FusedViewType: TrivialRegisterPassable = Self.device_type
 
     @inline(.always)
     def __init__(out self, tile_fusion: Self._TileFusion, layout: Self.LayoutType):
@@ -194,11 +193,10 @@ struct _MoggLegacyTileTransformFusionTensor[
     Copyable,
     DevicePassable where _device_passable,
     Fused,
-    ImplicitlyCopyable,
     Movable,
     Output,
-    RegisterPassable,
     TileTensorable,
+    TrivialRegisterPassable,
     UnsafeFusedView,
     _LegacyTileComputable,
     _LegacyTileComputeOutput,
@@ -232,7 +230,7 @@ struct _MoggLegacyTileTransformFusionTensor[
         True,
     ]
 
-    comptime FusedViewType: Deinitable & ImplicitlyCopyable & RegisterPassable = Self.device_type
+    comptime FusedViewType: TrivialRegisterPassable = Self.device_type
 
     @inline(.always)
     def __init__(

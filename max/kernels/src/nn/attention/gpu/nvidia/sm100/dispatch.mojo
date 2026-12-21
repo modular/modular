@@ -16,6 +16,8 @@ Provides the SM100 (Blackwell) flash-attention host-side dispatch entry point
 that selects a 1Q or 2Q FA4 kernel configuration, builds the Q/K/V/O TMA
 descriptors and tile scheduler, and enqueues the kernel onto the device.
 """
+
+from std.collections import OptionalReg
 from std.math import ceildiv, clamp, nan
 from std.sys import get_defined_int
 from max.gpu.primitives.grid_controls import pdl_launch_attributes
@@ -1013,12 +1015,12 @@ def mha_sm100_dispatch[
     max_prompt_len_arg: MaxPromptLenType,
     max_cache_valid_length_arg: Int,
     scale: Float32,
-    kv_input_row_offsets: Optional[
+    kv_input_row_offsets: OptionalReg[
         ImmutTileTensor1D[.uint32, Engine=KVRowOffsetsEngine]
     ],
     batch_size_arg: Int,
     ctx: DeviceContext,
-    sink_weights: Optional[ImmutTileTensor1D[q_type, Engine=SinkEngine]],
+    sink_weights: OptionalReg[ImmutTileTensor1D[q_type, Engine=SinkEngine]],
     # Caller-supplied EXACT split-K partition count (`mha.mojo`'s
     # `num_partitions`). `0` => auto (the `ws_p_ceiling` / `_bucket_ws` ladder
     # picks `P`); non-zero is honored verbatim rather than bucketed -- pinning
@@ -1548,7 +1550,7 @@ def mha_sm100_dispatch[
                 with_sink[NonNullPointer[KVType.dtype]](
                     {
                         rebind[ImmPointer[Scalar[KVType.dtype], ImmAnyOrigin]](
-                            sink_weights.unsafe_value().unsafe_ptr()
+                            sink_weights.value().unsafe_ptr()
                         )
                     }
                 )

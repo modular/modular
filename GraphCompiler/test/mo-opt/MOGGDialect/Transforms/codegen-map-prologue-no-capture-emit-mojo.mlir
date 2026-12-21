@@ -11,7 +11,7 @@
 // CHECK: var [[F0:.*]] = [[FN0:InputLoadFunctor_[0-9]+]]()
 // CHECK: _MoggInputLoadFusionTensor[{{.*}}]([[F0]],
 
-// CHECK: struct [[FN0]](InputLoadFusion, ImplicitlyCopyable, RegisterPassable):
+// CHECK: struct [[FN0]](InputLoadFusion, TrivialRegisterPassable):
 // No `var` field between the struct and its `__call__`: nothing is captured.
 // CHECK-NOT: var
 // CHECK: def __call__[

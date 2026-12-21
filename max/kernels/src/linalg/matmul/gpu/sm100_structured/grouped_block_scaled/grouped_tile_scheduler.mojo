@@ -351,7 +351,7 @@ struct GroupedTileScheduler[
     cta_group: Int = 1,
     *,
     problem_sizes_engine: TensorEngine,
-](ImplicitlyCopyable, RegisterPassable):
+](TrivialRegisterPassable):
     """Tile scheduler for grouped block-scaled GEMM.
 
     Uses linear tile iteration to map tiles across groups. Does not use CLC
