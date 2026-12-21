@@ -33,8 +33,8 @@
 // One fused output: the functor captures the store target's tensor, and a
 // `_MoggOutputStoreFusionTensor` wraps it. The wrapper is the DPS output of
 // the execute call.
-// CHECK: def __custom__map_lower_one_fused_output({{.*}}: std.memory.OpaquePointer[MutAnyOrigin], [[OUT0:[a-z_0-9]+]]: std.memory.OpaquePointer[MutAnyOrigin], {{.*}}DeviceContext) raises:
-// CHECK: var [[CAP0:[a-z_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32]([[OUT0]].unsafe_bitcast[NoneType](), {{.*}})
+// CHECK: def __custom__map_lower_one_fused_output({{.*}}: builtin_primitives.primitives.MutByteBuffer, [[OUT0:[a-z_0-9]+]]: builtin_primitives.primitives.MutByteBuffer, {{.*}}DeviceContext) raises:
+// CHECK: var [[CAP0:[a-z_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32]([[OUT0]], {{.*}})
 // CHECK: var [[F0:.*]] = OutputStoreFunctor{{[0-9_]*}}[{{.*}}]([[CAP0]])
 // CHECK: var [[W0:.*]] = _MoggOutputStoreFusionTensor[{{.*}}]([[F0]], {{.*}})
 // CHECK: {{.*}}.MapLowerOneFusedOutput.execute[has_epilogue_fusion = False]([[W0]], {{.*}})
@@ -66,9 +66,9 @@ mo.graph @partial_fused(%a: !mo.tensor<[2, 2], f32>) -> (!mo.tensor<[2, 2], f32>
 // feeds a runtime `Scalar[DType.int]` Coord component instead of an
 // all-compile-time `layout.Idx` Coord; the fused-output functor/bind/
 // execute shape is otherwise identical to the static case above.
-// CHECK: def {{__[A-Za-z0-9_]+}}({{.*}}: std.memory.OpaquePointer[MutAnyOrigin], [[OUTD:[a-z_0-9]+]]: std.memory.OpaquePointer[MutAnyOrigin], [[DIM:.*]]: Int, {{.*}}: {{.*}}DeviceContext) raises:
+// CHECK: def {{__[A-Za-z0-9_]+}}({{.*}}: builtin_primitives.primitives.MutByteBuffer, [[OUTD:[a-z_0-9]+]]: builtin_primitives.primitives.MutByteBuffer, [[DIM:.*]]: Int, {{.*}}: {{.*}}DeviceContext) raises:
 // CHECK:   var {{.*}} = layout.Coord(Scalar[DType.int]([[DIM]]), layout.Idx[2])
-// CHECK:   var [[CAPD:[a-z_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32]([[OUTD]].unsafe_bitcast[NoneType](), {{.*}})
+// CHECK:   var [[CAPD:[a-z_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32]([[OUTD]], {{.*}})
 // CHECK:   var [[FD:.*]] = OutputStoreFunctor{{[0-9_]*}}[{{.*}}]([[CAPD]])
 // CHECK:   var [[WD:.*]] = _MoggOutputStoreFusionTensor[{{.*}}]([[FD]], {{.*}})
 // CHECK:   {{.*}}.MapLowerOneFusedOutput.execute[has_epilogue_fusion = False]([[WD]], {{.*}})
@@ -93,10 +93,10 @@ mo.graph @one_fused_dynamic(%a: !mo.tensor<[batch, 2], f32>) -> !mo.tensor<[batc
 // check below (which lands in the later struct section); its own struct-body
 // check (the fused elementwise-add specific one) is placed after that check
 // instead, further down.
-// CHECK: def {{__[A-Za-z0-9_]+}}({{.*}}: std.memory.OpaquePointer[MutAnyOrigin], {{.*}}: std.memory.OpaquePointer[MutAnyOrigin], [[BIAS:[a-z_0-9]+]]: std.memory.OpaquePointer[MutAnyOrigin], [[OUTR:[a-z_0-9]+]]: std.memory.OpaquePointer[MutAnyOrigin], [[DIM2:.*]]: Int, {{.*}}: {{.*}}DeviceContext) raises:
+// CHECK: def {{__[A-Za-z0-9_]+}}({{.*}}: builtin_primitives.primitives.MutByteBuffer, {{.*}}: builtin_primitives.primitives.MutByteBuffer, [[BIAS:[a-z_0-9]+]]: builtin_primitives.primitives.MutByteBuffer, [[OUTR:[a-z_0-9]+]]: builtin_primitives.primitives.MutByteBuffer, [[DIM2:.*]]: Int, {{.*}}: {{.*}}DeviceContext) raises:
 // CHECK:   var {{.*}} = layout.Coord(Scalar[DType.int]([[DIM2]]), layout.Idx[2])
-// CHECK-DAG: var [[CAPB:[a-z_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32]([[BIAS]].unsafe_bitcast[NoneType](), {{.*}})
-// CHECK-DAG: var [[CAPR:[a-z_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32]([[OUTR]].unsafe_bitcast[NoneType](), {{.*}})
+// CHECK-DAG: var [[CAPB:[a-z_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32]([[BIAS]], {{.*}})
+// CHECK-DAG: var [[CAPR:[a-z_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32]([[OUTR]], {{.*}})
 // CHECK:   var [[FR:.*]] = OutputStoreFunctor{{[0-9_]*}}[{{.*}}, {{.*}}]([[CAPR]], [[CAPB]])
 // CHECK:   var [[WR:.*]] = _MoggOutputStoreFusionTensor[{{.*}}]([[FR]], {{.*}})
 // CHECK:   {{.*}}.AddFuseOutput.execute([[WR]], {{.*}})

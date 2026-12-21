@@ -308,6 +308,8 @@ constexpr MojoStaticValue kFnMoggSliceViewAlignment =
     "builtin_primitives.primitives.mogg_slice_view_alignment";
 constexpr MojoStaticValue kFnShapeFuncResult =
     "builtin_primitives.primitives.shape_func_result";
+constexpr MojoStaticValue kFnMoggTensorBytes =
+    "builtin_primitives.primitives.mogg_tensor_bytes";
 constexpr MojoStaticValue kFnMgpEmptyBuffer =
     "builtin_primitives.primitives.mgp_empty_buffer";
 constexpr MojoStaticValue kFnUnpackBufferRef =
@@ -390,6 +392,8 @@ constexpr MojoStaticValue kComptimeMutUnsafeUntrackedOrigin =
     "MutUnsafeUntrackedOrigin";
 constexpr MojoStaticValue kComptimeNone = "None";
 constexpr MojoStaticValue kComptimeOptionalErrorEmpty = "Optional[Error]()";
+constexpr MojoStaticValue kComptimeMutByteBuffer =
+    "builtin_primitives.primitives.MutByteBuffer";
 constexpr MojoStaticValue kStructOwnedByteBuffer =
     "builtin_primitives.primitives.OwnedByteBuffer";
 constexpr MojoStaticValue kStructOwnedTensor =

@@ -702,11 +702,12 @@ struct _MoggWorkspace[_LayoutType: TensorLayout](Copyable, Movable, Workspace):
     @inline(.always)
     def __init__(
         out self,
-        ptr: Pointer[NoneType, MutAnyOrigin],
+        bytes: TileTensor[mut=True, DType.int8, ...],
         layout: Self._LayoutType,
     ):
         self._storage = rebind[type_of(self._storage)](
-            ptr.unsafe_bitcast[Scalar[DType.uint8]]()
+            bytes.unsafe_ptr()
+            .unsafe_bitcast[Scalar[DType.uint8]]()
             .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         )
         self._layout = layout

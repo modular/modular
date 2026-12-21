@@ -1667,31 +1667,48 @@ def mogg_tensor_init[
     //,
     dtype: DType,
 ](
-    ptr: Pointer[mut=True, NoneType, _],
+    bytes: MutByteBuffer,
     layout: LayoutType,
 ) -> TileTensor[
     dtype,
     LayoutType,
     MutUnsafeUntrackedOrigin,
 ]:
-    """Returns the tensor of `dtype` elements at `ptr` with `layout`.
+    """Returns the tensor of `dtype` elements in `bytes` with `layout`.
 
     Parameters:
         LayoutType: The layout type of the tensor.
         dtype: The element type of the tensor.
 
     Args:
-        ptr: The tensor's storage.
+        bytes: The tensor's storage.
         layout: The tensor's layout.
 
     Returns:
         The tensor.
     """
-    return TileTensor[dtype, LayoutType, MutUnsafeUntrackedOrigin](
-        ptr=ptr.unsafe_bitcast[Scalar[dtype]]().unsafe_origin_cast[
-            MutUnsafeUntrackedOrigin
-        ](),
-        layout=layout,
+    debug_assert(
+        bytes.num_elements() >= Int(layout.size()) * size_of[dtype](),
+        "tensor bytes are smaller than the tensor's layout",
+    )
+    return bytes.bitcast[dtype]().reshape(layout)
+
+
+@inline(.always)
+def mogg_tensor_bytes(
+    tensor: TileTensor[mut=True, address_space=.generic, ...]
+) -> MutByteBuffer:
+    """Returns the storage of the dense tensor `tensor` as bytes.
+
+    Args:
+        tensor: The tensor.
+
+    Returns:
+        The bytes of the tensor's elements.
+    """
+    return _dynamic_tile(
+        tensor.unsafe_ptr().unsafe_bitcast[Int8](),
+        IndexList[1](Int(tensor.layout.size()) * size_of[tensor.dtype]()),
     )
 
 
