@@ -177,11 +177,6 @@ struct TypeList[
         ```
     """
 
-    @doc_hidden
-    @deprecated(use=Of)
-    comptime of[Trait: type_of(AnyType), //, *Ts: Trait] = Self.Of[*Ts]
-    """Alias for `Of`."""
-
     comptime _IndexToIntTypeTabulateWrap[
         Trait: type_of(AnyType),
         //,
@@ -213,16 +208,6 @@ struct TypeList[
         Mapper: The generator to apply, mapping from Int to ToT.
     """
 
-    @doc_hidden
-    @deprecated(use=Tabulate)
-    comptime tabulate[
-        Trait: type_of(AnyType),
-        //,
-        count: Int,
-        Mapper: __generator_type[Idx: Int] Trait,
-    ] = Self.Tabulate[count, Mapper]
-    """Alias for `Tabulate`."""
-
     comptime _SplatTypeTabulator[
         Trait: type_of(AnyType), T: Trait, index: Int
     ]: Trait = T
@@ -237,13 +222,6 @@ struct TypeList[
         count: The number of times to splat the type.
         T: The type to splat.
     """
-
-    @doc_hidden
-    @deprecated(use=Splat)
-    comptime splat[
-        Trait: type_of(AnyType), //, count: Int, T: Trait
-    ] = Self.Splat[count, T]
-    """Alias for `Splat`."""
 
     # Note: this is _Concat instead of Concat because it takes MLIR typelists
     comptime _Concat[
@@ -475,15 +453,6 @@ struct TypeList[
             The generator type is `[T: Trait] -> To`.
     """
 
-    @doc_hidden
-    @deprecated(use=Map)
-    comptime map[
-        ToTrait: type_of(AnyType),
-        //,
-        Mapper: __generator_type[From: Self.Trait] ToTrait,
-    ] = Self.Map[Mapper]
-    """Alias for `Map`."""
-
     comptime _FilterIdxTabulator[
         predicate: __generator_type[Elt: Self.Trait, Idx: Int] Bool,
         idx: Int,
@@ -517,13 +486,6 @@ struct TypeList[
         A `TypeList` of the same trait containing the kept elements in order.
     """
 
-    @doc_hidden
-    @deprecated(use=FilterIdx)
-    comptime filter_idx[
-        predicate: __generator_type[Elt: Self.Trait, Idx: Int] Bool,
-    ] = Self.FilterIdx[predicate]
-    """Alias for `FilterIdx`."""
-
     comptime _map_to_values_int_tabulator[
         ValueType: AnyType,
         //,
@@ -553,15 +515,6 @@ struct TypeList[
         mapper: A compile-time generator that maps an element type to a value.
             The generator type is `[T: Self.Trait] -> ValueType`.
     """
-
-    @doc_hidden
-    @deprecated(use=MapToValues)
-    comptime map_to_values[
-        ValueType: AnyType,
-        //,
-        mapper: __generator_type[Elt: Self.Trait] ValueType,
-    ] = Self.MapToValues[mapper]
-    """Alias for `MapToValues`."""
 
     # ===-------------------------------------------------------------------===#
     # Other
@@ -602,14 +555,6 @@ struct TypeList[
     Constraints:
         0 <= start <= end <= length.
     """
-
-    @doc_hidden
-    @deprecated(use=Slice)
-    comptime slice[
-        start: Int = 0,
-        end: Int = Self.length,
-    ] = Self.Slice[start, end]
-    """Alias for `Slice`."""
 
     @inline(.always)
     def __len__(self) -> Int:
@@ -721,11 +666,6 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
         values: The values in the list.
     """
 
-    @doc_hidden
-    @deprecated(use=T)
-    comptime type = Self.T
-    """Alias for `T`."""
-
     comptime _mlir_type = _MLIR.KGENParamListType[Self.T]
     """The low-level MLIR type of the parameter list."""
 
@@ -820,11 +760,6 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
         ```
     """
 
-    @doc_hidden
-    @deprecated(use=EmptyOf)
-    comptime empty_of[T: AnyType] = Self.EmptyOf[T]
-    """Alias for `EmptyOf`."""
-
     comptime Of[T: AnyType, //, *values: T] = ParameterList[T=T, values.values]
     """Form a compile-time list of values with some elements, uninstantiated.
 
@@ -838,11 +773,6 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
         comptime Strings = ParameterList.Of["foo", "bar", "baz"]
         ```
     """
-
-    @doc_hidden
-    @deprecated(use=Of)
-    comptime of[T: AnyType, //, *values: T] = Self.Of[*values]
-    """Alias for `Of`."""
 
     comptime _index_to_int_tabulate_wrap[
         ToT: AnyType,
@@ -876,16 +806,6 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
         mapper: Compile-time generator mapping `Int` index to a value of `T`.
     """
 
-    @doc_hidden
-    @deprecated(use=Tabulate)
-    comptime tabulate[
-        T: AnyType,
-        //,
-        count: Int,
-        mapper: __generator_type[Idx: Int] T,
-    ] = Self.Tabulate[count, mapper]
-    """Alias for `Tabulate`."""
-
     comptime _splat_tabulator[value: Some[AnyType], idx: Int] = value
     comptime Splat[T: AnyType, //, count: Int, value: T] = Self.Tabulate[
         count, Self._splat_tabulator[value, _]
@@ -897,13 +817,6 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
         count: The number of copies of `value` in the result.
         value: The value to repeat at every index.
     """
-
-    @doc_hidden
-    @deprecated(use=Splat)
-    comptime splat[T: AnyType, //, count: Int, value: T] = Self.Splat[
-        count, value
-    ]
-    """Alias for `Splat`."""
 
     comptime _concat[
         T: AnyType, //, *values: _MLIR.KGENParamListType[T]
@@ -1068,15 +981,6 @@ struct ParameterList[T: AnyType, //, values: _MLIR.KGENParamListType[T]](
         Mapper: A generator that maps an element of this list to a type.
     """
 
-    @doc_hidden
-    @deprecated(use=MapToType)
-    comptime map_to_type[
-        Trait: type_of(AnyType),
-        //,
-        Mapper: __generator_type[Elt: Self.T] Trait,
-    ] = Self.MapToType[Mapper]
-    """Alias for `MapToType`."""
-
     # ===-------------------------------------------------------------------===#
     # Other
     # ===-------------------------------------------------------------------===#
@@ -1229,11 +1133,6 @@ struct VariadicList[
         is_owned: Whether the elements are owned by the list because they are
                   passed as an 'var' argument.
     """
-
-    @doc_hidden
-    @deprecated(use=T)
-    comptime element_type = Self.T
-    """Alias for `T`."""
 
     comptime _EltPointerType = Pointer[Self.T, Self.origin]
     # FIXME: This should be the origin of the container, not

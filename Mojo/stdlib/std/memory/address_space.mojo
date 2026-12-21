@@ -68,34 +68,6 @@ struct AddressSpace(
     comptime buffer_resource = AddressSpace(8)
     """Buffer resource GPU memory address space (AMD-specific)."""
 
-    @deprecated(use=generic)
-    comptime GENERIC = Self.generic
-    """Deprecated: The former name of `generic`."""
-
-    @deprecated(use=`global`)
-    comptime GLOBAL = Self.global
-    """Deprecated: The former name of `global`."""
-
-    @deprecated(use=shared)
-    comptime SHARED = Self.shared
-    """Deprecated: The former name of `shared`."""
-
-    @deprecated(use=constant)
-    comptime CONSTANT = Self.constant
-    """Deprecated: The former name of `constant`."""
-
-    @deprecated(use=local)
-    comptime LOCAL = Self.local
-    """Deprecated: The former name of `local`."""
-
-    @deprecated(use=shared_cluster)
-    comptime SHARED_CLUSTER = Self.shared_cluster
-    """Deprecated: The former name of `shared_cluster`."""
-
-    @deprecated(use=buffer_resource)
-    comptime BUFFER_RESOURCE = Self.buffer_resource
-    """Deprecated: The former name of `buffer_resource`."""
-
     comptime _enum_case_names = ParameterList.Of[
         "generic".value,
         "global".value,

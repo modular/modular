@@ -88,11 +88,6 @@ struct ErrNo(Equatable, TrivialRegisterPassable, Writable):
     comptime success = Self(0)
     """Success."""
 
-    @doc_hidden
-    @deprecated(use=success)
-    comptime SUCCESS = Self.success
-    """Alias for `success`."""
-
     # fmt: off
     comptime EPERM          = Self(1)
     """Operation not permitted."""

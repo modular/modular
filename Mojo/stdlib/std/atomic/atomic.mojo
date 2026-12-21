@@ -72,34 +72,6 @@ enum Ordering(
     case sequential
     """Sequentially consistent."""
 
-    @deprecated(use=not_atomic)
-    comptime NOT_ATOMIC = Self.not_atomic
-    """Deprecated: The former name of `not_atomic`."""
-
-    @deprecated(use=unordered)
-    comptime UNORDERED = Self.unordered
-    """Deprecated: The former name of `unordered`."""
-
-    @deprecated(use=relaxed)
-    comptime RELAXED = Self.relaxed
-    """Deprecated: The former name of `relaxed`."""
-
-    @deprecated(use=acquire)
-    comptime ACQUIRE = Self.acquire
-    """Deprecated: The former name of `acquire`."""
-
-    @deprecated(use=release)
-    comptime RELEASE = Self.release
-    """Deprecated: The former name of `release`."""
-
-    @deprecated(use=acquire_release)
-    comptime ACQUIRE_RELEASE = Self.acquire_release
-    """Deprecated: The former name of `acquire_release`."""
-
-    @deprecated(use=sequential)
-    comptime SEQUENTIAL = Self.sequential
-    """Deprecated: The former name of `sequential`."""
-
     @inline(.always)
     def _uint8_value(self) -> UInt8:
         """Returns the integer encoding of this memory ordering.

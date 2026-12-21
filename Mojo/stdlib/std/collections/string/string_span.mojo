@@ -55,32 +55,6 @@ from std.python import ConvertibleToPython, Python, PythonObject
 from std.format._utils import _write_hex
 
 
-@deprecated(use=StringSpan)
-comptime StringSlice = StringSpan
-"""Deprecated: The former name of `StringSpan`.
-
-Use `StringSpan` instead.
-"""
-
-
-@deprecated(use=StringSpan)
-comptime ImmStringSpan = StringSpan[_]
-"""Deprecated: An immutable `StringSpan`.
-
-`StringSpan` is always immutable. Use `StringSpan` instead.
-
-Parameters:
-    origin: The origin of the string data.
-"""
-
-
-@deprecated(use=StringSpan)
-comptime ImmStringSlice = StringSpan
-"""Deprecated: The former name of `ImmStringSpan`.
-
-Use `StringSpan` instead.
-"""
-
 comptime StaticString = StringSpan[ImmStaticOrigin]
 """An immutable static string span.
 

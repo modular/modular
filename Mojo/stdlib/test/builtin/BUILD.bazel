@@ -55,7 +55,6 @@ _LIT_TESTS = [
     "test_simd_try_cast_sub_byte_compile_fail.mojo",
     "test_stdin.mojo",
     "test_stdin_non_ascii_delimiter.mojo",
-    "test_type_generator_deprecated_aliases.mojo",
 ]
 
 _MOJO_COMPILE_OPTS = {

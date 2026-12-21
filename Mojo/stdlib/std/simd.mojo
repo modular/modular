@@ -388,42 +388,6 @@ struct FastMathFlag(
     comptime fast = Self(8)
     """Enable all fast-math optimizations."""
 
-    @deprecated(use=none)
-    comptime NONE = Self.none
-    """Deprecated: The former name of `none`."""
-
-    @deprecated(use=nnan)
-    comptime NNAN = Self.nnan
-    """Deprecated: The former name of `nnan`."""
-
-    @deprecated(use=ninf)
-    comptime NINF = Self.ninf
-    """Deprecated: The former name of `ninf`."""
-
-    @deprecated(use=nsz)
-    comptime NSZ = Self.nsz
-    """Deprecated: The former name of `nsz`."""
-
-    @deprecated(use=arcp)
-    comptime ARCP = Self.arcp
-    """Deprecated: The former name of `arcp`."""
-
-    @deprecated(use=contract)
-    comptime CONTRACT = Self.contract
-    """Deprecated: The former name of `contract`."""
-
-    @deprecated(use=afn)
-    comptime AFN = Self.afn
-    """Deprecated: The former name of `afn`."""
-
-    @deprecated(use=reassoc)
-    comptime REASSOC = Self.reassoc
-    """Deprecated: The former name of `reassoc`."""
-
-    @deprecated(use=fast)
-    comptime FAST = Self.fast
-    """Deprecated: The former name of `fast`."""
-
     comptime _enum_case_names = ParameterList.Of[
         "none".value,
         "nnan".value,
@@ -741,22 +705,6 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     comptime min_finite = Self(_min_finite[Self.dtype]())
     """Returns the minimum (lowest) finite value of SIMD value."""
-
-    @deprecated(use=max)
-    comptime MAX = Self.max
-    """Alias for `max`."""
-
-    @deprecated(use=min)
-    comptime MIN = Self.min
-    """Alias for `min`."""
-
-    @deprecated(use=max_finite)
-    comptime MAX_FINITE = Self.max_finite
-    """Alias for `max_finite`."""
-
-    @deprecated(use=min_finite)
-    comptime MIN_FINITE = Self.min_finite
-    """Alias for `min_finite`."""
 
     comptime _Mask = SIMD[.bool, Self.length]
 

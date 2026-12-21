@@ -192,11 +192,6 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
         Ts: The list of element types that implement `CoordLike`.
     """
 
-    @doc_hidden
-    @deprecated(use=Ts)
-    comptime element_types = Self.Ts
-    """Alias for `Ts`."""
-
     comptime device_type = Self
     """Indicate the type being used on accelerator devices.
 

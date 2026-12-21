@@ -93,18 +93,6 @@ enum TestResult(Equatable, ImplicitlyCopyable, Writable):
     case skip
     """The test was skipped."""
 
-    @deprecated("Use `TestResult.pass` instead.")
-    comptime PASS = TestResult.pass
-    """Deprecated: The former name of `pass`."""
-
-    @deprecated(use=fail)
-    comptime FAIL = TestResult.fail
-    """Deprecated: The former name of `fail`."""
-
-    @deprecated(use=skip)
-    comptime SKIP = TestResult.skip
-    """Deprecated: The former name of `skip`."""
-
     def write_to(self, mut writer: Some[Writer]):
         """Writes the result code to the writer.
 

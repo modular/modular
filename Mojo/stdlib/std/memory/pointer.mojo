@@ -165,62 +165,6 @@ Parameters:
 """
 
 
-@deprecated("Use `Optional[Pointer[T, origin]]` instead.")
-comptime OptionalPointer[
-    mut: Bool,
-    //,
-    T: AnyType,
-    origin: Origin[mut=mut],
-    *,
-    address_space: AddressSpace = .generic,
-] = Optional[Pointer[T, origin, address_space=address_space]]
-"""Deprecated: An optional (nullable) `Pointer`.
-
-Use `Optional[Pointer[T, origin]]` instead.
-
-Parameters:
-    mut: The mutability of the pointer.
-    T: The type of the pointee.
-    origin: The origin of the pointer.
-    address_space: The address space of the pointer.
-"""
-
-
-@deprecated("Use `Optional[MutPointer[T, origin]]` instead.")
-comptime OptionalMutPointer[
-    T: AnyType,
-    origin: MutOrigin,
-    *,
-    address_space: AddressSpace = .generic,
-] = Optional[MutPointer[T, origin, address_space=address_space]]
-"""Deprecated: An optional (nullable) mutable `Pointer`.
-
-Use `Optional[MutPointer[T, origin]]` instead.
-
-Parameters:
-    T: The pointee type.
-    origin: The origin of the pointer.
-    address_space: The address space of the pointer.
-"""
-
-
-@deprecated("Use `Optional[ImmPointer[T, origin]]` instead.")
-comptime OptionalImmPointer[
-    T: AnyType,
-    origin: ImmOrigin,
-    *,
-    address_space: AddressSpace = .generic,
-] = Optional[ImmPointer[T, origin, address_space=address_space]]
-"""Deprecated: An optional (nullable) immutable `Pointer`.
-
-Use `Optional[ImmPointer[T, origin]]` instead.
-
-Parameters:
-    T: The pointee type.
-    origin: The origin of the pointer.
-    address_space: The address space of the pointer.
-"""
-
 comptime OpaquePointer[
     mut: Bool,
     //,
