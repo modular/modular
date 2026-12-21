@@ -589,6 +589,56 @@ fn label_scoring_rides_only_the_chunk_that_ends_the_prompt() {
     );
 }
 
+/// A label-scoring step samples no token: its rows commit empty windows. A
+/// chunk that leaves prompt tokens recycles, and the chunk that ends the
+/// prompt ends the request with nothing streamed.
+#[test]
+fn a_scoring_step_ends_its_request_at_the_prompt_with_no_token() {
+    let mut config = base_config();
+    config.max_batch_size = 8;
+    let kv = std::sync::Arc::new(FakeKVCache::new(&config));
+    let mut sched = new_sched(config, kv, Some(policy_with_budget(10, true, true)));
+    let (mut req, stream) = streamed_request(1, &(1..=25).collect::<Vec<i64>>(), 1);
+    req.label_scoring = Some(std::sync::Arc::new(engine_core::LabelScoring::new(vec![7])));
+    sched.request_mgr.enqueue(req);
+
+    let mut steps = 0;
+    while let Some(batch) = sched.construct_batch() {
+        assert!(!stream.is_done(), "the prompt is still running");
+        let rows = batch.batch_size();
+        sched.advance(&ExecutionResult {
+            batch,
+            sampled_tokens: std::iter::repeat_with(SmallVec::new).take(rows).collect(),
+            ..Default::default()
+        });
+        steps += 1;
+    }
+    assert_eq!(steps, 3, "the 25-token prompt took three chunks");
+    assert!(!sched.has_work());
+    assert!(stream.is_done());
+    assert!(stream.drain_all().is_empty(), "no token streams");
+}
+
+/// An empty window on a request that scores no labels is an executor bug: it
+/// panics rather than ending the request as `STOP`.
+#[test]
+#[should_panic(expected = "no tokens sampled")]
+fn an_empty_window_on_a_request_that_scores_nothing_panics() {
+    let mut config = base_config();
+    config.max_batch_size = 8;
+    let kv = std::sync::Arc::new(FakeKVCache::new(&config));
+    let mut sched = new_sched(config, kv, Some(policy_with_budget(10, true, true)));
+    let (req, _stream) = streamed_request(1, &[1, 2, 3, 4, 5], 1);
+    sched.request_mgr.enqueue(req);
+    let batch = sched.construct_batch().expect("the prompt");
+    let rows = batch.batch_size();
+    sched.advance(&ExecutionResult {
+        batch,
+        sampled_tokens: std::iter::repeat_with(SmallVec::new).take(rows).collect(),
+        ..Default::default()
+    });
+}
+
 // ---- Watermark -------------------------------------------------------------
 
 // ---- Preemption ------------------------------------------------------------

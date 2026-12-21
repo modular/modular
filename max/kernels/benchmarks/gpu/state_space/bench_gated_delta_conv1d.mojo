@@ -76,22 +76,25 @@ def gated_delta_conv1d_sequential_reference[
     total_seq_len: Int32,
     conv_dim: Int32,
     qkv_input_ragged: TileTensor[
-        work_dtype, qkv_input_ragged_LT, MutUntrackedOrigin, Engine=Engine
+        work_dtype, qkv_input_ragged_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     conv_weight: TileTensor[
-        work_dtype, conv_weight_LT, MutUntrackedOrigin, Engine=Engine
+        work_dtype, conv_weight_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     conv_state: TileTensor[
-        state_dtype, conv_state_LT, MutUntrackedOrigin, Engine=Engine
+        state_dtype, conv_state_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     slot_idx: TileTensor[
-        .uint32, slot_idx_LT, MutUntrackedOrigin, Engine=Engine
+        .uint32, slot_idx_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     input_row_offsets: TileTensor[
-        .uint32, input_row_offsets_LT, MutUntrackedOrigin, Engine=Engine
+        .uint32, input_row_offsets_LT, MutUnsafeUntrackedOrigin, Engine=Engine
     ],
     conv_output_ragged: TileTensor[
-        work_dtype, conv_output_ragged_LT, MutUntrackedOrigin, Engine=Engine
+        work_dtype,
+        conv_output_ragged_LT,
+        MutUnsafeUntrackedOrigin,
+        Engine=Engine,
     ],
     # Strides for [total_seq_len, conv_dim] tensors
     qkv_input_seqlen_stride: UInt32,  # stride along total_seq_len axis

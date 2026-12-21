@@ -19,7 +19,7 @@ from typing import Any, cast
 import numpy as np
 import pytest
 from max.graph import DeviceRef
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines.architectures.deepseekV3_common import deepseekV3
 
 

@@ -303,7 +303,9 @@ Every enum conforms to these traits without listing them:
 | `TrivialRegisterPassable` | Copy, move, and destroy are bitwise        |
 
 `Writable` isn't automatic. Declare it to print an enum. The default
-implementation writes `TypeName.case` for both `print()` and `repr()`.
+implementation writes `TypeName.case` for both `print()` and `repr()`. To
+write only the case name, call `enum_to_string()` from `std.enums` in your
+own `write_to()`.
 
 Enums don't automatically conform to `Comparable`. Cases have a declaration
 order, but `<` and `>` don't use it. To order cases, write `__lt__()` and

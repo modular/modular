@@ -15,8 +15,9 @@ from __future__ import annotations
 """
 Shared eval-runner library for smoke tests.
 
-Drives an lm_eval task against an OpenAI-compatible chat/completions endpoint
-and post-processes the results. The endpoint URL is supplied by the caller, so
+Drives an lm_eval task against an OpenAI-compatible chat/completions endpoint,
+or a decision model's cases against its /v1/decisions endpoint, and
+post-processes the results. The endpoint URL is supplied by the caller, so
 this module is agnostic to whether it's backed by a single max serve, a DI
 proxy, or anything else.
 
@@ -24,12 +25,15 @@ Also exposes a small set of utilities (HF token check, GPU detection,
 GitHub-output writer) that are shared between the smoke-test entrypoints.
 """
 
+import hashlib
 import json
 import logging
+import math
 import os
 import sys
 import time
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from functools import cache
 from pathlib import Path
@@ -56,6 +60,43 @@ TEXT_PROMPT = {"role": "user", "content": "Say: 'hello world'"}
 
 TEXT_TASK = "gsm8k_cot_llama"
 VISION_TASK = "chartqa"
+DECISIONS_TASK = "decisions"
+
+_DECISION_QUESTIONS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "team",
+        "type": "choice",
+        "question": "Which team should handle this?",
+        "options": [
+            {"name": "billing"},
+            {"name": "technical"},
+            {"name": "sales"},
+        ],
+    },
+    {"id": "angry", "type": "yes_no", "question": "Is the customer angry?"},
+    {"id": "happy", "type": "yes_no", "question": "Is the customer happy?"},
+)
+
+# Support tickets and the option each question expects: answers clear enough
+# that any decision model gives them.
+_DECISION_CASES: tuple[tuple[str, Mapping[str, str]], ...] = (
+    (
+        "I was charged twice for order A-104 and I am furious. Refund one.",
+        {"team": "billing", "angry": "yes", "happy": "no"},
+    ),
+    (
+        "The app crashes every time I open settings on my phone. Please help.",
+        {"team": "technical", "happy": "no"},
+    ),
+    (
+        "Thanks so much, the new plan works great and support was lovely!",
+        {"angry": "no", "happy": "yes"},
+    ),
+    (
+        "We are a 300-person company and would like a demo before we buy.",
+        {"team": "sales", "angry": "no"},
+    ),
+)
 
 EvalResults = dict[str, Any]
 EvalSamples = list[dict[str, Any]]
@@ -222,11 +263,7 @@ def call_eval(
 
         args = [interpreter, *eval_cmd]
         logger.info(f"Running eval with:\n {' '.join(args)}")
-        eval_timeout = (
-            None
-            if disable_timeouts
-            else (1800 if model.casefold() == "moonshotai/kimi-k3" else 600)
-        )
+        eval_timeout = None if disable_timeouts else 600
         time.sleep(metrics_delay_s)
         tokens_before = (
             get_num_tokens_generated(metrics_url) if metrics_url else None
@@ -265,6 +302,79 @@ def call_eval(
             )
         )
         return results, samples
+
+
+def call_decisions(
+    url: str, model: str, *, disable_timeouts: bool
+) -> tuple[EvalResults, EvalSamples]:
+    """Asks the decision cases and scores the answers they expect.
+
+    The cases go out at once, so the server batches questions with different
+    option counts. The accuracy is the share of expected answers that are the
+    most likely option.
+
+    Raises:
+        RuntimeError: If an answer's probabilities do not sum to one.
+    """
+    timeout = None if disable_timeouts else 300
+
+    def ask(ticket: str) -> dict[str, Any]:
+        r = requests.post(
+            url,
+            json={
+                "model": model,
+                "input": ticket,
+                "questions": _DECISION_QUESTIONS,
+            },
+            timeout=timeout,
+        )
+        if not r.ok:
+            logger.error(
+                "Decisions request failed: %s %s", r.status_code, r.text
+            )
+        r.raise_for_status()
+        return r.json()["answers"]
+
+    start = time.perf_counter()
+    with ThreadPoolExecutor(len(_DECISION_CASES)) as pool:
+        answers = list(pool.map(ask, [ticket for ticket, _ in _DECISION_CASES]))
+    elapsed = time.perf_counter() - start
+
+    samples: EvalSamples = []
+    for (ticket, expected), answered in zip(
+        _DECISION_CASES, answers, strict=True
+    ):
+        for question_id, target in expected.items():
+            answer = answered[question_id]
+            probabilities: dict[str, float] = answer["probabilities"]
+            total = sum(probabilities.values())
+            if not math.isclose(total, 1.0, abs_tol=1e-6):
+                raise RuntimeError(
+                    f"{question_id} probabilities sum to {total}: {answer}"
+                )
+            picked = max(probabilities, key=probabilities.__getitem__)
+            samples.append(
+                {
+                    "doc": {"question": f"{ticket} ({question_id})"},
+                    "target": target,
+                    "resps": [[json.dumps(answer)]],
+                    "filtered_resps": [picked],
+                    "exact_match": float(picked == target),
+                }
+            )
+    accuracy = sum(sample["exact_match"] for sample in samples) / len(samples)
+    stderr = math.sqrt(accuracy * (1 - accuracy) / (len(samples) - 1))
+    cases = json.dumps([_DECISION_QUESTIONS, _DECISION_CASES])
+    results: EvalResults = {
+        "results": {
+            DECISIONS_TASK: {"acc,none": accuracy, "acc_stderr,none": stderr}
+        },
+        "total_evaluation_time_seconds": str(elapsed),
+        "task_hashes": {
+            DECISIONS_TASK: hashlib.sha256(cases.encode()).hexdigest()
+        },
+    }
+    return results, samples
 
 
 def _metric_samples(metrics_url: str) -> list[tuple[str, str]] | None:
@@ -387,6 +497,10 @@ def build_eval_summary(
             accuracy = metrics["acc,none"]
             accuracy_stderr = metrics["acc_stderr,none"]
             task_type = "long-context"
+        elif task == DECISIONS_TASK:
+            accuracy = metrics["acc,none"]
+            accuracy_stderr = metrics["acc_stderr,none"]
+            task_type = "decisions"
         else:
             raise ValueError(f"Unknown task: {task}")
 

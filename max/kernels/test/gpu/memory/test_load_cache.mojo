@@ -40,7 +40,7 @@ def test_load() raises:
     assert_true(
         "ld.global "
         in _compile_code[
-            load_value[ImmUntrackedOrigin, width=1, prefetch_size=128],
+            load_value[ImmUnsafeUntrackedOrigin, width=1, prefetch_size=128],
             emission_kind=.asm,
         ]()
     )
@@ -48,7 +48,7 @@ def test_load() raises:
     assert_true(
         "ld.global.L2::128B.v2.u32 "
         in _compile_code[
-            load_value[ImmUntrackedOrigin, width=2, prefetch_size=128],
+            load_value[ImmUnsafeUntrackedOrigin, width=2, prefetch_size=128],
             emission_kind=.asm,
         ]()
     )
@@ -56,7 +56,7 @@ def test_load() raises:
     assert_true(
         "ld.global.L2::128B.v4.u32 "
         in _compile_code[
-            load_value[ImmUntrackedOrigin, width=4, prefetch_size=128],
+            load_value[ImmUnsafeUntrackedOrigin, width=4, prefetch_size=128],
             emission_kind=.asm,
         ]()
     )
@@ -64,7 +64,7 @@ def test_load() raises:
     assert_true(
         "ld.global.L2::256B.v4.u32 "
         in _compile_code[
-            load_value[ImmUntrackedOrigin, width=4, prefetch_size=256],
+            load_value[ImmUnsafeUntrackedOrigin, width=4, prefetch_size=256],
             emission_kind=.asm,
         ]()
     )
@@ -72,7 +72,9 @@ def test_load() raises:
     assert_equal(
         String(
             _compile_code[
-                load_value[ImmUntrackedOrigin, width=64, prefetch_size=128],
+                load_value[
+                    ImmUnsafeUntrackedOrigin, width=64, prefetch_size=128
+                ],
                 emission_kind=.asm,
             ]()
         ).count("ld.global.L2::128B.v8.u32 "),
@@ -83,7 +85,7 @@ def test_load() raises:
         "ld.global.lu.v2.u32 "
         in _compile_code[
             load_value[
-                ImmUntrackedOrigin,
+                ImmUnsafeUntrackedOrigin,
                 dtype=.uint32,
                 width=2,
                 prefetch_size=None,
@@ -97,7 +99,7 @@ def test_load() raises:
         "ld.global.nc.v2.u32 "
         in _compile_code[
             load_value[
-                ImmUntrackedOrigin, dtype=.uint32, width=2, read_only=True
+                ImmUnsafeUntrackedOrigin, dtype=.uint32, width=2, read_only=True
             ],
             emission_kind=.asm,
         ]()

@@ -63,9 +63,9 @@ def block_reduce[
 
 
 def softmax_kernel(
-    S: ImmPointer[Float32, ImmUntrackedOrigin],
-    D: MutPointer[Float32, MutUntrackedOrigin],
-    P: MutPointer[Float32, MutUntrackedOrigin],
+    S: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    D: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    P: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     N_dev: Int32,
 ):
     # Int is not device-passable; widen the fixed-width arg.

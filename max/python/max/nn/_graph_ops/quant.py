@@ -1005,13 +1005,6 @@ def quantized_fused_qkv_index_matmul(
         )
     if prequantized is not None:
         x_fp8, x_scales = prequantized
-        if not _is_amd_gpu():
-            raise ValueError(
-                "prequantized carries the plain rank-2 [rows, hidden/32] E8M0"
-                " scale the CDNA4 kernel takes; the SM100 op wants the"
-                " interleaved SF-atom layout, so it must quantize its own"
-                " activation."
-            )
         if (
             x_fp8.dtype != DType.float8_e4m3fn
             or x_scales.dtype != DType.float8_e8m0fnu
@@ -1024,11 +1017,23 @@ def quantized_fused_qkv_index_matmul(
             raise ValueError(
                 f"prequantized payload shape {x_fp8.shape} != x {x.shape}"
             )
-        if x_scales.rank != 2 or x_scales.shape[0] != x.shape[0]:
-            raise ValueError(
-                "prequantized scales must be rank-2 [rows, hidden/32]; got"
-                f" {x_scales.shape} for x {x.shape}"
-            )
+        if _is_amd_gpu():
+            # CDNA4 takes the plain rank-2 [rows, hidden/32] E8M0 scale.
+            if x_scales.rank != 2 or x_scales.shape[0] != x.shape[0]:
+                raise ValueError(
+                    "prequantized scales must be rank-2 [rows, hidden/32]; got"
+                    f" {x_scales.shape} for x {x.shape}"
+                )
+        else:
+            # SM100 takes the rank-5 interleaved SF-atom layout, the same one
+            # quantize_dynamic_block_scaled emits on SM100, so the fused local
+            # norm+quant op (rms_norm_quant_mxfp8) is a drop-in for it here.
+            if x_scales.rank != 5:
+                raise ValueError(
+                    "prequantized scales on SM100 must be the rank-5"
+                    " interleaved SF-atom layout; got rank"
+                    f" {x_scales.rank} ({x_scales.shape})"
+                )
     else:
         x_fp8, x_scales = quantize_dynamic_block_scaled(
             x,

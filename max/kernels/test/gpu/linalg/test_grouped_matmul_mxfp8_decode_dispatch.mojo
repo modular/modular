@@ -12,16 +12,17 @@
 # ===----------------------------------------------------------------------=== #
 """Exact test of the grouped MXFP8 dispatch at the decode down-projection
 shape: 32 experts, N 6144, K 2048, as one EP8 rank of a 256-expert MoE with
-hidden 6144 and moe_dim 2048 runs it.
+hidden 6144 and moe_dim 2048 runs it. `-D E/N/K` select another shape; the
+BUILD file also runs Inkling 2's experts (48 experts, N 4608, K 4608 or 2304).
 
 Inputs are small integers with power-of-two scales, so every fp32 sum is
 exact and the bf16 output must equal the host sum rounded to bf16, bit for
-bit. Each case runs at its decode estimate (the swapped 32-token tile), at
-one row per slot and at a prefill estimate (the 128-token tile). Rows past
-the grouped output hold a sentinel that must survive. Edge cases: one row,
-ragged experts, a partial second token tile, padded (-1) slots, no rows at
-all, and empty slots with real ids before, between and after the slots
-with rows.
+bit. Each case runs at its decode estimate, at one row per slot and at
+512, 2,048 and 4,096 rows per slot, which together select every tile the
+dispatch picks for these shapes. Rows past the grouped output hold a
+sentinel that must survive. Edge cases: one row, ragged experts, an expert
+past one token tile of each width, padded (-1) slots, no rows at all, and
+empty slots with real ids before, between and after the slots with rows.
 """
 
 from std.math import ceildiv
@@ -43,12 +44,12 @@ from linalg.matmul.gpu.sm100_structured.grouped_block_scaled_1d1d import (
 from max.gpu.host import DeviceBuffer, DeviceContext
 from std.memory.unsafe import bitcast
 
-comptime E = 32
+comptime E = get_defined_int["E", 32]()
 # Group slots. More than two warps' worth, so the warp scan over the slots
 # takes more than one round.
 comptime G = 96
-comptime N = 6144
-comptime K = 2048
+comptime N = get_defined_int["N", 6144]()
+comptime K = get_defined_int["K", 2048]()
 comptime VEC = MXFP8_SF_VECTOR_SIZE
 comptime KGR = ceildiv(K, VEC * SF_ATOM_K)
 comptime NGR = ceildiv(N, SF_MN_GROUP_SIZE)
@@ -77,7 +78,7 @@ def _pow2(i: Int, salt: Int) -> Int:
 
 
 struct _Weights(Movable):
-    """All 32 experts' weights and scales, on device and as host integers."""
+    """All E experts' weights and scales, on device and as host integers."""
 
     var w: DeviceBuffer[DType.float8_e4m3fn]
     var wsf: DeviceBuffer[MXFP8_SF_DTYPE]
@@ -90,7 +91,7 @@ struct _Weights(Movable):
         self.wsf_int = List[Int8](length=E * N * (K // VEC), fill=0)
         self.w = ctx.enqueue_create_buffer[DType.float8_e4m3fn](E * N * K)
         self.wsf = ctx.enqueue_create_buffer[MXFP8_SF_DTYPE](E * WSF1)
-        # One expert at a time: all 32 exceed one pinned host allocation.
+        # One expert at a time: all of them exceed one pinned host allocation.
         var w_h = ctx.enqueue_create_host_buffer[DType.float8_e4m3fn](N * K)
         var wsf_h = ctx.enqueue_create_host_buffer[MXFP8_SF_DTYPE](WSF1)
         ctx.synchronize()
@@ -139,10 +140,11 @@ def _run_case[
     decode_est: Int,
 ) raises:
     """Checks one routing at its decode estimate, at one row per slot and at
-    a prefill estimate.
+    three prefill estimates.
 
-    A decode estimate below the slot count takes the warp-scan first tile,
-    and the other two take the walk over the slots.
+    At Hy4's shape, a decode estimate below the slot count takes the
+    warp-scan first tile and the others take the walk over the slots.
+    Inkling 2's rows always walk the slots.
     """
     var active = len(rows)
     var L = 0
@@ -276,7 +278,7 @@ def _run_case[
             Idx[SF_ATOM_K],
         ),
     )
-    for est in [decode_est, groups, 4096]:
+    for est in [decode_est, groups, groups * 512, groups * 2048, groups * 4096]:
         ctx.enqueue_memset(c_d, bitcast[DType.bfloat16, 1](SENTINEL))
         grouped_matmul_block_scaled_sm100_dispatch[transpose_b=True](
             c_t,
@@ -341,9 +343,10 @@ def _gap_case[
 def _gap_cases[groups: Int](ctx: DeviceContext, wts: _Weights) raises:
     """Checks the layouts of empty slots that a grouped GEMM sees.
 
-    With 96 slots the scheduler warp serves sparse launches from its warp
-    lookup and dense ones by walking the slots in global memory; with 32
-    slots it walks them in shared memory.
+    With more than 32 slots (96, or Inkling 2's 48) the scheduler warp
+    serves sparse launches from its warp lookup and dense ones by walking
+    the slots in global memory; with 32 slots it walks them in shared
+    memory.
     """
     # The `moe_create_indices` order. Slots with rows, then empty slots,
     # then the last slot.
@@ -398,6 +401,12 @@ def main() raises:
         _run_case(ctx, wts, "all_experts", full, all_ids, 256)
         # One expert past one 32-token tile, at a decode estimate.
         _run_case(ctx, wts, "two_token_tiles", [33, 2], [4, 30], 256)
+        # Experts just past one 128- and one 256-token tile, with a ragged
+        # second 128-token tile, for the wider tiles at prefill estimates.
+        _run_case(ctx, wts, "two_mid_tiles", [129, 3], [7, 21], 256)
+        _run_case(ctx, wts, "two_wide_tiles", [257, 1, 130], [2, 19, 11], 256)
         _run_case(ctx, wts, "no_rows", List[Int](), List[Int](), 0)
         _gap_cases[G](ctx, wts)
         _gap_cases[E](ctx, wts)
+        comptime if E != 32:
+            _gap_cases[32](ctx, wts)

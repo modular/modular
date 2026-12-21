@@ -34,7 +34,7 @@ from max.nn.kv_cache import (
     RecurrentStateParams,
     RecurrentStateRegion,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import TapSpec
 from max.nn.quant_config import QuantConfig
 from max.nn.rope_scaling import Llama3RopeScalingParams
 from max.pipelines.kv_cache import cache_dtype_for_encoding
@@ -63,8 +63,10 @@ from .data_processing import QWEN3_5_MAX_PIXELS
 from .quantization import Qwen3_5QuantScheme, parse_quant_scheme
 from .state_cache import (
     ATTN_CACHE_KEY,
+    GDN_CHECKPOINT_SLOTS,
     STATE_CACHE_KEY,
     attn_cache,
+    gated_delta_in_forward_checkpoints,
     linear_state_regions,
     ring_len_for_window,
 )
@@ -248,15 +250,14 @@ class Qwen3_5Config(
     :attr:`attn_kv_params` is the leaf the attention layers take.
     """
 
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
     norm_dtype: DType | None = None
     rms_norm_eps: float | None = None
     tie_word_embeddings: bool = False
     attention_multiplier: float
     devices: list[DeviceRef]
     quant_config: QuantConfig | None = None
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
-    target_layer_ids: list[int] | None = None
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the decoder returns, one output each."""
     use_subgraphs: bool = True
     quantization_encoding: SupportedEncoding | None = None
 
@@ -456,10 +457,7 @@ class Qwen3_5Config(
             huggingface_config, "tie_word_embeddings", False
         )
         self.quant_config = quant_config
-        self.return_logits = outputs.return_logits
-        self.return_hidden_states = outputs.return_hidden_states
-        if outputs.target_layer_ids:
-            self.target_layer_ids = list(outputs.target_layer_ids)
+        self.taps = tuple(outputs.taps)
 
         for name, weight in state_dict.items():
             _, linear_attn, scalar = name.partition(".linear_attn.")
@@ -633,6 +631,18 @@ class Qwen3_5Config(
         return params
 
     @staticmethod
+    def _linear_head_dims(text_config: AutoConfig) -> tuple[int, int]:
+        """Returns the linear layers' key and value head widths.
+
+        The fallbacks are the published Qwen3.5 geometry. The checkpoint gate
+        and the declared regions both read them here, so they agree.
+        """
+        return (
+            getattr(text_config, "linear_key_head_dim", 128),
+            getattr(text_config, "linear_value_head_dim", 128),
+        )
+
+    @staticmethod
     def _state_regions(
         text_config: AutoConfig,
         *,
@@ -640,23 +650,29 @@ class Qwen3_5Config(
         dtype: DType,
         num_devices: int,
         ring_len: int = 0,
+        in_forward_checkpoints: bool = False,
     ) -> tuple[RecurrentStateRegion, ...]:
         """Returns the state leaves this checkpoint's linear layers keep.
 
         The fallbacks are the published Qwen3.5 geometry, left implicit by a
         config predating these fields. A nonzero ``ring_len`` adds the
-        speculative verify's ring leaf.
+        speculative verify's ring leaf, and ``in_forward_checkpoints``
+        declares the live leaves written inside the forward.
         """
+        key_head_dim, value_head_dim = Qwen3_5Config._linear_head_dims(
+            text_config
+        )
         return linear_state_regions(
             num_linear_layers=num_linear_layers,
-            key_head_dim=getattr(text_config, "linear_key_head_dim", 128),
+            key_head_dim=key_head_dim,
             num_key_heads=getattr(text_config, "linear_num_key_heads", 16),
-            value_head_dim=getattr(text_config, "linear_value_head_dim", 128),
+            value_head_dim=value_head_dim,
             num_value_heads=getattr(text_config, "linear_num_value_heads", 48),
             conv_kernel_dim=getattr(text_config, "linear_conv_kernel_dim", 4),
             dtype=dtype,
             num_devices=num_devices,
             ring_len=ring_len,
+            in_forward_checkpoints=in_forward_checkpoints,
         )
 
     @classmethod
@@ -702,18 +718,36 @@ class Qwen3_5Config(
         if num_linear_layers == 0:
             # A leaf of zero bytes would be a page the pool cannot tile.
             return attn
+        state_dtype = Qwen3_5Config.declared_state_dtype(
+            text_config, pipeline_config, kv_cache_config
+        )
+        # Whether every prompt path writes the state checkpoints in the
+        # forward, so the engine needs no page-boundary cut for them.
+        key_head_dim, value_head_dim = Qwen3_5Config._linear_head_dims(
+            text_config
+        )
+        in_forward = gated_delta_in_forward_checkpoints(
+            key_head_dim=key_head_dim,
+            value_head_dim=value_head_dim,
+            state_dtype=state_dtype,
+            page_size=attn.page_size,
+            staged=pipeline_config.model.pipeline_stage is not None,
+            speculative=pipeline_config.speculative is not None,
+            per_row_verify=pipeline_config.speculative is not None
+            and pipeline_config.speculative.per_row_verify,
+        )
         state = RecurrentStateParams(
             regions=Qwen3_5Config._state_regions(
                 text_config,
                 num_linear_layers=num_linear_layers,
-                dtype=Qwen3_5Config.declared_state_dtype(
-                    text_config, pipeline_config, kv_cache_config
-                ),
+                dtype=state_dtype,
                 num_devices=len(devices),
                 ring_len=cls._verify_ring_len(pipeline_config),
+                in_forward_checkpoints=in_forward,
             ),
             devices=attn.devices,
             data_parallel_degree=attn.data_parallel_degree,
+            checkpoint_slots=GDN_CHECKPOINT_SLOTS if in_forward else 0,
         )
         return MultiKVCacheParams.from_params(
             {ATTN_CACHE_KEY: attn, STATE_CACHE_KEY: state}

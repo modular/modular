@@ -50,14 +50,14 @@ comptime _NUM_COMPUTE_THREADS = num_hvx_threads()
 def _log_probabilities_kernel[
     levels: Int
 ](
-    lp_logits: Pointer[Float32, MutUntrackedOrigin],
-    lp_tokens: Pointer[UInt32, MutUntrackedOrigin],
-    logits: Pointer[Float32, ImmUntrackedOrigin],
-    tokens: Pointer[UInt32, ImmUntrackedOrigin],
-    sampled_tokens: Pointer[UInt32, ImmUntrackedOrigin],
-    logit_row_offsets: Pointer[UInt32, ImmUntrackedOrigin],
-    token_row_offsets: Pointer[UInt32, ImmUntrackedOrigin],
-    lp_output_offsets: Pointer[UInt32, ImmUntrackedOrigin],
+    lp_logits: Pointer[Float32, MutUnsafeUntrackedOrigin],
+    lp_tokens: Pointer[UInt32, MutUnsafeUntrackedOrigin],
+    logits: Pointer[Float32, ImmUnsafeUntrackedOrigin],
+    tokens: Pointer[UInt32, ImmUnsafeUntrackedOrigin],
+    sampled_tokens: Pointer[UInt32, ImmUnsafeUntrackedOrigin],
+    logit_row_offsets: Pointer[UInt32, ImmUnsafeUntrackedOrigin],
+    token_row_offsets: Pointer[UInt32, ImmUnsafeUntrackedOrigin],
+    lp_output_offsets: Pointer[UInt32, ImmUnsafeUntrackedOrigin],
     num_output_tokens: Int,
     num_logit_rows: Int,
     vocab_size: Int,
@@ -169,34 +169,34 @@ struct LogProbabilitiesRagged:
             compiled,
             lp_logits.to_tile_tensor[DType.float32]()
             .unsafe_ptr()
-            .unsafe_origin_cast[MutUntrackedOrigin](),
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
             lp_tokens.to_tile_tensor[DType.uint32]()
             .unsafe_ptr()
-            .unsafe_origin_cast[MutUntrackedOrigin](),
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
             logits.to_tile_tensor[DType.float32]()
             .unsafe_ptr()
             .as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             tokens.to_tile_tensor[DType.uint32]()
             .unsafe_ptr()
             .as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             sampled_tokens.to_tile_tensor[DType.uint32]()
             .unsafe_ptr()
             .as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             logit_row_offsets.to_tile_tensor[DType.uint32]()
             .unsafe_ptr()
             .as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             token_row_offsets.to_tile_tensor[DType.uint32]()
             .unsafe_ptr()
             .as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             lp_output_offsets.to_tile_tensor[DType.uint32]()
             .unsafe_ptr()
             .as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             num_output_tokens,
             Int(logits.shape()[0].value()),
             Int(logits.shape()[1].value()),

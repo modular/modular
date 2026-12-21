@@ -35,11 +35,11 @@ comptime BLOCK_SIZE = 256
 
 
 def bfs_kernel(
-    src_ptrs: ImmPointer[UInt32, ImmUntrackedOrigin],
-    dst: ImmPointer[UInt32, ImmUntrackedOrigin],
+    src_ptrs: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    dst: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     num_vertices_dev: Int32,
-    level: MutPointer[UInt32, MutUntrackedOrigin],
-    new_vertex_visited: MutPointer[UInt32, MutUntrackedOrigin],
+    level: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    new_vertex_visited: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     curr_level: UInt32,
 ):
     """BFS kernel: vertex-centric push-based traversal.

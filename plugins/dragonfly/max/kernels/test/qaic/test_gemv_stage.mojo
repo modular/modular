@@ -121,7 +121,9 @@ def _ref_rows[
         comptime if fmt == 0:
             _gemv_accumulate(single, w, xs.unsafe_offset(m * stride), KC)
         else:
-            _gemv_accumulate_mxfp8[fmt == 2, aligned](
+            # Not `aligned`: that takes the fold path, so the reference
+            # is the per-block arm and the check is fold vs per-block.
+            _gemv_accumulate_mxfp8[fmt == 2, False](
                 single, w, xs.unsafe_offset(m * stride), KC
             )
         ref_.unsafe_offset(m * 64).unsafe_store(single.unsafe_load[width=64]())

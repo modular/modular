@@ -20,9 +20,9 @@ from max import tree
 from max.dtype import DType
 from max.nn import Module
 from max.pipelines.lib.module_registration import decoder_vision_input_types
+from max.pipelines.lib.output_tail import TailOutputs
 from max.pipelines.lib.role_contracts import (
-    DecoderInputs,
-    DecoderOutputs,
+    RowDecoderInputs,
     VisionInputs,
 )
 from max.tensor import Tensor, default_dtype
@@ -33,7 +33,7 @@ from .model_config import Glm5NextConfig
 
 
 class Glm5NextDecoder(
-    Module[[DecoderInputs[Tensor]], DecoderOutputs | tuple[Tensor, ...]]
+    Module[[RowDecoderInputs[Tensor]], TailOutputs | tuple[Tensor, ...]]
 ):
     """Binds GLM's existing sparse-MLA and KDA computation to registered inputs.
 
@@ -76,8 +76,8 @@ class Glm5NextDecoder(
         )
 
     def forward(
-        self, inputs: DecoderInputs[Tensor]
-    ) -> DecoderOutputs | tuple[Tensor, ...]:
+        self, inputs: RowDecoderInputs[Tensor]
+    ) -> TailOutputs | tuple[Tensor, ...]:
         """Runs the decoder with its KV state and optional expert exchange.
 
         A pipeline stage before the last returns its residual streams, which
@@ -86,7 +86,7 @@ class Glm5NextDecoder(
         assert inputs.batch_context_lengths is not None
         return self.model(
             inputs.tokens,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
             inputs.batch_context_lengths[0],
             *tree.leaves(inputs.kv),

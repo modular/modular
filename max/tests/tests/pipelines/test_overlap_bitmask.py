@@ -28,14 +28,14 @@ def _build(side_stream: bool) -> str:
         input_types=[
             TensorType(DType.int64, ["batch_size", "num_steps"], device=gpu),
             TensorType(DType.int32, _SHAPE, device=DeviceRef.CPU()),
-            BufferType(DType.int64, [2], device=DeviceRef.CPU()),
+            TensorType(DType.int64, [2], device=DeviceRef.CPU()),
             BufferType(DType.int32, _SHAPE, device=gpu),
         ],
     ) as graph:
         drafts, pinned, payload, scratch = graph.inputs
         bitmask = apply_overlap_bitmask(
             pinned.tensor,
-            payload.buffer,
+            payload.tensor,
             scratch.buffer,
             num_steps=drafts.tensor.shape[1],
             device=gpu,

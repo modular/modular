@@ -46,7 +46,7 @@ from std.math import ceildiv, exp, rsqrt
 from std.memory import alloc
 from std.random import randn, seed
 from max.gpu.host import DeviceContext, dump_kernel
-from std.sys import get_defined_bool, get_defined_int, get_defined_string
+from std.sys import get_defined_bool, get_defined_int
 
 from layout import TileTensor
 from layout.coord import Idx
@@ -79,7 +79,8 @@ comptime BATCH = get_defined_int["batch_size", 1]()
 # launcher's `compile_options`. MUST mirror `bench_mla_prefill_v2.mojo`
 # so THIS file's asm dump reflects the SAME schedule the bench (perf
 # path) compiles. `-D exact_solver=0` drops the exact solver
-# (heuristic IGLP). `-D dump_asm=<path>` writes the GPU asm. Default 0
+# (heuristic IGLP). `-D DUMP_ACCEL=TRUE -D DUMP_ACCEL_FORMS=asm` prints
+# the GPU asm. Default 0
 # here so the CI correctness test compiles with the default schedule
 # (fast) — correctness is schedule-independent. Set
 # `-D exact_solver=1` to compile this file's asm dump with the SAME
@@ -250,8 +251,7 @@ def _mla_prefill_v2_launch[
         ragged=False,
     ]
 
-    comptime _DUMP_ASM: StaticString = get_defined_string["dump_asm", ""]()
-    dump_kernel[kernel_run, compile_options=_PREFILL_IGLP_OPTS, asm=_DUMP_ASM]()
+    dump_kernel[kernel_run, compile_options=_PREFILL_IGLP_OPTS]()
     var compiled = ctx.compile_function[
         kernel_run, compile_options=_PREFILL_IGLP_OPTS
     ]()

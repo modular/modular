@@ -116,7 +116,13 @@ from std._gpu.host.info import (
     _LookupTargetAccelerator,
 )
 
-from max._plugin.cuda.targets import _is_sm10x_gpu, _is_sm12x_gpu
+from max._plugin.cuda.targets import (
+    _gpc_layout_sm_total,
+    _gpc_sm_counts,
+    _is_sm10x_gpu,
+    _is_sm12x_gpu,
+    _max_resident_clusters,
+)
 
 from max._plugin._overlay import TARGETS
 

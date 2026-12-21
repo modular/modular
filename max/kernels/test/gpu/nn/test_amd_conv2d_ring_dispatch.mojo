@@ -87,7 +87,8 @@ def _exec[
     # `got` is also `conv_gpu`'s output, so the closure writes through an
     # untracked view of it.
     var got_view = TileTensor(
-        got.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](), got.layout
+        got.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        got.layout,
     )
     var strides = Coord(stride, stride)
     var dilation = Coord(1, 1)

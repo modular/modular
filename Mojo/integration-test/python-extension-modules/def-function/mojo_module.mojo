@@ -245,7 +245,7 @@ def ignore_kwargs(var **kwargs: PythonObject):
 
 def fastcall_concat(
     py_self: PyObjectPtr,
-    args: Pointer[PyObjectPtr, MutUntrackedOrigin],
+    args: Pointer[PyObjectPtr, MutUnsafeUntrackedOrigin],
     nargs: Py_ssize_t,
 ) abi(.c) -> PyObjectPtr:
     """Hand-written METH_FASTCALL wrapper that concatenates `nargs` strings.

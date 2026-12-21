@@ -21,15 +21,11 @@ copied into a free slot first.
 
 from builtin_kernels.elementwise import Add, Cast, Mul
 from builtin_primitives.primitives import foreach_fusion_tile
-from extensibility import (
-    IOSpec,
-    ManagedTensorSlice,
-    get_row_major_tensor_spec_static,
-)
 from extensibility.tile_compute import TileCompute
 from layout import (
     Coord,
     TileTensor,
+    row_major,
 )
 from layout.tile_tensor import _TileTensorLike
 from max.gpu.host import DeviceContext
@@ -154,12 +150,6 @@ def _expected[mode: Int](index: Int) -> Float32:
         ) * _lhs_value(index)
 
 
-comptime _spec = get_row_major_tensor_spec_static[.float32, 2, ROWS, COLS]()
-comptime _MTS = ManagedTensorSlice[
-    mut=True, io_spec=IOSpec.Unknown, static_spec=_spec
-]
-
-
 def _run[
     compute: TileCompute,
     scratch_dtypes: ParameterList[T=DType, ...],
@@ -185,16 +175,10 @@ def _run[
         for index in range(NUM):
             host[index] = nan[DType.float32]()
 
-    # The graph compiler holds every tensor as a `ManagedTensorSlice` and
-    # converts each capture with `to_tile_tensor()` at the call.
-    var lhs = _MTS(lhs_dev.unsafe_ptr(), (ROWS, COLS))
-    var rhs = _MTS(rhs_dev.unsafe_ptr(), (ROWS, COLS))
-    var factor = _MTS(factor_dev.unsafe_ptr(), (ROWS, COLS))
-    var out = _MTS(out_dev.unsafe_ptr(), (ROWS, COLS))
-    var lhs_tile = lhs.to_tile_tensor()
-    var rhs_tile = rhs.to_tile_tensor()
-    var factor_tile = factor.to_tile_tensor()
-    var out_tile = out.to_tile_tensor()
+    var lhs_tile = TileTensor(lhs_dev, row_major[ROWS, COLS]()).as_imm()
+    var rhs_tile = TileTensor(rhs_dev, row_major[ROWS, COLS]()).as_imm()
+    var factor_tile = TileTensor(factor_dev, row_major[ROWS, COLS]()).as_imm()
+    var out_tile = TileTensor(out_dev, row_major[ROWS, COLS]())
 
     # Only `ADD_MUL_ABC` reads `factor`, so only it takes a third operand.
     comptime if mode == ADD_MUL_ABC:

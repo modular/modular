@@ -41,7 +41,7 @@ from max.nn.kernels.quant import (
     rms_norm_quantize_dynamic_scaled_float8,
     rms_norm_quantize_dynamic_scaled_float8_dual,
 )
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.nn.quant_config import (
     InputScaleSpec,
     ScaleGranularity,
@@ -94,7 +94,7 @@ def _staged(
         kv_params=kv_params(hf, refs, 128),
         max_seq_len=256,
     )
-    config.return_logits = ReturnLogits.ALL
+    config.logit_row_kind = LogitRows.ALL
     config.fused_sliding_qkv = sliding
     config.fused_full_qkv = full
     weights = SafetensorWeights(sorted(tmp_path.glob("*.safetensors")))
@@ -106,6 +106,7 @@ def _staged(
         inputs = decoder_input_types(
             config.kv_params,
             refs[0],
+            logit_rows=True,
             input_layout=MiMoV2Decoder.input_layout,
         )
     with F.lazy(), default_device(mesh), default_dtype(config.dtype):

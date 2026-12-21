@@ -16,14 +16,16 @@
 from std._plugin.selector import Plugin
 from std.collections.string.string_span import _get_kgen_string
 from std.memory import AddressSpace
+from std.sys import align_of
 
 from max.gpu import block_idx
 from max.gpu.host import Dim, GridBlockLaunchConfig
 
-from ..coord import Coord, Idx
+from ..coord import Coord, Idx, coord
 from ..layout import TensorLayout, row_major
 from ..owned_tensor import OwnedGPUEngine, OwnedTensorEngine
 from ..tensor_engine import DefaultEngine, TensorEngine
+from ..tile_tensor import TileTensor
 from ..tile_io import (
     GenericToLocalTileCopier,
     LocalToGenericTileCopier,
@@ -118,6 +120,60 @@ trait LayoutPluginHooks(Plugin):
         row_major(Idx[tile_shape[0]], Idx[tile_shape[1]])
     ]
     """Copies a stage tile back to its tile in device global memory."""
+
+    comptime MaskDType[dtype: DType]: DType = DType.bool
+    """The dtype of a tile that holds a mask of a `dtype` tile.
+
+    A mask element is 1 where its condition holds and 0 where it does not. By
+    default a mask is a `bool` tile. A target whose tiles cannot hold `bool`
+    gives another dtype, such as `dtype` itself.
+    """
+
+    @staticmethod
+    @always_inline
+    def fill_mask[
+        src_mut: Bool,
+        LayoutType: TensorLayout,
+        dst_origin: MutOrigin,
+        src_origin: Origin[mut=src_mut],
+        address_space: AddressSpace,
+        Engine: TensorEngine,
+        //,
+        dtype: DType,
+    ](
+        dst: TileTensor[
+            dtype=Self.MaskDType[dtype],
+            LayoutType=LayoutType,
+            origin=dst_origin,
+            address_space=address_space,
+            Engine=Engine,
+        ],
+        src: TileTensor[
+            mut=src_mut,
+            dtype=dtype,
+            LayoutType=LayoutType,
+            origin=src_origin,
+            address_space=address_space,
+            Engine=Engine,
+        ],
+    ):
+        """Fills `dst` with the mask of `src`: 1 where an element of `src` is
+        not zero, and 0 where it is zero.
+
+        The default writes a `bool` mask, so a plugin that changes `MaskDType`
+        must also override this."""
+        comptime assert (
+            Self.MaskDType[dtype] == DType.bool
+        ), "a plugin that changes `MaskDType` must override `fill_mask`"
+        comptime assert (
+            LayoutType.shape_known
+        ), "`fill_mask` requires a statically known layout"
+        comptime for element in range(LayoutType.static_product):
+            var value = src.load[alignment=align_of[dtype]()](coord[element])
+            dst.store[alignment=align_of[Self.MaskDType[dtype]]()](
+                coord[element],
+                value.ne(type_of(value)(0)).cast[Self.MaskDType[dtype]](),
+            )
 
 
 struct DefaultLayoutPlugin(LayoutPluginHooks):

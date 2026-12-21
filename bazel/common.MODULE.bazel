@@ -855,6 +855,7 @@ mojo.gpu_toolchains(
         "B100": "b100",
         "B200": "b200",
         "B300": "b300",
+        "VR NVL72": "rubin",
         " RTX 5090": "rtx5090",
         "Laptop GPU": "",
         "RTX 4070 Ti": "",

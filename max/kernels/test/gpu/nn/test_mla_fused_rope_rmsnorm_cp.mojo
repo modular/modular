@@ -296,7 +296,7 @@ def launch[
             cache_dtype,
             KVCacheStaticParams(num_heads=1, head_size=head_size, is_mla=True),
             page_size,
-            scales_origin=MutUntrackedOrigin,
+            scales_origin=MutUnsafeUntrackedOrigin,
         ](
             blocks_tt(values, batch.num_blocks, head_size),
             cache_lengths_tt,
@@ -396,7 +396,7 @@ def launch_store[
             cache_dtype,
             KVCacheStaticParams(num_heads=1, head_size=head_size, is_mla=True),
             page_size,
-            scales_origin=MutUntrackedOrigin,
+            scales_origin=MutUnsafeUntrackedOrigin,
         ](
             blocks_tt(values, batch.num_blocks, head_size),
             cache_lengths_tt,

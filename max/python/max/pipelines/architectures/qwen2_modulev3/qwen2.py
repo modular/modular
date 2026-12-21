@@ -16,8 +16,6 @@ from __future__ import annotations
 
 from max import functional as F
 from max import tree
-from max.driver import CPU
-from max.dtype import DType
 from max.nn import Module
 from max.nn.common_layers.embedding import VocabParallelEmbedding
 from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
@@ -26,9 +24,15 @@ from max.nn.common_layers.mlp import MLP
 from max.nn.common_layers.rotary_embedding import RotaryEmbedding
 from max.nn.kv_cache import KVCacheInputsPerDevice, KVCacheParams
 from max.nn.norm import RMSNorm
-from max.nn.outputs import ReturnLogits
 from max.nn.sequential import ModuleList
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
+)
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping
 
@@ -38,7 +42,7 @@ from .model_config import Qwen2Config
 
 
 class Qwen2TextModel(
-    Module[[Tensor, PagedCacheValues, Tensor, Tensor], DecoderOutputs]
+    Module[[Tensor, PagedCacheValues, LogitRowsArg, Tensor], TailOutputs]
 ):
     """The Qwen2 language model: embeddings, decoder blocks and LM head."""
 
@@ -93,7 +97,7 @@ class Qwen2TextModel(
                 config.hidden_size, config.vocab_size, bias=False
             )
         )
-        self.return_logits = config.return_logits
+        self.taps = config.taps
 
     def _compute_logits(self, h: Tensor) -> Tensor:
         if self.lm_head is None:
@@ -101,16 +105,15 @@ class Qwen2TextModel(
         else:
             logits = self.lm_head(h)
         # Both heads shard the vocabulary across the TP mesh.
-        logits = F.allgather(logits, tensor_axis=-1)
-        return F.cast(logits.local_shards[0], DType.float32)
+        return F.allgather(logits, tensor_axis=-1)
 
     def forward(
         self,
         tokens: Tensor,
         kv_collection: PagedCacheValues,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
-    ) -> DecoderOutputs:
+    ) -> TailOutputs:
         """Runs the decoder over the ragged batch."""
         tokens = tokens.to(self.mesh)
         input_row_offsets = input_row_offsets.to(self.mesh)
@@ -120,44 +123,19 @@ class Qwen2TextModel(
         for layer in self.layers:
             h = layer(h, kv_collection, input_row_offsets)
 
-        last_h = F.gather(h, input_row_offsets[1:] - 1, axis=0)
-        last_logits = self._compute_logits(self.norm(last_h))
-
-        logits: Tensor | None = None
-        offsets: Tensor | None = None
-        if self.return_logits == ReturnLogits.VARIABLE:
-            return_n_logits_range = F.range(
-                return_n_logits[0],
-                0,
-                -1,
-                out_dim="return_n_logits_range",
-                device=CPU(),
-                dtype=DType.int64,
-            )
-            offsets = (
-                F.unsqueeze(input_row_offsets[1:], -1) - return_n_logits_range
-            )
-            last_indices = F.reshape(offsets, shape=(-1,))
-            last_tokens = F.gather(h, last_indices, axis=0)
-            logits = self._compute_logits(self.norm(last_tokens))
-            offsets = F.range(
-                0,
-                last_indices.shape[0] + return_n_logits[0],
-                return_n_logits[0],
-                out_dim="logit_offsets",
-                device=CPU(),
-                dtype=DType.int64,
-            )
-        elif self.return_logits == ReturnLogits.ALL:
-            logits = self._compute_logits(self.norm(h))
-            offsets = input_row_offsets
-
-        return DecoderOutputs(
-            next_token_logits=last_logits, logits=logits, logit_offsets=offsets
+        return unified_tail(
+            h,
+            logit_rows,
+            TapRecorder(self.taps),
+            LogitsHead(
+                norm=self.norm,
+                project=self._compute_logits,
+            ),
+            input_row_offsets=input_row_offsets,
         )
 
 
-class Qwen2(Module[[DecoderInputs], DecoderOutputs]):
+class Qwen2(Module[[RowDecoderInputs], TailOutputs]):
     """The Qwen2 decoder, registered for the ``DECODER`` role."""
 
     def __init__(self, config: Qwen2Config) -> None:
@@ -165,7 +143,7 @@ class Qwen2(Module[[DecoderInputs], DecoderOutputs]):
         self.language_model = Qwen2TextModel(config)
         self.config = config
 
-    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs) -> TailOutputs:
         """Wraps the per-device KV inputs, then runs the language model."""
         kv_inputs = iter(kv_input_values(inputs.kv))
         per_device = tree.leaves(
@@ -180,6 +158,6 @@ class Qwen2(Module[[DecoderInputs], DecoderOutputs]):
         return self.language_model(
             inputs.tokens,
             kv_collection,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
         )

@@ -1,4 +1,4 @@
-import React, { useId } from 'react';
+import React from 'react';
 import { ShardMappingViz } from './ShardMappingViz';
 import { TensorGrid } from './TensorGrid';
 import styles from './styles.module.scss';
@@ -27,6 +27,8 @@ export function UnevenShardsViz() {
 
 // x is (8, 4) on a 2 x 2 mesh of (dp, tp) with (Replicated(), Sharded(0)): the
 // tp axis halves the rows and the dp axis repeats them on both of its devices.
+// A cell is colored by its tp coordinate, so the panels that hold the same rows
+// share a color.
 const MESH_DEVICES = [
   { index: 0, dp: 0, tp: 0 },
   { index: 1, dp: 0, tp: 1 },
@@ -35,18 +37,12 @@ const MESH_DEVICES = [
 ];
 
 export function MeshGridViz() {
-  const captionId = useId();
   const rows = 8;
   const columns = 4;
   const activeRows = rows / 2;
 
   return (
-    <figure className={styles.root} aria-describedby={captionId}>
-      <p className={styles.instructions}>
-        Each panel shows one device's rows of <code>x</code>. A dimmed row sits
-        on another device. Devices 0 and 2 hold the same rows, as do devices 1
-        and 3.
-      </p>
+    <div className={styles.root}>
       <div className={styles.meshScene}>
         <div className={styles.devices}>
           {MESH_DEVICES.map((device) => (
@@ -60,7 +56,7 @@ export function MeshGridViz() {
               <TensorGrid
                 rows={rows}
                 columns={columns}
-                device={device.dp}
+                device={device.tp}
                 activeRowStart={device.tp * activeRows}
                 activeRowCount={activeRows}
                 colored
@@ -71,12 +67,12 @@ export function MeshGridViz() {
           ))}
         </div>
       </div>
-      <figcaption className={styles.mapping} id={captionId}>
+      <div className={styles.mapping}>
         <code>
           DeviceMapping(DeviceMesh(dp=2, tp=2), [Replicated(), Sharded(axis=0)])
         </code>
-      </figcaption>
-    </figure>
+      </div>
+    </div>
   );
 }
 

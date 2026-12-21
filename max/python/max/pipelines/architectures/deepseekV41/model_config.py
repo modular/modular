@@ -39,7 +39,7 @@ from max.driver import Buffer, accelerator_api
 from max.dtype import DType
 from max.graph import BufferType, DeviceRef, TensorType
 from max.nn.kv_cache import KVCacheParamInterface, spec_decode_cache_slack
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import TapSpec
 from max.nn.quant_config import (
     InputScaleSpec,
     QuantConfig,
@@ -52,6 +52,7 @@ from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
+    LogitRowsConfig,
 )
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from max.pipelines.lib.utils import upper_bounded_default
@@ -539,7 +540,7 @@ class EngramTableFormat(Enum):
 
 
 @dataclass(kw_only=True)
-class DeepseekV41Config(ArchConfigWithKVCache):
+class DeepseekV41Config(LogitRowsConfig, ArchConfigWithKVCache):
     """Configuration for DeepSeek-V4.1-Flash models (ModuleV3).
 
     Core dimensions mirror ``text_config`` in the published ``config.json``.
@@ -566,8 +567,8 @@ class DeepseekV41Config(ArchConfigWithKVCache):
     raw_checkpoint_weights: bool = False
     """Declare stored checkpoint tensors; weight-only transforms run in init."""
     routed_expert_format: RoutedExpertFormat = RoutedExpertFormat.NVFP4
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the decoder returns, one output each."""
     max_batch_rows: int = 0
     artifact_export: bool = False
     """``PipelineConfig.artifact_export``: the pipeline is built for a

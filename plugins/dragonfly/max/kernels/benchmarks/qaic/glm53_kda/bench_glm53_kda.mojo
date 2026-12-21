@@ -29,6 +29,8 @@ the `GLUE_LAUNCHES` pointwise glue ops (concat and cast, silu, gate sigmoid
 and norm, cast; `glm53_profile` session 3). The two are timed in alternating
 windows of the same run, so drift hits both alike; a `sequence` window's time
 is per decode step, all its launches included.
+The `recurrence_a_log` rows run `kda_recurrence` with `a_log`,
+as the stock `kda_decode` op does.
 
 Each row is `RUNS` timed windows after one untimed warm-up window; a window
 enqueues `launches` back-to-back calls and synchronizes once, and its time is
@@ -228,7 +230,9 @@ def _bench_conv(
     return nonfinite
 
 
-def _bench_recurrence(
+def _bench_recurrence[
+    a_log: Bool = False
+](
     ctx: DeviceContext,
     shape: String,
     lengths: List[Int],
@@ -268,12 +272,13 @@ def _bench_recurrence(
     _fill(
         beta_h.unsafe_ptr().as_unsafe_any_origin(), beta_elems, seed, -3.0, 3.0
     )
+    # With `a_log`, the operand is `A_log`, over about the log of that range.
     _fill(
         decay_h.unsafe_ptr().as_unsafe_any_origin(),
         RECURRENCE_HEADS,
         seed,
-        0.9,
-        8.0,
+        Float32(-0.1) if a_log else 0.9,
+        Float32(2.0) if a_log else 8.0,
     )
     _fill(
         bias_h.unsafe_ptr().as_unsafe_any_origin(), bias_elems, seed, -4.0, 0.7
@@ -313,7 +318,7 @@ def _bench_recurrence(
     for run in range(RUNS + 1):
         var start = perf_counter_ns()
         for _ in range(launches):
-            kda_recurrence(
+            kda_recurrence[a_log=a_log](
                 q_d.unsafe_ptr().as_unsafe_any_origin(),
                 k_d.unsafe_ptr().as_unsafe_any_origin(),
                 v_d.unsafe_ptr().as_unsafe_any_origin(),
@@ -339,7 +344,13 @@ def _bench_recurrence(
 
     var nonfinite = _count_nonfinite(ctx, out_d, activations)
     nonfinite += _count_nonfinite(ctx, pool_d, pool_elems)
-    _report("recurrence", shape, times_us, launches, nonfinite)
+    _report(
+        "recurrence_a_log" if a_log else "recurrence",
+        shape,
+        times_us,
+        launches,
+        nonfinite,
+    )
     return nonfinite
 
 
@@ -620,6 +631,20 @@ def main() raises:
             [3, 7, 1, 8, 0, 5, 2, 6],
             9,
             DECODE_LAUNCHES,
+        )
+        nonfinite += _bench_recurrence[a_log=True](
+            ctx, "decode_b1", [1], [1], 3, DECODE_LAUNCHES
+        )
+        nonfinite += _bench_recurrence[a_log=True](
+            ctx,
+            "decode_b8",
+            [1, 1, 1, 1, 1, 1, 1, 1],
+            [3, 7, 1, 8, 0, 5, 2, 6],
+            9,
+            DECODE_LAUNCHES,
+        )
+        nonfinite += _bench_recurrence[a_log=True](
+            ctx, "prefill_T256_b1", [256], [1], 3, 4
         )
         if nonfinite > 0:
             raise Error(

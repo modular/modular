@@ -19,8 +19,8 @@ and images at TP8 on eight B200s, with graph capture and prefix caching on.
 | Stop tokens  | 151645 (`<\|im_end\|>`), 151643 and 151672                                    |
 
 The artifact carries the vision tower and its image preprocessing graph. The
-audio encoders and the `model.mtp.*` layers are not loaded, and the `dflash/`
-drafter is not served.
+audio encoders and the `model.mtp.*` layers are not loaded, and the export
+leaves out the `dflash/` drafter unless you add it ([DFlash](#dflash)).
 
 ## State and KV
 
@@ -73,6 +73,22 @@ The engine reads the devices, sizing and KV format from the artifact. Front
 it with the orchestrator with `--format-spec mimo_v2`; see
 [orchestrator serving](../orchestrator-serving.md).
 
+## DFlash
+
+The drafter ships in the checkpoint's `dflash/` folder. Export with it to add
+a `spec_decoder` graph:
+
+```bash
+--draft-model-path <checkpoint snapshot>/dflash --speculative-method dflash --num-speculative-tokens 7
+```
+
+and serve with `--spec-model-path <checkpoint snapshot>/dflash`. See
+[speculative decoding](../speculative-decoding.md#serving-from-a-pipeline-artifact).
+
+This is the setup the nightly smoke test's `__dflash` row runs. It is not a
+supported serving configuration yet, and this page records no accuracy or
+performance number for it.
+
 ## Verification
 
 On `cf798adf303`, with the stock smoke test's gsm8k eval (320 questions, 8-shot
@@ -98,8 +114,7 @@ Performance is not measured yet.
 - Only TP8 on eight B200s is verified. TP4 exports, loads and passes the smoke
   eval (0.950 against vLLM's 0.956), but the engine's KV pool is 5.6 GiB per
   GPU, at most about 468,000 global-layer tokens for all requests together.
-- Text and images only. The audio tower and video input are not implemented,
-  and Mach serves no speculative drafter for Pro.
+- Text and images only. The audio tower and video input are not implemented.
 - The export above has a 262,144-token limit. This is an export setting, not
   the model's 1M-token context.
 

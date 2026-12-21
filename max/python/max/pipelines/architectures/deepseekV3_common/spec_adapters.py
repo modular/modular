@@ -18,8 +18,9 @@ from typing import TYPE_CHECKING, Any
 
 from max.graph import TensorValue
 from max.nn.legacy.layer import Module
+from max.nn.legacy.outputs import ReturnHiddenStates, legacy_modes
 from max.nn.legacy.transformer.transformer import captures_by_device
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.speculative.block_driver import BlockBatch
 from max.pipelines.speculative.driver import SequentialBatch
 from max.pipelines.speculative.spec_adapters.target_adapter import (
@@ -44,7 +45,7 @@ def ep_input_tree(target: Any) -> object | None:
 def verify(
     target: Module,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> VerifyFn:
     """Returns the verify of a DeepseekV3 target, on every device.
@@ -63,6 +64,7 @@ def verify(
             " replica's drafts on its own device, from logits this target"
             " joins onto device 0."
         )
+    _, hidden_states = legacy_modes(LogitRows.VERIFY, (tap,))
     if hidden_states not in (
         ReturnHiddenStates.ALL_NORMALIZED,
         ReturnHiddenStates.SELECTED_LAYERS,

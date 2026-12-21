@@ -171,11 +171,13 @@ def _sync_lines() -> Int:
     """`_SYNC_LINES` lines of one kernel global, allocated in the entry
     function so every thread of the core sees one object."""
     comptime Line = SIMD[DType.uint32, _LINE // 4]
-    var lines: Pointer[Line, MutUntrackedOrigin] = {
+    var lines: Pointer[Line, MutUnsafeUntrackedOrigin] = {
         kgen_pointer = __mlir_op.`pop.global_alloc`[
             name=_get_kgen_string["msa_indexer_sync"](),
             count=_SYNC_LINES.__mlir_index__(),
-            _type=Pointer[Line, MutUntrackedOrigin]._mlir_kgen_pointer_type,
+            _type=Pointer[
+                Line, MutUnsafeUntrackedOrigin
+            ]._mlir_kgen_pointer_type,
             alignment=_LINE.__mlir_index__(),
         ]()
     }
@@ -642,7 +644,7 @@ def _scorer_lanes[
         # Every core's candidates must be in the score rows before any
         # lane merges: a local barrier, one lane a core on the cross-core
         # barrier, and a local barrier again.
-        var bar = Pointer[Int32, MutUntrackedOrigin](
+        var bar = Pointer[Int32, MutUnsafeUntrackedOrigin](
             unsafe_from_address=sync + _BAR_LINE * _LINE
         )
         _syncht()
@@ -745,11 +747,11 @@ def _select_kernel[
 # ===----------------------------------------------------------------------=== #
 
 
-comptime VPtr = Pointer[UInt8, MutUntrackedOrigin]
+comptime VPtr = Pointer[UInt8, MutUnsafeUntrackedOrigin]
 
 
 def _vptr(p: UPtr) -> VPtr:
-    return p.unsafe_origin_cast[MutUntrackedOrigin]()
+    return p.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
 
 def _uptr(p: VPtr) -> UPtr:

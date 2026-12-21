@@ -31,9 +31,14 @@ from types import ModuleType
 
 import pytest
 from test_common.endpoint_behavior.plugin import EXIT_INCOMPLETE
-from test_common.endpoint_behavior.results import read_results
+from test_common.endpoint_behavior.results import (
+    LINE_LIMIT,
+    first_line,
+    read_results,
+)
 from test_common.endpoint_behavior.specimens import (
     specimen_dies,
+    specimen_helpers,
     specimen_outage,
     specimen_outage_in_fixture,
     specimen_pass,
@@ -46,7 +51,7 @@ from test_common.endpoint_behavior.specimens.endpoint_script import (
     message_text,
 )
 from test_common.endpoint_behavior.specimens.expectations import declared_rows
-from test_common.endpoint_client.stub_server import StubServer
+from test_common.endpoint_client.stub_server import JsonReply, StubServer
 
 AUTO_MODE = ("--asyncio-mode=auto",)
 FIXTURE_SCOPE = ("-o", "asyncio_default_fixture_loop_scope=session")
@@ -219,6 +224,61 @@ def test_every_row_is_as_its_test_declares(rows_run: SpecimenRun) -> None:
     assert_rows_as_declared(rows_run, specimen_rows)
 
 
+def line_of(module: ModuleType, text: str) -> int:
+    """Finds the one line of a specimen module that holds a text."""
+    assert module.__file__ is not None
+    lines = Path(module.__file__).read_text().splitlines()
+    (number,) = [
+        number for number, line in enumerate(lines, start=1) if text in line
+    ]
+    return number
+
+
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [
+        ("", ""),
+        ("one\ntwo", "one"),
+        ("x" * LINE_LIMIT, "x" * LINE_LIMIT),
+        ("x" * (LINE_LIMIT + 1), "x" * (LINE_LIMIT - 3) + "..."),
+    ],
+)
+def test_first_line_is_cut_at_the_limit(text: str, line: str) -> None:
+    assert first_line(text) == line
+
+
+def test_error_of_a_row_is_one_line_within_the_limit(
+    rows_run: SpecimenRun,
+) -> None:
+    errors = [
+        str(row["error"]) for row in rows_run.rows.values() if row["error"]
+    ]
+
+    assert errors
+    assert all(first_line(error) == error for error in errors)
+    # pytest adds the values of this assert on further lines.
+    failed_assert = rows_run.rows["specimen_rows/failed_assert"]
+    assert str(failed_assert["error"]).startswith("AssertionError: assert ")
+
+
+def test_row_of_an_exception_names_the_line_in_the_test_file(
+    rows_run: SpecimenRun,
+) -> None:
+    rows = rows_run.rows
+    line = line_of(specimen_rows, 'assert response.content == "something else"')
+
+    assert str(rows["specimen_rows/failed_assert"]["location"]).endswith(
+        f"specimen_rows.py:{line}"
+    )
+    # An error that is not an exception has no line.
+    assert rows["specimen_rows/no_report"]["location"] is None
+    assert all(
+        row["location"] is None
+        for row in rows.values()
+        if row["status"] != "error"
+    )
+
+
 def test_rows_carry_the_fields_that_every_test_has(
     rows_run: SpecimenRun,
 ) -> None:
@@ -253,6 +313,8 @@ def test_file_starts_with_the_run_and_ends_with_the_conclusion(
         "max_context_length": None,
         "max_output_tokens": None,
     }
+    assert isinstance(run_record["seed"], int)
+    assert f"\nseed: {run_record['seed']}\n" in rows_run.output
     assert (run_record["selection"], run_record["partial"]) == ([], False)
     assert run_record["arguments"] == [str(specimen_path(specimen_rows))]
     assert run_record["keyword_filter"] is None
@@ -310,6 +372,89 @@ def test_api_key_comes_from_the_environment(
     assert {
         request.headers.get("authorization") for request in server.requests
     } == {"Bearer specimen-key"}
+
+
+def test_loop_counts_attempts_and_not_faults_of_the_endpoint_or_the_test(
+    server: StubServer, tmp_path: Path
+) -> None:
+    run = run_specimen(specimen_helpers, tmp_path, url=server.url)
+
+    assert_rows_as_declared(run, specimen_helpers)
+    # The loop of five attempts stopped at the attempt that the endpoint
+    # failed, and the health check after the test let the run go on.
+    sent = [message_text(request) for request in server.requests]
+    assert sent.count("answer with status 500") == 1
+    # The loop of three attempts stopped at the attempt with the mistake.
+    assert sent.count("hello") == 2 + 1 + 2
+    # The location is the line of the attempt and not the line of the loop.
+    mistake = run.rows["specimen_helpers/mistake_in_a_loop"]
+    line = line_of(specimen_helpers, "raise ValueError(")
+    assert str(mistake["location"]).endswith(f"specimen_helpers.py:{line}")
+    # The row cuts the long text of the exception, and keeps the counts
+    # that come before it.
+    error = str(mistake["error"])
+    assert (len(error), error[-6:]) == (LINE_LIMIT, "xxx...")
+    assert run.conclusion["counts"] == {"match": 3, "error": 2}
+
+
+def test_seed_gives_a_test_the_same_inputs_in_every_run(
+    server: StubServer, tmp_path: Path
+) -> None:
+    first = "specimen_helpers/random_input"
+    second = "specimen_helpers/other_random_input"
+
+    def values(*arguments: str) -> dict[str, object]:
+        run = run_specimen(
+            specimen_helpers, tmp_path, *arguments, url=server.url
+        )
+        return {
+            test_id: row["value"]
+            for test_id, row in run.rows.items()
+            if test_id in (first, second)
+        }
+
+    seeded = values("--seed", "7")
+
+    assert seeded[first] != seeded[second]
+    assert values("--seed", "7") == seeded
+    # The inputs of a test do not depend on the tests that ran before it.
+    assert values("--seed", "7", "--tests", second) == {second: seeded[second]}
+    assert values("--seed", "8")[first] != seeded[first]
+
+
+def test_run_without_a_seed_picks_one_that_repeats_it(
+    server: StubServer, tmp_path: Path
+) -> None:
+    picked = run_specimen(specimen_helpers, tmp_path, url=server.url)
+    seed = picked.records[0]["seed"]
+    again = run_specimen(
+        specimen_helpers, tmp_path, "--seed", str(seed), url=server.url
+    )
+
+    assert isinstance(seed, int)
+    assert again.records[0]["seed"] == seed
+    assert again.field("value") == picked.field("value")
+
+
+@pytest.mark.parametrize("seed", ["-1", str(2**32)])
+def test_seed_outside_the_range_is_refused(
+    server: StubServer, tmp_path: Path, seed: str
+) -> None:
+    run = run_specimen(
+        specimen_helpers, tmp_path, "--seed", seed, url=server.url
+    )
+
+    assert run.returncode == USAGE_ERROR, run.output
+    assert f"--seed is {seed} and not from 0 to 4294967295." in run.output
+    assert not server.requests
+
+
+def test_largest_seed_is_accepted(server: StubServer, tmp_path: Path) -> None:
+    run = run_specimen(
+        specimen_helpers, tmp_path, "--seed", str(2**32 - 1), url=server.url
+    )
+
+    assert run.records[0]["seed"] == 2**32 - 1
 
 
 @pytest.mark.parametrize(
@@ -515,6 +660,29 @@ def test_endpoint_that_recovers_lets_the_run_go_on(
     assert run.field("status") == ["ok", "error", "ok", "ok"]
     assert run.field("position") == [1, 2, 3, 4]
     assert run.conclusion["conclusion"] == "fail"
+
+
+def test_error_of_a_failed_health_check_is_one_line_within_the_limit(
+    server: StubServer, tmp_path: Path
+) -> None:
+    # With status 200 and an error body, the detail of the health check is
+    # the message of the server.
+    message = f"the first line {'x' * 300}\nthe second line"
+    server.responder = EndpointScript(
+        failures=2,
+        down_reply=JsonReply({"error": {"message": message}}, status=200),
+    )
+
+    run = run_specimen(specimen_outage, tmp_path, url=server.url)
+
+    error = str(run.rows["specimen_outage/breaks_the_endpoint"]["error"])
+    assert error.startswith(
+        "the endpoint failed the health check after the test:"
+    )
+    assert "the first line xxx" in error
+    assert (len(error), error[-6:]) == (LINE_LIMIT, "xxx...")
+    # pytest's output has the whole text of the endpoint.
+    assert "the second line" in run.output
 
 
 def test_endpoint_that_is_down_before_the_run_is_incomplete(

@@ -155,6 +155,23 @@ def span_exporter() -> SpanExporter:
     return OTLPSpanExporter()
 
 
+def engine_traces(settings: Settings) -> str:
+    """Returns how an in-process engine exports spans, by this module's rule.
+
+    Args:
+        settings: Server settings.
+
+    Returns:
+        ``"off"``, ``"http"`` or ``"grpc"``. The exporter reads the
+        endpoint from ``OTEL_EXPORTER_OTLP_TRACES_ENDPOINT``.
+    """
+    if _telemetry_disabled(settings) or not os.environ.get(
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
+    ):
+        return "off"
+    return "grpc" if _traces_protocol() == _GRPC else "http"
+
+
 def _without_credentials(endpoint: str) -> tuple[str, list[str]]:
     """Returns the endpoint as logs show it, and the parts it leaves out.
 

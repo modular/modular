@@ -31,7 +31,7 @@ from max.driver import CPU, Buffer
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.common_layers.kv_cache import PagedCacheValues
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.deepseekV41.batch_processor import (
     DeepseekV41BatchProcessor,
     keep_all_plan,
@@ -356,11 +356,18 @@ def test_replay_rejects_configs_that_need_every_row() -> None:
     start = max(config.kv_source_layer_ids) + 1
     assert _replay_decoder_start(config) == start
     with pytest.raises(ValueError, match="all-row"):
-        _replay_decoder_start(replace(config, return_logits=ReturnLogits.ALL))
+        _replay_decoder_start(replace(config, logit_row_kind=LogitRows.ALL))
     with pytest.raises(ValueError, match="all-row"):
         _replay_decoder_start(
             replace(
-                config, return_hidden_states=ReturnHiddenStates.ALL_NORMALIZED
+                config,
+                taps=(
+                    TapSpec(
+                        layers=(config.num_hidden_layers - 1,),
+                        final_norm=True,
+                        rows=LogitRows.ALL,
+                    ),
+                ),
             )
         )
     with pytest.raises(ValueError, match="Engram"):

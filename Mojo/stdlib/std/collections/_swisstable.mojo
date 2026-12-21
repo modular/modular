@@ -340,13 +340,15 @@ struct SwissTable[
             table copy construction.
     """
 
-    var _ctrl: Pointer[UInt8, MutUntrackedOrigin]
+    var _ctrl: Pointer[UInt8, MutUnsafeUntrackedOrigin]
     """Control byte array. Size is _capacity + group_width.
     Each byte is EMPTY (0xFF), DELETED (0x80), or h2 fingerprint (0x00-0x7F).
     The last group_width bytes mirror the first group_width for SIMD wrapping.
     """
 
-    var _slots: Pointer[SwissTableEntry[Self.K, Self.V], MutUntrackedOrigin]
+    var _slots: Pointer[
+        SwissTableEntry[Self.K, Self.V], MutUnsafeUntrackedOrigin
+    ]
     """Flat slot array. Size is _capacity. Only occupied slots are initialized.
     """
 

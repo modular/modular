@@ -21,13 +21,13 @@ from std.memory import Pointer, alloc, dealloc
 # ARM64 AAPCS: IntegerPair class (two registers)
 @fieldwise_init
 struct PtrInt32Struct(TrivialRegisterPassable):
-    var p: Pointer[Int32, MutUntrackedOrigin]
+    var p: Pointer[Int32, MutUnsafeUntrackedOrigin]
     var i: Int32
 
 
 def test_ptr_int32():
     var p_alloc = alloc[Int32]({length = 1})
-    var p = p_alloc.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var p = p_alloc.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     p[] = 999
     var s = PtrInt32Struct(p, Int32(200))
     var result = external_call["c_func_ptr_int32", PtrInt32Struct](s)
@@ -43,20 +43,26 @@ def test_ptr_int32():
 
 @fieldwise_init
 struct ThreePtrStruct(TrivialRegisterPassable):
-    var a: Pointer[Int32, MutUntrackedOrigin]
+    var a: Pointer[Int32, MutUnsafeUntrackedOrigin]
 
-    var b: Pointer[Int32, MutUntrackedOrigin]
+    var b: Pointer[Int32, MutUnsafeUntrackedOrigin]
 
-    var c: Pointer[Int32, MutUntrackedOrigin]
+    var c: Pointer[Int32, MutUnsafeUntrackedOrigin]
 
 
 def test_three_ptr():
     var pa_alloc = alloc[Int32]({length = 1})
-    var pa = pa_alloc.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var pa = pa_alloc.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
     var pb_alloc = alloc[Int32]({length = 1})
-    var pb = pb_alloc.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var pb = pb_alloc.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
     var pc_alloc = alloc[Int32]({length = 1})
-    var pc = pc_alloc.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var pc = pc_alloc.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
     pa[] = 111
     pb[] = 222
     pc[] = 333

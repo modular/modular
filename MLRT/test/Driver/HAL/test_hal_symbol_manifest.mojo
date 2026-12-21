@@ -68,6 +68,7 @@ from max._driver.max_license.hal.plugins.base import (
     RawPluginBase,
     RawPluginCurrentContext,
     RawPluginHostFunc,
+    RawPluginQueuePriority,
 )
 
 
@@ -96,6 +97,7 @@ def _bound_entries() -> Set[String]:
     _add_bindings[RawPluginBase](entries)
     _add_bindings[RawPluginCurrentContext](entries)
     _add_bindings[RawPluginHostFunc](entries)
+    _add_bindings[RawPluginQueuePriority](entries)
     _add_bindings[RawPluginMemoryAsync](entries)
     _add_bindings[RawPluginOccupancy](entries)
     _add_bindings[RawPluginTensorMap](entries)
@@ -288,6 +290,10 @@ def test_extension_sets_load_their_plugins_optional_groups() raises:
     comptime assert HIPHALExtensions.has[RawPluginDmabufExport]()
     comptime assert not MetalHALExtensions.has[RawPluginDmabufExport]()
     comptime assert not CPUHALExtensions.has[RawPluginDmabufExport]()
+    comptime IO = RawPluginHostRegister.IO_MEMORY
+    comptime assert CUDAHALExtensions.HostRegisterFlags == IO
+    comptime assert HIPHALExtensions.HostRegisterFlags == IO
+    comptime assert MetalHALExtensions.HostRegisterFlags == 0
 
 
 def main() raises:

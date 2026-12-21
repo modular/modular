@@ -22,13 +22,12 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from max import functional as F
-from max.dtype import DType
 from max.graph import TensorValue, ops
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.ep import EPBuffers
 from max.nn.ep import init as ep_init
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
+from max.pipelines.lib.output_tail import LogitsHead, TapRecorder, unified_tail
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
 from max.pipelines.speculative.block_driver import (
     Accepted,
@@ -36,10 +35,11 @@ from max.pipelines.speculative.block_driver import (
     DraftSampler,
     block_kv_with_dispatch,
 )
+from max.pipelines.speculative.draft_prefix import verify_rows
 from max.pipelines.speculative.spec_adapters.target_adapter import (
     TargetAdapter,
 )
-from max.pipelines.speculative.spec_target import Verified
+from max.pipelines.speculative.spec_target import Verified, require_tap
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh
 
@@ -105,7 +105,15 @@ def _verify_and_tap(
         h, image_embeddings.cast(h.dtype), image_token_indices
     )
     model.prepare_freq_cis(model.mesh)
-    taps = []
+    rec = TapRecorder(
+        [
+            TapSpec(
+                tuple(target_layer_ids),
+                rows=LogitRows.ALL,
+                per_device=True,
+            )
+        ]
+    )
     for idx, layer in enumerate(model.layers):
         h = layer(
             h,
@@ -113,21 +121,18 @@ def _verify_and_tap(
             input_row_offsets=input_row_offsets,
             ep=ep,
         )
-        if idx in target_layer_ids:
-            if isinstance(h, MuseSparkResidualBoundary):
-                h = h.join()
-            taps.append(h)
-    distance = F.range(
-        return_n_logits[0],
-        0,
-        -1,
-        out_dim="return_n_logits_range",
-        device=model.mesh,
-        dtype=DType.int64,
+        if idx in target_layer_ids and isinstance(h, MuseSparkResidualBoundary):
+            h = h.join()
+        h = rec(idx, h)
+
+    tail = unified_tail(
+        h,
+        verify_rows(input_row_offsets, return_n_logits),
+        rec,
+        LogitsHead(norm=model.norm, project=model._head_logits),
     )
-    rows = (input_row_offsets[1:].unsqueeze(-1) - distance).reshape((-1,))
-    logits = model._compute_logits(model.norm(F.gather(h, rows, axis=0)))
-    return logits, F.concat(taps, axis=-1)
+    (taps,) = tail.hidden_states
+    return tail.logits, taps
 
 
 class MuseSparkBlockTarget:
@@ -161,12 +166,12 @@ class MuseSparkBlockTarget:
                 SLIDING_KV: _kv(batch.passthrough_kv[SLIDING_KV], self.mesh),
             },
             Tensor.from_graph_value(batch.return_n_logits),
-            Tensor.from_graph_value(batch.merged_offsets),
+            _from_shards(batch.merged_offsets_per_dev, self.mesh),
             _from_shards(batch.vision_embeddings, self.mesh),
             _from_shards(batch.vision_scatter_indices, self.mesh),
             ep,
         )
-        return Verified(logits=_shards(logits)[0], hidden=_shards(taps))
+        return Verified(logits=TensorValue(logits), hidden=_shards(taps))
 
 
 class MuseSparkDSparkProposer:
@@ -261,13 +266,23 @@ class MuseSparkDSparkProposer:
 def verify(
     target: Any,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> VerifyFn:
     """Returns the verify on both target caches, tapping the draft's layers."""
-    del hidden_states, draft_config
+    del draft_config
     assert isinstance(target, MuseSparkDecoder)
     assert isinstance(target_config, MuseSparkConfig)
+    require_tap(
+        tap,
+        layers=tuple(target_config.target_layer_ids),
+        final_norm=False,
+        per_device=True,
+        message=(
+            "A Muse Spark target verifies only for a block drafter, which"
+            " reads selected layers."
+        ),
+    )
     return MuseSparkBlockTarget(
         target.model.language_model,
         target_config.target_layer_ids,

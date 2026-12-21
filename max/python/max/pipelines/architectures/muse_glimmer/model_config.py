@@ -21,7 +21,6 @@ from typing import ClassVar
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
@@ -30,7 +29,7 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithBoundedMaxSeqLen,
     ArchConfigWithKVCache,
     ArchConfigWithVisionCache,
-    ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.registration_runtime import (
     DeploymentConfig,
@@ -84,8 +83,6 @@ class MuseGlimmerTextConfig(ArchConfigWithBoundedMaxSeqLen):
     final_logit_softcapping: float
     tie_word_embeddings: bool = False
     kv_params: MultiKVCacheParams
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
     target_layer_ids: list[int] | None = None
     use_rope: list[bool] = field(init=False)
 
@@ -270,6 +267,7 @@ class MuseGlimmerConfig(
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "bfloat16"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {"bfloat16"}
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
 
     devices: list[DeviceRef]
     dtype: DType
@@ -434,21 +432,4 @@ class MuseGlimmerConfig(
             text_config=text_config,
             vision_config=vision_config,
             quantization_encoding=quantization_encoding,
-        )
-
-    def finalize(
-        self,
-        huggingface_config: AutoConfig,
-        state_dict: Mapping[str, object],
-        outputs: ModelOutputConfig,
-    ) -> Self:
-        """Applies output settings without mutating the reusable text config."""
-        del huggingface_config, state_dict
-        return replace(
-            self,
-            text_config=replace(
-                self.text_config,
-                return_logits=outputs.return_logits,
-                return_hidden_states=outputs.return_hidden_states,
-            ),
         )

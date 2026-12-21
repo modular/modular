@@ -160,7 +160,7 @@ stops thread 3 with a failed `debug_assert()`, or with `abort()` when
 `use_abort` is `True`:
 
 ```mojo title="kernel_assert.mojo" showLineNumbers=30
-def check[use_abort: Bool](data: MutPointer[Float32, MutUntrackedOrigin]):
+def check[use_abort: Bool](data: MutPointer[Float32, MutUnsafeUntrackedOrigin]):
     var i = global_idx.x
     if i == 3:
         comptime if use_abort:
@@ -201,7 +201,7 @@ example launches one thread per element and checks each index against the
 requested count instead of the buffer size:
 
 ```mojo title="out_of_bounds_write.mojo" showLineNumbers=33
-def fill(output: MutPointer[Float32, MutUntrackedOrigin], count: Int32):
+def fill(output: MutPointer[Float32, MutUnsafeUntrackedOrigin], count: Int32):
     var i = global_idx.x
     # The bug: this checks the requested count, not the buffer's size.
     if i < Int(count):
@@ -314,9 +314,15 @@ The kernel is:
 
 ```mojo title="vector_addition.mojo" showLineNumbers=71
 def vector_addition(
-    lhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
-    rhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
-    out_tensor: MutTileTensor[float_dtype, type_of(layout), MutUntrackedOrigin],
+    lhs_tensor: ImmTileTensor[
+        float_dtype, type_of(layout), ImmUnsafeUntrackedOrigin
+    ],
+    rhs_tensor: ImmTileTensor[
+        float_dtype, type_of(layout), ImmUnsafeUntrackedOrigin
+    ],
+    out_tensor: MutTileTensor[
+        float_dtype, type_of(layout), MutUnsafeUntrackedOrigin
+    ],
     size_dev: Int32,
 ):
     """The calculation to perform across the vector on the GPU."""

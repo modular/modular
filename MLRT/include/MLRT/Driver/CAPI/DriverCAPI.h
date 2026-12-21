@@ -77,6 +77,17 @@ extern "C" {
 // `MODULAR_DRIVER_EXPORT`; the `extern "C"` half is the block above.
 #define M_DRIVER_API DRIVER_VISIBILITY_EXPORT
 
+// In C++, gives an enum that callers pass in an `int` underlying type. A caller
+// built against a newer header can pass a value this library does not name,
+// and without a fixed type such a value can fall outside the C++ enum's range,
+// which is undefined behavior. The C compilers MAX supports give these enums an
+// `int`-sized type already, so the size is the same in both languages.
+#ifdef __cplusplus
+#define M_DRIVER_ENUM_BASE : int
+#else
+#define M_DRIVER_ENUM_BASE
+#endif
+
 //===----------------------------------------------------------------------===//
 // Version
 //===----------------------------------------------------------------------===//
@@ -91,7 +102,7 @@ extern "C" {
 /// does not know, so it treats an unknown status as a failure and an unknown
 /// enum value as unsupported rather than ignoring it.
 #define M_DRIVER_CAPI_VERSION_MAJOR 2
-#define M_DRIVER_CAPI_VERSION_MINOR 3
+#define M_DRIVER_CAPI_VERSION_MINOR 4
 #define M_DRIVER_CAPI_VERSION_PATCH 0
 
 /// Returns the interface version the library implements, packed as
@@ -504,6 +515,32 @@ M_DRIVER_API void M_DriverUnbindFromCurrentThread(void);
 /// which may be blocking, because that build keeps no pool.
 M_DRIVER_API M_DriverStatus M_DriverStreamCreate(const M_DriverDevice *device,
                                                  M_DriverStream **out);
+
+/// Priority hint for `M_DriverStreamCreateWithPriority`.
+typedef enum M_DriverStreamPriority M_DRIVER_ENUM_BASE {
+  /// Backend default priority (same as `M_DriverStreamCreate`).
+  M_DRIVER_STREAM_PRIORITY_DEFAULT = 0,
+  /// Greatest (highest) priority the device supports. On ROCm, a
+  /// high-priority stream that waits on lower-priority work is a priority
+  /// inversion that can hang the device.
+  M_DRIVER_STREAM_PRIORITY_HIGH = 1,
+  /// Least (lowest) priority the device supports. On ROCm a least-priority
+  /// stream gets hardware queues apart from normal-priority streams, so its
+  /// copies do not wait behind compute. On CUDA it is the default priority.
+  M_DRIVER_STREAM_PRIORITY_LOW = 2,
+} M_DriverStreamPriority;
+
+/// Like `M_DriverStreamCreate`, with an explicit priority hint.
+///
+/// On CUDA and HIP, `HIGH` and `LOW` map to the greatest and the least stream
+/// priority the device reports, and `DEFAULT` creates the stream
+/// `M_DriverStreamCreate` would. Backends without stream priorities ignore the
+/// hint and create their usual stream. A caller built against a newer header
+/// may pass a value this library does not know, which is
+/// `M_DRIVER_NOT_SUPPORTED`.
+M_DRIVER_API M_DriverStatus M_DriverStreamCreateWithPriority(
+    const M_DriverDevice *device, M_DriverStreamPriority priority,
+    M_DriverStream **out);
 
 /// Retains the device's shared queue, the one MAX enqueues the device's own
 /// work on, as a stream.
@@ -1016,8 +1053,28 @@ M_DRIVER_API M_DriverStatus M_DriverMemoryRegister(const M_DriverDevice *device,
                                                    uint64_t byte_size,
                                                    M_DriverMapping **out);
 
+/// Properties of a host range that the device must honor. Pass a bitwise OR
+/// of these to `M_DriverMemoryRegisterWithFlags`.
+typedef enum M_DriverMemoryRegisterFlag {
+  /// Ordinary host memory, as `M_DriverMemoryRegister` registers.
+  M_DRIVER_MEMORY_REGISTER_NONE = 0,
+  /// A peer device's memory-mapped I/O (a PCIe BAR), not RAM. CUDA and HIP
+  /// only. Device code may load and store through `M_DriverMappingPointer`;
+  /// copies through the mapping are undefined and are not checked.
+  M_DRIVER_MEMORY_REGISTER_IO_MEMORY = 1u << 0,
+} M_DriverMemoryRegisterFlag;
+
+/// `M_DriverMemoryRegister` with `flags`, a bitwise OR of
+/// `M_DriverMemoryRegisterFlag` values. A bit this library does not know is
+/// `M_DRIVER_INVALID_ARGUMENT`. A backend that cannot honor a flag fails with
+/// `M_DRIVER_RUNTIME_ERROR` and never registers the range without it.
+M_DRIVER_API M_DriverStatus M_DriverMemoryRegisterWithFlags(
+    const M_DriverDevice *device, void *pointer, uint64_t byte_size,
+    uint32_t flags, M_DriverMapping **out);
+
 /// Queues the unregister of a range registered by `M_DriverMemoryRegister`
-/// and releases the handle. A null handle is `M_DRIVER_INVALID_ARGUMENT`.
+/// or `M_DriverMemoryRegisterWithFlags` and releases the handle. A null handle
+/// is `M_DRIVER_INVALID_ARGUMENT`.
 ///
 /// The unregister is queued behind this interface's copies through the range;
 /// `M_DriverDeviceSynchronize` runs it and reports a refused one.

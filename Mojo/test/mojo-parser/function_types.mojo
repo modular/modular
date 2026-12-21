@@ -79,14 +79,6 @@ def take_int(var x: Int, var y: Int):
     pass
 
 
-__async def async_generic[T: AnyType](self: T) -> Int:
-    pass
-
-
-__async def specific_async(self: Int) -> Int:
-    pass
-
-
 # CHECK-LABEL: lit.fn @"test_conversion
 def test_conversion[p: Int](x: Int):
     # CHECK-NEXT: = <rebind(:{{.*}}[[CONVERTER1:@"[^"]*"]]<:!AnyType *(0,0), {{.*}}rebind({{.*}}generic_func{{.*}}<:!AnyType *(0,0), :!AnyType !Int{{.*}}>

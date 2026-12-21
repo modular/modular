@@ -26,7 +26,7 @@ use tokenizer_models::{dispatch::ArtifactTokenizer, universal};
 
 /// The artifact format version this orchestrator reads, MAX's
 /// `ARTIFACT_VERSION`.
-pub const ARTIFACT_VERSION: u64 = 6;
+pub const ARTIFACT_VERSION: u64 = 7;
 
 /// What each artifact format version changed, as MAX's `FORMAT_CHANGES`
 /// records it, so a refusal names every change since the artifact's version.
@@ -54,6 +54,11 @@ const FORMAT_CHANGES: &[(u64, &str)] = &[
         6,
         "weight_loader can name a stage's graph's weights per stage, and stages that compile \
          to one program share its MEF",
+    ),
+    (
+        7,
+        "decoder heads name their output leaves logits and tap declarations, and a decoder \
+         takes logit_rows or no row input where it took return_n_logits",
     ),
 ];
 
@@ -375,12 +380,13 @@ mod tests {
         write(dir.path(), &llama3(), &[(TEMPLATE, "T")]);
         Artifact::open(dir.path()).expect("the current format opens");
 
-        set_version(dir.path(), ARTIFACT_VERSION - 1);
+        // Format 6 predates entry 7, so the refusal names that entry.
+        set_version(dir.path(), 6);
         let older = Artifact::open(dir.path()).expect_err("an older format is refused");
-        let exported_in = format!("in artifact format {}", ARTIFACT_VERSION - 1);
-        assert!(older.contains(&exported_in), "{older}");
+        let exported_in = "in artifact format 6";
+        assert!(older.contains(exported_in), "{older}");
         assert!(
-            older.contains("stages that compile to one program share its MEF"),
+            older.contains("takes logit_rows or no row input"),
             "{older}"
         );
         assert!(

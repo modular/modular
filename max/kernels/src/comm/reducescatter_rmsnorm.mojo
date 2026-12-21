@@ -477,7 +477,7 @@ def reducescatter_rmsnorm[
     NOTE: unlike `reducescatter`'s output, `normed_out`/`sum_out` stay
     single-tensor (not widened to a world-indexed `Array`). Both outputs
     reach this function through `.to_tile_tensor()`'s origin-erased
-    `MutUntrackedOrigin`; passing TWO such origin-erased tensors as
+    `MutUnsafeUntrackedOrigin`; passing TWO such origin-erased tensors as
     separate mutable `Array` arguments makes Mojo's exclusivity checker
     treat them as possibly-aliasing and reject the call, even though they
     are backed by disjoint device buffers. `reducescatter`'s own widening

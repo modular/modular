@@ -612,7 +612,7 @@ struct _FlashAttention[
             # tracking cannot express that each chunk is loaded before it is
             # overwritten.
             var untracked_qk_row_ptr = qk_row_ptr.unsafe_origin_cast[
-                MutUntrackedOrigin
+                MutUnsafeUntrackedOrigin
             ]()
             var qk_row = TileTensor(
                 untracked_qk_row_ptr, row_major(Int64(kv_seq_cnt))

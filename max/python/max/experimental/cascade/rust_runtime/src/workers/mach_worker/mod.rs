@@ -22,7 +22,8 @@ use engine_core::{
     TextSubmit, VisionEmbeddingCache,
 };
 use engine_server::media::{MediaPrepareError, MediaPreprocessor};
-use engine_telemetry::metrics::RequestModality;
+use engine_telemetry::prometheus::{MeterSetup, OtlpMetrics};
+use engine_telemetry::{metrics::RequestModality, OtlpTraces};
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 use futures_util::{FutureExt, StreamExt, TryFutureExt};
@@ -72,6 +73,7 @@ impl RustWorker for MachModelWorker {
             "reset_prefix_cache" => Ok(CascadeValueType::Bool(
                 self.engine.reset_prefix_cache().is_some(),
             )),
+            "engine_metrics" => engine_metrics(),
             other => Err(format!("MachModelWorker has no scalar method {other:?}").into()),
         }
     }
@@ -126,6 +128,17 @@ impl MachModelWorker {
     fn boot(state: &Fields) -> Result<Self, String> {
         static INSTALL_LOGGING: Once = Once::new();
         let directive = log_directive(state)?;
+        let traces = match text_field(state, "otlp_traces")?.as_str() {
+            "grpc" => OtlpTraces::Grpc,
+            "http" => OtlpTraces::Http,
+            "off" => OtlpTraces::Off,
+            other => {
+                return Err(format!(
+                    "MachModelWorker state has otlp_traces {other:?}, not grpc, http or off"
+                ))
+            }
+        };
+        let meter = meter_setup(state)?;
         let applies_penalties = artifact_applies_penalties(&text_field(state, "artifact_path")?)?;
         let argv = boot_argv(state)?;
         let booted = get_runtime().handle().block_on(async {
@@ -133,7 +146,11 @@ impl MachModelWorker {
             // process the worker must, or the engine's fatal paths exit without
             // a word. A second install panics, and the OTLP exporter it builds
             // needs the runtime.
-            INSTALL_LOGGING.call_once(|| engine_telemetry::init_with_default_directive(directive));
+            INSTALL_LOGGING.call_once(|| engine_telemetry::init_with_default_directive(directive, traces));
+            // engine-cli installs a meter provider with no setup, which keeps
+            // the one installed here.
+            engine_telemetry::prometheus::install_meter_provider_with(&meter)
+                .map_err(|e| format!("cannot install the Mach engine's meter provider: {e}"))?;
             engine_cli::boot_engine(argv).await
         })?;
         Ok(Self::with_engine(
@@ -460,6 +477,47 @@ fn log_directive(state: &Fields) -> Result<&'static str, String> {
         Some(_) => Ok("trace"),
         None => Err("MachModelWorker state needs an int \"log_level\"".to_owned()),
     }
+}
+
+/// The engine's metrics in the Prometheus text format, as of this call.
+fn engine_metrics() -> WorkerResult {
+    let registry = engine_telemetry::prometheus::installed_registry()
+        .ok_or("the Mach engine installed no meter provider")?;
+    let text = engine_telemetry::prometheus::encode(&registry)
+        .map_err(|e| format!("cannot encode the Mach engine's metrics: {e}"))?;
+    Ok(CascadeValueType::Str(text))
+}
+
+/// The meter provider `state` asks for: how the engine pushes its metrics,
+/// the metrics it drops and the attributes its pushes carry.
+fn meter_setup(state: &Fields) -> Result<MeterSetup, String> {
+    let endpoint = text_field(state, "otlp_metrics_endpoint")?;
+    let otlp = match (text_field(state, "otlp_metrics")?.as_str(), endpoint.is_empty()) {
+        ("http", true) => OtlpMetrics::Http(None),
+        ("http", false) => OtlpMetrics::Http(Some(endpoint)),
+        ("off", true) => OtlpMetrics::Off,
+        (mode, _) => {
+            return Err(format!(
+                "MachModelWorker state has otlp_metrics {mode:?} with endpoint {endpoint:?}"
+            ))
+        }
+    };
+    let need = || "MachModelWorker state needs a dict of strings \"metrics_resource\"".to_owned();
+    let resource = match state.get("metrics_resource") {
+        Some(CascadeValueType::Dict(attributes)) => attributes
+            .iter()
+            .map(|(key, value)| match value {
+                CascadeValueType::Str(value) => Ok((key.clone(), value.clone())),
+                _ => Err(need()),
+            })
+            .collect::<Result<_, _>>()?,
+        _ => return Err(need()),
+    };
+    Ok(MeterSetup {
+        otlp,
+        drop_metrics: text_list_field(state, "drop_metrics")?,
+        resource,
+    })
 }
 
 /// The list of strings `state` holds under `key`.

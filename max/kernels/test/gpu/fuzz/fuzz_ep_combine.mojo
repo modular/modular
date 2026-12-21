@@ -276,26 +276,32 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
 
     var format_handler = token_fmt_type(out_t)
 
-    var recv_bufs: Array[MutPointer[UInt8, MutUntrackedOrigin], n_ranks] = [
-        dispatch_recv.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+    var recv_bufs: Array[
+        MutPointer[UInt8, MutUnsafeUntrackedOrigin], n_ranks
+    ] = [
+        dispatch_recv.unsafe_ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ](),
     ]
     var recv_count_bufs: Array[
-        MutPointer[UInt64, MutUntrackedOrigin], n_ranks
+        MutPointer[UInt64, MutUnsafeUntrackedOrigin], n_ranks
     ] = [
         dispatch_recv_count.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ](),
     ]
     var combine_recv_bufs: Array[
-        MutPointer[UInt8, MutUntrackedOrigin], n_ranks
+        MutPointer[UInt8, MutUnsafeUntrackedOrigin], n_ranks
     ] = [
-        combine_recv.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        combine_recv.unsafe_ptr().unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ](),
     ]
     var combine_recv_count_bufs: Array[
-        MutPointer[UInt64, MutUntrackedOrigin], n_ranks
+        MutPointer[UInt64, MutUnsafeUntrackedOrigin], n_ranks
     ] = [
         combine_recv_count.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ](),
     ]
 

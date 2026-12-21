@@ -41,7 +41,7 @@ from max.graph import DeviceRef
 from max.graph.weights import SafetensorWeights, WeightData
 from max.nn import _graph_ops as kernels
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures.mimo_v2_modulev3.mimo_v2 import MiMoV2Decoder
 from max.pipelines.architectures.mimo_v2_modulev3.model_config import (
     FULL,
@@ -87,7 +87,7 @@ def _config(checkpoint: Path) -> MiMoV2Config:
         kv_params=kv_params(hf, refs, 128),
         max_seq_len=256,
     )
-    config.return_logits = ReturnLogits.ALL
+    config.logit_row_kind = LogitRows.ALL
     return config
 
 
@@ -189,9 +189,10 @@ def test_a_verify_wider_than_the_split_decode_route_is_refused(
 def test_compile_inputs_follow_the_modulev3_ragged_abi(
     checkpoint: Path,
 ) -> None:
-    """The ABI ``MiMoV2Inputs.buffers`` and the runner both rely on:
+    """The count-form ABI ``modulev3_ragged_kv_symbolic_inputs`` builds:
     ``(tokens, return_n_logits, row_offsets)`` on the first device, then the
-    KV leaves — not the graph-API order, which puts the offsets first."""
+    KV leaves, not the graph-API order, which puts the offsets first. The
+    registered path stages the head's rows in the count's slot instead."""
     hf = PretrainedConfig(
         **json.loads((checkpoint / "config.json").read_text())
     )
@@ -259,6 +260,7 @@ def test_staged_trace_has_one_shared_moe_subgraph(
         inputs = decoder_input_types(
             config.kv_params,
             DeviceRef.CPU(),
+            logit_rows=True,
             input_layout=MiMoV2Decoder.input_layout,
         )
     # A fresh lazy context for the stage: sharing the build's leaves the
@@ -297,6 +299,7 @@ def test_every_layer_runs_on_the_split_cache(
         inputs = decoder_input_types(
             config.kv_params,
             DeviceRef.CPU(),
+            logit_rows=True,
             input_layout=MiMoV2Decoder.input_layout,
         )
     with F.lazy(), default_device(mesh), default_dtype(config.dtype):

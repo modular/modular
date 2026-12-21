@@ -458,8 +458,9 @@ def _mhc_pre_project[
     terms: Int,
     num_steps: Int,
     masked: Bool,
+    XAtFn: def(Int, Int, Int, Bool) -> SIMD[dtype, _mhc_pre_lane_k],
 ](
-    streams: TileTensor[dtype, ...],
+    x_at: XAtFn,
     hc_fn: TileTensor[fn_dtype, ...],
     x_row: Int,
     stream: Int,
@@ -479,8 +480,11 @@ def _mhc_pre_project[
 
     With `masked`, only the first `valid_steps` steps count: later ones
     re-read the last valid step and add zero.
+
+    `x_at(row, stream, d, owner)` returns the 16 `d` of token `row`'s stream
+    `stream` starting at `d`. `owner` is false for the re-reads past the last
+    valid step, so a loader with side effects acts once per `d`.
     """
-    comptime assert streams.flat_rank == 3
     comptime assert hc_fn.flat_rank == 2
     comptime D = hidden_size
     comptime lane_k = _mhc_pre_lane_k
@@ -500,8 +504,11 @@ def _mhc_pre_project[
 
     @inline(.always)
     def load_x(step: Int) {imm} -> SIMD[dtype, lane_k]:
-        return streams.load[width=lane_k, alignment=16](
-            (x_row, stream, d0 + min(step, last) * step_k + g * lane_k)
+        return x_at(
+            x_row,
+            stream,
+            d0 + min(step, last) * step_k + g * lane_k,
+            step <= last,
         )
 
     @inline(.always)
@@ -945,10 +952,19 @@ def mhc_pre_kernel[
     # computed and dropped, which is cheaper than masking their loads.
     var fn_rows = (m, BM + m % tile1_cols)
 
+    @inline(.always)
+    @__allow_legacy_any_origin_fields
+    def x_at(
+        row: Int, stream: Int, d: Int, owner: Bool
+    ) {imm} -> SIMD[dtype, _mhc_pre_lane_k]:
+        return streams.load[width=_mhc_pre_lane_k, alignment=16](
+            (row, stream, d)
+        )
+
     var acc = Array[SIMD[.float32, 4], 2 * terms](fill=0)
     var sq = Array[SIMD[.float32, 4], 2](fill=0)
     _mhc_pre_project[dtype, fn_dtype, D, terms, num_steps, masked=False](
-        streams, hc_fn, x_row, wave, 0, fn_rows, g, num_steps, acc, sq
+        x_at, hc_fn, x_row, wave, 0, fn_rows, g, num_steps, acc, sq
     )
 
     var mix_s = stack_allocation[.float32, address_space=.shared](
@@ -1031,6 +1047,105 @@ def mhc_pre_kernel[
         )
 
 
+@inline(.always)
+def _mhc_pre_partials_body[
+    dtype: DType,
+    fn_dtype: DType,
+    hc_mult: Int,
+    hidden_size: Int,
+    fn_terms: Int,
+    k_splits: Int,
+    XAtFn: def(Int, Int, Int, Bool) -> SIMD[dtype, _mhc_pre_lane_k],
+](
+    partial: TileTensor[mut=True, .float32, ...],
+    x_at: XAtFn,
+    hc_fn: TileTensor[fn_dtype, ...],
+    num_rows: Int32,
+):
+    """Runs `mhc_pre_partials_kernel`'s projection over the `x_at` loader."""
+    comptime assert is_amd_gpu["gfx950"](), "mhc_pre requires gfx950"
+    comptime assert partial.flat_rank == 2
+    comptime assert hc_fn.flat_rank == 2
+
+    comptime H = hc_mult
+    comptime mix_width = 2 * H + H * H
+    comptime BM = _mhc_pre_block_rows
+    comptime D = hidden_size
+    comptime slice_k = H * D // k_splits
+    comptime slice_steps = slice_k // _mhc_pre_step_k
+    comptime wave_steps = ceildiv(slice_steps, H)
+    comptime terms = 1 if fn_dtype == .bfloat16 else fn_terms
+    comptime groups = _mhc_pre_lane_groups
+    comptime assert H == _mhc_pre_hc_mult, "mhc_pre maps one stream per wave"
+    comptime assert groups * BM == WARP_SIZE
+    comptime assert _mhc_pre_threads == H * WARP_SIZE
+    comptime assert _mhc_pre_k_splits_ok(D, k_splits)
+
+    var lane = lane_id()
+    var wave = warp_id()
+    var m = lane % BM
+    var g = lane // BM
+    var rows = Int(num_rows)
+    var row0 = block_idx.x * BM
+    var ks = block_idx.y
+
+    var x_row = min(row0 + m, rows - 1)
+    var fn_rows = (m, BM + m % (mix_width - BM))
+    var first = wave * wave_steps
+    var k0 = ks * slice_k + first * _mhc_pre_step_k
+
+    var acc = Array[SIMD[.float32, 4], 2 * terms](fill=0)
+    var sq = Array[SIMD[.float32, 4], 2](fill=0)
+    # Small slices leave the last waves without a step; they add zeros.
+    if first < slice_steps:
+        _mhc_pre_project[
+            dtype,
+            fn_dtype,
+            D,
+            terms,
+            wave_steps,
+            masked=slice_steps % wave_steps != 0,
+        ](
+            x_at,
+            hc_fn,
+            x_row,
+            k0 // D,
+            k0 % D,
+            fn_rows,
+            g,
+            min(wave_steps, slice_steps - first),
+            acc,
+            sq,
+        )
+
+    var mix_s = stack_allocation[.float32, address_space=.shared](
+        row_major[H, BM, mix_width]()
+    )
+    var sq_s = stack_allocation[.float32, address_space=.shared](
+        row_major[H, groups, BM]()
+    )
+    _mhc_pre_stage_mix[terms, mix_width](acc, sq, mix_s, sq_s, wave, lane)
+    barrier()
+
+    # Fixed-order sums over the waves, as `mhc_pre_kernel` reduces them.
+    comptime row_vals = mix_width + 1
+    comptime for e0 in range(0, BM * row_vals, _mhc_pre_threads):
+        var e = e0 + thread_idx.x
+        if e < BM * row_vals:
+            var r = e // row_vals
+            var c = e % row_vals
+            var v = Float32(0)
+            if c < mix_width:
+                v = rebind[Float32](mix_s[0, r, c])
+                comptime for w in range(1, H):
+                    v += rebind[Float32](mix_s[w, r, c])
+            else:
+                comptime for w in range(H):
+                    comptime for gg in range(groups):
+                        v += rebind[Float32](sq_s[w, gg, r])
+            partial[row0 + r, ks * row_vals + c] = v
+
+
 @__llvm_metadata(
     MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](_mhc_pre_threads)
 )
@@ -1082,88 +1197,130 @@ def mhc_pre_partials_kernel[
             `[2 * hc_mult + hc_mult**2, hc_mult * hidden_size]`.
         num_rows: Number of tokens `T`.
     """
-    comptime assert is_amd_gpu["gfx950"](), "mhc_pre requires gfx950"
-    comptime assert partial.flat_rank == 2
-    comptime assert streams.flat_rank == 3
-    comptime assert hc_fn.flat_rank == 2
 
-    comptime H = hc_mult
-    comptime mix_width = 2 * H + H * H
-    comptime BM = _mhc_pre_block_rows
-    comptime D = hidden_size
-    comptime slice_k = H * D // k_splits
-    comptime slice_steps = slice_k // _mhc_pre_step_k
-    comptime wave_steps = ceildiv(slice_steps, H)
-    comptime terms = 1 if fn_dtype == .bfloat16 else fn_terms
-    comptime groups = _mhc_pre_lane_groups
-    comptime assert H == _mhc_pre_hc_mult, "mhc_pre maps one stream per wave"
-    comptime assert groups * BM == WARP_SIZE
-    comptime assert _mhc_pre_threads == H * WARP_SIZE
-    comptime assert _mhc_pre_k_splits_ok(D, k_splits)
-
-    var lane = lane_id()
-    var wave = warp_id()
-    var m = lane % BM
-    var g = lane // BM
-    var rows = Int(num_rows)
-    var row0 = block_idx.x * BM
-    var ks = block_idx.y
-
-    var x_row = min(row0 + m, rows - 1)
-    var fn_rows = (m, BM + m % (mix_width - BM))
-    var first = wave * wave_steps
-    var k0 = ks * slice_k + first * _mhc_pre_step_k
-
-    var acc = Array[SIMD[.float32, 4], 2 * terms](fill=0)
-    var sq = Array[SIMD[.float32, 4], 2](fill=0)
-    # Small slices leave the last waves without a step; they add zeros.
-    if first < slice_steps:
-        _mhc_pre_project[
-            dtype,
-            fn_dtype,
-            D,
-            terms,
-            wave_steps,
-            masked=slice_steps % wave_steps != 0,
-        ](
-            streams,
-            hc_fn,
-            x_row,
-            k0 // D,
-            k0 % D,
-            fn_rows,
-            g,
-            min(wave_steps, slice_steps - first),
-            acc,
-            sq,
+    @inline(.always)
+    @__allow_legacy_any_origin_fields
+    def x_at(
+        row: Int, stream: Int, d: Int, owner: Bool
+    ) {imm} -> SIMD[dtype, _mhc_pre_lane_k]:
+        return streams.load[width=_mhc_pre_lane_k, alignment=16](
+            (row, stream, d)
         )
 
-    var mix_s = stack_allocation[.float32, address_space=.shared](
-        row_major[H, BM, mix_width]()
-    )
-    var sq_s = stack_allocation[.float32, address_space=.shared](
-        row_major[H, groups, BM]()
-    )
-    _mhc_pre_stage_mix[terms, mix_width](acc, sq, mix_s, sq_s, wave, lane)
-    barrier()
+    _mhc_pre_partials_body[
+        dtype, fn_dtype, hc_mult, hidden_size, fn_terms, k_splits
+    ](partial, x_at, hc_fn, num_rows)
 
-    # Fixed-order sums over the waves, as `mhc_pre_kernel` reduces them.
-    comptime row_vals = mix_width + 1
-    comptime for e0 in range(0, BM * row_vals, _mhc_pre_threads):
-        var e = e0 + thread_idx.x
-        if e < BM * row_vals:
-            var r = e // row_vals
-            var c = e % row_vals
-            var v = Float32(0)
-            if c < mix_width:
-                v = rebind[Float32](mix_s[0, r, c])
-                comptime for w in range(1, H):
-                    v += rebind[Float32](mix_s[w, r, c])
-            else:
-                comptime for w in range(H):
-                    comptime for gg in range(groups):
-                        v += rebind[Float32](sq_s[w, gg, r])
-            partial[row0 + r, ks * row_vals + c] = v
+
+@__llvm_metadata(
+    MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](_mhc_pre_threads)
+)
+@__name(
+    t"mhc_post_pre_partials_h{hc_mult}_d{hidden_size}_{fn_dtype}x{fn_terms}_k{k_splits}"
+)
+def mhc_post_pre_partials_kernel[
+    dtype: DType,
+    fn_dtype: DType,
+    OutLayoutType: TensorLayout,
+    StreamsLayoutType: TensorLayout,
+    YLayoutType: TensorLayout,
+    PostLayoutType: TensorLayout,
+    CombLayoutType: TensorLayout,
+    FnLayoutType: TensorLayout,
+    PartialLayoutType: TensorLayout,
+    hc_mult: Int,
+    hidden_size: Int,
+    fn_terms: Int,
+    k_splits: Int,
+](
+    partial: TileTensor[mut=True, .float32, PartialLayoutType, MutAnyOrigin],
+    output: TileTensor[mut=True, dtype, OutLayoutType, MutAnyOrigin],
+    streams: TileTensor[dtype, StreamsLayoutType, ImmAnyOrigin],
+    y: TileTensor[dtype, YLayoutType, ImmAnyOrigin],
+    post: TileTensor[.float32, PostLayoutType, ImmAnyOrigin],
+    comb: TileTensor[.float32, CombLayoutType, ImmAnyOrigin],
+    hc_fn: TileTensor[fn_dtype, FnLayoutType, ImmAnyOrigin],
+    num_rows: Int32,
+):
+    """Writes the mHC streams back, then projects them as
+    `mhc_pre_partials_kernel` does.
+
+    Each block takes the stream slice it projects from `mhc_post_tile`'s
+    formula over the incoming `streams`, rather than from a tensor an earlier
+    launch wrote, and stores that slice to `output` for the finish kernel and
+    the next site. The slices of all blocks tile `output` exactly once, so no
+    block reads another's stores. The slice enters the projection as the
+    rounded `dtype` value `mhc_post` would have stored, so the partials match
+    the two-launch sequence bit for bit.
+
+    Parameters:
+        dtype: Element type of the streams, `y` and the output.
+        fn_dtype: Element type of the projection weights.
+        OutLayoutType: Layout of `output`.
+        StreamsLayoutType: Layout of `streams`.
+        YLayoutType: Layout of `y`.
+        PostLayoutType: Layout of `post`.
+        CombLayoutType: Layout of `comb`.
+        FnLayoutType: Layout of `hc_fn`.
+        PartialLayoutType: Layout of `partial`.
+        hc_mult: Number of parallel residual streams.
+        hidden_size: Width of one stream.
+        fn_terms: Number of `mhc_fn_split` bf16 terms each fp32 weight
+            contributes.
+        k_splits: Number of K slices, one per block along `y`.
+
+    Args:
+        partial: Per-slice sums, as for `mhc_pre_partials_kernel`.
+        output: Updated streams. Shape: `[T, hc_mult, hidden_size]`.
+        streams: Incoming streams. Shape: `[T, hc_mult, hidden_size]`.
+        y: Sublayer output. Shape: `[T, hidden_size]`.
+        post: Weight of `y` in each output stream. Shape: `[T, hc_mult]`.
+        comb: Stream mixer, as for `mhc_post_kernel`. Shape:
+            `[T, hc_mult, hc_mult]`.
+        hc_fn: Projection weights. Shape:
+            `[2 * hc_mult + hc_mult**2, hc_mult * hidden_size]`.
+        num_rows: Number of tokens `T`.
+    """
+    comptime assert output.flat_rank == 3
+    comptime assert streams.flat_rank == 3
+    comptime assert y.flat_rank == 2
+    comptime assert post.flat_rank == 2
+    comptime assert comb.flat_rank == 3
+
+    # Tail lanes read the last live token and must not store.
+    var live = (
+        block_idx.x * _mhc_pre_block_rows + lane_id() % _mhc_pre_block_rows
+        < Int(num_rows)
+    )
+
+    @inline(.always)
+    @__allow_legacy_any_origin_fields
+    def x_at(
+        row: Int, stream: Int, d: Int, owner: Bool
+    ) {imm} -> SIMD[dtype, _mhc_pre_lane_k]:
+        comptime width = _mhc_pre_lane_k
+        var y_v = y.load[width=width, alignment=16]((row, d))
+        var s_v = Array[SIMD[dtype, width], hc_mult](uninitialized=True)
+        comptime for j in range(hc_mult):
+            s_v[j] = streams.load[width=width, alignment=16]((row, j, d))
+        # `mhc_post_tile`'s fp32 sequence, one rounding.
+        var acc = y_v.cast[.float32]() * rebind[Float32](
+            post.load[width=1]((row, stream))
+        )
+        comptime for j in range(hc_mult):
+            acc = (
+                s_v[j]
+                .cast[.float32]()
+                .fma(rebind[Float32](comb.load[width=1]((row, j, stream))), acc)
+            )
+        var out = acc.cast[dtype]()
+        if owner and live:
+            output.store[width=width, alignment=16]((row, stream, d), out)
+        return out
+
+    _mhc_pre_partials_body[
+        dtype, fn_dtype, hc_mult, hidden_size, fn_terms, k_splits
+    ](partial, x_at, hc_fn, num_rows)
 
 
 @__llvm_metadata(
@@ -1447,6 +1604,65 @@ def mhc_pre_launch_config(
 
 
 @inline(.always)
+def _mhc_pre_launch_finish[
+    hc_mult: Int,
+    hidden_size: Int,
+    hc_sinkhorn_iters: Int,
+    has_norm: Bool,
+](
+    post: TileTensor[mut=True, .float32, ...],
+    comb: TileTensor[mut=True, .float32, ...],
+    collapsed: TileTensor[mut=True, ...],
+    pre: TileTensor[mut=True, .float32, ...],
+    streams: TileTensor[mut=False, collapsed.dtype, ...],
+    partial: TileTensor[mut=False, .float32, ...],
+    base: TileTensor[mut=False, .float32, ...],
+    scale: TileTensor[mut=False, .float32, ...],
+    gamma: TileTensor[mut=False, collapsed.dtype, ...],
+    rms_eps: Float32,
+    hc_eps: Float32,
+    norm_eps: Float32,
+    k_splits: Int,
+    gpu_ctx: DeviceContext,
+) raises:
+    """Launches `mhc_pre_finish_kernel`, one block per token."""
+    comptime finish = mhc_pre_finish_kernel[
+        collapsed.dtype,
+        post.LayoutType,
+        comb.LayoutType,
+        collapsed.LayoutType,
+        pre.LayoutType,
+        streams.LayoutType,
+        partial.LayoutType,
+        base.LayoutType,
+        scale.LayoutType,
+        gamma.LayoutType,
+        hc_mult,
+        hidden_size,
+        hc_sinkhorn_iters,
+        has_norm,
+    ]
+    gpu_ctx.enqueue_function[finish](
+        post,
+        comb,
+        collapsed,
+        pre,
+        streams,
+        partial,
+        base,
+        scale,
+        gamma,
+        rms_eps,
+        hc_eps,
+        norm_eps,
+        Int32(k_splits),
+        execution_config=GridBlockLaunchConfig(
+            grid_dim=Int(streams.dim(0)), block_dim=_mhc_pre_threads
+        ),
+    )
+
+
+@inline(.always)
 def mhc_pre[
     hc_mult: Int,
     hidden_size: Int,
@@ -1698,40 +1914,23 @@ def mhc_pre[
                         ),
                     )
 
-        var partial_in = partial.as_imm()
-        comptime finish = mhc_pre_finish_kernel[
-            collapsed.dtype,
-            post.LayoutType,
-            comb.LayoutType,
-            collapsed.LayoutType,
-            pre.LayoutType,
-            streams.LayoutType,
-            partial_in.LayoutType,
-            base.LayoutType,
-            scale.LayoutType,
-            gamma.LayoutType,
-            hc_mult,
-            hidden_size,
-            hc_sinkhorn_iters,
-            has_norm,
-        ]
-        gpu_ctx.enqueue_function[finish](
+        _mhc_pre_launch_finish[
+            hc_mult, hidden_size, hc_sinkhorn_iters, has_norm
+        ](
             post,
             comb,
             collapsed,
             pre,
             streams,
-            partial_in,
+            partial.as_imm(),
             base,
             scale,
             gamma,
             rms_eps,
             hc_eps,
             norm_eps,
-            Int32(k_splits),
-            execution_config=GridBlockLaunchConfig(
-                grid_dim=num_rows, block_dim=_mhc_pre_threads
-            ),
+            k_splits,
+            gpu_ctx,
         )
 
 
@@ -2075,3 +2274,267 @@ def mhc_post[
             launch[True]()
         else:
             launch[False]()
+
+
+@inline(.always)
+def mhc_post_pre[
+    hc_mult: Int,
+    hidden_size: Int,
+    hc_sinkhorn_iters: Int,
+    has_norm: Bool,
+    fn_terms: Int = 3,
+](
+    output: TileTensor[mut=True, ...],
+    post: TileTensor[mut=True, .float32, ...],
+    comb: TileTensor[mut=True, .float32, ...],
+    collapsed: TileTensor[mut=True, output.dtype, ...],
+    pre: TileTensor[mut=True, .float32, ...],
+    streams: TileTensor[mut=False, output.dtype, ...],
+    y: TileTensor[mut=False, output.dtype, ...],
+    post_prev: TileTensor[mut=False, .float32, ...],
+    comb_prev: TileTensor[mut=False, .float32, ...],
+    hc_fn: TileTensor[mut=False, ...],
+    base: TileTensor[mut=False, .float32, ...],
+    scale: TileTensor[mut=False, .float32, ...],
+    gamma: TileTensor[mut=False, output.dtype, ...],
+    rms_eps: Float32,
+    hc_eps: Float32,
+    norm_eps: Float32,
+    context: DeviceContext,
+    force_k_splits: Int = 0,
+) raises:
+    """Writes a sublayer output back into the streams, then runs the next
+    mHC pre site on them: `mhc_post` followed by `mhc_pre`.
+
+    Where `mhc_pre` splits K across blocks and each wave takes at most two
+    64-wide steps (decode-sized batches), the write-back runs inside the
+    partials launch, so a site is two launches instead of three; `output` is
+    stored by the blocks that project it. Elsewhere this is the two kernels
+    back to back. Either way the results equal `mhc_post` then `mhc_pre`, bit
+    for bit. Requires gfx950.
+
+    Parameters:
+        hc_mult: Number of parallel residual streams. Only 4.
+        hidden_size: Width of one stream, as `mhc_pre` takes it.
+        hc_sinkhorn_iters: Sinkhorn-Knopp iterations used to project `comb`.
+        has_norm: Whether to RMS-normalize the collapsed row by `gamma`.
+        fn_terms: Test-only, as for `mhc_pre`.
+
+    Args:
+        output: Updated streams. Shape: `[T, hc_mult, hidden_size]`.
+        post: The new site's `post`. Shape: `[T, hc_mult]`.
+        comb: The new site's `comb`. Shape: `[T, hc_mult, hc_mult]`.
+        collapsed: The new site's collapsed sequence. Shape:
+            `[T, hidden_size]`.
+        pre: The new site's `pre`. Shape: `[T, hc_mult]`.
+        streams: Incoming streams, not aliased with `output`. Shape:
+            `[T, hc_mult, hidden_size]`.
+        y: Sublayer output. Shape: `[T, hidden_size]`.
+        post_prev: The previous site's `post`. Shape: `[T, hc_mult]`.
+        comb_prev: The previous site's `comb`. Shape:
+            `[T, hc_mult, hc_mult]`.
+        hc_fn: The projection weights, as for `mhc_pre`.
+        base: Per-output bias, as for `mhc_pre`.
+        scale: Per-output scale, as for `mhc_pre`.
+        gamma: RMSNorm weight, as for `mhc_pre`.
+        rms_eps: Epsilon of the RMS scale on the projection.
+        hc_eps: Epsilon guarding the gates and the Sinkhorn divisions.
+        norm_eps: Epsilon of the collapsed-row RMSNorm.
+        context: The device context.
+        force_k_splits: Splits of K across blocks; 0 picks, 1 forces none.
+
+    Raises:
+        If a shape or layout is one `mhc_post` or `mhc_pre` rejects.
+    """
+    comptime assert context.target.is_gpu(), "mhc_pre is only supported on GPU"
+    comptime assert hc_mult == _mhc_pre_hc_mult, "mhc_pre supports hc_mult == 4"
+    comptime assert (
+        hidden_size % 1024 == 0 and 1024 <= hidden_size <= 8192
+    ), "mhc_pre supports hidden_size a multiple of 1024 in [1024, 8192]"
+    comptime assert output.dtype == .bfloat16, "mhc_pre supports bf16 streams"
+    comptime assert hc_fn.dtype in (
+        DType.float32,
+        DType.bfloat16,
+    ), "mhc_pre supports fp32 or bf16 hc_fn"
+    comptime assert 1 <= fn_terms <= 3, "fn_terms must be 1, 2 or 3"
+
+    comptime mix_width = 2 * hc_mult + hc_mult * hc_mult
+    var num_rows = Int(streams.dim(0))
+    var config = mhc_pre_launch_config(num_rows, hidden_size, force_k_splits)
+    var k_splits = config[1]
+    comptime step_k = _mhc_pre_step_k
+    var wave_steps = ceildiv(
+        hc_mult * hidden_size // k_splits // step_k, hc_mult
+    )
+    var fused = k_splits > 1 and wave_steps <= 2
+    # A fused launch skips the checks of the two kernels it replaces, so it
+    # takes them here; the unfused path leaves them to those kernels.
+    if fused and (
+        Int(output.dim(0)) != num_rows
+        or Int(y.dim(0)) != num_rows
+        or Int(y.dim(1)) != hidden_size
+        or Int(post_prev.dim(0)) != num_rows
+        or Int(post_prev.dim(1)) != hc_mult
+        or Int(comb_prev.dim(0)) != num_rows
+        or Int(comb_prev.dim(1)) != hc_mult
+        or Int(comb_prev.dim(2)) != hc_mult
+        or Int(output.dim(1)) != hc_mult
+        or Int(output.dim(2)) != hidden_size
+        or Int(streams.dim(1)) != hc_mult
+        or Int(streams.dim(2)) != hidden_size
+        or Int(collapsed.dim(0)) != num_rows
+        or Int(collapsed.dim(1)) != hidden_size
+        or Int(post.dim(0)) != num_rows
+        or Int(post.dim(1)) != hc_mult
+        or Int(pre.dim(0)) != num_rows
+        or Int(pre.dim(1)) != hc_mult
+        or Int(comb.dim(0)) != num_rows
+        or Int(comb.dim(1)) != hc_mult
+        or Int(comb.dim(2)) != hc_mult
+        or Int(hc_fn.dim(0)) != mix_width
+        or Int(hc_fn.dim(1)) != hc_mult * hidden_size
+        or Int(base.dim(0)) != mix_width
+        or Int(scale.dim(0)) != 3
+        or Int(gamma.dim(0)) != (hidden_size if has_norm else 1)
+    ):
+        raise Error(
+            "mhc_post_pre expects streams/output [T, ",
+            hc_mult,
+            ", ",
+            hidden_size,
+            "], y/collapsed [T, ",
+            hidden_size,
+            "], post/pre and the previous post [T, ",
+            hc_mult,
+            "], comb and the previous comb [T, ",
+            hc_mult,
+            ", ",
+            hc_mult,
+            "], hc_fn [",
+            mix_width,
+            ", ",
+            hc_mult * hidden_size,
+            "], base [",
+            mix_width,
+            "], scale [3] and gamma with T = ",
+            num_rows,
+        )
+    if fused and not (
+        _is_vec_ok(output)
+        and _is_vec_ok(streams)
+        and _is_vec_ok(y)
+        and _is_vec_ok(collapsed)
+        and _is_vec_ok(hc_fn)
+        and (not has_norm or _is_vec_ok(gamma))
+        and Int(post_prev.layout.stride[1]().value()) == 1
+        and Int(comb_prev.layout.stride[1]().value()) == hc_mult
+        and Int(comb_prev.layout.stride[2]().value()) == 1
+        and Int(post.layout.stride[1]().value()) == 1
+        and Int(pre.layout.stride[1]().value()) == 1
+        and Int(comb.layout.stride[1]().value()) == hc_mult
+        and Int(comb.layout.stride[2]().value()) == 1
+        and Int(base.layout.stride[0]().value()) == 1
+        and Int(scale.layout.stride[0]().value()) == 1
+    ):
+        raise Error(
+            "mhc_post_pre needs unit inner strides, 16-byte aligned rows of"
+            " streams/y/output/hc_fn/collapsed/gamma and contiguous rows of"
+            " post, pre and comb"
+        )
+
+    if not fused:
+        mhc_post[
+            hc_mult=hc_mult,
+            hidden_size=hidden_size,
+            block_size=mhc_post_block_size[output.dtype, hidden_size](),
+        ](output, streams, y, post_prev, comb_prev, context)
+        mhc_pre[
+            hc_mult=hc_mult,
+            hidden_size=hidden_size,
+            hc_sinkhorn_iters=hc_sinkhorn_iters,
+            has_norm=has_norm,
+            fn_terms=fn_terms,
+        ](
+            post,
+            comb,
+            collapsed,
+            pre,
+            output.as_imm(),
+            hc_fn,
+            base,
+            scale,
+            gamma,
+            rms_eps,
+            hc_eps,
+            norm_eps,
+            context,
+            force_k_splits,
+        )
+        return
+
+    var gpu_ctx = context
+    comptime fn_terms_used = 1 if hc_fn.dtype == .bfloat16 else fn_terms
+    with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
+        "hyper_connection.mhc.post_pre", task_id=Int(gpu_ctx.device().id)
+    ):
+        comptime row_vals = mix_width + 1
+        var row_stride = align_up(k_splits * row_vals, 4)
+        var padded_rows = config[0] * _mhc_pre_block_rows
+        var workspace = gpu_ctx.enqueue_create_buffer[.float32](
+            padded_rows * row_stride
+        )
+        var partial = TileTensor(
+            workspace, row_major((padded_rows, row_stride))
+        )
+
+        comptime for e in range(1, log2_floor(_mhc_pre_k_splits_cap) + 1):
+            comptime ks = 1 << e
+            comptime if _mhc_pre_k_splits_ok(hidden_size, ks):
+                if k_splits == ks:
+                    comptime partials = mhc_post_pre_partials_kernel[
+                        output.dtype,
+                        hc_fn.dtype,
+                        output.LayoutType,
+                        streams.LayoutType,
+                        y.LayoutType,
+                        post_prev.LayoutType,
+                        comb_prev.LayoutType,
+                        hc_fn.LayoutType,
+                        partial.LayoutType,
+                        hc_mult,
+                        hidden_size,
+                        fn_terms_used,
+                        ks,
+                    ]
+                    gpu_ctx.enqueue_function[partials](
+                        partial,
+                        output,
+                        streams,
+                        y,
+                        post_prev,
+                        comb_prev,
+                        hc_fn,
+                        Int32(num_rows),
+                        execution_config=GridBlockLaunchConfig(
+                            grid_dim=(config[0], ks), block_dim=_mhc_pre_threads
+                        ),
+                    )
+
+        _mhc_pre_launch_finish[
+            hc_mult, hidden_size, hc_sinkhorn_iters, has_norm
+        ](
+            post,
+            comb,
+            collapsed,
+            pre,
+            output.as_imm(),
+            partial.as_imm(),
+            base,
+            scale,
+            gamma,
+            rms_eps,
+            hc_eps,
+            norm_eps,
+            k_splits,
+            gpu_ctx,
+        )

@@ -522,12 +522,12 @@ def _lamport_allreduce_rmsnorm_launch[
     gamma2: _ComptimeConditionalTileTensor[
         mut=False, dtype, engaged=post_norm_residual, ...
     ] = _ComptimeConditionalTileTensor[
-        dtype, _ZeroSizedLayout, ImmUntrackedOrigin, engaged=False
+        dtype, _ZeroSizedLayout, ImmUnsafeUntrackedOrigin, engaged=False
     ](),
     mix: _ComptimeConditionalTileTensor[
         mut=False, DType.float32, engaged=post_norm_residual, ...
     ] = _ComptimeConditionalTileTensor[
-        DType.float32, _ZeroSizedLayout, ImmUntrackedOrigin, engaged=False
+        DType.float32, _ZeroSizedLayout, ImmUnsafeUntrackedOrigin, engaged=False
     ](),
 ) raises:
     """Validates the shape and launches the fused Lamport kernel on this GPU.

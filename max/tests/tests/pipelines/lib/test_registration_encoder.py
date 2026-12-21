@@ -31,7 +31,7 @@ from max.graph import DeviceRef, TensorType, TensorValue
 from max.graph.weights import WeightsFormat
 from max.nn import Module as ModuleV3
 from max.nn.legacy.layer import Module
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.context import TextContext
 from max.pipelines.lib import GraphRole, SupportedArchitecture, TextTokenizer
 from max.pipelines.lib.graph_specs import GraphSpec, compile_and_init_graphs
@@ -171,7 +171,7 @@ def _runtime() -> BatchProcessorRuntime:
     return BatchProcessorRuntime(
         pipeline_config=NonCallableMock(),
         devices=[CPU()],
-        return_logits=ReturnLogits.ALL,
+        logit_row_kind=LogitRows.ALL,
         max_batch_size=4,
         max_seq_len=16,
         max_batch_input_tokens=16,

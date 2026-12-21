@@ -135,6 +135,25 @@ mo.graph @identical_three_operands<X, Y>(%arg0: !mo.tensor<[X, Y], f32>) {
 
 // -----
 
+// A chain lowers to eager `and` / `or` in operand order.
+// CHECK-LABEL: mgp.model @prop_chain_expressions
+// CHECK: } execute
+mo.graph @prop_chain_expressions<X, Y, Z>(%arg0: !mo.tensor<[X, Y, Z], f32>) {
+  // CHECK-DAG: %[[LT:.*]] = pop.cmp lt(%[[X:[^,]+]], %[[Y:[^)]+]])
+  // CHECK-DAG: %[[LE:.*]] = pop.cmp le(%[[Y]], %[[Z:[^)]+]])
+  // CHECK-DAG: %[[EQ:.*]] = pop.cmp eq(%[[X]], %[[Z]])
+  // CHECK-DAG: %[[AND0:.*]] = pop.simd.and %[[LT]], %[[LE]]
+  // CHECK-DAG: pop.simd.and %[[AND0]], %[[EQ]]
+  kgen.param.declare A: scalar<bool> = <#kgen.prop_chain<and, [lt(:scalar<si64> X, Y), le(:scalar<si64> Y, Z), identical(:scalar<si64> X, Z)]>>
+
+  // CHECK-DAG: pop.simd.or %[[LE]], %[[LT]]
+  //     CHECK: mef.output
+  kgen.param.declare O: scalar<bool> = <#kgen.prop_chain<or, [le(:scalar<si64> Y, Z), lt(:scalar<si64> X, Y)]>>
+  mo.output
+}
+
+// -----
+
 // CHECK-LABEL: mgp.model @lt_expressions
 // CHECK: } execute
 mo.graph @lt_expressions<X, Y>(%arg0: !mo.tensor<[X, Y], f32>) {

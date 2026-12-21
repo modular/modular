@@ -30,6 +30,7 @@ from max.gpu.host import (
     get_gpu_target,
 )
 from max.gpu.host.compile import _compile_code
+from max.gpu.host.info import B200, B300, H100
 from std.math import max
 from std.memory import MutOpaquePointer, bitcast
 from std.random import seed
@@ -1658,18 +1659,18 @@ def test_unordered_small_n(ctx: DeviceContext) raises:
 struct _MirrorSink(TopkSink):
     """Writes each slot to `out` and a row-dependent image of it to `mirror`."""
 
-    var out: MutPointer[Int32, MutUntrackedOrigin]
-    var mirror: MutPointer[Int32, MutUntrackedOrigin]
+    var out: MutPointer[Int32, MutUnsafeUntrackedOrigin]
+    var mirror: MutPointer[Int32, MutUnsafeUntrackedOrigin]
     var row: Int
 
     @inline(.always)
     def __init__(
         out self,
         out_ptr: MutPointer[Int32, MutAnyOrigin],
-        mirror: MutPointer[Int32, MutUntrackedOrigin],
+        mirror: MutPointer[Int32, MutUnsafeUntrackedOrigin],
         row: Int,
     ):
-        self.out = out_ptr.unsafe_origin_cast[MutUntrackedOrigin]()
+        self.out = out_ptr.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         self.mirror = mirror
         self.row = row
 
@@ -1696,16 +1697,16 @@ struct _MirrorBound(RowBound):
     comptime device_type: AnyType = Self
     comptime Sink = _MirrorSink
 
-    var bounds: ImmPointer[Int32, ImmUntrackedOrigin]
-    var mirror: MutPointer[Int32, MutUntrackedOrigin]
+    var bounds: ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
+    var mirror: MutPointer[Int32, MutUnsafeUntrackedOrigin]
 
     def __init__(
         out self,
         bounds: ImmPointer[Int32, ImmAnyOrigin],
         mirror: MutPointer[Int32, MutAnyOrigin],
     ):
-        self.bounds = bounds.unsafe_origin_cast[ImmUntrackedOrigin]()
-        self.mirror = mirror.unsafe_origin_cast[MutUntrackedOrigin]()
+        self.bounds = bounds.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
+        self.mirror = mirror.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
     @inline(.always)
     def row(
@@ -3606,9 +3607,9 @@ def test_topk_cluster_dispatch(ctx: DeviceContext) raises:
     SMs and on other SM counts, so a retune shows up here as a deliberate
     edit.
     """
-    assert_equal(_ctopk_max_rows[148](), 74, "row cap at sms=148")
-    assert_equal(_ctopk_max_rows[160](), 80, "row cap at sms=160")
-    assert_equal(_ctopk_max_rows[132](), 66, "row cap at sms=132")
+    assert_equal(_ctopk_max_rows[B200.gpu_info()](), 74, "row cap at sms=148")
+    assert_equal(_ctopk_max_rows[B300.gpu_info()](), 80, "row cap at sms=160")
+    assert_equal(_ctopk_max_rows[H100.gpu_info()](), 66, "row cap at sms=132")
     # (rows, N, expected cluster size), per SM count.
     var b200: List[Tuple[Int, Int, Int]] = [
         (1, 107232, 16),
@@ -3638,7 +3639,7 @@ def test_topk_cluster_dispatch(ctx: DeviceContext) raises:
     ]
     for t in b200:
         assert_equal(
-            _choose_topk_cluster_size[148](t[0], t[1]),
+            _choose_topk_cluster_size[B200.gpu_info()](t[0], t[1]),
             t[2],
             String("cluster size at rows=", t[0], " N=", t[1], " sms=148"),
         )
@@ -3652,7 +3653,7 @@ def test_topk_cluster_dispatch(ctx: DeviceContext) raises:
     ]
     for t in h100:
         assert_equal(
-            _choose_topk_cluster_size[132](t[0], t[1]),
+            _choose_topk_cluster_size[H100.gpu_info()](t[0], t[1]),
             t[2],
             String("cluster size at rows=", t[0], " N=", t[1], " sms=132"),
         )
@@ -3663,7 +3664,7 @@ def test_topk_cluster_dispatch(ctx: DeviceContext) raises:
     ]
     for t in b300:
         assert_equal(
-            _choose_topk_cluster_size[160](t[0], t[1]),
+            _choose_topk_cluster_size[B300.gpu_info()](t[0], t[1]),
             t[2],
             String("cluster size at rows=", t[0], " N=", t[1], " sms=160"),
         )

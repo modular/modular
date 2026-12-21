@@ -384,7 +384,7 @@ def _filtered_select[
 
     var row = row_idx * N
     # The histogram and the keys are two regions of one buffer.
-    var hist = smem.unsafe_origin_cast[MutUntrackedOrigin]()
+    var hist = smem.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     var keys = hist.unsafe_offset(nbins).unsafe_bitcast[UInt64]()
     # [0] split bin, [1] keys strictly above it, [2] keys in it, [3] kept-key
     # cursor, [4] output cursor, [5] tie-list cursor, [6] threshold column,

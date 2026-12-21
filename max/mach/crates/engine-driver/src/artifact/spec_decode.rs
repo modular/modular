@@ -1667,14 +1667,14 @@ mod tests {
             ],
         });
         // The planner requires every ragged_batch field the engine stages:
-        // tokens and return_n_logits int64, row_offsets uint32, and
-        // return_n_logits lives on the host.
-        let mut return_n_logits = test_support::layout("int64", 0, false);
-        return_n_logits["mesh"]["devices"] = serde_json::json!([{"type": "cpu", "id": 0}]);
+        // tokens int64, row_offsets uint32, and return_n_logits int64 rank-1
+        // on the host.
+        let mut count = test_support::layout("int64", 1, false);
+        count["mesh"]["devices"] = serde_json::json!([{"type": "cpu", "id": 0}]);
         sections["model"]["spec_decoder"]["in_layouts"] = serde_json::Value::Array(vec![
             test_support::layout("int64", 1, false),
             test_support::layout("uint32", 1, false),
-            return_n_logits,
+            count,
         ]);
         let leaves: Vec<_> = outputs
             .iter()
@@ -2207,7 +2207,6 @@ mod tests {
                     draft_query_len: 0,
                 },
                 256 << 20,
-                FakeBridge::SM_COUNT,
             )
             .expect("layout");
             let mut rt = FakeBridge::new();

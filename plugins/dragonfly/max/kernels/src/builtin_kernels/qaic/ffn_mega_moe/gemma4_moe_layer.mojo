@@ -46,6 +46,7 @@ from qaic_max.target import (
     npu_thread_idx,
     NPU_ALL_THREADS,
 )
+from qaic_max.dma import DMAPointer, DMAPointerSource
 from qaic_max.qshim import INVALID_UDMA_HANDLE
 from std.sys import size_of
 from std.utils import StaticTuple
@@ -109,6 +110,8 @@ comptime _LAYER_CORES: Int = FFN_NUM_CORES
 
 @inline(.always)
 def _layer_body[
+    S: DMAPointerSource,
+    //,
     num_cores: Int,
     n_heads: Int,
     head_dim: Int,
@@ -131,9 +134,9 @@ def _layer_body[
     act_e: ffn_act_type = ffn_gelu_tanh,
 ](
     attn_out: Pointer[Float16, MutUnsafeAnyOrigin],
-    normed: Pointer[Float16, MutUnsafeAnyOrigin],
-    qkv_w: Pointer[UInt8, MutUnsafeAnyOrigin],
-    o_w: Pointer[UInt8, MutUnsafeAnyOrigin],
+    normed: DMAPointer[Float16, _],
+    qkv_w: DMAPointer[UInt8, S],
+    o_w: DMAPointer[UInt8, S],
     freqs: Pointer[Float16, MutUnsafeAnyOrigin],
     row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
     cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
@@ -166,12 +169,12 @@ def _layer_body[
     gamma_ffn: Pointer[Float16, MutUnsafeAnyOrigin],
     gamma_exp: Pointer[Float16, MutUnsafeAnyOrigin],
     router_scale: Pointer[Float16, MutUnsafeAnyOrigin],
-    router_w: Pointer[Float16, MutUnsafeAnyOrigin],
+    router_w: DMAPointer[Float16, S],
     per_expert_scale: Pointer[Float16, MutUnsafeAnyOrigin],
-    W_sgu: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_sdn: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_egu: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_edn: Pointer[UInt8, MutUnsafeAnyOrigin],
+    W_sgu: DMAPointer[UInt8, S],
+    W_sdn: DMAPointer[UInt8, S],
+    W_egu: DMAPointer[UInt8, S],
+    W_edn: DMAPointer[UInt8, S],
     normed_next: Pointer[Float16, MutUnsafeAnyOrigin],
     residual_next: Pointer[Float16, MutUnsafeAnyOrigin],
     gamma_mlp: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -179,7 +182,7 @@ def _layer_body[
     gamma_post_ffn: Pointer[Float16, MutUnsafeAnyOrigin],
     gamma_next: Pointer[Float16, MutUnsafeAnyOrigin],
     layer_scalar: Pointer[Float16, MutUnsafeAnyOrigin],
-    gamma_in: Pointer[Float16, MutUnsafeAnyOrigin],
+    gamma_in: DMAPointer[Float16, S],
     e: Int,
     batch_size: Int,
     num_layers: Int,
@@ -205,11 +208,12 @@ def _layer_body[
     data: Pointer[UInt8, MutUnsafeAnyOrigin],
     tcm: Pointer[UInt8, MutUnsafeAnyOrigin],
     signals: Pointer[UInt32, MutUnsafeAnyOrigin],
-    next_qkv_w: Pointer[UInt8, MutUnsafeAnyOrigin],
+    next_qkv_w: DMAPointer[UInt8, S],
     qkv_first: UInt32 = INVALID_UDMA_HANDLE,
 ) -> UInt32:
     """One decoder layer: the attention composite, its collective, the
-    route+feed-forward composite, its collective, the tail. With
+    route+feed-forward composite, its collective, the tail. Each
+    `DMAPointer` argument is read or written only by DMA. With
     `n_ranks <= 1` the collective phases are skipped and the three regions
     are never read. With `pre_norm` the layer first normalizes `residual`
     by `gamma_in` into `normed` (layer 0's input norm, which no previous
@@ -603,7 +607,7 @@ def _coalesce_layer_descs(
     ptrs: ImmPointer[Pointer[NoneType, MutUnsafeAnyOrigin], _],
     nptr: Int,
     one: MutPointer[QAicBufferDescriptor, _],
-    fix: Pointer[UInt32, MutUntrackedOrigin],
+    fix: Pointer[UInt32, MutUnsafeUntrackedOrigin],
 ) raises:
     """Fills `one[0:nptr]` and the rebase table `fix` for a packed launch; see
     `_enqueue_layer_kernel`."""
@@ -695,7 +699,9 @@ def _enqueue_layer_kernel[
             ptrs,
             nptr,
             one.unsafe_ptr(),
-            Pointer[UInt32, MutUntrackedOrigin](unsafe_from_address=fix_addr),
+            Pointer[UInt32, MutUnsafeUntrackedOrigin](
+                unsafe_from_address=fix_addr
+            ),
         )
     else:
         for i in range(1, nptr):

@@ -2538,6 +2538,56 @@ fn a_second_turn_import_reuses_its_shared_prefix() {
     );
 }
 
+/// A pool with recurrent leaves reuses the shared paged prefix too: the
+/// transfer reads the paged suffix and every recurrent leaf's live row whole.
+#[test]
+fn a_second_turn_import_reuses_its_shared_prefix_in_a_recurrent_pool() {
+    let mut opts = RigOpts::new(4, 128, 32);
+    opts.spec = TestSpec::new()
+        .full("kv", 1)
+        .recurrent_pair("conv", 1, "state", 1)
+        .max_seq_len(128)
+        .max_batch(4);
+    opts.config.disagg.import_reuse = true;
+    let mut rig = opts.build();
+    let transfer = Arc::new(TestTransfer::default());
+    rig.kv.attach_transfer(transfer.clone());
+    let first = prompt(23, 0, 1, 3);
+    rig.submit(1, &first, 2);
+    rig.drain(100);
+
+    let mut second = first;
+    second.extend(prompt(24, 0, 2, 1));
+    let tracker = Arc::new(engine_core::RequestTracker::new());
+    let mut req = request(2, &second, 2);
+    req.stream = Some(Arc::new(AsyncTokenStream::new(RequestId(2))));
+    req.tracker = Some(Arc::clone(&tracker));
+    req.disaggregation = Some(Disaggregation::Import(Arc::new(KvImport::new(Arc::from(
+        &b"handle"[..],
+    )))));
+    rig.sched.enqueue(req);
+    let _ = rig.sched.construct_batch();
+    let targets = transfer.targets.lock().unwrap();
+    assert_eq!(targets.len(), 1);
+    let groups = &targets[0].groups;
+    let reused = groups[0].first_slot * PAGE;
+    assert_eq!(reused, 3 * PAGE, "the first turn's three prompt pages");
+    assert_eq!(groups.len(), 3, "the paged suffix and two live rows");
+    assert!(
+        groups[1..]
+            .iter()
+            .all(|g| g.first_slot == 0 && g.pages.len() == 1)
+    );
+    drop(targets);
+    transfer.landed.lock().unwrap().push(RequestId(2));
+    rig.drain(100);
+    assert_eq!(tracker.cached_prompt_tokens(), Some(reused));
+    assert_eq!(
+        tracker.imported_prompt_tokens(),
+        Some(second.len() - 1 - reused)
+    );
+}
+
 /// A decode replica counts no prefix lookup for an import, nor for its
 /// recompute readmission after preemption, so the figure it reports stays the
 /// import's.

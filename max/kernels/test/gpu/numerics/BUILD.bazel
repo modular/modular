@@ -24,7 +24,12 @@ package(default_visibility = ["//max:consumers"])
 mojo_filecheck_test(
     name = "test_fp8fnuz_amd.mojo.test",
     srcs = ["test_fp8fnuz_amd.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        "-D",
+        "DUMP_ACCEL=TRUE",
+        "-D",
+        "DUMP_ACCEL_FORMS=asm,llvm",
+    ],
     tags = [
         "gpu",
         "manual",  # TODO(KERN-1377)

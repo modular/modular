@@ -25,13 +25,13 @@ from .gate import ENGRAM_HC_MULT, ENGRAM_HIDDEN, ENGRAM_KV_COLS, engram_gate
 @always_inline
 def _ptr[
     dtype: DType
-](t: Some[Tensor]) -> Pointer[Scalar[dtype], MutUntrackedOrigin]:
+](t: Some[Tensor]) -> Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin]:
     comptime assert conforms_to(type_of(t), TileTensorable)
     return (
         t.to_tile_tensor[dtype]()
         .unsafe_ptr()
         .unsafe_mut_cast[True]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     )
 
 

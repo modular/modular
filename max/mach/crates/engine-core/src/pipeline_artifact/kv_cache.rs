@@ -377,6 +377,29 @@ impl KVCache {
 }
 
 impl KVCacheLayout {
+    /// The records that decide what a block of these caches holds, as text
+    /// in a fixed order, for `PipelineArtifact::kv_share_digest`. It writes
+    /// every recorded field except a cache's `name`, which is a label, and
+    /// its `dispatch`, which says how the kernels read the cache and not
+    /// what it holds. The patterns name every field, so a new field does not
+    /// compile until its author writes it here or skips it. A change to this
+    /// text rekeys every share, so bump the digest's tag with it.
+    pub(super) fn share_key(&self) -> String {
+        let mut key = ShareKey::default();
+        key.field("page_size", self.page_size);
+        key.field("caches", self.caches.len());
+        for cache in &self.caches {
+            match cache {
+                KVCache::Mha(cache) => key.mha("mha", cache),
+                KVCache::Msa(cache) => key.mha("msa", cache),
+                KVCache::MsaIndex(cache) => key.mha("msa_index", cache),
+                KVCache::Mla(cache) => key.mla(cache),
+                KVCache::Recurrent(cache) => key.recurrent(cache),
+            }
+        }
+        key.0
+    }
+
     /// Why the caches' context parallel records disagree with the engine
     /// config's `parallel` topology, if they do. Every attention cache
     /// splits its positions across the decode context parallel ranks with
@@ -404,6 +427,216 @@ impl KVCacheLayout {
             }
         }
         Ok(())
+    }
+}
+
+/// The text [`KVCacheLayout::share_key`] builds, with one `name=value` line
+/// per field and `-` for an absent one.
+#[derive(Default)]
+struct ShareKey(String);
+
+impl ShareKey {
+    fn field(&mut self, name: &str, value: impl std::fmt::Display) {
+        use std::fmt::Write as _;
+        let _ = writeln!(self.0, "{name}={value}");
+    }
+
+    fn optional(&mut self, name: &str, value: Option<impl std::fmt::Display>) {
+        match value {
+            Some(value) => self.field(name, value),
+            None => self.field(name, "-"),
+        }
+    }
+
+    fn mha(&mut self, kind: &str, cache: &MHAKVCache) {
+        let MHAKVCache {
+            name: _,
+            dtype,
+            num_layers,
+            held_layers,
+            n_kv_heads,
+            num_q_heads,
+            attention_mask_window,
+            head_dim,
+            v_head_dim,
+            window_size,
+            allow_kv_head_replication,
+            slots_per_page,
+            stride_alignment,
+            scratch,
+            kvcache_quant_config,
+            speculative_method,
+            num_draft_tokens,
+            leaves,
+            context_parallel,
+            dispatch: _,
+        } = cache;
+        self.field("kind", kind);
+        self.field("dtype", dtype);
+        self.field("num_layers", num_layers);
+        self.optional("held_layers", *held_layers);
+        self.field("n_kv_heads", n_kv_heads);
+        self.optional("num_q_heads", *num_q_heads);
+        self.optional("attention_mask_window", *attention_mask_window);
+        self.field("head_dim", head_dim);
+        self.optional("v_head_dim", *v_head_dim);
+        self.optional("window_size", *window_size);
+        self.field("allow_kv_head_replication", allow_kv_head_replication);
+        self.field("slots_per_page", slots_per_page);
+        self.optional("stride_alignment", *stride_alignment);
+        self.field("scratch", scratch);
+        self.quantization(kvcache_quant_config.as_ref());
+        self.optional("speculative_method", speculative_method.as_deref());
+        self.field("num_draft_tokens", num_draft_tokens);
+        self.context_parallel(*context_parallel);
+        self.leaves(leaves);
+    }
+
+    fn mla(&mut self, cache: &MLAKVCache) {
+        let MLAKVCache {
+            name: _,
+            dtype,
+            num_layers,
+            held_layers,
+            num_q_heads,
+            head_dim,
+            v_head_dim,
+            window_size,
+            slots_per_page,
+            sparse_indices_stride,
+            sparse_kv_form,
+            stride_alignment,
+            scratch,
+            kvcache_quant_config,
+            speculative_method,
+            num_draft_tokens,
+            leaves,
+            context_parallel,
+            dispatch: _,
+        } = cache;
+        self.field("kind", "mla");
+        self.field("dtype", dtype);
+        self.field("num_layers", num_layers);
+        self.optional("held_layers", *held_layers);
+        self.field("num_q_heads", num_q_heads);
+        self.field("head_dim", head_dim);
+        self.optional("v_head_dim", *v_head_dim);
+        self.optional("window_size", *window_size);
+        self.field("slots_per_page", slots_per_page);
+        self.optional("sparse_indices_stride", *sparse_indices_stride);
+        self.optional(
+            "sparse_kv_form",
+            sparse_kv_form.map(|form| match form {
+                SparseKvForm::Plain => "plain",
+                SparseKvForm::ScaledFp8 => "scaled_fp8",
+                SparseKvForm::Nvfp4 => "nvfp4",
+            }),
+        );
+        self.optional("stride_alignment", *stride_alignment);
+        self.field("scratch", scratch);
+        self.quantization(kvcache_quant_config.as_ref());
+        self.optional("speculative_method", speculative_method.as_deref());
+        self.field("num_draft_tokens", num_draft_tokens);
+        self.context_parallel(*context_parallel);
+        self.leaves(leaves);
+    }
+
+    fn recurrent(&mut self, cache: &RecurrentStateCache) {
+        let RecurrentStateCache {
+            name: _,
+            regions,
+            leaves,
+            checkpoint_slots,
+        } = cache;
+        self.field("kind", "recurrent");
+        self.field("regions", regions.len());
+        for region in regions {
+            let StateRegion {
+                leaf_id,
+                num_layers,
+                held_layers,
+                row_shape,
+                dtype,
+                scratch,
+                checkpoint,
+            } = region;
+            self.field("region.leaf_id", leaf_id);
+            self.field("region.num_layers", num_layers);
+            self.optional("region.held_layers", *held_layers);
+            let shape: Vec<String> = row_shape.iter().map(ToString::to_string).collect();
+            self.field("region.row_shape", shape.join("x"));
+            self.field("region.dtype", dtype);
+            self.field("region.scratch", scratch);
+            match checkpoint {
+                RegionCheckpoint::None => self.field("region.checkpoint", "none"),
+                RegionCheckpoint::EmptyAtPageBoundary => {
+                    self.field("region.checkpoint", "empty_at_page_boundary");
+                }
+                RegionCheckpoint::Written { granularity } => {
+                    self.field("region.checkpoint", "written");
+                    self.field("region.checkpoint.granularity", granularity);
+                }
+            }
+        }
+        self.field("checkpoint_slots", checkpoint_slots);
+        self.leaves(leaves);
+    }
+
+    fn quantization(&mut self, quantization: Option<&KVCacheQuantization>) {
+        match quantization {
+            Some(KVCacheQuantization {
+                scale_dtype,
+                quantization_granularity,
+                fp8_tail_dim,
+            }) => {
+                self.field("quantization.scale_dtype", scale_dtype);
+                self.field("quantization.granularity", quantization_granularity);
+                self.field("quantization.fp8_tail_dim", fp8_tail_dim);
+            }
+            None => self.field("quantization", "-"),
+        }
+    }
+
+    fn context_parallel(&mut self, split: Option<ContextParallel>) {
+        match split {
+            Some(ContextParallel { degree, interleave }) => {
+                self.field("context_parallel.degree", degree);
+                self.field("context_parallel.interleave", interleave);
+            }
+            None => self.field("context_parallel", "-"),
+        }
+    }
+
+    fn leaves(&mut self, leaves: &[KVPoolLeaf]) {
+        self.field("leaves", leaves.len());
+        for leaf in leaves {
+            let KVPoolLeaf {
+                leaf_id,
+                group,
+                window_size,
+                bytes_per_page,
+                stride_alignment,
+                request_private,
+                replayed_window,
+                sparse_offload,
+            } = leaf;
+            self.field("leaf.leaf_id", leaf_id);
+            self.field(
+                "leaf.group",
+                match group {
+                    KVPoolGroup::Full => "full",
+                    KVPoolGroup::SlidingWindow => "sliding_window",
+                    KVPoolGroup::Recurrent => "recurrent",
+                    KVPoolGroup::Scratch => "scratch",
+                },
+            );
+            self.optional("leaf.window_size", *window_size);
+            self.field("leaf.bytes_per_page", bytes_per_page);
+            self.optional("leaf.stride_alignment", *stride_alignment);
+            self.field("leaf.request_private", request_private);
+            self.field("leaf.replayed_window", replayed_window);
+            self.field("leaf.sparse_offload", sparse_offload);
+        }
     }
 }
 

@@ -358,17 +358,17 @@ pub fn dcp_hash_input(dcp_size: usize, interleave: usize) -> Option<DcpHashInput
     })
 }
 
-/// The identity terms of an engine serving a pipeline artifact:
-/// `export_digest` digests the export whole, every graph it carries (a drafter or vision encoder's among them)
-/// and the checkpoint revisions it names, and is folded as the target term.
-/// An engine that encodes images folds the
-/// [`WITH_IMAGES`](IdentityHashInput::WITH_IMAGES) marker, so its
-/// share stays apart from a text engine's.
+/// The identity terms of an engine serving a pipeline artifact. `digest`,
+/// folded as the target term, is what the artifact says computed the blocks:
+/// a complete engine's checkpoint revisions, MAX build and KV cache records,
+/// a pipeline stage's whole export. An engine that encodes images folds the
+/// [`WITH_IMAGES`](IdentityHashInput::WITH_IMAGES) marker, so its share stays
+/// apart from a text engine's.
 #[must_use]
-pub fn artifact_identity(model_id: &str, export_digest: &str, images: bool) -> IdentityHashInput {
+pub fn artifact_identity(model_id: &str, digest: &str, images: bool) -> IdentityHashInput {
     IdentityHashInput {
         model: model_id.to_owned(),
-        target_checkpoint: export_digest.to_owned(),
+        target_checkpoint: digest.to_owned(),
         drafter: IdentityHashInput::NO_DRAFTER.to_owned(),
         vision_checkpoint: if images {
             IdentityHashInput::WITH_IMAGES
@@ -459,7 +459,7 @@ mod tests {
             ..engine_kv::LayoutBounds::for_test(max_seq_len as usize, max_batch_size as usize)
         };
         let (derived, _) = engine_kv::artifact::derive_layout(layout, &bounds).expect("derives");
-        engine_kv::UnifiedKvCache::from_derived(derived, None, pool_bytes, 0).expect("plans")
+        engine_kv::UnifiedKvCache::from_derived(derived, None, pool_bytes).expect("plans")
     }
 
     /// Rung groups get units but never steer the declared page: GLM 5.3 Flash

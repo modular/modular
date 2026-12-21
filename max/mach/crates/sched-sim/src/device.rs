@@ -350,9 +350,6 @@ impl RuntimeBridge for NoDevice {
     ) -> ModelHandle {
         unreachable!("{NO_DEVICE}")
     }
-    fn gpu_sm_count(&self) -> usize {
-        0
-    }
     fn free_gpu_memory_bytes_on(&self, _index: usize) -> usize {
         0
     }

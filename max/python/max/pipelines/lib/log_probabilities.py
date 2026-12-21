@@ -24,8 +24,12 @@ from max.driver import Buffer, Device
 from max.dtype import DType
 from max.engine import CompilationStopped, InferenceSession, Model
 from max.graph import DeviceRef, Graph, TensorType, ops
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.context import LogProbabilities
+from max.pipelines.sampling.sampling_logits_processor import (
+    last_logit_rows,
+    sample_logits_rows,
+)
 
 from .utils import CompilationTimer
 
@@ -154,8 +158,8 @@ def compute_log_probabilities_ragged(
         logits: (tokens, vocab_dim) tensor full of tensor logits.  Token
             dimension mapped to batches using input_row_offsets.  May be
             omitted only if all 'batch_echo' values are False.
-        next_token_logits: (batch_dim, vocab_dim) tensor full of tensor logits
-            for the next token in each batch item.
+        next_token_logits: (batch_dim, vocab_dim) tensor of each request's
+            last row, gathered on the device from the step's logits.
         tokens: (total_tokens,) flat token array for the batch; indices
             per batch given by input_row_offsets.
         sampled_tokens: (batch_dim,) tensor of sampled token per batch
@@ -363,10 +367,17 @@ class LogProbabilitiesMixin(_MixinBase):
         batch_top_n: list[int],
         batch_echo: list[bool],
     ) -> list[LogProbabilities | None]:
-        """Computes log probabilities for the generated tokens."""
+        """Computes log probabilities for the generated tokens.
+
+        Args:
+            session: The session the log-probability graph loaded under.
+            model_inputs: The step's inputs, holding the ragged offsets.
+            model_outputs: Outputs of the step the tokens were sampled in.
+            next_tokens: The sampled tokens, shape ``[batch]``.
+            batch_top_n: How many top log probabilities each request wants.
+            batch_echo: Whether each request echoes its input tokens.
+        """
         assert self._logprobs_model is not None
-        assert model_outputs.next_token_logits is not None
-        next_token_logits = model_outputs.next_token_logits
 
         sampled_tokens = next_tokens.to_numpy()
         ragged_inputs = cast(_RaggedModelInputs, model_inputs)
@@ -376,10 +387,7 @@ class LogProbabilitiesMixin(_MixinBase):
             row_offsets = row_offsets[0]
         input_row_offsets = row_offsets.to_numpy()
 
-        has_full_logits = self.return_logits in (
-            ReturnLogits.ALL,
-            ReturnLogits.VARIABLE,
-        )
+        has_full_logits = self.logit_row_kind is LogitRows.ALL
 
         if any(batch_echo) and not has_full_logits:
             raise ValueError(
@@ -387,8 +395,20 @@ class LogProbabilitiesMixin(_MixinBase):
                 "in the pipeline configuration to return logits for all tokens."
             )
 
-        logits = model_outputs.logits if has_full_logits else None
+        # The sampler derives its rows the same way, from the same offsets.
+        last_row_indices = last_logit_rows(
+            self.logit_row_kind,
+            int(model_outputs.logits.shape[0]),
+            int(input_row_offsets.shape[0]) - 1,
+            input_row_offsets[1:].astype(np.int64),
+        )
+        next_token_logits = sample_logits_rows(
+            model_outputs.logits,
+            model_outputs.next_token_logits,
+            last_row_indices,
+        )
 
+        logits = model_outputs.logits if has_full_logits else None
         return compute_log_probabilities_ragged(
             self._logprobs_device,
             self._logprobs_model,

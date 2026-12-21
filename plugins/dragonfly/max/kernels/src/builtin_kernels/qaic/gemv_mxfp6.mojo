@@ -72,7 +72,7 @@ from .elemwise import _gelu_gate_up_prod_row
 from .matmul.epilogue import EpilogueStore, plain_store
 from qaic_max.sync import sync_hvx_threads
 from .utils import DRAGONFLY_VTCM_BYTES, extract_word, fmac_sf_hf, splat_word_hf
-from qaic_max.dma import DMAOps, UINT16_MAX_U32
+from qaic_max.dma import DMAOps, DMAPointer, UINT16_MAX_U32
 
 comptime _NUM_COMPUTE_THREADS: Int = num_hvx_threads()
 comptime _LANES: Int = 64
@@ -301,7 +301,7 @@ def _submit_window[
     win_chunks: Int
 ](
     thread_id: Int,
-    tile: Pointer[UInt8, MutUnsafeAnyOrigin],
+    tile: DMAPointer[UInt8, _],
     w: Int,
     chunks_per_tile: Int,
     dst: Pointer[UInt8, MutUnsafeAnyOrigin],
@@ -351,7 +351,7 @@ def _early_round_tile(nsp_id: Int, thread_id: Int, num_cores: Int) -> Int:
 @inline(.always)
 def gemv_mxfp6_issue_first[
     num_cores: Int, win_chunks: Int = MXFP6_GEMV_WIN_CHUNKS
-](B: Pointer[UInt8, MutUnsafeAnyOrigin], K: Int, N: Int) -> UInt32:
+](B: DMAPointer[UInt8, _], K: Int, N: Int) -> UInt32:
     """Issues this worker's early-round window (the first of its early-round
     tile) into its `gemv_mxfp6_early_slot`, to pass as `first_handle` to a
     GEMV with `early_first_round`; `INVALID_UDMA_HANDLE` on the first and
@@ -397,8 +397,8 @@ def gemv_mxfp6_impl[
     early_first_round: Bool = False,
 ](
     C: Some[Storable],
-    A: Pointer[Float16, MutUnsafeAnyOrigin],
-    B: Pointer[UInt8, MutUnsafeAnyOrigin],
+    A: DMAPointer[Float16, _],
+    B: DMAPointer[UInt8, _],
     K: Int,
     N: Int,
     first_handle: UInt32 = INVALID_UDMA_HANDLE,
@@ -429,8 +429,9 @@ def gemv_mxfp6_impl[
         C: Output, shape [N], written as `C.store[w](Coord(0, j), vals)` for
             each run of output elements from `j`. The calls cover the N
             outputs exactly once.
-        A: Activation, shape [K] -- or `gate_up` `[2*K]` when folding.
-        B: MXFP6 grid, `ceildiv(N, 32)` row-tiles of `ceildiv(K, 128)`
+        A: Activation, fp16, shape [K] -- or `gate_up` `[2*K]` when
+            folding. Read only by DMA.
+        B: MXFP6 grid, read only by DMA: `ceildiv(N, 32)` row-tiles of `ceildiv(K, 128)`
             chunks, `MXFP6_NUM_BYTES_PER_CHUNK` bytes each.
         K: Inner dimension.
         N: Output dimension.
@@ -682,8 +683,8 @@ def gemv_mxfp6_store_kernel[
     num_cores: Int, win_chunks: Int = MXFP6_GEMV_WIN_CHUNKS
 ](
     C: Some[Storable],
-    A: Pointer[Float16, MutUnsafeAnyOrigin],
-    B: Pointer[UInt8, MutUnsafeAnyOrigin],
+    A: DMAPointer[Float16, _],
+    B: DMAPointer[UInt8, _],
     K: Int,
     N: Int,
 ):
@@ -702,8 +703,8 @@ def gemv_mxfp6_early_kernel[
     num_cores: Int, win_chunks: Int = MXFP6_GEMV_WIN_CHUNKS
 ](
     C: Pointer[Float16, MutUnsafeAnyOrigin],
-    A: Pointer[Float16, MutUnsafeAnyOrigin],
-    B: Pointer[UInt8, MutUnsafeAnyOrigin],
+    A: DMAPointer[Float16, _],
+    B: DMAPointer[UInt8, _],
     K: Int,
     N: Int,
     first_handle: UInt32,
@@ -814,7 +815,7 @@ def _batched_pack_steps(M: Int) -> Int:
 def _stage_chunk_rows[
     M: Int
 ](
-    stage: Pointer[Int32, MutUntrackedOrigin],
+    stage: Pointer[Int32, MutUnsafeUntrackedOrigin],
     a: Pointer[Int32, MutUnsafeAnyOrigin],
     a_row_pairs: Int,
 ):
@@ -843,7 +844,7 @@ def _gemv_chunk_batched[
 ](
     mut acc: StaticTuple[SIMD[.float32, _LANES], M],
     src: Pointer[UInt8, MutUnsafeAnyOrigin],
-    stage: Pointer[Int32, MutUntrackedOrigin],
+    stage: Pointer[Int32, MutUnsafeUntrackedOrigin],
 ):
     """Accumulates one chunk into all `M` query rows' 32-row accumulators.
 

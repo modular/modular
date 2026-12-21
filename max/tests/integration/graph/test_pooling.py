@@ -42,6 +42,7 @@ def test_max_pool(
     dilation = (1, 1)
     padding = (0, 0)
 
+    torch.manual_seed(42)
     input_tensor = torch.randn(
         input_shape, device=torch_device, dtype=torch.float32
     )
@@ -101,6 +102,7 @@ def test_avg_pool(
 
     dilation = (1, 1)
 
+    torch.manual_seed(42)
     input_tensor = torch.randn(
         input_shape, device=torch_device, dtype=torch.float32
     )

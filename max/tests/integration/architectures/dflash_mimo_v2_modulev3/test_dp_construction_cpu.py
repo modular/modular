@@ -23,8 +23,8 @@ full-head placement; the production config build's per-replica checks; the
 packed inputs' slots; the EP buffers' verify-row budget; and the refusals.
 Mirrors the ModuleV3 base model's own EP/DP construction gates. The
 per-row verify's TP2 and DP2xEP2 staging pins its collectives against
-the flag-off builds and probes the live ends each replica's gather
-reads.
+the flag-off builds and probes the lengths and live ends the verify rows
+are built from.
 """
 
 from __future__ import annotations
@@ -49,6 +49,7 @@ from max.graph import BufferType, DeviceRef, TensorType
 from max.nn.ep.init import payload_types
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import MHAKVCacheParams, MultiKVCacheParams
+from max.pipelines.architectures.mimo_v2_modulev3 import mimo_v2
 from max.pipelines.architectures.mimo_v2_modulev3.dflash import DFlashMiMoV2
 from max.pipelines.architectures.mimo_v2_modulev3.model_config import (
     MiMoV2Config,
@@ -62,10 +63,10 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _Inputs,
 )
 from max.pipelines.lib.registration_runtime import ModuleRuntime
-from max.pipelines.speculative import SpeculativeConfig
-from max.pipelines.speculative import driver as spec_driver
+from max.pipelines.speculative import SpeculativeConfig, draft_prefix
+from max.pipelines.speculative.draft_prefix import replica_frame_mapping
 from max.tensor import Tensor
-from max.tensor.sharding import DeviceMesh, Replicated, Sharded
+from max.tensor.sharding import DeviceMesh, Replicated
 from mimo_dflash_v3_fixtures import (
     BLOCK,
     DRAFTS,
@@ -439,37 +440,31 @@ def _collective_counts(text: str) -> tuple[int, int]:
 
 
 @dataclass
-class _GatherProbe:
-    """The live ends the prefix-gather probe saw."""
+class _RowsProbe:
+    """What the real verify-rows builder got and built in a staged trace."""
 
     live_ends: Tensor | None = None
+    placed_live_ends: Tensor | None = None
+    frames: Tensor | None = None
 
 
-def _record_live_ends(
-    probe: _GatherProbe,
-) -> Callable[
-    [Tensor, Tensor, Tensor, Tensor, DeviceMesh, Tensor | None], Tensor
-]:
-    """Wraps the shared prefix gather, recording the live ends it gets."""
-    real = spec_driver._gather_prefix_rows
+def _record_rows(probe: _RowsProbe) -> Callable[..., Tensor]:
+    """Wraps the real builder, recording its live ends and the rows it builds."""
+    real = mimo_v2.verify_rows
 
-    def record(
-        h: Tensor,
-        input_row_offsets: Tensor,
-        verify_lengths: Tensor,
-        return_n_logits: Tensor,
-        mesh: DeviceMesh,
-        live_ends: Tensor | None = None,
-    ) -> Tensor:
-        probe.live_ends = live_ends
-        return real(
-            h,
-            input_row_offsets,
-            verify_lengths,
-            return_n_logits,
-            mesh,
-            live_ends,
-        )
+    real_place = draft_prefix.place_on_mesh
+
+    def place(tensor: Tensor, mesh: DeviceMesh) -> Tensor:
+        placed = real_place(tensor, mesh)
+        if tensor is probe.live_ends:
+            probe.placed_live_ends = placed
+        return placed
+
+    def record(*args: Any, **kwargs: Any) -> Tensor:
+        probe.live_ends = kwargs.get("live_ends")
+        with patch.object(draft_prefix, "place_on_mesh", place):
+            probe.frames = real(*args, **kwargs)
+        return probe.frames
 
     return record
 
@@ -477,30 +472,28 @@ def _record_live_ends(
 def test_the_tp2_per_row_staging_keeps_the_replica_join_out() -> None:
     """At TP2 the per-row verify stages with the per-row placements the
     flag-off build never makes, and no replica join: one replica holds
-    the whole batch, so the prefix gather reads the global ends
+    the whole batch, so the rows builder reads the global ends
     unchanged."""
     off_text, _off_module = _staged_text(N_DEVICES)
     off_broadcast, off_allgather = _collective_counts(off_text)
     assert off_broadcast > 0, "the flag-off build broadcasts its batch"
 
-    seen = _GatherProbe()
-    with patch.object(
-        spec_driver, "_gather_prefix_rows", _record_live_ends(seen)
-    ):
+    probe = _RowsProbe()
+    with patch.object(mimo_v2, "verify_rows", _record_rows(probe)):
         on_text, on_module = _staged_text(N_DEVICES, speculative=_per_row())
     driver = on_module.driver_call().driver
     assert driver.input_spec.include_per_row_verify
-    # One replica: the probe sees the global ends unchanged, placed as
-    # the offsets' _place places them.
-    assert seen.live_ends is not None
-    ends = seen.live_ends
+    # One replica: the builder places the global ends on every device, as
+    # the prefix gather's probe saw them.
+    placed = probe.placed_live_ends
+    assert placed is not None
     assert all(
         isinstance(placement, Replicated)
-        for placement in ends.mapping.placements
+        for placement in placed.mapping.placements
     )
     on_broadcast, on_allgather = _collective_counts(on_text)
-    # Per-row adds three broadcasts the flag-off tail never makes: the
-    # verify lengths, the live ends, and the gather's slot range.
+    # Per-row adds three broadcasts the flag-off tail never makes: the verify
+    # lengths, the live ends and the width's range, as on main.
     assert on_broadcast == off_broadcast + 3
     # One replica: no join exists for the gather to replace or duplicate.
     assert on_allgather == off_allgather
@@ -508,19 +501,16 @@ def test_the_tp2_per_row_staging_keeps_the_replica_join_out() -> None:
 
 def test_the_dp2_per_row_staging_gathers_each_replicas_own_ends() -> None:
     """At DP2xEP2 each replica gathers its own rows' prefixes and keeps
-    them: no allgather joins them, and the probe sees the live ends placed
-    per replica -- sharded over the batch axis, where a bare broadcast
-    would leave them Replicated. The rebase's values are pinned on the CPU
-    mesh by test_verify_per_row's DP case."""
+    them: no allgather joins them, and the rows builder gets the replica
+    splits and degree it rebases the live ends with. The rebase's values
+    are pinned on the CPU mesh by test_verify_per_row's DP case."""
     off_text, _off_module = _staged_text(
         N_DEVICES, data_parallel_degree=N_DEVICES
     )
     off_broadcast, off_allgather = _collective_counts(off_text)
 
-    seen = _GatherProbe()
-    with patch.object(
-        spec_driver, "_gather_prefix_rows", _record_live_ends(seen)
-    ):
+    probe = _RowsProbe()
+    with patch.object(mimo_v2, "verify_rows", _record_rows(probe)):
         on_text, on_module = _staged_text(
             N_DEVICES,
             data_parallel_degree=N_DEVICES,
@@ -528,15 +518,17 @@ def test_the_dp2_per_row_staging_gathers_each_replicas_own_ends() -> None:
         )
     driver = on_module.driver_call().driver
     assert driver.input_spec.include_per_row_verify
-    assert seen.live_ends is not None
-    # Each replica's ends are its own rows in its local frame; a bare
-    # broadcast leaves them Replicated, which fails the placement below.
-    ends = seen.live_ends
-    assert len(ends.local_shards) == N_DEVICES
-    assert all(placement == Sharded(0) for placement in ends.mapping.placements)
+    # Each replica builds its own rows in its local frame: one shard per
+    # device, laid out as the shared frame mapping says.
+    frames = probe.frames
+    assert frames is not None
+    assert len(frames.local_shards) == N_DEVICES
+    assert frames.mapping == replica_frame_mapping(
+        frames.mapping.mesh, N_DEVICES
+    )
     on_broadcast, on_allgather = _collective_counts(on_text)
-    # Per-row adds three broadcasts the flag-off tail never makes: the
-    # verify lengths, the live ends, and the gather's slot range.
+    # Per-row adds three broadcasts the flag-off tail never makes: the verify
+    # lengths, the live ends and the width's range, as on main.
     assert on_broadcast == off_broadcast + 3
     # Neither build joins the replicas' verify rows. The per-row head's one
     # more allgather brings the drafts' scores to device 0 beside them.

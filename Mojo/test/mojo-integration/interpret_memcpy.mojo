@@ -38,7 +38,7 @@ def memcpy(
 
 
 struct Data(ImplicitlyCopyable, Writable):
-    var _data: Pointer[Int, MutUntrackedOrigin]
+    var _data: Pointer[Int, MutUnsafeUntrackedOrigin]
     var _size: Int
 
     def __init__(out self, *, size: Int):

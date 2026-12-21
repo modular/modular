@@ -21,9 +21,9 @@ from max.gpu import global_idx
 
 
 def vec_add(
-    a: MutPointer[Float32, MutUntrackedOrigin],
-    b: MutPointer[Float32, MutUntrackedOrigin],
-    c: MutPointer[Float32, MutUntrackedOrigin],
+    a: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    b: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    c: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     n: Int,
 ):
     """GPU kernel for vector addition.

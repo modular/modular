@@ -95,6 +95,11 @@ Isolates the collective from the rest of a qshmem build: flipping this changes
 only which allreduce runs, so any TPOT difference it moves is the collective's
 and any it does not is elsewhere. Findings in HWB-534."""
 
+comptime _PIPE_MAX_RANKS: Int = 4
+"""Most ranks in a communicator that take the pipelined 2-stage kernel. It
+queues more staging DMAs per call than the chained kernel, and only 4 ranks
+are verified on device; larger communicators keep the chained kernel."""
+
 from ._device import DRAGONFLY
 from .declarative import LaunchConfig
 from .hal_collectives import hal_allreduce_sum
@@ -239,7 +244,10 @@ struct DistributedAllReduceSum:
 
 comptime DEVICE_ALLREDUCE_MAX_BYTES = Int(QSHMEM_ALLREDUCE_MAX_BYTES) // 2
 """The largest payload `dragonfly.allreduce.sum` takes: half a DATA slot, since
-consecutive calls alternate between the slot's halves."""
+consecutive calls alternate between the slot's halves.
+
+Model code that chooses this op when it builds a graph keeps its own copy of
+this limit. Change the copy with this value."""
 
 comptime _ALLREDUCE_SIGNAL_LEVEL = 0
 """The SIGNAL half of a contiguous group (`_qshmem_signal_level(1)`), the one
@@ -454,8 +462,16 @@ def _qshmem_allreduce_flat[
     if counts[0] <= mesh_max_elems:
         qshmem_allreduce_1stage[dtype](in_ptrs, out_ptrs, counts, dev_ctxs)
         return
-    # Larger payloads take the 2-stage reduce-scatter + allgather path,
-    # which chunks past its slot capacity.
+    # Larger payloads take the 2-stage reduce-scatter + allgather path. From
+    # one slot up, the pipelined kernel overlaps each chunk's reduce, staging
+    # and handshake with the next chunk's transfers; below that it has nothing
+    # to overlap and its longer prologue costs a little.
+    comptime if num_devices <= _PIPE_MAX_RANKS:
+        if counts[0] >= QSHMEM_ALLREDUCE_2STAGE_MAX_ELEMS:
+            qshmem_allreduce_2stage[dtype, pipe_pieces=2](
+                in_ptrs, out_ptrs, counts, dev_ctxs
+            )
+            return
     qshmem_allreduce_2stage[dtype](in_ptrs, out_ptrs, counts, dev_ctxs)
 
 

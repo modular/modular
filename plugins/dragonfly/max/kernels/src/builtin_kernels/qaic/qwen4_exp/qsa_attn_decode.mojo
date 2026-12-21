@@ -229,22 +229,22 @@ def _gather_row[
     _ = DMAOps.wait(h_q)
     var h_kv = _msa_submit_selected_tile[D, 1](
         thread_id,
-        ImmPointer[Float16, ImmUntrackedOrigin](
+        ImmPointer[Float16, ImmUnsafeUntrackedOrigin](
             unsafe_from_address=Int(kv_blocks)
         ),
-        ImmPointer[UInt32, ImmUntrackedOrigin](unsafe_from_address=o_lut),
-        ImmPointer[Int32, ImmUntrackedOrigin](unsafe_from_address=o_ids),
+        ImmPointer[UInt32, ImmUnsafeUntrackedOrigin](unsafe_from_address=o_lut),
+        ImmPointer[Int32, ImmUnsafeUntrackedOrigin](unsafe_from_address=o_ids),
         page_size,
         0,
         layer_idx,
         num_layers,
         n,
-        MutPointer[UInt8, MutUntrackedOrigin](unsafe_from_address=o_k),
-        MutPointer[UInt8, MutUntrackedOrigin](unsafe_from_address=o_v),
-        ImmPointer[Float16, ImmUntrackedOrigin].unsafe_dangling(),
-        ImmPointer[UInt32, ImmUntrackedOrigin].unsafe_dangling(),
-        MutPointer[Float16, MutUntrackedOrigin].unsafe_dangling(),
-        MutPointer[Float16, MutUntrackedOrigin].unsafe_dangling(),
+        MutPointer[UInt8, MutUnsafeUntrackedOrigin](unsafe_from_address=o_k),
+        MutPointer[UInt8, MutUnsafeUntrackedOrigin](unsafe_from_address=o_v),
+        ImmPointer[Float16, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
+        ImmPointer[UInt32, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
+        MutPointer[Float16, MutUnsafeUntrackedOrigin].unsafe_dangling(),
+        MutPointer[Float16, MutUnsafeUntrackedOrigin].unsafe_dangling(),
     )
     _ = DMAOps.wait(h_kv)
 

@@ -32,7 +32,7 @@ from max.graph import TensorValue
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.kv_cache import KVCacheInputsPerDevice, MultiKVCacheParams
 from max.nn.kv_cache import PagedCacheValues as UpstreamPagedCacheValues
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import TapSpec
 from max.pipelines.speculative._tensor_compat import as_tensors
 from max.pipelines.speculative.block_driver import (
     Accepted,
@@ -46,9 +46,15 @@ from max.pipelines.speculative.dfly import (
     MTPFusion,
     ReplicaDraw,
     capturing_taps,
+    head_free_score,
+    scored_draw,
     source_rows,
 )
-from max.pipelines.speculative.spec_target import TrunkRun
+from max.pipelines.speculative.spec_target import (
+    NORMALIZED_FINAL_TAP,
+    TrunkRun,
+    require_tap,
+)
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, Sharded, Unknown
 
@@ -214,26 +220,34 @@ class DeepseekV41DFlyBlockTarget(TrunkBlockTarget[V41DFlyTaps]):
 def verify(
     target: Any,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> DeepseekV41DFlyBlockTarget:
     """Returns the verify of a DeepSeek-V4.1 trunk, capturing selections.
 
     Raises:
-        ValueError: If the target was not built to collect selected
-            layers, or the draft config carries no dfly plan.
+        ValueError: If the draft config carries no dfly plan or the tap is
+            incompatible with the expected tap.
     """
     del target_config
-    if hidden_states != ReturnHiddenStates.SELECTED_LAYERS:
-        raise ValueError(
-            "A DeepSeek-V4.1 target verifies only for block drafts, which"
-            f" read selected layers. Got {hidden_states.value}."
-        )
     dfly = getattr(draft_config, "dfly", None)
     if not isinstance(dfly, V41DFlyConfig):
         raise ValueError(
             "the DFly2 pairing needs the draft config's dfly plan, which"
             " the drafter entry sets"
+        )
+    # A direct DFly2 pairing names no DSpark layers and takes the paired layers.
+    trunk_layers = tuple(draft_config.target_layer_ids)
+    if trunk_layers or tap != NORMALIZED_FINAL_TAP:
+        require_tap(
+            tap,
+            layers=trunk_layers or tuple(dfly.target_kv_layers),
+            final_norm=False,
+            per_device=True,
+            message=(
+                "A DeepSeek-V4.1 target verifies only for block drafts, which"
+                " read selected layers."
+            ),
         )
     assert isinstance(target, DeepseekV41)
     return DeepseekV41DFlyBlockTarget(target, target.kv_params, dfly)
@@ -487,8 +501,12 @@ class DFlyDeepseekV41Proposer(DFlyProposer[V41DFlyDrafter, DeepseekV41]):
         accepted: Accepted,
         sampler: DraftSampler,
         state: object = None,
-    ) -> TensorValue:
-        """Drafts the block's tokens one corrected slot at a time."""
+    ) -> TensorValue | tuple[TensorValue, TensorValue]:
+        """Drafts the block's tokens one corrected slot at a time.
+
+        With :attr:`confidence_outputs` the drafts come back beside one
+        head-free score per drafted slot, for a per-row verify.
+        """
         assert isinstance(state, _BlockState)
         swa = state.swa
         comp = state.comp
@@ -543,21 +561,27 @@ class DFlyDeepseekV41Proposer(DFlyProposer[V41DFlyDrafter, DeepseekV41]):
             swa.cache_lengths,
             embed=embed,
         )
+        # One head-free score per drafted slot, read off the pick's logits.
+        score = head_free_score if self.confidence_outputs else None
+
+        def logits(corrected: Tensor) -> TensorValue:
+            return TensorValue(self.target.logits_all_rows(corrected))
+
+        draw = scored_draw(logits, sampler, score)
+
         if self.dp == 1:
-            return head(
-                draw=lambda h, step: sampler.sample_next(
-                    TensorValue(self.target.logits_all_rows(h)), step
-                )
-            )
-        # Each replica draws its own rows' tokens; only the picked ids join.
-        draw = ReplicaDraw(
+            return head(draw=draw)
+        # Each replica draws and scores its own rows; the ids and the scores
+        # join.
+        replica_draw = ReplicaDraw(
             sampler,
             batch,
             self.target.head.weight,
             accepted.next_tokens.shape[0],
+            score=score,
         )
-        drafts = head(draw=draw)
-        draw.adopt_distributions()
+        drafts = head(draw=replica_draw)
+        replica_draw.adopt_distributions()
         return drafts
 
 
@@ -568,16 +592,19 @@ def block_proposer(
     speculative: SpeculativeConfig,
 ) -> DFlyDeepseekV41Proposer:
     """Returns the DFly2 proposer, on the verify's trunk."""
-    del draft_config, speculative
+    del draft_config
     assert isinstance(verify, DeepseekV41DFlyBlockTarget)
     assert isinstance(draft, V41DFlyDrafter)
-    return DFlyDeepseekV41Proposer(draft, verify.target)
+    proposer = DFlyDeepseekV41Proposer(draft, verify.target)
+    proposer.confidence_outputs = speculative.per_row_verify
+    return proposer
 
 
 DFLY_ADAPTER = replace(
     TRUNK_ADAPTER,
     verify=verify,
     block_proposer=block_proposer,
+    per_row_verify_methods=frozenset({"dfly"}),
 )
 
 # The registered adapter: the DSpark trunk's, with DFly2 as a method. It

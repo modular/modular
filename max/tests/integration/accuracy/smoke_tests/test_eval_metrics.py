@@ -39,15 +39,11 @@ from smoke_tests.lm_eval_wrapper import main as wrapper_main
 
 
 @pytest.mark.parametrize(
-    ("model", "disable_timeouts", "expected_timeout"),
-    [
-        ("moonshotai/Kimi-K3", False, 1800),
-        ("org/model", False, 600),
-        ("moonshotai/Kimi-K3", True, None),
-    ],
+    ("disable_timeouts", "expected_timeout"),
+    [(False, 600), (True, None)],
 )
 def test_eval_timeout_keeps_the_request_timeout_separate(
-    model: str, disable_timeouts: bool, expected_timeout: int | None
+    disable_timeouts: bool, expected_timeout: int | None
 ) -> None:
     with (
         patch("smoke_tests.eval_runner.check_call") as run,
@@ -57,7 +53,7 @@ def test_eval_timeout_keeps_the_request_timeout_separate(
     ):
         call_eval(
             "http://localhost/v1/chat/completions",
-            model,
+            "org/model",
             "gsm8k_cot_llama",
             max_concurrent=64,
             num_questions=320,

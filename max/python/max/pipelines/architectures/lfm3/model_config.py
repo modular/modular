@@ -26,7 +26,7 @@ from max.nn.kv_cache import (
     RecurrentStateParams,
     RecurrentStateRegion,
 )
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
@@ -35,7 +35,11 @@ from max.pipelines.lib.interfaces import (
     ArchConfigWithKVCache,
     ArchConfigWithStoredKVParams,
 )
-from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
+from max.pipelines.lib.interfaces.arch_config import (
+    LogitRowsConfig,
+    ModelOutputConfig,
+    TapLayers,
+)
 from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
@@ -51,13 +55,16 @@ CONV_LEAF_ID = "lfm3/conv"
 
 
 @dataclass(kw_only=True)
-class Lfm3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
+class Lfm3Config(
+    LogitRowsConfig, ArchConfigWithStoredKVParams, ArchConfigWithKVCache
+):
     """Configuration for an LFM3 decoder.
 
     Each layer is a gated short convolution, sliding-window attention or
     global attention, chosen by ``layer_types``.
     """
 
+    tap_layers: ClassVar[TapLayers] = TapLayers.FINAL
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "bfloat16"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {"bfloat16"}
 
@@ -78,7 +85,7 @@ class Lfm3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     devices: list[DeviceRef]
     max_seq_len: int
     kv_params: MultiKVCacheParams
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
+    taps: tuple[TapSpec, ...] = ()
 
     @staticmethod
     def get_num_layers(huggingface_config: AutoConfig) -> int:
@@ -212,7 +219,20 @@ class Lfm3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
             outputs: The outputs the pipeline requires.
 
         Returns:
-            A copy of this config that returns the logits ``outputs`` asks for.
+            A copy of this config that returns the rows ``outputs`` asks for.
+
+        Raises:
+            ValueError: If the request asks for verify rows, which LFM3 does
+                not serve.
         """
         del huggingface_config, state_dict
-        return replace(self, return_logits=outputs.return_logits)
+        if outputs.logit_row_kind is LogitRows.VERIFY:
+            raise ValueError(
+                "LFM3 returns a variable number of logits only from its"
+                " speculative verify pass, which it does not serve"
+            )
+        return replace(
+            self,
+            logit_row_kind=outputs.logit_row_kind,
+            taps=outputs.taps,
+        )

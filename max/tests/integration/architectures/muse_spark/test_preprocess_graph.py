@@ -40,7 +40,7 @@ from max.driver import CPU, Buffer, DeviceSpec
 from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import DeviceRef
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures import hf_config_shims  # noqa: F401
 from max.pipelines.architectures.muse_glimmer.batch_vision_inputs import (
     IMAGE_GRID_THW,
@@ -237,7 +237,7 @@ def test_vision_execute_passes_the_packed_buffers_in_order(
     runtime = BatchProcessorRuntime(
         pipeline_config=_pipeline_config(),
         devices=[CPU()],
-        return_logits=ReturnLogits.LAST_TOKEN,
+        logit_row_kind=LogitRows.LAST,
         max_batch_size=1,
         max_seq_len=128,
         max_batch_input_tokens=16,

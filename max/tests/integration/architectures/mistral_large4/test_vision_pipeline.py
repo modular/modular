@@ -43,7 +43,7 @@ import pytest
 from max.driver import CPU
 from max.dtype import DType
 from max.graph import DeviceRef
-from max.nn.legacy.transformer import ReturnLogits
+from max.nn.outputs import TapSpec
 from max.pipelines.architectures.mistral_large4_modulev3.arch import (
     mistral_large4_modulev3_arch,
 )
@@ -546,11 +546,12 @@ def test_finalize_refuses_a_towerless_checkpoint() -> None:
         _config(None).finalize(None, {}, ModelOutputConfig())
 
     config = _config(VISION_CONFIG)
+    tap = TapSpec(layers=(-1,), final_norm=True)
     config.finalize(
         None,
         {},
-        ModelOutputConfig(return_logits=ReturnLogits.VARIABLE),
+        ModelOutputConfig(taps=(tap,)),
     )
     assert config.quant_config is not None
     assert config.quant_config.is_nvfp4
-    assert config.return_logits is ReturnLogits.VARIABLE
+    assert config.taps == (tap,)

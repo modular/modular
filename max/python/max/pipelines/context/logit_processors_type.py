@@ -82,19 +82,13 @@ suppress tokens or apply a bias.
 class BatchProcessorInputs:
     """Arguments for a batch logits processor.
 
-    - logits: The model logits, a float32 tensor with shape ``(N_batch, vocab_size)``.
-      ``N_batch`` is the number of logits returned by the model for each sequence in the batch.
-    - logit_offsets: If the model returns multiple logits, this is a tensor with
-      shape ``(batch_size + 1, 1)`` that contains the offsets of each sequence in
-      the batch. Otherwise, this is ``None``.
+    - logits: The model logits, a float32 tensor with shape ``(N_batch, vocab_size)``;
+      one row per request in the batch.
     - context_batch: The batch of contexts containing the inputs to the model.
     """
 
     logits: md.Buffer
     """The model logits buffer with shape ``(N_batch, vocab_size)`` and ``float32`` dtype."""
-
-    logit_offsets: md.Buffer | None
-    """Offsets tensor with shape ``(batch_size + 1, 1)`` for multi-logit models, or ``None``."""
 
     context_batch: Sequence[TextContext]
     """The ordered sequence of generation contexts corresponding to each batch entry."""
@@ -103,6 +97,6 @@ class BatchProcessorInputs:
 BatchLogitsProcessor: TypeAlias = Callable[[BatchProcessorInputs], None]
 """Callback that rewrites logits for a whole batch before sampling.
 
-Implementations mutate the ``logits`` buffer in place, using
-``logit_offsets`` to locate each sequence's slice.
+Implementations mutate the ``logits`` buffer in place; each row is one
+request's logits.
 """

@@ -255,7 +255,7 @@ def run_geometry[
     # The storing closure writes through a view of its own: it may not borrow
     # the tensor `conv_gpu` receives alongside it.
     var out_view = TileTensor(
-        out_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        out_dev.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         row_major(batch, out_h, out_w, COUT),
     )
     # `conv_gpu` takes its residual source as an any-origin pointer.

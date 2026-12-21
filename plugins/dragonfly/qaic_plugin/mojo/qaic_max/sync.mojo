@@ -121,7 +121,7 @@ def participates[mask: Int](thread_id: UInt32) -> Bool:
 @inline(.always)
 def create_syncpoint[
     name: StaticString = "_sync_point",
-]() -> Pointer[Int32, MutUntrackedOrigin]:
+]() -> Pointer[Int32, MutUnsafeUntrackedOrigin]:
     """Creates a zero-initialized barrier counter in kernel global memory.
 
     The counter must live in global memory, not on a thread's stack, since
@@ -139,7 +139,9 @@ def create_syncpoint[
         kgen_pointer = __mlir_op.`pop.global_alloc`[
             name=_get_kgen_string[name, "._aic_syncpoint"](),
             count=Int(1).__mlir_index__(),
-            _type=Pointer[Int32, MutUntrackedOrigin]._mlir_kgen_pointer_type,
+            _type=Pointer[
+                Int32, MutUnsafeUntrackedOrigin
+            ]._mlir_kgen_pointer_type,
             alignment=Int(128).__mlir_index__(),
             initializer=Int32(0),
         ]()
@@ -154,7 +156,7 @@ def create_syncpoint[
 @inline(.never)
 def qaic_sync_threads[
     long_pause: Bool = False
-](sync_point: Pointer[Int32, MutUntrackedOrigin], num_threads: Int32,):
+](sync_point: Pointer[Int32, MutUnsafeUntrackedOrigin], num_threads: Int32,):
     """Synchronizes `num_threads` threads at a shared `sync_point`.
 
     A sense reversing counting barrier. The counter runs up as threads arrive;

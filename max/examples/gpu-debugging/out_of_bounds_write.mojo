@@ -30,7 +30,7 @@ comptime SIZE = 1024
 comptime BLOCK_SIZE = 256
 
 
-def fill(output: MutPointer[Float32, MutUntrackedOrigin], count: Int32):
+def fill(output: MutPointer[Float32, MutUnsafeUntrackedOrigin], count: Int32):
     var i = global_idx.x
     # The bug: this checks the requested count, not the buffer's size.
     if i < Int(count):

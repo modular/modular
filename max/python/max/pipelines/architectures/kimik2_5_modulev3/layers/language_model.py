@@ -37,7 +37,13 @@ from max.nn.common_layers.kv_cache import (
 from max.nn.common_layers.quant_moe import QuantizedMoE
 from max.nn.ep import EPBuffers
 from max.nn.kv_cache import KVCacheInputsPerDevice
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
+)
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.pipelines.lib.utils import split_replicated_batch
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
 from max.tensor import Tensor, default_dtype
@@ -47,14 +53,11 @@ from max.tensor.sharding import (
     Sharded,
 )
 
-from ...deepseekV3_modulev3.deepseekV3 import (
-    DeepseekV3TextModel,
-    gather_last_tokens,
-)
+from ...deepseekV3_modulev3.deepseekV3 import DeepseekV3TextModel
 from ..model_config import KimiK2_5Config
 
 
-class KimiK2_5Decoder(Module[[DecoderInputs], DecoderOutputs]):
+class KimiK2_5Decoder(Module[[RowDecoderInputs], TailOutputs]):
     """The Kimi K2.5 text tower, registered for the ``DECODER`` role.
 
     Composes a :class:`DeepseekV3TextModel` and reimplements its decode loop
@@ -82,7 +85,7 @@ class KimiK2_5Decoder(Module[[DecoderInputs], DecoderOutputs]):
         self.config = llm
         self.kv_params = llm.kv_params
 
-    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs) -> TailOutputs:
         """Runs the language graph over the batch and its image embeddings."""
         mesh = self.config.mesh
         assert mesh is not None
@@ -113,7 +116,8 @@ class KimiK2_5Decoder(Module[[DecoderInputs], DecoderOutputs]):
             kv_collections,
             DeviceMapping(mesh, (Replicated(),) * mesh.ndim),
         )
-        logits = self._run_text_model(
+        return self._run_text_model(
+            inputs.logit_rows,
             inputs.tokens,
             kv_collection,
             inputs.input_row_offsets,
@@ -124,10 +128,10 @@ class KimiK2_5Decoder(Module[[DecoderInputs], DecoderOutputs]):
             input_row_offsets_i64,
             inputs.ep,
         )
-        return DecoderOutputs(next_token_logits=logits)
 
     def _run_text_model(
         self,
+        logit_rows: LogitRowsArg,
         tokens: Tensor,
         kv_collection: PagedCacheValues,
         input_row_offsets: Tensor,
@@ -137,7 +141,7 @@ class KimiK2_5Decoder(Module[[DecoderInputs], DecoderOutputs]):
         data_parallel_splits: Tensor | None,
         input_row_offsets_i64: Tensor | None,
         ep: EPBuffers | None,
-    ) -> Tensor:
+    ) -> TailOutputs:
         lm = self.language_model
         mesh = lm.mesh
         if mesh is not None:
@@ -204,10 +208,11 @@ class KimiK2_5Decoder(Module[[DecoderInputs], DecoderOutputs]):
                 ep,
             )
 
-        last_token_h = gather_last_tokens(h, input_row_offsets)
-        if self.config.data_parallel_degree > 1:
-            last_token_h = F.allgather(last_token_h)
-        last_logits = lm.lm_head(lm.norm(last_token_h))
-        if mesh is not None:
-            last_logits = last_logits.to(mesh.devices[0])
-        return F.cast(last_logits, DType.float32)
+        return unified_tail(
+            h,
+            logit_rows,
+            TapRecorder(()),
+            self.language_model.logits_head(),
+            rows=self.config,
+            input_row_offsets=input_row_offsets,
+        )

@@ -35,6 +35,7 @@ struct HIPHALExtensions(
 ):
     """`HALExtensions` implementation for AMD HIP backends."""
 
+    comptime HostRegisterFlags = RawPluginHostRegister.IO_MEMORY
     comptime FlagConditions = FlagConditionSet(
         FlagCondition.geq, FlagCondition.eq
     )

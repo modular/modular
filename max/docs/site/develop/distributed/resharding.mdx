@@ -103,9 +103,15 @@ raise: relu(x) needs a resharding; this region does not reshard automatically
 ```
 
 Each device's term of the product holds `4.0` in every cell, and the allreduce
-in the `"warn"` run sums the terms to `8.0`:
+in the `"warn"` run sums the terms to `8.0`.
+
+<figure>
 
 <PartialSumViz rows={4} columns={2} partialValue="4.0" totalValue="8.0" />
+
+<figcaption><b>Figure 1.</b> An allreduce over a <code>Partial()</code> axis
+sums the two terms and copies the total to each device.</figcaption>
+</figure>
 
 The report in the warning opens with a line naming the operand that moves, one
 line per operand layout, and a line for the region. Then it lists the rows the

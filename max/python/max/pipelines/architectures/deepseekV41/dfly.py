@@ -1330,8 +1330,10 @@ class V41DFlyDrafter(Module[..., Tensor]):
         anchor: Tensor,
         *,
         embed: Callable[[TensorValue], Tensor],
-        draw: Callable[[Tensor, int], TensorValue],
-    ) -> TensorValue:
+        draw: Callable[
+            [Tensor, int], TensorValue | tuple[TensorValue, TensorValue]
+        ],
+    ) -> TensorValue | tuple[TensorValue, TensorValue]:
         """Drafts the block's tokens one corrected slot at a time.
 
         The shared serial head drives the loop; this method supplies its
@@ -1354,7 +1356,8 @@ class V41DFlyDrafter(Module[..., Tensor]):
             embed: The target's embedding; slot ``k`` corrects with the
                 embedding of the token picked at ``k - 1``.
             draw: Picks each slot's token per request from the corrected
-                rows, every request on one device.
+                rows, every request on one device. A draw that scores
+                returns its own scores beside the ids.
         """
         correction = self.hidden_correction
         row_width = MAX_COMPRESSED + WINDOW_ENTRIES

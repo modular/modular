@@ -354,7 +354,7 @@ def _test_capsule_api(cpy: CPython) raises:
     var capsule = cpy.PyCapsule_New(
         capsule_impl.unsafe_ptr()
         .unsafe_bitcast[NoneType]()
-        .unsafe_origin_cast[MutUntrackedOrigin](),
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         "some_name",
         empty_dtor,
     )
@@ -369,7 +369,7 @@ def _test_capsule_api(cpy: CPython) raises:
 
 def _test_memory_management_api(cpy: CPython) raises:
     var ptr = cpy.lib.call[
-        "PyObject_Malloc", Optional[Pointer[NoneType, MutUntrackedOrigin]]
+        "PyObject_Malloc", Optional[Pointer[NoneType, MutUnsafeUntrackedOrigin]]
     ](64)
     assert_true(ptr)
 

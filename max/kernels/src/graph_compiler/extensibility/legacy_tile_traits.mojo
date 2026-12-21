@@ -108,7 +108,7 @@ trait _LegacyTileStorable(_LegacyTileStoreAccess):
 
     def storage(
         self,
-    ) -> TileTensor[Self.dtype, Self.LayoutType, MutUntrackedOrigin]:
+    ) -> TileTensor[Self.dtype, Self.LayoutType, MutUnsafeUntrackedOrigin]:
         """Returns the output tensor, for a launch that passes it separately.
 
         Only give it to the launch and to the fusion's `store`. The epilogue

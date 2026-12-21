@@ -605,7 +605,7 @@ def test_copy_pieces_fit() raises:
     assert_true(_source_fits[Run, Padded, Mem]())
     # A bulk copy needs 16-byte alignment, not its whole length, so rows
     # padded by 16 bytes fit and rows padded by 8 do not.
-    comptime Bulk = CpAsyncBulk[.bfloat16, 8192, MutUntrackedOrigin]
+    comptime Bulk = CpAsyncBulk[.bfloat16, 8192, MutUnsafeUntrackedOrigin]
     assert_equal(Bulk.dst_map.align, 16)
     assert_equal(Run.dst_map.align, 16)
     assert_true(
@@ -637,7 +637,7 @@ def test_copy_runs_of_any_length() raises:
     # A bulk copy's run is one value mode, so a 10240-byte run, not a power
     # of two, fits as one piece. The run must still be contiguous, on either
     # side.
-    comptime Run10240 = CpAsyncBulk[.bfloat16, 10240, MutUntrackedOrigin]
+    comptime Run10240 = CpAsyncBulk[.bfloat16, 10240, MutUnsafeUntrackedOrigin]
     assert_true(_pieces_fit[Run10240, type_of(row_major[5120]()), Mem]())
     assert_true(_pieces_fit[Run10240, type_of(row_major[2, 5120]()), Mem]())
     assert_true(_source_fits[Run10240, type_of(row_major[3, 5120]()), Mem]())
@@ -715,7 +715,7 @@ def test_copy_box_over_rank_3() raises:
 
 
 def bulk_rows_kernel(
-    src: Pointer[BFloat16, ImmUntrackedOrigin, address_space=.global]
+    src: Pointer[BFloat16, ImmUnsafeUntrackedOrigin, address_space=.global]
 ):
     # The test binary also elaborates kernels for the host, where
     # cp.async.bulk is unavailable.
@@ -725,7 +725,7 @@ def bulk_rows_kernel(
             1, SharedMemBarrier, address_space=.shared
         ]()
         copy(
-            CpAsyncBulk[.bfloat16, 4096, MutUntrackedOrigin](barrier),
+            CpAsyncBulk[.bfloat16, 4096, MutUnsafeUntrackedOrigin](barrier),
             TileTensor(slot),
             TileTensor(src, row_major[4, 2048]()),
         )
@@ -767,7 +767,7 @@ def tmem_tileop_kernel(addr: UInt32):
     # is unavailable.
     comptime if _is_sm_100x_or_newer():
         var tile = TileTensor[Engine=TMemEngine](
-            TMemStorage[.float32, MutUntrackedOrigin](addr), AccumLayout
+            TMemStorage[.float32, MutUnsafeUntrackedOrigin](addr), AccumLayout
         )
         var regs = OwnedGPUTensor[.float32, .local](row_major[1, 32]())
         # The TileOps only issue; this kernel, standing in for a building
@@ -785,7 +785,7 @@ def tmem_tileop_kernel(addr: UInt32):
 def tmem_tileop_issue_kernel(addr: UInt32):
     comptime if _is_sm_100x_or_newer():
         var tile = TileTensor[Engine=TMemEngine](
-            TMemStorage[.float32, MutUntrackedOrigin](addr), AccumLayout
+            TMemStorage[.float32, MutUnsafeUntrackedOrigin](addr), AccumLayout
         )
         var regs = OwnedGPUTensor[.float32, .local](row_major[1, 32]())
         tiled_load[threads=128](

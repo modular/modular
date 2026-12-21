@@ -28,7 +28,6 @@ from max.benchmark.benchmark_shared.datasets.types import (
     ChatSession,
     OpenAIImage,
     RequestSamples,
-    SampledRequest,
     SessionMessage,
     encode_image,
 )
@@ -57,6 +56,7 @@ from max.benchmark.benchmark_shared.serving_result_output import (
 )
 from tests.benchmark.benchmark_fakes import (
     make_sample_interactivity,
+    make_sampled_request,
     make_text_aggregates,
 )
 
@@ -466,22 +466,12 @@ def test_print_benchmark_summary_omits_the_client_rows_without_a_probe(
     assert "WARNING:" not in out
 
 
-def _make_request(
-    prompt_len: int = 10, encoded_images: list[OpenAIImage] | None = None
-) -> SampledRequest:
-    return SampledRequest(
-        prompt_formatted="hello",
-        prompt_len=prompt_len,
-        output_len=5,
-        encoded_images=encoded_images or [],
-        ignore_eos=False,
-    )
-
-
 def test_print_workload_stats_request_samples_without_images_omits_section(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    samples = RequestSamples(requests=[_make_request() for _ in range(3)])
+    samples = RequestSamples(
+        requests=[make_sampled_request() for _ in range(3)]
+    )
     print_workload_stats(samples)
     out = capsys.readouterr().out
     assert "Image count" not in out
@@ -494,7 +484,9 @@ def test_print_workload_stats_request_samples_with_images_prints_section(
         generate_random_image(64, 64, Seeds(0).images(0).stream())
     )
     samples = RequestSamples(
-        requests=[_make_request(encoded_images=[image]) for _ in range(3)]
+        requests=[
+            make_sampled_request(encoded_images=[image]) for _ in range(3)
+        ]
     )
     print_workload_stats(samples)
     out = capsys.readouterr().out
@@ -531,7 +523,9 @@ def test_print_workload_stats_reports_image_aspect_ratio(
         generate_random_image(256, 1024, Seeds(0).images(0).stream())
     )
     samples = RequestSamples(
-        requests=[_make_request(encoded_images=[image]) for _ in range(3)]
+        requests=[
+            make_sampled_request(encoded_images=[image]) for _ in range(3)
+        ]
     )
     print_workload_stats(samples)
     out = capsys.readouterr().out

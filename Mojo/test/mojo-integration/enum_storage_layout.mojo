@@ -10,8 +10,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Check enum and union sizes, alignments and tag offsets, including tags in a
-# union's tail padding.
+# Check enum and union sizes, alignments and tag offsets, including a tag after
+# a union whose largest member is smaller than the union's alignment requires.
 # RUN: %mojo %s | FileCheck %s
 
 from std.builtin._enum import __Union, __UnionStorage
@@ -99,7 +99,7 @@ def main():
     report[Pair]("Pair")
     # CHECK-NEXT: Aligned 128 64 64
     report[Aligned]("Aligned")
-    # CHECK-NEXT: Uneven 64 32 40
+    # CHECK-NEXT: Uneven 96 32 64
     report[Uneven]("Uneven")
     # CHECK-NEXT: Nested 40 8 32
     report[Nested]("Nested")

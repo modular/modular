@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -37,6 +38,7 @@ from max.graph import (
     ops,
 )
 from max.nn.common_layers.kv_cache import PagedCacheValues
+from max.nn.common_layers.linear import ColumnParallelLinear
 from max.nn.kv_cache import (
     KVCacheInputsPerDevice,
     RecurrentLeafInputs,
@@ -73,13 +75,14 @@ from max.pipelines.architectures.deepseekV41.spec_adapters import (
 )
 from max.pipelines.lib import KVCacheConfig
 from max.pipelines.lib.role_contracts import VisionInputs
-from max.pipelines.speculative import driver as spec_driver
+from max.pipelines.speculative import draft_prefix
 from max.pipelines.speculative._tensor_compat import as_tensors
 from max.pipelines.speculative.block_driver import (
     Accepted,
     ArgmaxDraftSampler,
     BlockBatch,
 )
+from max.pipelines.speculative.draft_prefix import verify_rows
 from max.tensor import Tensor, default_device
 from max.tensor.realization_context import (
     ensure_context,
@@ -278,6 +281,15 @@ def _rope() -> RopeParams:
     return RopeParams.from_text_config(text)
 
 
+def _head(weight: Tensor | None) -> ColumnParallelLinear:
+    """A real head layer whose weight the test may replace."""
+    with F.lazy():
+        head = ColumnParallelLinear(HIDDEN, HIDDEN, bias=False)
+    if weight is not None:
+        head.weight = weight
+    return head
+
+
 def _v41_config() -> V41Config:
     """The trunk's frozen interface view, at the fixture's table extents.
 
@@ -462,12 +474,14 @@ def _dp_batch(
     *,
     lengths: list[int],
     verify_lengths: list[int],
+    live_ends: list[int] | None = None,
 ) -> BlockBatch:
     """A two-replica BlockBatch: one request per rank, in its local frame.
 
     The host mirror carries the merged offsets the adapter's DP branch
     requires, and each rank's row inputs are its own replica's rows, as
-    the trunk's split leaves them.
+    the trunk's split leaves them. ``live_ends`` are the merged frame's
+    per-request live ends, in the global frame.
     """
     assert len(lengths) == _DP
     offsets = [0]
@@ -482,8 +496,11 @@ def _dp_batch(
             dtype=torch.int64,
         )
     )
+    base = _batch(lengths=lengths, verify_lengths=verify_lengths)
     return dataclasses.replace(
-        _batch(lengths=lengths, verify_lengths=verify_lengths),
+        base,
+        # The driver's broadcast leaves one copy of the offsets per device.
+        merged_offsets_per_dev=[base.merged_offsets] * _DP,
         kv_collections=kv,
         draft_kv_collections=kv,
         passthrough_kv={"global": kv},
@@ -493,10 +510,15 @@ def _dp_batch(
             _to_max(torch.tensor(splits, dtype=torch.int32))
         ),
         data_parallel_degree=_DP,
+        merged_live_ends=(
+            _graph_typed(_to_max(torch.tensor(live_ends, dtype=torch.int64)))
+            if live_ends is not None
+            else None
+        ),
     )
 
 
-class _RecordingTarget:
+class _RecordingTarget(DeepseekV41):
     """A duck-typed trunk: records the assembly, returns marked streams.
 
     ``logits_all_rows`` is the identity, so the test sees exactly the rows
@@ -507,9 +529,9 @@ class _RecordingTarget:
     def __init__(self, total: int) -> None:
         self.mesh = _MESH
         self.dp = 1
-        self.config = _v41_config()
-        self.interface_config = self.config
-        self.head = SimpleNamespace(weight=None)
+        self.config = _small_config()
+        self.interface_config = _v41_config()
+        self.head = _head(None)
         marks = torch.arange(total, dtype=torch.int32)
         self.marked = _to_max(
             torch.stack([marks] * HIDDEN, dim=1).to(torch.bfloat16)
@@ -529,8 +551,8 @@ class _RecordingTarget:
         self,
         tokens: Tensor,
         input_row_offsets: Tensor,
-        kv: dict[str, PagedCacheValues],
-        extras: dict[str, Tensor],
+        kv: Mapping[str, PagedCacheValues],
+        extras: Mapping[str, Tensor],
         *,
         data_parallel_splits: Tensor | None = None,
         input_row_offsets_i64: Tensor | None = None,
@@ -562,12 +584,15 @@ class _RecordingTarget:
     def hidden_states(self, stream: Tensor, pre: Tensor) -> Tensor:
         return self.marked
 
+    def vocab_logits(self, hidden: Tensor) -> Tensor:
+        return hidden
+
     def logits_all_rows(self, hidden: Tensor) -> Tensor:
         return hidden
 
 
-def _target(total: int) -> Any:
-    return cast(Any, _RecordingTarget(total))
+def _target(total: int) -> _RecordingTarget:
+    return _RecordingTarget(total)
 
 
 class _RecordingDPTarget(_RecordingTarget):
@@ -588,6 +613,8 @@ class _RecordingDPTarget(_RecordingTarget):
         for length in lengths:
             offsets.append(offsets[-1] + length)
         self._offsets = offsets
+        self.local_live_ends: list[int] | None = None
+        self.returned_live_ends: Tensor | None = None
         shards = []
         for r in range(_DP):
             rows = marked[offsets[r] : offsets[r + 1]]
@@ -617,8 +644,8 @@ class _RecordingDPTarget(_RecordingTarget):
         self,
         tokens: Tensor,
         input_row_offsets: Tensor,
-        kv: dict[str, PagedCacheValues],
-        extras: dict[str, Tensor],
+        kv: Mapping[str, PagedCacheValues],
+        extras: Mapping[str, Tensor],
         *,
         data_parallel_splits: Tensor | None = None,
         input_row_offsets_i64: Tensor | None = None,
@@ -640,6 +667,19 @@ class _RecordingDPTarget(_RecordingTarget):
         for r in range(_DP):
             local = [o - self._offsets[r] for o in self._offsets[r : r + 2]]
             shards.append(_to_max(torch.tensor(local, dtype=torch.uint32)))
+        if live_ends is not None:
+            # The test supplies each replica's live ends; the batch's are global.
+            assert self.local_live_ends is not None
+            live_ends = Tensor.from_shard_values(
+                [
+                    _to_max(
+                        torch.tensor([end], dtype=torch.int64),
+                    )
+                    for end in self.local_live_ends
+                ],
+                _DP_ROWS,
+            )
+            self.returned_live_ends = live_ends
         return SimpleNamespace(
             row_offsets=Tensor.from_shard_values(shards, _DP_ROWS),
             positions=self.positions,
@@ -663,6 +703,9 @@ class _TP4RecordingTarget(_RecordingTarget):
             DeviceMapping(_TP4_MESH, (Replicated(),)),
         )
 
+    def vocab_logits(self, hidden: Tensor) -> Tensor:
+        return hidden
+
     def logits_all_rows(self, hidden: Tensor) -> Tensor:
         return hidden.local_shards[0]
 
@@ -682,9 +725,7 @@ def test_verify_gathers_the_last_k_plus_one_rows_per_request() -> None:
     """
     lengths = [3, 6]
     target = _RecordingTarget(sum(lengths))
-    adapter = DeepseekV41BlockTarget(
-        cast(DeepseekV41, target), _kv_params_stub()
-    )
+    adapter = DeepseekV41BlockTarget(target, _kv_params_stub())
     with _eager():
         verified = adapter(_batch(lengths=lengths))
         got = as_tensors(verified.logits)
@@ -708,9 +749,7 @@ def test_verify_gathers_each_rows_verified_prefix() -> None:
     """
     lengths = [3, 6]
     target = _RecordingTarget(sum(lengths))
-    adapter = DeepseekV41BlockTarget(
-        cast(DeepseekV41, target), _kv_params_stub()
-    )
+    adapter = DeepseekV41BlockTarget(target, _kv_params_stub())
     with _eager():
         verified = adapter(_batch(lengths=lengths, verify_lengths=[0, 2]))
         got = as_tensors(verified.logits)
@@ -728,9 +767,7 @@ def test_verify_at_full_width_gathers_the_uniform_rows() -> None:
     """Per-row verify at full width equals the uniform last-K+1 gather."""
     lengths = [3, 6]
     target = _RecordingTarget(sum(lengths))
-    adapter = DeepseekV41BlockTarget(
-        cast(DeepseekV41, target), _kv_params_stub()
-    )
+    adapter = DeepseekV41BlockTarget(target, _kv_params_stub())
     with _eager():
         verified = adapter(
             _batch(lengths=lengths, verify_lengths=[BLOCK, BLOCK])
@@ -753,15 +790,13 @@ def test_dp_replica_verify_keeps_each_replicas_prefix_on_its_device() -> None:
         # row's logits are its own mark.
         eye = torch.eye(HIDDEN, dtype=torch.bfloat16)
         half = HIDDEN // _DP
-        target.head = SimpleNamespace(
-            weight=Tensor.from_shard_values(
+        target.head = _head(
+            Tensor.from_shard_values(
                 [_to_max(eye[r * half : (r + 1) * half]) for r in range(_DP)],
                 _DP_ROWS,
             )
         )
-        adapter = DeepseekV41BlockTarget(
-            cast(DeepseekV41, target), _kv_params_stub()
-        )
+        adapter = DeepseekV41BlockTarget(target, _kv_params_stub())
         verified = adapter(_dp_batch(lengths=lengths, verify_lengths=[1, 2]))
         assert verified.replica_logits is not None
         replicas = [as_tensors(value) for value in verified.replica_logits]
@@ -773,6 +808,79 @@ def test_dp_replica_verify_keeps_each_replicas_prefix_on_its_device() -> None:
     assert torch.equal(rows[1], torch.tensor([6, 7, 8]))
 
 
+def test_dp_replica_verify_reads_the_trunks_local_live_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The row builder gets the live ends the trunk returned, not the batch's.
+
+    The batch carries global live ends [3, 8]; the trunk hands back its own
+    local ones [3, 5]. Built lazily, nothing is realized: the check is which
+    tensor reaches the builder, and the rows it stages from it.
+    """
+    lengths = [3, 6]
+    live_ends_seen: list[Tensor | None] = []
+    local_frames: list[bool] = []
+    broadcast_ranges: list[bool] = []
+    row_results: list[Tensor] = []
+    real_verify_rows = spec_adapters.verify_rows
+
+    def recording_verify_rows(
+        offsets: Tensor,
+        count: Tensor | int,
+        *,
+        lengths: Tensor | None = None,
+        live_ends: Tensor | None = None,
+        splits: Tensor | None = None,
+        degree: int = 1,
+        mesh: DeviceMesh | None = None,
+        local_offsets: Tensor | None = None,
+        local_frame: bool = False,
+        broadcast_range: bool = False,
+    ) -> Tensor:
+        rows = real_verify_rows(
+            offsets,
+            count,
+            lengths=lengths,
+            live_ends=live_ends,
+            splits=splits,
+            degree=degree,
+            mesh=mesh,
+            local_offsets=local_offsets,
+            local_frame=local_frame,
+            broadcast_range=broadcast_range,
+        )
+        broadcast_ranges.append(broadcast_range)
+        live_ends_seen.append(live_ends)
+        local_frames.append(local_frame)
+        row_results.append(rows)
+        return rows
+
+    monkeypatch.setattr(spec_adapters, "verify_rows", recording_verify_rows)
+    with F.lazy():
+        target = _RecordingDPTarget(lengths)
+        target.local_live_ends = [3, 5]
+        eye = torch.eye(HIDDEN, dtype=torch.bfloat16)
+        half = HIDDEN // _DP
+        target.head = _head(
+            Tensor.from_shard_values(
+                [_to_max(eye[r * half : (r + 1) * half]) for r in range(_DP)],
+                _DP_ROWS,
+            )
+        )
+        adapter = DeepseekV41BlockTarget(target, _kv_params_stub())
+        batch = _dp_batch(
+            lengths=lengths, verify_lengths=[1, 2], live_ends=[3, 8]
+        )
+        adapter(batch)
+
+    assert target.returned_live_ends is not None
+    assert len(live_ends_seen) == 1
+    assert live_ends_seen[0] is target.returned_live_ends
+    assert local_frames == [True]
+    assert broadcast_ranges == [True]
+    assert row_results[0].is_distributed
+
+
 def test_verify_carries_the_taps_with_the_rows_that_produced_them() -> None:
     """The proposer must store context at the verify forward's own rows.
 
@@ -782,9 +890,7 @@ def test_verify_carries_the_taps_with_the_rows_that_produced_them() -> None:
     """
     lengths = [4, 2]
     target = _RecordingTarget(sum(lengths))
-    adapter = DeepseekV41BlockTarget(
-        cast(DeepseekV41, target), _kv_params_stub()
-    )
+    adapter = DeepseekV41BlockTarget(target, _kv_params_stub())
     with _eager():
         verified = adapter(_batch(lengths=lengths))
     assert target.assembled is not None
@@ -798,9 +904,7 @@ def test_verify_assembles_the_leaves_and_extras() -> None:
     """The window leaf comes from the driver's primary, the rest pass through."""
     lengths = [3, 3]
     target = _RecordingTarget(sum(lengths))
-    adapter = DeepseekV41BlockTarget(
-        cast(DeepseekV41, target), _kv_params_stub()
-    )
+    adapter = DeepseekV41BlockTarget(target, _kv_params_stub())
     with _eager():
         adapter(_batch(lengths=lengths))
     assert target.assembled is not None
@@ -825,9 +929,7 @@ def test_verify_hands_the_batch_its_draft_width() -> None:
     batch's width is ``None`` there.
     """
     target = _RecordingTarget(6)
-    adapter = DeepseekV41BlockTarget(
-        cast(DeepseekV41, target), _kv_params_stub()
-    )
+    adapter = DeepseekV41BlockTarget(target, _kv_params_stub())
     with _eager():
         adapter(_batch(lengths=[3, 3]))
     assert target.draft_width is not None
@@ -843,9 +945,7 @@ def test_verify_hands_the_trunk_the_steps_image_rows() -> None:
     """
     lengths = [3, 3]
     target = _RecordingTarget(sum(lengths))
-    adapter = DeepseekV41BlockTarget(
-        cast(DeepseekV41, target), _kv_params_stub()
-    )
+    adapter = DeepseekV41BlockTarget(target, _kv_params_stub())
     with F.lazy():
         rows = Tensor.zeros([2, HIDDEN], dtype=DType.bfloat16, device=CPU())
         indices = Tensor.zeros([2], dtype=DType.int32, device=CPU())
@@ -865,9 +965,7 @@ def test_verify_fails_loud_on_a_missing_extra() -> None:
     """A silently-defaulted extra would feed the trunk garbage masks."""
     lengths = [2]
     target = _RecordingTarget(sum(lengths))
-    adapter = DeepseekV41BlockTarget(
-        cast(DeepseekV41, target), _kv_params_stub()
-    )
+    adapter = DeepseekV41BlockTarget(target, _kv_params_stub())
     batch = _batch(lengths=lengths)
     starved = {
         name: value
@@ -908,7 +1006,6 @@ def test_verify_records_the_window_only_when_the_export_carries_the_history() ->
     )
     assert set(extras) == set(extra_input_names(config))
     target = _target(sum(lengths))
-    target.config = config
     target.interface_config = config
     # The history is a recurrent leaf of the cache tree, beside the paged ones.
     kv_params = _kv_params_stub()
@@ -1744,12 +1841,16 @@ def test_a_tp4_per_row_verify_places_the_lengths_on_the_mesh() -> None:
             * _TP4_MESH.num_devices,
             replicated,
         )
-        var_h, _ = spec_driver.gather_verify_prefix(
+        var_h = F.gather(
             hidden,
-            row_offsets,
-            verify_lengths,
-            return_n_logits,
-            _TP4_MESH,
+            verify_rows(
+                row_offsets,
+                return_n_logits,
+                lengths=verify_lengths,
+                mesh=_TP4_MESH,
+                broadcast_range=True,
+            ),
+            axis=0,
         )
         got = as_tensors(var_h)
 
@@ -1758,44 +1859,42 @@ def test_a_tp4_per_row_verify_places_the_lengths_on_the_mesh() -> None:
         # on an all-CPU test mesh -- on devices it would be unreadable.
         target = _TP4RecordingTarget(total, marks)
         kv = [_upstream_kv(lengths) for _ in range(_TP4_MESH.num_devices)]
+        base = _batch(lengths=lengths, verify_lengths=[0, 2])
         batch = dataclasses.replace(
-            _batch(lengths=lengths, verify_lengths=[0, 2]),
+            base,
+            # The driver's broadcast leaves one copy per device.
+            merged_offsets_per_dev=[base.merged_offsets]
+            * _TP4_MESH.num_devices,
             kv_collections=kv,
             draft_kv_collections=kv,
             passthrough_kv={"global": kv},
             devices=[DeviceRef.from_device(d) for d in _TP4_MESH.devices],
         )
-        seen: list[Tensor] = []
-        real_gather = spec_driver.gather_prefix_rows
+        # The adapter's own trunk gather must read the lengths on the mesh
+        # too, so it returns the same rows.
+        real_place = draft_prefix.place_on_mesh
+        placed_lengths: list[Tensor] = []
 
-        def record(
-            h: Tensor,
-            input_row_offsets: Tensor,
-            verify_lengths: Tensor,
-            return_n_logits: Tensor,
-            mesh: DeviceMesh,
-            live_ends: Tensor | None = None,
-        ) -> tuple[Tensor, Tensor]:
-            seen.append(verify_lengths)
-            return real_gather(
-                h,
-                input_row_offsets,
-                verify_lengths,
-                return_n_logits,
-                mesh,
-                live_ends,
-            )
+        def record_placement(tensor: Tensor, mesh: DeviceMesh) -> Tensor:
+            placed = real_place(tensor, mesh)
+            if tensor.dtype == DType.int32 and tuple(tensor.shape) == (2,):
+                placed_lengths.append(placed)
+            return placed
 
-        spec_driver.gather_prefix_rows = record
-        try:
-            DeepseekV41BlockTarget(
-                cast(DeepseekV41, target), _kv_params_stub()
-            )(batch)
-        finally:
-            spec_driver.gather_prefix_rows = real_gather
-        assert seen[0].is_distributed
-        assert seen[0].mesh == _TP4_MESH
+        with patch.object(draft_prefix, "place_on_mesh", record_placement):
+            verified = DeepseekV41BlockTarget(target, _kv_params_stub())(batch)
+        adapter_rows = as_tensors(verified.logits)
 
+    # CPU value equality cannot tell a missing placement, so the lengths the
+    # shared builder placed are checked for their mesh.
+    assert placed_lengths
+    for placed in placed_lengths:
+        assert placed.is_distributed
+        assert placed.mesh == _TP4_MESH
+    assert torch.equal(
+        _torch(adapter_rows)[:, 0].to(torch.int32),
+        torch.tensor([2, 2, 2, 6, 7, 8]),
+    )
     got = _torch(got)
     rows = got[:, 0].to(torch.int32)
     assert torch.equal(rows, torch.tensor([2, 2, 2, 6, 7, 8]))

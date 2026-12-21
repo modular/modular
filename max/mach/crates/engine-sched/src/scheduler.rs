@@ -6032,11 +6032,20 @@ impl Scheduler {
                 continue;
             }
             let tokens = &result.sampled_tokens[i];
-            assert!(
-                !tokens.is_empty(),
-                "no tokens sampled for sequence {}",
-                seq.id.0
-            );
+            // A label-scoring step samples no token: its retire published the
+            // scores of each row whose prompt it ends.
+            if tokens.is_empty() {
+                if matches!(
+                    self.advance_scored_prompt(seq, &lifecycle),
+                    AdvanceOutcome::Terminated
+                ) {
+                    terminated_this_step += 1;
+                    self.finish_sequence(seq.id, lifecycle.stream.as_ref());
+                } else {
+                    self.unified_commit_row(seq.id);
+                }
+                continue;
+            }
 
             // A bonus sampled past a completed grammar would fail the host
             // matcher at its accepting state, so it is dropped unstreamed. It
@@ -6738,6 +6747,66 @@ impl Scheduler {
         tokens: &[i64],
         lifecycle: &AdvanceLifecycle,
     ) -> AdvanceOutcome {
+        if let Some(outcome) = self.advance_prompt_chunk(seq, lifecycle) {
+            return outcome;
+        }
+        // A prefill row commits exactly one token (mixed verify never accepts its MAGIC
+        // drafts), and the matcher vetoes it before the append, as in
+        // `advance_decode_sequence`. It may close a thought the prompt opened, or be the first
+        // response token that activates the grammar.
+        let &tok = tokens
+            .first()
+            .expect("an empty window is committed by advance_scored_prompt");
+        if let Some(detail) = self.advance_grammar_state(seq.id, tok) {
+            return AdvanceOutcome::GrammarFailed {
+                detail: format!("window position 0 (prefill output): {detail}"),
+                position: GrammarFailurePosition::Eager,
+            };
+        }
+        let append = self.append_one_with_termination(seq.id, tok, lifecycle.stream.as_ref());
+        if let AppendOutcome::DeliveryFailed(err) = append {
+            return AdvanceOutcome::StreamFailed(err);
+        }
+        if matches!(append, AppendOutcome::Terminated | AppendOutcome::Discarded) {
+            AdvanceOutcome::Terminated
+        } else {
+            AdvanceOutcome::Active
+        }
+    }
+
+    /// A prompt row of a label-scoring step, which samples no token: a chunk
+    /// that leaves prompt tokens recycles, and the chunk that ends the prompt
+    /// ends the request, whose answer is the scores the step published.
+    fn advance_scored_prompt(
+        &mut self,
+        seq: &SequenceInfo,
+        lifecycle: &AdvanceLifecycle,
+    ) -> AdvanceOutcome {
+        // Only a label-scoring request's prompt rows sample no token: an empty
+        // window anywhere else is an executor bug, not the request's end.
+        assert!(
+            seq.is_prefilling
+                && (self.requests.get(seq.id)).is_some_and(|req| req.label_scoring.is_some()),
+            "no tokens sampled for sequence {}",
+            seq.id.0
+        );
+        if let Some(outcome) = self.advance_prompt_chunk(seq, lifecycle) {
+            return outcome;
+        }
+        if let Some(tracker) = (self.requests.get(seq.id)).and_then(|req| req.tracker.as_ref()) {
+            tracker.record_finish_reason(RequestFinishReason::Stop);
+        }
+        AdvanceOutcome::Terminated
+    }
+
+    /// Commits a prompt row's chunk. A chunk that leaves prompt tokens
+    /// recycles the row to prefill, or ends it if cancelled; `None` once the
+    /// chunk ends the prompt, which is then marked complete.
+    fn advance_prompt_chunk(
+        &mut self,
+        seq: &SequenceInfo,
+        lifecycle: &AdvanceLifecycle,
+    ) -> Option<AdvanceOutcome> {
         let tokens_processed = seq.active_tokens.len();
         let new_processed = lifecycle.processed_prompt_tokens + tokens_processed;
         // This chunk's next one was built from where it ends and is in flight,
@@ -6756,7 +6825,7 @@ impl Scheduler {
             // for `Terminated`). Its stream was already failed at cancel time.
             // DISTINF-199.
             if self.requests.get(seq.id).is_some_and(|req| req.cancelled) {
-                return AdvanceOutcome::Terminated;
+                return Some(AdvanceOutcome::Terminated);
             }
             self.requests
                 .mark_chunked_progress(seq.id, tokens_processed);
@@ -6765,33 +6834,12 @@ impl Scheduler {
                 self.requests.recycle_to_prefill(seq.id);
             }
             self.clear_spec_state(seq.id);
-            return AdvanceOutcome::Recycled;
+            return Some(AdvanceOutcome::Recycled);
         }
 
         self.requests.mark_prefill_complete(seq.id);
         self.release_completed_vision_refs(seq.id, new_processed);
-        // A prefill row commits exactly one token (mixed verify never accepts its MAGIC
-        // drafts), and the matcher vetoes it before the append, as in
-        // `advance_decode_sequence`. It may close a thought the prompt opened, or be the first
-        // response token that activates the grammar.
-        let &tok = tokens
-            .first()
-            .expect("advance rejects an empty sampled window");
-        if let Some(detail) = self.advance_grammar_state(seq.id, tok) {
-            return AdvanceOutcome::GrammarFailed {
-                detail: format!("window position 0 (prefill output): {detail}"),
-                position: GrammarFailurePosition::Eager,
-            };
-        }
-        let append = self.append_one_with_termination(seq.id, tok, lifecycle.stream.as_ref());
-        if let AppendOutcome::DeliveryFailed(err) = append {
-            return AdvanceOutcome::StreamFailed(err);
-        }
-        if matches!(append, AppendOutcome::Terminated | AppendOutcome::Discarded) {
-            AdvanceOutcome::Terminated
-        } else {
-            AdvanceOutcome::Active
-        }
+        None
     }
 
     fn advance_decode_sequence(

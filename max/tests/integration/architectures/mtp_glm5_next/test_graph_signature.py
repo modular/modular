@@ -35,7 +35,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn._graph_ops import _is_sm10x_gpu
 from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.quant_config import QuantConfig
 from max.pipelines.architectures import register_all_models
 from max.pipelines.architectures.glm5_next import hybrid_layout
@@ -223,7 +223,9 @@ def _module() -> _SpecDecodeModule:
             include_signal_buffers=True,
             target_config=config,
             draft_config=config,
-            hidden_states=ReturnHiddenStates.ALL_NORMALIZED,
+            tap=TapSpec(
+                (-1,), final_norm=True, rows=LogitRows.ALL, per_device=True
+            ),
         ),
     )
 

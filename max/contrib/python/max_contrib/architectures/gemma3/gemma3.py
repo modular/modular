@@ -25,11 +25,17 @@ from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
 from max.nn.common_layers.linear import ColumnParallelLinear
 from max.nn.common_layers.mlp import MLP
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
 from max.nn.rope_scaling import Llama3RopeScalingParams
 from max.nn.sequential import ModuleList
-from max.pipelines.lib import ModuleV3Outputs
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    gather_vocabulary,
+    unified_tail,
+)
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMesh
 
@@ -43,8 +49,8 @@ from .model_config import Gemma3Config
 
 class Gemma3TextModel(
     Module[
-        [Tensor, PagedCacheValues, PagedCacheValues, Tensor, Tensor],
-        ModuleV3Outputs,
+        [Tensor, PagedCacheValues, PagedCacheValues, LogitRowsArg, Tensor],
+        TailOutputs,
     ]
 ):
     """The Gemma3 language model."""
@@ -164,16 +170,26 @@ class Gemma3TextModel(
 
         self.layers = ModuleList(layers)
         self.kv_params = config.kv_params
-        self.return_logits = config.return_logits
+        self.taps = config.taps
 
     def _compute_logits(self, h: Tensor) -> Tensor:
-        """Compute logits from hidden states, handling weight tying."""
+        """Computes the vocabulary-gathered logits of normed rows.
+
+        The tied head gathers with an all-gather, as before; the untied head
+        is vocabulary-sharded and gathers only when it spans several devices.
+        """
         if self.tie_word_embeddings:
             outputs = F.matmul(h, F.transpose(self.embed_tokens.weight, -1, -2))
-            outputs = F.allgather(outputs, tensor_axis=-1)
-            return F.cast(outputs.local_shards[0], DType.float32)
+            return F.allgather(outputs, tensor_axis=-1)
         assert self.lm_head is not None
-        return F.cast(self.lm_head(h), DType.float32)
+        return gather_vocabulary(self.lm_head(h))
+
+    def logits_head(self) -> LogitsHead:
+        """Returns the head that gathers the normed rows' logits."""
+        return LogitsHead(
+            norm=self.norm,
+            project=self._compute_logits,
+        )
 
     def prepare_freq_cis(self, mesh: DeviceMesh) -> None:
         """Casts both towers' RoPE tables to the model dtype on ``mesh``."""
@@ -189,9 +205,9 @@ class Gemma3TextModel(
         tokens: Tensor,
         sliding_kv_collection: PagedCacheValues,
         global_kv_collection: PagedCacheValues,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         """Runs the text model over the graph inputs."""
         tokens = tokens.to(self.mesh)
         input_row_offsets = input_row_offsets.to(self.mesh)
@@ -202,6 +218,7 @@ class Gemma3TextModel(
             "sliding_attention": sliding_kv_collection,
             "full_attention": global_kv_collection,
         }
+        recorder = TapRecorder(self.taps)
         for idx, layer in enumerate(self.layers):
             layer_idx_tensor = F.constant(idx, DType.uint32, device=CPU())
             h = layer(
@@ -210,47 +227,18 @@ class Gemma3TextModel(
                 kv_by_type[self._layer_kv_key[idx]],
                 input_row_offsets=input_row_offsets,
             )
+            recorder(idx, h)
 
-        # Gather last tokens and compute last-token logits.
-        last_h = F.gather(h, input_row_offsets[1:] - 1, axis=0)
-        last_logits = self._compute_logits(self.norm(last_h))
-
-        logits: Tensor | None = None
-        offsets: Tensor | None = None
-
-        if self.return_logits == ReturnLogits.VARIABLE:
-            return_n_logits_range = F.range(
-                return_n_logits[0],
-                0,
-                -1,
-                out_dim="return_n_logits_range",
-                device=CPU(),
-                dtype=DType.int64,
-            )
-            offsets = (
-                F.unsqueeze(input_row_offsets[1:], -1) - return_n_logits_range
-            )
-            last_indices = F.reshape(offsets, shape=(-1,))
-            last_tokens = F.gather(h, last_indices, axis=0)
-            logits = self._compute_logits(self.norm(last_tokens))
-            offsets = F.range(
-                0,
-                last_indices.shape[0] + return_n_logits[0],
-                return_n_logits[0],
-                out_dim="logit_offsets",
-                device=CPU(),
-                dtype=DType.int64,
-            )
-        elif self.return_logits == ReturnLogits.ALL:
-            logits = self._compute_logits(self.norm(h))
-            offsets = input_row_offsets
-
-        return ModuleV3Outputs(
-            next_token_logits=last_logits, logits=logits, logit_offsets=offsets
+        return unified_tail(
+            h,
+            logit_rows,
+            recorder,
+            self.logits_head(),
+            input_row_offsets=input_row_offsets,
         )
 
 
-class Gemma3(Module[[DecoderInputs], DecoderOutputs]):
+class Gemma3(Module[[RowDecoderInputs], TailOutputs]):
     """The Gemma3 decoder, registered for the ``DECODER`` role.
 
     Unflattens the hybrid KV inputs and delegates to
@@ -263,7 +251,7 @@ class Gemma3(Module[[DecoderInputs], DecoderOutputs]):
         self.config = config
         self.kv_params = config.kv_params
 
-    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs) -> TailOutputs:
         """Unflattens the hybrid KV leaves, then runs the text model."""
         kv_inputs = iter(kv_input_values(inputs.kv))
         kv_cache_local, kv_cache_global = (
@@ -279,6 +267,6 @@ class Gemma3(Module[[DecoderInputs], DecoderOutputs]):
             inputs.tokens,
             sliding_kv,
             global_kv,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
         )

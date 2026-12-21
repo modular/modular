@@ -3608,7 +3608,7 @@ struct TMATensorTileArray[
             to accommodate hardware requirements like WGMMA.
     """
 
-    var tensormaps_ptr: MutPointer[UInt8, MutUntrackedOrigin]
+    var tensormaps_ptr: MutPointer[UInt8, MutUnsafeUntrackedOrigin]
     """A static tuple of pointers to TMA descriptors.
 
     This field stores an array of pointers to `TMATensorTile` instances, where each pointer
@@ -3669,7 +3669,7 @@ struct TMATensorTileArray[
         """
         # TODO: this type should properly hold origins
         self.tensormaps_ptr = tensormaps_device.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
 
     @inline(.always)
@@ -3677,7 +3677,7 @@ struct TMATensorTileArray[
         self, index: Int
     ) -> MutPointer[
         TMATensorTile[Self.dtype, Self.cta_tile_shape, Self.desc_shape],
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
     ]:
         """
         Retrieve a TMA descriptor.

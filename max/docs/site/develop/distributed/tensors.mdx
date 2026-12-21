@@ -79,13 +79,22 @@ for shard in x.local_shards:
 (4, 4)
 ```
 
-Each device holds 4 rows, while `x.shape[0]` reports the global
-total of `8`.
+Each device holds 4 rows, while `x.shape[0]` reports the global total of `8`.
 `Sharded(0)` places rows 0 through 3 in `x.local_shards[0]` and rows 4 through
 7 in `x.local_shards[1]`. A shard is the whole tensor only when every mesh axis
 is replicated or has one device.
 
+<figure>
+
 <LocalShardsViz />
+
+<figcaption><b>Figure 1.</b> A <code>Sharded(0)</code> axis splits the eight
+rows of <code>x</code> across two devices, four rows each.</figcaption>
+</figure>
+
+In figure 1, each row of `x` takes the color of the device whose shard holds
+it. Select a cell of `x` to read its coordinate in the global tensor and in
+the local shard.
 
 ## Placement types
 
@@ -200,7 +209,19 @@ device 3: (2, 4)
 `x.shape[0]` reports the global 10 rows, and each entry of `local_shards`
 reports the rows its device holds.
 
+The device grids show the shards those counts describe.
+
+<figure>
+
 <UnevenShardsViz />
+
+<figcaption><b>Figure 2.</b> A 2 × 2 mesh whose axes both carry
+<code>Sharded(0)</code> splits ten rows across four devices. Devices 0 and 1
+hold three rows each, and devices 2 and 3 hold two each.</figcaption>
+</figure>
+
+In figure 2, the label between the global grid and the device grids names both
+placements, one for each mesh axis.
 
 ## Shard a dynamic dimension
 
@@ -317,9 +338,16 @@ y placements: (Replicated(),)
 `transfer_to()` returns `y` with the requested placement on the same mesh, and
 `x` keeps its placement. Every entry of `y.local_shards` holds the whole
 tensor, which `transfer_to()` assembles with
-[`allgather()`](/api/python/functional/#max.functional.allgather).
+[`allgather()`](/api/python/functional/#max.functional.allgather). Each device
+keeps its shard of `x` and gains a full `y`.
+
+<figure>
 
 <ReshardingViz />
+
+<figcaption><b>Figure 3.</b> An allgather gathers the two four-row shards of
+<code>x</code> into a copy of <code>y</code> on each device.</figcaption>
+</figure>
 
 An op's sharding rule returns the placement combinations the op may run with.
 Each combination is a *row*: the input placements the op accepts and the output

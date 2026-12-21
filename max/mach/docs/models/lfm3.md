@@ -45,8 +45,9 @@ Both published checkpoints advertise 262144-token context.
 ```
 
 The generated graph-input snapshot records the config-derived decoder tree:
-tokens, row offsets and logit count, both paged KV groups, and the convolution
-state pool and live row IDs. Mach's generic planner reads the same contract.
+tokens, row offsets, `logit_rows`, both paged KV groups, and the convolution
+state pool and live row IDs. A `last` export derives its rows in the graph and
+drops `logit_rows`. Mach's generic planner reads the same contract.
 
 ## Serve
 

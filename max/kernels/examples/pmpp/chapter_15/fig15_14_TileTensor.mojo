@@ -30,9 +30,9 @@ comptime NUM_THREADS = 128
 
 
 def mm_tiled_kernel_double_buffer(
-    A: ImmPointer[Float32, ImmUntrackedOrigin],
-    B: ImmPointer[Float32, ImmUntrackedOrigin],
-    C: MutPointer[Float32, MutUntrackedOrigin],
+    A: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    B: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    C: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     M: UInt32,
     N: UInt32,
     K: UInt32,

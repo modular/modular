@@ -42,7 +42,7 @@ struct Node[
         T: The type of element stored in the node.
     """
 
-    comptime _PointerType = Optional[Pointer[Self, MutUntrackedOrigin]]
+    comptime _PointerType = Optional[Pointer[Self, MutUnsafeUntrackedOrigin]]
 
     var value: Self.T
     """The value stored in this node."""
@@ -54,13 +54,13 @@ struct Node[
     @doc_hidden
     def prev(
         ref self,
-    ) -> ref[self._prev] Optional[Pointer[Self, MutUntrackedOrigin]]:
+    ) -> ref[self._prev] Optional[Pointer[Self, MutUnsafeUntrackedOrigin]]:
         return self._prev
 
     @doc_hidden
     def next(
         ref self,
-    ) -> ref[self._next] Optional[Pointer[Self, MutUntrackedOrigin]]:
+    ) -> ref[self._next] Optional[Pointer[Self, MutUnsafeUntrackedOrigin]]:
         return self._next
 
     def __init__(
@@ -101,8 +101,8 @@ def _make_node[
 ](
     out node: Node[T],
     var value: T,
-    prev: Optional[Pointer[Node[T], MutUntrackedOrigin]],
-    next: Optional[Pointer[Node[T], MutUntrackedOrigin]],
+    prev: Optional[Pointer[Node[T], MutUnsafeUntrackedOrigin]],
+    next: Optional[Pointer[Node[T], MutUnsafeUntrackedOrigin]],
 ):
     """Initializes a new Node with the given value and optional prev/next
     pointers.
@@ -124,7 +124,9 @@ struct _LinkedListIter[
     forward: Bool = True,
 ](ImplicitlyCopyable, Iterable, Iterator):
     var src: Pointer[LinkedList[Self.ElementType], Self.origin]
-    var curr: Optional[Pointer[Node[Self.ElementType], MutUntrackedOrigin]]
+    var curr: Optional[
+        Pointer[Node[Self.ElementType], MutUnsafeUntrackedOrigin]
+    ]
 
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
@@ -235,7 +237,7 @@ struct LinkedList[ElementType: Movable](
     """
 
     comptime _NodePointer = Optional[
-        Pointer[Node[Self.ElementType], MutUntrackedOrigin]
+        Pointer[Node[Self.ElementType], MutUnsafeUntrackedOrigin]
     ]
 
     comptime IteratorType[
@@ -377,9 +379,9 @@ struct LinkedList[ElementType: Movable](
         Notes:
             Time Complexity: O(1).
         """
-        var addr: Pointer[Node[Self.ElementType], MutUntrackedOrigin] = alloc(
-            Layout[Node[Self.ElementType]].single()
-        ).unsafe_leak()
+        var addr: Pointer[
+            Node[Self.ElementType], MutUnsafeUntrackedOrigin
+        ] = alloc(Layout[Node[Self.ElementType]].single()).unsafe_leak()
         var value_ptr = Pointer(to=addr[].value)
         value_ptr.unsafe_write(value^)
         addr[].prev() = self._tail
@@ -402,9 +404,9 @@ struct LinkedList[ElementType: Movable](
             Time Complexity: O(1).
         """
         var node = _make_node[Self.ElementType](value^, None, self._head)
-        var addr: Pointer[Node[Self.ElementType], MutUntrackedOrigin] = alloc(
-            Layout[Node[Self.ElementType]].single()
-        ).unsafe_leak()
+        var addr: Pointer[
+            Node[Self.ElementType], MutUnsafeUntrackedOrigin
+        ] = alloc(Layout[Node[Self.ElementType]].single()).unsafe_leak()
         addr.unsafe_write(node^)
         if self:
             self._head.value()[].prev() = addr
@@ -606,7 +608,7 @@ struct LinkedList[ElementType: Movable](
 
         if i == 0:
             var node: Pointer[
-                Node[Self.ElementType], MutUntrackedOrigin
+                Node[Self.ElementType], MutUnsafeUntrackedOrigin
             ] = alloc(Layout[Node[Self.ElementType]].single()).unsafe_leak()
             node.unsafe_write(
                 _make_node[Self.ElementType](
@@ -632,9 +634,9 @@ struct LinkedList[ElementType: Movable](
         var current = self._get_node_ptr(i)
         var curr_nn = current.value()
         var next = curr_nn[].next()
-        var node: Pointer[Node[Self.ElementType], MutUntrackedOrigin] = alloc(
-            Layout[Node[Self.ElementType]].single()
-        ).unsafe_leak()
+        var node: Pointer[
+            Node[Self.ElementType], MutUnsafeUntrackedOrigin
+        ] = alloc(Layout[Node[Self.ElementType]].single()).unsafe_leak()
         var data = Pointer(to=node[].value)
         data.unsafe_write(value^)
         node[].next() = next

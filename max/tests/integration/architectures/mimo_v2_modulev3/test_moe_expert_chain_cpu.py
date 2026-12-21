@@ -88,6 +88,7 @@ def test_fused_swiglu_switch_picks_the_expert_chain(
         inputs = decoder_input_types(
             config.kv_params,
             refs[0],
+            logit_rows=True,
             input_layout=MiMoV2Decoder.input_layout,
         )
     with F.lazy(), default_device(mesh), default_dtype(config.dtype):

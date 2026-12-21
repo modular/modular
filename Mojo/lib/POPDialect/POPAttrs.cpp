@@ -265,7 +265,7 @@ static ErrorOr<TypedAttr> foldIntLiteralConvert(TypedAttr input, Type outType) {
                       *outDType);
   }();
 
-  auto scalarOut = SIMDAttr::get(value, SIMDType::get(1, outSIMDTy.getDType()));
+  auto scalarOut = SIMDAttr::get(outType.getContext(), value);
   return SIMDSplatAttr::get(scalarOut, outSIMDTy);
 }
 

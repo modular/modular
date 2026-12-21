@@ -37,7 +37,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import SafetensorWeights, WeightData, WeightsFormat
 from max.nn.kv_cache import MHAKVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures.dspine_modulev3 import (
     DSpineDraft,
     DSpineDraftArchConfig,
@@ -129,8 +129,8 @@ def _load_context(
             footprint=0,
             planned_max_length=40960,
         ),
-        return_logits=ReturnLogits.LAST_TOKEN,
-        return_hidden_states=ReturnHiddenStates.NONE,
+        logit_row_kind=LogitRows.LAST,
+        taps=(),
         kv_params=MHAKVCacheParams(
             dtype=DType.bfloat16,
             n_kv_heads=8,

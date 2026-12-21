@@ -18,7 +18,6 @@ from __future__ import annotations
 from typing import Any
 
 from max import functional as F
-from max.driver import CPU
 from max.dtype import DType
 from max.nn import Module
 from max.nn.common_layers.embedding import VocabParallelEmbedding
@@ -27,8 +26,14 @@ from max.nn.common_layers.linear import ColumnParallelLinear
 from max.nn.common_layers.mlp import MLP
 from max.nn.common_layers.rotary_embedding import RotaryEmbedding
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
 from max.nn.sequential import ModuleList
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
+)
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh
@@ -40,13 +45,13 @@ from .layers.transformer_block import MuseGlimmerTransformerBlock
 from .model_config import MuseGlimmerConfig
 
 
-class MuseTextModelBase(Module[..., tuple[Tensor, ...]]):
+class MuseTextModelBase(Module[..., TailOutputs]):
     """The text forward Muse Glimmer and Muse Spark share.
 
     A subclass builds ``embed_tokens``, ``embed_norm``, ``layers``, ``norm``,
     ``lm_head``, ``rope_sliding`` and ``rope_full``, and sets ``mesh``,
-    ``dtype``, ``output_multiplier``, ``logit_softcapping``,
-    ``_layer_kv_key`` and ``return_logits``. It may override
+    ``dtype``, ``output_multiplier``, ``logit_softcapping`` and
+    ``_layer_kv_key``. It may override
     :meth:`_compute_logits` to change the logits.
     """
 
@@ -61,13 +66,19 @@ class MuseTextModelBase(Module[..., tuple[Tensor, ...]]):
     rope_full: RotaryEmbedding
     output_multiplier: float
     logit_softcapping: float
-    return_logits: ReturnLogits
     _layer_kv_key: list[str]
 
     def _compute_logits(self, h: Tensor) -> Tensor:
         outputs = self.lm_head(h).cast(DType.float32) * self.output_multiplier
         cap = self.logit_softcapping
         return F.tanh(outputs / cap) * cap
+
+    def _head_logits(self, h: Tensor) -> Tensor:
+        logits = self._compute_logits(h)
+        # The tail reads device 0's copy, so a vocab-sharded head gathers.
+        if logits.is_distributed:
+            logits = F.allgather(logits, tensor_axis=-1)
+        return logits
 
     def prepare_freq_cis(self, mesh: DeviceMesh) -> None:
         """Casts both towers' RoPE tables to the model dtype on ``mesh``."""
@@ -78,12 +89,12 @@ class MuseTextModelBase(Module[..., tuple[Tensor, ...]]):
         self,
         tokens: Tensor,
         kv_by_type: dict[str, PagedCacheValues],
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         image_embeddings: Tensor,
         image_token_indices: Tensor,
         **layer_kwargs: object,
-    ) -> tuple[Tensor, ...]:
+    ) -> TailOutputs:
         """Runs the text model over the graph inputs.
 
         ``layer_kwargs`` go to every decoder layer.
@@ -110,43 +121,13 @@ class MuseTextModelBase(Module[..., tuple[Tensor, ...]]):
                 **layer_kwargs,
             )
 
-        last_h = F.gather(h, input_row_offsets[1:] - 1, axis=0)
-        last_logits = self._compute_logits(self.norm(last_h))
-
-        logits: Tensor | None = None
-        offsets: Tensor | None = None
-        if self.return_logits == ReturnLogits.VARIABLE:
-            return_n_logits_range = F.range(
-                return_n_logits[0],
-                0,
-                -1,
-                out_dim="return_n_logits_range",
-                device=CPU(),
-                dtype=DType.int64,
-            )
-            offsets = (
-                input_row_offsets[1:].unsqueeze(-1) - return_n_logits_range
-            )
-            last_indices = offsets.reshape((-1,))
-            last_tokens = F.gather(h, last_indices, axis=0)
-            logits = self._compute_logits(self.norm(last_tokens))
-            offsets = F.range(
-                0,
-                last_indices.shape[0] + return_n_logits[0],
-                return_n_logits[0],
-                out_dim="logit_offsets",
-                device=CPU(),
-                dtype=DType.int64,
-            )
-        elif self.return_logits == ReturnLogits.ALL:
-            logits = self._compute_logits(self.norm(h))
-            offsets = input_row_offsets
-
-        ret_val: tuple[Tensor, ...] = (last_logits,)
-        if offsets is not None:
-            assert logits is not None
-            ret_val += (logits, offsets)
-        return ret_val
+        return unified_tail(
+            h,
+            logit_rows,
+            TapRecorder(()),
+            LogitsHead(norm=self.norm, project=self._head_logits),
+            input_row_offsets=input_row_offsets,
+        )
 
 
 class MuseGlimmerTextModel(MuseTextModelBase):
@@ -231,10 +212,9 @@ class MuseGlimmerTextModel(MuseTextModelBase):
             )
         self.layers = ModuleList(layers)
         self._layer_kv_key = list(text_config.layer_types)
-        self.return_logits = text_config.return_logits
 
 
-class MuseModelBase(Module[..., tuple[Tensor, ...]]):
+class MuseModelBase(Module[..., TailOutputs]):
     """Top-level wrapper: unflattens the two-leaf KV tree, delegates.
 
     A subclass sets ``language_model``, ``kv_params`` and ``mesh``.
@@ -247,13 +227,13 @@ class MuseModelBase(Module[..., tuple[Tensor, ...]]):
     def forward(
         self,
         tokens: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         image_embeddings: Tensor,
         image_token_indices: Tensor,
         *variadic_args: Tensor,
         **layer_kwargs: object,
-    ) -> tuple[Tensor, ...]:
+    ) -> TailOutputs:
         """Unflattens the hybrid KV leaves, then runs the text model.
 
         ``layer_kwargs`` go to every decoder layer.
@@ -273,7 +253,7 @@ class MuseModelBase(Module[..., tuple[Tensor, ...]]):
         return self.language_model(
             tokens,
             kv_by_type,
-            return_n_logits,
+            logit_rows,
             input_row_offsets,
             image_embeddings,
             image_token_indices,

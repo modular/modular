@@ -21,6 +21,7 @@
 
 #include "AsyncRT/Runtime/CPUDevice.h"
 #include "HAL/M_driver_context.h"
+#include "HAL/M_driver_host_register.h"
 #include "MLRT/Driver/DeviceContext/BinaryID.h"
 #include "MLRT/Driver/DeviceContext/DeviceAPINames.h"
 #include "MojoHALExports.h"
@@ -347,6 +348,19 @@ ErrorOr<std::string> Device::getPciBusId() const {
              static_cast<unsigned>(domain), static_cast<unsigned>(bus),
              static_cast<unsigned>(slot));
   return std::string(busId);
+}
+
+ErrorOr<std::optional<std::array<uint8_t, 16>>> Device::getUuid() const {
+  if (isVirtual())
+    return std::optional<std::array<uint8_t, 16>>();
+  bool hasUuid = false;
+  std::array<uint8_t, 16> uuid{};
+  if (const char *err =
+          MojoHAL_DeviceContext_uuid(&hasUuid, uuid.data(), mojoCtx_))
+    return takeError(err);
+  if (!hasUuid)
+    return std::optional<std::array<uint8_t, 16>>();
+  return std::optional<std::array<uint8_t, 16>>(uuid);
 }
 
 ErrorOr<Device::AllocationRange> Device::allocationRange(void *) const {
@@ -723,14 +737,18 @@ DeviceContext::wrapHostMemory(void *ptr, size_t byteSize,
     return Error("wrapHostMemory: pointer is null");
   if (byteSize == 0)
     return Error("wrapHostMemory: byteSize is zero");
-  if (flags != HostRegisterFlags::None)
-    return Error("wrapHostMemory: registration flags are not supported by HAL");
+  const auto bits = static_cast<uint32_t>(flags);
+  if (bits & ~static_cast<uint32_t>(HostRegisterFlags::IoMemory))
+    return Error("wrapHostMemory: unsupported host registration flags");
+  uint32_t halFlags = M_DRIVER_HOST_REGISTER_FLAG_NONE;
+  if (bits & static_cast<uint32_t>(HostRegisterFlags::IoMemory))
+    halFlags |= M_DRIVER_HOST_REGISTER_FLAG_IO_MEMORY;
   if (device_->isVirtual())
     return virtualDeviceError("host memory registration");
   MojoHALBufferBox *buf = nullptr;
   void *devPtr = nullptr;
   if (const char *err = MojoHAL_DeviceContext_wrapHostMemory(
-          &buf, &devPtr, mojoCtx_, ptr, byteSize))
+          &buf, &devPtr, mojoCtx_, ptr, byteSize, halFlags))
     return takeError(err);
   // Copies key their direction off `isHost`, so it stays true.
   auto *wrapped = new DeviceBuffer(buf, devPtr, byteSize, /*isHost=*/true,
@@ -1138,6 +1156,27 @@ ErrorOr<DeviceStreamRef> DeviceContext::stream() const {
   if (const char *err = MojoHAL_DeviceContext_stream(&stream, mojoCtx_))
     return takeError(err);
   return DeviceStreamRef::take(new DeviceStream(stream, device_.copy()));
+}
+
+ErrorOrSuccess DeviceContext::streamPriorityRange(int *leastPriority,
+                                                  int *greatestPriority) const {
+  if (device_->isVirtual()) {
+    if (leastPriority)
+      *leastPriority = 0;
+    if (greatestPriority)
+      *greatestPriority = 0;
+    return success();
+  }
+  int32_t least = 0;
+  int32_t greatest = 0;
+  if (const char *err = MojoHAL_DeviceContext_streamPriorityRange(
+          &least, &greatest, mojoCtx_))
+    return takeError(err);
+  if (leastPriority)
+    *leastPriority = static_cast<int>(least);
+  if (greatestPriority)
+    *greatestPriority = static_cast<int>(greatest);
+  return success();
 }
 
 ErrorOr<DeviceStreamRef> DeviceContext::createStream(int priority) {

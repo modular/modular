@@ -23,13 +23,14 @@ from __future__ import annotations
 
 from functools import cache, partial
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Literal, cast
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
 from dfly_contract_cases import (
     CONTRACT_CASES,
+    PER_ROW_CASES,
     assert_no_cross_device,
     peaked_acceptance,
 )
@@ -39,17 +40,17 @@ from dfly_fixtures import (
     correction_config,
     correction_weights,
 )
-from dfly_test_helpers import virtual_sm100_devices
+from dfly_test_helpers import RecordingSampler, virtual_sm100_devices
 from max import functional as F
 from max.driver import CPU, Accelerator, Buffer
 from max.dtype import DType
 from max.engine import InferenceSession
-from max.graph import DeviceRef, Graph, TensorType, ops
+from max.graph import DeviceRef, Graph, TensorType, TensorValue, ops
 from max.nn import Module
 from max.nn.common_layers.mesh_axis import DP
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import MLAKVCacheParams, MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.quant_config import QuantConfig
 from max.pipelines.architectures import register_all_models
 from max.pipelines.architectures.glm5_next import hybrid_layout
@@ -58,7 +59,13 @@ from max.pipelines.architectures.glm5_next.dfly import (
     Glm5NextDFlyDrafter,
     draft_config,
 )
-from max.pipelines.architectures.glm5_next.glm5_next import Glm5Next
+from max.pipelines.architectures.glm5_next.dfly_spec_adapters import (
+    Glm5NextDFlyProposer,
+)
+from max.pipelines.architectures.glm5_next.glm5_next import (
+    Glm5Next,
+    Glm5NextTextModel,
+)
 from max.pipelines.architectures.glm5_next.layers.decoder import (
     Glm5NextDecoderLayer,
 )
@@ -73,6 +80,9 @@ from max.pipelines.architectures.glm5_next.model_config import (
 from max.pipelines.architectures.glm5_next.quantization import (
     Glm5NextQuantScheme,
 )
+from max.pipelines.architectures.glm5_next.spec_adapters import (
+    Glm5NextDFlyTaps,
+)
 from max.pipelines.lib import KVCacheConfig, PipelineConfig
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _driver_call,
@@ -82,8 +92,10 @@ from max.pipelines.speculative import SpeculativeConfig
 from max.pipelines.speculative.block_driver import (
     Accepted,
     ArgmaxDraftSampler,
+    BlockBatch,
 )
 from max.pipelines.speculative.dfly import serial_block_head
+from max.pipelines.speculative.spec_adapters import merged_rows_marker
 from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.realization_context import GraphRealizationContext
 from max.tensor.sharding import (
@@ -115,11 +127,18 @@ HEAD_DIM = 128
 VOCAB = 512
 
 
-def _speculative(*, sampled: bool = False) -> SpeculativeConfig:
+def _speculative(
+    *,
+    sampled: bool = False,
+    per_row: bool = False,
+    draft_score_source: Literal["head", "head_free"] | None = None,
+) -> SpeculativeConfig:
     return SpeculativeConfig(
         speculative_method="dfly",
         num_speculative_tokens=NUM_DRAFTS,
         draft_proposal="sampled" if sampled else "argmax",
+        per_row_verify=per_row,
+        draft_score_source=draft_score_source,
     )
 
 
@@ -269,7 +288,11 @@ def _config(
 
 
 def _pipeline_config(
-    *, sampled: bool = False, data_parallel_degree: int = 1
+    *,
+    sampled: bool = False,
+    data_parallel_degree: int = 1,
+    per_row: bool = False,
+    draft_score_source: Literal["head", "head_free"] | None = None,
 ) -> PipelineConfig:
     """What the pairing reads of a served config that prefers ModuleV3."""
     text_config = SimpleNamespace(hidden_size=HIDDEN, vocab_size=VOCAB)
@@ -278,7 +301,11 @@ def _pipeline_config(
         SimpleNamespace(
             models=SimpleNamespace(main_architecture_name=TARGET_ARCH),
             draft_model=None,
-            speculative=_speculative(sampled=sampled),
+            speculative=_speculative(
+                sampled=sampled,
+                per_row=per_row,
+                draft_score_source=draft_score_source,
+            ),
             needs_bitmask_constraints=False,
             runtime=SimpleNamespace(
                 reasoning_parser=None, prefer_module_v3=True
@@ -301,6 +328,8 @@ def _staged_module(
     nvfp4: bool,
     ep: bool,
     data_parallel: bool,
+    per_row: bool = False,
+    draft_score_source: Literal["head", "head_free"] | None = None,
 ) -> _SpecDecodeModule:
     """The fused module the pairing compiles, on ``devices`` virtual GPUs.
 
@@ -328,7 +357,12 @@ def _staged_module(
         draft,
         partial(
             _driver_call,
-            _pipeline_config(sampled=sampled, data_parallel_degree=dp),
+            _pipeline_config(
+                sampled=sampled,
+                data_parallel_degree=dp,
+                per_row=per_row,
+                draft_score_source=draft_score_source,
+            ),
             MultiKVCacheParams.from_params({"target": kv_params}),
             device_refs,
             include_signal_buffers=True,
@@ -336,7 +370,9 @@ def _staged_module(
             target_config=config,
             draft=draft,
             draft_config=draft_cfg,
-            hidden_states=ReturnHiddenStates.ALL_NORMALIZED,
+            tap=TapSpec(
+                (-1,), final_norm=True, rows=LogitRows.ALL, per_device=True
+            ),
         ),
     )
 
@@ -591,6 +627,41 @@ def test_the_delayed_site_stages_the_shifted_step() -> None:
     assert "hyper_connection.gates" not in ir
 
 
+_LAYOUTS: dict[str, tuple[int, bool, bool]] = {
+    "tp2": (2, False, False),
+    "dp2": (2, False, True),
+    "ep2": (2, True, False),
+}
+"""The device count, EP flag and data-parallel flag each layout's case names."""
+
+
+@cache
+def _pairing_signature(
+    layout: str, *, per_row: bool
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The declared leaf paths of ``layout``'s pairing, in the arm asked for."""
+    devices, ep, data_parallel = _LAYOUTS[layout]
+    with virtual_sm100_devices(devices):
+        module = _staged_module(
+            devices,
+            sampled=False,
+            nvfp4=False,
+            ep=ep,
+            data_parallel=data_parallel,
+            per_row=per_row,
+        )
+        call = module.driver_call()
+        assert call.input_tree is not None, "GLM's signature is named"
+        staged = module.trace(
+            call.input_tree,
+            name=(
+                f"glm5_next_dfly_pairing_{layout}"
+                f"{'_per_row' if per_row else ''}"
+            ),
+        )
+    return staged.in_tree.leaf_paths, staged.out_tree.leaf_paths
+
+
 class _GlmDFlyFixture:
     """The GLM pairing's answers to the shared cases.
 
@@ -601,13 +672,15 @@ class _GlmDFlyFixture:
     """
 
     num_drafts = NUM_DRAFTS
+    merged_rows_marker = merged_rows_marker(TARGET_ARCH, "dfly")
+
+    def pairing_signature(
+        self, layout: str, *, per_row: bool
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        return _pairing_signature(layout, per_row=per_row)
 
     def layout_error(self, layout: str) -> str | None:
-        devices, ep, data_parallel = {
-            "tp2": (2, False, False),
-            "dp2": (2, False, True),
-            "ep2": (2, True, False),
-        }[layout]
+        devices, ep, data_parallel = _LAYOUTS[layout]
         ir = _stage(devices, ep=ep, data_parallel=data_parallel)
         if ep and "ep.dispatch" not in ir:
             return "the staged graph has no expert-parallel dispatch"
@@ -777,7 +850,137 @@ def _step_config() -> Glm5NextConfig:
     return correction_config(block_size=BLOCK)
 
 
-@pytest.mark.parametrize("name,case", CONTRACT_CASES)
+def test_the_head_scores_the_logits_it_draws_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Per-row: each drafted slot's score reads the very logits the sampler
+    read for that slot, so the pick and the score share one vocabulary pass.
+
+    The test drives the proposer's own head; a score built over another
+    slot's logits, or none at all, fails here.
+    """
+    batch = 2
+    scored: list[TensorValue] = []
+
+    def score(logits: TensorValue) -> TensorValue:
+        scored.append(logits)
+        return ops.constant(
+            np.zeros(batch, np.float32), DType.float32, DeviceRef.CPU()
+        )
+
+    monkeypatch.setattr(
+        "max.pipelines.architectures.glm5_next.dfly_spec_adapters.head_free_score",
+        score,
+    )
+    rng = np.random.default_rng(5)
+    with Graph(
+        "glm5_next_dfly_contract_scores",
+        input_types=[
+            TensorType(DType.float32, [batch * BLOCK, HID], DeviceRef.CPU()),
+            TensorType(DType.int64, [batch], DeviceRef.CPU()),
+            TensorType(DType.float32, [batch, 4, KV_LORA], DeviceRef.CPU()),
+            TensorType(DType.int32, [batch, 4], DeviceRef.CPU()),
+        ],
+    ) as graph:
+        ctx = GraphRealizationContext(graph)
+        with realization_context(ctx), ctx, default_device(CPU()):
+            ops.random.set_seed(0)
+            correction = Glm5NextDFlyCorrection(_step_config())
+            for name, drawn in correction_weights(rng, _step_config()).items():
+                getattr(correction, name).weight = Tensor(
+                    drawn, dtype=DType.float32
+                )
+            head_weight = ops.constant(
+                np.eye(VOCAB, HID).tolist(), DType.float32, DeviceRef.CPU()
+            )
+            mesh = DeviceMesh((CPU(),), (1,), ("tp",))
+
+            def lm_head(h: Tensor) -> Tensor:
+                return h @ Tensor.from_graph_value(
+                    ops.transpose(head_weight, 0, 1)
+                )
+
+            def embed_tokens(ids: Tensor) -> Tensor:
+                del ids
+                return Tensor.from_graph_value(
+                    ops.constant(
+                        np.ones((batch, HID), np.float32),
+                        DType.float32,
+                        DeviceRef.CPU(),
+                    )
+                )
+
+            target = SimpleNamespace(
+                mesh=mesh,
+                config=SimpleNamespace(hidden_size=HID, vocab_size=VOCAB),
+                lm_head=lm_head,
+                embed_tokens=embed_tokens,
+            )
+            draft = SimpleNamespace(
+                width=BLOCK,
+                mask_token_id=VOCAB - 1,
+                hidden_correction=correction,
+                index_topk=64,
+                page_size=4,
+            )
+            proposer = Glm5NextDFlyProposer(
+                cast("Glm5NextDFlyDrafter", draft),
+                cast("Glm5NextTextModel", target),
+            )
+            proposer.confidence_outputs = True
+            block_in, tokens_in, keys_in, rows_in = (
+                value.tensor for value in graph.inputs
+            )
+            state = proposer.materialize(
+                cast("BlockBatch", None),
+                Glm5NextDFlyTaps(hidden=[], selections=[]),
+                [],
+            )
+            state.context = Tensor.from_graph_value(keys_in)
+            state.rows = Tensor.from_graph_value(rows_in)
+            sampler = RecordingSampler(batch)
+            headed = proposer.head(
+                cast("BlockBatch", None),
+                Tensor.from_graph_value(block_in),
+                Accepted(
+                    num_accepted=tokens_in,
+                    next_tokens=tokens_in,
+                    commit_lengths=tokens_in,
+                    is_prefill=tokens_in,
+                ),
+                sampler,
+                state=state,
+            )
+            assert isinstance(headed, tuple)
+            drafts, scores = headed
+            graph.output()
+    assert len(scored) == len(sampler.read) == NUM_DRAFTS
+    assert all(
+        scored_value is read_value
+        for scored_value, read_value in zip(scored, sampler.read, strict=True)
+    )
+    assert [int(dim) for dim in drafts.shape] == [batch, NUM_DRAFTS]
+    assert scores.dtype == DType.float32
+    assert [int(dim) for dim in scores.shape] == [batch, NUM_DRAFTS]
+
+
+@pytest.mark.parametrize("name,case", CONTRACT_CASES + PER_ROW_CASES)
 def test_the_shared_dfly_contract(name: str, case: Any) -> None:
-    """Each shared case passes on the GLM pairing."""
+    """Each shared case passes on the GLM pairing, per-row included."""
     case(_GlmDFlyFixture())
+
+
+def test_the_factory_refuses_the_head_score_source() -> None:
+    """A checkpoint head score source raises instead of scoring head-free."""
+    with virtual_sm100_devices(2):
+        module = _staged_module(
+            2,
+            sampled=False,
+            nvfp4=False,
+            ep=False,
+            data_parallel=False,
+            per_row=True,
+            draft_score_source="head",
+        )
+        with pytest.raises(ValueError, match="draft-score-source head"):
+            module.driver_call()

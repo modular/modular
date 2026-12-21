@@ -14,9 +14,6 @@
 # RUN: %parse-mojo-isolated %s -mlir-print-debuginfo | FileCheck %s
 # RUN: %parse-mojo-isolated %s -mlir-print-debuginfo | kgen-opt -lower-semantic-cf -check-lifetimes -verify-diagnostics
 
-from std.builtin._coroutine import Coroutine, AnyCoroutine
-
-
 struct EmptyExplicit(
     Deinitable where False else "Must use consume!",
     Movable where False,
@@ -90,18 +87,6 @@ def test_any_type_error[T: AnyType](var x: T):
 #     receiveLinearCopyable(x)
 
 
-# CHECK-LABEL: lit.fn @"callsWith
-def callsWith():
-    # expected-error @below {{type 'Coroutine' does not conform to 'Deinitable' and must be explicitly destroy}}
-    _ = testAsyncVoid()
-    # CHECK-NOT: lit.call {{.*}}__deinit__
-
-
-# CHECK-LABEL: lit.fn @"testAsyncVoid
-__async def testAsyncVoid():
-    pass
-
-
 # CHECK-LABEL: lit.struct.decl @ExplicitWithDeinit
 
 
@@ -128,11 +113,6 @@ def testExplicitWithDeinit():
 
     var b = ExplicitWithDeinit()
     b.method()  # expected-error {{'b' abandoned without being explicitly destroyed: must use __deinit__() explicitly}}
-
-
-# This comes from stubs library.
-# CHECK-LABEL: lit.struct.decl @Coroutine
-# CHECK-NOT: destructor :!lit.generator
 
 
 # ===----------------------------------------------------------------------=== #

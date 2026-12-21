@@ -23,7 +23,11 @@ from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph.weights import WeightData
 from max.nn.ep_config import EPConfig
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import (
+    ReturnHiddenStates,
+    ReturnLogits,
+    legacy_modes,
+)
 from max.pipelines.lib import GraphRole, GraphSpec, PipelineConfig
 from max.pipelines.weights.quant import parse_quant_config
 from transformers import AutoConfig
@@ -61,13 +65,16 @@ class DeepseekV3_2Model(DeepseekV3Model):
         self, state_dict: dict[str, WeightData]
     ) -> DeepseekV3_2Config:
         """Create model configuration from huggingface config."""
+        return_logits, return_hidden_states = legacy_modes(
+            self.logit_row_kind, self.taps
+        )
         return self.finalized_config(
             self.pipeline_config,
             state_dict,
             max_seq_len=self.max_seq_len,
             max_batch_total_tokens=self.planned_max_batch_total_tokens,
-            return_logits=self.return_logits,
-            return_hidden_states=self.return_hidden_states,
+            return_logits=return_logits,
+            return_hidden_states=return_hidden_states,
             model_config=self.arch_config,
         )
 

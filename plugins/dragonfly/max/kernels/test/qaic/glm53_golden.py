@@ -184,16 +184,17 @@ def kda_recurrence_case(
     num_rows: int,
     seed: int,
     zero_state: bool = False,
+    heads: int = 8,
 ) -> dict[str, np.ndarray]:
     """Inputs and goldens for `attention.glm53.kda.recurrence` and `.chunk`.
 
-    One SoC at TP8: 8 heads of 128. q, k and v are post-`silu`, as the conv
+    One SoC: `heads` of 128, 8 at TP8. q, k and v are post-`silu`, as the conv
     hands them over; `A_log` and `dt_bias` span the checkpoint's ranges over
     the 34 KDA layers ([-0.066, 2.822] and [-9.09, 0.74]). `zero_state`
     zeroes the pool after it is drawn, so the other inputs do not change.
     """
     rng = np.random.default_rng(seed)
-    heads, dim = 8, 128
+    dim = 128
     total = int(sum(lengths))
 
     def act(*shape: int) -> np.ndarray:

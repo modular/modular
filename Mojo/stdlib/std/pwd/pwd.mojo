@@ -68,11 +68,11 @@ struct Passwd(Copyable, Writable):
 
 
 def _string_or_empty(
-    var field: Optional[CStringSpan[ImmUntrackedOrigin]],
+    var field: Optional[CStringSpan[ImmUnsafeUntrackedOrigin]],
 ) -> String:
     # `Passwd` has no way to spell a null field, so it reads as empty.
     return field^.map(
-        lambda (var s: CStringSpan[ImmUntrackedOrigin]) -> String: String(
+        lambda (var s: CStringSpan[ImmUnsafeUntrackedOrigin]) -> String: String(
             StringSpan(unsafe_from_utf8=s)
         )
     ).or_else(String())

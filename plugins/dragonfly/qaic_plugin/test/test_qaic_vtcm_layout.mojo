@@ -130,7 +130,7 @@ def vtcm_vec_add(
 
 def dma_buf_to_vtcm(
     buf: Pointer[Float32, MutUnsafeAnyOrigin],
-    vtcm: Pointer[Float32, MutUntrackedOrigin, address_space=.shared],
+    vtcm: Pointer[Float32, MutUnsafeUntrackedOrigin, address_space=.shared],
 ):
     """Thread 0 DMAs buf from DDR into vtcm; caller must barrier before reading vtcm.
     """

@@ -26,14 +26,16 @@ def kernel[
 
 def test_kernel_load_32B_width[target: CompilationTarget]() raises:
     var asm = _compile_code[
-        kernel[ImmUntrackedOrigin, MutUntrackedOrigin], target=target
+        kernel[ImmUnsafeUntrackedOrigin, MutUnsafeUntrackedOrigin],
+        target=target,
     ]().asm
     assert_true(("v4.b64" in asm) or ("v8.b32" in asm))
 
 
 def test_kernel_load_16B_width[target: CompilationTarget]() raises:
     var asm = _compile_code[
-        kernel[ImmUntrackedOrigin, MutUntrackedOrigin], target=target
+        kernel[ImmUnsafeUntrackedOrigin, MutUnsafeUntrackedOrigin],
+        target=target,
     ]().asm
     assert_true(("v2.b64" in asm) or ("v4.b32" in asm))
 

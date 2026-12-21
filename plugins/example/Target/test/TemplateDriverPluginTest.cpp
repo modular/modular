@@ -71,6 +71,7 @@ TEST_F(TemplateDriverPluginTest, OptionalGroups) {
   EXPECT_FALSE(trace_capture_group.present());
   EXPECT_TRUE(current_context_group.present());
   EXPECT_TRUE(host_func_group.present());
+  EXPECT_FALSE(queue_priority_group.present());
 }
 
 //===----------------------------------------------------------------------===//

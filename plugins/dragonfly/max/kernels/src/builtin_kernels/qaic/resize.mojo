@@ -265,8 +265,8 @@ def resize_nearest_rows[
 def resize_nearest_kernel[
     dtype: DType, rank: Int
 ](
-    output: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    input: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
+    output: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    input: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
     out_shape: DynamicCoord[.int, rank],
     in_shape: DynamicCoord[.int, rank],
     num_cores: Int,
@@ -345,10 +345,12 @@ struct ResizeNearest:
         var compiled = ctx.compile_function[kernel]()
         ctx.enqueue_function(
             compiled,
-            out_tile.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+            out_tile.unsafe_ptr().unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ](),
             in_tile.unsafe_ptr()
             .unsafe_mut_cast[False]()
-            .unsafe_origin_cast[ImmUntrackedOrigin](),
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             out_shape,
             in_shape,
             num_cores,

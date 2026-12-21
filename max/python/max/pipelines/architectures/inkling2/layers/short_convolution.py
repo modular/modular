@@ -32,6 +32,12 @@ class SiteState:
     ring: Tensor
     rows: Tensor
     layer_row: Tensor
+    checkpoint_tokens: Tensor | None = None
+    """The step's ``[batch, C]`` in-forward checkpoint offsets, when the cache
+    declares them."""
+    checkpoint_rows: Tensor | None = None
+    """The leaf's ``[num_layers, batch, C]`` slots of ``ring`` that take them,
+    read at ``layer_row`` as ``rows`` is."""
 
 
 @tree.dataclass(frozen=True)
@@ -56,7 +62,8 @@ def ring_conv(
     """Returns ``x + conv(x)`` with pre-chunk taps read from the ring.
 
     ``taps`` is ``[channels, kernel_size]``, the last tap on the current token.
-    With ``commit`` the chunk's last inputs are written to the ring.
+    With ``commit`` the chunk's last inputs are written to the ring, and the
+    site's in-forward checkpoints, if it has any, are written too.
     """
     return _short_conv_ring(
         x,
@@ -67,6 +74,8 @@ def ring_conv(
         site.rows,
         site.layer_row,
         commit=commit,
+        checkpoint_tokens=site.checkpoint_tokens if commit else None,
+        checkpoint_rows=site.checkpoint_rows if commit else None,
     )
 
 
@@ -94,6 +103,8 @@ def _convolve(
         site.layer_row,
         commit=True,
         out_divisor=(conv.kernel_size + 1) ** 0.5,
+        checkpoint_tokens=site.checkpoint_tokens,
+        checkpoint_rows=site.checkpoint_rows,
     )
 
 
@@ -135,7 +146,9 @@ def _lag(
     """Returns the input ``lag`` tokens back, history from the ring.
 
     The ring op returns ``x[t - lag] + x[t]`` for a one-hot tap, so the
-    current token comes off. The last lag commits the chunk.
+    current token comes off. The last lag commits the chunk and writes the
+    site's in-forward checkpoints: the earlier lags leave the ring as it was,
+    so the checkpoints read the same entries from any of them.
     """
     taps = np.zeros([int(x.shape[-1]), kernel_size], np.float32)
     taps[:, kernel_size - 1 - lag] = 1.0

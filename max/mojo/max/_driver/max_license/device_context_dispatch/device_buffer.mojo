@@ -24,6 +24,9 @@ from std.sys import is_gpu, size_of
 from std.utils import Variant
 
 from max._driver.max_license.hal import Buffer
+from max._driver.max_license.hal.extensions.host_register import (
+    HostRegistration,
+)
 from max._driver.max_license.hal.extensions.tensor_map import (
     RawPluginTensorMap,
 )
@@ -50,6 +53,7 @@ from max._driver.max_license.device_context_dispatch.device_context import (
 from max._driver.max_license.device_context_dispatch.host_buffer import (
     HostBuffer,
     _HostBufferInner,
+    _write_elements,
 )
 
 
@@ -79,16 +83,41 @@ def _sub_buffer_byte_range(
 
 
 @fieldwise_init
+struct _HostRegisterHold(Movable):
+    """Keeps a host registration while any view of the range lives. The last
+    drop waits for the owning context's queued work, which a value dropped
+    right after its last enqueue may still have in flight, then unregisters.
+    A failed wait only prints a warning, consumes the context's pending
+    error, and still unregisters.
+    """
+
+    var _registration: HostRegistration
+    var _ctx: DeviceContext.Unknown
+
+    def __deinit__(deinit self):
+        try:
+            self._ctx.synchronize()
+        except e:
+            print("warning: failed to synchronize before unregistering:", e)
+        _ = self._registration^
+
+
+@fieldwise_init
 struct _HALBufferInner(Movable):
     """Owning wrapper around a non-owning HAL Buffers.
 
     Owns the `Buffer`, and frees it through the `Context` the `Buffer` holds.
     """
 
-    comptime Parent = Variant[ArcPointer[Self], ArcPointer[_HostBufferInner]]
-    """The allocation a sub-buffer view keeps alive: a `DeviceBuffer`'s, or a
-    `HostBuffer`'s pinned allocation, which the HAL C exports view as a
-    `DeviceBuffer` for the C++ `DeviceContext`."""
+    comptime Parent = Variant[
+        ArcPointer[Self],
+        ArcPointer[_HostBufferInner],
+        ArcPointer[_HostRegisterHold],
+    ]
+    """What a buffer keeps alive: for a sub-buffer view, a `DeviceBuffer`'s
+    allocation or a `HostBuffer`'s pinned allocation, which the HAL C exports
+    view as a `DeviceBuffer` for the C++ `DeviceContext`; for a wrapped host
+    range, its registration."""
 
     var _buffer: Buffer.Unknown
     var _device_addr: UInt64
@@ -110,7 +139,7 @@ struct _HALBufferInner(Movable):
 struct _HALDeviceBuffer[dtype: DType](ImplicitlyCopyable, Movable):
     """The state of a `DeviceBuffer` on the HAL backend."""
 
-    comptime _DevicePtr = Pointer[Scalar[Self.dtype], MutUntrackedOrigin]
+    comptime _DevicePtr = Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
 
     # `_device_ptr` must be the first member in the struct. Kernel dispatch code
     # `rebind`s a `DeviceBuffer` directly to its `device_type` (an `Pointer`),
@@ -159,7 +188,7 @@ struct DeviceBuffer[dtype: DType](
     # Aliases
     # ===-------------------------------------------------------------------===#
 
-    comptime _DevicePtr = Pointer[Scalar[Self.dtype], MutUntrackedOrigin]
+    comptime _DevicePtr = Pointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]
 
     # ===-------------------------------------------------------------------===#
     # Life cycle methods
@@ -946,15 +975,31 @@ struct DeviceBuffer[dtype: DType](
     def write_to(self, mut writer: Some[Writer]):
         """Writes a string representation of this buffer to the provided writer.
 
-        Only the legacy backend prints buffer contents.
+        A large buffer is written in a compact form: its first and last
+        three elements around an ellipsis.
 
         Args:
             writer: The writer to output the formatted string to.
         """
-        comptime assert (
-            use_legacy_backend()
-        ), "write_to is only available on the legacy DeviceContext"
-        self._impl.write_to(writer)
+        comptime guard not use_legacy_backend() else:
+            self._impl.write_to(writer)
+            return
+
+        comptime assert not is_gpu(), "DeviceBuffer is not supported on GPUs"
+        try:
+            # Printing only reads, so copy one way. `map_to_host` would also
+            # copy the snapshot back over the device memory.
+            var ctx = self.context_unknown()
+            var host_buffer = ctx.enqueue_create_host_buffer[Self.dtype](
+                len(self)
+            )
+            self.enqueue_copy_to(host_buffer)
+            ctx.synchronize()
+            writer.write("DeviceBuffer(")
+            _write_elements(host_buffer, writer)
+            writer.write(")")
+        except e:
+            abort(t"failed to write DeviceBuffer:{e}")
 
 
 struct _HostMappedBuffer[dtype: DType]:

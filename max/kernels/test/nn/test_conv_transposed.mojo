@@ -257,7 +257,7 @@ def test_conv_transposed[
     comptime conv_attr = ConvInfoStatic[rank]()
     # FIXME: The epilogue captures output while the convolution also takes it
     # mutably; each row is read only after convolution writes it.
-    var output_untracked = output.unsafe_origin_cast[MutUntrackedOrigin]()
+    var output_untracked = output.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
     # Test epilogue
     @inline(.always)

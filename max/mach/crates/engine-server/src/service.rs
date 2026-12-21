@@ -29,9 +29,10 @@ use std::{
 use engine_core::{
     AdmittedPrompt, AsyncTokenStream, CapacitySnapshot, ConditionError, ConditionKind,
     ConditionRole, DiffusionCondition, DiffusionRequestBounds, DiffusionRequestError, EngineError,
-    EngineHandle, GrammarSpec, ImagePresentation, LabelScoring, LabelScoringError, MediaInput,
-    MediaModality, PrefillRefusal, PrefillRefusalReason, PreparedMedia, RequestId,
-    SamplerOverrides, StreamError, Submission, SubmitKind, TextSubmit, admit_keyframes,
+    EngineHandle, GrammarSpec, ImagePresentation, LabelScoring, LabelScoringError,
+    MAX_SCORE_LABELS, MediaInput, MediaModality, PrefillRefusal, PrefillRefusalReason,
+    PreparedMedia, RequestId, SamplerOverrides, StreamError, Submission, SubmitKind, TextSubmit,
+    admit_keyframes,
     disagg::{
         DecodeOccupancy, DisaggCapabilities, Disaggregation, ImportRefusal, KvExport, KvImport,
         KvTransferError,
@@ -87,11 +88,6 @@ use crate::{
 /// network conditions, but bounded so that a slow client cannot force
 /// unbounded memory allocation.
 const CHANNEL_CAPACITY: usize = 128;
-
-/// Most candidate tokens one `score_labels` request may carry. A decision model
-/// asks about a handful of labels, so this bounds the terminal message and the
-/// host gather per row, not a real use.
-const MAX_SCORE_LABELS: usize = 64;
 
 /// Map an engine-side error to the corresponding gRPC status code so
 /// clients can distinguish "retry later" from "stop trying".
@@ -442,11 +438,9 @@ fn export_error_to_status(err: &KvTransferError) -> Status {
     }
 }
 
-/// A scoring failure as a status: an unscorable candidate is the client's to
-/// fix, an unusable logits row is the engine's.
+/// A scoring failure as a status: an unusable logits row is the engine's.
 fn label_scoring_error_to_status(err: &LabelScoringError) -> Status {
     match err {
-        LabelScoringError::CandidateOutOfVocab(_) => Status::invalid_argument(err.to_string()),
         LabelScoringError::UnusableLogits => Status::internal(err.to_string()),
     }
 }
@@ -1594,9 +1588,9 @@ impl InferenceEngine for InferenceServiceImpl {
 
             let mut max_new_tokens = max_new_tokens;
             let mut min_new_tokens = req.min_new_tokens.map(|n| n as usize);
-            // A scoring request is answered by one greedy prefill step on the
-            // terminal message, so it carries no grammar, media or hand-off, and
-            // each candidate must be a real token id. The engine pins greedy.
+            // A scoring request is answered on the terminal message by the step
+            // that ends its prompt, so it carries no grammar, media or hand-off,
+            // and each candidate must be an id inside the logits.
             let scoring = match req.score_labels.take() {
                 None => None,
                 Some(labels) => {
@@ -1932,11 +1926,10 @@ impl InferenceEngine for InferenceServiceImpl {
                     };
                     if let Some(token) = popped {
                         // An export's token is computed and discarded: the decode
-                        // leg samples the first token the client sees. A scoring
-                        // request's is too: its answer is the scores. Either
+                        // leg samples the first token the client sees. Its
                         // terminal message waits for the engine to finish and
                         // publish.
-                        if export.is_some() || scoring.is_some() {
+                        if export.is_some() {
                             continue;
                         }
                         generated_count += 1;

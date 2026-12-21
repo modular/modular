@@ -29,7 +29,9 @@ from max.pipelines.lib.config.model_config import _select_quantization_encoding
 from max.pipelines.lib.data_parallel import check_data_parallel_experts
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
+    LogitRowsConfig,
     ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from max.pipelines.lib.registration_runtime import (
@@ -50,10 +52,13 @@ from ..deepseekV3_common.model_config import mla_kv_cache_quant_config
 
 
 @dataclass(kw_only=True)
-class DeepseekV3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
+class DeepseekV3Config(
+    LogitRowsConfig, ArchConfigWithKVCache, ExpertParallelDeploymentConfig
+):
     """Configuration for DeepseekV3 models (single-GPU, ModuleV3)."""
 
     takes_batch_context_lengths: ClassVar[bool] = True
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "bfloat16"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {
@@ -313,13 +318,11 @@ class DeepseekV3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
     ) -> Self:
         """Returns the config completed with the checkpoint's quantization.
 
-        The decoder returns only the last token's logits, whatever
-        ``outputs`` asks for.
+        It records the rows the decoder projects.
 
         Raises:
             KeyError: If a ``noaux_tc`` router has no correction bias.
         """
-        del outputs
         quant_config = None
         if self.dtype in (
             DType.float8_e4m3fn,
@@ -346,6 +349,7 @@ class DeepseekV3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             self,
             quant_config=quant_config,
             correction_bias_dtype=correction_bias_dtype,
+            logit_row_kind=outputs.logit_row_kind,
         )
 
     def expert_parallel_config(self, runtime: ModuleRuntime) -> EPConfig:

@@ -510,7 +510,7 @@ class Glm5NextDFlyDrafter(Module[..., Tensor]):
     def forward(
         self,
         embeds: Tensor,
-        target_selection: Tensor,
+        target_selections: list[Tensor],
         kv_collection: PagedCacheValues,
         freqs_cis: Tensor,
         input_row_offsets: Tensor,
@@ -519,9 +519,11 @@ class Glm5NextDFlyDrafter(Module[..., Tensor]):
 
         Args:
             embeds: ``[batch * W, hidden]`` block embeddings, slot 0 fused.
-            target_selection: ``[layers, batch, selection_width]`` int32
-                logical positions, one captured selection per drafter
-                layer, as the tap records them.
+            target_selections: One ``[batch, selection_width]`` int32
+                tensor of logical positions per drafter layer, as the tap
+                records them. They stay separate tensors: a slice of a
+                stacked ``[layers, ...]`` tensor can start off the 32-byte
+                alignment the row math's vector loads assume.
             kv_collection: The target's MLA cache.
             freqs_cis: The target's zero rope table.
             input_row_offsets: ``[batch + 1]`` row offsets, W apart.
@@ -537,7 +539,7 @@ class Glm5NextDFlyDrafter(Module[..., Tensor]):
                 out_specs=[embeds.mapping, embeds.mapping],
             )(embeds)
         else:
-            batch = target_selection.shape[1]
+            batch = target_selections[0].shape[0]
             rows_count = batch * self.width
             streams = (
                 embeds.reshape([batch, self.width, hidden_size])
@@ -551,11 +553,11 @@ class Glm5NextDFlyDrafter(Module[..., Tensor]):
         for i, layer in enumerate(self.layers):
             if data_parallel:
                 rows = on_replicas(
-                    self._block_rows, kv_collection, target_selection[i]
+                    self._block_rows, kv_collection, target_selections[i]
                 )
             else:
                 rows = self._block_rows(
-                    kv_collection, target_selection[i], batch
+                    kv_collection, target_selections[i], batch
                 )
             streams, pending, pre_mix = layer.forward_delayed(
                 streams,

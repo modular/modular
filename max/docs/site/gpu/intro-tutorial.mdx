@@ -32,8 +32,8 @@ list of compatible GPUs and software requirements.
 
 :::tip
 
-**Tip:** To use AI coding assistants with Mojo, see our guide for
-[using Mojo AI skills](https://mojolang.org/docs/tools/skills/).
+**Tip:** To use AI coding assistants with Mojo, see
+[Set up agents](https://mojolang.org/docs/tools/skills/) in the Mojo docs.
 
 :::
 
@@ -693,9 +693,15 @@ comptime num_blocks = ceildiv(vector_size, block_size)
 
 
 def vector_addition(
-    lhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
-    rhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
-    out_tensor: MutTileTensor[float_dtype, type_of(layout), MutUntrackedOrigin],
+    lhs_tensor: ImmTileTensor[
+        float_dtype, type_of(layout), ImmUnsafeUntrackedOrigin
+    ],
+    rhs_tensor: ImmTileTensor[
+        float_dtype, type_of(layout), ImmUnsafeUntrackedOrigin
+    ],
+    out_tensor: MutTileTensor[
+        float_dtype, type_of(layout), MutUnsafeUntrackedOrigin
+    ],
 ):
     """Calculates the element-wise sum of two vectors on the GPU."""
 
@@ -710,13 +716,13 @@ def vector_addition(
 Our `vector_addition()` kernel function accepts the two input tensors and the
 output tensor as arguments. The inputs are `ImmTileTensor` values, because the
 kernel only reads them, and the output is a `MutTileTensor`. Each argument also
-names its origin, `ImmUntrackedOrigin` or `MutUntrackedOrigin`, because
-`enqueue_function()` can't infer the origin of a kernel argument. We also need
-to know the size of the vector (which we've defined with the `comptime` value
-`vector_size`) because it might not be a multiple of the block size. In fact, in
-this example, the size of the vector is 1,000, which is not a multiple of our
-block size of 256. So as we assign our threads to read elements from the tensor,
-we need to make sure we don't overrun the bounds of the tensor.
+names its origin, `ImmUnsafeUntrackedOrigin` or `MutUnsafeUntrackedOrigin`,
+because `enqueue_function()` can't infer the origin of a kernel argument. We
+also need to know the size of the vector (which we've defined with the
+`comptime` value `vector_size`) because it might not be a multiple of the block
+size. In fact, in this example, the size of the vector is 1,000, which is not a
+multiple of our block size of 256. So as we assign our threads to read elements
+from the tensor, we need to make sure we don't overrun the bounds of the tensor.
 
 The body of the kernel function starts by calculating the linear index of the
 tensor element that a particular thread is responsible for. The `block_dim`
@@ -805,9 +811,15 @@ comptime num_blocks = ceildiv(vector_size, block_size)
 
 
 def vector_addition(
-    lhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
-    rhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
-    out_tensor: MutTileTensor[float_dtype, type_of(layout), MutUntrackedOrigin],
+    lhs_tensor: ImmTileTensor[
+        float_dtype, type_of(layout), ImmUnsafeUntrackedOrigin
+    ],
+    rhs_tensor: ImmTileTensor[
+        float_dtype, type_of(layout), ImmUnsafeUntrackedOrigin
+    ],
+    out_tensor: MutTileTensor[
+        float_dtype, type_of(layout), MutUnsafeUntrackedOrigin
+    ],
 ):
     """Calculates the element-wise sum of two vectors on the GPU."""
 

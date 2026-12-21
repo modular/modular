@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from unittest.mock import NonCallableMock
 
 from max.dtype import DType
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures.lfm3 import Lfm3, Lfm3Config, lfm3_arch
 from max.pipelines.architectures.lfm3.weight_adapters import lfm3_weight_rules
 from max.pipelines.lib import GraphRole
@@ -64,9 +64,9 @@ def test_finalize_returns_a_finalized_copy() -> None:
     finalized = config.finalize(
         SimpleNamespace(),
         {},
-        ModelOutputConfig(return_logits=ReturnLogits.ALL),
+        ModelOutputConfig(logit_row_kind=LogitRows.ALL),
     )
 
     assert finalized is not config
-    assert finalized.return_logits == ReturnLogits.ALL
-    assert config.return_logits == ReturnLogits.LAST_TOKEN
+    assert finalized.logit_row_kind is LogitRows.ALL
+    assert config.logit_row_kind is LogitRows.LAST

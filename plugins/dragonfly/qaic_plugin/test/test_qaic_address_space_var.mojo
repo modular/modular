@@ -31,7 +31,7 @@ comptime NUM_THREADS: Int = 4
 comptime THREAD_MASK: Int = (1 << NUM_THREADS) - 1
 
 
-def shared_var_broadcast(output: Pointer[Int32, MutUntrackedOrigin]):
+def shared_var_broadcast(output: Pointer[Int32, MutUnsafeUntrackedOrigin]):
     """Thread 0 writes the shared variable; every thread reads it back."""
     @__address_space(.shared)
     var value = Array[Int32, 1](uninitialized=True)

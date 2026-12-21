@@ -42,10 +42,13 @@ time per op and wait, `cf` ranks the ops by the span their removal would save,
 The target (`..._fp16` or `..._mxfp6`) picks the expert format. Environment:
 `FFN_TRACE_TOKENS` (comma list of token counts, default 128; one plan and one
 trace each) and `FFN_TRACE_LAUNCHES` (launches per count, default 6; the last
-is traced, the earlier ones warm the kernel).
+is traced, the earlier ones warm the kernel). `-D FFN_TRACE_HIDDEN` and
+`-D FFN_TRACE_MOE_DIM` change the shape; the `_pad_only` target builds the
+Qwen3.8 TP8 shape, whose last gate|up pass is pad-only.
 """
 
 from std.math import ceildiv
+from std.sys.defines import get_defined_int
 from std.os import getenv
 from std.time import perf_counter_ns
 from max.gpu.host import DeviceBuffer, Dim
@@ -80,9 +83,9 @@ from pre_pack_crouton_test_utils import (
     pre_pack_crouton_b_transposed_npu_kernel,
 )
 
-comptime HIDDEN: Int = 2816
-comptime MOE_DIM: Int = 176
-comptime LEG: Int = 192
+comptime HIDDEN: Int = get_defined_int["FFN_TRACE_HIDDEN", 2816]()
+comptime MOE_DIM: Int = get_defined_int["FFN_TRACE_MOE_DIM", 176]()
+comptime LEG: Int = ceildiv(MOE_DIM, 32) * 32
 comptime NUM_EXPERTS: Int = 128
 comptime TOP_K: Int = 8
 comptime NUM_CORES: Int = DRAGONFLY_NUM_CORES

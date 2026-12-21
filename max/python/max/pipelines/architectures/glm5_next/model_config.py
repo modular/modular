@@ -33,6 +33,7 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
     spec_decode_cache_slack,
 )
+from max.nn.outputs import TapSpec
 from max.nn.quant_config import QuantConfig
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import (
@@ -45,7 +46,9 @@ from max.pipelines.lib.config.model_config import _select_quantization_encoding
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithVisionCache,
+    LogitRowsConfig,
     ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.pipeline_parallel import PartitionSpec, stage_layers
 from max.pipelines.lib.registration_runtime import (
@@ -193,6 +196,7 @@ class Glm5NextDFlyConfig:
 
 @dataclass(kw_only=True)
 class Glm5NextConfig(
+    LogitRowsConfig,
     ArchConfigWithKVCache,
     ExpertParallelDeploymentConfig,
     ArchConfigWithVisionCache,
@@ -206,6 +210,7 @@ class Glm5NextConfig(
     }
 
     takes_batch_context_lengths: ClassVar[bool] = True
+    tap_layers: ClassVar[TapLayers] = TapLayers.FINAL
 
     # The decoder's weights carry their own `language_model.` prefix, so it
     # takes the whole checkpoint and binds only its own names.
@@ -222,6 +227,8 @@ class Glm5NextConfig(
 
     mesh: DeviceMesh | None = None
     """Device mesh for sharding across multiple devices."""
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the decoder returns, one output each."""
 
     ep_config: EPConfig | None = None
     """Expert-parallel configuration, or ``None`` for replicated/TP experts.
@@ -376,8 +383,8 @@ class Glm5NextConfig(
     ) -> Self:
         """Resolves checkpoint precision.
 
-        The decoder returns only the last token's logits, whatever
-        ``outputs`` asks for; the fused MTP graph sets its own outputs.
+        The decoder returns the last token's logits and whatever taps
+        ``outputs`` declares; the fused MTP graph sets its own outputs.
 
         Raises:
             ValueError: If the checkpoint's ``modules_to_not_convert``
@@ -385,7 +392,8 @@ class Glm5NextConfig(
             ValueError: If the checkpoint mixes dtypes within the
                 ``*.hc_fn`` or the ``*_conv1d`` weights.
         """
-        del outputs
+        self.taps = outputs.taps
+        self.logit_row_kind = outputs.logit_row_kind
         check_raw_projections(state_dict)
         self.quant_config = self.resolve_quant_scheme(state_dict)
         for name, weight in state_dict.items():

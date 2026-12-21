@@ -54,6 +54,8 @@ the rest:
 
 - `current_context`: setting and reading the calling thread's current context.
 - `host_func`: `M_driver_queue_launch_host_func()`.
+- `queue_priority`: `M_driver_context_queue_priority_range()` and
+  `M_driver_queue_create_with_priority()`.
 - `memory_async`: allocation and free ordered on a queue.
 - `completion_flag`, `completion_flag_reset` and `completion_flag_address`:
   host and queue signals, load, wait, reset and the flag's device address,
@@ -62,6 +64,8 @@ the rest:
   condition outside the mask `M_driver_flag_conditions()` reports.
 - `peer_access`: peer queries, enabling peer access, and the per-pair
   properties against `M_driver_device_can_access_peer()`.
+- `host_register`: registering a host range, overlap, copies through it,
+  flags the plugin does not report and argument checks.
 - `trace_capture`: argument checks and a start and stop round trip.
 - `allocation_range`: the bytes from an offset to the end of its allocation,
   and, with `vmm`, to the end of the mapping that holds the offset.

@@ -63,7 +63,10 @@ impl TokenMask {
     /// state: sampling from it would pick a token the grammar forbids.
     #[must_use]
     pub fn any_allowed(&self) -> bool {
-        self.words.iter().any(|word| *word != 0)
+        let n = self.vocab_size.as_usize();
+        let (full, rem) = (n / 32, n % 32);
+        self.words[..full].iter().any(|w| *w != 0)
+            || (rem != 0 && self.words[full] & ((1u32 << rem) - 1) != 0)
     }
 
     #[must_use]
@@ -107,5 +110,36 @@ mod tests {
         assert_eq!(logits[0], 1.0);
         assert_eq!(logits[33], 1.0);
         assert_eq!(logits[1], f32::NEG_INFINITY);
+    }
+
+    #[test]
+    fn any_allowed_ignores_bits_past_vocab_size() {
+        // 33 tokens: word 1 bit 0 is token 32, bit 1 is past the vocabulary.
+        let mut mask = TokenMask::new_disallow_all(VocabSize(33));
+        mask.words_mut()[1] = 1 << 1;
+        assert!(!mask.any_allowed());
+        assert!((0..33).all(|token| !mask.is_allowed(TokenId(token))));
+
+        mask.words_mut()[1] = 1;
+        assert!(mask.any_allowed());
+        assert!(mask.is_allowed(TokenId(32)));
+
+        mask.words_mut()[0] = 1;
+        mask.words_mut()[1] = 1 << 1;
+        assert!(mask.any_allowed());
+
+        assert!(!TokenMask::new_disallow_all(VocabSize(0)).any_allowed());
+        assert!(!TokenMask::new_disallow_all(VocabSize(32)).any_allowed());
+        let mut full = TokenMask::new_disallow_all(VocabSize(33));
+        full.set_allow_all();
+        assert!(full.any_allowed());
+
+        // One word, vocabulary 31: bit 31 is past the vocabulary.
+        let mut partial = TokenMask::new_disallow_all(VocabSize(31));
+        partial.words_mut()[0] = 1 << 31;
+        assert!(!partial.any_allowed());
+        partial.words_mut()[0] = 1 << 30;
+        assert!(partial.any_allowed());
+        assert!(partial.is_allowed(TokenId(30)));
     }
 }

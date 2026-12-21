@@ -485,8 +485,8 @@ def _moe_histogram_kernel[
     block_threads: Int,
     experts_per_thread: Int,
 ](
-    cta_counts: MutPointer[UInt32, MutUntrackedOrigin],
-    topk_ids: ImmPointer[Scalar[input_type], ImmUntrackedOrigin],
+    cta_counts: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    topk_ids: ImmPointer[Scalar[input_type], ImmUnsafeUntrackedOrigin],
     total_tokens_i32: Int32,
     num_experts_i32: Int32,
 ):
@@ -538,14 +538,14 @@ def _moe_scatter_kernel[
     experts_per_thread: Int,
     _scale_alignment: UInt32 = 128,
 ](
-    token_expert_order: MutPointer[UInt32, MutUntrackedOrigin],
-    expert_start_indices: MutPointer[UInt32, MutUntrackedOrigin],
-    restore_token_order: MutPointer[UInt32, MutUntrackedOrigin],
-    expert_ids: MutPointer[Int32, MutUntrackedOrigin],
-    expert_usage_stats: MutPointer[UInt32, MutUntrackedOrigin],
-    scales_offset_p: Optional[MutPointer[UInt32, MutUntrackedOrigin]],
-    cta_counts: ImmPointer[UInt32, ImmUntrackedOrigin],
-    topk_ids: ImmPointer[Scalar[input_type], ImmUntrackedOrigin],
+    token_expert_order: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    expert_start_indices: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    restore_token_order: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    expert_ids: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    expert_usage_stats: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    scales_offset_p: Optional[MutPointer[UInt32, MutUnsafeUntrackedOrigin]],
+    cta_counts: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    topk_ids: ImmPointer[Scalar[input_type], ImmUnsafeUntrackedOrigin],
     total_tokens_i32: Int32,
     num_experts_i32: Int32,
     num_ctas_i32: Int32,
@@ -964,7 +964,11 @@ comptime _FINALIZE_SMALL_WORK = 64 * 1024
 @inline(.always)
 def _moe_finalize_mut_ptr[
     dtype: DType
-](t: TileTensor[dtype, ...],) -> MutPointer[Scalar[dtype], MutUntrackedOrigin]:
+](
+    t: TileTensor[dtype, ...],
+) -> MutPointer[
+    Scalar[dtype], MutUnsafeUntrackedOrigin
+]:
     """The mutable generic-address-space pointer behind a tile tensor.
 
     The gather kernel takes dense row-major rows, so its launch rebuilds the
@@ -975,7 +979,7 @@ def _moe_finalize_mut_ptr[
     return (
         t.unsafe_ptr()
         .unsafe_mut_cast[True]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         .unsafe_address_space_cast[.generic]()
     )
 
@@ -986,13 +990,13 @@ def _moe_finalize_imm_ptr[
 ](
     t: TileTensor[mut=False, dtype, ...],
 ) -> ImmPointer[
-    Scalar[dtype], ImmUntrackedOrigin
+    Scalar[dtype], ImmUnsafeUntrackedOrigin
 ]:
     """The immutable generic-address-space pointer behind a tile tensor."""
     comptime assert t.is_row_major, "moe.finalize tensors must be row-major"
     return (
         t.unsafe_ptr()
-        .unsafe_origin_cast[ImmUntrackedOrigin]()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         .unsafe_address_space_cast[.generic]()
     )
 
@@ -1017,15 +1021,17 @@ def moe_finalize_gather_kernel[
     block_threads: Int,
     bounded: Bool,
 ](
-    output: TileTensor[out_type, OutputLayoutType, MutUntrackedOrigin],
-    down: TileTensor[down_type, DownLayoutType, ImmUntrackedOrigin],
+    output: TileTensor[out_type, OutputLayoutType, MutUnsafeUntrackedOrigin],
+    down: TileTensor[down_type, DownLayoutType, ImmUnsafeUntrackedOrigin],
     restore_order: TileTensor[
-        .uint32, RestoreOrderLayoutType, ImmUntrackedOrigin
+        .uint32, RestoreOrderLayoutType, ImmUnsafeUntrackedOrigin
     ],
     router_weight: TileTensor[
-        weight_type, RouterWeightLayoutType, ImmUntrackedOrigin
+        weight_type, RouterWeightLayoutType, ImmUnsafeUntrackedOrigin
     ],
-    valid_rows: TileTensor[.uint32, ValidRowsLayoutType, ImmUntrackedOrigin],
+    valid_rows: TileTensor[
+        .uint32, ValidRowsLayoutType, ImmUnsafeUntrackedOrigin
+    ],
 ):
     """Sums one token's top-k `down` rows per thread, top-k known at compile
     time.
@@ -1610,7 +1616,9 @@ def group_limited_router_kernel[
         bias_type, ExpertBiasLayoutType, ImmAnyOrigin, Engine=ExpertBiasEngine
     ],
     routed_scaling_factor: Float32,
-    packed_p: Optional[MutPointer[Scalar[scores_type], MutUntrackedOrigin]],
+    packed_p: Optional[
+        MutPointer[Scalar[scores_type], MutUnsafeUntrackedOrigin]
+    ],
     scores_input_fn: ScoresInputFnType,
 ):
     """A manually fused MoE router with the group-limited strategy. It divides all
@@ -1903,7 +1911,7 @@ def router_group_limited[
     routed_scaling_factor: Float32,
     context: DeviceContext,
     packed_p: Optional[
-        MutPointer[Scalar[scores_type], MutUntrackedOrigin]
+        MutPointer[Scalar[scores_type], MutUnsafeUntrackedOrigin]
     ] = None,
 ) raises:
     """
@@ -3238,11 +3246,11 @@ def router_gemv_partials_warp_kernel[
     num_threads: Int,
 ](
     partials: TileTensor[
-        mut=True, accum_type, PartialsLayoutType, MutUntrackedOrigin
+        mut=True, accum_type, PartialsLayoutType, MutUnsafeUntrackedOrigin
     ],
-    hidden: TileTensor[hidden_type, HiddenLayoutType, ImmUntrackedOrigin],
+    hidden: TileTensor[hidden_type, HiddenLayoutType, ImmUnsafeUntrackedOrigin],
     gate_weight: TileTensor[
-        weight_type, GateWeightLayoutType, ImmUntrackedOrigin
+        weight_type, GateWeightLayoutType, ImmUnsafeUntrackedOrigin
     ],
 ):
     """Writes the partials of `router_gemv_partials_kernel` for a few tokens.
@@ -3528,7 +3536,7 @@ def sigmoid_gemv_group_limited_router[
     routed_scaling_factor: Float32,
     context: DeviceContext,
     packed_p: Optional[
-        MutPointer[Scalar[weight_type], MutUntrackedOrigin]
+        MutPointer[Scalar[weight_type], MutUnsafeUntrackedOrigin]
     ] = None,
 ) raises:
     """Runs the sigmoid group-limited MoE router, computing its gate GEMV.
@@ -4054,17 +4062,17 @@ def topk_router_kernel[
     num_threads: Int,
 ](
     expert_indices: MutTileTensor[
-        .int32, ExpertIndicesLayoutType, MutUntrackedOrigin
+        .int32, ExpertIndicesLayoutType, MutUnsafeUntrackedOrigin
     ],
     expert_weights: MutTileTensor[
-        dtype, ExpertWeightsLayoutType, MutUntrackedOrigin
+        dtype, ExpertWeightsLayoutType, MutUnsafeUntrackedOrigin
     ],
-    logits: ImmTileTensor[dtype, LogitsLayoutType, ImmUntrackedOrigin],
+    logits: ImmTileTensor[dtype, LogitsLayoutType, ImmUnsafeUntrackedOrigin],
     expert_bias: ImmTileTensor[
-        bias_type, ExpertBiasLayoutType, ImmUntrackedOrigin
+        bias_type, ExpertBiasLayoutType, ImmUnsafeUntrackedOrigin
     ],
     expert_scale: ImmTileTensor[
-        scale_type, ExpertScaleLayoutType, ImmUntrackedOrigin
+        scale_type, ExpertScaleLayoutType, ImmUnsafeUntrackedOrigin
     ],
     routed_scaling_factor: Float32,
 ):

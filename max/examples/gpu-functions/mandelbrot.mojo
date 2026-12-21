@@ -68,7 +68,7 @@ def main() raises:
 
 
 def mandelbrot(
-    tensor: MutTileTensor[int_dtype, type_of(layout), MutUntrackedOrigin],
+    tensor: MutTileTensor[int_dtype, type_of(layout), MutUnsafeUntrackedOrigin],
 ):
     """The per-element calculation of iterations to escape in the Mandelbrot set.
     """

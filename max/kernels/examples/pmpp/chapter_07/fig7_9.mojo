@@ -26,9 +26,9 @@ from std.itertools import product
 
 
 def convolution_2D_const_mem_kernel(
-    N: ImmPointer[Float32, ImmUntrackedOrigin],
-    F: ImmPointer[Float32, ImmUntrackedOrigin],
-    P: MutPointer[Float32, MutUntrackedOrigin],
+    N: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    F: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    P: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     r_dev: Int32,
     width_dev: Int32,
     height_dev: Int32,

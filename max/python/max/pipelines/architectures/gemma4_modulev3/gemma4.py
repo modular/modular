@@ -16,7 +16,6 @@
 from __future__ import annotations
 
 from max import functional as F
-from max.driver import CPU
 from max.dtype import DType
 from max.nn import Module
 from max.nn.activation import GatedActivation
@@ -33,10 +32,18 @@ from max.nn.kv_cache import (
     KVCacheParams,
     MultiKVCacheParams,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.sequential import ModuleList
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TailRows,
+    TapRecorder,
+    gather_vocabulary,
+    no_norm,
+    unified_tail,
+)
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
-from max.pipelines.speculative.driver import gather_verify_or_tail
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh
 
@@ -49,7 +56,7 @@ from .layers.transformer_block import Gemma4TransformerBlock
 from .model_config import Gemma4ForConditionalGenerationConfig
 
 
-class Gemma4TextModel(Module[..., tuple[Tensor, ...]]):
+class Gemma4TextModel(Module[..., TailOutputs]):
     """The Gemma4 language model (text-only)."""
 
     def __init__(
@@ -219,21 +226,26 @@ class Gemma4TextModel(Module[..., tuple[Tensor, ...]]):
             text_config.layer_types[i]
             for i in range(text_config.num_hidden_layers)
         ]
-        self.return_logits = text_config.return_logits
-        self.return_hidden_states = text_config.return_hidden_states
+        self.taps = text_config.taps
+        self.logit_row_kind = text_config.logit_row_kind
 
     def _compute_logits(self, h: Tensor) -> Tensor:
         if self.tie_word_embeddings:
-            outputs = h @ self.embed_tokens.weight.T
-            outputs = F.allgather(outputs, tensor_axis=-1)
+            outputs = F.allgather(
+                h @ self.embed_tokens.weight.T, tensor_axis=-1
+            )
         else:
             assert self.lm_head is not None
-            outputs = self.lm_head(h)
+            outputs = gather_vocabulary(self.lm_head(h))
         outputs = outputs.cast(DType.float32)
         if self.logit_softcapping:
             cap = self.logit_softcapping
             outputs = F.tanh(outputs / cap) * cap
         return outputs
+
+    def head(self) -> LogitsHead:
+        """Returns the final norm and projection that make the logits."""
+        return LogitsHead(norm=self.norm, project=self._compute_logits)
 
     def prepare_freq_cis(self, mesh: DeviceMesh) -> None:
         """Computes the rotary frequencies for the global and local rope."""
@@ -249,18 +261,14 @@ class Gemma4TextModel(Module[..., tuple[Tensor, ...]]):
         tokens: Tensor,
         sliding_kv: PagedCacheValues,
         global_kv: PagedCacheValues,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         image_embeddings: Tensor | None,
         image_token_indices: Tensor | None,
-        verify_lengths: Tensor | None = None,
-    ) -> tuple[Tensor, ...]:
+    ) -> TailOutputs:
         """Runs the text model over the tokens and image embeddings.
 
         The image inputs are ``None`` in a graph that takes none.
-        ``verify_lengths`` holds each row's verified draft count under a
-        per-row verify. Only the verify outputs (``ALL_NORMALIZED``) read
-        it; every other return mode ignores it.
         """
         # Stage on every device with one collective each. A plain transfer
         # per device lowers to mgp.buffer.device_to_device wrapped in
@@ -270,9 +278,10 @@ class Gemma4TextModel(Module[..., tuple[Tensor, ...]]):
         # signal-buffer kernel instead. Mirrors the V2 model's staging
         # (gemma4/model.py:389-394).
         tokens = F.distributed_broadcast(tokens, self.mesh)
-        input_row_offsets = F.distributed_broadcast(
-            input_row_offsets, self.mesh
-        )
+        if not input_row_offsets.is_distributed:
+            input_row_offsets = F.distributed_broadcast(
+                input_row_offsets, self.mesh
+            )
         images = None
         if image_embeddings is not None and image_token_indices is not None:
             images = (
@@ -297,85 +306,40 @@ class Gemma4TextModel(Module[..., tuple[Tensor, ...]]):
             "sliding_attention": sliding_kv,
             "full_attention": global_kv,
         }
+        recorder = TapRecorder(self.taps)
         for idx, layer in enumerate(self.layers):
-            h = layer(
-                h,
-                kv_by_type[self._layer_kv_key[idx]],
-                input_row_offsets=input_row_offsets,
+            h = recorder(
+                idx,
+                layer(
+                    h,
+                    kv_by_type[self._layer_kv_key[idx]],
+                    input_row_offsets=input_row_offsets,
+                ),
             )
 
-        if self.return_hidden_states == ReturnHiddenStates.ALL_NORMALIZED:
-            return self._verify_outputs(
-                h, input_row_offsets, return_n_logits, verify_lengths
+        head = self.head()
+        if self.taps and all(
+            tap.final_norm and tap.layers == (-1,) for tap in self.taps
+        ):
+            # The verify tap and the logits read the same normed rows, so
+            # the norm runs once over the window.
+            h = recorder.final = self.norm(h)
+            head = LogitsHead(
+                norm=None,
+                project=self._compute_logits,
+                tap_norm=no_norm,
             )
-
-        last_h = F.gather(h, input_row_offsets[1:] - 1, axis=0)
-        last_logits = self._compute_logits(self.norm(last_h))
-
-        logits: Tensor | None = None
-        offsets: Tensor | None = None
-        if self.return_logits == ReturnLogits.VARIABLE:
-            return_n_logits_range = F.range(
-                return_n_logits[0],
-                0,
-                -1,
-                out_dim="return_n_logits_range",
-                device=CPU(),
-                dtype=DType.int64,
-            )
-            offsets = (
-                input_row_offsets[1:].unsqueeze(-1) - return_n_logits_range
-            )
-            last_indices = offsets.reshape((-1,))
-            last_tokens = F.gather(h, last_indices, axis=0)
-            logits = self._compute_logits(self.norm(last_tokens))
-            offsets = F.range(
-                0,
-                last_indices.shape[0] + return_n_logits[0],
-                return_n_logits[0],
-                out_dim="logit_offsets",
-                device=CPU(),
-                dtype=DType.int64,
-            )
-        elif self.return_logits == ReturnLogits.ALL:
-            logits = self._compute_logits(self.norm(h))
-            offsets = input_row_offsets
-
-        ret_val: tuple[Tensor, ...] = (last_logits,)
-        if offsets is not None:
-            assert logits is not None
-            ret_val += (logits, offsets)
-        return ret_val
-
-    def _verify_outputs(
-        self,
-        h: Tensor,
-        input_row_offsets: Tensor,
-        return_n_logits: Tensor,
-        verify_lengths: Tensor | None = None,
-    ) -> tuple[Tensor, ...]:
-        """Returns the outputs a spec-decode verify reads.
-
-        That is the variable logits, then each device's normalized hidden
-        state at every row, which the MTP assistant reads. The logits read
-        the same normalized rows, so the norm runs once over the window.
-        """
-        norm_h = self.norm(h)
-        last_logits = self._compute_logits(
-            F.gather(norm_h, input_row_offsets[1:] - 1, axis=0)
+        return unified_tail(
+            h,
+            logit_rows,
+            recorder,
+            head,
+            rows=TailRows(self.logit_row_kind),
+            input_row_offsets=input_row_offsets,
         )
-        var_h, offsets = gather_verify_or_tail(
-            norm_h,
-            input_row_offsets,
-            return_n_logits,
-            self.mesh,
-            verify_lengths,
-        )
-        logits = self._compute_logits(var_h)
-        return (last_logits, logits, offsets, *norm_h.local_shards)
 
 
-class Gemma4(Module[..., tuple[Tensor, ...]]):
+class Gemma4(Module[..., TailOutputs]):
     """Top-level wrapper: unflattens the two-cache KV tree, delegates."""
 
     def __init__(
@@ -393,12 +357,12 @@ class Gemma4(Module[..., tuple[Tensor, ...]]):
     def forward(
         self,
         tokens: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         image_embeddings: Tensor | None,
         image_token_indices: Tensor | None,
         *variadic_args,
-    ) -> tuple[Tensor, ...]:
+    ) -> TailOutputs:
         """Runs the decoder and the vision tower together."""
         assert isinstance(self.kv_params, MultiKVCacheParams)
         kv_inputs = iter(kv_input_values(variadic_args))
@@ -416,7 +380,7 @@ class Gemma4(Module[..., tuple[Tensor, ...]]):
             tokens,
             sliding_kv,
             global_kv,
-            return_n_logits,
+            logit_rows,
             input_row_offsets,
             image_embeddings,
             image_token_indices,

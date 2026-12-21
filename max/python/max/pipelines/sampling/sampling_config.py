@@ -228,10 +228,10 @@ class SamplingConfig(ConfigModel):
     enable_variable_logits: bool = Field(
         default=False,
         description=(
-            "Enable the sampling graph to accept a ragged tensor of different "
-            "sequences as inputs, along with their associated ``logit_offsets``. "
-            "This is needed to produce additional logits for echo and "
-            "speculative decoding purposes."
+            "Whether the deployment returns every projected row, not just "
+            "each request's last row, for echo and label scoring. The sampler "
+            "still takes one logits row per request: the host selects each "
+            "request's last row from the returned rows."
         ),
     )
 

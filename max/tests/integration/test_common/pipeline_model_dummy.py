@@ -71,9 +71,7 @@ class DummyPipelineModel(PipelineModelWithKVCache):  # type: ignore[type-arg]
         """Runs the graph."""
         model_inputs = cast(DummyModelInputs, model_inputs)
         assert model_inputs.input1 is not None
-        return ModelOutputs(
-            next_token_logits=model_inputs.input1, logits=model_inputs.input1
-        )
+        return ModelOutputs(logits=model_inputs.input1)
 
     def prepare_initial_token_inputs(
         self,

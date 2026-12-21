@@ -51,6 +51,8 @@ comptime _MAX_CB_DESCRIPTORS: Int = 1000
 """Buffer descriptors one command buffer takes; each core's CB holds one row."""
 comptime _MAX_MAP_BYTES: Int = 3584 << 20
 """The window one command buffer maps in (`kMaxMappableAllocBytes`)."""
+comptime _BIG_SLOT_BYTES: Int = 16 << 20
+"""A slot over this size is named in the overflow error."""
 
 
 def _slot_desc(
@@ -145,6 +147,43 @@ def row_window(
     if hi >= pool_rows:
         raise Error(name, ": row ", hi, " outside the pool's ", pool_rows)
     return (lo, hi - lo + 1)
+
+
+comptime PREFIX_WINDOW_MIN_ROWS: Int = 8192
+"""Rows a position-indexed table may have and still map whole."""
+
+
+def row_prefix_rows(
+    name: StaticString, need: Int, table_rows: Int
+) raises -> Int:
+    """The rows `[0, need)` of a position-indexed table a launch reads, where
+    `need` is the largest `cache + new` of the batch. Raises past `table_rows`.
+    """
+    if need > table_rows:
+        raise Error(name, ": position ", need, " past the table's ", table_rows)
+    return need
+
+
+def prefix_windowed(need_rows: Int, table_rows: Int) -> Bool:
+    """Whether a launch maps a prefix window of a table rather than all of it:
+    only past `PREFIX_WINDOW_MIN_ROWS` rows, and only when it reads a row."""
+    return table_rows > PREFIX_WINDOW_MIN_ROWS and need_rows > 0
+
+
+def prefix_window_len(
+    ctx: DeviceContext,
+    p: Pointer[NoneType, MutUnsafeAnyOrigin],
+    need_rows: Int,
+    table_rows: Int,
+    row_bytes: Int,
+) raises -> Int:
+    """Length of the window over a table's first `need_rows` rows (pointer
+    unchanged, no bias); 0 (whole table) unless `prefix_windowed`."""
+    if not prefix_windowed(need_rows, table_rows):
+        return 0
+    return window_slot(
+        ctx, p, 0, need_rows * row_bytes, table_rows * row_bytes
+    )[1]
 
 
 def window_granule(view_bytes: Int) -> Int:
@@ -320,12 +359,21 @@ def enqueue_layer_extents[
     )
     var mapped = _mapped_bytes(one.unsafe_ptr(), nargs)
     if mapped > _MAX_MAP_BYTES:
+        var big = String()
+        for i in range(nargs):
+            if one[i].length > UInt64(_BIG_SLOT_BYTES):
+                if big:
+                    big += ", slot "
+                else:
+                    big += ": slot "
+                big += String(i, " maps ", one[i].length)
         raise Error(
             "enqueue_layer_extents: the launch maps ",
             mapped,
             " bytes per core, past the ",
             _MAX_MAP_BYTES,
             "-byte window",
+            big,
         )
     var descs = List(
         length=nargs * _CORES,

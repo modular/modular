@@ -19,13 +19,11 @@
 
 using M::Target::CUDA::cudaErrorStatus;
 
-DriverResult<M_driver_queue_t> M_driver_queue::create(M_driver_context &ctx) {
+DriverResult<M_driver_queue_t> M_driver_queue::create(M_driver_context &ctx,
+                                                      int priority) {
   ScopedContext scope(ctx.primaryCtx, ctx.device.driver.rawCuda);
   RETURN_IF_ERROR(scope.status, tl::unexpected(status));
   CUDALoader &cuda = ctx.device.driver.rawCuda;
-
-  // Default priority is 0 (lowest); compatible with CUDA specs.
-  int constexpr priority = 0;
 
   // CUDA blocking streams are a legacy feature; interpretation of "blocking"
   // is w.r.t. the default stream and does not mean "synchronous".

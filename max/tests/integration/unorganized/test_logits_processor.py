@@ -216,7 +216,7 @@ class TestApplyLogitsProcessors:
 
         logits = Buffer.from_numpy(np.arange(10).reshape(2, 5))
 
-        apply_logits_processors(self.create_context_batch(), logits, None)
+        apply_logits_processors(self.create_context_batch(), logits)
         final_array = logits.to_numpy()
         expected_array = np.arange(10).reshape(2, 5)
         expected_array[0, :] += 3
@@ -224,28 +224,10 @@ class TestApplyLogitsProcessors:
 
         assert np.all(final_array == expected_array)
 
-    def test_apply_logits_processors_with_offsets(self) -> None:
-        """Test apply_logits_processors with offsets."""
-
-        # Assume these 3 logits are returned for the first context
-        # and 2 logits are returned for the second context.
-        logits = Buffer.from_numpy(np.arange(30).reshape(5, 6))
-        logit_offsets = Buffer.from_numpy(np.array([0, 3, 5]))
-
-        apply_logits_processors(
-            self.create_context_batch(), logits, logit_offsets
-        )
-        final_array = logits.to_numpy()
-        expected_array = np.arange(30).reshape(5, 6)
-        expected_array[0:3, :] += 3
-        expected_array[3:5, :] -= 1
-        assert np.all(final_array == expected_array)
-
     def test_apply_logits_processors_with_batch_processors(self) -> None:
         """Test apply_logits_processors with batch processors."""
 
         logits = Buffer.from_numpy(np.arange(10).reshape(2, 5))
-        logit_offsets = Buffer.from_numpy(np.array([0, 3, 5]))
         context_batch = [
             TextContext(
                 max_length=100,
@@ -259,14 +241,13 @@ class TestApplyLogitsProcessors:
 
         def add_one(inputs: BatchProcessorInputs) -> None:
             assert inputs.logits is logits
-            assert inputs.logit_offsets is logit_offsets
             assert inputs.context_batch is context_batch
             logits_np = inputs.logits.to_numpy()
             for i in range(inputs.logits.shape[0]):
                 for j in range(inputs.logits.shape[1]):
                     inputs.logits[i, j] = logits_np[i, j] + 1
 
-        apply_logits_processors(context_batch, logits, logit_offsets, [add_one])
+        apply_logits_processors(context_batch, logits, [add_one])
         final_array = logits.to_numpy()
         expected_array = np.arange(10).reshape(2, 5)
         expected_array[:] += 1

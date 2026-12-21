@@ -106,10 +106,10 @@ comptime AccumLayout[num_cols: Int] = Layout(
 comptime AccumTile[num_cols: Int] = TileTensor[
     .float32,
     type_of(AccumLayout[num_cols]),
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
     Engine=TMemEngine,
 ]
-comptime AccumStorage = TMemStorage[.float32, MutUntrackedOrigin]
+comptime AccumStorage = TMemStorage[.float32, MutUnsafeUntrackedOrigin]
 
 # This thread's view of its warp's quadrant: one lane, every column.
 comptime ROW_LAYOUT = Layout(
@@ -119,7 +119,7 @@ comptime ROW_LAYOUT = Layout(
 comptime RowTile = TileTensor[
     .float32,
     type_of(ROW_LAYOUT),
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
     Engine=TMemEngine,
 ]
 
@@ -132,7 +132,7 @@ comptime M64_LAYOUT = Layout(
 comptime M64Tile = TileTensor[
     .float32,
     type_of(M64_LAYOUT),
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
     Engine=TMemEngine,
 ]
 
@@ -418,7 +418,7 @@ def tmem_16x256b_store_kernel[
 def test_codegen_batches_one_instruction_per_direction() raises:
     print("== test_codegen_batches_one_instruction_per_direction")
     var asm = _compile_code[
-        tmem_round_trip_kernel[output_origin=MutUntrackedOrigin],
+        tmem_round_trip_kernel[output_origin=MutUnsafeUntrackedOrigin],
         target=get_gpu_target["sm_100a"](),
     ]().asm
     # 32 columns fit one `x32` instruction, and each copy waits exactly once.
@@ -432,7 +432,7 @@ def test_codegen_batches_one_instruction_per_direction() raises:
 def test_codegen_async_copies_share_one_wait() raises:
     print("== test_codegen_async_copies_share_one_wait")
     var asm = _compile_code[
-        tmem_async_round_trip_kernel[output_origin=MutUntrackedOrigin],
+        tmem_async_round_trip_kernel[output_origin=MutUnsafeUntrackedOrigin],
         target=get_gpu_target["sm_100a"](),
     ]().asm
     assert_equal(asm.count("tcgen05.st.sync.aligned.32x32b.x16.b32"), 2)
@@ -444,7 +444,7 @@ def test_codegen_async_copies_share_one_wait() raises:
 def test_codegen_wide_row_caps_registers_per_instruction() raises:
     print("== test_codegen_wide_row_caps_registers_per_instruction")
     var asm = _compile_code[
-        tmem_wide_round_trip_kernel[output_origin=MutUntrackedOrigin],
+        tmem_wide_round_trip_kernel[output_origin=MutUnsafeUntrackedOrigin],
         target=get_gpu_target["sm_100a"](),
     ]().asm
     # A 128-column row is two 64-column slices, each with its own wait; a
@@ -499,7 +499,8 @@ def test_budget_round_trip_does_not_spill(ctx: DeviceContext) raises:
     print("== test_budget_round_trip_does_not_spill")
     var func = ctx.compile_function[
         tmem_budget_round_trip_kernel[
-            input_origin=MutUntrackedOrigin, output_origin=MutUntrackedOrigin
+            input_origin=MutUnsafeUntrackedOrigin,
+            output_origin=MutUnsafeUntrackedOrigin,
         ]
     ]()
     # The budget only means something if `ptxas` honored the launch bounds.
@@ -556,12 +557,12 @@ def test_codegen_fragment_copies_are_one_16x256b_instruction() raises:
     print("== test_codegen_fragment_copies_are_one_16x256b_instruction")
     # 32 columns are 4 repeats of 256 bits, so each half is one instruction.
     var ld_asm = _compile_code[
-        tmem_16x256b_load_kernel[mismatches_origin=MutUntrackedOrigin],
+        tmem_16x256b_load_kernel[mismatches_origin=MutUnsafeUntrackedOrigin],
         target=get_gpu_target["sm_100a"](),
     ]().asm
     assert_equal(ld_asm.count("tcgen05.ld.sync.aligned.16x256b.x4.b32"), 2)
     var st_asm = _compile_code[
-        tmem_16x256b_store_kernel[output_origin=MutUntrackedOrigin],
+        tmem_16x256b_store_kernel[output_origin=MutUnsafeUntrackedOrigin],
         target=get_gpu_target["sm_100a"](),
     ]().asm
     assert_equal(st_asm.count("tcgen05.st.sync.aligned.16x256b.x4.b32"), 2)

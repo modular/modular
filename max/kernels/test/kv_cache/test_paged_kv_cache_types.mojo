@@ -240,13 +240,13 @@ def test_paged_kv_cache_stride_is_runtime() raises:
         .float32,
         kv_params,
         16,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
     ]
 
@@ -356,7 +356,10 @@ def test_paged_kv_cache_offset_correctness() raises:
 
     # Create collection
     var collection = PagedKVCacheCollection[
-        .float32, kv_params_small, page_size, scales_origin=MutUntrackedOrigin
+        .float32,
+        kv_params_small,
+        page_size,
+        scales_origin=MutUnsafeUntrackedOrigin,
     ](
         blocks,
         cache_lengths.as_imm(),
@@ -416,13 +419,13 @@ def test_paged_kv_cache_quantization() raises:
         .float32,
         kv_params,
         16,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         DefaultEngine[element_width=1],
         scale_dtype_=DType.float8_e4m3fn,
         quantization_granularity_=256,
@@ -793,7 +796,7 @@ def _build_collection_and_page_stride[
         lookup_table[0, j] = UInt32(j)
 
     var collection = PagedKVCacheCollection[
-        .float32, kv_params, page_size, scales_origin=MutUntrackedOrigin
+        .float32, kv_params, page_size, scales_origin=MutUnsafeUntrackedOrigin
     ](
         blocks,
         cache_lengths.as_imm(),

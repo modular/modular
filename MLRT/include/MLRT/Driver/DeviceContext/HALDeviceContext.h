@@ -44,6 +44,7 @@
 #include "llvm/ADT/Twine.h"
 #include <dlpack/dlpack.h>
 
+#include <array>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -162,6 +163,8 @@ public:
   ErrorOr<int> getAttribute(Attribute attr) const;
   /// Returns the PCI address in the legacy backend's form. CUDA and HIP only.
   ErrorOr<std::string> getPciBusId() const;
+  /// Returns the vendor UUID, or no value when the device has none.
+  ErrorOr<std::optional<std::array<uint8_t, 16>>> getUuid() const;
   /// Memory held by device-graph pools. The HAL backend does not support
   /// device graphs, so no graph pool ever exists and both counters are zero.
   ErrorOr<GraphMemInfo> getGraphMemoryInfo() const { return GraphMemInfo(); }
@@ -651,6 +654,8 @@ public:
   // ===-- Streams / events ---------------------------------------------=== //
 
   ErrorOr<DeviceStreamRef> stream() const;
+  ErrorOrSuccess streamPriorityRange(int *leastPriority,
+                                     int *greatestPriority) const;
   ErrorOr<DeviceStreamRef> createStream(int priority = 0);
   /// Wraps a foreign driver stream. Not supported by the HAL backend; fails.
   ErrorOr<DeviceStreamRef> createExternalStream(void *externalStream);
@@ -805,7 +810,7 @@ public:
   }
 
   /// Registers a host range. Use the returned `ptr()` for device copies.
-  /// HAL rejects nonzero flags until it supports I/O registration.
+  /// `IoMemory` needs a plugin that reports it (CUDA, HIP).
   ErrorOr<DeviceBufferRef>
   wrapHostMemory(void *ptr, size_t byteSize,
                  HostRegisterFlags flags = HostRegisterFlags::None);

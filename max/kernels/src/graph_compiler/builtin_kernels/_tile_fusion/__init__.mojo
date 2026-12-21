@@ -39,7 +39,9 @@ struct _TileStoreConsumer[
 
     comptime src_address_space = AddressSpace.local
 
-    var output: TileTensor[Self.out_dtype, Self.OutLayout, MutUntrackedOrigin]
+    var output: TileTensor[
+        Self.out_dtype, Self.OutLayout, MutUnsafeUntrackedOrigin
+    ]
 
     @inline(.always)
     def __call__[

@@ -185,11 +185,11 @@ def test_memory_wrap_unwrap() raises:
 
 
 def _layout_kernel(
-    data: ImmPointer[Float32, ImmUntrackedOrigin],
+    data: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
     scale: Float32,
     n: Int64,
     flag: UInt8,
-    tail: MutPointer[Float32, MutUntrackedOrigin],
+    tail: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     pass
 
@@ -299,8 +299,8 @@ def test_dense_arg_packer_aligns_host_slots() raises:
 
 
 def _two_pointer_kernel(
-    a: ImmPointer[Float32, ImmUntrackedOrigin],
-    b: ImmPointer[Float32, ImmUntrackedOrigin],
+    a: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    b: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
 ):
     pass
 

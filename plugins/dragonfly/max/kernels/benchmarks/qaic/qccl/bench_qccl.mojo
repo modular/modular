@@ -132,7 +132,7 @@ comptime OP_SEND_RECV: UInt32 = 4
 
 comptime DTYPE_SIZE_BYTES: UInt64 = 2  # fp16 / bf16
 
-comptime U32Ptr = Pointer[UInt32, MutUntrackedOrigin]
+comptime U32Ptr = Pointer[UInt32, MutUnsafeUntrackedOrigin]
 
 
 # ===-----------------------------------------------------------------------===#
@@ -686,9 +686,11 @@ def run_grouped_perf(
     var dev_token: UInt32 = 0
     var abort: UInt32 = 0
     var dev_token_ptr = Pointer(to=dev_token).unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
-    var abort_ptr = Pointer(to=abort).unsafe_origin_cast[MutUntrackedOrigin]()
+    var abort_ptr = Pointer(to=abort).unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
 
     var no_result = PerfResult(False, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 

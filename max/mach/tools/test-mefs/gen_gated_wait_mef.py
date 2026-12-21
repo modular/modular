@@ -45,12 +45,12 @@ def main() -> None:
     with Graph(
         "gated_wait",
         input_types=(
-            BufferType(DType.int64, (2,), device=cpu),
+            TensorType(DType.int64, (2,), device=cpu),
             TensorType(DType.int32, (N,), device=cpu),
             BufferType(DType.int32, (N,), device=gpu),
         ),
     ) as graph:
-        payload = graph.inputs[0].buffer
+        payload = graph.inputs[0].tensor
         host = graph.inputs[1].tensor
         scratch = graph.inputs[2].buffer
         # `scratch` as a mutated operand orders the copy after the wait.

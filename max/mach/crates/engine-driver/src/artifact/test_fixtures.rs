@@ -131,7 +131,7 @@ pub(crate) fn cache(artifact: &PipelineArtifact, rt: &mut FakeBridge) -> Unified
         draft_query_len: (engine.speculative.as_ref()).map_or(0, |spec| spec.draft_query_len),
     };
     let cache =
-        UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 256 << 20, 148).expect("layout");
+        UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 256 << 20).expect("layout");
     cache.allocate(rt).expect("arena");
     UnifiedKv::new(cache)
 }
@@ -313,13 +313,8 @@ pub(crate) fn capture_plan_with_groups(
 pub(crate) fn runner(artifact: &PipelineArtifact, kv: &UnifiedKv) -> CaptureRunner {
     let engine = &artifact.engine_config;
     let cache = kv.cache();
-    let tree = KvTree::new(
-        &artifact.kv_cache,
-        cache.attention().expect("attention"),
-        cache.sm_count(),
-        false,
-    )
-    .expect("tree");
+    let tree =
+        KvTree::new(&artifact.kv_cache, cache.attention().expect("attention")).expect("tree");
     let spec = engine.speculative.as_ref().expect("speculative");
     CaptureRunner::new(
         tree,

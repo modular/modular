@@ -260,8 +260,8 @@ def _merge[
     T: Copyable,
     //,
 ](
-    span1: Span[T, MutUntrackedOrigin],
-    span2: Span[T, MutUntrackedOrigin],
+    span1: Span[T, MutUnsafeUntrackedOrigin],
+    span2: Span[T, MutUnsafeUntrackedOrigin],
     result: MutSpan[T, _],
     cmp_fn: Some[def(T, T) -> Bool],
 ):
@@ -330,7 +330,7 @@ def _stable_sort_impl[
     # Remove the origin from the span so code below this can form multiple
     # slices into the same mutable span without exclusivity violations. We know
     # that the aliases formed are non-overlapping.
-    var span = in_span.unsafe_origin_cast[MutUntrackedOrigin]()
+    var span = in_span.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
     var size = len(span)
     if size <= 1:
