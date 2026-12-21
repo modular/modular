@@ -2104,10 +2104,7 @@ class OverlapTextGenerationPipeline(
         )
         self.session = session
         self._label_scorer = BatchLabelScorer(
-            session,
-            self._devices[0],
-            pipeline_config.sampling.in_dtype,
-            self.vocab_size,
+            session, self._devices[0], self.vocab_size
         )
 
         # Configure session with pipeline settings.
@@ -2279,6 +2276,7 @@ class OverlapTextGenerationPipeline(
                 pipeline_config,
                 sampler_device_ref,
                 self.vocab_size,
+                self._pipeline_model.logits_dtype,
                 custom_extensions=sampler_extensions,
             )
             bitmask_sampler = samplers.get(GraphRole.SAMPLER_BITMASK)

@@ -148,6 +148,11 @@ class MockPipelineModel(PipelineModelWithKVCache):  # type: ignore[type-arg]
             )
         return config
 
+    @property
+    def logits_dtype(self) -> DType:
+        """Returns the dtype of the random logits :meth:`execute` returns."""
+        return DType.float32
+
     @classmethod
     def get_kv_params(
         cls,

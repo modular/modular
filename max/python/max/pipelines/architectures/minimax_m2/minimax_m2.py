@@ -601,10 +601,7 @@ class MiniMaxM2(DistributedLogitsPostprocessMixin, Module):
             norm_last_token = forward_sharded_layers(
                 self.norm_shards, last_token_per_dev
             )
-        last_logits = ops.cast(
-            self.lm_head(norm_last_token, signal_buffers)[0],
-            DType.float32,
-        )
+        last_logits = self.lm_head(norm_last_token, signal_buffers)[0]
         return logits_outputs(
             last_logits, None, None, ReturnHiddenStates.NONE, []
         )

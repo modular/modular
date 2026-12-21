@@ -472,13 +472,21 @@ def test_forwards_return_device_zero_logits(
 ) -> None:
     """Both forwards take plain verify rows and return device 0's logits.
 
-    The tail picks the first shard, so the logits are one float32 tensor
-    over the vocabulary, and the declared tap rides beside it.
+    The tail picks the first shard, so the logits are one tensor over the
+    vocabulary, and the declared tap rides beside it. The assistant applies
+    no softcap, so its logits keep the head's bfloat16; the target's
+    softcap runs in float32.
     """
     lengths = Tensor.from_dlpack(np.array(LENGTHS, dtype=np.int32))
-    for outputs in _trace_forwards(assistant, target, lengths, per_row=per_row):
+    drafted, verified = _trace_forwards(
+        assistant, target, lengths, per_row=per_row
+    )
+    for outputs, dtype in (
+        (drafted, DType.bfloat16),
+        (verified, DType.float32),
+    ):
         assert not outputs.logits.is_distributed
-        assert outputs.logits.dtype == DType.float32
+        assert outputs.logits.dtype == dtype
         assert int(outputs.logits.shape[-1]) == VOCAB
         assert len(outputs.hidden_states) == 1
 

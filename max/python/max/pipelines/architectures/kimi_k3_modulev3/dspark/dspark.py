@@ -609,15 +609,14 @@ class K3DSpark(Module[..., Tensor]):
         proposal; the loop unrolls over the static ``block_size``.
 
         Args:
-            logits: ``[b * block_size, vocab]`` float32, :meth:`logits`'
-                output.
+            logits: ``[b * block_size, vocab]``, :meth:`logits`' output.
             anchors: ``[b]`` int, each request's committed token.
             sampler: Draws slot ``i``'s ``[b]`` tokens from its ``[b,
                 vocab]`` biased logits; greedy argmax when ``None``.
 
         Returns:
             ``([b, block_size]`` int32 draft ids, ``[b, block_size, vocab]``
-            float32 biased logits).
+            biased logits).
         """
         sample = _greedy if sampler is None else sampler
         batch = anchors.shape[0]
@@ -640,10 +639,10 @@ class K3DSpark(Module[..., Tensor]):
     def logits(self, hidden: Tensor, head_weight: Tensor) -> Tensor:
         """Scores the block through the target's LM head, on device 0.
 
-        The GEMM runs in the weights' bfloat16 and widens after, so the
-        draft logits round the way the target's own head does; the
-        vocabulary-axis allgather splits the same element-wise dot products
-        across ranks, changing no element's rounding.
+        The GEMM runs in the weights' bfloat16, so the draft logits round the
+        way the target's own head does; the vocabulary-axis allgather splits
+        the same element-wise dot products across ranks, changing no
+        element's rounding.
 
         Args:
             hidden: :meth:`forward_block`'s output, ``[rows, hidden]``.
@@ -651,7 +650,7 @@ class K3DSpark(Module[..., Tensor]):
                 row-sharded over the vocabulary under TP.
 
         Returns:
-            ``[rows, vocab]`` float32 on the first device.
+            ``[rows, vocab]`` in the head's dtype, on the first device.
         """
         out = hidden @ head_weight.T
         if out.is_distributed and any(
@@ -659,7 +658,7 @@ class K3DSpark(Module[..., Tensor]):
             for placement in head_weight.placements
         ):
             out = F.allgather(out, tensor_axis=-1).local_shards[0]
-        return out.cast(DType.float32)
+        return out
 
 
 def tensor_parallel_k3_dspark(draft: K3DSpark, mesh: DeviceMesh) -> K3DSpark:

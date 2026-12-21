@@ -30,7 +30,8 @@ from collections.abc import Callable, Iterator
 
 import numpy as np
 import pytest
-from max.driver import DeviceSpec
+from max.driver import CPU, DeviceSpec, bfloat16_as_uint16_to_float32
+from max.dtype import DType
 from max.pipelines.architectures import register_all_models
 from max.pipelines.context import TextContext
 from max.pipelines.lib import (
@@ -85,9 +86,14 @@ class ForwardSpy:
             outputs = forward(*args, **kwargs)
             if self.record_logits:
                 # Replay reuses its output buffer, so copy before the next
-                # forward overwrites it.
+                # forward overwrites it. NumPy reads no bfloat16, so the
+                # copy widens the logits to float32.
+                logits = outputs.logits.to(CPU())
+                assert logits.dtype == DType.bfloat16, logits.dtype
                 self.logits.append(
-                    np.array(outputs.logits.to_numpy(), copy=True)
+                    bfloat16_as_uint16_to_float32(
+                        logits.view(DType.uint16).to_numpy()
+                    )
                 )
             return outputs
 

@@ -294,15 +294,13 @@ class LagunaTextModel(Module[..., TailOutputs]):
         return h, tapped
 
     def logits(self, h: Tensor) -> Tensor:
-        """Returns the float32 logits of residual-stream rows."""
+        """Returns the logits of residual-stream rows."""
         return self._project(self.norm(h))
 
     def _project(self, normed: Tensor) -> Tensor:
         if self.lm_head is None:
-            logits = normed @ self.embed_tokens.weight.T
-        else:
-            logits = self.lm_head(normed)
-        return logits.cast(DType.float32)
+            return normed @ self.embed_tokens.weight.T
+        return self.lm_head(normed)
 
 
 class Laguna(Module[[RowDecoderInputs], TailOutputs]):

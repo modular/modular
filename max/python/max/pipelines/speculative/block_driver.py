@@ -1421,12 +1421,12 @@ class TargetHeadBlockProposer(TensorAdapter, Generic[_DrafterT]):
     def _logits(
         self, batch: BlockBatch[Tensor, Tensor, Tensor], drafted: Tensor
     ) -> Tensor:
-        """Returns the target head's float32 logits at each drafted slot."""
+        """Returns the target head's logits at each drafted slot."""
         seqs, n = drafted.shape[0], drafted.shape[1]
         # The quantized head takes rank-2 rows.
         flat = drafted.reshape([Dim(1) * seqs * n, drafted.shape[-1]])
         logits = self.target.head(flat.to(self.target.mesh))
-        logits = logits.reshape([seqs, n, logits.shape[-1]]).cast(DType.float32)
+        logits = logits.reshape([seqs, n, logits.shape[-1]])
         return F.rebind(
             logits, [batch.num_draft_seqs, self.num_drafts, logits.shape[-1]]
         )

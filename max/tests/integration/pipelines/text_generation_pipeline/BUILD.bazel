@@ -146,6 +146,7 @@ modular_py_test(
     ],
     deps = [
         "//max/python/max/driver",
+        "//max/python/max/dtype",
         "//max/python/max/pipelines/architectures",
         "//max/python/max/pipelines/architectures/llama3",
         "//max/python/max/pipelines/context",

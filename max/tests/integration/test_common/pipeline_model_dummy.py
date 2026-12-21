@@ -73,6 +73,11 @@ class DummyPipelineModel(PipelineModelWithKVCache):  # type: ignore[type-arg]
         assert model_inputs.input1 is not None
         return ModelOutputs(logits=model_inputs.input1)
 
+    @property
+    def logits_dtype(self) -> DType:
+        """Returns the dtype of the logits :meth:`execute` returns."""
+        return DType.float32
+
     def prepare_initial_token_inputs(
         self,
         replica_batches: Sequence[Sequence[TextContext]],

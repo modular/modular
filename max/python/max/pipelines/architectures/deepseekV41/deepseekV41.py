@@ -1337,11 +1337,11 @@ class DeepseekV41(Module[..., TailOutputs]):
         return self.norm(mhc_final_collapse(stream, pre))
 
     def logits_all_rows(self, hidden: Tensor) -> Tensor:
-        """The float32 LM head over whole hidden rows, on the first device."""
+        """The LM head over whole hidden rows, on the first device."""
         logits = self.vocab_logits(hidden)
         if logits.is_distributed:
             logits = logits.local_shards[0]
-        return logits.cast(DType.float32)
+        return logits
 
     def forward(
         self,

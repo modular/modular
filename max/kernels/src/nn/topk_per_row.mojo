@@ -199,9 +199,11 @@ def topk_per_row_gpu[
     )
 
 
-def topk_row_ids_gpu(
+def topk_row_ids_gpu[
+    dtype: DType, //
+](
     ctx: DeviceContext,
-    scores: ImmPointer[Scalar[DType.float32], ImmAnyOrigin],
+    scores: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     out_idxs: MutPointer[Scalar[DType.int64], MutAnyOrigin],
     rows: Int,
     n: Int,
@@ -214,9 +216,12 @@ def topk_row_ids_gpu(
     `-inf` by the caller before this runs: the select's key transform
     orders NaN above `+inf`, the opposite of the staged contract.
 
+    Parameters:
+        dtype: Score dtype, float32 or bfloat16.
+
     Args:
         ctx: Device context.
-        scores: Flat `[rows, n]` fp32 scores.
+        scores: Flat `[rows, n]` scores.
         out_idxs: Flat `[rows, k]` int64 output columns.
         rows: Score rows.
         n: Columns per row.
@@ -224,11 +229,11 @@ def topk_row_ids_gpu(
     """
     if rows == 0:
         return
-    var bound = _PerRowBound[DType.float32, with_values=False, scalar_k=True](
+    var bound = _PerRowBound[dtype, with_values=False, scalar_k=True](
         scores.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         Pointer[Int64, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
         out_idxs.unsafe_origin_cast[MutUnsafeUntrackedOrigin]().unsafe_bitcast[
-            Scalar[DType.float32]
+            Scalar[dtype]
         ](),
         out_idxs.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         Int32(n),

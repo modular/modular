@@ -173,9 +173,15 @@ class MambaModel(PipelineModelWithKVCache[TextContext]):
             page_size=128,
         )
 
+    @property
+    def logits_dtype(self) -> DType:
+        """The dtype of the step model's logits, its first output."""
+        return self._step_model.signature.outputs.layouts[0].dtype
+
     def _load_logprobs_model(self, session: InferenceSession) -> Model:
         graph = log_probabilities_ragged_graph(
             DeviceRef.from_device(self.logprobs_device),
+            logits_dtype=self.logits_dtype,
             levels=_LOGPROBS_HEAP_LEVELS,
         )
         return session.load(graph)

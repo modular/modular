@@ -1410,6 +1410,25 @@ class PipelineModel(
             if isinstance(module, CompiledCallable)
         }
 
+    @property
+    def logits_dtype(self) -> DType:
+        """The dtype of the logits the decoder hands the sampler.
+
+        It is the dtype of the decoder graph's first output, which holds those
+        logits, so the samplers compile for what the graph returns. A model
+        that compiles its decoder without registering it overrides this.
+
+        Raises:
+            ValueError: If no decoder graph is registered.
+        """
+        decoder = self.compiled_modules.get(GraphRole.DECODER)
+        if decoder is None:
+            raise ValueError(
+                f"{type(self).__qualname__} registers no decoder graph, so it"
+                " must override logits_dtype"
+            )
+        return decoder.signature.outputs.layouts[0].dtype
+
     @traced
     def load_graphs(self, session: InferenceSession) -> dict[str, Model]:
         """Compiles and initializes the graphs :meth:`graph_specs` returns.

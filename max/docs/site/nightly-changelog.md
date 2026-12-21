@@ -133,6 +133,14 @@ This version is still a work in progress.
   `max.nn.legacy.outputs`; custom model code that imports them from
   `max.nn.outputs` must update its import.
 
+- Models hand the sampler logits in the dtype of their LM head, so a bfloat16
+  checkpoint returns bfloat16 logits instead of float32. A head that runs
+  float32 math after its matmul, such as a softcap or a logits scale, still
+  returns float32. The samplers compute in float32 for every logits dtype.
+  A custom logits processor can now receive bfloat16 logits.
+  `token_sampler()`, `TopKSampler` and `TokenSampler` take a `logits_dtype`
+  argument, and `SamplingConfig` no longer has `in_dtype` and `out_dtype`.
+
 ## C API
 
 - Safetensors loads read a checkpoint's tensors straight into device memory from

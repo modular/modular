@@ -163,5 +163,4 @@ class Ergo(Module[[RowDecoderInputs], TailOutputs]):
         # TODO(alycm): Return float32 logits, as the reference does, once a
         # tuned SM100 row covers this bfloat16-input, float32-output shape.
         # Until then a float32 output runs vendor BLAS, not the Mojo matmul.
-        logits = F.allgather(self.output(normed), tensor_axis=-1)
-        return logits.cast(DType.float32)
+        return F.allgather(self.output(normed), tensor_axis=-1)

@@ -25,7 +25,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from functools import cached_property
 from pathlib import Path
@@ -442,6 +442,17 @@ class _EagerCallable:
                 )
         self.module = spec.module
         _, self.in_tree = _input_signature(spec.input_types)
+        # The module's parameters now hold the weights, so a trace reads
+        # them instead of the checkpoint.
+        self._spec = replace(spec, weights=None)
+
+    @cached_property
+    def signature(self) -> Signature:
+        """The calling convention the role's compiled graph would have.
+
+        Reading it traces the module once, without compiling it.
+        """
+        return self._spec._staged[0].signature
 
     def __call__(self, *buffers: Buffer) -> Any:
         """Runs the module on one buffer per graph input, in graph order."""

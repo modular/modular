@@ -9075,7 +9075,7 @@ struct TopkRowIds:
 
     Tensor Shapes:
         - indices : [rows, k] int64                       (OUT)
-        - logits  : [rows, n] float32
+        - logits  : [rows, n] float32 or bfloat16
     """
 
     @staticmethod
@@ -9093,9 +9093,11 @@ struct TopkRowIds:
         comptime assert (
             type_of(indices).dtype == DType.int64
         ), "reduction.top_k.row_ids indices must be int64"
+        comptime dtype = type_of(logits).dtype
+        # The select widens bfloat16 keys exactly; it rejects float16.
         comptime assert (
-            type_of(logits).dtype == DType.float32
-        ), "reduction.top_k.row_ids logits must be float32"
+            dtype == .float32 or dtype == .bfloat16
+        ), "reduction.top_k.row_ids logits must be float32 or bfloat16"
         comptime assert (
             ctx.target.is_gpu()
         ), "reduction.top_k.row_ids is GPU only"
@@ -9103,7 +9105,7 @@ struct TopkRowIds:
         var n = Int(logits.shape()[1].value())
         topk_row_ids_gpu(
             ctx,
-            logits.to_tile_tensor[DType.float32]()
+            logits.to_tile_tensor[dtype]()
             .as_unsafe_any_origin()
             .unsafe_ptr()
             .as_imm(),

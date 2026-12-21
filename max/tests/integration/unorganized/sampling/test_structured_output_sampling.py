@@ -49,10 +49,10 @@ def structured_output_sampler(session: InferenceSession) -> Model:
     """Compile token_sampler with structured output enabled."""
     sampling_config = SamplingConfig(
         enable_structured_output=True,
-        in_dtype=DType.float32,
-        out_dtype=DType.float32,
     )
-    graph = token_sampler(sampling_config, device=DeviceRef.GPU())
+    graph = token_sampler(
+        sampling_config, device=DeviceRef.GPU(), logits_dtype=DType.float32
+    )
     return session.load(graph)
 
 

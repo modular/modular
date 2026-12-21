@@ -63,6 +63,7 @@ from .sampling_logits_processor import (
 
 def _sampling_input_types(
     sampling_config: SamplingConfig,
+    logits_dtype: DType,
     return_logits: bool,
     device: DeviceRef,
     needs_bitmask_input: bool,
@@ -72,7 +73,7 @@ def _sampling_input_types(
     # The host selects each request's rows, so the sampler reads one logits
     # row per request however many rows the decoder projected.
     logits_in_type = BufferType(
-        sampling_config.in_dtype, ["batch", "vocab_size"], device=device
+        logits_dtype, ["batch", "vocab_size"], device=device
     )
     inputs["logits"] = logits_in_type
 
@@ -168,6 +169,8 @@ class TopKSampler(Module):
     Args:
         sampling_config: Sampling configuration (top-k, temperature and so on).
         device: Device for the graph inputs and ops.
+        logits_dtype: The dtype of the logits the decoder hands the sampler.
+            The sampling kernels compute in float32 whatever it is.
         return_logits: Whether the graph should expose logits as an output.
         needs_bitmask_input: Whether to wire a ``bitmask`` input into the
             graph. When ``None``, falls back to
@@ -188,6 +191,8 @@ class TopKSampler(Module):
         self,
         sampling_config: SamplingConfig,
         device: DeviceRef,
+        *,
+        logits_dtype: DType,
         return_logits: bool = False,
         needs_bitmask_input: bool | None = None,
         unpadded_vocab_size: int | None = None,
@@ -202,6 +207,7 @@ class TopKSampler(Module):
         self._deterministic = deterministic
         input_dict = _sampling_input_types(
             sampling_config,
+            logits_dtype=logits_dtype,
             return_logits=return_logits,
             device=device,
             needs_bitmask_input=needs_bitmask_input,
@@ -275,7 +281,6 @@ class TopKSampler(Module):
 
         # freeze the logits buffer (no more writes)
         logits = ops.buffer_load(logits_buffer)
-        logits = ops.cast(logits, sampling_config.out_dtype)
 
         prev_tokens = inputs[names.index("prev_tokens")].tensor
 
@@ -365,8 +370,12 @@ class TopKSampler(Module):
                 ],
                 axis=1,
             )
-            new_logits = ops.reshape(
-                ops.gather_nd(logits, token_indices), shape=tokens.shape
+            # Widening is exact, so the returned logits keep their values.
+            new_logits = ops.cast(
+                ops.reshape(
+                    ops.gather_nd(logits, token_indices), shape=tokens.shape
+                ),
+                DType.float32,
             )
 
             all_logits = ops.concat([existing_logits, new_logits], -1)
@@ -380,6 +389,8 @@ class TopKSampler(Module):
 def token_sampler(
     sampling_config: SamplingConfig,
     device: DeviceRef,
+    *,
+    logits_dtype: DType,
     return_logits: bool = False,
     needs_bitmask_input: bool | None = None,
     custom_extensions: Iterable[Path] = (),
@@ -390,6 +401,7 @@ def token_sampler(
     Args:
         sampling_config: Sampling configuration (top-k, temperature and so on).
         device: Device for the graph inputs and ops.
+        logits_dtype: The dtype of the logits to sample from.
         return_logits: Whether the graph should expose logits as an output.
         needs_bitmask_input: Whether to wire a ``bitmask`` input into the
             graph. See :class:`TopKSampler`.
@@ -404,6 +416,7 @@ def token_sampler(
     sampler = TopKSampler(
         sampling_config,
         device,
+        logits_dtype=logits_dtype,
         return_logits=return_logits,
         needs_bitmask_input=needs_bitmask_input,
         unpadded_vocab_size=unpadded_vocab_size,
@@ -423,12 +436,15 @@ class TokenSampler:
         session: InferenceSession,
         sampling_config: SamplingConfig,
         device: DeviceRef,
+        *,
+        logits_dtype: DType,
         return_logits: bool = False,
     ) -> None:
         self._model = session.load(
             token_sampler(
                 sampling_config=sampling_config,
                 device=device,
+                logits_dtype=logits_dtype,
                 return_logits=return_logits,
             )
         )

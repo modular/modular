@@ -18,7 +18,14 @@ from dataclasses import dataclass
 
 import numpy as np
 import pytest
-from max.driver import CPU, Accelerator, Buffer, accelerator_count
+from max.driver import (
+    CPU,
+    Accelerator,
+    Buffer,
+    accelerator_count,
+    float32_array_to_buffer,
+)
+from max.dtype import DType
 from max.engine import InferenceSession, Model
 from max.graph import DeviceRef
 from max.nn.outputs import LogitRows
@@ -68,9 +75,53 @@ def cpu_session(cpu_device: CPU) -> InferenceSession:
 @pytest.fixture(scope="module")
 def cpu_model(cpu_device: CPU, cpu_session: InferenceSession) -> Model:
     graph = log_probabilities_ragged_graph(
-        DeviceRef.from_device(cpu_device), levels=3
+        DeviceRef.from_device(cpu_device), logits_dtype=DType.float32, levels=3
     )
     return cpu_session.load(graph)
+
+
+@pytest.fixture(scope="module")
+def cpu_model_bf16(cpu_device: CPU, cpu_session: InferenceSession) -> Model:
+    graph = log_probabilities_ragged_graph(
+        DeviceRef.from_device(cpu_device), logits_dtype=DType.bfloat16, levels=3
+    )
+    return cpu_session.load(graph)
+
+
+def test_bfloat16_logits_score_as_their_float32_copies(
+    cpu_device: CPU, cpu_model: Model, cpu_model_bf16: Model
+) -> None:
+    """The kernel widens each bfloat16 logit to float32, so bfloat16 logits
+    score exactly as their float32 copies do."""
+    rng = np.random.default_rng(0)
+    # Multiples of 1/8 below 8 in magnitude, which bfloat16 holds exactly.
+    batch_logits = np.clip(
+        np.round(rng.standard_normal((3, 16)) * 16) / 8, -7.875, 7.875
+    ).astype(np.float32)
+    input_row_offsets = np.array([0, 3], dtype=np.uint32)
+    batch_tokens = np.array([2, 7, 11, 5])
+
+    def score(model: Model, dtype: DType) -> list[LogProbabilities | None]:
+        def rows(values: np.ndarray) -> Buffer:
+            return float32_array_to_buffer(
+                values, dtype=dtype, device=cpu_device
+            )
+
+        return compute_log_probabilities_ragged(
+            cpu_device,
+            model,
+            input_row_offsets=input_row_offsets,
+            logits=rows(batch_logits),
+            next_token_logits=rows(batch_logits[-1:]),
+            tokens=batch_tokens[:-1],
+            sampled_tokens=batch_tokens[-1:],
+            batch_top_n=[5],
+            batch_echo=[True],
+        )
+
+    assert score(cpu_model_bf16, DType.bfloat16) == score(
+        cpu_model, DType.float32
+    )
 
 
 def test_compute_log_probabilities(cpu_device: CPU, cpu_model: Model) -> None:
@@ -549,7 +600,7 @@ def gpu_session(gpu_device: Accelerator) -> InferenceSession:
 @pytest.fixture(scope="module")
 def gpu_model(gpu_device: Accelerator, gpu_session: InferenceSession) -> Model:
     graph = log_probabilities_ragged_graph(
-        DeviceRef.from_device(gpu_device), levels=3
+        DeviceRef.from_device(gpu_device), logits_dtype=DType.float32, levels=3
     )
     return gpu_session.load(graph)
 
@@ -672,7 +723,10 @@ def test_compute_log_probabilities_without_full_logits(
 def static_model(cpu_device: CPU, cpu_session: InferenceSession) -> Model:
     return cpu_session.load(
         log_probabilities_ragged_graph(
-            DeviceRef.from_device(cpu_device), levels=3, static_shape=(4, 6)
+            DeviceRef.from_device(cpu_device),
+            logits_dtype=DType.float32,
+            levels=3,
+            static_shape=(4, 6),
         )
     )
 

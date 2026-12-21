@@ -62,7 +62,6 @@ __all__ = [
     "build_logit_rows",
     "concat_taps",
     "finish_logits",
-    "float32_logits",
     "gather_per_shard",
     "gather_vocabulary",
     "host_logit_rows",
@@ -77,11 +76,6 @@ __all__ = [
 ]
 
 _Project = Callable[[Tensor], Tensor]
-
-
-def float32_logits(logits: Tensor) -> Tensor:
-    """Returns ``logits`` as float32, the dtype a sampler reads."""
-    return logits.cast(DType.float32)
 
 
 class TailOutputs(NamedTuple):
@@ -150,7 +144,7 @@ class LogitsHead:
     """Where a data-parallel head joins the replicas' rows."""
 
     scaling: float = 1.0
-    """The divisor of the float32 logits, applied after the projection."""
+    """The divisor of the logits, applied in float32 after the projection."""
 
     replica: Callable[[Tensor], Sequence[Tensor]] | None = None
     """Scores a data-parallel verify's normed rows, returning each replica's
@@ -159,10 +153,10 @@ class LogitsHead:
     tap_norm: _Project | None = None
     """The norm a normalized tap applies, when it differs from ``norm``."""
 
-    convert: _Project = float32_logits
+    convert: _Project | None = None
     """The final conversion, applied after the tail selects the first
-    device's complete logits, so ``project`` returns them unconverted. It
-    casts to float32 by default."""
+    device's complete logits, so ``project`` returns them unconverted.
+    ``None`` keeps the projection's dtype, which the samplers read."""
 
     place_rows: _Project | None = None
     """Places each replica's gathered rows where ``project`` reads them, in
@@ -199,8 +193,13 @@ def no_norm(rows: Tensor) -> Tensor:
 
 
 def scale_logits(logits: Tensor, scaling: float) -> Tensor:
-    """Returns ``logits`` divided by ``scaling``, or unchanged for ``1.0``."""
-    return logits if scaling == 1.0 else logits / scaling
+    """Returns ``logits`` divided by ``scaling``, or unchanged for ``1.0``.
+
+    The division runs in float32, so scaled logits stay float32.
+    """
+    if scaling == 1.0:
+        return logits
+    return logits.cast(DType.float32) / scaling
 
 
 def gather_vocabulary(logits: Tensor) -> Tensor:

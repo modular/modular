@@ -322,8 +322,6 @@ def get_config_skip_fields(cls: type[BaseModel]) -> set[str]:
     """Return config fields that should not be exposed as CLI flags."""
     skip_fields = {
         "device_specs",
-        "in_dtype",
-        "out_dtype",
     }
     if cls is PipelineConfig:
         skip_fields.update(

@@ -25,6 +25,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import DeviceRef
 from max.pipelines.lib.graph_specs import GraphRole, compile_roles_separately
@@ -58,7 +59,9 @@ def _config(
 
 
 def _specs(config: Any) -> dict[str, Any]:
-    return sampler_specs(config, DeviceRef.CPU(), vocab_size=128)
+    return sampler_specs(
+        config, DeviceRef.CPU(), vocab_size=128, logits_dtype=DType.bfloat16
+    )
 
 
 def test_groups_when_no_artifact_is_reused_or_recorded() -> None:

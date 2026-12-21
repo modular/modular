@@ -438,14 +438,11 @@ class DSparkNemotronHProposer:
         logits = F.allgather(logits, tensor_axis=-1)
         # A greedy draft takes each position's argmax of base + bias in one
         # fused pass that reads the logits in place and adds in float32 in
-        # registers, the same index as an argmax of the float32 sum. The
-        # sampled draft keeps the float32 logits its sampler draws from.
+        # registers, the same index as an argmax of the float32 sum.
         fused_argmax = (
             isinstance(sampler, ArgmaxDraftSampler)
             and TensorValue(logits.local_shards[0]).device != DeviceRef.CPU()
         )
-        if not fused_argmax:
-            logits = logits.cast(DType.float32)
         vocab = logits.shape[-1]
         base = TensorValue(logits.local_shards[0]).reshape(
             ("batch_size", drafts, vocab)
@@ -469,7 +466,7 @@ class DSparkNemotronHProposer:
                 else:
                     previous = argmax_with_bias(base, bias, position=step)
             else:
-                corrected = base[:, step, :] + bias.cast(DType.float32)
+                corrected = base[:, step, :] + bias.cast(base.dtype)
                 previous = sampler.sample_next(corrected, step)
                 if self.confidence_outputs:
                     scores.append(

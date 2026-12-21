@@ -229,6 +229,7 @@ modular_py_test(
     name = "test_sampler_specs",
     srcs = ["test_sampler_specs.py"],
     deps = [
+        "//max/python/max/dtype",
         "//max/python/max/engine",
         "//max/python/max/graph",
         "//max/python/max/pipelines/lib",

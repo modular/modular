@@ -131,9 +131,9 @@ class Olmo2TextModel(
     def _compute_logits(self, h: Tensor) -> Tensor:
         """Compute logits from hidden states, handling weight tying."""
         if self.tie_word_embeddings:
-            return F.cast(h @ self.embed_tokens.weight.T, DType.float32)
+            return h @ self.embed_tokens.weight.T
         assert self.lm_head is not None
-        return F.cast(self.lm_head(h), DType.float32)
+        return self.lm_head(h)
 
     def forward(
         self,

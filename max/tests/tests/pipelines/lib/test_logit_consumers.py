@@ -20,6 +20,7 @@ from unittest.mock import NonCallableMock
 import numpy as np
 import pytest
 from max.driver import CPU, Buffer
+from max.dtype import DType
 from max.nn.outputs import LogitRows
 from max.pipelines.context import LogProbabilities
 from max.pipelines.lib import log_probabilities
@@ -105,6 +106,7 @@ def test_logprob_reader_gathers_a_frame_padded_steps_last_rows() -> None:
     class _Spec:
         # A dynamic row count: the kernel takes the step's rows as they are.
         shape = (None, 4)
+        dtype = DType.float32
 
     class _Model:
         input_metadata = (_Spec(),)
