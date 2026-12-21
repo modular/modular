@@ -50,7 +50,7 @@ REPO_ROOT = Path(
         SCRIPT_DIR.parent.parent.parent.parent,
     )
 )
-OUTPUT_FILE = REPO_ROOT / "max/docs/site/serve/metrics.mdx"
+OUTPUT_FILE = REPO_ROOT / "max/docs/site/docs/serve/metrics.mdx"
 
 TABLE_RE = re.compile(
     r"(?P<open>\{/\* BEGIN METRICS: (?P<section>[^*]+?) \*/\}\n\n)"

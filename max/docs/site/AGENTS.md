@@ -14,7 +14,7 @@ title, or description. Editing an existing page does not need a ticket.
 ## Link lists use `ListingCards`
 
 To list links to other pages, use the `ListingCards` and `ListingCard`
-components, as in [`reference/index.mdx`](reference/index.mdx).
+components, as in [`gpu/intro-tutorial.mdx`](docs/gpu/intro-tutorial.mdx).
 The site also serves every page as a `.md` file for LLMs, and
 `ListingCards` becomes a Markdown list of links, so agents can find
 every page.
@@ -29,4 +29,4 @@ when you change a page, update its card too:
 - A card's `description` is a short summary of what the page covers, not
   always a copy of the page's `description` frontmatter.
 - Keep the cards in the same order as the pages in
-  [`docs_root/sidebars.json`](docs_root/sidebars.json).
+  [`docs/sidebars.json`](docs/sidebars.json).
