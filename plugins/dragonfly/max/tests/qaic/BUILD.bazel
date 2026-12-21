@@ -1397,3 +1397,20 @@ dragonfly_py_test(
         requirement("numpy"),
     ],
 )
+
+dragonfly_py_test(
+    name = "test_shape_ops",
+    srcs = ["test_shape_ops.py"],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    precompile_mefs = True,
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        ":_graph_test_utils",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)

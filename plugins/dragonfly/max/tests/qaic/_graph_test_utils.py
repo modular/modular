@@ -14,23 +14,28 @@
 
 from typing import Any
 
-from max.driver import Buffer, Device
+from max.driver import CPU, Buffer, Device
 from max.engine import InferenceSession, Model
 from max.graph import Graph
 from numpy.typing import NDArray
 
 
-def load_model(graph: Graph, dev: Device) -> Model:
+def load_model(
+    graph: Graph, dev: Device, *, host_values: bool = False
+) -> Model:
     """Compiles a graph into a model on one device.
 
     Args:
         graph: The graph to compile.
         dev: The accelerator that holds the graph's device values.
+        host_values: Whether the graph also holds host values, such as a
+            `shape_to_tensor` result. The session then owns the CPU as well.
 
     Returns:
         The loaded model.
     """
-    return InferenceSession(devices=[dev]).load(graph)
+    devices = [CPU(), dev] if host_values else [dev]
+    return InferenceSession(devices=devices).load(graph)
 
 
 def to_device(dev: Device, *arrays: NDArray[Any]) -> list[Buffer]:
