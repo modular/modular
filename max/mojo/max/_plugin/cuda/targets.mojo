@@ -206,8 +206,7 @@ comptime NvidiaBlackwellFamily = AcceleratorArchitectureFamily(
 comptime NvidiaRubinFamily = AcceleratorArchitectureFamily(
     warp_size=32,
     threads_per_multiprocessor=64 * 32,
-    # Default mode. The oversized mode gives 328 KiB per SM, but only to a
-    # launch that requests it, and MAX does not request it yet. See HWABS-597.
+    # Default mode; _oversized_shared_memory_per_block has the oversized one.
     shared_memory_per_multiprocessor=228 * _kb,
     max_registers_per_block=64 * _k,
     max_thread_block_size=_k,
