@@ -76,7 +76,7 @@ from max.pipelines.lib.vision_encoder_cache import VisionEncodeResult
 from max.pipelines.modeling.config_enums import is_float4_encoding
 from max.pipelines.weights.quant import parse_quant_config
 from max.profiler import traced
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import override
 
 from ..deepseekV3_common.deepseekV3 import DeepseekV3
@@ -287,7 +287,7 @@ class KimiK2_5Model(
     @classmethod
     def get_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

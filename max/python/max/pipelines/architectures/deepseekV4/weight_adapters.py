@@ -67,7 +67,7 @@ from max.driver import (
 from max.dtype import DType
 from max.graph.type import Shape
 from max.graph.weights import WeightData, Weights
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 _SCALE_SUFFIX = ".scale"
 _MAX_SCALE_SUFFIX = ".weight_scale"
@@ -324,7 +324,7 @@ _UNUSED_DSPARK = (".confidence_head.",)
 
 def convert_safetensor_state_dict(
     state_dict: dict[str, Weights],
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
     **unused_kwargs,
 ) -> dict[str, WeightData]:
     """The trunk's weights; the DSpark stages (``mtp.*``) are dropped.
@@ -342,7 +342,7 @@ def convert_safetensor_state_dict(
 
 def convert_dspark_safetensor_state_dict(
     state_dict: dict[str, Weights],
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
     **unused_kwargs,
 ) -> dict[str, WeightData]:
     """The DSpark stages' weights (``mtp.*``), under the trunk's rules.

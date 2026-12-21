@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 from max.graph.weights import WeightData, Weights
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 # Maps from Safetensor to MAX weight names.
 DEEPSEEK_SAFETENSOR_MAP = {
@@ -27,7 +27,7 @@ DEEPSEEK_SAFETENSOR_MAP = {
 
 def convert_safetensor_state_dict(
     state_dict: dict[str, Weights],
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
     **unused_kwargs,
 ) -> dict[str, WeightData]:
     """Renames the checkpoint's weights for the module tree."""

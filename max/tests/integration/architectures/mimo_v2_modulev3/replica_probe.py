@@ -54,7 +54,7 @@ from max.pipelines.lib.interfaces.batch_processor import (
 )
 from max.tensor import Tensor
 from max.tensor.compilation import StagedGraph, as_subgraph
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 ALLREDUCES_PER_LAYER = 2
 """The attention output's reduction, then the MLP or MoE output's."""
@@ -119,9 +119,9 @@ def assert_allreduce_form(post_fusion_ir: str) -> None:
     assert not bundled, "the graph bundled a collective: " + ", ".join(bundled)
 
 
-def first_four_layer_config() -> PretrainedConfig:
+def first_four_layer_config() -> PreTrainedConfig:
     """Returns the published MiMo-V2.6 dimensions for layers 0 through 3."""
-    return PretrainedConfig(
+    return PreTrainedConfig(
         architectures=["MiMoV2ForCausalLM"],
         model_type="mimo_v2",
         vocab_size=1,

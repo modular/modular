@@ -84,7 +84,7 @@ from tiny_fixture import (
     tensors,
     write,
 )
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 N_DEVICES = 2
 
@@ -229,8 +229,8 @@ def checkpoint(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return path
 
 
-def _hf(checkpoint: Path) -> PretrainedConfig:
-    return PretrainedConfig(
+def _hf(checkpoint: Path) -> PreTrainedConfig:
+    return PreTrainedConfig(
         **json.loads((checkpoint / "config.json").read_text())
     )
 

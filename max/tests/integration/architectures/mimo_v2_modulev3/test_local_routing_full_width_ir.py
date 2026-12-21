@@ -68,7 +68,7 @@ from replica_probe import (
     stage_replica_trace,
 )
 from test_common.mef_callables import mef_callable_bodies
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 NUM_DEVICES = 4
 
@@ -216,7 +216,7 @@ def checkpoint(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 def _tiny_fixture_model(
-    hf: PretrainedConfig, monkeypatch: pytest.MonkeyPatch
+    hf: PreTrainedConfig, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[MiMoV2Decoder, MiMoV2Config]:
     """``hf``'s four layers on this module's mesh, without compiling."""
     monkeypatch.setattr(kernels, "_is_sm10x_gpu", lambda: True)
@@ -247,7 +247,7 @@ def test_replica_trace_loads_and_preserves_production_fusion(
     be realized host data, or an entry left as one of the model's own
     parameters fails that assertion.
     """
-    hf = PretrainedConfig(
+    hf = PreTrainedConfig(
         **json.loads((checkpoint / "config.json").read_text())
     )
     model, config = _tiny_fixture_model(hf, monkeypatch)

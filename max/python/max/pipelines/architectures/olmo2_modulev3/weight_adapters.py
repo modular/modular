@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from max.graph.weights import WeightData, Weights
 from max.pipelines.lib import PipelineConfig
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 # Maps from Safetensor to MAX weight names for OLMo2.
 OLMO2_SAFETENSOR_MAP: dict[str, str] = {
@@ -29,7 +29,7 @@ OLMO2_SAFETENSOR_MAP: dict[str, str] = {
 
 def convert_safetensor_state_dict(
     state_dict: dict[str, Weights],
-    huggingface_config: AutoConfig | None = None,
+    huggingface_config: PreTrainedConfig | None = None,
     pipeline_config: PipelineConfig | None = None,
 ) -> dict[str, WeightData]:
     """Convert safetensor state dict to MAX format."""

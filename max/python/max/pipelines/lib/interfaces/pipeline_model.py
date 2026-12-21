@@ -99,7 +99,7 @@ from max.pipelines.weights.weight_loading import auto_cast_weights_from_env
 from max.profiler import traced
 from max.tensor import Tensor, default_dtype
 from max.tensor.compilation import CompiledCallable
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import TypeVar
 
 if TYPE_CHECKING:
@@ -785,7 +785,7 @@ class ModelLoadContext:
         return self.memory_plan.planned_max_batch_total_tokens
 
     @property
-    def huggingface_config(self) -> AutoConfig:
+    def huggingface_config(self) -> PreTrainedConfig:
         """Returns the main model's HuggingFace config."""
         config = self.pipeline_config.model.huggingface_config
         if config is None:
@@ -1018,7 +1018,7 @@ class PipelineModel(
         logger.info("Released host weight memory after model load.")
 
     @property
-    def huggingface_config(self) -> AutoConfig:
+    def huggingface_config(self) -> PreTrainedConfig:
         """Returns the HuggingFace config from pipeline config.
 
         For multimodal models (such as Pixtral, Gemma3 multimodal), this
@@ -1027,7 +1027,7 @@ class PipelineModel(
         .vision_config as needed.
 
         Returns:
-            The HuggingFace AutoConfig for this model.
+            The HuggingFace PreTrainedConfig for this model.
 
         Raises:
             ValueError: If HuggingFace config could not be loaded.
@@ -1627,7 +1627,7 @@ class PipelineModelWithKVCache(
     @classmethod
     def get_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -1661,7 +1661,7 @@ class PipelineModelWithKVCache(
             hf_config=self._hf_config_for_weights(),
         )
 
-    def _hf_config_for_weights(self) -> AutoConfig | None:
+    def _hf_config_for_weights(self) -> PreTrainedConfig | None:
         """HuggingFace config passed to the weight adapter, if any."""
         return None
 

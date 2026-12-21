@@ -42,7 +42,7 @@ from max.pipelines.lib.hybrid_kv_params_util import (
     hybrid_swa_full_kv_params,
 )
 from max.pipelines.modeling.config_enums import SupportedEncoding
-from transformers.models.auto.configuration_auto import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 logger = logging.getLogger("max.pipelines")
@@ -194,7 +194,7 @@ class LagunaConfig(Llama3Config):
 
     @staticmethod
     def read_layer_schedule(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
     ) -> LagunaLayerSchedule:
         """Reads the per-layer schedule out of a Laguna HuggingFace config.
 
@@ -389,7 +389,7 @@ class LagunaConfig(Llama3Config):
 
     @staticmethod
     def construct_kv_params(  # type: ignore[override]  # TODO(SERVOPT-1607)
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -479,7 +479,9 @@ class LagunaConfig(Llama3Config):
 
     @override
     @staticmethod
-    def calculate_attention_multiplier(huggingface_config: AutoConfig) -> float:
+    def calculate_attention_multiplier(
+        huggingface_config: PreTrainedConfig,
+    ) -> float:
         """Computes the attention multiplier from the config's head_dim.
 
         Args:
@@ -531,7 +533,7 @@ class LagunaConfig(Llama3Config):
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig | None = None,
         *,
         max_seq_len: int,

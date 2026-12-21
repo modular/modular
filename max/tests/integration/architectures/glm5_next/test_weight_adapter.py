@@ -40,7 +40,7 @@ from max.pipelines.architectures.glm5_next.weight_adapters import (
     glm5_next_with_mtp_weight_rules,
 )
 from max.pipelines.lib import WeightRule, WeightTransform
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 _LM = "model.language_model."
 
@@ -69,8 +69,8 @@ def _convert(
     dtype: npt.DTypeLike = np.float32,
     not_converted: Sequence[str] = ("model.layers.3.self_attn.kv_b_proj",),
 ) -> dict[str, WeightData]:
-    config = PretrainedConfig(
-        text_config=PretrainedConfig(num_hidden_layers=4),
+    config = PreTrainedConfig(
+        text_config=PreTrainedConfig(num_hidden_layers=4),
         quantization_config={
             "quant_method": "fp8",
             "modules_to_not_convert": list(not_converted),
@@ -157,8 +157,8 @@ def test_an_fp8_mtp_layer_keeps_its_quantized_names() -> None:
         f"{_LM}layers.4.self_attn.q_a_proj.weight_scale_inv": (1, 1),
         f"{_LM}layers.4.self_attn.kv_b_proj.weight": (8, 4),
     }
-    config = PretrainedConfig(
-        text_config=PretrainedConfig(num_hidden_layers=4),
+    config = PreTrainedConfig(
+        text_config=PreTrainedConfig(num_hidden_layers=4),
         quantization_config={"quant_method": "modelopt", "quant_algo": "NVFP4"},
         mtp_quantization_config={
             "quant_method": "fp8",
@@ -192,8 +192,8 @@ def test_an_fp8_mtp_layer_keeps_its_quantized_names() -> None:
 def test_an_mtp_quantization_config_must_be_fp8_beside_another_format(
     quantization: dict[str, str], mtp: dict[str, str], match: str
 ) -> None:
-    config = PretrainedConfig(
-        text_config=PretrainedConfig(num_hidden_layers=4),
+    config = PreTrainedConfig(
+        text_config=PreTrainedConfig(num_hidden_layers=4),
         quantization_config=quantization,
         mtp_quantization_config=mtp,
     )
@@ -297,7 +297,7 @@ def test_the_dfly_rules_name_the_drafter_and_drop_the_target() -> None:
         "lm_head.weight": (2, 2),
     }
     assert set(
-        _adapt(names, glm5_next_dfly_weight_rules(PretrainedConfig()))
+        _adapt(names, glm5_next_dfly_weight_rules(PreTrainedConfig()))
     ) == {
         "layers.0.hc_attn.hc_fn",
         "layers.0.self_attn.kv_a_proj_layernorm",

@@ -15,7 +15,7 @@
 from __future__ import annotations
 
 from max.dtype import DType
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from .layers.quantization import fp8_block_quant_config
 from .model_config import DeepseekV4Config
@@ -26,7 +26,7 @@ __all__ = ["set_checkpoint_dtypes"]
 # Extracted from deepseekV4/model.py at dfc8109fc0c.
 def set_checkpoint_dtypes(
     config: DeepseekV4Config,
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     *,
     norm_dtype: DType,
     embed_dtype: DType,

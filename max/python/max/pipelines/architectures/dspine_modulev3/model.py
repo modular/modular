@@ -37,7 +37,7 @@ from max.pipelines.lib.interfaces.arch_config import (
 )
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.lib.registration_draft import DraftRegistration
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 from .dspine import DSpineDraft
@@ -70,7 +70,7 @@ class DSpineDraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

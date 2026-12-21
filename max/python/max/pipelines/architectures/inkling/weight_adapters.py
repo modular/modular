@@ -19,7 +19,7 @@ from max.pipelines.lib.weight_transform import (
     WeightRenaming,
     WeightRule,
 )
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
 def _checkpoint_rules() -> Sequence[WeightRule]:
@@ -41,7 +41,7 @@ def _checkpoint_rules() -> Sequence[WeightRule]:
 
 
 def inkling_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns rules for the registered decoder and vision modules."""
     del huggingface_config

@@ -58,7 +58,7 @@ from max.pipelines.weights.quant import (
     apply_fused_kernel_flags,
     build_modelopt_nvfp4_config,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 MODULEV3_PREFIX = "language_model."
@@ -113,7 +113,9 @@ class LagunaLayerSchedule:
     """RoPE table for sliding layers, ``None`` when the model has none."""
 
 
-def read_layer_schedule(huggingface_config: AutoConfig) -> LagunaLayerSchedule:
+def read_layer_schedule(
+    huggingface_config: PreTrainedConfig,
+) -> LagunaLayerSchedule:
     """Reads the per-layer schedule out of a Laguna HuggingFace config.
 
     Every list defaults to the uniform, all-full-attention shape that
@@ -304,7 +306,7 @@ def _hybrid_kv_params(
     devices: list[DeviceRef],
     kv_cache_config: KVCacheConfig,
     cache_dtype: DType,
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> MultiKVCacheParams:
     """Returns the two-leaf cache, sliding first, then full."""
     speculative = pipeline_config.speculative
@@ -432,7 +434,7 @@ def shared_experts_weight_dtype(
 
 
 def resolve_nvfp4_quant_config(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     config: LagunaDecoderConfig,
     state_dict: Mapping[str, WeightData],
 ) -> None:
@@ -623,7 +625,7 @@ class LagunaDecoderConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -784,7 +786,7 @@ class LagunaDecoderConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
         outputs: ModelOutputConfig,
     ) -> None:

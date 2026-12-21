@@ -51,7 +51,7 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 if TYPE_CHECKING:
@@ -214,7 +214,7 @@ class ArchConfig(Protocol):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """Returns the resolved maximum sequence length.
@@ -254,7 +254,7 @@ class ArchConfigWithVisionCache(Protocol):
 
     @classmethod
     def estimate_vision_cache_entry_bytes(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> int:
         """Worst-case bytes for one vision encoder cache entry.
 
@@ -266,7 +266,7 @@ class ArchConfigWithVisionCache(Protocol):
 
     @classmethod
     def get_vision_cache_row_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> tuple[int, DType] | None:
         """Describes one merged vision token's embedding row in the cache.
 
@@ -278,7 +278,7 @@ class ArchConfigWithVisionCache(Protocol):
 
 
 def arch_has_vision_tower(
-    arch_config_cls: type, huggingface_config: AutoConfig
+    arch_config_cls: type, huggingface_config: PreTrainedConfig
 ) -> bool:
     """Whether this architecture encodes images at all.
 
@@ -307,7 +307,7 @@ class ArchConfigWithBoundedMaxSeqLen:
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """Bounds ``max_length`` by ``max_position_embeddings``."""
@@ -354,7 +354,7 @@ class ArchConfigWithStoredKVParams(ArchConfigWithBoundedMaxSeqLen):
         return self.kv_params
 
     @staticmethod
-    def get_head_dim(huggingface_config: AutoConfig) -> int:
+    def get_head_dim(huggingface_config: PreTrainedConfig) -> int:
         """Attention head size from ``head_dim`` or ``hidden_size // num_attention_heads``."""
         head_dim = getattr(huggingface_config, "head_dim", None)
         if head_dim is not None:
@@ -365,14 +365,14 @@ class ArchConfigWithStoredKVParams(ArchConfigWithBoundedMaxSeqLen):
         )
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """Layer count for the decoder stack (override when HF uses a different field)."""
         return int(huggingface_config.num_hidden_layers)
 
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -404,7 +404,7 @@ class ArchConfigWithPermissiveMaxSeqLen:
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """Uses ``max_length`` when set, else ``max_position_embeddings``."""
@@ -443,7 +443,9 @@ class ArchVLConfigWithTextSubconfig:
         return ArchConfigWithStoredKVParams
 
     @classmethod
-    def _hf_text_config(cls, huggingface_config: AutoConfig) -> AutoConfig:
+    def _hf_text_config(
+        cls, huggingface_config: PreTrainedConfig
+    ) -> PreTrainedConfig:
         hf_text = getattr(huggingface_config, "text_config", None)
         if hf_text is None:
             hf_text = getattr(huggingface_config, "llm_config", None)
@@ -457,7 +459,7 @@ class ArchVLConfigWithTextSubconfig:
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -478,7 +480,7 @@ class ArchVLConfigWithTextSubconfig:
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """Delegates to the annotated text config class."""
@@ -537,7 +539,7 @@ class ArchConfigWithAttentionKVCache(ArchConfigWithKVCache, abc.ABC):
     data_parallel_degree: int = 1
     """The data parallel degree to use when running the model."""
 
-    huggingface_config: AutoConfig | None = None
+    huggingface_config: PreTrainedConfig | None = None
 
     _kv_params: KVCacheParams | None = None
 

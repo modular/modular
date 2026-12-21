@@ -41,7 +41,7 @@ from max_contrib.architectures.qwen3 import (
 from max_contrib.architectures.qwen3.weight_adapters import (
     qwen3_moe_weight_rules,
 )
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
 def _config(**overrides: Any) -> Qwen3Config:
@@ -222,9 +222,9 @@ def test_a_tap_is_declared_over_its_rows_and_takes_its_own_output_group(
 
 def test_the_artifact_weight_rules_refuse_a_quantized_checkpoint() -> None:
     """The rules copy no data, so they cannot widen FP8 scales to float32."""
-    unquantized = PretrainedConfig()
+    unquantized = PreTrainedConfig()
     assert len(qwen3_moe_weight_rules(unquantized)) == 2
-    fp8 = PretrainedConfig(
+    fp8 = PreTrainedConfig(
         quantization_config={"quant_method": "fp8", "fmt": "e4m3"}
     )
     with pytest.raises(ValueError, match="unquantized checkpoints only"):

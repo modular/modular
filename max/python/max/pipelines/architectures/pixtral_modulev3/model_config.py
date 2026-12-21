@@ -41,7 +41,7 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 
@@ -94,7 +94,7 @@ class PixtralConfig(
     quantization_encoding: SupportedEncoding | None = None
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """The language model's hidden layer count."""
         return huggingface_config.text_config.num_hidden_layers
 
@@ -195,7 +195,7 @@ class PixtralConfig(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, object],
         outputs: ModelOutputConfig,
     ) -> Self:
@@ -205,14 +205,14 @@ class PixtralConfig(
 
     @classmethod
     def get_vision_cache_row_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> tuple[int, DType]:
         """Returns the projected image embedding width and dtype."""
         return huggingface_config.text_config.hidden_size, DType.bfloat16
 
     @classmethod
     def estimate_vision_cache_entry_bytes(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> int:
         """Sizes one image's projected patch rows."""
         vision = huggingface_config.vision_config

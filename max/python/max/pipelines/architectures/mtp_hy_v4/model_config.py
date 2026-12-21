@@ -24,7 +24,7 @@ from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
 from max.pipelines.lib import KVCacheConfig, PipelineConfig
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.weights.quant import parse_quant_config
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from ..hy_v4.model_config import HYV4Config
 from ..hy_v4.mtp import draft_config
@@ -37,7 +37,7 @@ class MTPHYV4DraftArchConfig(HYV4Config):
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

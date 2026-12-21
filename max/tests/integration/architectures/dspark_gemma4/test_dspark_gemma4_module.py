@@ -421,7 +421,7 @@ def draft_config() -> DSparkGemma4DraftConfig:
     config_path = hf_hub_download(HF_REPO_ID, "config.json")
     with open(config_path) as f:
         config_json = json.load(f)
-    # Attribute-style access mirrors the transformers PretrainedConfig the
+    # Attribute-style access mirrors the transformers PreTrainedConfig the
     # serving path passes; nested dicts (rope_parameters) stay dicts.
     return DSparkGemma4DraftConfig.from_huggingface_config(
         SimpleNamespace(**config_json), max_seq_len=MAX_SEQ_LEN

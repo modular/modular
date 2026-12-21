@@ -44,7 +44,7 @@ from max.pipelines.lib.memory_plan import MemoryPlan
 from max.pipelines.lib.utils import parse_state_dict_from_weights
 from max.pipelines.modeling.types import RequestID
 from max.profiler import traced
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from .batch_processor import MambaBatchProcessor
 from .functional_ops import _get_state_space_paths
@@ -145,14 +145,14 @@ class MambaModel(PipelineModelWithKVCache[TextContext]):
         )
 
     @classmethod
-    def get_num_layers(cls, huggingface_config: AutoConfig) -> int:
+    def get_num_layers(cls, huggingface_config: PreTrainedConfig) -> int:
         """The checkpoint's hidden layer count."""
         return MambaConfig.get_num_layers(huggingface_config)
 
     @classmethod
     def get_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

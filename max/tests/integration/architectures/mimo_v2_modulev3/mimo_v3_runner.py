@@ -76,7 +76,7 @@ from max.pipelines.modeling.types import RequestID
 from max.pipelines.speculative import SpeculativeConfig
 from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 SCHEDULES = {"chunked": (96, 4), "long_chunk": (160, 4), "verify": (8, 0)}
 """The tests' teacher-forced schedules, each a :meth:`Runner.teacher_forced`
@@ -102,7 +102,7 @@ def pipeline_config(
 
 
 def kv_params(
-    hf: PretrainedConfig, devices: list[DeviceRef], page_size: int
+    hf: PreTrainedConfig, devices: list[DeviceRef], page_size: int
 ) -> MultiKVCacheParams:
     """Returns the ``{sliding_attention, full_attention}`` KV tree.
 
@@ -150,7 +150,7 @@ class Runner:
                 preparation.
             fused_full_qkv: Whether full layers use fused QKV preparation.
         """
-        self.hf = PretrainedConfig(
+        self.hf = PreTrainedConfig(
             **json.loads((checkpoint / "config.json").read_text())
         )
         self.devices = [Accelerator(i) for i in range(num_devices)]

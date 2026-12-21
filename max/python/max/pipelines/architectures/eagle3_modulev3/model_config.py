@@ -38,7 +38,7 @@ from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from max.pipelines.lib.registration_draft import DraftRegistration
 from max.pipelines.speculative import SpeculativeConfig
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 from .draft import Eagle3Draft, Eagle3DraftConfig
@@ -53,7 +53,7 @@ __all__ = [
 logger = logging.getLogger("max.pipelines")
 
 
-def _head_dim(huggingface_config: AutoConfig) -> int:
+def _head_dim(huggingface_config: PreTrainedConfig) -> int:
     head_dim = getattr(huggingface_config, "head_dim", None)
     if head_dim is not None:
         return int(head_dim)
@@ -83,7 +83,7 @@ class Eagle3DraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -129,7 +129,9 @@ def _captured(ids: Sequence[int]) -> tuple[int, ...]:
     return tuple(i - 1 for i in ids)
 
 
-def _declared_layer_ids(huggingface_config: AutoConfig) -> tuple[int, ...]:
+def _declared_layer_ids(
+    huggingface_config: PreTrainedConfig,
+) -> tuple[int, ...]:
     """Returns the target layers the checkpoint says it was trained on.
 
     They are ``eagle_config.eagle_aux_hidden_state_layer_ids``.
@@ -163,7 +165,7 @@ def _default_layer_ids(target_layers: int, captures: int) -> tuple[int, ...]:
     )
 
 
-def _check_plain_rope(huggingface_config: AutoConfig) -> None:
+def _check_plain_rope(huggingface_config: PreTrainedConfig) -> None:
     """Refuses a checkpoint whose RoPE the draft doesn't apply.
 
     The draft rotates every head dimension at its ``rope_theta``, unscaled.
@@ -194,7 +196,7 @@ def _check_plain_rope(huggingface_config: AutoConfig) -> None:
 
 
 def _sliding_window(
-    override: int | None, huggingface_config: AutoConfig
+    override: int | None, huggingface_config: PreTrainedConfig
 ) -> int | None:
     """Returns the window the draft attends within.
 
@@ -290,7 +292,7 @@ def _target_proposer(
     *,
     speculative: SpeculativeConfig,
     takes_distributed_inputs: bool,
-    target_text_config: AutoConfig,
+    target_text_config: PreTrainedConfig,
 ) -> NoReturn:
     """Refuses a target whose adapter has no EAGLE3 proposer.
 
@@ -318,7 +320,7 @@ eagle3_draft_registration = DraftRegistration[Eagle3Draft, Eagle3DraftConfig](
 
 
 def eagle3_draft_weight_rules(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules that rename an EAGLE3 checkpoint's weights.
 

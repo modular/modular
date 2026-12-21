@@ -56,7 +56,7 @@ from max.pipelines.lib.module_registration import (
 from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
 from mimo_v3_runner import kv_params
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 SIGNAL_BYTES = 294_387_728
 """One signal buffer's bytes, as ``Signals.allocate`` sizes it."""
@@ -79,7 +79,7 @@ def staged(
 
     path = tmp_path_factory.mktemp(f"mimo_v3_tree_{n_devices}")
     tiny_fixture.write(path, tiny_fixture.tensors())
-    hf = PretrainedConfig(**json.loads((path / "config.json").read_text()))
+    hf = PreTrainedConfig(**json.loads((path / "config.json").read_text()))
     # The mesh holds the virtual accelerators; the config and the symbolic
     # inputs hold their device refs, as the serving path splits them.
     devices = [Accelerator(i) for i in range(n_devices)]
@@ -218,7 +218,7 @@ def test_a_mid_layer_tap_alone_keeps_the_ordinary_decoder(
     set_virtual_device_target_arch("sm_100a")
     set_virtual_device_count(1)
     tiny_fixture.write(tmp_path, tiny_fixture.tensors())
-    hf = PretrainedConfig(**json.loads((tmp_path / "config.json").read_text()))
+    hf = PreTrainedConfig(**json.loads((tmp_path / "config.json").read_text()))
     refs = [DeviceRef.GPU(0)]
     config = MiMoV2Config.from_huggingface_config(
         hf,

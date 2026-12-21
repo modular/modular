@@ -53,7 +53,7 @@ from max.pipelines.lib.registration_runtime import (
     ModuleRuntime,
 )
 from max.pipelines.modeling.config_enums import SupportedEncoding
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from .hybrid_kv_params import hybrid_swa_full_kv_params
@@ -69,7 +69,7 @@ SLIDING = "sliding_attention"
 FULL = "full_attention"
 
 
-def layer_types(huggingface_config: AutoConfig) -> list[str]:
+def layer_types(huggingface_config: PreTrainedConfig) -> list[str]:
     """Returns each decoder layer's KV group, from ``hybrid_layer_pattern``."""
     pattern = huggingface_config.hybrid_layer_pattern
     return [
@@ -78,7 +78,7 @@ def layer_types(huggingface_config: AutoConfig) -> list[str]:
     ]
 
 
-def qkv_chunk_layout(config: AutoConfig, sliding: bool) -> QkvChunkLayout:
+def qkv_chunk_layout(config: PreTrainedConfig, sliding: bool) -> QkvChunkLayout:
     """Returns the chunk layout of ``qkv_proj`` for one attention type.
 
     The chunk count is the tensor-parallel degree the checkpoint was saved
@@ -138,7 +138,7 @@ def validate_devices(device_specs: Sequence[DeviceSpec]) -> None:
             )
 
 
-def _validate(config: AutoConfig) -> None:
+def _validate(config: PreTrainedConfig) -> None:
     """Raises on any config value this implementation does not handle."""
     expected = {
         "scoring_func": "sigmoid",
@@ -420,7 +420,7 @@ class MiMoV2Config(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> Self:
@@ -525,7 +525,7 @@ class MiMoV2Config(
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -623,7 +623,7 @@ class MiMoV2Config(
     @classmethod
     def from_huggingface_config(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         *,
         devices: list[DeviceRef],
         kv_params: KVCacheParamInterface,

@@ -561,11 +561,11 @@ defines its rules in `weight_adapters.py`:
 from collections.abc import Sequence
 
 from max.pipelines.lib import WeightRenaming, WeightRule
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
 def olmo3_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     del huggingface_config
     return (

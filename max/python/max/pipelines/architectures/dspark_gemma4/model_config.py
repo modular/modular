@@ -30,7 +30,7 @@ from max.pipelines.lib.config import (
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.modeling.config_enums import supported_encoding_dtype
 from max.pipelines.speculative import validate_draft_state_dict
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from ..speculators_common.draft_config import construct_draft_kv_params
 from .dspark_gemma4 import DSparkGemma4, DSparkGemma4DraftConfig, _get
@@ -115,7 +115,7 @@ class Gemma4DSparkDraftArchConfig:
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """Returns the checkpoint's ``max_position_embeddings``."""
@@ -131,7 +131,7 @@ class Gemma4DSparkDraftArchConfig:
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

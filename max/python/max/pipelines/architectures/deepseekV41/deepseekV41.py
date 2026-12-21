@@ -76,7 +76,7 @@ from .layers.csa2 import (
 )
 
 if TYPE_CHECKING:
-    from transformers import AutoConfig
+    from transformers import PreTrainedConfig
 
 from .history import distributed_history, history_mask, read_history
 from .interface import V41Config, extra_input_names
@@ -437,7 +437,7 @@ class DeepseekV41(Module[..., TailOutputs]):
         kv_params: MultiKVCacheParams,
         mesh: DeviceMesh,
         *,
-        text_config: AutoConfig,
+        text_config: PreTrainedConfig,
         token_map: np.ndarray,
         data_parallel_degree: int = 1,
         ep_config: EPConfig | None = None,

@@ -124,7 +124,7 @@ def test_an_unspeculated_cache_reserves_no_drafts() -> None:
 
 
 def test_declared_dtype_reads_the_normalized_torch_dtype() -> None:
-    """``PretrainedConfig`` hands back a ``torch.dtype``, not the JSON string.
+    """``PreTrainedConfig`` hands back a ``torch.dtype``, not the JSON string.
 
     A string-only match reads ``None`` off a config that does declare a dtype,
     and the caller then falls back to the storage dtype -- ``uint8`` on a

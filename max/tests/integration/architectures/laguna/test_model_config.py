@@ -44,7 +44,7 @@ from max.pipelines.architectures import register_all_models
 from max.pipelines.architectures.hf_config_shims import LagunaHFConfig
 from max.pipelines.architectures.laguna.model_config import LagunaConfig
 from max.pipelines.lib import KVCacheConfig
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
 TESTDATA = Path(__file__).parent / "testdata"
@@ -55,9 +55,9 @@ S21_LAYER_TYPES = ("full_attention",) + ("sliding_attention",) * 3
 S21_HEADS = (48, 72, 72, 72)
 
 
-def _laguna_config_classes() -> dict[str, type[PretrainedConfig]]:
+def _laguna_config_classes() -> dict[str, type[PreTrainedConfig]]:
     register_all_models()
-    classes: dict[str, type[PretrainedConfig]] = {"shim": LagunaHFConfig}
+    classes: dict[str, type[PreTrainedConfig]] = {"shim": LagunaHFConfig}
     registered = CONFIG_MAPPING["laguna"]
     if registered is not LagunaHFConfig:
         classes["autoconfig"] = registered
@@ -71,18 +71,18 @@ _CONFIG_IDS = list(_CONFIG_CLASSES)
 @pytest.fixture(
     params=[_CONFIG_CLASSES[i] for i in _CONFIG_IDS], ids=_CONFIG_IDS
 )
-def config_cls(request: pytest.FixtureRequest) -> type[PretrainedConfig]:
+def config_cls(request: pytest.FixtureRequest) -> type[PreTrainedConfig]:
     cls = request.param
-    assert issubclass(cls, PretrainedConfig)
+    assert issubclass(cls, PreTrainedConfig)
     return cls
 
 
-def _load(config_cls: type[PretrainedConfig], name: str) -> Any:
+def _load(config_cls: type[PreTrainedConfig], name: str) -> Any:
     raw: dict[str, Any] = json.loads((TESTDATA / name).read_text())
     return config_cls(**raw)
 
 
-def test_s21_schedule(config_cls: type[PretrainedConfig]) -> None:
+def test_s21_schedule(config_cls: type[PreTrainedConfig]) -> None:
     schedule = LagunaConfig.read_layer_schedule(
         _load(config_cls, "s21_config.json")
     )
@@ -102,7 +102,7 @@ def test_s21_schedule(config_cls: type[PretrainedConfig]) -> None:
     assert schedule.sliding_rope["rope_theta"] == 10000.0
 
 
-def test_m1_schedule(config_cls: type[PretrainedConfig]) -> None:
+def test_m1_schedule(config_cls: type[PreTrainedConfig]) -> None:
     """M.1 is the uniform shape, and its ``sliding_window: 0`` is not a window.
 
     The field is present and falsy on M.1 and defaults to 512 on the native
@@ -240,7 +240,7 @@ def _pipeline_config() -> Mock:
 
 
 def _kv_params(
-    config_cls: type[PretrainedConfig],
+    config_cls: type[PreTrainedConfig],
     name: str,
     cache_dtype: DType = DType.bfloat16,
 ) -> KVCacheParams | MultiKVCacheParams:
@@ -254,7 +254,7 @@ def _kv_params(
 
 
 def test_s21_builds_a_hybrid_kv_tree(
-    config_cls: type[PretrainedConfig],
+    config_cls: type[PreTrainedConfig],
 ) -> None:
     """The two leaves are keyed and ordered by the tree's declaration order.
 
@@ -279,7 +279,7 @@ def test_s21_builds_a_hybrid_kv_tree(
 
 
 def test_m1_keeps_a_single_kv_cache(
-    config_cls: type[PretrainedConfig],
+    config_cls: type[PreTrainedConfig],
 ) -> None:
     """M.1 has no sliding layer, so it must stay on the flat cache it had."""
     params = _kv_params(config_cls, "m1_config.json")
@@ -323,7 +323,7 @@ def _model_config(max_length: int | None) -> Mock:
 
 
 def test_default_max_seq_len_follows_the_config(
-    config_cls: type[PretrainedConfig],
+    config_cls: type[PreTrainedConfig],
 ) -> None:
     """A default deployment resolves to the length the config declares."""
     huggingface_config = _load(config_cls, "m1_config.json")
@@ -337,7 +337,7 @@ def test_default_max_seq_len_follows_the_config(
 
 
 def test_user_provided_max_seq_len_is_honored(
-    config_cls: type[PretrainedConfig],
+    config_cls: type[PreTrainedConfig],
 ) -> None:
     """An explicit length wins, bounded only by ``max_position_embeddings``."""
     huggingface_config = _load(config_cls, "s21_config.json")

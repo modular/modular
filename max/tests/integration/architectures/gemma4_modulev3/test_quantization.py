@@ -46,7 +46,7 @@ from max.tensor.sharding import (
     Replicated,
     Sharded,
 )
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 # Small dims: TP2-divisible in the shapes that matter for scale sharding
 # (rows of gate/up, columns of down, and their /16 scale columns).
@@ -77,7 +77,7 @@ def _nvfp4_quant_config(num_hidden_layers: int = _N_LAYERS) -> QuantConfig:
     does, so the per-layer classification comes from the production parser
     rather than a hand-built :class:`QuantConfig`.
     """
-    hf_config = PretrainedConfig.from_dict(
+    hf_config = PreTrainedConfig.from_dict(
         {
             "quantization_config": {
                 "quant_method": "modelopt",
@@ -109,7 +109,7 @@ def _nvfp4_quant_config(num_hidden_layers: int = _N_LAYERS) -> QuantConfig:
     )
     # Gemma 4 nests the language tower's depth under text_config, which is
     # what the parser reads to enumerate layers.
-    hf_config.text_config = PretrainedConfig.from_dict(
+    hf_config.text_config = PreTrainedConfig.from_dict(
         {"num_hidden_layers": num_hidden_layers}
     )
     quant_config = parse_quant_config(

@@ -26,7 +26,7 @@ from max.pipelines.lib import (
     PipelineConfig,
 )
 from max.pipelines.modeling.config_enums import SupportedEncoding
-from transformers import AutoConfig, PretrainedConfig
+from transformers import AutoConfig, PreTrainedConfig
 from typing_extensions import Self
 
 from .model_config import _HIDDEN_ACTIVATION_MAP
@@ -37,7 +37,7 @@ try:
     from transformers import Gemma4AssistantConfig as Gemma4AssistantHFConfig
 except ImportError:
 
-    class Gemma4AssistantHFConfig(PretrainedConfig):  # type: ignore[no-redef]
+    class Gemma4AssistantHFConfig(PreTrainedConfig):  # type: ignore[no-redef]
         """Fallback config for when ``transformers`` ships none."""
 
         model_type = "gemma4_assistant"
@@ -148,7 +148,7 @@ class Gemma4AssistantConfig:
     @classmethod
     def from_huggingface_config(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         *,
         backbone_hidden_size: int,
         dtype: DType,
@@ -208,7 +208,7 @@ class Gemma4AssistantConfig:
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -225,7 +225,7 @@ class Gemma4AssistantConfig:
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """Returns the checkpoint's ``max_position_embeddings``."""

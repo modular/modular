@@ -35,7 +35,7 @@ from max.pipelines.lib import (
     WeightRule,
     WeightTransform,
 )
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 _VISION_PREFIXES = ("vision_tower.", "mm_projector.", "multi_modal_projector.")
 
@@ -74,7 +74,7 @@ KIMIK2_5_VISION_RENAMES: tuple[WeightRule, ...] = (
 
 
 def kimik2_5_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules that map a Kimi K2.5 checkpoint onto its modules.
 
