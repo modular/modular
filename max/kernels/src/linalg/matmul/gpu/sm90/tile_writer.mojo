@@ -898,10 +898,13 @@ struct RegisterToGMemWriter[
 
         comptime num_vecs = type_of(gmem_frag).LayoutType.static_product
 
-        # Process all vectors
+        # Process all vectors. Each lane's fragment has layout (2, BN/8): two
+        # rows per 8-column chunk, the order of the vectors in c_reg_frag.
         comptime for frag_idx in range(num_vecs):
             var dst_idx = Int(
-                type_of(gmem_frag).LayoutType()(Coord(Idx[frag_idx], Idx[0]))
+                type_of(gmem_frag).LayoutType()(
+                    Coord(Idx[frag_idx % 2], Idx[frag_idx // 2])
+                )
             )
             var dst_m_offset, dst_n_offset = divmod(dst_idx, Self.N)
             var m = coords[0] + dst_m_offset
@@ -954,7 +957,7 @@ struct RegisterToGMemWriter[
             var reg_val = value_compute_fn[
                 Self.c_type, type_of(frag_val).length, alignment=value_alignment
             ]((m, n), frag_val)
-            gmem_frag.store((Idx[frag_idx], Idx[0]), reg_val)
+            gmem_frag.store((Idx[frag_idx % 2], Idx[frag_idx // 2]), reg_val)
 
     @inline(.always)
     def _write_with_runtime_bounds[

@@ -229,6 +229,30 @@ def main() raises:
             Idx[128],
         )
 
+        # BF16 inputs with FP32 output: no st.matrix, so the epilogue and
+        # compute lambda go through the per-fragment writer.
+        test_matmul_sm90[
+            .bfloat16,
+            .bfloat16,
+            .float32,
+            (1, 1, 1),
+            block_tile_shape[16, .bfloat16],
+            wgmma_shape[16, .bfloat16],
+            num_consumer=2,
+            default_epilogue=True,
+        ](ctx, Int(100), Idx[320], Idx[320])
+
+        test_matmul_sm90[
+            .bfloat16,
+            .bfloat16,
+            .float32,
+            (1, 1, 1),
+            block_tile_shape[128, .bfloat16],
+            wgmma_shape[128, .bfloat16],
+            num_consumer=2,
+            has_compute_fn=True,
+        ](ctx, Int(277), Idx[2560], Idx[128], test_lambda_add_coords)
+
         # FP32-TF32
         test_matmul_sm90[
             .float32,
