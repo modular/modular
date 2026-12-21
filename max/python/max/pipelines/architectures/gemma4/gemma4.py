@@ -41,11 +41,11 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
     PagedCacheValues,
 )
-from max.nn.legacy.graph_groups import HiddenStates, Logits
+from max.nn.legacy.graph_groups import HiddenStates
 from max.nn.legacy.layer import LayerList, MissingLayer, Module
 from max.nn.legacy.linear import MLP, ColumnParallelLinear, Linear
 from max.nn.legacy.moe import MoE, MoEQuantized
-from max.nn.legacy.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import ReturnHiddenStates
 from max.nn.legacy.rotary_embedding import Llama3RotaryEmbedding
 from max.nn.legacy.transformer import DecoderOutputs
 from max.nn.legacy.transformer.distributed_transformer import (
@@ -161,21 +161,6 @@ def _kv_share_source_slot(
             )
         source_slot_by_layer[layer_idx] = slot_by_layer[source]
     return source_slot_by_layer
-
-
-def last_token_outputs(outputs: DecoderOutputs) -> DecoderOutputs:
-    """Returns a last-token decoder's outputs with the one ``logits`` entry.
-
-    Mach reads the last-token rows as the ``logits`` field of the shared
-    contract, and refuses ``next_token_logits``. The hidden states keep their
-    place after the logits.
-    """
-    renamed = DecoderOutputs(
-        logits=Logits(logits=outputs.logits["next_token_logits"])
-    )
-    if "hidden_states" in outputs:
-        renamed["hidden_states"] = outputs["hidden_states"]
-    return renamed
 
 
 class Gemma4TextModel(DistributedLogitsPostprocessMixin, Module):
@@ -735,13 +720,10 @@ class Gemma4TextModel(DistributedLogitsPostprocessMixin, Module):
             return DecoderOutputs(
                 hidden_states=HiddenStates(stage_boundary=tuple(h))
             )
-        outputs = self._postprocess_logits(
+        return self._postprocess_logits(
             h,
             input_row_offsets,
             return_n_logits,
             signal_buffers,
             capture_hidden_states=capture_hidden_states,
         )
-        if self.return_logits != ReturnLogits.LAST_TOKEN:
-            return outputs
-        return last_token_outputs(outputs)

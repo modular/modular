@@ -70,13 +70,10 @@ This version is still a work in progress.
   configuration if needed.
 
 - **Breaking change.** `max serve --model <artifact>.m` refuses an artifact
-  exported by an earlier version: its decoder now returns one `logits`
-  tensor, in place of `next_token_logits` and `logit_offsets`. Re-export the
-  artifact with this version. The engine plans only the `logits` output.
-  Gemma 4's graph-API decoder names its last-token output `logits`, so
-  `max serve` serves it. Other decoders built on the graph API still return
-  `next_token_logits` and `logit_offsets`, so `max serve` refuses their
-  artifacts as well.
+  exported by an earlier version, so re-export it with this version. A
+  ModuleV3 decoder now returns one `logits` tensor, in place of
+  `next_token_logits` and `logit_offsets`. A decoder built on the graph API
+  still returns both, and `max serve` serves it.
 
 ### Server metrics
 

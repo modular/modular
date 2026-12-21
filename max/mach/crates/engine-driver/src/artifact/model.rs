@@ -15,7 +15,7 @@
 //! selects (a label-scoring sampler when it records `label_scores`), or the
 //! fused speculative-decoding graph, which samples itself.
 
-use engine_batch::{Device, Field, plan::parse_device};
+use engine_batch::{Device, plan::parse_device};
 use engine_core::{
     CompiledModelHandle, ModelHandle, RuntimeBridge, Sampler, SamplerConfig, TensorSide,
     pipeline_artifact::{ArtifactDecoder, CheckpointRole, GraphRole},
@@ -243,7 +243,7 @@ fn sampler(
         .graph(role)
         .ok_or_else(|| format!("it has no {} graph", role.as_str()))?;
     let logits = plan
-        .output(Field::Logits)
+        .logits_slot()
         .ok_or("its decoder names no logits output")?;
     let vocab_size = graph.outputs[logits]
         .shape

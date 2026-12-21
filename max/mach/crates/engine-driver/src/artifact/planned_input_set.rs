@@ -2561,7 +2561,14 @@ fn stage<'a>(
                 .expect("summed context length fits in u32");
             one(le(&[total]), 1)
         }
-        Field::Logits
+        Field::NextTokenLogits
+        | Field::Logits
+        | Field::LogitOffsets
+        | Field::LastHiddenState
+        | Field::LastHiddenStatePerDevice
+        | Field::AllHiddenStates
+        | Field::AllNormalizedHiddenStates
+        | Field::SelectedLayerHiddenStates
         | Field::HiddenStateTap
         | Field::StageBoundaryOutputs
         | Field::ConvStates
