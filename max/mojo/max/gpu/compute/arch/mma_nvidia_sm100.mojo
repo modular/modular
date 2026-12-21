@@ -18,6 +18,7 @@ from std.sys import size_of
 from std.sys._assembly import inlined_assembly
 from std.sys.info import current_accelerator
 
+from max.gpu.host.info import default_accelerator_or_unknown
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu.compute.mma_operand_descriptor import MMAOperandDescriptor
 
@@ -644,6 +645,37 @@ struct UMMAInsDescriptor[
 
         return Self(inst_desc.desc | sfb_bit)
 
+    def with_sparsity(
+        self, selector: UInt32 = 0, *, sparse: Bool = True
+    ) -> Self:
+        """Returns this descriptor configured for structured sparsity.
+
+        Args:
+            selector: The two-bit sparsity selector written to bits 0-1.
+            sparse: Whether to enable the sparsity bit.
+
+        Returns:
+            The updated descriptor. For `mxf4` and `mxf4nvf4` on Rubin this
+            also sets the v1 sparsity-version bit required by SM107A.
+        """
+        comptime sparse_bit = UInt32(1) << UInt32(2)
+        comptime selector_mask = UInt32(3)
+        comptime version_bit = UInt32(1) << UInt32(12)
+        var value = (self.desc & ~selector_mask) | (selector & selector_mask)
+        if sparse:
+            value |= sparse_bit
+            comptime if Self.mma_kind in (
+                UMMAKind.KIND_MXF4,
+                UMMAKind.KIND_MXF4NVF4,
+            ):
+                comptime if default_accelerator_or_unknown()._is_sm_107x():
+                    value |= version_bit
+                else:
+                    value &= ~version_bit
+        else:
+            value &= ~(sparse_bit | version_bit)
+        return Self(value)
+
     def with_n(self, n: UInt32) -> Self:
         """Returns this descriptor with its N dimension set to `n`.
 
@@ -1087,6 +1119,15 @@ def mma[
 
 
 @inline(.always)
+def _get_scale_vector_size[kind: UMMAKind]() -> String:
+    """Returns the block-scale qualifier for `kind`."""
+    var value = String(".block_scale")
+    comptime if kind == UMMAKind.KIND_MXF4NVF4:
+        value = value + String(".block16")
+    return value
+
+
+@inline(.always)
 def mma[
     kind: UMMAKind,
     //,
@@ -1125,14 +1166,6 @@ def mma[
         UMMAKind.KIND_MXF4,
         UMMAKind.KIND_MXF4NVF4,
     ), "Only MXF8F6F4, MXF4, or MXF4NVF4 MMA kind supports block scale factors"
-
-    @inline(.always)
-    def _get_scale_vector_size[kind: UMMAKind]() -> String:
-        var scale_vector_size = String(".block_scale")
-
-        comptime if kind == UMMAKind.KIND_MXF4NVF4:
-            scale_vector_size = scale_vector_size + String(".block16")
-        return scale_vector_size
 
     comptime scale_vector_size = _get_scale_vector_size[kind]()
 
@@ -1456,13 +1489,207 @@ def mma[
 
 
 @inline(.always)
+def mma_sp[
+    kind: UMMAKind,
+    //,
+    cta_group: Int = 1,
+    /,
+    *,
+    c_scale: UInt32 = 1,
+](
+    a_desc: MMASmemDescriptor,
+    b_desc: MMASmemDescriptor,
+    c_tmem: UInt32,
+    sp_meta_tmem: UInt32,
+    inst_desc: UMMAInsDescriptor[kind],
+):
+    """Performs a sparse-A `tcgen05.mma.sp` operation.
+
+    Parameters:
+        kind: Data type of the matrices.
+        cta_group: Number of CTAs used by MMA.
+        c_scale: Scale factor for the C matrix, 0 or 1.
+
+    Args:
+        a_desc: The descriptor for the A matrix.
+        b_desc: The descriptor for the B matrix.
+        c_tmem: The address of the C matrix in the tensor memory.
+        sp_meta_tmem: The address of the sparsity metadata in tensor memory.
+        inst_desc: The descriptor for the MMA instruction.
+    """
+    comptime assert (
+        current_accelerator()._has_blackwell_tcgen05()
+    ), "tcgen05.mma.sp not supported on this GPU"
+    comptime assert c_scale == 0 or c_scale == 1, "c_scale must be 0 or 1"
+    comptime assert kind not in (
+        UMMAKind.KIND_MXF4,
+        UMMAKind.KIND_MXF4NVF4,
+        UMMAKind.KIND_MXF8F6F4,
+    ), "block-scaled kinds require the sparse block-scaled mma_sp overload"
+    comptime match cta_group:
+        case 1:
+            var masks = DynamicCoord[.uint32, 4]()
+            inlined_assembly[
+                """{
+                    .reg .pred p;
+                    setp.ne.b32 p, $5, 0;
+                    tcgen05.mma.sp.cta_group::1."""
+                + String(kind)
+                + """ [$0], $1, $2, [$3], $4, {$6, $7, $8, $9}, p;
+                }""",
+                NoneType,
+                constraints="r,l,l,r,r,r,r,r,r,r",
+            ](
+                c_tmem,
+                a_desc,
+                b_desc,
+                sp_meta_tmem,
+                inst_desc,
+                c_scale,
+                masks[0],
+                masks[1],
+                masks[2],
+                masks[3],
+            )
+        case 2:
+            var masks = DynamicCoord[.uint32, 8]()
+            inlined_assembly[
+                """{
+                    .reg .pred p;
+                    setp.ne.b32 p, $5, 0;
+                    tcgen05.mma.sp.cta_group::2."""
+                + String(kind)
+                + """ [$0], $1, $2, [$3], $4, {$6, $7, $8, $9, $10, $11, $12, $13}, p;
+                }""",
+                NoneType,
+                constraints="r,l,l,r,r,r,r,r,r,r,r,r,r,r",
+            ](
+                c_tmem,
+                a_desc,
+                b_desc,
+                sp_meta_tmem,
+                inst_desc,
+                c_scale,
+                masks[0],
+                masks[1],
+                masks[2],
+                masks[3],
+                masks[4],
+                masks[5],
+                masks[6],
+                masks[7],
+            )
+        case _:
+            comptime assert False, String("Unsupported cta group: ", cta_group)
+
+
+@inline(.always)
+def mma_sp[
+    kind: UMMAKind,
+    //,
+    cta_group: Int = 1,
+    /,
+](
+    a_desc: MMASmemDescriptor,
+    b_desc: MMASmemDescriptor,
+    c_tmem: UInt32,
+    sp_meta_tmem: UInt32,
+    inst_desc: UMMAInsDescriptor[kind],
+    sfa_tmem: UInt32,
+    sfb_tmem: UInt32,
+    c_scale: UInt32,
+):
+    """Performs a block-scaled sparse-A `tcgen05.mma.sp` operation.
+
+    Parameters:
+        kind: Data type of the matrices (MXF8F6F4, MXF4, or MXF4NVF4).
+        cta_group: Number of CTAs used by MMA.
+
+    Args:
+        a_desc: The descriptor for the A matrix.
+        b_desc: The descriptor for the B matrix.
+        c_tmem: The address of the C matrix in the tensor memory.
+        sp_meta_tmem: The address of the sparsity metadata in tensor memory.
+        inst_desc: The descriptor for the MMA instruction.
+        sfa_tmem: The address of the block scale factor A in the tensor memory.
+        sfb_tmem: The address of the block scale factor B in the tensor memory.
+        c_scale: Scale factor for the C matrix, 0 or 1.
+    """
+    comptime assert (
+        current_accelerator()._has_blackwell_tcgen05()
+    ), "tcgen05.mma.sp not supported on this GPU"
+    comptime assert kind in (
+        UMMAKind.KIND_MXF8F6F4,
+        UMMAKind.KIND_MXF4,
+        UMMAKind.KIND_MXF4NVF4,
+    ), "Only MXF8F6F4, MXF4, or MXF4NVF4 supports sparse block scaling"
+    comptime assert (
+        current_accelerator()._is_sm_107x()
+    ), "sparse block-scaled tcgen05.mma.sp requires Rubin (sm_107/sm_107a)"
+
+    comptime scale_vector_size = _get_scale_vector_size[kind]()
+    comptime match cta_group:
+        case 1:
+            inlined_assembly[
+                """{
+                    .reg .pred p;
+                    setp.ne.b32 p, $7, 0;
+                    tcgen05.mma.sp.cta_group::1."""
+                + String(kind)
+                + scale_vector_size
+                + """ [$0], $1, $2, [$3], $4, [$5], [$6], p;
+                }""",
+                NoneType,
+                constraints="r,l,l,r,r,r,r,r",
+            ](
+                c_tmem,
+                a_desc,
+                b_desc,
+                sp_meta_tmem,
+                inst_desc,
+                sfa_tmem,
+                sfb_tmem,
+                c_scale,
+            )
+        case 2:
+            inlined_assembly[
+                """{
+                    .reg .pred p;
+                    setp.ne.b32 p, $7, 0;
+                    tcgen05.mma.sp.cta_group::2."""
+                + String(kind)
+                + scale_vector_size
+                + """ [$0], $1, $2, [$3], $4, [$5], [$6], p;
+                }""",
+                NoneType,
+                constraints="r,l,l,r,r,r,r,r",
+            ](
+                c_tmem,
+                a_desc,
+                b_desc,
+                sp_meta_tmem,
+                inst_desc,
+                sfa_tmem,
+                sfb_tmem,
+                c_scale,
+            )
+        case _:
+            comptime assert False, String("Unsupported cta group: ", cta_group)
+
+
+@inline(.always)
 def mma_arrive[
     cta_group: Int = 1,
+    *,
+    sync_restrict: Bool = False,
 ](mbar_ptr: Pointer[_, _, address_space=.shared]):
     """Arrives at the mbar pointer for the MMA instruction.
 
     Parameters:
         cta_group: Number of ctas used by MMA.
+        sync_restrict: Whether to restrict the commit to the A operand's
+            shared-memory reads. Requires Rubin and is combined into the
+            instruction.
 
     Args:
         mbar_ptr: Pointer to the mbar.
@@ -1471,16 +1698,26 @@ def mma_arrive[
     comptime assert cta_group in (1, 2), String(
         "Unsupported cta group: ", cta_group
     )
+    comptime if sync_restrict:
+        comptime assert (
+            current_accelerator()._is_sm_107x()
+        ), "tcgen05.commit sync_restrict requires Rubin (sm_107/sm_107a)"
 
     comptime type = mbar_ptr.T
     comptime assert size_of[type]() == 8, "mbar_ptr must be 8 bytes"
 
+    comptime restrict_suffix = (
+        ".sync_restrict::shared::read::mma::a" if sync_restrict else ""
+    )
     inlined_assembly[
         "tcgen05.commit.cta_group::"
         + String(cta_group)
-        + ".mbarrier::arrive::one.shared::cluster.b64 [$0];",
+        + ".mbarrier::arrive::one"
+        + restrict_suffix
+        + ".shared::cluster.b64 [$0];",
         NoneType,
         constraints="r",
+        has_side_effect=True,
     ](Int32(Int(mbar_ptr)))
 
 
@@ -1512,4 +1749,43 @@ def mma_arrive_multicast[
         " [$0], $1;",
         NoneType,
         constraints="r,h",
+    ](Int32(Int(mbar_ptr)), cta_mask)
+
+
+@inline(.always)
+def mma_arrive_multicast[
+    cta_group: Int = 1,
+    *,
+    sync_restrict: Bool = False,
+](mbar_ptr: Pointer[_, _, address_space=.shared], cta_mask: UInt32):
+    """Multicasts a tcgen05.commit arrival with a 32-bit CTA mask.
+
+    Parameters:
+        cta_group: Number of CTAs used by MMA.
+        sync_restrict: Whether to restrict the commit to the A operand's
+            shared-memory reads.
+
+    Args:
+        mbar_ptr: Pointer to the mbarrier.
+        cta_mask: 32-bit mask of destination CTAs in the cluster.
+    """
+    comptime assert cta_group in (1, 2), String(
+        "Unsupported cta group: ", cta_group
+    )
+    comptime assert (
+        current_accelerator()._is_sm_107x()
+    ), "tcgen05.commit multicast::cluster::32b requires Rubin (sm_107/sm_107a)"
+    comptime assert size_of[mbar_ptr.T]() == 8, "mbar_ptr must be 8 bytes"
+    comptime restrict_suffix = (
+        ".sync_restrict::shared::read::mma::a" if sync_restrict else ""
+    )
+    inlined_assembly[
+        "tcgen05.commit.cta_group::"
+        + String(cta_group)
+        + ".mbarrier::arrive::one"
+        + restrict_suffix
+        + ".shared::cluster.multicast::cluster::32b.b64 [$0], $1;",
+        NoneType,
+        constraints="r,r",
+        has_side_effect=True,
     ](Int32(Int(mbar_ptr)), cta_mask)

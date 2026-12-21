@@ -2621,7 +2621,10 @@ def get_kernel_simd_width[dtype: DType, target: CompilationTarget]() -> Int:
     comptime if target.is_gpu():
         # We hardcode simd width to 16B for Nvidia GPUs but >= sm_100
         # arch support 32B load/store to global memory, see KERN-2037.
-        comptime if target.is_nvidia_gpu["sm_100a"]():
+        comptime if (
+            target.is_nvidia_gpu["sm_100a"]()
+            or target.is_nvidia_gpu["sm_107a"]()
+        ):
             return 32 // size_of[dtype]()
 
         return simd_width_of[dtype, target=target]()

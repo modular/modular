@@ -77,7 +77,9 @@ def register[
     above it, as `arch()` narrows `CUDA`:
 
     ```mojo
-    comptime TCGEN05 = CUDA & (arch("sm_100a") | arch("sm_103a"))
+    comptime TCGEN05 = CUDA & (
+        arch("sm_100a") | arch("sm_103a") | arch("sm_107a")
+    )
 
     @extensibility.register("mo.matmul", CPU)
     struct CpuMatmul:
