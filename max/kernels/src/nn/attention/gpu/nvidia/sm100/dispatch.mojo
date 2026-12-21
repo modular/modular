@@ -1834,16 +1834,24 @@ def mha_sm100_dispatch[
             # `P` still computes the right answer and no oracle can see it. A
             # `P` outside this range is the one auto-selection failure that is
             # NOT invisible -- `0` would silently demote to the single-CTA
-            # launch, and anything above `P_MAX` overruns
-            # `fa4_splitk_combine`'s per-lane LSE array. Both are bounded by
-            # construction today (`_sk_ws_partitions` floors at 1 and its top
-            # rung is `sm_count`), which is exactly why the bound wants an
-            # assertion rather than a sentence in a docstring.
+            # launch, and an off-ladder count above `P_MAX` overruns the
+            # per-lane LSE array of `fa4_splitk_combine`'s runtime-`P`
+            # fallback. Both are bounded by construction today
+            # (`_sk_ws_partitions` floors at 1 and its top rung is
+            # `sm_count`), which is exactly why the bound wants an assertion
+            # rather than a sentence in a docstring.
+            #
+            # The top rung has its own unrolled combine, so it is in range on
+            # a device with more than `P_MAX` SMs.
             debug_assert[assert_mode="safe"](
-                sk_p >= UInt32(1) and sk_p <= UInt32(P_MAX),
+                sk_p >= UInt32(1)
+                and (
+                    sk_p <= UInt32(P_MAX)
+                    or sk_p == UInt32(ctx.default_device_info.sm_count)
+                ),
                 (
                     "shared-key auto-selected a partition count outside"
-                    " [1, FA4_COMBINE_P_MAX]"
+                    " [1, FA4_COMBINE_P_MAX] that is not the top rung"
                 ),
             )
         if sk_p > UInt32(1):
