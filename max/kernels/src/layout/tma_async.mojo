@@ -3214,9 +3214,7 @@ def _split_tma_gmem_tensor[
 ):
     comptime assert shape.is_flat, "gmem_shape must be a flat Coord"
     var runtime_shape = Coord[*ret.LayoutType.shape_types]()
-    Pointer(to=runtime_shape[0]).write(
-        rebind[type_of(runtime_shape[0])](Int64(dim0))
-    )
+    runtime_shape[0] = rebind[type_of(runtime_shape[0])](Int64(dim0))
     ret = {ptr, row_major(runtime_shape)}
 
 
@@ -3240,12 +3238,8 @@ def _split_tma_gmem_tensor[
 ):
     comptime assert shape.is_flat, "gmem_shape must be a flat Coord"
     var runtime_shape = Coord[*ret.LayoutType.shape_types]()
-    Pointer(to=runtime_shape[0]).write(
-        rebind[type_of(runtime_shape[0])](Int64(dim0))
-    )
-    Pointer(to=runtime_shape[1]).write(
-        rebind[type_of(runtime_shape[1])](Int64(dim1))
-    )
+    runtime_shape[0] = rebind[type_of(runtime_shape[0])](Int64(dim0))
+    runtime_shape[1] = rebind[type_of(runtime_shape[1])](Int64(dim1))
     ret = {ptr, row_major(runtime_shape)}
 
 

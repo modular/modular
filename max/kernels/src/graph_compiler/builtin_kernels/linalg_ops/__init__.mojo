@@ -275,7 +275,9 @@ struct MatmulCPU:
 
         # The epilogue closure copies its capture into the kernel's loops, so
         # refine the output to the register-passable value it arrives as.
-        comptime assert conforms_to(type_of(c), TrivialRegisterPassable)
+        comptime assert conforms_to(
+            type_of(c), Deinitable & ImplicitlyCopyable & RegisterPassable
+        )
 
         @inline(.always)
         def epilogue_fn[
@@ -568,7 +570,9 @@ struct BatchMatmulCPU:
 
         # The epilogue closure copies its capture into the kernel's loops, so
         # refine the output to the register-passable value it arrives as.
-        comptime assert conforms_to(type_of(c), TrivialRegisterPassable)
+        comptime assert conforms_to(
+            type_of(c), Deinitable & ImplicitlyCopyable & RegisterPassable
+        )
 
         @inline(.always)
         def epilogue_fn[

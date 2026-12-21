@@ -166,13 +166,13 @@ def matmul_swiglu_dispatch_sm100[
             transpose_b=True,
             config=config,
             pdl_level=pdl_level,
-        ](c_out, b, a, ctx, OptionalReg(bias_tile))
+        ](c_out, b, a, ctx, Optional(bias_tile))
     else:
         _blackwell_matmul_swiglu[
             transpose_b=True,
             config=config,
             pdl_level=pdl_level,
-        ](c_out, a, b, ctx, OptionalReg(bias_tile))
+        ](c_out, a, b, ctx, Optional(bias_tile))
 
 
 def matmul_swiglu_dispatch_sm100_bf16[
@@ -314,13 +314,13 @@ def matmul_swiglu_dispatch_sm100_bf16[
                     transpose_b=True,
                     config=config,
                     pdl_level=pdl_level,
-                ](c_out, b, a, ctx, OptionalReg(bias_tile))
+                ](c_out, b, a, ctx, Optional(bias_tile))
             else:
                 _blackwell_matmul_swiglu[
                     transpose_b=True,
                     config=config,
                     pdl_level=pdl_level,
-                ](c_out, a, b, ctx, OptionalReg(bias_tile))
+                ](c_out, a, b, ctx, Optional(bias_tile))
             return
 
     # Heuristic fallback for untuned (N, K) shapes.
@@ -343,13 +343,13 @@ def matmul_swiglu_dispatch_sm100_bf16[
                     transpose_b=True,
                     config=config,
                     pdl_level=pdl_level,
-                ](c_out, b, a, ctx, OptionalReg(bias_tile))
+                ](c_out, b, a, ctx, Optional(bias_tile))
             else:
                 _blackwell_matmul_swiglu[
                     transpose_b=True,
                     config=config,
                     pdl_level=pdl_level,
-                ](c_out, a, b, ctx, OptionalReg(bias_tile))
+                ](c_out, a, b, ctx, Optional(bias_tile))
             return
 
     # Last-resort hardcoded config if heuristic set is exhausted (e.g. M > 8192).
@@ -365,4 +365,4 @@ def matmul_swiglu_dispatch_sm100_bf16[
         transpose_b=True,
         config=default_config,
         pdl_level=pdl_level,
-    ](c_out, a, b, ctx, OptionalReg(bias_tile))
+    ](c_out, a, b, ctx, Optional(bias_tile))

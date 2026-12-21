@@ -230,11 +230,11 @@ def _reshape_tile_tensor_with_batch_to_3d(
         comptime StrideType = out_stride_types[i]
 
         comptime if StrideType.is_static_value:
-            stride_ptr.write(rebind[StrideType](Idx[StrideType.static_value]))
+            stride_ptr[] = rebind[StrideType](Idx[StrideType.static_value])
         else:
             var stride_val = tensor.layout.stride[idx]().value()
-            stride_ptr.write(
-                rebind[StrideType](Scalar[StrideType.DTYPE](stride_val))
+            stride_ptr[] = rebind[StrideType](
+                Scalar[StrideType.DTYPE](stride_val)
             )
 
         # copy the shape
@@ -242,7 +242,7 @@ def _reshape_tile_tensor_with_batch_to_3d(
         comptime ShapeType = out_shape_types[i]
 
         comptime if ShapeType.is_static_value:
-            shape_ptr.write(rebind[ShapeType](Idx[ShapeType.static_value]))
+            shape_ptr[] = rebind[ShapeType](Idx[ShapeType.static_value])
         else:
             var shape_val = Int(tensor.dim[idx]())
 
@@ -251,10 +251,10 @@ def _reshape_tile_tensor_with_batch_to_3d(
                     shape_val *= Int(tensor.dim[batch_idx]())
 
             comptime if ShapeType == Int:
-                shape_ptr.write(rebind[ShapeType](shape_val))
+                shape_ptr[] = rebind[ShapeType](shape_val)
             else:
-                shape_ptr.write(
-                    rebind[ShapeType](Scalar[ShapeType.DTYPE](shape_val))
+                shape_ptr[] = rebind[ShapeType](
+                    Scalar[ShapeType.DTYPE](shape_val)
                 )
 
     return type_of(result)(

@@ -44,7 +44,6 @@ from layout import (
     stack_allocation as tt_stack_allocation,
 )
 from layout.layout import TensorLayout
-from std.collections import OptionalReg
 from std.logger import Logger
 import max.gpu.primitives.block as block
 from max.gpu.primitives import warp
@@ -183,10 +182,10 @@ def quantize_dynamic_scaled_fp4fp8[
     num_cols: Int,
     num_cols_padded: Int,
     tensor_sf: Float32 = 1.0,  # tensor-wise scale factor
-    rope_freqs: OptionalReg[
+    rope_freqs: Optional[
         TileTensor[.float32, rope_layout, ImmUnsafeAnyOrigin]
     ] = None,
-    block_amax: OptionalReg[
+    block_amax: Optional[
         TileTensor[.float32, block_amax_layout, ImmUnsafeAnyOrigin]
     ] = None,
 ) raises:
@@ -396,10 +395,10 @@ def quantize_dynamic_scaled_fp4fp8_kernel[
     num_cols: Int32,
     num_cols_padded: Int32,
     tensor_sf: Float32,
-    rope_freqs: OptionalReg[
+    rope_freqs: Optional[
         TileTensor[.float32, rope_layout, ImmUnsafeAnyOrigin]
     ] = None,
-    block_amax: OptionalReg[
+    block_amax: Optional[
         TileTensor[.float32, block_amax_layout, ImmUnsafeAnyOrigin]
     ] = None,
 ):
@@ -517,14 +516,14 @@ def quantize_dynamic_scaled_fp4fp8_kernel[
                                     inverse=rope_inverse
                                 ](
                                     input_vector,
-                                    rope_freqs.value().load[
+                                    rope_freqs.unsafe_value().load[
                                         width=ELEMENTS_PER_THREAD
                                     ]((Int(row), Int(head_col - rope_start))),
                                 )
 
                     var group_max: Float32
                     comptime if given_block_amax:
-                        group_max = block_amax.value().load[width=1](
+                        group_max = block_amax.unsafe_value().load[width=1](
                             (Int(row), Int(col // UInt32(SF_VECTOR_SIZE)))
                         )
                     else:
@@ -1725,7 +1724,7 @@ def grouped_quantize_dynamic_scaled_fp4_async_kernel[
     sf_tensor: TileTensor[
         .float32, sf_layout, ImmAnyOrigin, Engine=SfEngine
     ],  # tensor-wise scale factor
-    row_indices: OptionalReg[
+    row_indices: Optional[
         TileTensor[
             row_indices_dtype,
             row_indices_layout,
@@ -2078,7 +2077,7 @@ def grouped_quantize_dynamic_scaled_fp4_async[
         mut=False, .float32, address_space=.generic, ..., Engine=SfEngine
     ],
     ctx: DeviceContext,
-    row_indices: OptionalReg[
+    row_indices: Optional[
         TileTensor[
             mut=False,
             row_indices_dtype,
@@ -2918,7 +2917,7 @@ def grouped_quantize_nvfp4_row_amax_kernel[
         ImmAnyOrigin,
         Engine=ScalesOffsetsEngine,
     ],
-    row_indices: OptionalReg[
+    row_indices: Optional[
         TileTensor[
             row_indices_dtype,
             row_indices_layout,
@@ -3302,7 +3301,7 @@ def grouped_quantize_nvfp4_row_amax[
         Engine=ScalesOffsetsEngine,
     ],
     ctx: DeviceContext,
-    row_indices: OptionalReg[
+    row_indices: Optional[
         TileTensor[
             mut=False,
             row_indices_dtype,
