@@ -18,7 +18,6 @@ use serde::Serialize;
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use tokenizer_core::{DecodeResult, SegmentCache, mimo_v2, reasoning::ReasoningSpec};
 
-pub use crate::chat_message::{FunctionCallInput, Message, ToolCallInput};
 use crate::{
     EncoderError,
     cache::Config,
@@ -26,6 +25,14 @@ use crate::{
     raw::RawMessage,
     whole_prompt::{RenderBuf, WholePromptEncoder, WholePromptFraming},
 };
+pub use crate::{
+    chat_message::{FunctionCallInput, ToolCallInput},
+    universal::{Content, Part},
+};
+
+/// A MiMo message. Its content keeps image parts, which the template renders as
+/// `<|vision_start|><|image_pad|><|vision_end|>`.
+pub type Message = crate::chat_message::Message<Content>;
 
 /// The template label [`tokenizer_core::families::mimo_v2::MIMO_V2`] ships.
 pub(crate) const LABEL: &str = "mimo-v2.6-flash";
@@ -73,6 +80,11 @@ impl WholePromptFraming for MimoV2Framing {
 
     const FAMILY: &'static str = "mimo-v2";
     type Msg = Message;
+
+    /// The template writes an image marker only for an image part.
+    fn renders_parts(&self) -> bool {
+        true
+    }
 
     fn build_messages(&self, raw: &[RawMessage<'_>]) -> Vec<Message> {
         crate::raw::to_chat_messages(raw)
@@ -315,6 +327,47 @@ mod tests {
             ),
             "{text}"
         );
+    }
+
+    /// A request's image parts reach the prompt as the template writes them, one marker
+    /// per image, which the engine counts against the request's images. Pro serves the
+    /// checkpoint's own template, so both templates render the request, and the cache
+    /// keys where the images sit.
+    #[test]
+    fn image_parts_render_one_marker_each() {
+        use crate::ChatTokenizer;
+
+        const PRO: &str = include_str!("../testdata/checkpoint_templates/mimo-v2.6-pro.jinja");
+        let image = json!({"type": "image_url", "image_url": {"url": "data:image/png;base64,"}});
+        let text = json!({"type": "text", "text": "What is the highest bar?"});
+        let around = [json!({"role": "user", "content": [image, text, image]})];
+        let after = [json!({"role": "user", "content": [text, image]})];
+        let around = crate::raw::openai_messages(&around).expect("the parts are accepted");
+        let after = crate::raw::openai_messages(&after).expect("the parts are accepted");
+        let pro = MimoV2::new(PRO, Config::default()).expect("Pro's template compiles");
+        for (name, mut encoder) in [("flash", mimo()), ("pro", pro)] {
+            let mut prompt = |raw: &[RawMessage<'_>]| {
+                let ids = encoder
+                    .encode_chat(raw, None, true, None)
+                    .expect("encode succeeds");
+                mimo_v2::mimo_v2().decode_with(ids, false)
+            };
+            let first = prompt(&around);
+            assert_eq!(
+                first,
+                "<|im_start|>user\n<|vision_start|><|image_pad|><|vision_end|>\
+                 What is the highest bar?<|vision_start|><|image_pad|><|vision_end|>\
+                 <|im_end|><|im_start|>assistant\n",
+                "{name}"
+            );
+            assert_eq!(prompt(&around), first, "{name} from the cache");
+            assert_eq!(
+                prompt(&after),
+                "<|im_start|>user\nWhat is the highest bar?\
+                 <|vision_start|><|image_pad|><|vision_end|><|im_end|><|im_start|>assistant\n",
+                "{name} with the image moved"
+            );
+        }
     }
 
     #[test]
