@@ -11,11 +11,14 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+import functools
 import hashlib
 import logging
 import os
+import platform
 import subprocess
 import sys
+import sysconfig
 from collections.abc import Sequence
 from importlib.util import spec_from_file_location
 from pathlib import Path
@@ -40,6 +43,30 @@ _REDIRECTED_CACHE_SUBDIR = "python_extensions"
 # ---------------------------------------
 
 
+def _build_target_key() -> str:
+    """Returns a key identifying the OS, CPU architecture, and Python ABI."""
+    ext_suffix = (
+        sysconfig.get_config_var("EXT_SUFFIX")
+        or sys.implementation.cache_tag
+        or ""
+    )
+    return f"{sys.platform}-{platform.machine()}-{ext_suffix}"
+
+
+@functools.lru_cache(maxsize=1)
+def _mojo_version() -> str | None:
+    """Returns the bundled `mojo --version` string, or None if unavailable."""
+    try:
+        result = subprocess_run_mojo(
+            ["--version"], capture_output=True, check=True
+        )
+    except (subprocess.SubprocessError, OSError, RuntimeError):
+        return None
+
+    version = result.stdout.decode(errors="replace").strip()
+    return version or None
+
+
 def _calculate_mojo_source_hash(mojo_dir: Path) -> str:
     """Calculates a truncated SHA256 hash of all .mojo files in a directory."""
     # Find all .mojo files recursively
@@ -54,6 +81,14 @@ def _calculate_mojo_source_hash(mojo_dir: Path) -> str:
         )
 
     hasher = hashlib.sha256()
+    # Include the build target (OS/arch/Python ABI) and Mojo compiler version
+    # so cached `.so` files are never reused across incompatible platforms or
+    # Mojo releases.
+    hasher.update(_build_target_key().encode("utf-8"))
+    hasher.update(b"\0")
+    if version := _mojo_version():
+        hasher.update(version.encode("utf-8"))
+    hasher.update(b"\0")
     # The resulting binaries bake in an absolute path to the Mojo runtime, so __mojocache__
     # entries need to account for being accessible through multiple envs.
     # If running in Bazel, this is ephemeral anyways, no need to do anything.
