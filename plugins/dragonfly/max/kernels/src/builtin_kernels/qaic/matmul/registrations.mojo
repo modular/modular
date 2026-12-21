@@ -13,9 +13,9 @@
 """Dragonfly fp16 matmul registrations.
 
 Part of the `matmul` package, whose other modules are the combined-kernel HMX
-matmul. This module keeps the `mo.matmul` registration and points it at the
-host wrapper `adapter.matmul`, which allocates its a/b/c_packed scratch
-internally per call.
+matmul. This module keeps the registrations that run through the host wrapper
+`adapter.matmul`, which allocates its a/b/c_packed scratch internally per
+call. `mo.matmul` is registered in `declarative.mojo`.
 
 The host `matmul` is re-exported from the package `__init__` so existing
 consumers (`from .matmul import matmul`) keep working unchanged.
@@ -23,23 +23,14 @@ consumers (`from .matmul import matmul`) keep working unchanged.
 
 import extensibility
 from extensibility import (
-    Fused,
     Input,
     Output,
-    Storable,
     Tensor,
     TileTensorable,
-    UnsafeFusedView,
-    unsafe_fused_view,
-    _LegacyComputable,
-    _LegacyComputeOutput,
 )
 from std.math import ceildiv
-from std.utils.index import IndexList
 
-from max.algorithm import elementwise
 from max.gpu.host import DeviceContext
-from std.utils.coord import Coord, coord_to_index_list
 
 # Re-export the new combined-kernel host matmul. Consumers that need the
 # device-callable matmul (`matmul_impl`, `matmul_kernel`,
@@ -67,137 +58,6 @@ from ..mxfp8 import (
     MXFP8_NUM_ELEMENTS_PER_CHUNK,
 )
 from ..utils import DRAGONFLY_NUM_CORES
-
-
-@extensibility.register("mo.matmul", DRAGONFLY)
-struct Matmul:
-    """Registers the `mo.matmul` graph op for Dragonfly.
-
-    The output is a `_LegacyComputeOutput`: a compute epilogue, or the identity
-    one for an output with no epilogue, runs inside the matmul over the output
-    buffer, while a store epilogue has no buffer behind it, so the matmul writes
-    a scratch buffer that an elementwise pass stores through the output.
-    """
-
-    @staticmethod
-    def execute[
-        transpose_b: Bool,
-        packed_b: Bool,
-        _trace_name: StaticString,
-    ](
-        c: Some[Output & Fused & _LegacyComputeOutput & Tensor],
-        a: Some[Input & Tensor],
-        b: Some[Input & Tensor],
-        ctx: DeviceContext,
-    ) raises:
-        comptime assert conforms_to(type_of(a), TileTensorable)
-        comptime assert conforms_to(type_of(b), TileTensorable)
-        comptime dtype = type_of(c).dtype
-        comptime assert type_of(c).rank == 2
-        comptime assert type_of(a).dtype == dtype
-        comptime assert type_of(a).rank == 2
-        comptime assert type_of(b).dtype == dtype
-        comptime assert type_of(b).rank == 2
-        comptime assert not (packed_b and transpose_b), (
-            "transpose_b and packed_b cannot both be true because"
-            " pre-packing transposes B"
-        )
-        comptime assert (
-            not packed_b
-        ), "mo.matmul: packed_b not supported on QAIC"
-        comptime assert dtype == .float16, "mo.matmul on QAIC: fp16 only"
-        var m = Int32(a.shape()[0].value())
-        var k = Int32(a.shape()[1].value())
-        var n = Int32(c.shape()[1].value())
-        var a_ptr = (
-            a.to_tile_tensor[dtype]()
-            .as_unsafe_any_origin()
-            .unsafe_ptr()
-            .unsafe_mut_cast[True]()
-        )
-        var b_ptr = (
-            b.to_tile_tensor[dtype]()
-            .as_unsafe_any_origin()
-            .unsafe_ptr()
-            .unsafe_mut_cast[True]()
-        )
-        comptime assert conforms_to(type_of(c), UnsafeFusedView)
-        comptime if conforms_to(type_of(c), _LegacyComputable):
-            var c_view = unsafe_fused_view(c)
-            comptime assert (
-                conforms_to(type_of(c_view), Output)
-                and conforms_to(type_of(c_view), _LegacyComputable)
-                and conforms_to(type_of(c_view), TileTensorable)
-            )
-
-            def epilogue[
-                w: SIMDLength, ot: DType
-            ](row: Int, col: Int, val: SIMD[ot, w]) {var c_view} -> SIMD[ot, w]:
-                return rebind[SIMD[ot, w]](
-                    c_view.compute[width=Int(w)](
-                        Coord(row, col),
-                        rebind[SIMD[type_of(c_view).dtype, Int(w)]](val),
-                    )
-                )
-
-            matmul[
-                num_cores=DRAGONFLY_NUM_CORES,
-                tile_mode=1,
-                b_transposed=transpose_b,
-            ](
-                c_view.to_tile_tensor[dtype]()
-                .as_unsafe_any_origin()
-                .unsafe_ptr(),
-                a_ptr,
-                b_ptr,
-                m,
-                k,
-                n,
-                epilogue,
-                ctx,
-            )
-        else:
-            # Output-store fusion (no compute lambda): the matmul result must be
-            # written through the output's `store`, not a raw pointer (the
-            # fusion has no buffer behind it). Matmul into a scratch buffer,
-            # then apply the store fusion via an elementwise pass.
-            var out_c = unsafe_fused_view(c)
-            comptime assert conforms_to(type_of(out_c), Storable)
-            var mm = Int(m)
-            var nn = Int(n)
-            var scratch = ctx.enqueue_create_buffer[dtype](mm * nn)
-            matmul[
-                num_cores=DRAGONFLY_NUM_CORES,
-                tile_mode=1,
-                b_transposed=transpose_b,
-            ](
-                scratch.unsafe_ptr().as_unsafe_any_origin(),
-                a_ptr,
-                b_ptr,
-                m,
-                k,
-                n,
-                ctx,
-            )
-            var src = scratch.unsafe_ptr()
-            var ncols = nn
-
-            def store_body[
-                width: Int, alignment: Int = 1
-            ](coord: Coord) {var src, var out_c, var ncols}:
-                var idx = rebind[IndexList[2]](coord_to_index_list(coord))
-                var flat = idx[0] * ncols + idx[1]
-                var v = src.unsafe_load[width=width](flat)
-                out_c.store[width=width](
-                    coord, rebind[SIMD[type_of(out_c).dtype, width]](v)
-                )
-
-            elementwise[simd_width=1](
-                store_body,
-                Coord(mm, nn),
-                ctx,
-            )
-            _ = scratch^
 
 
 # TODO(GEX-4660): Fold this into the device entry point of `matmul.mxfp6` once

@@ -893,8 +893,8 @@ struct GeluGateUpProdOp:
 
     It is the activation half of `matmul.gelu_gate_up_down_gemv`, which also
     runs the down projection and, for one row, folds the activation into its
-    GEMV. A model calls this op and `matmul.declarative` in its place, so that
-    a graph blob can launch both.
+    GEMV. A model calls this op and `mo.matmul` in its place, so that a graph
+    blob can launch both.
     """
 
     @staticmethod
@@ -1061,23 +1061,17 @@ struct SwigluOp:
         )
 
 
-# TODO(GEX-4446): `matmul.declarative` is temporary. Register this struct as
-# `mo.matmul` in place of `Matmul`, and remove `matmul.declarative` and its
-# callers, once choosing the body on the device no longer slows a launch. A
-# static M, as in a decode bucket's graph (GEX-4575), chooses it at compile
-# time. With a dynamic M the larger kernel image still makes each GEMV call
-# slower. Until then a model calls `matmul.declarative` by name only where a
-# graph blob pays for the slower launch.
 # TODO(HWB-1195): Every body writes each output vector to DDR through
 # `c.store`; aic200 needs a DMA store form. Replace it with a tile-level
 # store form that the kernel writes by DMA.
-@extensibility.register("matmul.declarative", DRAGONFLY)
+# TODO(GEX-4532): With a dynamic M the image holds every body, and each
+# launch costs about 100 us more than one that holds only the chosen body.
+# Decode buckets make M static only up to the largest bucket. Remove this
+# note when the launch cost no longer grows with the bodies that do not run.
+@extensibility.register("mo.matmul", DRAGONFLY)
 struct MatmulOp:
-    """Computes `c = a @ b`, or `a @ b^T` with `transpose_b`, in fp16:
-    `mo.matmul` as an op of its own.
-
-    A model calls it by name in place of `mo.matmul`, so that the matmul can
-    join a graph blob.
+    """Computes `mo.matmul`: `c = a @ b`, or `a @ b^T` with `transpose_b`, in
+    fp16, for an unpacked `b`.
 
     When the graph gives `a` and `b` static shapes, such as a decode bucket's,
     the kernel holds only the body that runs; otherwise it holds every body
@@ -1098,7 +1092,7 @@ struct MatmulOp:
 
     @staticmethod
     def execute_configuration[
-        transpose_b: Bool
+        transpose_b: Bool, packed_b: Bool
     ](c: Some[Tensor], a: Some[Tensor], b: Some[Tensor]) raises -> LaunchConfig:
         """Returns a launch on every thread of every core; the device body
         splits the output among them.
@@ -1106,6 +1100,7 @@ struct MatmulOp:
         Raises:
             If `c`, `a` and `b` don't have the shapes of a matmul.
         """
+        comptime assert not packed_b, "mo.matmul: packed_b not supported"
         var m, k = _rows_and_length(a)
         var c_rows, n = _rows_and_length(c)
         var b_rows, b_length = _rows_and_length(b)
@@ -1113,7 +1108,7 @@ struct MatmulOp:
         var b_n = b_rows if transpose_b else b_length
         if c_rows != m or b_k != k or b_n != n:
             raise Error(
-                "matmul.declarative: c must be [M, N] for a [M, K] a and a ",
+                "mo.matmul: c must be [M, N] for a [M, K] a and a ",
                 "[N, K]" if transpose_b else "[K, N]",
                 " b",
             )
@@ -1132,23 +1127,24 @@ struct MatmulOp:
 
     @staticmethod
     def execute_device[
-        transpose_b: Bool
+        transpose_b: Bool, packed_b: Bool
     ](
         c: Some[Output & Fused & Storable & Tensor],
         a: Some[Input & TileTensorable],
         b: Some[Input & TileTensorable],
         workspace: Some[Workspace],
     ):
+        comptime assert not packed_b, "mo.matmul: packed_b not supported"
         comptime dtype = type_of(c).dtype
         comptime assert (
             type_of(a).dtype == dtype and type_of(b).dtype == dtype
-        ), "matmul.declarative: dtype mismatch"
-        comptime assert dtype == .float16, "matmul.declarative: fp16 only"
+        ), "mo.matmul: dtype mismatch"
+        comptime assert dtype == .float16, "mo.matmul: fp16 only"
         comptime assert (
             type_of(c).rank == 2
             and type_of(a).rank == 2
             and type_of(b).rank == 2
-        ), "matmul.declarative: rank 2 only"
+        ), "mo.matmul: rank 2 only"
         var m, k = _rows_and_length(a)
         var _, n = _rows_and_length(c)
         # A dynamic dim reads as -1 and an empty one as 0; neither picks a body.

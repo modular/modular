@@ -15,11 +15,12 @@
 Production dispatch runs through `DragonflyMatmulUniversal` (defined in
 `matmul_universal` in this package):
 
-- `adapter` — host-side `matmul` entry point (routes to DragonflyMatmulUniversal;
-  backs the `mo.matmul` registration).
+- `adapter` — host-side `matmul` entry point (routes to DragonflyMatmulUniversal)
+  and `matmul_device`, the device body that `mo.matmul` runs (`MatmulOp` in
+  `declarative.mojo`).
 - `device_adapter` — device-callable `matmul_impl` / `matmul_kernel` for
   inline use from other NSP kernels (also routes to DragonflyMatmulUniversal).
-- `registrations` — `mo.matmul` op registration.
+- `registrations` — the MXFP6, MXFP8 and fused-GEMV matmul op registrations.
 
 Supporting modules:
 
