@@ -23,12 +23,8 @@ Tests `persistent_topk_block` (`topk_bitonic.mojo`) in isolation:
 
 from std.builtin.device_passable import DeviceTypeEncoder
 from std.collections import Set
-from max.gpu.host import (
-    DeviceContext,
-    DeviceGraph,
-    DeviceGraphBuilder,
-    get_gpu_target,
-)
+from max.gpu.host import DeviceContext, DeviceGraph, DeviceGraphBuilder
+from max.gpu.host.info import H100
 from max.gpu.host.compile import _compile_code
 from max.gpu.host.info import B200, B300, H100
 from std.math import max
@@ -3587,7 +3583,7 @@ def test_topk_cluster_sm90_assembles() raises:
             var obj = _compile_code[
                 _topk_cluster_kernel[dt, cs, False],
                 emission_kind=.object,
-                target=get_gpu_target["sm_90a"](),
+                target=H100,
             ]().asm
             assert_true(obj.byte_length() > 0)
     print("PASS test_topk_cluster_sm90_assembles")

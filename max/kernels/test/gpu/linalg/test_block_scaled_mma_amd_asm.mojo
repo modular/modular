@@ -33,7 +33,8 @@ from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, WARP_SIZE, lane_id
 from std.testing import assert_equal, assert_true
 from std.utils import StaticTuple
 
-from max.gpu.host.compile import _compile_code, get_gpu_target
+from max.gpu.host.compile import _compile_code
+from max.gpu.host.info import MI355X
 
 from linalg.arch.amd.block_scaled_mma import (
     CDNA4F8F6F4MatrixFormat,
@@ -100,7 +101,7 @@ def _assert_register_footprint[
     expected_vgprs: Int,
 ]() raises:
     comptime kernel = _single_mfma_kernel[matrix_format, accum_width]
-    var asm = _compile_code[kernel, target=get_gpu_target["gfx950"]()]().asm
+    var asm = _compile_code[kernel, target=MI355X]().asm
 
     var mfma = String("")
     var matches = 0

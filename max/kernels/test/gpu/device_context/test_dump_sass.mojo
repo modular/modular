@@ -19,7 +19,7 @@ from std.sys._assembly import inlined_assembly
 from std.testing import assert_raises, assert_true
 
 from max.gpu.host import dump_kernel
-from max.gpu.host.info import default_accelerator, get_gpu_target
+from max.gpu.host.info import A100, default_accelerator, get_gpu_target
 
 comptime ptxas_path = Path("/usr/local/cuda/bin/ptxas")
 comptime nvdisasm_path = Path("/usr/local/cuda/bin/nvdisasm")
@@ -28,9 +28,7 @@ comptime nvdisasm_env = "MODULAR_NVDISASM_PATH"
 # A target the test is not built for, so `ptxas` running for the host's GPU
 # fails the check on every runner.
 comptime other_arch: StaticString = (
-    "sm_90a" if default_accelerator()._eq_triple_and_arch[
-        get_gpu_target["sm_80"]()
-    ]() else "sm_80"
+    "sm_90a" if default_accelerator()._eq_triple_and_arch[A100]() else "sm_80"
 )
 
 

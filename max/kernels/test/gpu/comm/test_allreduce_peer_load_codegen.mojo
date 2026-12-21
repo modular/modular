@@ -25,7 +25,8 @@ from std.testing import assert_equal
 from comm.allreduce import _load_peers_rotated
 from max.gpu import thread_idx
 from max.gpu.sync import barrier
-from max.gpu.host.compile import _compile_code, get_gpu_target
+from max.gpu.host.compile import _compile_code
+from max.gpu.host.info import MI355X
 
 comptime NGPUS = 8
 comptime WIDTH = 8
@@ -91,9 +92,7 @@ def _peer_load_order(asm: String) raises -> List[Int]:
 
 
 def test_rotated_issue_order[start: Int]() raises:
-    var asm = _compile_code[
-        rotated_peer_sum[start], target=get_gpu_target["mi355x"]()
-    ]().asm
+    var asm = _compile_code[rotated_peer_sum[start], target=MI355X]().asm
     var order = _peer_load_order(asm)
     assert_equal(len(order), NGPUS, String("peer loads:\n", asm))
     for i in range(NGPUS):

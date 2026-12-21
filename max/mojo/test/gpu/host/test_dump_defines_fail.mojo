@@ -18,7 +18,7 @@
 
 from max.gpu import thread_idx
 from max.gpu.host import dump_kernel
-from max.gpu.host.info import get_gpu_target
+from max.gpu.host.info import H100
 
 
 def kernel(x: Pointer[Int, MutUnsafeUntrackedOrigin]):
@@ -31,4 +31,4 @@ def main() raises:
     # SHARED: unknown dump form 'vendr_ir' in DUMP_ACCEL_FORMS
     # PLUGIN: unknown dump form 'cuda.ptxas_inf' in DUMP_ACCEL_FORMS; the cuda plugin has: asm,vendor_ir,llvm,cuda.ptxas_info
     # ALL: DUMP_ACCEL=ALL writes every kernel it dumps to DUMP_ACCEL_PATH, so the path needs a `%`
-    dump_kernel[kernel, target=get_gpu_target["sm_90a"]()]()
+    dump_kernel[kernel, target=H100]()

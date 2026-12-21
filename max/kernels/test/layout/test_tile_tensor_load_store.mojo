@@ -17,7 +17,7 @@ and vectorized load/store operations when compiled for NVIDIA GPUs, and the
 alignment the accesses promise when compiled for a CPU host.
 """
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import A100
 from max.gpu.host.compile import _compile_code
 from std.compile import compile_info
 from std.testing import assert_false, assert_true, TestSuite
@@ -31,7 +31,7 @@ from layout import (
 
 # Target SM80 (Ampere) explicitly so the test cross-compiles to NVIDIA PTX
 # regardless of the host GPU.
-comptime _SM80 = get_gpu_target["sm_80"]()
+comptime _SM80 = A100
 
 comptime _4x4 = RowMajorLayout[ComptimeInt[4], ComptimeInt[4]]
 

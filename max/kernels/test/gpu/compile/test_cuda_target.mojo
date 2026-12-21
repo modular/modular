@@ -29,7 +29,8 @@ from max.gpu import (
     warp_id,
 )
 from max.gpu.sync import barrier
-from max.gpu.host import DeviceContext, get_gpu_target
+from max.gpu.host import DeviceContext
+from max.gpu.host.info import A100, H100
 from max.gpu.host.compile import _compile_code
 from std.memory import unsafe_memset_zero, unsafe_stack_allocation
 from std.testing import *
@@ -74,16 +75,12 @@ def _verify_parameterized_on_cuda(asm: StringSpan) raises -> None:
 
 
 def test_parameterized_on_cuda_sm80() raises:
-    var asm = _compile_code[
-        parameterized_on_cuda, target=get_gpu_target["sm_80"]()
-    ]().asm
+    var asm = _compile_code[parameterized_on_cuda, target=A100]().asm
     _verify_parameterized_on_cuda(asm)
 
 
 def test_parameterized_on_cuda_sm90() raises:
-    var asm = _compile_code[
-        parameterized_on_cuda, target=get_gpu_target["sm_90"]()
-    ]().asm
+    var asm = _compile_code[parameterized_on_cuda, target=H100]().asm
     _verify_parameterized_on_cuda(asm)
 
 
@@ -103,12 +100,12 @@ def _verify_hello(asm: StringSpan) raises -> None:
 
 
 def test_hello_mojo_sm80() raises:
-    var asm = _compile_code[hello_mojo, target=get_gpu_target["sm_80"]()]().asm
+    var asm = _compile_code[hello_mojo, target=A100]().asm
     _verify_hello(asm)
 
 
 def test_hello_mojo_sm90() raises:
-    var asm = _compile_code[hello_mojo, target=get_gpu_target["sm_90"]()]().asm
+    var asm = _compile_code[hello_mojo, target=H100]().asm
     _verify_hello(asm)
 
 
@@ -146,7 +143,7 @@ def _verify_erf_elementwise(asm: StringSpan) raises:
 def test_erf_elementwise_sm80() raises:
     var asm = _compile_code[
         erf_elementwise[MutUnsafeUntrackedOrigin],
-        target=get_gpu_target["sm_80"](),
+        target=A100,
     ]().asm
     _verify_erf_elementwise(asm)
 
@@ -154,7 +151,7 @@ def test_erf_elementwise_sm80() raises:
 def test_erf_elementwise_sm90() raises:
     var asm = _compile_code[
         erf_elementwise[MutUnsafeUntrackedOrigin],
-        target=get_gpu_target["sm_90"](),
+        target=H100,
     ]().asm
     _verify_erf_elementwise(asm)
 
@@ -185,14 +182,14 @@ def _verify_erf_kernel(asm: StringSpan) raises -> None:
 
 def test_erf_kernel_sm80() raises:
     var asm = _compile_code[
-        erf_kernel[MutUnsafeUntrackedOrigin], target=get_gpu_target["sm_80"]()
+        erf_kernel[MutUnsafeUntrackedOrigin], target=A100
     ]().asm
     _verify_erf_kernel(asm)
 
 
 def test_erf_kernel_sm90() raises:
     var asm = _compile_code[
-        erf_kernel[MutUnsafeUntrackedOrigin], target=get_gpu_target["sm_90"]()
+        erf_kernel[MutUnsafeUntrackedOrigin], target=H100
     ]().asm
     _verify_erf_kernel(asm)
 
@@ -215,16 +212,12 @@ def _verify_shared_stack_allocation(asm: StringSpan) raises -> None:
 
 
 def test_shared_stack_allocation_sm80() raises:
-    var asm = _compile_code[
-        test_shared_stack_allocation, target=get_gpu_target["sm_80"]()
-    ]().asm
+    var asm = _compile_code[test_shared_stack_allocation, target=A100]().asm
     _verify_shared_stack_allocation(asm)
 
 
 def test_shared_stack_allocation_sm90() raises:
-    var asm = _compile_code[
-        test_shared_stack_allocation, target=get_gpu_target["sm_90"]()
-    ]().asm
+    var asm = _compile_code[test_shared_stack_allocation, target=H100]().asm
     _verify_shared_stack_allocation(asm)
 
 
@@ -244,16 +237,12 @@ def _verify_barrier(asm: StringSpan) raises -> None:
 
 
 def test_barrier_sm80() raises:
-    var asm = _compile_code[
-        test_barrier, target=get_gpu_target["sm_80"]()
-    ]().asm
+    var asm = _compile_code[test_barrier, target=A100]().asm
     _verify_barrier(asm)
 
 
 def test_barrier_sm90() raises:
-    var asm = _compile_code[
-        test_barrier, target=get_gpu_target["sm_90"]()
-    ]().asm
+    var asm = _compile_code[test_barrier, target=H100]().asm
     _verify_barrier(asm)
 
 
@@ -366,7 +355,7 @@ def test_gemm_sm80() raises:
             ImmUnsafeUntrackedOrigin,
             ImmUnsafeUntrackedOrigin,
         ],
-        target=get_gpu_target["sm_80"](),
+        target=A100,
     ]().asm
     _verify_gemm(asm)
 
@@ -378,7 +367,7 @@ def test_gemm_sm90() raises:
             ImmUnsafeUntrackedOrigin,
             ImmUnsafeUntrackedOrigin,
         ],
-        target=get_gpu_target["sm_90"](),
+        target=H100,
     ]().asm
     _verify_gemm(asm)
 
@@ -405,16 +394,12 @@ def _verify_warp_shuffle_up(asm: StringSpan) raises -> None:
 
 
 def test_warp_shuffle_up_sm80() raises:
-    var asm = _compile_code[
-        test_warp_shuffle_up, target=get_gpu_target["sm_80"]()
-    ]().asm
+    var asm = _compile_code[test_warp_shuffle_up, target=A100]().asm
     _verify_warp_shuffle_up(asm)
 
 
 def test_warp_shuffle_up_sm90() raises:
-    var asm = _compile_code[
-        test_warp_shuffle_up, target=get_gpu_target["sm_90"]()
-    ]().asm
+    var asm = _compile_code[test_warp_shuffle_up, target=H100]().asm
     _verify_warp_shuffle_up(asm)
 
 
@@ -435,16 +420,12 @@ def _verify_warp_shuffle_down(asm: StringSpan) raises -> None:
 
 
 def test_warp_shuffle_down_sm80() raises:
-    var asm = _compile_code[
-        test_warp_shuffle_down, target=get_gpu_target["sm_80"]()
-    ]().asm
+    var asm = _compile_code[test_warp_shuffle_down, target=A100]().asm
     _verify_warp_shuffle_down(asm)
 
 
 def test_warp_shuffle_down_sm90() raises:
-    var asm = _compile_code[
-        test_warp_shuffle_down, target=get_gpu_target["sm_90"]()
-    ]().asm
+    var asm = _compile_code[test_warp_shuffle_down, target=H100]().asm
     _verify_warp_shuffle_down(asm)
 
 
@@ -470,16 +451,12 @@ def _verify_warp_sum_reduce(asm: StringSpan) raises -> None:
 
 
 def test_warp_sum_reduce_sm80() raises:
-    var asm = _compile_code[
-        warp_sum_reduce, target=get_gpu_target["sm_80"]()
-    ]().asm
+    var asm = _compile_code[warp_sum_reduce, target=A100]().asm
     _verify_warp_sum_reduce(asm)
 
 
 def test_warp_sum_reduce_sm90() raises:
-    var asm = _compile_code[
-        warp_sum_reduce, target=get_gpu_target["sm_90"]()
-    ]().asm
+    var asm = _compile_code[warp_sum_reduce, target=H100]().asm
     _verify_warp_sum_reduce(asm)
 
 
@@ -513,16 +490,12 @@ def _verify_block_reduce(asm: StringSpan) raises -> None:
 
 
 def test_block_reduce_sm80() raises:
-    var asm = _compile_code[
-        block_reduce, target=get_gpu_target["sm_80"]()
-    ]().asm
+    var asm = _compile_code[block_reduce, target=A100]().asm
     _verify_block_reduce(asm)
 
 
 def test_block_reduce_sm90() raises:
-    var asm = _compile_code[
-        block_reduce, target=get_gpu_target["sm_90"]()
-    ]().asm
+    var asm = _compile_code[block_reduce, target=H100]().asm
     _verify_block_reduce(asm)
 
 

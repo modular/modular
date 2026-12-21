@@ -13,7 +13,7 @@
 
 from std.sys.info import _is_sm_9x
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import H100
 from max.gpu.host.compile import _compile_code
 from std.testing import *
 
@@ -29,7 +29,7 @@ def test_is_sm_9x() raises:
         in _compile_code[
             check_sm,
             emission_kind=.llvm,
-            target=get_gpu_target["sm_90"](),
+            target=H100,
         ]()
     )
     assert_true(
@@ -37,7 +37,7 @@ def test_is_sm_9x() raises:
         in _compile_code[
             check_sm,
             emission_kind=.llvm,
-            target=get_gpu_target["sm_90a"](),
+            target=H100,
         ]()
     )
 

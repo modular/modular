@@ -13,7 +13,8 @@
 """Test for MixedLayout GPU memory codegen with runtime indices."""
 
 from max.gpu import thread_idx
-from max.gpu.host.compile import _compile_code, get_gpu_target
+from max.gpu.host.compile import _compile_code
+from max.gpu.host.info import A100, MI300X
 from layout.layout import Layout
 from layout import Coord, Idx
 from std.testing import assert_true
@@ -33,15 +34,13 @@ def test_codegen_memory[
     """
 
     # Test AMD GPU codegen
-    var amd_asm = _compile_code[
-        func, target=get_gpu_target["amdgpu:gfx942"]()
-    ]().asm
+    var amd_asm = _compile_code[func, target=MI300X]().asm
 
     # Should not load from buffer for compile-time known values
     assert_true("ds_read" not in amd_asm and "ds_write" not in amd_asm)
 
     # Test NVIDIA GPU codegen
-    var nvidia_asm = _compile_code[func, target=get_gpu_target["sm_80"]()]().asm
+    var nvidia_asm = _compile_code[func, target=A100]().asm
 
     # Should not use local memory for compile-time known values
     assert_true("ld.local" not in nvidia_asm and "st.local" not in nvidia_asm)

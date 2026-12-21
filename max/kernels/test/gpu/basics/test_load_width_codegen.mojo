@@ -14,7 +14,8 @@
 from std.testing import assert_true
 from std.sys import CompilationTarget
 
-from max.gpu.host.compile import _compile_code, get_gpu_target
+from max.gpu.host.compile import _compile_code
+from max.gpu.host.info import A100, B200, H100
 
 
 def kernel[
@@ -41,6 +42,6 @@ def test_kernel_load_16B_width[target: CompilationTarget]() raises:
 
 
 def main() raises:
-    test_kernel_load_16B_width[get_gpu_target["sm_80"]()]()
-    test_kernel_load_16B_width[get_gpu_target["sm_90a"]()]()
-    test_kernel_load_32B_width[get_gpu_target["sm_100a"]()]()
+    test_kernel_load_16B_width[A100]()
+    test_kernel_load_16B_width[H100]()
+    test_kernel_load_32B_width[B200]()
