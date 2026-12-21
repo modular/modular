@@ -71,7 +71,7 @@ from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.builtin.format_int import _write_int
 from std.builtin.simd_length import SIMDLength
 from std.builtin.int import _FromInt
-from std.ffi import c_double, c_long, c_size_t, c_ssize_t
+from std.ffi import c_double, c_size_t, c_ssize_t
 from std.math import DivModable
 from std.memory import bitcast, unsafe_memcpy, pack_bits, MutOpaquePointer
 from std.os import abort
@@ -2188,8 +2188,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         ref cpy = Python().cpython()
 
         comptime if Self.dtype == DType.bool:
-            var val = c_long(Int(scalar))
-            return PythonObject(from_owned=cpy.PyBool_FromLong(val))
+            return Bool(scalar).to_python_object()
         elif Self.dtype.is_unsigned():
             var val = c_size_t(scalar.cast[DType.uint]())
             return PythonObject(from_owned=cpy.PyLong_FromSize_t(val))
