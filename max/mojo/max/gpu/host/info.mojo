@@ -19,7 +19,7 @@ memory specifications, thread organization, and performance characteristics.
 
 
 from std.sys import CompilationTarget
-from std.sys.info import _TargetType, _accelerator_arch, _current_target
+from std.sys.info import _TargetType, _accelerator_arch
 
 
 @__doc_inline
@@ -296,26 +296,3 @@ def _target_accelerator_values[
         list.extend(materialize[entry.target_accelerator_values]())
 
     return list^
-
-
-# ===----------------------------------------------------------------------=== #
-# Other
-# ===----------------------------------------------------------------------=== #
-
-
-@inline(.always)
-def _encoder_target_for[target: CompilationTarget]() -> _TargetType:
-    """Returns the target a `DeviceTypeEncoder` encodes `target`'s arguments for.
-
-    Encoded field offsets have to match the layout the device reads them with.
-
-    Parameters:
-        target: The target the arguments are encoded for.
-
-    Returns:
-        The target to compute device type layout with.
-    """
-    comptime if target.stdlib_plugin.encode_device_types_with_host_layout:
-        return _current_target()
-    else:
-        return target._mlir_value
