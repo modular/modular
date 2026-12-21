@@ -14,8 +14,10 @@
 
 from max.gpu.compute.arch.mma_nvidia_sm100 import (
     MMASmemDescriptor,
+    UMMABReuse,
     UMMAInsDescriptor,
     UMMAKind,
+    mma,
     mma_arrive,
     mma_arrive_multicast,
     mma_sp,
@@ -152,6 +154,70 @@ def _tcgen05_sm107_probe[unused: Int]():
     tcgen05_dealloc[1, exclusive=True](tmem_addr, UInt32(576))
 
 
+def _tcgen05_b_reuse_probe[unused: Int]():
+    var ptr_smem = MutPointer[
+        UInt32, MutUnsafeUntrackedOrigin, address_space=.shared
+    ].unsafe_dangling()
+    var a_desc = MMASmemDescriptor.create[0, 0](ptr_smem)
+    var b_desc = MMASmemDescriptor.create[0, 0](ptr_smem)
+    var tmem_addr = ptr_smem.unsafe_offset(0)[]
+
+    var f8_desc = UMMAInsDescriptor[UMMAKind.KIND_F8F6F4].create[
+        DType.float32,
+        DType.float8_e4m3fn,
+        DType.float8_e4m3fn,
+        (UInt32(128), UInt32(128)),
+    ]()
+    # Keep B for the next MMA, then read it back and release it.
+    mma[1, c_scale=0, b_reuse=UMMABReuse.keep](
+        a_desc, b_desc, tmem_addr, f8_desc
+    )
+    mma[1, b_reuse=UMMABReuse.reuse](
+        a_desc, b_desc, tmem_addr + UInt32(128), f8_desc, UInt32(1)
+    )
+    # The default emits no collector qualifier.
+    mma[1](a_desc, b_desc, tmem_addr, f8_desc, UInt32(1))
+
+    var mx_desc = UMMAInsDescriptor[UMMAKind.KIND_MXF8F6F4].create[
+        DType.float32,
+        DType.float8_e4m3fn,
+        DType.float8_e4m3fn,
+        DType.float8_e8m0fnu,
+        (UInt32(128), UInt32(128)),
+    ]()
+    mma[1, b_reuse=UMMABReuse.reuse](
+        a_desc,
+        b_desc,
+        tmem_addr,
+        mx_desc,
+        UInt32(32),
+        UInt32(48),
+        UInt32(1),
+    )
+
+
+def _tcgen05_b_reuse_pair_probe[unused: Int]():
+    # ptxas rejects a kernel that mixes cta_group::1 and cta_group::2.
+    var ptr_smem = MutPointer[
+        UInt32, MutUnsafeUntrackedOrigin, address_space=.shared
+    ].unsafe_dangling()
+    var a_desc = MMASmemDescriptor.create[0, 0](ptr_smem)
+    var b_desc = MMASmemDescriptor.create[0, 0](ptr_smem)
+    var tmem_addr = ptr_smem.unsafe_offset(0)[]
+    var f8_pair_desc = UMMAInsDescriptor[UMMAKind.KIND_F8F6F4].create[
+        DType.float32,
+        DType.float8_e4m3fn,
+        DType.float8_e4m3fn,
+        (UInt32(256), UInt32(128)),
+    ]()
+    mma[2, b_reuse=UMMABReuse.keep](
+        a_desc, b_desc, tmem_addr, f8_pair_desc, UInt32(0)
+    )
+    mma[2, b_reuse=UMMABReuse.reuse](
+        a_desc, b_desc, tmem_addr + UInt32(128), f8_pair_desc, UInt32(0)
+    )
+
+
 def test_sparsity_enum_values() raises:
     assert_equal(SparsityOp.max.value(), UInt32(0))
     assert_equal(SparsityOp.maxabs.value(), UInt32(1))
@@ -211,6 +277,43 @@ def test_tcgen05_sm107_codegen() raises:
     # ptxas accepts every emitted instruction before the test passes.
     var sass = _to_sass[target](asm)
     assert_true("EXIT" in sass, sass)
+
+
+def test_tcgen05_mma_b_reuse_codegen() raises:
+    comptime probe = _tcgen05_b_reuse_probe[1]
+    comptime target = get_gpu_target["sm_107a"]()
+    var asm = _compile_code[probe, target=target]().asm
+    assert_true(
+        "tcgen05.mma.cta_group::1.kind::f8f6f4.collector::b::fill" in asm, asm
+    )
+    assert_true(
+        "tcgen05.mma.cta_group::1.kind::f8f6f4.collector::b::lastuse" in asm,
+        asm,
+    )
+    assert_true("tcgen05.mma.cta_group::1.kind::f8f6f4 [" in asm, asm)
+    assert_true(
+        "tcgen05.mma.cta_group::1.kind::mxf8f6f4.block_scale"
+        ".collector::b::lastuse"
+        in asm,
+        asm,
+    )
+    # ptxas accepts every emitted instruction before the test passes.
+    var sass = _to_sass[target](asm)
+    assert_true("EXIT" in sass, sass)
+
+    comptime pair_probe = _tcgen05_b_reuse_pair_probe[1]
+    var pair_asm = _compile_code[pair_probe, target=target]().asm
+    assert_true(
+        "tcgen05.mma.cta_group::2.kind::f8f6f4.collector::b::fill" in pair_asm,
+        pair_asm,
+    )
+    assert_true(
+        "tcgen05.mma.cta_group::2.kind::f8f6f4.collector::b::lastuse"
+        in pair_asm,
+        pair_asm,
+    )
+    var pair_sass = _to_sass[target](pair_asm)
+    assert_true("EXIT" in pair_sass, pair_sass)
 
 
 def main() raises:

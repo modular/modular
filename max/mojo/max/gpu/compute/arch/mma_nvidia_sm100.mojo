@@ -176,6 +176,63 @@ struct UMMAKind(
                 writer.write("kind::unknown")
 
 
+enum UMMABReuse(Equatable, TrivialRegisterPassable, Writable):
+    """B-operand collector buffer usage for `tcgen05.mma` on Rubin (sm_107).
+
+    Two MMAs that read the same B tile can share one shared-memory read: the
+    first loads B into the tensor core's collector buffer and keeps it there
+    (`keep`), and the next reads B from the buffer and then releases it
+    (`reuse`). Only the FP8-class kinds (`KIND_F8F6F4`, `KIND_MXF8F6F4`,
+    `KIND_MXF4NVF4`) accept a collector qualifier.
+    """
+
+    case none
+    """Read B from shared memory and discard it after the MMA."""
+
+    case keep
+    """Read B from shared memory and keep it: `.collector::b::fill`."""
+
+    case reuse
+    """Read the kept B and release it: `.collector::b::lastuse`."""
+
+    def _collector_qualifier(self) -> String:
+        """Returns the PTX qualifier that follows the MMA kind.
+
+        Returns:
+            The `.collector::b::*` qualifier, or an empty string for `none`.
+        """
+        match self:
+            case .none:
+                return ""
+            case .keep:
+                return ".collector::b::fill"
+            case .reuse:
+                return ".collector::b::lastuse"
+
+
+@inline(.always)
+def _check_b_reuse[kind: UMMAKind, b_reuse: UMMABReuse]():
+    """Checks at compile time that `kind` and the target support `b_reuse`.
+
+    Parameters:
+        kind: The MMA kind.
+        b_reuse: The requested B collector buffer usage.
+    """
+    comptime if b_reuse != UMMABReuse.none:
+        comptime assert kind in (
+            UMMAKind.KIND_F8F6F4,
+            UMMAKind.KIND_MXF8F6F4,
+            UMMAKind.KIND_MXF4NVF4,
+        ), String(
+            "B reuse requires an FP8-class MMA kind (F8F6F4, MXF8F6F4 or",
+            " MXF4NVF4), got ",
+            kind,
+        )
+        comptime assert (
+            current_accelerator()._is_sm_107x()
+        ), "B reuse (tcgen05.mma .collector::b) requires Rubin (sm_107/sm_107a)"
+
+
 @inline(.always)
 def _mxf8f6f4_operand_format[dtype: DType]() -> UInt32:
     """Encodes one operand's format for the `kind::mxf8f6f4` descriptor.
@@ -1034,6 +1091,7 @@ def mma[
     /,
     *,
     c_scale: UInt32 = 1,
+    b_reuse: UMMABReuse = UMMABReuse.none,
 ](
     a_desc: MMASmemDescriptor,
     b_desc: MMASmemDescriptor,
@@ -1046,6 +1104,8 @@ def mma[
         kind: Data type of the matrices.
         cta_group: Number of ctas used by MMA.
         c_scale: Scale factor for the C matrix, 0 or 1.
+        b_reuse: B collector buffer usage. Anything but `none` requires an
+            FP8-class kind and a Rubin (sm_107) target.
 
     Args:
         a_desc: The descriptor for the A matrix.
@@ -1060,6 +1120,8 @@ def mma[
     comptime assert c_scale == 0 or c_scale == 1, String(
         "Invalid c_scale: ", c_scale
     )
+    _check_b_reuse[kind, b_reuse]()
+    comptime collector = b_reuse._collector_qualifier()
 
     comptime match cta_group:
         case 1:
@@ -1071,6 +1133,7 @@ def mma[
                     setp.ne.b32 p, $4, 0;
                     tcgen05.mma.cta_group::1."""
                 + String(kind)
+                + collector
                 + """ [$0], $1, $2, $3, {$5, $6, $7, $8}, p;
                 }""",
                 NoneType,
@@ -1095,6 +1158,7 @@ def mma[
                     setp.ne.b32 p, $4, 0;
                     tcgen05.mma.cta_group::2."""
                 + String(kind)
+                + collector
                 + """ [$0], $1, $2, $3, {$5, $6, $7, $8, $9, $10, $11, $12}, p;
                 }""",
                 NoneType,
@@ -1133,6 +1197,8 @@ def mma[
     //,
     cta_group: Int = 1,
     /,
+    *,
+    b_reuse: UMMABReuse = UMMABReuse.none,
 ](
     a_desc: MMASmemDescriptor,
     b_desc: MMASmemDescriptor,
@@ -1147,6 +1213,8 @@ def mma[
     Parameters:
         kind: Data type of the matrices.
         cta_group: Number of ctas used by MMA.
+        b_reuse: B collector buffer usage. Anything but `none` requires an
+            FP8-class kind and a Rubin (sm_107) target.
 
     Args:
         a_desc: The descriptor for the A matrix.
@@ -1168,6 +1236,8 @@ def mma[
     ), "Only MXF8F6F4, MXF4, or MXF4NVF4 MMA kind supports block scale factors"
 
     comptime scale_vector_size = _get_scale_vector_size[kind]()
+    _check_b_reuse[kind, b_reuse]()
+    comptime collector = b_reuse._collector_qualifier()
 
     comptime match cta_group:
         case 1:
@@ -1178,6 +1248,7 @@ def mma[
                     tcgen05.mma.cta_group::1."""
                 + String(kind)
                 + scale_vector_size
+                + collector
                 + """ [$0], $1, $2, $3, [$5], [$6], p;
                 }""",
                 NoneType,
@@ -1199,6 +1270,7 @@ def mma[
                     tcgen05.mma.cta_group::2."""
                 + String(kind)
                 + scale_vector_size
+                + collector
                 + """ [$0], $1, $2, $3, [$5], [$6], p;
                 }""",
                 NoneType,
@@ -1223,6 +1295,7 @@ def mma[
     cta_group: Int = 1,
     /,
     *,
+    b_reuse: UMMABReuse = UMMABReuse.none,
 ](
     a_desc: MMASmemDescriptor,
     b_desc: MMASmemDescriptor,
@@ -1235,6 +1308,8 @@ def mma[
     Parameters:
         kind: Data type of the matrices.
         cta_group: Number of ctas used by MMA.
+        b_reuse: B collector buffer usage. Anything but `none` requires an
+            FP8-class kind and a Rubin (sm_107) target.
 
     Args:
         a_desc: The descriptor for the A matrix.
@@ -1246,6 +1321,8 @@ def mma[
     comptime assert (
         current_accelerator()._has_blackwell_tcgen05()
     ), "tcgen05.mma not supported on this GPU"
+    _check_b_reuse[kind, b_reuse]()
+    comptime collector = b_reuse._collector_qualifier()
 
     comptime match cta_group:
         case 1:
@@ -1257,6 +1334,7 @@ def mma[
                     setp.ne.b32 p, $4, 0;
                     tcgen05.mma.cta_group::1."""
                 + String(kind)
+                + collector
                 + """ [$0], $1, $2, $3, {$5, $6, $7, $8}, p;
                 }""",
                 NoneType,
@@ -1281,6 +1359,7 @@ def mma[
                     setp.ne.b32 p, $4, 0;
                     tcgen05.mma.cta_group::2."""
                 + String(kind)
+                + collector
                 + """ [$0], $1, $2, $3, {$5, $6, $7, $8, $9, $10, $11, $12}, p;
                 }""",
                 NoneType,
