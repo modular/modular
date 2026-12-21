@@ -1231,7 +1231,20 @@ struct Pointer[
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         """Device dtype mapping from DeviceBuffer to the device's Pointer."""
-        encoder.encode(self, target)
+        comptime device_size = size_of[Self, target=type_of(encoder).target()]()
+        comptime if device_size == size_of[Self]():
+            encoder.encode(self, target)
+        else:
+            # A device with narrower pointers than the host, such as a 32-bit
+            # accelerator, holds its addresses in the low bits.
+            comptime pointer_32bits = UInt32
+            comptime assert (
+                device_size == size_of[pointer_32bits]()
+            ), "device pointers must be 4 bytes or the host's size"
+            var address = Int(self)
+            if not (address >= 0 and address <= Int(UInt32.max)):
+                abort(t"address {self} does not fit in a 32-bit device pointer")
+            encoder.encode(pointer_32bits(address), target)
 
     @staticmethod
     def get_type_name() -> String:
