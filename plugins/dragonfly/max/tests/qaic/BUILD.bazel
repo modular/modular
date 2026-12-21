@@ -1364,3 +1364,36 @@ dragonfly_py_test(
         "//max/python/max/graph",
     ],
 )
+
+modular_py_library(
+    name = "_graph_test_utils",
+    srcs = ["_graph_test_utils.py"],
+    imports = ["."],
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+dragonfly_py_test(
+    name = "test_buffer_ops",
+    srcs = ["test_buffer_ops.py"],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    precompile_mefs = True,
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        ":_graph_test_utils",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
