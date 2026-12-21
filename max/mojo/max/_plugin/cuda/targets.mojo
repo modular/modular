@@ -206,7 +206,9 @@ comptime NvidiaBlackwellFamily = AcceleratorArchitectureFamily(
 comptime NvidiaRubinFamily = AcceleratorArchitectureFamily(
     warp_size=32,
     threads_per_multiprocessor=64 * 32,
-    shared_memory_per_multiprocessor=327 * _kb,
+    # Default mode. The oversized mode gives 328 KiB per SM, but only to a
+    # launch that requests it, and MAX does not request it yet. See HWABS-597.
+    shared_memory_per_multiprocessor=228 * _kb,
     max_registers_per_block=64 * _k,
     max_thread_block_size=_k,
 )
@@ -651,10 +653,9 @@ comptime Rubin = CompilationTarget[
         `simd_bit_width = 128,`,
         `opaque_plugin = `,
         _cuda_plugins_with[
-            # Rubin is in the sm_10x family with 327 KiB shared memory per
-            # SM. NVIDIA lists 224 SMs, but shipped boards enable 204 to 216;
-            # ours have 212. Kernels that need exact residency read the SM
-            # count at run time.
+            # Rubin is in the sm_10x family. NVIDIA lists 224 SMs, but
+            # shipped boards enable 204 to 216; ours have 212. Kernels that
+            # need exact residency read the SM count at run time.
             GPUInfo.from_family(
                 family=NvidiaRubinFamily,
                 name="Rubin",
