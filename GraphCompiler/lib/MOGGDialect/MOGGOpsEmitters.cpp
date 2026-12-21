@@ -2167,7 +2167,7 @@ static MOSH::ShapeAttr captureShape(Value tensor) {
 namespace {
 
 /// The tile epilogue fusion-struct flavors, one per trait in
-/// managed_tensor_slice.mojo.
+/// tile_fusion_traits.mojo.
 enum class TileFusionKind {
   /// `ComputeOutputFusionTile`: returns the tile for the kernel to store.
   Compute,
@@ -2240,7 +2240,7 @@ static MojoValue emitTileCopierLoad(MojoBuilder &declarations,
 }
 
 /// The trait method's signature for `lane`, which must match the trait
-/// (managed_tensor_slice.mojo).
+/// (tile_fusion_traits.mojo).
 static void
 emitTileFusionMethodSignature(TileFusionKind lane,
                               SmallVectorImpl<NamedMojoDef> &methodParameters,

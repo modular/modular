@@ -50,7 +50,7 @@ struct TensorTuple[*Ts: AnyType](
     A signature can take one per operand list (an output tuple and an input
     tuple) but not two on the same side: a graph op's flat operand list cannot
     carry run boundaries, so `mogg-verify-kernels` rejects a second variadic
-    per side, as it does for the legacy `VariadicTensors` lane:
+    per side:
 
     ```mojo
     def execute[

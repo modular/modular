@@ -513,7 +513,6 @@ constexpr StringLiteral kFnRegisterShapeFunction = "register_shape_function";
 /// types in MLIR symbol references.
 constexpr StringLiteral kPackageStd = "std";
 constexpr StringLiteral kPackageExtensibility = "extensibility";
-constexpr StringLiteral kLeafManagedTensorSlice = "ManagedTensorSlice";
 constexpr StringLiteral kLeafDeviceContext = "DeviceContext";
 
 } // namespace KGEN

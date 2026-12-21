@@ -469,11 +469,10 @@ struct _FusedResidualBlockKernel[
     The callbacks have to cross the launch inside a struct rather than as
     `enqueue_function` arguments. An argument that conforms to `DevicePassable`
     is re-encoded field by field through each capture's `device_type`, and a
-    callback here captures an output `ManagedTensorSlice`, whose `device_type`
-    is `TileTensor` and omits fusion fields. Re-encoding would change the
-    callback's capture representation. This struct is deliberately not
-    `DevicePassable`, which selects the `enqueue_function` overload that
-    bit-copies the payload verbatim. `rowwise`'s `_BlockKernel` crosses its own
+    callback here captures a projected fused input view, which is not
+    `DevicePassable`. This struct is deliberately not `DevicePassable`, which
+    selects the `enqueue_function` overload that bit-copies the payload
+    verbatim. `rowwise`'s `_BlockKernel` crosses its own
     value closures the same way.
     """
 

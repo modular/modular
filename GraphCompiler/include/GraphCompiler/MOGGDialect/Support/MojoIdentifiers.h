@@ -102,19 +102,12 @@ constexpr MojoStaticValue kMoggTraceNameParameterName = "_trace_name";
 constexpr MojoStaticValue kPackageMax = "max";
 using KGEN::kPackageExtensibility;
 using KGEN::kPackageStd;
-constexpr MojoStaticValue kPackageManagedTensorSlice = "managed_tensor_slice";
 
 /// Last segments of `SymbolRefAttr` paths, for symbol-tree matching.
 using KGEN::kLeafDeviceContext;
-using KGEN::kLeafManagedTensorSlice;
-constexpr MojoStaticValue kLeafVariadicTensors = "VariadicTensors";
 constexpr MojoStaticValue kLeafVariadicPack = "VariadicPack";
 constexpr MojoStaticValue kLeafTensorTuple = "TensorTuple";
 constexpr MojoStaticValue kLeafWorkspace = "Workspace";
-constexpr MojoStaticValue kLeafFusedInputVariadicTensors =
-    "_FusedInputVariadicTensors";
-constexpr MojoStaticValue kLeafFusedOutputVariadicTensors =
-    "_FusedOutputVariadicTensors";
 constexpr MojoStaticValue kLeafSIMD = "SIMD";
 constexpr MojoStaticValue kLeafIndexList = "IndexList";
 constexpr MojoStaticValue kLeafCoord = "Coord";
@@ -191,7 +184,6 @@ constexpr MojoStaticValue kMojoInternalStringSliceTypeName = "std::Origin";
 // Mojo struct names (dotted, as emitted into Mojo source)
 //===----------------------------------------------------------------------===//
 
-constexpr MojoStaticValue kStructIO = "extensibility.IO";
 constexpr MojoStaticValue kStructIndexList = "std.utils.IndexList";
 constexpr MojoStaticValue kStructPointer = "Pointer";
 /// `UnsafeUntrackedOrigin[mut=...]`, for where `mut` must stay generic (unlike
@@ -261,7 +253,7 @@ constexpr MojoStaticValue kStructScalar = "Scalar";
 constexpr MojoStaticValue kStructVariadic = "Variadic";
 constexpr MojoStaticValue kStructParameterList = "ParameterList";
 constexpr MojoStaticValue kStructStaticTensorSpec =
-    "managed_tensor_slice.StaticTensorSpec";
+    "extensibility.StaticTensorSpec";
 constexpr MojoStaticValue kStructTensorTuple = "extensibility.TensorTuple";
 constexpr MojoStaticValue kStructStaticString = "StaticString";
 constexpr MojoStaticValue kStructTrace = "max.runtime.tracing.Trace";
@@ -282,7 +274,6 @@ constexpr MojoStaticValue kFnTypeOf = "type_of";
 //===----------------------------------------------------------------------===//
 
 constexpr MojoStaticValue kEnumAddressSpaceGeneric = "generic";
-constexpr MojoStaticValue kEnumIoInput = "extensibility.IO.Input";
 constexpr MojoStaticValue kEnumTraceLevelOp =
     "max.runtime.tracing.TraceLevel.OP";
 constexpr MojoStaticValue kEnumDTypeInt8 = "int8";
@@ -335,12 +326,12 @@ constexpr MojoStaticValue kFnMoggAsyncErrorValue =
 constexpr MojoStaticValue kFnMoggAssignAsyncValue =
     "builtin_primitives.primitives.mogg_assign_async_value";
 constexpr MojoStaticValue kFnSimdLoadFromTile =
-    "managed_tensor_slice.simd_load_from_tile";
+    "extensibility.simd_load_from_tile";
 constexpr MojoStaticValue kFnSimdStoreIntoTile =
-    "managed_tensor_slice.simd_store_into_tile";
+    "extensibility.simd_store_into_tile";
 /// Returns a tile kernel's `(rows, cols)` tile shape.
 constexpr MojoStaticValue kFnGetKernelTileShape =
-    "managed_tensor_slice.get_kernel_tile_shape";
+    "extensibility.get_kernel_tile_shape";
 constexpr MojoStaticValue kStructRowwiseRow = "algorithm.rowwise.Row";
 constexpr MojoStaticValue kStructRowwiseContextParams =
     "algorithm.rowwise_types.ContextParams";
@@ -367,9 +358,9 @@ constexpr MojoStaticValue kFnPrint = "print";
 //===----------------------------------------------------------------------===//
 
 constexpr MojoStaticValue kTraitComputeOutputFusionTile =
-    "managed_tensor_slice.ComputeOutputFusionTile";
+    "extensibility.ComputeOutputFusionTile";
 constexpr MojoStaticValue kTraitOutputFusionTile =
-    "managed_tensor_slice.OutputFusionTile";
+    "extensibility.OutputFusionTile";
 constexpr MojoStaticValue kTraitTileTensorLike =
     "layout.tile_tensor._TileTensorLike";
 
@@ -476,7 +467,6 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral>
         {"builtin_primitives.primitives", ""},
         {"builtin_kernels", "builtin_kernels"},
         {"extensibility", ""},
-        {"extensibility.managed_tensor_slice", "managed_tensor_slice"},
         {"max.gpu.host", ""},
         {"std.utils", ""},
         {"std.utils.coord", ""},
@@ -811,8 +801,7 @@ public:
   }
 
   /// Field type capturing a tensor in a tile fusion struct, with the layout
-  /// rebuilt from `specParam` (e.g. `Self.spec_0`). Matches
-  /// `ManagedTensorSlice.to_tile_tensor()`.
+  /// rebuilt from `specParam` (e.g. `Self.spec_0`).
   static MojoValue captureFieldType(llvm::StringRef dtypeText,
                                     llvm::StringRef specParam) {
     return llvm::formatv("{0}[{1}, {2}[shape_types = "

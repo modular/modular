@@ -28,32 +28,6 @@ _FILECHECK_TESTS = [
     for src in _FILECHECK_TESTS
 ]
 
-# Fusion tests need additional dependencies, and GPU tests need accelerator
-# constraints. Keep those requirements out of the shared glob below.
-_EXPLICIT_DEP_TESTS = [
-    "test_tile_codegen_elementwise_fusion.mojo",
-    "test_foreach_fusion_tile_gpu.mojo",
-    "test_managed_tensor_slice_device_encoding.mojo",
-]
-
-mojo_test(
-    name = "test_managed_tensor_slice_device_encoding.mojo.test",
-    srcs = ["test_managed_tensor_slice_device_encoding.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
-        "--debug-level",
-        "full",
-    ],
-    tags = ["gpu"],
-    target_compatible_with = ["//:has_gpu"],
-    deps = [
-        "//max:extensibility",
-        "//max:layout",
-        "//max:max_mojo",
-        "@mojo//:std",
-        "@mojo//:test_utils",
-    ],
-)
-
 mojo_test(
     name = "test_tile_codegen_elementwise_fusion.mojo.test",
     srcs = ["test_tile_codegen_elementwise_fusion.mojo"],
@@ -96,32 +70,3 @@ mojo_test(
         "@mojo//:test_utils",
     ],
 )
-
-[
-    mojo_test(
-        name = src + ".test",
-        srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
-            "--debug-level",
-            "full",
-        ],
-        # TODO(HWB-1015): `sync_parallelize` opens a HAL CPU `DeviceContext`,
-        # which resolves no `DeviceSpec`
-        # in a build without an accelerator target.
-        target_compatible_with = select({
-            "//:hal_device_context_enabled": ["@platforms//:incompatible"],
-            "//conditions:default": [],
-        }) if src == "test_managed_tensor_slice.mojo" else [],
-        deps = [
-            "//max:extensibility",
-            "//max:internal_utils",
-            "//max:linalg",
-            "@mojo//:std",
-            "@mojo//:test_utils",
-        ],
-    )
-    for src in glob(
-        ["*.mojo"],
-        exclude = _FILECHECK_TESTS + _EXPLICIT_DEP_TESTS,
-    )
-]

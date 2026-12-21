@@ -145,8 +145,8 @@ MojoValue EmitMojoState::getShapeAsCoordMojoValue(MOSH::ShapeAttr shapeAttr,
     if (auto staticDim = MOSH::ShapeAttr::getStaticDim(dim)) {
       coordElems.push_back(getComptimeIdx(*staticDim));
     } else {
-      // Scalar[DType.int], not Int, to match what the ManagedTensorSlice
-      // layout machinery rebinds to.
+      // Scalar[DType.int], not Int, to match what the layout helpers in
+      // `static_tensor_spec.mojo` rebind to.
       ASSERT_STREAM(nextDynDim < dynamicDims.size(),
                     "Missing dynamic dimension");
       MojoValue scalarInt = kStructScalar[kStructDType.get(kEnumDTypeInt)];

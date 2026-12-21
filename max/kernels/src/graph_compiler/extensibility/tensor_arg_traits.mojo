@@ -282,9 +282,6 @@ trait _LegacyComputeOutput:
     `_LegacyComputable` or `Storable`, depending on the fused epilogue, and the
     kernel must handle both.
 
-    It is the trait-lane counterpart of the legacy `_FusedComputeOutputTensor`
-    and follows the same rules.
-
     This trait and `_LegacyComputable` are slated for deprecation and will be
     removed once more principled epilogue forms are available. They couple the
     epilogue's value transform to the kernel's store, and their fallback rules

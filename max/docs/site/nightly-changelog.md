@@ -205,6 +205,16 @@ This version is still a work in progress.
 
   Apple GPUs have no `asm` form, so they skip it.
 
+- **Breaking change.** Removed `ManagedTensorSlice` from `extensibility`,
+  along with its aliases (`InputTensor`, `OutputTensor`, `DynamicTensor` and
+  their fused and mutable variants), the `VariadicTensors` types,
+  `InputVariadicTensors` and `OutputVariadicTensors`, `IOSpec` and the
+  `InputFusion`, `OutputFusion` and `ComputeOutputFusion` traits. Declare a
+  custom op's tensor arguments with tensor traits instead, for example
+  `Some[Input & Tensor]` or `Some[Output & TileTensorable]`, and use
+  `TensorTuple` for variadic operands. Use `TileTensor` for a tensor built by
+  hand.
+
 ## Tools
 
 ## Fixes

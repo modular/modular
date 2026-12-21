@@ -1693,7 +1693,7 @@ def MOGG_TraitCreateOp : MOGG_Op<"trait.create", [
   let description = [{
     Inserted by `ConformCallOperands` for an operand the callee declares
     against a trait bound (`Tensor` / `TileTensorable`), which
-    a `ManagedTensorSlice` does not satisfy. Emit wraps it in
+    the codegen `TileTensor` does not satisfy. Emit wraps it in
     `_MoggDenseTensorArg` (execute) or `_MoggShapeTensorArg` (shape,
     `role = none`) per `$contract`. The result keeps the operand's
     tensor/buffer kind, so the call's emit is unchanged. Works over any

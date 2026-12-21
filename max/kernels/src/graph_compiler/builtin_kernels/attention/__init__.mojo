@@ -683,7 +683,7 @@ struct MLAKPoolRingClose:
         # leaves pending), so it must stay a `MutableInput` argument to get
         # correct ordering against that writer -- mirroring how
         # `MLAIndexerRaggedFloat8Paged` above reads `k_blocks`/`k_scales`
-        # through `MutableInputTensor` even though it never writes them,
+        # as `MutableInput` arguments even though it never writes them,
         # because `kv_cache.store.paged.ragged` does.
         tail: Some[MutableInput & Tensor],
         k: Some[Input & Tensor],

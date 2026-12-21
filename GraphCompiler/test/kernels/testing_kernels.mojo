@@ -30,11 +30,7 @@ from max.gpu.host import (
     GridBlockExecutionConfig,
 )
 from max.gpu.host import DeviceGraphBuilder
-from extensibility import (
-    foreach,
-    simd_load_from_managed_tensor_slice,
-    simd_store_into_managed_tensor_slice,
-)
+from extensibility import foreach
 from extensibility import (
     _TileProjection as TileProjection,
 )
@@ -61,13 +57,6 @@ from extensibility import (
 
 from std.utils import IndexList, StaticTuple
 from std.utils.coord import Coord, coord_to_index_list
-
-
-# TODO(MOCO-1413): remove this need to keep imported exported funcs alive.
-@export
-def export() abi(.mojo):
-    comptime _simd_load_from_managed_tensor_slice = simd_load_from_managed_tensor_slice
-    comptime _simd_store_into_managed_tensor_slice = simd_store_into_managed_tensor_slice
 
 
 # ===-----------------------------------------------------------------------===#
@@ -180,9 +169,8 @@ def _gpu_negate_kernel[
 
 
 # Trait-lane dense unary kernel (Slice 3 / Phase 4 e2e proof). Uses the
-# composable tensor-argument traits instead of `ManagedTensorSlice`: the graph
-# compiler emits an inline `_MoggDenseTensorArg` for each arg and infers the
-# generic `T` from it. Computes `z[i] = -x[i]` over the flat element range.
+# composable tensor-argument traits: the graph compiler emits an inline
+# `_MoggDenseTensorArg` for each arg and infers the generic `T` from it. Computes `z[i] = -x[i]` over the flat element range.
 # A single struct serves both targets: the CPU path runs the host
 # `TileTensorable` projection; the GPU path crosses the same value as a
 # `DevicePassable` and projects to a device `TileTensor`.

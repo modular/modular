@@ -182,7 +182,6 @@ _GPU_MEMORY = {
     "test_cast_roundtrip.mojo": "1",
     "test_constant_memory.mojo": "1",
     "test_convert.mojo": "1",
-    "test_function_mts.mojo": "1",
     "test_grid_dim.mojo": "1",
     "test_id.mojo": "1",
     "test_init_vector_gpu.mojo": "1",

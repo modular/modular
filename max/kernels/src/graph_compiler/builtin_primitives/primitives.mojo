@@ -77,15 +77,13 @@ from nn.slice import slice_as_view
 from layout.layout import Layout
 from extensibility import register_internal
 from extensibility import (
+    _CoordShapeIndexListStridesToTileLayout,
+    _index_list_to_static_coord,
+    _RowMajorCoordTileLayout,
     _shape_types_compatible,
     get_kernel_simd_width,
     simd_load_from_tile,
     simd_store_into_tile,
-)
-from extensibility.managed_tensor_slice import (
-    _CoordShapeIndexListStridesToTileLayout,
-    _index_list_to_static_coord,
-    _RowMajorCoordTileLayout,
 )
 
 from std.utils import Index, IndexList, StaticTuple
