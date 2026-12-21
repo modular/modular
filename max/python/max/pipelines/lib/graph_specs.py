@@ -22,7 +22,7 @@ role.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -235,7 +235,7 @@ _compile_roles_separately: ContextVar[bool] = ContextVar(
 
 
 @contextmanager
-def compile_roles_separately() -> Iterator[None]:
+def compile_roles_separately() -> Generator[None]:
     """Compiles each role's graph on its own while active, ignoring groups.
 
     A pipeline artifact stores one MEF per role, so ``max export`` builds

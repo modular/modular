@@ -63,7 +63,7 @@ import copy
 import gc
 import logging
 import time
-from collections.abc import Callable, Container, Iterator, Sequence
+from collections.abc import Callable, Container, Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import (
@@ -2623,7 +2623,7 @@ class OverlapTextGenerationPipeline(
         self,
         batch_size: int,
         batch_characteristics: BatchCharacteristics,
-    ) -> Iterator[ModelInputs]:
+    ) -> Generator[ModelInputs]:
         dp_size = self._pipeline_config.model.data_parallel_degree
         replica_batches: list[list[TextContext]] = []
 

@@ -41,7 +41,7 @@ that decides this is a shape, which the ops read without a device sync.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 
 from max.dtype import DType
@@ -240,7 +240,7 @@ class KimiK3RecurrentState:
         self,
         num_draft_tokens: Dim,
         state: Sequence[RecurrentStateInputsPerDevice[LeafValue, LeafBuffer]],
-    ) -> Iterator[None]:
+    ) -> Generator[None]:
         """Binds the KDA layers' verify ring and capture for the verify inside.
 
         Unwound on the way out, so the draft's own forward cannot append to

@@ -21,7 +21,7 @@ import multiprocessing
 import queue
 import signal
 import threading
-from collections.abc import AsyncGenerator, Callable, Iterator
+from collections.abc import AsyncGenerator, Callable, Generator
 from contextlib import (
     AbstractAsyncContextManager,
     asynccontextmanager,
@@ -84,7 +84,7 @@ class ProcessMetricClient(MetricClient):
         self._flush([m])
 
     @contextmanager
-    def transaction(self) -> Iterator[None]:
+    def transaction(self) -> Generator[None]:
         """Buffers the measurements committed in the block."""
         self.transaction_depth += 1
         try:

@@ -22,7 +22,14 @@ import os
 import signal
 import tempfile
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Generator,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import contextmanager
 from dataclasses import dataclass
 from multiprocessing.context import SpawnProcess
@@ -2499,7 +2506,7 @@ def _compile_stage(
 @contextmanager
 def _compiling_stages_alongside(
     configs: Iterable[PipelineConfig],
-) -> Iterator[tuple[list[PipelineConfig], Path]]:
+) -> Generator[tuple[list[PipelineConfig], Path]]:
     """Compiles pipeline stages in helper processes while this one builds them.
 
     Each stage gets a helper process that builds it, started as soon as the

@@ -18,7 +18,7 @@ run over a stand-in for the model, so the ops are the production ones.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -36,7 +36,7 @@ _VOCAB = 8
 
 
 @contextmanager
-def _trace(*types: TensorType) -> Iterator[tuple[Graph, list[Tensor]]]:
+def _trace(*types: TensorType) -> Generator[tuple[Graph, list[Tensor]]]:
     graph = Graph("gemma3_head", input_types=list(types))
     with (
         rc.GraphRealizationContext(graph) as context,

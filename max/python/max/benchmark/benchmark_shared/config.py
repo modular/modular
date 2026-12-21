@@ -18,7 +18,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -82,7 +82,7 @@ def current_option_name(name: str) -> str:
 
 
 @contextlib.contextmanager
-def deprecated_env_vars_renamed(prefix: str) -> Iterator[None]:
+def deprecated_env_vars_renamed(prefix: str) -> Generator[None]:
     """Exposes renamed options' old environment variables under their new names.
 
     The copies exist only inside the ``with`` block, so each parse sees the

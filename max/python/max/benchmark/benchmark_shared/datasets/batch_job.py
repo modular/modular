@@ -29,7 +29,7 @@ import os
 import shutil
 import tarfile
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Literal
@@ -88,7 +88,7 @@ class _BatchJob(BaseModel):
 
 
 @contextmanager
-def _dataset_dir(data_path: str) -> Iterator[str]:
+def _dataset_dir(data_path: str) -> Generator[str]:
     """Yields the directory holding jobs.jsonl and files/.
 
     A tar file is extracted into a temporary directory that lasts until the

@@ -20,7 +20,7 @@ the head, or of the tail's result, fails a check.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import TypeVar
@@ -49,7 +49,7 @@ _M = TypeVar("_M")
 
 
 @contextmanager
-def _trace(*types: TensorType) -> Iterator[tuple[Graph, list[Tensor]]]:
+def _trace(*types: TensorType) -> Generator[tuple[Graph, list[Tensor]]]:
     graph = Graph("logits_head_conversion", input_types=list(types))
     with (
         rc.GraphRealizationContext(graph) as context,
