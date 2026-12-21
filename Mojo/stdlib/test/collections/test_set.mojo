@@ -456,6 +456,26 @@ def test_symmetric_difference_update() raises:
     set11 ^= set12
     assert_true(set11 == {})
 
+    # Asymmetric update: large `self` with small `other` mixing hits and misses
+    var large = Set[Int]()
+    for i in range(1000):
+        large.add(i)
+    var small = {0, 500, 999, 1000, 1001}
+    large.symmetric_difference_update(small)
+    assert_equal(len(large), 999)
+    assert_false(0 in large)
+    assert_false(500 in large)
+    assert_false(999 in large)
+    assert_true(1000 in large)
+    assert_true(1001 in large)
+    large ^= small
+    assert_equal(len(large), 1000)
+    assert_true(0 in large)
+    assert_true(500 in large)
+    assert_true(999 in large)
+    assert_false(1000 in large)
+    assert_false(1001 in large)
+
 
 def test_discard() raises:
     var set1 = {1, 2, 3}
