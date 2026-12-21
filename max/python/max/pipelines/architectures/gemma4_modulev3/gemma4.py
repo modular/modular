@@ -20,6 +20,7 @@ from collections.abc import Sequence
 from max import functional as F
 from max.dtype import DType
 from max.nn import Module
+from max.nn._graph_group import CollectiveRegions
 from max.nn.activation import GatedActivation
 from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
 from max.nn.common_layers.linear import ColumnParallelLinear
@@ -271,13 +272,16 @@ class Gemma4TextModel(Module[..., TailOutputs | tuple[Tensor, ...]]):
         image_embeddings: Tensor | None,
         image_token_indices: Tensor | None,
         boundary: Sequence[Tensor] | None = None,
+        collective_regions: CollectiveRegions[Tensor] | None = None,
     ) -> TailOutputs | tuple[Tensor, ...]:
         """Runs the text model over the tokens and image embeddings.
 
         The image inputs are ``None`` in a graph that takes none. A pipeline
         stage after the first starts from ``boundary``, each device's hidden
         states from the previous stage. A stage before the last returns its
-        own, in the same form, in place of the logits.
+        own, in the same form, in place of the logits. With
+        ``collective_regions``, each layer runs the all-reduces whose shape
+        allows it as one op per device.
         """
         # Stage on every device with one collective each. A plain transfer
         # per device lowers to mgp.buffer.device_to_device wrapped in
@@ -334,6 +338,7 @@ class Gemma4TextModel(Module[..., TailOutputs | tuple[Tensor, ...]]):
                     h,
                     kv_by_type[self._layer_kv_key[idx]],
                     input_row_offsets=input_row_offsets,
+                    collective_regions=collective_regions,
                 ),
             )
         if not self.last:
@@ -385,6 +390,7 @@ class Gemma4(Module[..., TailOutputs | tuple[Tensor, ...]]):
         image_token_indices: Tensor | None,
         *variadic_args,
         boundary: Sequence[Tensor] | None = None,
+        collective_regions: CollectiveRegions[Tensor] | None = None,
     ) -> TailOutputs | tuple[Tensor, ...]:
         """Runs the decoder and the vision tower together."""
         assert isinstance(self.kv_params, MultiKVCacheParams)
@@ -408,4 +414,5 @@ class Gemma4(Module[..., TailOutputs | tuple[Tensor, ...]]):
             image_embeddings,
             image_token_indices,
             boundary=boundary,
+            collective_regions=collective_regions,
         )
