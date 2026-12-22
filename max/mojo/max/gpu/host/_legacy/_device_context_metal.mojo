@@ -173,7 +173,7 @@ def call_with_pack_metal[
     var metal_args_addrs = metal_args_addrs_storage.unsafe_ptr()
 
     _checked_call[func](
-        ctx.enqueue(
+        ctx._legacy_enqueue(
             func_handle,
             grid_dim,
             block_dim,
@@ -340,7 +340,7 @@ def call_with_pack_checked_metal[
     var metal_args_addrs = metal_args_addrs_storage.unsafe_ptr()
 
     _checked_call[func](
-        ctx.enqueue(
+        ctx._legacy_enqueue(
             func_handle,
             grid_dim,
             block_dim,

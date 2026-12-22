@@ -2766,7 +2766,7 @@ struct _DeviceGraphBuilderEnqueuer[
         self._dependencies = dependencies^
 
     @inline(.always)
-    def enqueue[
+    def _legacy_enqueue[
         args_origin: ImmOrigin, //
     ](
         self,
@@ -2784,8 +2784,8 @@ struct _DeviceGraphBuilderEnqueuer[
 
         Forwards to `AsyncRT_DeviceGraphBuilder_addFunctionDirect`,
         attaching the dependency list captured at construction time so it
-        is applied to the node being added. See `_FunctionEnqueuer.enqueue`
-        for the full contract.
+        is applied to the node being added. See
+        `_FunctionEnqueuer._legacy_enqueue` for the full contract.
 
         Args:
             func_handle: Handle to the compiled `DeviceFunction` to launch.

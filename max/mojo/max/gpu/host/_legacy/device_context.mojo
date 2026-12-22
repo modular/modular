@@ -1638,12 +1638,12 @@ trait _FunctionEnqueuer:
     """Trait for contexts that can enqueue a `DeviceFunction`.
 
     Implementers (`DeviceContext`, `DeviceStream`, and `DeviceGraphBuilder`)
-    each call the appropriate AsyncRT C ABI inside their `enqueue`
+    each call the appropriate AsyncRT C ABI inside their `_legacy_enqueue`
     implementation. The argument shape is fixed by the shared C ABI; only
     the underlying function called varies between implementers.
     """
 
-    def enqueue[
+    def _legacy_enqueue[
         args_origin: ImmOrigin, //
     ](
         self,
@@ -1790,7 +1790,7 @@ struct LegacyDeviceStream(ImplicitlyCopyable, _FunctionEnqueuer):
     # ===-------------------------------------------------------------------===#
 
     @inline(.always)
-    def enqueue[
+    def _legacy_enqueue[
         args_origin: ImmOrigin, //
     ](
         self,
@@ -1808,7 +1808,7 @@ struct LegacyDeviceStream(ImplicitlyCopyable, _FunctionEnqueuer):
 
         Forwards directly to `AsyncRT_DeviceStream_enqueueFunctionDirect`,
         scheduling the kernel on the underlying CUDA/HIP stream. See
-        `_FunctionEnqueuer.enqueue` for the full contract.
+        `_FunctionEnqueuer._legacy_enqueue` for the full contract.
 
         Args:
             func_handle: Handle to the compiled `DeviceFunction` to launch.
@@ -2322,7 +2322,7 @@ def _enqueue_packed_checked[
     launch site, so everything after argument encoding lives here and is
     emitted once per enqueuer type instead of once per kernel.
     """
-    var err = ctx.enqueue(
+    var err = ctx._legacy_enqueue(
         func_handle,
         grid_dim,
         block_dim,
@@ -3251,7 +3251,7 @@ struct LegacyDeviceExternalFunction[
             var metal_args_addrs = [ptr]
 
             _checked(
-                ctx.enqueue(
+                ctx._legacy_enqueue(
                     self._handle,
                     grid_dim,
                     block_dim,
@@ -3267,7 +3267,7 @@ struct LegacyDeviceExternalFunction[
             return
 
         _checked(
-            ctx.enqueue(
+            ctx._legacy_enqueue(
                 self._handle,
                 grid_dim,
                 block_dim,
@@ -3689,7 +3689,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         return String(api_ptr)
 
     @inline(.always)
-    def enqueue[
+    def _legacy_enqueue[
         args_origin: ImmOrigin, //
     ](
         self,
@@ -3706,7 +3706,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         """Enqueues a kernel launch on this context's default stream.
 
         Forwards directly to `AsyncRT_DeviceContext_enqueueFunctionDirect`.
-        See `_FunctionEnqueuer.enqueue` for the full contract.
+        See `_FunctionEnqueuer._legacy_enqueue` for the full contract.
 
         Args:
             func_handle: Handle to the compiled `DeviceFunction` to launch.
