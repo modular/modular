@@ -28,7 +28,7 @@ core between two phases where a later one reads what an earlier one wrote:
 1. GEMVs on `x`: the router logits, the shared expert's gate and up rows and
    its gate scalar (`gemma4_moe_route._route_phase_gemv`, the fp16 GEMV's
    own multiply-accumulate).
-2. Route. Every core routes every row from the logits (`topk._topk_row`,
+2. Route. Every core routes every row from the logits (`_topk_row_keyed`,
    then the softmax of the top-k logits in fp32), counting-sorts the slots
    (`gemma4_moe_route._counting_sort`); core 0 publishes the tables and every
    core gathers its share of the expert-order rows.
@@ -61,12 +61,11 @@ from extensibility import (
     TileTensorable,
 )
 
-from std.math import align_up, ceildiv, exp
-from std.sys import simd_width_of, size_of
+from std.math import align_up, ceildiv, exp, iota
+from std.sys import size_of
 from std.utils import StaticTuple
 
 from max.gpu.host import DeviceContext
-from qaic_max._qaic_target_info import default_qaic_accelerator
 from qaic_max.sync import _syncht, sync_hvx_threads
 from qaic_max.target import (
     HVX_VECTOR_SIZE,
@@ -143,8 +142,12 @@ from .vtcm_map import (
     ROUTER_SLOT_BYTES,
 )
 from ..softmax.reduce import reduce_add
-from ..topk import _topk_row
-from ..utils import DRAGONFLY_NUM_CORES, fmac_sf_hf, global_barrier
+from ..utils import (
+    DRAGONFLY_NUM_CORES,
+    fmac_sf_hf,
+    global_barrier,
+    monotone_key,
+)
 from qaic_max.dma import DMAOps
 from .hc_site import (
     _HCS_NHANDLES,
@@ -812,12 +815,147 @@ def _softmax_top_k[TOP_K: Int](weight: F16Ptr, vals: F16Ptr):
         weight[k] = (e[k] / total).cast[DType.float16]()
 
 
+@always_inline
+def _topk_row_keyed[
+    k: Int
+](row_in: F16Ptr, keys: U32Ptr, row_val: F16Ptr, row_idx: I32Ptr, n: Int):
+    """`_topk_row`'s `k` picks (largest first, the lowest index among equal
+    scores) from one fp16 row of `n` scores, in integer arithmetic: every score
+    becomes a 32-bit key (order-preserving fp16 bits over the inverted index),
+    so a pass is one vector max-reduce and no equality scan. `keys` holds
+    `align_up(n, W)` words; `row_in` is not modified. Keys are
+    `monotone_key`'s, as in `moe_topk_router`: -0.0 ranks as +0.0 and a NaN
+    below every number."""
+    comptime W = HVX_VECTOR_SIZE // size_of[UInt32]()
+    var n_vec = (n // W) * W
+    var n_pad = align_up(n, W)
+    var lanes = iota[DType.uint32, W]()
+    for i in range(0, n_vec, W):
+        var key = monotone_key(row_in.unsafe_load[width=W](i))
+        keys.unsafe_store[width=W](
+            i,
+            (key << 16) | (SIMD[DType.uint32, W](0xFFFF) - (lanes + UInt32(i))),
+        )
+    for i in range(n_vec, n_pad):
+        var key: UInt32 = 0
+        if i < n:
+            key = monotone_key[DType.float16, 1](row_in[i])[0] << 16
+            key |= 0xFFFF - UInt32(i)
+        keys[i] = key
+    for ki in range(k):
+        var acc = SIMD[DType.uint32, W](0)
+        for i in range(0, n_pad, W):
+            acc = max(acc, keys.unsafe_load[width=W](i))
+        var idx = Int(0xFFFF - (acc.reduce_max() & 0xFFFF))
+        row_val[ki] = row_in[idx]
+        row_idx[ki] = Int32(idx)
+        keys[idx] = 0
+
+
+@inline(.never)
+def _counting_sort_threads(
+    token_expert_order: U32Ptr,
+    expert_start_indices: U32Ptr,
+    restore_token_order: U32Ptr,
+    expert_ids: I32Ptr,
+    router_idx: I32Ptr,
+    n: Int,
+    num_experts: Int,
+    tid: Int,
+):
+    """`_counting_sort`'s tables, bit for bit, on every HVX thread via vector
+    compares (scalar VTCM loads are slow): a slot's place is the count of slots
+    before it by (expert, slot). Thread `t` owns vectors `t`, `t + T`, ..."""
+    comptime W = HVX_VECTOR_SIZE // size_of[Int32]()
+    comptime B = 4
+    var lanes = iota[DType.int32, W]()
+    var one = SIMD[DType.int32, W](1)
+    var zero = SIMD[DType.int32, W](0)
+    var n_vec = ceildiv(num_experts, W)
+    var n_slot_vec = ceildiv(n, W)
+    var esi_i = expert_start_indices.unsafe_bitcast[Int32]()
+    for v0 in range(tid, n_vec, NUM_COMPUTE_THREADS * B):
+        var ids = StaticTuple[SIMD[DType.int32, W], B](fill=zero)
+        var below = StaticTuple[SIMD[DType.int32, W], B](fill=zero)
+        comptime for i in range(B):
+            ids[i] = lanes + Int32((v0 + i * NUM_COMPUTE_THREADS) * W)
+        for a in range(n_slot_vec):
+            var slots = router_idx.unsafe_load[width=W](a * W)
+            comptime for l in range(W):
+                if a * W + l < n:
+                    var s = SIMD[DType.int32, W](slots[l])
+                    comptime for i in range(B):
+                        below[i] += s.lt(ids[i]).select(one, zero)
+        comptime for i in range(B):
+            var v = v0 + i * NUM_COMPUTE_THREADS
+            if v < n_vec:
+                esi_i.unsafe_store[width=W](v * W, below[i])
+                expert_ids.unsafe_store[width=W](v * W, ids[i])
+    if tid == 0:
+        for e in range(n_vec * W, ceildiv(num_experts + 1, W) * W):
+            esi_i.unsafe_store(e, Int32(n))
+    for a in range(tid, n_slot_vec, NUM_COMPUTE_THREADS):
+        var mine = router_idx.unsafe_load[width=W](a * W)
+        var slot_id = lanes + Int32(a * W)
+        var place = zero
+        for b in range(n_slot_vec):
+            if b == a:
+                continue
+            var slots = router_idx.unsafe_load[width=W](b * W)
+            comptime for l in range(W):
+                if b * W + l < n:
+                    var s = SIMD[DType.int32, W](slots[l])
+                    # Earlier slots rank before an equal expert.
+                    place += (s.le(mine) if b < a else s.lt(mine)).select(
+                        one, zero
+                    )
+        var slots = router_idx.unsafe_load[width=W](a * W)
+        comptime for l in range(W):
+            if a * W + l < n:
+                var s = SIMD[DType.int32, W](slots[l])
+                place += (
+                    s.lt(mine) | (s.eq(mine) & slot_id.gt(Int32(a * W + l)))
+                ).select(one, zero)
+        restore_token_order.unsafe_bitcast[Int32]().unsafe_store[width=W](
+            a * W, place
+        )
+        comptime for l in range(W):
+            if a * W + l < n:
+                token_expert_order.unsafe_store(
+                    Int(place[l]), UInt32(a * W + l)
+                )
+
+
+@inline(.never)
+def _counting_sort_stats(
+    usage: U32Ptr, expert_start_indices: U32Ptr, num_experts: Int
+):
+    """The usage stats from the start indices (neighbours differ by the
+    counts), after the sync that follows `_counting_sort_threads`."""
+    comptime W = HVX_VECTOR_SIZE // size_of[Int32]()
+    var esi_i = expert_start_indices.unsafe_bitcast[Int32]()
+    var lanes = iota[DType.int32, W]()
+    var zero = SIMD[DType.int32, W](0)
+    var max_v = zero
+    var active_v = zero
+    for v in range(ceildiv(num_experts, W)):
+        var c = esi_i.unsafe_load[width=W, alignment=4](
+            v * W + 1
+        ) - esi_i.unsafe_load[width=W](v * W)
+        c = (lanes + Int32(v * W)).lt(Int32(num_experts)).select(c, zero)
+        max_v = max(max_v, c)
+        active_v = active_v + c.gt(0).select(SIMD[DType.int32, W](1), zero)
+    usage.unsafe_store(0, UInt32(max_v.reduce_max()))
+    usage.unsafe_store(1, UInt32(active_v.reduce_add()))
+
+
 @inline(.never)
 def _route_phase[
     num_cores: Int,
     TOP_K: Int,
     tables_resident: Bool = False,
     t1_no_gather: Bool = False,
+    vector_sort: Bool = False,
 ](
     router_idx: I32Ptr,
     router_weight: F16Ptr,
@@ -848,9 +986,6 @@ def _route_phase[
     var nsp_id = Int(npu_core_idx())
     var effective_num_cores = min(num_cores, Int(npu_num_cores()))
     var total = rows * TOP_K
-    comptime width = simd_width_of[
-        DType.float16, target=default_qaic_accelerator()
-    ]()
 
     var vtcm = VTCMAllocator()
     var sc = vtcm.alloc(_vtcm(rows * E * 2)).unsafe_bitcast[Float16]()
@@ -862,6 +997,10 @@ def _route_phase[
         tid * 2 * HVX_VECTOR_SIZE + HVX_VECTOR_SIZE
     ).unsafe_bitcast[Int32]()
     var idx = vtcm.alloc(_vtcm(total * 4)).unsafe_bitcast[Int32]()
+    var key_words = ceildiv(E, HVX_VECTOR_SIZE // 4) * (HVX_VECTOR_SIZE // 4)
+    var keys = vtcm.alloc(
+        _vtcm(NUM_COMPUTE_THREADS * key_words * 4)
+    ).unsafe_bitcast[UInt32]()
     var w: F16Ptr
     var restore: U32Ptr
     var esi: U32Ptr
@@ -893,27 +1032,39 @@ def _route_phase[
     sync_hvx_threads(UInt32(tid))
 
     for r in range(tid, rows, NUM_COMPUTE_THREADS):
-        # `_topk_row` masks each pick in its input row; the row is this
-        # thread's alone.
-        _topk_row[DType.float16, width](
-            sc.unsafe_offset(r * E), vals, vidx, E, TOP_K
+        # The row is this thread's alone (and its key buffer).
+        _topk_row_keyed[TOP_K](
+            sc.unsafe_offset(r * E),
+            keys.unsafe_offset(tid * key_words),
+            vals,
+            vidx,
+            E,
         )
         _softmax_top_k[TOP_K](w.unsafe_offset(r * TOP_K), vals)
         for k in range(TOP_K):
             idx[r * TOP_K + k] = vidx[k]
     sync_hvx_threads(UInt32(tid))
     glm53_stamp(ST_QE_TOPK)
-    if tid == 0:
-        if rows == 1:
-            # One row's top-k experts are distinct: a rank per slot, and the
-            # start indices written a vector at a time (same tables as
-            # `_counting_sort`; repeated experts fall back to it inside).
+    if rows == 1:
+        # One row's top-k experts are distinct: a rank per slot, and the
+        # start indices written a vector at a time (same tables as
+        # `_counting_sort`; repeated experts fall back to it inside).
+        if tid == 0:
             _counting_sort_distinct[TOP_K](
                 teo, esi, restore, eid, usage, cursor, idx, E
             )
+    else:
+        comptime if vector_sort:
+            _counting_sort_threads(teo, esi, restore, eid, idx, total, E, tid)
         else:
-            _counting_sort(teo, esi, restore, eid, usage, cursor, idx, total, E)
+            if tid == 0:
+                _counting_sort(
+                    teo, esi, restore, eid, usage, cursor, idx, total, E
+                )
     sync_hvx_threads(UInt32(tid))
+    comptime if vector_sort:
+        if rows != 1 and tid == 0:
+            _counting_sort_stats(usage, esi, E)
     glm53_stamp(ST_QE_SORT)
 
     comptime if tables_resident:
@@ -1612,6 +1763,92 @@ def _gemv_phase_scale_only[
 
 
 @inline(.never)
+def _route_scores_scale_vtcm_w[
+    num_cores: Int
+](
+    scores: F16Ptr,
+    sh_scale: F16Ptr,
+    router_in: F16Ptr,
+    router_w_vtcm: F16Ptr,
+    w_scale: F16Ptr,
+    num_rows: Int,
+    K: Int,
+    E: Int,
+):
+    """`_route_phase_gemv_vtcm_w` for the router, with the shared expert's gate
+    scalar (`sh_scale[m] = x[m] . w_scale`, `_route_phase_gemv`'s one-column
+    split: core 0, thread 0) computed in the same pass: one staging of `x`,
+    the scale row's copy overlapping it, no barrier between the two. Scores
+    and scalars equal the two calls'. HVX threads only."""
+    var thread_id = Int(npu_thread_idx())
+    if thread_id >= NUM_COMPUTE_THREADS:
+        return
+    var nsp_id = Int(npu_core_idx())
+    var effective_num_cores = min(Int(num_cores), Int(npu_num_cores()))
+    var vtcm = VTCMAllocator()
+    var a_row_bytes = align_up(K * 2, HVX_VECTOR_SIZE)
+    var a_vtcm = vtcm.alloc(num_rows * a_row_bytes)
+    var w_sc = vtcm.alloc(a_row_bytes)
+    var rows_per_nsp = ceildiv(E, effective_num_cores)
+    var rows_per_thread = ceildiv(rows_per_nsp, NUM_COMPUTE_THREADS)
+    var gate_here = nsp_id == 0 and thread_id == 0
+
+    if thread_id == 0:
+        var ha = DMAOps.submit_2d_unsafe(
+            0,
+            router_in.unsafe_bitcast[UInt8](),
+            a_vtcm,
+            UInt32(num_rows),
+            UInt32(K * 2),
+            UInt32(a_row_bytes),
+            UInt32(K * 2),
+            True,
+            0,
+        )
+        if gate_here:
+            var hw = DMAOps.submit_linear(
+                UInt32(0),
+                w_scale.unsafe_bitcast[UInt8](),
+                UInt32(K * 2),
+                w_sc,
+                True,
+                0,
+            )
+            _ = DMAOps.wait(hw)
+        _ = DMAOps.wait(ha)
+    sync_hvx_threads(UInt32(thread_id))
+
+    var nsp_start = nsp_id * rows_per_nsp
+    var nsp_end = min(nsp_start + rows_per_nsp, E)
+    var t_start = nsp_start + thread_id * rows_per_thread
+    var n_count = min(t_start + rows_per_thread, nsp_end) - t_start
+    if n_count > 0:
+        _route_gemv_rows(
+            scores,
+            a_vtcm.unsafe_bitcast[Float16](),
+            router_w_vtcm.unsafe_offset(t_start * K),
+            num_rows,
+            a_row_bytes // 2,
+            K,
+            E,
+            t_start,
+            n_count,
+        )
+    if gate_here:
+        _route_gemv_rows(
+            sh_scale,
+            a_vtcm.unsafe_bitcast[Float16](),
+            w_sc.unsafe_bitcast[Float16](),
+            num_rows,
+            a_row_bytes // 2,
+            K,
+            1,
+            0,
+            1,
+        )
+
+
+@inline(.never)
 def _gemv_phase_router_scale_resident[
     num_cores: Int
 ](
@@ -1631,9 +1868,9 @@ def _gemv_phase_router_scale_resident[
         unsafe_from_address=Int(resident_slot[Float16, ROUTER_SLOT]())
         - lo * hidden * 2
     )
-    _route_phase_gemv_vtcm_w[num_cores](scores, x, slice_base, rows, hidden, E)
-    core_barrier()
-    _route_phase_gemv[num_cores](sh_scale, x, w_scale, rows, hidden, 1)
+    _route_scores_scale_vtcm_w[num_cores](
+        scores, sh_scale, x, slice_base, w_scale, rows, hidden, E
+    )
     _syncht()
 
 
@@ -1686,18 +1923,26 @@ def _qwen_combine_phase[
     else:
         w_v = vtcm.alloc(_vtcm(total * 2)).unsafe_bitcast[Float16]()
         r_v = vtcm.alloc(_vtcm(total * 4)).unsafe_bitcast[UInt32]()
-    if tid == 0:
-        var h_p = DMAOps.submit_2d_unsafe(
-            UInt32(0),
-            partials.unsafe_offset(col0).unsafe_bitcast[UInt8](),
-            p_v.unsafe_bitcast[UInt8](),
-            UInt32(total),
+    # Each thread copies its share of the partial rows on its own DMA queue.
+    var slots_per = ceildiv(total, NUM_COMPUTE_THREADS)
+    var slot0 = tid * slots_per
+    var n_slots = min(slots_per, total - slot0)
+    var h_p: UInt32 = 0
+    if n_slots > 0:
+        h_p = DMAOps.submit_2d_unsafe(
+            UInt32(tid),
+            partials.unsafe_offset(slot0 * hidden + col0).unsafe_bitcast[
+                UInt8
+            ](),
+            p_v.unsafe_offset(slot0 * cols).unsafe_bitcast[UInt8](),
+            UInt32(n_slots),
             UInt32(cols * 2),
             UInt32(cols * 2),
             UInt32(hidden * 2),
             True,
             0,
         )
+    if tid == 0:
         comptime if not tables_resident:
             var h_w = DMAOps.submit_linear_copy(
                 UInt32(0),
@@ -1737,50 +1982,68 @@ def _qwen_combine_phase[
             )
             _ = DMAOps.wait(h_d)
             _ = DMAOps.wait(h_s)
+    if n_slots > 0:
         _ = DMAOps.wait(h_p)
     sync_hvx_threads(UInt32(tid))
-    for t in range(tid, rows, NUM_COMPUTE_THREADS):
-        var g = Float16(0)
-        comptime if fuse_shared:
-            var z = Float32(sc_v[t])
-            var e = exp(-abs(z))
-            g = (Float32(1.0) / (1 + e) if z >= 0 else e / (1 + e)).cast[
-                DType.float16
-            ]()
-        for c in range(0, cols, _QE_SUM_LANES):
-            var acc = SIMD[DType.float32, _QE_SUM_LANES](0)
+    # Items are (row, column group), a contiguous run per thread so a row's
+    # weights, slots and gate scalar are read once (scalar VTCM loads are
+    # slow) and each group's arithmetic is the row-per-thread loop's.
+    var n_groups = cols // _QE_SUM_LANES
+    var n_items = rows * n_groups
+    var per_thread = ceildiv(n_items, NUM_COMPUTE_THREADS)
+    var wk = StaticTuple[Float32, TOP_K](fill=0)
+    var rk = StaticTuple[Int, TOP_K](fill=0)
+    var g = Float16(0)
+    var cur_t = -1
+    for item in range(tid * per_thread, min((tid + 1) * per_thread, n_items)):
+        var t = item // n_groups
+        var c = (item - t * n_groups) * _QE_SUM_LANES
+        if t != cur_t:
+            cur_t = t
             comptime for k in range(TOP_K):
-                var slot = t * TOP_K + k
-                acc = (
-                    acc
-                    + SIMD[DType.float32, _QE_SUM_LANES](Float32(w_v[slot]))
-                    * p_v.unsafe_offset(Int(r_v[slot]) * cols)
-                    .unsafe_load[width=_QE_SUM_LANES](c)
-                    .cast[DType.float32]()
-                )
-            var out = acc.cast[DType.float16]()
+                wk[k] = Float32(w_v[t * TOP_K + k])
+                rk[k] = Int(r_v[t * TOP_K + k]) * cols
             comptime if fuse_shared:
-                # Same roundings as the scalar loop: product, then sum, in fp16.
-                var shared = (
-                    SIMD[DType.float32, _QE_SUM_LANES](Float32(g))
-                    * d_v.unsafe_offset(t * cols)
-                    .unsafe_load[width=_QE_SUM_LANES](c)
-                    .cast[DType.float32]()
-                ).cast[DType.float16]()
-                out = (
-                    out.cast[DType.float32]() + shared.cast[DType.float32]()
-                ).cast[DType.float16]()
-            o_v.unsafe_offset(t * cols).unsafe_store[width=_QE_SUM_LANES](
-                c, out
+                var z = Float32(sc_v[t])
+                var e = exp(-abs(z))
+                g = (Float32(1.0) / (1 + e) if z >= 0 else e / (1 + e)).cast[
+                    DType.float16
+                ]()
+        var acc = SIMD[DType.float32, _QE_SUM_LANES](0)
+        comptime for k in range(TOP_K):
+            acc = (
+                acc
+                + SIMD[DType.float32, _QE_SUM_LANES](wk[k])
+                * p_v.unsafe_offset(rk[k])
+                .unsafe_load[width=_QE_SUM_LANES](c)
+                .cast[DType.float32]()
             )
+        var out = acc.cast[DType.float16]()
+        comptime if fuse_shared:
+            # Same roundings as the scalar loop: product, then sum, in fp16.
+            var shared = (
+                SIMD[DType.float32, _QE_SUM_LANES](Float32(g))
+                * d_v.unsafe_offset(t * cols)
+                .unsafe_load[width=_QE_SUM_LANES](c)
+                .cast[DType.float32]()
+            ).cast[DType.float16]()
+            out = (
+                out.cast[DType.float32]() + shared.cast[DType.float32]()
+            ).cast[DType.float16]()
+        o_v.unsafe_offset(t * cols).unsafe_store[width=_QE_SUM_LANES](c, out)
     sync_hvx_threads(UInt32(tid))
-    if tid == 0:
+    var rows_per = ceildiv(rows, NUM_COMPUTE_THREADS)
+    var row0 = tid * rows_per
+    var n_rows = min(rows_per, rows - row0)
+    if n_rows > 0:
         _ = DMAOps.wait(
             DMAOps.submit_2d_unsafe(
-                UInt32(0),
-                o_v.unsafe_bitcast[UInt8](),
-                routed.unsafe_offset(col0).unsafe_bitcast[UInt8](),
-                UInt32(rows),
+                UInt32(tid),
+                o_v.unsafe_offset(row0 * cols).unsafe_bitcast[UInt8](),
+                routed.unsafe_offset(row0 * hidden + col0).unsafe_bitcast[
+                    UInt8
+                ](),
+                UInt32(n_rows),
                 UInt32(cols * 2),
                 UInt32(hidden * 2),
                 UInt32(cols * 2),
@@ -1971,7 +2234,9 @@ def moe_half_body[
             glm53_stamp(ST_QE_GEMV)
             global_barrier[num_cores]()
             glm53_stamp(ST_QE_BAR_GEMV)
-            _route_phase[num_cores, TOP_K, qe_tables_resident, qe_x_routed](
+            _route_phase[
+                num_cores, TOP_K, qe_tables_resident, qe_x_routed, True
+            ](
                 router_idx,
                 router_weight,
                 expert_start,

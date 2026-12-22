@@ -292,7 +292,8 @@ def _stage_load_cols2[
 ):
     """Stage 0: the DMA thread stages the projections' outputs, the pairs' query
     and key rows, each item's 64 value channels and each unit's `a` and `b`
-    rows, then waits for them and for `_prefetch_cols2`'s loads."""
+    rows, then waits for them, for `_prefetch_cols2`'s loads and for the
+    previous group's deferred stores."""
     comptime H = VD // _PIECE
     comptime P = _PIECE
     comptime qk = 2 * KD
@@ -343,7 +344,10 @@ def _stage_load_cols2[
                     plan.nv * _F16_BYTES,
                     _bytes(ab.unsafe_offset(_AB_STRIDE // 2)),
                 )
-            _ = hexagon_dm_wait()
+    # Every core waits, items or not: a core idle in this group still owns
+    # the previous group's deferred stores.
+    if tid == DMA_THREAD:
+        _ = hexagon_dm_wait()
     sync_threads(tid)
 
 
@@ -491,10 +495,11 @@ def _stage_store_cols2[
     plan: _ColPlan,
     rec_out: Pointer[Float32, MutUnsafeAnyOrigin],
     row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
+    wait: Bool = True,
 ):
     """Stage 4: the DMA thread stores each item's fp32 recurrence output into
     `rec_out [T, nv * VD]` (the gated norm runs after the layer's barrier)
-    and waits."""
+    and waits unless `wait` is False (the next wait retires it)."""
     comptime H = VD // _PIECE
     comptime P = _PIECE
     var tid = UInt32(npu_thread_idx())
@@ -515,7 +520,8 @@ def _stage_store_cols2[
                     )
                 ),
             )
-        _ = hexagon_dm_wait()
+        if wait:
+            _ = hexagon_dm_wait()
     sync_threads(tid)
 
 
@@ -528,6 +534,7 @@ def _stage_store_state_cols2[
     conv_rows: Pointer[UInt32, MutUnsafeAnyOrigin],
     recurrent_pool: Pointer[Float32, MutUnsafeAnyOrigin],
     recurrent_rows: Pointer[UInt32, MutUnsafeAnyOrigin],
+    wait: Bool = True,
 ):
     """After the layer's `BAR_T4`, DMA thread only (the other threads return at
     once, so the `out_proj` GEMV runs under it): stores the items' state
@@ -582,4 +589,5 @@ def _stage_store_state_cols2[
         conv_rows,
         tid,
     )
-    _ = hexagon_dm_wait()
+    if wait:
+        _ = hexagon_dm_wait()
