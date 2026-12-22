@@ -18,6 +18,7 @@ against a stub endpoint that this process serves.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -28,7 +29,8 @@ from pathlib import Path
 import pytest
 from test_common.endpoint_behavior import suite as suite_program
 from test_common.endpoint_behavior.plugin import EXIT_INCOMPLETE
-from test_common.endpoint_behavior.results import read_results
+from test_common.endpoint_behavior.profiles import load_profile
+from test_common.endpoint_behavior.results import completed_run, read_results
 from test_common.endpoint_behavior.specimens import specimen_pass
 from test_common.endpoint_behavior.specimens.endpoint_script import (
     EndpointScript,
@@ -419,3 +421,311 @@ def test_check_of_a_run_fails_when_an_argument_stops_the_run(
     assert "A run with the profile first-model: the exit code is" in (
         started.output
     )
+
+
+@pytest.fixture
+def sparse_suite(tmp_path: Path) -> Suite:
+    tests = suite_below_files_that_stop_a_session(tmp_path)
+    directory = tmp_path / "profiles"
+    write_profile(
+        directory,
+        "first-model",
+        PROFILE.split("baselines:")[0] + "baselines: {{}}\n",
+    )
+    return Suite(tests, (directory,))
+
+
+def assert_checks_refuse(tmp_path: Path, suite: Suite, reason: str) -> None:
+    for flags in (
+        ["--check=profiles"],
+        ["--baseline=sync"],
+        [
+            "--check=export",
+            "--target=demo",
+            "--revision=rev",
+            "--output=review.json",
+        ],
+    ):
+        refused = start(tmp_path, *suite.flags, *flags)
+        assert refused.returncode != 0, refused.output
+        assert reason in refused.output
+    assert not (tmp_path / "review.json").exists()
+
+
+def test_skipped_module_fails_collection(
+    tmp_path: Path, server: StubServer, sparse_suite: Suite
+) -> None:
+    (sparse_suite.tests / "test_missing.py").write_text(
+        "import pytest\n"
+        "from test_common.endpoint_behavior.markers import behavior\n"
+        'pytest.importorskip("missing_endpoint_dependency")\n'
+        "@behavior.verdict(default=True)\n"
+        "async def test_missing(report):\n"
+        '    "Requires the missing dependency."\n'
+        "    report(False)\n"
+    )
+    result = start(
+        tmp_path,
+        *sparse_suite.flags,
+        "--profile=first-model",
+        "--url",
+        server.url,
+    )
+    assert result.returncode == pytest.ExitCode.INTERRUPTED, result.output
+    assert "test_missing.py" in result.output
+    assert "missing_endpoint_dependency" in result.output
+    assert not server.requests
+    assert not (tmp_path / "endpoint_behavior_results.jsonl").exists()
+    assert_checks_refuse(tmp_path, sparse_suite, "missing_endpoint_dependency")
+
+
+def test_early_filters_cannot_certify_a_sparse_profile(
+    tmp_path: Path,
+    server: StubServer,
+    monkeypatch: pytest.MonkeyPatch,
+    sparse_suite: Suite,
+) -> None:
+    failing = sparse_suite.tests / "test_failure.py"
+    failing.write_text(
+        "from test_common.endpoint_behavior.markers import behavior\n"
+        "@behavior.verdict(default=True)\n"
+        "async def test_fails(report):\n"
+        '    "A failing observation"\n'
+        "    report(False)\n"
+    )
+    run = [
+        *sparse_suite.flags,
+        "--profile=first-model",
+        "--run-id=filtered",
+        "--url",
+        server.url,
+    ]
+    assert start(tmp_path, *run).returncode == 1
+    result = start(tmp_path, *run, "--ignore", str(failing))
+    assert result.returncode == 0, result.output
+    assert "PARTIAL 3/?" in result.output
+    path = tmp_path / "endpoint_behavior_results.jsonl"
+    with pytest.raises(ValueError, match="full run"):
+        completed_run(path, "filtered", "first-model", full=True)
+
+    check = [*sparse_suite.flags, "--check=profiles"]
+    assert (
+        "unfiltered collection"
+        in start(tmp_path, *check, "--ignore", str(failing)).output
+    )
+    monkeypatch.setenv("PYTEST_ADDOPTS", "--ignore-glob=*failure.py")
+    assert "PARTIAL 3/?" in start(tmp_path, *run).output
+    assert_checks_refuse(tmp_path, sparse_suite, "unfiltered collection")
+
+
+def test_maintenance_and_hand_edits_export_the_same_rules(
+    tmp_path: Path,
+) -> None:
+    directory = tmp_path / "profiles"
+    path = write_profile(directory, "first-model", "# License\n" + PROFILE)
+    original = path.read_text()
+    suite = [f"--suite-tests={PASS}", f"--suite-profiles={directory}"]
+
+    def snapshot(label: str) -> dict[str, object]:
+        file = tmp_path / f"{label}.json"
+        result = start(
+            tmp_path,
+            *suite,
+            "--check=export",
+            "--target=demo",
+            "--revision=revision",
+            f"--output={file}",
+        )
+        assert result.returncode == 0, result.output
+        return json.loads(file.read_text())["profiles"]["first-model"]
+
+    def edit(op: str, *args: str) -> None:
+        command = [*suite, "--baseline", op, "--profile=first-model", *args]
+        old = path.read_text()
+        preview = start(tmp_path, *command)
+        assert preview.returncode == 0, preview.output
+        assert path.read_text() == old
+        token = preview.output.split("--apply ")[1].split()[0]
+        result = start(tmp_path, *command, "--apply", token)
+        assert result.returncode == 0, result.output
+
+    path.write_text(
+        original.replace(
+            "    expect: true", "    expect: false\n    reason: Text only.", 1
+        )
+    )
+    hand = snapshot("hand")
+    path.write_text(original)
+    edit("pin", "--tests=chat/answers", "--expect=false", "--reason=Text only.")
+    assert path.read_text().startswith("# License")
+    assert snapshot("pin") == hand
+    edit(
+        "defer", "--tests=chat/answers", "--deadline=2030-01-01", "--reason=on"
+    )
+    assert load_profile(path).rows["chat/answers"].reason == "on"
+    assert "deadline: 2030-01-01" in path.read_text()
+    edit("inherit", "--tests=chat/answers")
+    without = path.read_text()
+    assert "chat/answers:" not in without
+    assert start(tmp_path, *suite, "--baseline=sync").returncode == 0
+    assert path.read_text() == without
+    edit("pin", "--tests=chat/answers", "--expect=true")
+    assert "chat/answers:" in path.read_text()
+    labels = ["yes", "no", "on", "off"]
+    for operator in ("one_of", "none_of"):
+        expected = {operator: labels}
+        edit(
+            "pin",
+            "--tests=chat/finish_reason",
+            "--expect=" + json.dumps(expected),
+        )
+        assert load_profile(path).rows["chat/finish_reason"].expect == expected
+
+
+def test_accept_uses_only_current_selected_evidence(
+    tmp_path: Path, server: StubServer
+) -> None:
+    directory = tmp_path / "profiles"
+    path = write_profile(
+        directory,
+        "first-model",
+        PROFILE.replace("expect: true", "expect: false").replace(
+            "[stop]", "[length]"
+        ),
+    )
+    original = path.read_text()
+    tests = suite_below_files_that_stop_a_session(tmp_path)
+    (tests / "test_score.py").write_text(
+        "from test_common.endpoint_behavior.markers import behavior\n"
+        '@behavior.number(default="[0.8, 1]")\n'
+        "async def test_rate(report):\n"
+        '    "A score below the interval."\n'
+        "    report(0.5)\n"
+        '@behavior.number(default="[0, 1]")\n'
+        "async def test_count(report):\n"
+        '    "A count that cannot round-trip through a float."\n'
+        "    report(9007199254740993)\n"
+    )
+    limit = tmp_path / "limit.txt"
+    limit.write_text("8")
+    suite = [
+        f"--suite-tests={tests}",
+        f"--suite-profiles={directory}",
+        f"--suite-input={limit}",
+    ]
+    flags = ["--profile=first-model", "--results-file=evidence.jsonl"]
+    selected = [
+        "--tests=chat/answers",
+        "--tests=chat/finish_reason",
+        "--tests=score/rate",
+        "--tests=score/count",
+    ]
+    result = start(
+        tmp_path,
+        *suite,
+        *flags,
+        "--url",
+        server.url,
+        *selected,
+        "--run-id=one",
+    )
+    assert result.returncode == 1, result.output
+    evidence = tmp_path / "evidence.jsonl"
+    with pytest.raises(ValueError, match="full run"):
+        completed_run(evidence, "one", "first-model", full=True)
+    with pytest.raises(ValueError, match="profile"):
+        completed_run(evidence, "one", "second-model")
+    with pytest.raises(ValueError, match="run id"):
+        completed_run(evidence, "stale", "first-model")
+    command = [*suite, "--baseline=accept", *flags, "--run-id=one"]
+    assert (
+        "Run did not select"
+        in start(
+            tmp_path, *command, "--tests=tool_calling/required_produces_call"
+        ).output
+    )
+    command.extend(selected)
+    preview = start(tmp_path, *command)
+    assert preview.returncode == 0, preview.output
+    assert "recorded False, current False" in preview.output
+    token = preview.output.split("--apply ")[1].split()[0]
+    pin = [
+        *suite,
+        "--baseline=pin",
+        "--profile=first-model",
+        "--tests=chat/answers",
+        "--expect=true",
+    ]
+    pin_token = start(tmp_path, *pin).output.split("--apply ")[1].split()[0]
+    limit.write_text("2048")
+    assert "Stale definition" in start(tmp_path, *command).output
+    assert "Stale preview" in start(tmp_path, *pin, "--apply", pin_token).output
+    limit.write_text("8")
+    for name in ("conftest.py", "helpers.py"):
+        source = tests / name
+        source.write_text("LIMIT = 2048\n")
+        assert (
+            "Stale definition"
+            in start(tmp_path, *command, "--apply", token).output
+        )
+        source.unlink()
+    assert path.read_text() == original
+    path.write_text("# concurrent edit\n" + original)
+    assert "Stale preview" in start(tmp_path, *command, "--apply", token).output
+    path.write_text(original.replace("expect: false", "expect: true"))
+    assert "Stale definition" in start(tmp_path, *command).output
+    path.write_text(original.replace("4096", "8192"))
+    assert "Stale deployment" in start(tmp_path, *command).output
+    path.write_text(original)
+    applied = start(tmp_path, *command, "--apply", token)
+    assert applied.returncode == 0, applied.output
+    rows = load_profile(path).rows
+    assert rows["chat/answers"].expect is True
+    assert rows["chat/finish_reason"].expect == {"one_of": ["stop"]}
+    assert rows["score/rate"].expect == "[0.5, 0.5]"
+    assert rows["score/count"].expect == "[9007199254740993, 9007199254740993]"
+    rerun = start(
+        tmp_path,
+        *suite,
+        "--url",
+        server.url,
+        "--profile=first-model",
+        "--tests=score/rate",
+        "--tests=score/count",
+    )
+    assert rerun.returncode == 0, rerun.output
+    checked = start(tmp_path, *suite, "--check=profiles")
+    assert checked.returncode == 0, checked.output
+    evidence.write_text(evidence.read_text().splitlines()[0])
+    with pytest.raises(ValueError, match="Missing"):
+        completed_run(evidence, "one", "first-model")
+
+
+@pytest.mark.parametrize("defer", [False, True])
+def test_new_profile_inherits_unless_explicitly_deferred(
+    tmp_path: Path, defer: bool
+) -> None:
+    directory = tmp_path / "profiles"
+    command = [
+        f"--suite-tests={PASS}",
+        f"--suite-profiles={directory}",
+        "--baseline=new-profile",
+        "--profile=on",
+        "--description=off",
+        "--model=yes",
+        "--max-context-length=2048",
+        "--max-output-tokens=128",
+    ]
+    if defer:
+        command.append("--defer-all")
+    preview = start(tmp_path, *command)
+    assert preview.returncode == 0, preview.output
+    token = preview.output.split("--apply ")[1].split()[0]
+    result = start(tmp_path, *command, "--apply", token)
+    assert result.returncode == 0, result.output
+    profile = load_profile(directory / "on.yaml")
+    assert profile.name == "on"
+    assert profile.description == "off"
+    assert profile.parameters.model == "yes"
+    assert len(profile.rows) == (3 if defer else 0)
+    assert all(row.pending for row in profile.rows.values())

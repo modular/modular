@@ -16,24 +16,17 @@ from __future__ import annotations
 
 import os
 
-from test_common.endpoint_behavior.gate import ResultType
-from test_common.endpoint_behavior.markers import behavior_test
+from test_common.endpoint_behavior.markers import behavior
 from test_common.endpoint_behavior.plugin import Report
 
 
-@behavior_test(
-    description="A test that finishes before the process dies",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_finishes(report: Report) -> None:
-    report.verdict(True)
+    """A test that finishes before the process dies"""
+    report(True)
 
 
-@behavior_test(
-    description="A test that takes the process down",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_kills_the_process(report: Report) -> None:
+    """A test that takes the process down"""
     os._exit(3)

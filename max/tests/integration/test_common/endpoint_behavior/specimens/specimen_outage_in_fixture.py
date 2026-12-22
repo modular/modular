@@ -19,8 +19,7 @@ test. The check then runs before the next test that reaches its own setup.
 from __future__ import annotations
 
 import pytest
-from test_common.endpoint_behavior.gate import ResultType
-from test_common.endpoint_behavior.markers import behavior_test
+from test_common.endpoint_behavior.markers import behavior
 from test_common.endpoint_behavior.plugin import Report
 from test_common.endpoint_behavior.specimens.endpoint_script import (
     OUTAGE_NOW,
@@ -44,15 +43,12 @@ class TestSharedRequest:
         error="ServerError",
         position=1,
     )
-    @behavior_test(
-        description="The first test that needs the shared request",
-        result=ResultType.VERDICT,
-        default=True,
-    )
+    @behavior.verdict(default=True)
     async def test_first_use(
         self, answer: ChatResponse, report: Report
     ) -> None:
-        report.verdict(answer.ok)
+        """The first test that needs the shared request"""
+        report(answer.ok)
 
     @expect_row(
         "shared_request/second_use",
@@ -62,15 +58,12 @@ class TestSharedRequest:
         error="ServerError",
         position=2,
     )
-    @behavior_test(
-        description="The second test that needs the shared request",
-        result=ResultType.VERDICT,
-        default=True,
-    )
+    @behavior.verdict(default=True)
     async def test_second_use(
         self, answer: ChatResponse, report: Report
     ) -> None:
-        report.verdict(answer.ok)
+        """The second test that needs the shared request"""
+        report(answer.ok)
 
 
 @expect_row(
@@ -79,10 +72,7 @@ class TestSharedRequest:
     outcome="not_run",
     position=None,
 )
-@behavior_test(
-    description="A test after the class whose fixture met the outage",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_after_the_class(client: EndpointClient, report: Report) -> None:
-    report.verdict((await client.chat(user("hello"))).ok)
+    """A test after the class whose fixture met the outage"""
+    report((await client.chat(user("hello"))).ok)

@@ -17,9 +17,11 @@ A test that samples model output reports a fraction and not one verdict.
 
 .. code-block:: python
 
-    async def test_tool_arguments_parse(client, report):
+    @behavior.number(default="[0.9, 1]", unit="fraction")
+    async def test_tool_arguments_parse(client, report) -> None:
+        '''Reports the fraction of calls with parseable arguments.'''
         tally = await attempts(10, lambda: arguments_parse(client))
-        report.number(tally.rate, tally.summary)
+        report(tally.rate, tally.summary)
 
 An attempt fails when it returns ``False`` or when an ``assert`` in it
 fails. Any other exception is not a failed attempt. It leaves the loop, so

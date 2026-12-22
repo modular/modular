@@ -1,6 +1,6 @@
 """The build targets of one suite of endpoint behavior tests."""
 
-load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@rules_python//python:py_info.bzl", "PyInfo")
 load(
     "//bazel:api.bzl",
     "modular_py_binary",
@@ -12,24 +12,13 @@ load(
 _FRAMEWORK = "//max/tests/integration/test_common/endpoint_behavior"
 _CLIENT = "//max/tests/integration/test_common/endpoint_client"
 
-def _program(tests_dir, profiles_dirs, args):
-    """Writes the program of one suite's binary.
-
-    The program holds the directories of the suite, so the binary needs no
-    argument to find them and also works when it is not started with
-    `bazel run`. The file is in the package of the suite, so each directory
-    is beside it in the runfiles.
-
-    Args:
-        tests_dir: The directory of the test files, relative to the package.
-        profiles_dirs: The directories of the profile files, relative to the
-            package.
-        args: More arguments for every run.
-
-    Returns:
-        The lines of the program.
-    """
-    return [
+def _program_impl(ctx):
+    # Expand filegroups and local Python dependencies here. The binary
+    # needs the same inputs even when started outside `bazel run`.
+    sources = ctx.attr.tests[PyInfo].transitive_sources.to_list()
+    inputs = [f.short_path for f in sources if not f.short_path.startswith("../")]
+    inputs.extend([f.short_path for f in ctx.files.data])
+    lines = [
         '"""The program of one suite. The macro endpoint_behavior_suite wrote it."""',
         "",
         "import sys",
@@ -40,25 +29,39 @@ def _program(tests_dir, profiles_dirs, args):
         "# Not resolved: the runfiles hold links to the source tree, and the",
         "# run must read only the files that the build gave it.",
         "HERE = Path(__file__).absolute().parent",
+        "ROOT = HERE.parents[" + str(ctx.label.package.count("/")) + "]",
+        "INPUTS = " + repr(sorted(inputs)),
         "",
         'if __name__ == "__main__":',
         "    raise SystemExit(",
         "        main(",
         "            [",
-        "                \"--suite-tests=\" + str(HERE / " + repr(tests_dir) + "),",
+        "                \"--suite-tests=\" + str(HERE / " + repr(ctx.attr.tests_dir) + "),",
+        '                *("--suite-input=" + str(ROOT / path) for path in INPUTS),',
     ] + [
         "                \"--suite-profiles=\" + str(HERE / " + repr(directory) + "),"
-        for directory in profiles_dirs
-    ] + [
-        "                " + repr(arg) + ","
-        for arg in args
+        for directory in ctx.attr.profiles_dirs
     ] + [
         "                *sys.argv[1:],",
-        "            ]",
+        "            ],",
+        "            run_args=" + repr(ctx.attr.run_args) + ",",
         "        )",
         "    )",
         "",
     ]
+    ctx.actions.write(ctx.outputs.out, "\n".join(lines))
+
+_program = rule(
+    implementation = _program_impl,
+    attrs = {
+        "tests": attr.label(providers = [PyInfo]),
+        "data": attr.label_list(allow_files = True),
+        "tests_dir": attr.string(),
+        "profiles_dirs": attr.string_list(),
+        "run_args": attr.string_list(),
+        "out": attr.output(),
+    },
+)
 
 def endpoint_behavior_suite(
         name,
@@ -113,14 +116,15 @@ def endpoint_behavior_suite(
             the package. A directory can be absent.
         deps: What the test files import, apart from the framework, the
             client and pytest.
-        data: The files that the tests read, such as a prompt or an
-            image. A file below `tests_dir` needs an entry too.
-        args: More arguments for pytest and the plugin in every run of the
-            binary, before the arguments of the caller.
+        data: Files that the tests read, including those below `tests_dir`.
+            The binary fingerprints these files and the transitive first-party
+            Python sources of `<name>.tests` to detect stale observations.
+        args: Extra pytest and plugin arguments before the caller's arguments
+            for runs and `--check`. Baseline commands have their own parser.
         profile_check: Whether to make the check of the profile files. Turn
             it off for a suite without a profile, which the check refuses.
-            Without the check, a row without a test and a test without a
-            row show only in a run against an endpoint.
+            Without the check, stale overrides show only in a run against
+            an endpoint.
         run_check: Whether to make the check that starts the binary. It
             needs one profile.
         tags: Tags for every target.
@@ -156,11 +160,15 @@ def endpoint_behavior_suite(
         deps = deps + [_CLIENT, _FRAMEWORK, requirement("pytest")],
     )
 
-    write_file(
+    _program(
         name = name + ".program",
         testonly = True,
         out = program,
-        content = _program(tests_dir, profiles_dirs, args),
+        tests = ":" + tests,
+        data = data,
+        tests_dir = tests_dir,
+        profiles_dirs = profiles_dirs,
+        run_args = args,
         tags = tags,
     )
 

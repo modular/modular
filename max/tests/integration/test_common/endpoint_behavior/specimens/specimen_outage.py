@@ -18,8 +18,7 @@ recovery wait.
 
 from __future__ import annotations
 
-from test_common.endpoint_behavior.gate import ResultType
-from test_common.endpoint_behavior.markers import behavior_test
+from test_common.endpoint_behavior.markers import behavior
 from test_common.endpoint_behavior.plugin import Report
 from test_common.endpoint_behavior.specimens.endpoint_script import (
     OUTAGE,
@@ -35,15 +34,12 @@ from test_common.endpoint_client.client import EndpointClient
     outcome="match",
     position=1,
 )
-@behavior_test(
-    description="A test that runs while the endpoint works",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_before_the_outage(
     client: EndpointClient, report: Report
 ) -> None:
-    report.verdict((await client.chat(user("hello"))).ok)
+    """A test that runs while the endpoint works"""
+    report((await client.chat(user("hello"))).ok)
 
 
 @expect_row(
@@ -55,15 +51,12 @@ async def test_before_the_outage(
     error="the endpoint failed the health check after the test",
     position=2,
 )
-@behavior_test(
-    description="A test whose request takes the endpoint down",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_breaks_the_endpoint(
     client: EndpointClient, report: Report
 ) -> None:
-    report.verdict((await client.chat(user(OUTAGE))).ok)
+    """A test whose request takes the endpoint down"""
+    report((await client.chat(user(OUTAGE))).ok)
 
 
 @expect_row(
@@ -76,15 +69,12 @@ async def test_breaks_the_endpoint(
     position=None,
     duration_s=None,
 )
-@behavior_test(
-    description="The first test after the outage",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_first_after_the_outage(
     client: EndpointClient, report: Report
 ) -> None:
-    report.verdict((await client.chat(user("hello"))).ok)
+    """The first test after the outage"""
+    report((await client.chat(user("hello"))).ok)
 
 
 @expect_row(
@@ -93,12 +83,9 @@ async def test_first_after_the_outage(
     outcome="not_run",
     position=None,
 )
-@behavior_test(
-    description="The second test after the outage",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_second_after_the_outage(
     client: EndpointClient, report: Report
 ) -> None:
-    report.verdict((await client.chat(user("hello"))).ok)
+    """The second test after the outage"""
+    report((await client.chat(user("hello"))).ok)

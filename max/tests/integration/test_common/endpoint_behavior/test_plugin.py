@@ -66,7 +66,7 @@ import asyncio
 
 import pytest
 from test_common.endpoint_behavior.gate import ResultType
-from test_common.endpoint_behavior.markers import behavior_test, group
+from test_common.endpoint_behavior.markers import behavior, group
 """
 
 
@@ -313,6 +313,10 @@ def test_file_starts_with_the_run_and_ends_with_the_conclusion(
         "max_context_length": None,
         "max_output_tokens": None,
     }
+    assert run_record["version"] == 2
+    assert len({record["run_id"] for record in rows_run.records}) == 1
+    assert rows_run.conclusion["exit_code"] == rows_run.returncode
+    assert run_record["selected_count"] == len(outcomes)
     assert isinstance(run_record["seed"], int)
     assert f"\nseed: {run_record['seed']}\n" in rows_run.output
     assert (run_record["selection"], run_record["partial"]) == ([], False)
@@ -394,7 +398,11 @@ def test_loop_counts_attempts_and_not_faults_of_the_endpoint_or_the_test(
     # that come before it.
     error = str(mistake["error"])
     assert (len(error), error[-6:]) == (LINE_LIMIT, "xxx...")
-    assert run.conclusion["counts"] == {"match": 3, "error": 2}
+    assert run.conclusion["counts"] == {
+        "match": 1,
+        "observe_only": 2,
+        "error": 2,
+    }
 
 
 def test_seed_gives_a_test_the_same_inputs_in_every_run(
@@ -499,23 +507,17 @@ def test_marker_filter_marks_the_run_as_partial(
         PREAMBLE
         + textwrap.dedent(
             """
-            @behavior_test(
-                description="A test without the mark",
-                result=ResultType.VERDICT,
-                default=True,
-            )
+            @behavior.verdict(default=True)
             async def test_first(report):
-                report.verdict(True)
+                "A test without the mark"
+                report(True)
 
 
             @pytest.mark.filterwarnings("ignore")
-            @behavior_test(
-                description="A test with the mark",
-                result=ResultType.VERDICT,
-                default=True,
-            )
+            @behavior.verdict(default=True)
             async def test_second(report):
-                report.verdict(True)
+                "A test with the mark"
+                report(True)
             """
         )
     )
@@ -598,9 +600,10 @@ def test_arguments_are_relative_to_the_root_directory(
         PREAMBLE
         + textwrap.dedent(
             """
-            @behavior_test(description="A test", result=ResultType.VERDICT, default=True)
+            @behavior.verdict(default=True)
             async def test_answers(report):
-                report.verdict(True)
+                "A test"
+                report(True)
             """
         )
     )
@@ -720,111 +723,128 @@ def test_run_that_dies_keeps_the_rows_it_wrote(
 
 
 COLLECTION_PROBLEMS = {
-    "it has no @behavior_test marker": """
+    "it has no @behavior marker": """
         async def test_plain(report):
-            report.verdict(True)
+            report(True)
     """,
     "it has no description": """
-        @behavior_test(description=" ", result=ResultType.VERDICT, default=True)
+        @behavior.verdict(default=True)
         async def test_blank(report):
-            report.verdict(True)
+            " "
+            report(True)
     """,
     "its result type 'verdict' is not a ResultType": """
-        @behavior_test(description="A test", result="verdict", default=True)
+        @pytest.mark.behavior_test(result="verdict", default=True)
         async def test_untyped(report):
-            report.verdict(True)
+            report(True)
     """,
     "its default is not a verdict: 'yes' is not True or False": """
-        @behavior_test(description="A test", result=ResultType.VERDICT, default="yes")
+        @behavior.verdict(default="yes")
         async def test_default(report):
-            report.verdict(True)
+            "A test"
+            report(True)
     """,
     "its default is not a number: [0.9, 1] is not an interval as a quoted": """
-        @behavior_test(description="A test", result=ResultType.NUMBER, default=[0.9, 1])
+        @behavior.number(default=[0.9, 1])
         async def test_default(report):
-            report.number(1)
+            "A test"
+            report(1)
     """,
     "its default is not a category: 'rejected' is not a list of labels": """
-        @behavior_test(description="A test", result=ResultType.CATEGORY, default="rejected")
+        @behavior.category(default="rejected")
         async def test_default(report):
-            report.category("rejected")
+            "A test"
+            report("rejected")
     """,
     "its id chat/answers is also the id of": """
         @group(description="One group", name="chat")
         class TestFirst:
-            @behavior_test(description="A test", result=ResultType.VERDICT, default=True)
+            @behavior.verdict(default=True)
             async def test_answers(self, report):
-                report.verdict(True)
+                "A test"
+                report(True)
 
         @group(description="One group", name="chat")
         class TestSecond:
-            @behavior_test(description="A test", result=ResultType.VERDICT, default=True)
+            @behavior.verdict(default=True)
             async def test_answers(self, report):
-                report.verdict(True)
+                "A test"
+                report(True)
     """,
     "its group chat has another description at": """
         @group(description="One group", name="chat")
         class TestFirst:
-            @behavior_test(description="A test", result=ResultType.VERDICT, default=True)
+            @behavior.verdict(default=True)
             async def test_answers(self, report):
-                report.verdict(True)
+                "A test"
+                report(True)
 
         @group(description="Another group", name="chat")
         class TestSecond:
-            @behavior_test(description="A test", result=ResultType.VERDICT, default=True)
+            @behavior.verdict(default=True)
             async def test_stops(self, report):
-                report.verdict(True)
+                "A test"
+                report(True)
     """,
     "its name 'Answers' has characters other than": """
-        @behavior_test(description="A test", result=ResultType.VERDICT, default=True)
+        @behavior.verdict(default=True)
         async def test_Answers(report):
-            report.verdict(True)
+            "A test"
+            report(True)
     """,
     "its parameter id '0.5' has characters other than": """
         @pytest.mark.parametrize("rate", [0.5])
-        @behavior_test(description="A test", result=ResultType.NUMBER, default="any")
+        @behavior.number(default="any")
         async def test_rate(rate, report):
-            report.number(rate)
+            "A test"
+            report(rate)
     """,
     "its group has no description": """
         @group(description="")
         class TestGroup:
-            @behavior_test(description="A test", result=ResultType.VERDICT, default=True)
+            @behavior.verdict(default=True)
             async def test_answers(self, report):
-                report.verdict(True)
+                "A test"
+                report(True)
     """,
     "its group name 'Tool Calling' has characters other than": """
         @group(description="A group", name="Tool Calling")
         class TestGroup:
-            @behavior_test(description="A test", result=ResultType.VERDICT, default=True)
+            @behavior.verdict(default=True)
             async def test_answers(self, report):
-                report.verdict(True)
+                "A test"
+                report(True)
     """,
-    "its pending flag 'yes' is not True or False": """
-        @behavior_test(description="A test", result=ResultType.VERDICT, default=True, pending="yes")
-        async def test_flag(report):
-            report.verdict(True)
+    "a unit must be a string": """
+        @behavior.number(default="any", unit=5)
+        async def test_unit(report):
+            "Invalid unit."
+            report(1)
     """,
-    "it has a deadline and is not marked pending": """
-        @behavior_test(description="A test", result=ResultType.VERDICT, default=True, deadline="2027-01-15")
-        async def test_deadline(report):
-            report.verdict(True)
+    "its default is not a verdict: 'pending'": """
+        @behavior.verdict(default="pending")
+        async def test_pending(report):
+            "Pending is profile-only."
+            report(True)
     """,
-    "its deadline 'soon' is not a date such as 2027-01-15": """
-        @behavior_test(description="A test", result=ResultType.VERDICT, default=True, pending=True, deadline="soon")
-        async def test_deadline(report):
-            report.verdict(True)
+    "its default is not a verdict: None": """
+        @pytest.mark.behavior_test(result=ResultType.VERDICT)
+        async def test_missing(report):
+            "Missing default."
+            report(True)
     """,
     "it is not an async def": """
-        @behavior_test(description="A test", result=ResultType.VERDICT, default=True)
+        @behavior.verdict(default=True)
         def test_sync(client, report):
-            report.verdict(asyncio.run(client.chat([])).ok)
+            "A test"
+            report(asyncio.run(client.chat([])).ok)
     """,
     "its asyncio marker asks for the function loop": """
         @pytest.mark.asyncio(loop_scope="function")
-        @behavior_test(description="A test", result=ResultType.VERDICT, default=True)
+        @behavior.verdict(default=True)
         async def test_own_loop(client, report):
-            report.verdict((await client.chat([])).ok)
+            "A test"
+            report((await client.chat([])).ok)
     """,
 }
 
@@ -988,15 +1008,18 @@ def test_row_without_a_reason_is_named_and_does_not_fail(
     )
 
 
-def test_test_without_a_baseline_does_not_run(profile_run: SpecimenRun) -> None:
+def test_absent_override_inherits_but_equal_pin_keeps_its_source(
+    profile_run: SpecimenRun,
+) -> None:
     row = profile_run.rows["specimen_profile/no_row"]
-
-    assert (row["status"], row["phase"]) == ("error", "setup")
-    assert (row["value"], row["duration_s"]) == (None, None)
-    assert (
-        "the profile specimen-profile has no row for this test"
-        in profile_run.output
+    pin = profile_run.rows["specimen_profile/row_with_the_default"]
+    assert (row["status"], row["value"], row["baseline_source"]) == (
+        "ok",
+        True,
+        "default",
     )
+    assert pin["baseline"] is row["baseline"] is True
+    assert pin["baseline_source"] == "profile"
 
 
 def test_profile_gives_the_model_name_of_every_request(
@@ -1033,6 +1056,7 @@ def test_profile_with_every_row_pending_passes(
     assert run.field("status") == ["ok"] * 3
     assert run.conclusion["conclusion"] == "pass"
     assert run.conclusion["counts"] == {"pending": 3}
+    assert "0 established baselines" in run.output
 
 
 def test_row_without_a_test_marks_the_run_as_partial(
@@ -1135,7 +1159,7 @@ def test_endpoint_that_is_down_runs_no_test_wherever_a_row_is_invalid(
     assert len(server.requests) == 1
 
 
-def test_run_in_which_no_test_has_a_baseline_still_checks_the_endpoint(
+def test_empty_profile_inherits_every_default(
     server: StubServer, tmp_path: Path
 ) -> None:
     text = PASS_PROFILE.partition("baselines:")[0] + "baselines: {}\n"
@@ -1145,12 +1169,10 @@ def test_run_in_which_no_test_has_a_baseline_still_checks_the_endpoint(
         specimen_pass, tmp_path, *flags, url=server.url, model=None
     )
 
-    assert run.returncode == 1, run.output
-    assert run.field("status") == ["error"] * 3
-    assert run.field("phase") == ["setup"] * 3
-    # The check before the first test, and one before each later test in
-    # place of the check that the test before it did not reach.
-    assert len(server.requests) == 3
+    assert run.returncode == 0, run.output
+    assert run.field("baseline_source") == ["default"] * 3
+    assert run.conclusion["counts"] == {"match": 3}
+    assert len(server.requests) == 7
 
 
 def test_run_without_a_profile_takes_the_parameters_from_flags(
@@ -1178,9 +1200,6 @@ def test_run_without_a_profile_takes_the_parameters_from_flags(
     # Without a profile there is no row, so the marker decides.
     assert outcomes["no_row"] == "match"
     assert outcomes["pending_row"] == "mismatch"
-    assert outcomes["pending_test_without_a_row"] == "pending"
-    assert outcomes["pending_test_with_a_row"] == "pending"
-    assert outcomes["overdue_test_without_a_row"] == "overdue"
     assert "profile: none" in run.output
 
 
@@ -1323,3 +1342,135 @@ def test_collection_alone_needs_no_endpoint(tmp_path: Path) -> None:
     assert run.returncode == 0, run.output
     assert "test_required_produces_call" in run.output
     assert run.records == []
+
+
+def test_any_is_not_an_established_comparison(
+    server: StubServer, tmp_path: Path
+) -> None:
+    text = PASS_PROFILE.replace("expect: true", "expect: any").replace(
+        "expect: {one_of: [stop]}", "expect: any"
+    )
+    flags = profile_flags(tmp_path, text, "pass-profile")
+    run = run_specimen(
+        specimen_pass, tmp_path, *flags, "-q", url=server.url, model=None
+    )
+    assert run.returncode == 0, run.output
+    assert run.conclusion["counts"] == {"observe_only": 3}
+    assert "0 established baselines" in run.output
+    assert "3 observe only" in run.output
+
+
+def test_category_preserves_rejections_and_judges_only_the_override(
+    server: StubServer, tmp_path: Path
+) -> None:
+    suite = tmp_path / "test_tools.py"
+    suite.write_text(
+        PREAMBLE
+        + textwrap.dedent("""
+        from test_common.endpoint_behavior.markers import one_of
+        from test_common.endpoint_behavior.specimens.endpoint_script import (
+            REJECTION, TOOL_CALL, SERVER_ERROR, user,
+        )
+
+        @pytest.mark.parametrize('question', ["hello", TOOL_CALL, REJECTION, SERVER_ERROR],
+                                 ids=["text", "call", "rejected", "error"])
+        @behavior.category(default=one_of("tool_call"))
+        async def test_required(question, client, report):
+            '''Reports the response to a
+            required call.
+
+            More detail for authors only.
+            '''
+            response = await client.chat(user(question))
+            if not response.ok:
+                report(f"rejected_{response.status}")
+            else:
+                report("tool_call" if response.tool_calls else "text", "diagnostic")
+    """)
+    )
+    text = (
+        PASS_PROFILE.partition("baselines:")[0]
+        + "baselines:\n"
+        + "".join(
+            f"  tools/required[{case}]:\n    expect: {{one_of: [text]}}\n    reason: Text deployment.\n"
+            for case in ("text", "call", "rejected", "error")
+        )
+    )
+    flags = profile_flags(tmp_path, text, "pass-profile")
+    run = run_specimen(
+        suite, tmp_path, *flags, "-v", url=server.url, model=None
+    )
+    assert run.returncode == 1, run.output
+    assert run.field("value") == ["text", "tool_call", "rejected_400", None]
+    assert run.field("outcome") == ["match", "mismatch", "mismatch", "error"]
+    assert (
+        run.field("description")
+        == ["Reports the response to a required call."] * 4
+    )
+    assert run.field("default") == [{"one_of": ["tool_call"]}] * 4
+    assert run.field("baseline") == [{"one_of": ["text"]}] * 4
+    assert run.field("baseline_source") == ["profile"] * 4
+    assert run.conclusion["execution"] == {"ok": 3, "error": 1}
+    assert "diagnostic" in run.output and "Text deployment." in run.output
+    assert "give no reason" not in run.output
+
+
+@pytest.mark.parametrize(
+    "selection", [[], ["streaming/content"], ["streaming/ends_with_the_marker"]]
+)
+def test_stream_is_shared_and_each_observation_stands_alone(
+    server: StubServer, tmp_path: Path, selection: list[str]
+) -> None:
+    run = run_specimen(
+        specimen_rows,
+        tmp_path,
+        "--tests",
+        *(selection or ["streaming"]),
+        url=server.url,
+    )
+    assert run.returncode == 0, run.output
+    assert len(server.requests) == len(run.rows) + 2
+    assert "PARTIAL" in run.output
+
+
+def test_concrete_override_of_any_and_failure_on_invalid_any(
+    server: StubServer, tmp_path: Path
+) -> None:
+    suite = tmp_path / "test_trial.py"
+    suite.write_text(
+        PREAMBLE
+        + textwrap.dedent("""
+        from test_common.endpoint_behavior.markers import ANY
+
+        @behavior.verdict(default=ANY)
+        async def test_pinned(report):
+            "Reports a negative verdict."
+            report(False)
+
+        @behavior.number(default=ANY)
+        async def test_invalid(report):
+            "Reports an invalid value."
+            report(False)
+    """)
+    )
+    text = PASS_PROFILE.partition("baselines:")[0] + (
+        "baselines:\n  trial/pinned:\n    expect: false\n    reason: Text deployment.\n"
+    )
+    flags = profile_flags(tmp_path, text, "pass-profile")
+    run = run_specimen(suite, tmp_path, *flags, url=server.url, model=None)
+    assert run.returncode == 1, run.output
+    assert run.field("value") == [False, None]
+    assert run.field("default") == ["any", "any"]
+    assert run.field("baseline_source") == ["profile", "default"]
+    assert run.field("outcome") == ["match", "error"]
+
+
+def test_automated_run_needs_a_profile(
+    server: StubServer, tmp_path: Path
+) -> None:
+    run = run_specimen(
+        specimen_pass, tmp_path, "--run-source=ci", url=server.url
+    )
+    assert run.returncode == USAGE_ERROR
+    assert "required for CI" in run.output
+    assert not server.requests

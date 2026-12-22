@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,6 +32,7 @@ from test_common.endpoint_behavior.gate import (
     ResultType,
     Status,
     Value,
+    check_value,
 )
 
 RUN = "run"
@@ -38,7 +40,7 @@ RESULT = "result"
 CONCLUSION = "conclusion"
 
 # Raise this number when a field changes its meaning or goes away.
-VERSION = 1
+VERSION = 2
 
 # The text of an exception or of the endpoint can hold a whole response, and
 # a row is not the place for one.
@@ -80,6 +82,16 @@ class RunRecord:
     ``None`` for a group that has no marker.
     """
 
+    run_id: str
+    selected_count: int
+    total_count: int | None
+    source: str
+    suite_revision: str | None
+    server_revision: str | None
+    deployment: str | None
+    profile_description: str | None
+    dirty: bool | None
+    ci_url: str | None
     url: str
     model: str
     profile: str | None
@@ -105,16 +117,19 @@ class ResultRow:
     characters. For an exception, ``location`` is the last line of the
     test's file that the exception passed.
     ``baseline`` is the baseline that the result was judged against, in the
-    form it was written. It is the word ``pending`` for a result that does
-    not gate, and ``None`` when the profile gave the test no valid baseline.
-    ``default`` is the default from the test's marker, which is the proposal
-    for a pending result. ``reason`` is the reason on the profile's row.
+    form it was written, or ``None`` for an invalid override.
+    ``default`` is the default from the test's marker. ``reason`` is the reason on the profile's row.
     ``deadline`` is the deadline of a pending result. ``position`` counts
     the tests that started, from 1, and is ``None`` for a test that did not
     run.
     """
 
+    run_id: str
     test_id: str
+    test_location: str
+    definition: str
+    baseline_source: str
+    rule_location: str
     group: str
     description: str
     result_type: ResultType
@@ -139,7 +154,10 @@ class ResultRow:
 class ConclusionRecord:
     """How a run ended, with the number of results per outcome."""
 
+    run_id: str
     conclusion: Conclusion
+    exit_code: int
+    execution: dict[str, int]
     counts: dict[str, int]
     finished_at: str
 
@@ -190,3 +208,76 @@ def read_results(path: Path) -> list[dict[str, object]]:
     """
     with path.open(encoding="utf-8") as lines:
         return [json.loads(line) for line in lines if line.strip()]
+
+
+def completed_run(
+    path: Path, run_id: str, profile: str, *, full: bool = False
+) -> tuple[dict[str, object], dict[str, dict[str, object]]]:
+    """Validates a completed results file without judging observations again.
+
+    Args:
+        path: The JSON Lines file written by the suite.
+        run_id: The expected ID of every record in the file.
+        profile: The expected deployment profile name.
+        full: Requires a passing run covering the whole collection. By
+            default, a completed partial or failing run can supply evidence
+            for individual tests.
+
+    Returns:
+        The run header and the result rows indexed by test ID.
+
+    Raises:
+        ValueError: If the version or identity is wrong, records are missing
+            or inconsistent, or the requested coverage is absent.
+    """
+    records = read_results(path)
+    if len(records) < 3:
+        raise ValueError("Missing results or conclusion")
+    header, *rows, end = records
+    if header.get("version") != VERSION:
+        raise ValueError(f"Unsupported results version {header.get('version')}")
+    if not run_id or any(record.get("run_id") != run_id for record in records):
+        raise ValueError("Wrong run id")
+    if header.get("profile") != profile:
+        raise ValueError("Wrong profile")
+    indexed = {str(row.get("test_id")): row for row in rows}
+    if (
+        header.get("record") != RUN
+        or end.get("record") != CONCLUSION
+        or any(
+            row.get("record") != RESULT or not row.get("test_id")
+            for row in rows
+        )
+        or len(rows) != len(indexed)
+        or len(rows) != header.get("selected_count")
+        or end.get("counts") != Counter(row.get("outcome") for row in rows)
+        or end.get("execution") != Counter(row.get("status") for row in rows)
+        or (end.get("conclusion"), end.get("exit_code"))
+        not in (("pass", 0), ("fail", 1))
+    ):
+        raise ValueError("Incomplete or inconsistent results")
+    for row in rows:
+        status = Status(row["status"])
+        outcome = Outcome(row["outcome"])
+        if status is Status.OK:
+            problem = check_value(
+                ResultType(row["result_type"]), row.get("value")
+            )
+            if problem or outcome in (Outcome.NOT_RUN, Outcome.ERROR):
+                raise ValueError(problem or "Missing observation")
+        elif row.get("value") is not None or status.value != outcome.value:
+            raise ValueError(
+                "An unsuccessful test cannot have a value or comparison"
+            )
+    if full and (
+        header.get("partial") is not False
+        or header.get("total_count") != len(rows)
+        or end["exit_code"] != 0
+        or any(
+            r["status"] != "ok"
+            or r["outcome"] not in ("match", "observe_only", "pending")
+            for r in rows
+        )
+    ):
+        raise ValueError("Expected a passing full run")
+    return header, indexed
