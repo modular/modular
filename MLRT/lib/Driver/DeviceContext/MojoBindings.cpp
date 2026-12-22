@@ -309,6 +309,19 @@ MODULAR_EXPORT const char *AsyncRT_DeviceBuffer_hostPtr(void **result,
                   buffer->context().getHostAccessiblePointer(buffer->ptr()));
 }
 
+// Leaves `*result` at -1, with no error, where the device cannot export.
+MODULAR_EXPORT const char *
+AsyncRT_DeviceBuffer_exportDmaBuf(int *result, DeviceBuffer *buffer) {
+  M_PROFILE_TRACY_ZONE("AsyncRT_DeviceBuffer_exportDmaBuf",
+                       M_PROFILE_COLOR_GRAY);
+  ErrorOr<std::optional<int>> exported =
+      buffer->context().exportDmaBuf(*buffer);
+  if (exported.isError())
+    return raiseError(exported.getError());
+  *result = exported.get().value_or(-1);
+  return nullptr;
+}
+
 MODULAR_EXPORT const char *AsyncRT_DeviceContext_stream(DeviceStream **result,
                                                         DeviceContext *ctx) {
   M_PROFILE_TRACY_ZONE("AsyncRT_DeviceContext_stream", M_PROFILE_COLOR_GRAY);
