@@ -120,6 +120,9 @@ class Flux2Transformer2DModel(Module[..., Tensor]):
             elementwise_affine=False,
             eps=eps,
             bias=False,
+            # Only NVFP4 runs load BFL's single-file layout, whose final
+            # modulation is ordered (shift, scale).
+            shift_first=config.quant_config is not None,
         )
         self.proj_out = Linear(
             self.inner_dim,

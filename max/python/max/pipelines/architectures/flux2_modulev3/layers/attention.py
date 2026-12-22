@@ -192,8 +192,10 @@ def _column_linear(
 
     With a ``quant_config`` it is a ``QuantizedLinear``. Its ``NVFP4Tensor``
     weight flattens transparently, so its checkpoint names are
-    ``<prefix>.{weight,weight_scale,weight_scale_2,input_scale}``, the
-    converted BFL keys one for one.
+    ``<prefix>.{weight,weight_scale,weight_scale_2,input_scale}``, the keys
+    that ``rename_bfl_state_dict`` produces. They hold the BFL bytes as
+    stored, until ``convert_bfl_nvfp4`` in ``weight_adapters.py`` converts
+    them for the SM100 block-scaled FP4 matmul.
     """
     if quant_config is None:
         return ColumnParallelLinear(in_dim, out_dim, bias=bias)
