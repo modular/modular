@@ -81,15 +81,18 @@ struct M_driver_dim(TrivialRegisterPassable):
     var y: UInt32
     var z: UInt32
 
-    def __init__(out self, dim: Dim):
-        """Creates the extents of a `Dim`.
+    def __init__(out self, *, unchecked: Dim):
+        """Creates the extents of a `Dim`, without checking their range.
+
+        Each extent is truncated to 32 bits, as `UInt32(Int)` does, so a
+        caller checks the `Dim` first.
 
         Args:
-            dim: The dimensions to convert.
+            unchecked: The dimensions to convert.
         """
-        self.x = UInt32(dim.x())
-        self.y = UInt32(dim.y())
-        self.z = UInt32(dim.z())
+        self.x = UInt32(unchecked.x())
+        self.y = UInt32(unchecked.y())
+        self.z = UInt32(unchecked.z())
 
 
 @fieldwise_init
@@ -111,6 +114,33 @@ struct M_driver_queue_execute_config_gpu[attr_origin: ImmOrigin](
     def __init__(
         out self,
         *,
+        grid: M_driver_dim,
+        block: M_driver_dim,
+        shared_mem_bytes: UInt32 = 0,
+        attributes: Optional[
+            ImmSpan[LaunchAttribute, Self.attr_origin]
+        ] = Optional[ImmSpan[LaunchAttribute, ImmUnsafeUntrackedOrigin]](),
+    ):
+        """Creates a config from grid and block extents and a span of attributes.
+
+        Args:
+            grid: The grid extents.
+            block: The block extents.
+            shared_mem_bytes: The dynamic shared memory size, in bytes.
+            attributes: The launch attributes, which the config only borrows.
+        """
+        self.grid = grid
+        self.block = block
+        self.shared_mem_bytes = shared_mem_bytes
+        self.attributes = None
+        self.num_attributes = 0
+        if case .some(span) = attributes:
+            self.attributes = span.unsafe_ptr()
+            self.num_attributes = UInt32(len(span))
+
+    def __init__(
+        out self,
+        *,
         grid: Tuple[UInt32, UInt32, UInt32],
         block: Tuple[UInt32, UInt32, UInt32],
         shared_mem_bytes: UInt32 = 0,
@@ -126,14 +156,12 @@ struct M_driver_queue_execute_config_gpu[attr_origin: ImmOrigin](
             shared_mem_bytes: The dynamic shared memory size, in bytes.
             attributes: The launch attributes, which the config only borrows.
         """
-        self.grid = M_driver_dim(x=grid[0], y=grid[1], z=grid[2])
-        self.block = M_driver_dim(x=block[0], y=block[1], z=block[2])
-        self.shared_mem_bytes = shared_mem_bytes
-        self.attributes = None
-        self.num_attributes = 0
-        if case .some(span) = attributes:
-            self.attributes = span.unsafe_ptr()
-            self.num_attributes = UInt32(len(span))
+        self = Self(
+            grid=M_driver_dim(x=grid[0], y=grid[1], z=grid[2]),
+            block=M_driver_dim(x=block[0], y=block[1], z=block[2]),
+            shared_mem_bytes=shared_mem_bytes,
+            attributes=attributes,
+        )
 
 
 @fieldwise_init

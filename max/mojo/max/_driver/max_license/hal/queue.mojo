@@ -18,7 +18,7 @@ from .plugin import (
     FunctionHandle,
     ContextHandle,
 )
-from .plugins import M_driver_queue_execute_config_gpu
+from .plugins import M_driver_dim, M_driver_queue_execute_config_gpu
 from max._plugin import MaxPluginForTarget
 from .buffer import Buffer, BufferView
 from .context import Context
@@ -370,14 +370,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             )
 
         var gpu_config = M_driver_queue_execute_config_gpu(
-            grid=Tuple(
-                UInt32(grid_dim.x()), UInt32(grid_dim.y()), UInt32(grid_dim.z())
-            ),
-            block=Tuple(
-                UInt32(block_dim.x()),
-                UInt32(block_dim.y()),
-                UInt32(block_dim.z()),
-            ),
+            grid=M_driver_dim(unchecked=grid_dim),
+            block=M_driver_dim(unchecked=block_dim),
             shared_mem_bytes=UInt32(
                 execution_config.get_near_compute_scratchpad_usage()
             ),

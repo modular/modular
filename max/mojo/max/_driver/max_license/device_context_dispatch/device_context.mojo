@@ -2727,8 +2727,8 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 self._impl,
                 *args,
                 config=M_driver_queue_execute_config_gpu(
-                    grid=M_driver_dim(grid_dim),
-                    block=M_driver_dim(block_dim),
+                    grid=M_driver_dim(unchecked=grid_dim),
+                    block=M_driver_dim(unchecked=block_dim),
                     shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
                     attributes=OptionalReg(attributes.unsafe_ptr().as_imm()),
                     num_attributes=UInt32(len(attributes)),
