@@ -18,7 +18,7 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from pathlib import Path
 
 from huggingface_hub import snapshot_download
@@ -32,6 +32,11 @@ from max.experimental.cascade.workers.model_worker import (
 from max.pipelines.lib import PIPELINE_REGISTRY, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.serve_engine import prefix_caching_turned_off
 from max.serve.config import Settings
+from max.serve.telemetry._tracing import engine_traces
+from max.serve.telemetry.common import (
+    METRICS_RESOURCE_ATTRS,
+    engine_metrics_endpoint,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -180,10 +185,18 @@ def _capture_args(config: PipelineConfig) -> list[str]:
     return []
 
 
+_FRONTEND_METRICS = (
+    "max.itl",
+    "max.request_count",
+    "max.request.client_disconnect_cancellations",
+)
+
+
 def _boot_state(
     config: PipelineConfig, artifact_path: Path, settings: Settings
 ) -> dict[str, object]:
     """Returns the Rust boot state for *config*'s artifact at *artifact_path*."""
+    metrics_endpoint = engine_metrics_endpoint(settings)
     return {
         "model_id": config.model.model_path,
         "artifact_path": str(artifact_path),
@@ -200,6 +213,11 @@ def _boot_state(
         "weights_path": _snapshot(config.model),
         # The level max serve's logging config set; the engine logs at it.
         "log_level": logging.getLogger().getEffectiveLevel(),
+        "otlp_traces": engine_traces(settings),
+        "otlp_metrics": "off" if metrics_endpoint is None else "http",
+        "otlp_metrics_endpoint": metrics_endpoint or "",
+        "drop_metrics": list(_FRONTEND_METRICS),
+        "metrics_resource": dict(METRICS_RESOURCE_ATTRS),
         # Data and expert parallelism need no flag: the artifact records them.
         "engine_args": kv_tier_args(config)
         + _kv_cache_args(config)
@@ -247,7 +265,7 @@ class MachModelWorker(ModelWorker):
         self._state: dict[str, object] | None = None
 
     @contextlib.asynccontextmanager
-    async def open(self) -> AsyncIterator[MachModelWorker]:
+    async def open(self) -> AsyncGenerator[MachModelWorker]:
         """Downloads the weights the artifact boots with."""
         self._state = await asyncio.to_thread(
             _boot_state, self._config, self._artifact, self._settings
@@ -297,4 +315,15 @@ class MachModelWorker(ModelWorker):
         """
         raise TypeError(
             "MachModelWorker.reset_prefix_cache runs only in the Rust runtime"
+        )
+
+    @worker_method()
+    async def engine_metrics(self) -> str:
+        """Runs only in the Rust runtime, never in Python.
+
+        Returns:
+            The engine's metrics in the Prometheus text format, as of the call.
+        """
+        raise TypeError(
+            "MachModelWorker.engine_metrics runs only in the Rust runtime"
         )

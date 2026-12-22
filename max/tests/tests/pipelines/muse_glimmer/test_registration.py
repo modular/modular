@@ -26,7 +26,7 @@ from max.pipelines.architectures.muse_glimmer.weight_adapters import (
     muse_glimmer_weight_rules,
 )
 from max.pipelines.lib import WeightTransform
-from max.pipelines.lib.role_contracts import DecoderInputs, VisionInputs
+from max.pipelines.lib.role_contracts import RowDecoderInputs, VisionInputs
 
 
 def test_a_text_checkpoint_constructs_no_vision_tower() -> None:
@@ -38,28 +38,28 @@ def test_a_text_checkpoint_constructs_no_vision_tower() -> None:
 
 
 def test_decoder_uses_semantic_fields_in_the_existing_tower_order() -> None:
-    tokens, offsets, count, embeddings, indices, cache = (
-        NonCallableMock() for _ in range(6)
+    tokens, offsets, count, rows, embeddings, indices, cache = (
+        NonCallableMock() for _ in range(7)
     )
-    logits = NonCallableMock()
-    model = MagicMock(return_value=(logits,))
+    tail = NonCallableMock()
+    model = MagicMock(return_value=tail)
     decoder = NonCallableMock(spec=MuseGlimmerDecoder, model=model)
     outputs = MuseGlimmerDecoder.forward(
         decoder,
-        DecoderInputs(
+        RowDecoderInputs(
             tokens=tokens,
             input_row_offsets=offsets,
             return_n_logits=count,
+            logit_rows=rows,
             vision=VisionInputs(embeddings=embeddings, scatter_indices=indices),
             kv=(cache,),
         ),
     )
+    # The tower projects the host's row indices in its old argument slot.
     model.assert_called_once_with(
-        tokens, count, offsets, embeddings, indices, cache
+        tokens, rows, offsets, embeddings, indices, cache
     )
-    assert outputs.next_token_logits is logits
-    assert outputs.logits is None
-    assert outputs.logit_offsets is None
+    assert outputs is tail
 
 
 def test_registered_weights_adapt_both_roles_without_cross_contamination() -> (

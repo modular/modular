@@ -41,7 +41,7 @@ from max.gpu.primitives.grid_controls import (
 from max.gpu.host import DeviceAttribute, DeviceContext, FuncAttribute
 from max.gpu.host.info import is_cpu
 from max.gpu.memory import external_memory
-from std.sys.info import current_accelerator, is_apple_gpu
+from std.sys.info import is_apple_gpu
 from std.random import Random
 from layout import (
     ComptimeInt,
@@ -63,7 +63,7 @@ from nn.sampling import topk_topp_sampling_from_prob
 from nn.sampling.spec_glue import rejection_residual
 from max.runtime.tracing import Trace, TraceLevel, trace_arg
 
-from std.utils.numerics import max_or_inf, min_or_neg_inf
+from std.utils.numerics import get_accum_type, max_or_inf, min_or_neg_inf
 from max.gpu.primitives.grid_controls import PDLLevel
 
 from .normalization import (
@@ -845,23 +845,26 @@ def _top_k_sampling[
         if k_val > avail_k:
             k_val = avail_k
 
-        # Calculate softmax normalization
-        var max_val = reshaped_out_vals[batch, 0][0]
-        var sum_exp = Scalar[dtype](0)
-        var exp_vals = alloc(AllocLayout[Scalar[dtype]](length=k_val))
+        # Calculate softmax normalization, at float32 or wider so a narrow
+        # logit dtype doesn't round the probabilities.
+        comptime accum_type = get_accum_type[dtype]()
+        comptime assert accum_type.is_floating_point()
+        var max_val = reshaped_out_vals[batch, 0][0].cast[accum_type]()
+        var sum_exp = Scalar[accum_type](0)
+        var exp_vals = alloc(AllocLayout[Scalar[accum_type]](length=k_val))
         var exp_vals_ptr = exp_vals.unsafe_ptr()
-        var temp_val = temperature_val.cast[dtype]()
+        var temp_val = temperature_val.cast[accum_type]()
         for i in range(k_val):
-            var val = reshaped_out_vals[batch, i][0]
+            var val = reshaped_out_vals[batch, i][0].cast[accum_type]()
             var exp_val = exp((val - max_val) / max(temp_val, 1e-6))
             exp_vals_ptr[i] = exp_val
             sum_exp += exp_val
 
         # Handle top_p parameter - extract scalar value from buffer
-        var top_p_val = Scalar[dtype](1.0)
+        var top_p_val = Scalar[accum_type](1.0)
         if case .some(top_p) = top_p:
-            top_p_val = top_p[batch][0].cast[dtype]()
-        var _top_p = _adjust_top_p[dtype](
+            top_p_val = top_p[batch][0].cast[accum_type]()
+        var _top_p = _adjust_top_p[accum_type](
             top_p_val, exp_vals_ptr, k_val, sum_exp
         )
 
@@ -875,7 +878,7 @@ def _top_k_sampling[
         var rng = rng_state.step_uniform()
 
         # Sample using the normalized probabilities
-        var r = sum_exp * _top_p * rng[0].cast[dtype]()
+        var r = sum_exp * _top_p * rng[0].cast[accum_type]()
         for i in range(k_val):
             r -= exp_vals_ptr[i]
             if r <= 0 or i == k_val - 1:
@@ -3223,10 +3226,8 @@ def _gumbel_argmax_fused_kernel[
         not from_probs and dtype == DType.float32
     ), "subtract requires float32 rows and replaces the from_probs transform"
     comptime assert not multi_block or (
-        current_accelerator().is_amd_gpu()
-        and (from_probs or subtract)
-        and dtype == DType.float32
-    ), "multi-block Gumbel requires AMD FP32 from-probs"
+        (from_probs or subtract) and dtype == DType.float32
+    ), "multi-block Gumbel requires FP32 from-probs"
 
     comptime EPS = Float32(1e-20)
     comptime LOG2 = Float32(0.6931471806)
@@ -3573,14 +3574,15 @@ def gumbel_sampling_fused_gpu[
                 )
 
         comptime split_capable = (
-            ctx.target.is_amd_gpu()
-            and (from_probs or subtract)
-            and dtype == DType.float32
+            (from_probs or subtract) and dtype == DType.float32
         )
+        # On B200 the split's extra launch and serial merge only pay off from
+        # about this width; narrower rows are faster in one block.
+        comptime min_split_vocab = 32768 if ctx.target.is_amd_gpu() else 131072
         comptime if split_capable:
             var vocab = Int(input.dim(1))
             var blocks_per_row = hw_info.sm_count // batch_size
-            if vocab >= 32768 and blocks_per_row > 1:
+            if vocab >= min_split_vocab and blocks_per_row > 1:
                 var partials_buf = ctx.enqueue_create_buffer[.uint8](
                     batch_size * blocks_per_row * _GUMBEL_PARTIAL_BYTES
                 )

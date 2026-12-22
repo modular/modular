@@ -77,7 +77,7 @@ fn tokens_batch(extra: serde_json::Value) -> serde_json::Value {
     let mut children = vec![
         serde_json::json!({"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"}),
         serde_json::json!({"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"}),
-        serde_json::json!({"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}),
+        serde_json::json!({"name": "logit_rows", "dtype": "int32", "shape": ["logit_rows"], "device": "gpu:0"}),
     ];
     if !extra.is_null() {
         children.push(extra);
@@ -99,7 +99,12 @@ fn a_per_step_dim_needs_a_maximum() {
     );
     let slots = plan(
         &node,
-        &[("total_seq_len".into(), 8), ("rows".into(), 3)].into(),
+        &[
+            ("total_seq_len".into(), 8),
+            ("rows".into(), 3),
+            ("logit_rows".into(), 3),
+        ]
+        .into(),
     )
     .expect("plan");
     assert_eq!(slots[0].max_shape, Some(vec![8]));
@@ -119,12 +124,38 @@ fn a_group_missing_a_required_field_is_refused() {
 }
 
 #[test]
+fn a_batch_group_takes_the_rows_the_count_or_neither() {
+    let group = |field: Option<serde_json::Value>| {
+        let mut children = vec![
+            serde_json::json!({"name": "tokens", "dtype": "int64", "shape": [8], "device": "gpu:0"}),
+            serde_json::json!({"name": "row_offsets", "dtype": "uint32", "shape": [3], "device": "gpu:0"}),
+        ];
+        if let Some(field) = field {
+            children.push(field);
+        }
+        tree(serde_json::json!([
+            {"name": "batch", "kind": "ragged_batch", "children": children}
+        ]))
+    };
+    let count = || serde_json::json!({"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"});
+    let rows = || serde_json::json!({"name": "logit_rows", "dtype": "int32", "shape": [3], "device": "gpu:0"});
+    let no_dims = std::collections::BTreeMap::new();
+    // A graph that derives its last rows from the offsets names neither.
+    assert!(plan(&group(None), &no_dims).is_ok());
+    assert!(plan(&group(Some(count())), &no_dims).is_ok());
+    assert!(plan(&group(Some(rows())), &no_dims).is_ok());
+}
+
+#[test]
 fn a_field_on_the_wrong_side_of_the_bus_is_refused() {
     let node = tree(serde_json::json!([tokens_batch(serde_json::json!(
         {"name": "host_row_offsets", "dtype": "uint32", "shape": [3], "device": "gpu:0"}
     ))]));
     assert_eq!(
-        refusal(&node, &[("total_seq_len", 8), ("rows", 3)]),
+        refusal(
+            &node,
+            &[("total_seq_len", 8), ("rows", 3), ("logit_rows", 3)],
+        ),
         "batch.host_row_offsets: host_row_offsets must not live on gpu:0"
     );
 }
@@ -358,14 +389,13 @@ fn logits(name: &str) -> serde_json::Value {
 
 #[test]
 fn decoder_outputs_are_read_by_path() {
+    let tap = "tap:layers=31:final_norm=1:rows=all:per_device=1";
     let node = tree(serde_json::json!([
         {"name": "logits", "kind": "logits", "children": [
-            logits("next_token_logits"),
             logits("logits"),
-            {"name": "logit_offsets", "dtype": "int64", "shape": ["offsets"], "device": "gpu:0"}
         ]},
         {"name": "hidden_states", "kind": "hidden_states", "children": [
-            {"name": "all_normalized", "children": [
+            {"name": tap, "children": [
                 {"dtype": "bfloat16", "shape": ["tokens", 64], "device": "gpu:0"},
                 {"dtype": "bfloat16", "shape": ["tokens", 64], "device": "gpu:1"}
             ]}
@@ -376,16 +406,14 @@ fn decoder_outputs_are_read_by_path() {
     assert_eq!(
         paths,
         [
-            ("logits.next_token_logits", Field::NextTokenLogits),
             ("logits.logits", Field::Logits),
-            ("logits.logit_offsets", Field::LogitOffsets),
             (
-                "hidden_states.all_normalized.0",
-                Field::AllNormalizedHiddenStates
+                "hidden_states.tap:layers=31:final_norm=1:rows=all:per_device=1.0",
+                Field::HiddenStateTap
             ),
             (
-                "hidden_states.all_normalized.1",
-                Field::AllNormalizedHiddenStates
+                "hidden_states.tap:layers=31:final_norm=1:rows=all:per_device=1.1",
+                Field::HiddenStateTap
             ),
         ]
     );
@@ -394,18 +422,104 @@ fn decoder_outputs_are_read_by_path() {
             .iter()
             .all(|s| s.binding == Binding::Read && s.max_shape.is_none())
     );
-    assert_eq!(slots[4].index, [1]);
-    assert_eq!(slots[4].device, Device::Gpu(1));
+    assert_eq!(slots[2].index, [1]);
+    assert_eq!(slots[2].device, Device::Gpu(1));
+}
+
+/// A decoder whose device cannot cut its logits to the step's rows returns
+/// them on the host, and the engine reads them there.
+#[test]
+fn decoder_logits_may_live_on_the_host() {
+    let node = tree(serde_json::json!([
+        {"name": "logits", "kind": "logits", "children": [
+            {"name": "logits", "dtype": "float32", "shape": ["rows", 8], "device": "cpu:0"}
+        ]}
+    ]));
+    let slots = engine_batch::plan_outputs(&node).expect("plan outputs");
+    let logits = slot(&slots, "logits.logits");
+    assert_eq!(
+        (logits.field, logits.device, logits.binding),
+        (Field::Logits, Device::Cpu, Binding::Read)
+    );
+}
+
+/// The plan refuses a hidden-states leaf MAX's export does not write: the
+/// tap row's bare name, and a tap with no layer, a repeated key or its keys
+/// out of order.
+#[test]
+fn a_hidden_states_leaf_that_is_no_declaration_is_refused() {
+    for name in [
+        "tap",
+        "tap:layers=:final_norm=0:rows=last:per_device=0",
+        "tap:layers=1:final_norm=0:rows=last:per_device=0:per_device=1",
+        "tap:final_norm=0:layers=1:rows=last:per_device=0",
+    ] {
+        let node = tree(serde_json::json!([
+            {"name": "hidden_states", "kind": "hidden_states", "children": [
+                {"name": name, "children": [
+                    {"dtype": "bfloat16", "shape": ["tokens", 64], "device": "gpu:0"}
+                ]}
+            ]}
+        ]));
+        let err = engine_batch::plan_outputs(&node).expect_err("no declaration");
+        assert_eq!(err.path, format!("hidden_states.{name}.0"));
+        assert_eq!(
+            err.reason,
+            format!("the engine cannot feed \"{name}\" of a hidden_states group")
+        );
+    }
+}
+
+/// A graph-API export names its logits leaves `next_token_logits`, `logits`
+/// and `logit_offsets`, and its hidden states by mode, and the engine reads
+/// each.
+#[test]
+fn a_graph_api_export_plans_its_logits_and_hidden_states() {
+    let modes = [
+        ("last", Field::LastHiddenState),
+        ("last_per_device", Field::LastHiddenStatePerDevice),
+        ("all", Field::AllHiddenStates),
+        ("all_normalized", Field::AllNormalizedHiddenStates),
+        ("selected_layers", Field::SelectedLayerHiddenStates),
+    ];
+    for (mode, field) in modes {
+        let node = tree(serde_json::json!([
+            {"name": "logits", "kind": "logits", "children": [
+                logits("next_token_logits"),
+                logits("logits"),
+                {"name": "logit_offsets", "dtype": "uint32", "shape": ["offsets"], "device": "gpu:0"}
+            ]},
+            {"name": "hidden_states", "kind": "hidden_states", "children": [
+                {"name": mode, "children": [
+                    {"dtype": "bfloat16", "shape": ["tokens", 64], "device": "gpu:0"}
+                ]}
+            ]}
+        ]));
+        let slots = engine_batch::plan_outputs(&node).expect("plan outputs");
+        let paths: Vec<_> = slots.iter().map(|s| (s.path.clone(), s.field)).collect();
+        assert_eq!(
+            paths,
+            [
+                (
+                    "logits.next_token_logits".to_string(),
+                    Field::NextTokenLogits
+                ),
+                ("logits.logits".to_string(), Field::Logits),
+                ("logits.logit_offsets".to_string(), Field::LogitOffsets),
+                (format!("hidden_states.{mode}.0"), field),
+            ]
+        );
+    }
 }
 
 #[test]
 fn inputs_and_outputs_keep_to_their_own_kinds() {
     let outputs = tree(serde_json::json!([
-        {"name": "logits", "kind": "logits", "children": [logits("next_token_logits")]}
+        {"name": "logits", "kind": "logits", "children": [logits("logits")]}
     ]));
     assert_eq!(
         refusal(&outputs, &[("rows", 4)]),
-        "logits.next_token_logits: a logits group is an output group"
+        "logits.logits: a logits group is an output group"
     );
     let inputs = tree(serde_json::json!([tokens_batch(serde_json::Value::Null)]));
     assert_eq!(
@@ -449,9 +563,9 @@ fn decoder_inputs(order: &[&str]) -> Node {
                     "gpu:0",
                 ));
             }
-            "return_n_logits" => {
+            "logit_rows" => {
                 children.push(serde_json::json!({"kind": "leaf"}));
-                layouts.push(layout("int64", serde_json::json!([1]), "cpu:0"));
+                layouts.push(layout("int32", serde_json::json!(["logit_rows"]), "gpu:0"));
             }
             "kv" => {
                 children.push(serde_json::json!({"kind": "tuple", "children": [paged_kv]}));
@@ -501,7 +615,7 @@ fn fields_in_slot_order(node: &Node) -> Vec<(String, Field)> {
 
 #[test]
 fn a_decoder_inputs_tree_plans_its_fields_in_declared_order() {
-    let canonical = decoder_inputs(&["tokens", "input_row_offsets", "return_n_logits", "kv"]);
+    let canonical = decoder_inputs(&["tokens", "input_row_offsets", "logit_rows", "kv"]);
     let slots = plan(&canonical, &dims(&canonical)).expect("plan");
     let head: Vec<_> = slots[..3]
         .iter()
@@ -523,10 +637,10 @@ fn a_decoder_inputs_tree_plans_its_fields_in_declared_order() {
                 Binding::DeviceView
             ),
             (
-                "return_n_logits",
+                "logit_rows",
                 Kind::RaggedBatch,
-                Field::ReturnNLogits,
-                Binding::HostScalar
+                Field::LogitRows,
+                Binding::DeviceView
             ),
         ]
     );
@@ -545,20 +659,17 @@ fn a_reordered_decoder_inputs_tree_moves_only_its_slots() {
     let canonical = fields_in_slot_order(&decoder_inputs(&[
         "tokens",
         "input_row_offsets",
-        "return_n_logits",
+        "logit_rows",
         "kv",
     ]));
     let reordered = fields_in_slot_order(&decoder_inputs(&[
         "kv",
-        "return_n_logits",
+        "logit_rows",
         "tokens",
         "input_row_offsets",
     ]));
     assert_eq!(reordered[0].0, "kv.0.kv_blocks");
-    assert_eq!(
-        reordered[6],
-        ("return_n_logits".into(), Field::ReturnNLogits)
-    );
+    assert_eq!(reordered[6], ("logit_rows".into(), Field::LogitRows));
     assert_eq!(reordered[7], ("tokens".into(), Field::Tokens));
     assert_eq!(
         reordered[8],
@@ -573,7 +684,7 @@ fn a_reordered_decoder_inputs_tree_moves_only_its_slots() {
 
 #[test]
 fn a_decoder_inputs_tree_still_needs_every_batch_field() {
-    let node = decoder_inputs(&["tokens", "return_n_logits", "kv"]);
+    let node = decoder_inputs(&["tokens", "logit_rows", "kv"]);
     assert_eq!(
         refusal(
             &node,
@@ -581,7 +692,8 @@ fn a_decoder_inputs_tree_still_needs_every_batch_field() {
                 ("total_seq_len", 8),
                 ("total_num_pages", 4),
                 ("batch", 2),
-                ("max_num_pages", 2)
+                ("max_num_pages", 2),
+                ("logit_rows", 2),
             ]
         ),
         "<root>: a ragged_batch group needs row_offsets"
@@ -1045,7 +1157,7 @@ fn tokens_and_row_offsets_may_live_on_the_host() {
         {"name": "batch", "kind": "ragged_batch", "children": [
             {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "cpu:0"},
             {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "cpu:0"},
-            {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+            {"name": "logit_rows", "dtype": "int32", "shape": ["logit_rows"], "device": "cpu:0"}
         ]}
     ]));
     let slots = plan(&node, &dims(&node)).expect("plan");
@@ -1135,7 +1247,7 @@ fn spec_token_domain_inputs_and_outputs_may_live_on_the_host() {
         {"name": "batch", "kind": "ragged_batch", "children": [
             {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
             {"name": "row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
-            {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+            {"name": "logit_rows", "dtype": "int32", "shape": ["logit_rows"], "device": "cpu:0"}
         ]},
         {"name": "spec", "kind": "spec_decode", "children": [
             {"name": "draft_tokens", "dtype": "int64", "shape": ["rows", "k"], "device": "cpu:0"},

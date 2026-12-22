@@ -14,16 +14,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Protocol, runtime_checkable
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from max import functional as F
 from max.dtype import DType
 from max.graph import BufferValue, TensorValue, ops
-from max.nn import Module as ModuleV3
 from max.nn._graph_ops.sampling import mask_padded_tail
 from max.nn.kv_cache import KVCacheInputsPerDevice, PagedCacheValues
 from max.nn.legacy.embedding import Embedding, VocabParallelEmbedding
+from max.nn.legacy.layer import Module
 from max.nn.legacy.linear import ColumnParallelLinear, Linear
 from max.tensor import Tensor
 
@@ -31,18 +32,26 @@ from ._tensor_compat import as_graph_values
 from .block_driver import (
     Accepted,
     BlockBatch,
+    BlockProposer,
     DraftSampler,
     block_kv_with_dispatch,
     local_row_offsets,
 )
-from .driver import TensorAdapter
+from .config import SpeculativeConfig
+from .driver import SequentialBatch, TensorAdapter
+from .spec_target import Verified
 from .unified_graph_ops import broadcast_per_device
+
+if TYPE_CHECKING:
+    from .spec_adapters import VerifyFn
 
 __all__ = [
     "DFlashDraft",
     "DFlashModuleV3Draft",
     "DFlashModuleV3Proposer",
+    "DFlashModuleV3Target",
     "DFlashProposer",
+    "dflash_block_proposer",
 ]
 
 
@@ -286,7 +295,11 @@ class DFlashProposer:
     def _logits(
         self, batch: BlockBatch, drafted: list[TensorValue]
     ) -> TensorValue:
-        """Returns the target head's float32 logits at each drafted slot."""
+        """Returns the target head's logits at each drafted slot.
+
+        The logits stay in the head's dtype unless a logits scale or a
+        softcap applies, which run in float32.
+        """
         lm_head = self.draft.lm_head
         if isinstance(lm_head, ColumnParallelLinear):
             logits = lm_head(drafted, batch.signal_buffers)[0]
@@ -294,10 +307,11 @@ class DFlashProposer:
             assert isinstance(lm_head, Linear)
             (only,) = drafted
             logits = lm_head(only)
-        logits = ops.cast(logits, DType.float32)
+        cap = self.final_logit_softcapping
+        if self.logits_scaling != 1.0 or cap is not None:
+            logits = ops.cast(logits, DType.float32)
         if self.logits_scaling != 1.0:
             logits = logits / self.logits_scaling
-        cap = self.final_logit_softcapping
         if cap is not None:
             logits = ops.tanh(logits / cap) * cap
         vocab = logits.shape[-1]
@@ -317,16 +331,6 @@ class DFlashModuleV3Draft(Protocol):
 
     supports_zero_draft_rows: bool
     ctx_at_draft_cache_length: bool
-
-    @property
-    def embed_tokens(self) -> ModuleV3[[Tensor], Tensor]:
-        """The target's embedding."""
-        ...
-
-    @property
-    def lm_head(self) -> ModuleV3[[Tensor], Tensor]:
-        """The target's head."""
-        ...
 
     def materialize(
         self,
@@ -359,12 +363,45 @@ def _sample_all(logits: TensorValue, *, sampler: DraftSampler) -> TensorValue:
     return sampler.sample_all(logits)
 
 
-class DFlashModuleV3Proposer(TensorAdapter):
-    """Drafts a block through the target's embedding and head, on ModuleV3.
+@dataclass(frozen=True)
+class DFlashModuleV3Target:
+    """The target calls a single-device DFlash step needs.
 
-    :class:`DFlashProposer`'s block, scales and head, for a ModuleV3 draft
-    and target on one device.
+    The head takes already normalized draft rows and returns logits with the
+    target's scaling and softcapping applied.
     """
+
+    verify: VerifyFn
+    embed: Callable[[Tensor], Tensor]
+    head: Callable[[Tensor], Tensor]
+
+    def __call__(self, batch: SequentialBatch | BlockBatch) -> Verified[Any]:
+        """Verifies the merged batch and returns the draft's layer taps."""
+        return self.verify(batch)
+
+
+def dflash_block_proposer(
+    verify: VerifyFn,
+    draft: Module,
+    draft_config: Any,
+    speculative: SpeculativeConfig,
+) -> BlockProposer[Any, Any, Any, Any, Any] | None:
+    """Builds the proposer for a target that supplies its vocabulary calls."""
+    if speculative.speculative_method != "dflash":
+        return None
+    assert isinstance(verify, DFlashModuleV3Target)
+    assert isinstance(draft, DFlashModuleV3Draft)
+    return DFlashModuleV3Proposer(
+        draft,
+        target=verify,
+        num_drafts=speculative.draft_width,
+        mask_token_id=draft_config.mask_token_id,
+        hidden_size=draft_config.hidden_size,
+    )
+
+
+class DFlashModuleV3Proposer(TensorAdapter):
+    """Drafts a block through the target's embedding and head on one device."""
 
     samples_from_anchor = False
 
@@ -372,24 +409,17 @@ class DFlashModuleV3Proposer(TensorAdapter):
         self,
         draft: DFlashModuleV3Draft,
         *,
-        block_size: int,
+        target: DFlashModuleV3Target,
         num_drafts: int,
         mask_token_id: int,
         hidden_size: int,
-        embedding_multiplier: float = 1.0,
-        logits_scaling: float = 1.0,
-        final_logit_softcapping: float | None = None,
-        sampleable_vocab_size: int | None = None,
     ) -> None:
         self.draft = draft
-        self.block_size = block_size
+        self.target = target
+        self.block_size = num_drafts + 1
         self.num_drafts = num_drafts
         self.mask_token_id = mask_token_id
         self.hidden_size = hidden_size
-        self.embedding_multiplier = embedding_multiplier
-        self.logits_scaling = logits_scaling
-        self.final_logit_softcapping = final_logit_softcapping
-        self.sampleable_vocab_size = sampleable_vocab_size
         self.supports_zero_draft_rows = draft.supports_zero_draft_rows
         self.ctx_at_draft_cache_length = draft.ctx_at_draft_cache_length
 
@@ -418,11 +448,9 @@ class DFlashModuleV3Proposer(TensorAdapter):
         mask_id = F.constant(
             self.mask_token_id, DType.int64, device=block_ids.device
         ).reshape([1])
-        embeds = self.draft.embed_tokens(
+        embeds = self.target.embed(
             F.concat([mask_id, block_ids.reshape([-1, k])[:, 0]])
         )
-        if self.embedding_multiplier != 1.0:
-            embeds = embeds * float(self.embedding_multiplier)
         (mask,) = self.draft.mask_embeddings(
             [F.slice_tensor(embeds, [(slice(0, 1), 1)])]
         )
@@ -467,17 +495,8 @@ class DFlashModuleV3Proposer(TensorAdapter):
         blocks = F.rebind(hs, [rows * k, hidden]).reshape([rows, k, hidden])
         # A quantized head takes rank-2 rows.
         drafted = blocks[:, 1 : 1 + n, :].reshape([-1, hidden])
-        logits = self.draft.lm_head(drafted).cast(DType.float32)
-        if self.logits_scaling != 1.0:
-            logits = logits / self.logits_scaling
-        cap = self.final_logit_softcapping
-        if cap is not None:
-            logits = F.tanh(logits / cap) * cap
+        logits = self.target.head(drafted)
         vocab = int(logits.shape[-1])
-        if self.sampleable_vocab_size is not None:
-            logits = F.functional(mask_padded_tail)(
-                logits, vocab, self.sampleable_vocab_size
-            )
         # The head's logits carry the batch's row count, which the selector
         # reads these beside.
         logits = F.rebind(

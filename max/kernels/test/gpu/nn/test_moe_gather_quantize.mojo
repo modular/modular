@@ -560,12 +560,12 @@ def run_teeth[broken: Int](ctx: DeviceContext) raises:
 def _moe_sort_broken_rank_kernel[
     BUG: Int
 ](
-    order: MutPointer[UInt32, MutUntrackedOrigin],
-    start: MutPointer[UInt32, MutUntrackedOrigin],
-    restore: MutPointer[UInt32, MutUntrackedOrigin],
-    ids: MutPointer[Int32, MutUntrackedOrigin],
-    stats: MutPointer[UInt32, MutUntrackedOrigin],
-    topk_ids: ImmPointer[Int32, ImmUntrackedOrigin],
+    order: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    start: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    restore: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    ids: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    stats: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    topk_ids: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
     num_slots: Int32,
 ):
     """The frozen negative control for the index checks: the production
@@ -2574,10 +2574,10 @@ def run_source_major_case[
 def _moe_source_broken_kernel[
     BUG: Int
 ](
-    output: MutPointer[Scalar[.float8_e4m3fn], MutUntrackedOrigin],
-    scales: MutPointer[Scalar[.float8_e8m0fnu], MutUntrackedOrigin],
-    input: ImmPointer[Scalar[.bfloat16], ImmUntrackedOrigin],
-    restore: ImmPointer[UInt32, ImmUntrackedOrigin],
+    output: MutPointer[Scalar[.float8_e4m3fn], MutUnsafeUntrackedOrigin],
+    scales: MutPointer[Scalar[.float8_e8m0fnu], MutUnsafeUntrackedOrigin],
+    input: ImmPointer[Scalar[.bfloat16], ImmUnsafeUntrackedOrigin],
+    restore: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     topk: Int32,
     num_slots: Int32,
 ):

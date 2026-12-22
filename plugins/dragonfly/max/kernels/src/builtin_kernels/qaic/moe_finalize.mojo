@@ -39,8 +39,8 @@ struct GatheredExpertRows(ExpertRows, TrivialRegisterPassable):
     """Expert outputs in expert-sorted order, `[num_rows, hidden]`, with the
     row of each (token, k) slot in `restore_order`."""
 
-    var base: ImmPointer[UInt8, ImmUntrackedOrigin]
-    var restore_order: ImmPointer[UInt32, ImmUntrackedOrigin]
+    var base: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin]
+    var restore_order: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin]
     var top_k: Int
     var row_bytes: Int
     var num_rows: Int
@@ -91,10 +91,12 @@ def finalize_kernel[
     acc_dtype: DType,
     num_cores: Int,
 ](
-    down_ddr: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    restore_order_ddr: ImmPointer[UInt32, ImmUntrackedOrigin],
-    router_weight_ddr: ImmPointer[Scalar[weight_dtype], ImmUntrackedOrigin],
-    output_ddr: MutPointer[Scalar[out_dtype], MutUntrackedOrigin],
+    down_ddr: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    restore_order_ddr: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    router_weight_ddr: ImmPointer[
+        Scalar[weight_dtype], ImmUnsafeUntrackedOrigin
+    ],
+    output_ddr: MutPointer[Scalar[out_dtype], MutUnsafeUntrackedOrigin],
     num_tokens: Int,
     top_k: Int,
     hidden: Int,

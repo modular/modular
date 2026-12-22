@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import os
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, fields
 from typing import NamedTuple, TypeVar
@@ -72,7 +72,7 @@ _TRACE_BATCH = os.getenv("MAX_SERVE_TRACE_BATCH", "0") == "1"
 @contextmanager
 def _trace_batch(
     role: str, inputs: TextGenerationInputs[TextContext]
-) -> Iterator[None]:
+) -> Generator[None]:
     """Brackets one model-execute call so a stall inside it is visible."""
     if not _TRACE_BATCH:
         yield

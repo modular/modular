@@ -144,7 +144,9 @@ def tma_umma_kernel_ss[
     ]()
 
     var a_smem = rebind[
-        MutPointer[Scalar[a_type], address_space=.shared, MutUntrackedOrigin]
+        MutPointer[
+            Scalar[a_type], address_space=.shared, MutUnsafeUntrackedOrigin
+        ]
     ](
         external_memory[
             Scalar[a_type],
@@ -403,7 +405,9 @@ def tma_umma_kernel_ts[
     ]()
 
     var b_smem = rebind[
-        MutPointer[Scalar[b_type], address_space=.shared, MutUntrackedOrigin]
+        MutPointer[
+            Scalar[b_type], address_space=.shared, MutUnsafeUntrackedOrigin
+        ]
     ](
         external_memory[
             Scalar[b_type],

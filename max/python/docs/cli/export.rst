@@ -1,8 +1,8 @@
 :title: max export
 
 Compiles a model's pipeline and writes the compiled graphs to a pipeline
-artifact directory. ``max export`` takes the same model and pipeline options as
-`max serve </cli/serve>`_ and builds the pipeline the same way.
+artifact directory. The command publishes the model and pipeline options that
+shape the exported graphs.
 
 For example, export the pipeline for a Qwen3.8 model:
 

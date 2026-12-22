@@ -109,8 +109,8 @@ struct FFNScheduler[
     comptime MAX_GROUPS: Int = DRAGONFLY_NUM_CORES
 
     var mc: Int
-    var expert_start_indices: Pointer[UInt32, MutUntrackedOrigin]
-    var expert_ids: Pointer[Int32, MutUntrackedOrigin]
+    var expert_start_indices: Pointer[UInt32, MutUnsafeUntrackedOrigin]
+    var expert_ids: Pointer[Int32, MutUnsafeUntrackedOrigin]
     var num_active_experts: Int
     var current_group_idx: Int32
     var current_local: Int32
@@ -126,10 +126,10 @@ struct FFNScheduler[
         comptime assert Self.arm == ARM_HMX, "FFNScheduler: unknown arm"
         debug_assert(mc > 0, "FFNScheduler: mc must be positive")
         self.mc = mc
-        self.expert_start_indices = Pointer[UInt32, MutUntrackedOrigin](
+        self.expert_start_indices = Pointer[UInt32, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(expert_start_indices)
         )
-        self.expert_ids = Pointer[Int32, MutUntrackedOrigin](
+        self.expert_ids = Pointer[Int32, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(expert_ids)
         )
         self.num_active_experts = num_active_experts

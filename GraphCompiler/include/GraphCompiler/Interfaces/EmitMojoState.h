@@ -46,16 +46,13 @@ struct KernelDeclAdaptor;
 class PrimitiveDeclOp;
 class ShapeFunctionDeclOp;
 
-/// A fused load/store receiver's `ManagedTensorSlice` decomposed into a bare
-/// pointer, runtime shape/strides, and comptime `StaticTensorSpec`, all
-/// device-passable, so fusion lanes capture these instead of the slice and
+/// A fused load/store receiver: its `TileTensor`, which fusion lanes capture,
+/// and its comptime static alignment.
 /// `TensorLoadOp`/`TensorStoreOp::emitMojo` go through
-/// `simd_{load_from,store_into}_tensor_pointer`.
+/// `simd_{load_from,store_into}_tile` on these.
 struct FusedTensorArg {
-  MojoValue ptr;
-  MojoValue shape;
-  MojoValue strides;
-  MojoValue spec;
+  MojoValue tile;
+  MojoValue alignment;
 };
 
 /// State for lowering MOGG operations to Mojo text.
@@ -120,11 +117,8 @@ struct EmitMojoState {
 
   /// Emitted Mojo names per TaskHandle, from CallAsyncOp to AsyncJoinOp.
   struct TaskHandleInfo {
-    MojoValue task;  // The Task variable from create_task()
+    MojoValue task;  // The Fork variable that runs the call
     MojoValue error; // The Optional[Error] variable
-    // The task's coroutine points into this closure, so it must outlive the
-    // task's wait.
-    MojoValue wrapper;
   };
   llvm::DenseMap<Value, TaskHandleInfo> taskHandleInfos;
 
@@ -186,9 +180,13 @@ private:
   llvm::ScopedHashTableScope<Value, MojoValue> outermostValueScope{
       mlirValueToMojoValue};
 
-  /// The decomposed `ManagedTensorSlice` components of a fused load/store
-  /// receiver (see `setFusedTensorArgFor`).
+  /// The tile and alignment of a fused load/store receiver (see
+  /// `setFusedTensorArgFor`).
   mlir::DenseMap<Value, FusedTensorArg> fusedTensorArgs;
+
+  /// The comptime `StaticTensorSpec` of each tensor a `TensorCreateInterface`
+  /// op creates (see `setTensorSpecFor`).
+  mlir::DenseMap<Value, MojoValue> tensorSpecs;
 
   /// Emit comments naming the IR op being processed.
   bool enableOpTraceComments;
@@ -226,6 +224,18 @@ public:
     auto it = fusedTensorArgs.find(val);
     ASSERT_STREAM(it != fusedTensorArgs.end(),
                   << "tensor value has no recorded fused-arg components");
+    return it->second;
+  }
+
+  /// Record the comptime `StaticTensorSpec` of the tensor `val`.
+  void setTensorSpecFor(Value val, MojoValue spec) {
+    tensorSpecs[val] = std::move(spec);
+  }
+
+  const MojoValue &getTensorSpecFor(Value val) const {
+    auto it = tensorSpecs.find(val);
+    ASSERT_STREAM(it != tensorSpecs.end(),
+                  << "tensor value has no recorded spec");
     return it->second;
   }
 
@@ -273,8 +283,8 @@ public:
     } else if (isa<MGP::DeviceContextType, ContextType>(mlirType)) {
       return kStructDeviceContext;
     } else if (isa<PointerType>(mlirType)) {
-      // A raw data pointer at the MOGG-ABI stub boundary.
-      return kComptimeOpaquePointer;
+      // A tensor's bytes at the MOGG-ABI stub boundary.
+      return kComptimeMutByteBuffer;
     } else if (isa<DimType>(mlirType)) {
       // A runtime dynamic dimension is passed as a plain `Int`.
       return kStructInt;
@@ -331,32 +341,8 @@ public:
   }
 
   static MojoValue mlirTensorTypeToMojoType(MO::TensorType tensorType) {
-    MO::IOKindAttr ioKind = tensorType.getIOKindAttr();
-    auto rank = tensorType.getRank();
-    // Always use rank 1 for scalar tensors.
-    if (rank == 0)
-      rank = 1;
-    auto dtype = mlirDTypeToMojoType(tensorType.getDtype()).text;
-
-    // Whether the tensor is a mutable input; the io-kind branches below fold
-    // it into the alias they pick.
-    BoolAttr isMutable = tensorType.getIsMutableAttr();
-    bool mutableInput = ioKind && ioKind.getValue() == MO::IOKind::Input &&
-                        isMutable && isMutable.getValue();
-
-    auto tensorTypeName = [&]() {
-      if (!ioKind)
-        return kStructManagedTensorSlice;
-      if (ioKind.getValue() == MO::IOKind::Input)
-        return mutableInput ? kComptimeMutableInputTensor
-                            : kComptimeInputTensor;
-      if (ioKind.getValue() == MO::IOKind::Output)
-        return kComptimeOutputTensor;
-      ASSERT_STREAM(false, << "Unsupported ioKind " << ioKind);
-      return kStructManagedTensorSlice;
-    }();
-    return llvm::formatv("{}[dtype = {}, rank = {}, ...]", tensorTypeName,
-                         dtype, rank)
+    return llvm::formatv("{0}[{1}, ...]", kStructTileTensor,
+                         mlirDTypeToMojoType(tensorType.getDtype()).text)
         .str();
   }
 
@@ -417,11 +403,6 @@ public:
   ErrorOr<MojoValue>
   inferDefaultKernelParamValue(Operation *callOp, StringRef paramName,
                                DictionaryAttr customParamDict = nullptr);
-
-  /// Debug print the spec of `tensorValue` if enabled.
-  void addDebugPrintTensorSpecs(const MojoValue &tensorValue,
-                                const MojoValue &indicesValue, bool isInput,
-                                unsigned operandIndex);
 
   /// Debug print the parameters of a fused lambda if enabled.
   void addDebugPrintLambdaParam(MOGG::BindLambdaKind lambdaKind,

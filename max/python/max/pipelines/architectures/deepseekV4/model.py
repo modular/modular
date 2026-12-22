@@ -27,7 +27,8 @@ from max.engine import InferenceSession, Model
 from max.graph import BufferType, DeviceRef, TensorType
 from max.graph.weights import Weights, WeightsAdapter
 from max.nn.kv_cache import KVCacheInputs, KVCacheParamInterface
-from max.nn.outputs import ReturnLogits
+from max.nn.legacy.outputs import legacy_modes
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import TextContext
 from max.pipelines.lib import (
     GraphPipelineModelWithKVCache,
@@ -202,9 +203,13 @@ class DeepseekV4Model(GraphPipelineModelWithKVCache[TextContext]):
         *,
         memory_plan: MemoryPlan,
         adapter: WeightsAdapter | None = None,
-        return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN,
+        logit_row_kind: LogitRows = LogitRows.LAST,
+        taps: tuple[TapSpec, ...] = (),
         max_batch_size: int = 1,
     ) -> None:
+        self.return_logits, self.return_hidden_states = legacy_modes(
+            logit_row_kind, taps
+        )
         super().__init__(
             pipeline_config,
             session,
@@ -212,7 +217,8 @@ class DeepseekV4Model(GraphPipelineModelWithKVCache[TextContext]):
             kv_cache_config,
             weights,
             adapter=adapter,
-            return_logits=return_logits,
+            logit_row_kind=logit_row_kind,
+            taps=taps,
             max_batch_size=max_batch_size,
             memory_plan=memory_plan,
         )
@@ -253,8 +259,10 @@ class DeepseekV4Model(GraphPipelineModelWithKVCache[TextContext]):
         if context.kv_params is not None:
             assert isinstance(context.kv_params, KVCacheParamInterface)
             config.kv_params = context.kv_params
-        config.return_logits = context.return_logits
-        config.return_hidden_states = context.return_hidden_states
+        (
+            config.return_logits,
+            config.return_hidden_states,
+        ) = legacy_modes(context.logit_row_kind, context.taps)
         state_dict = parse_state_dict_from_weights(
             context.pipeline_config, context.weights, context.adapter
         )

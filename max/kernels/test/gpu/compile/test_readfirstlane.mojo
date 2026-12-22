@@ -12,13 +12,13 @@
 # ===----------------------------------------------------------------------=== #
 
 from max.gpu import thread_idx, WARP_SIZE
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import MI355X
 from max.gpu.host.compile import _compile_code
 from std.math.uutils import ufloordiv
 from max.gpu.intrinsics import readfirstlane
 from std.testing import assert_true
 
-comptime MI355X_TARGET = get_gpu_target["mi355x"]()
+comptime MI355X_TARGET = MI355X
 
 
 def readfirstlane_kernel[
@@ -32,7 +32,7 @@ def test_readfirstlane_scalar_types() raises:
     scalar type."""
 
     var ir_f32 = _compile_code[
-        readfirstlane_kernel[.float32, MutUntrackedOrigin],
+        readfirstlane_kernel[.float32, MutUnsafeUntrackedOrigin],
         target=MI355X_TARGET,
         emission_kind=.llvm,
     ]().asm
@@ -42,7 +42,7 @@ def test_readfirstlane_scalar_types() raises:
     )
 
     var ir_u32 = _compile_code[
-        readfirstlane_kernel[.uint32, MutUntrackedOrigin],
+        readfirstlane_kernel[.uint32, MutUnsafeUntrackedOrigin],
         target=MI355X_TARGET,
         emission_kind=.llvm,
     ]().asm
@@ -52,7 +52,7 @@ def test_readfirstlane_scalar_types() raises:
     )
 
     var ir_f16 = _compile_code[
-        readfirstlane_kernel[.float16, MutUntrackedOrigin],
+        readfirstlane_kernel[.float16, MutUnsafeUntrackedOrigin],
         target=MI355X_TARGET,
         emission_kind=.llvm,
     ]().asm
@@ -62,7 +62,7 @@ def test_readfirstlane_scalar_types() raises:
     )
 
     var ir_f64 = _compile_code[
-        readfirstlane_kernel[.float64, MutUntrackedOrigin],
+        readfirstlane_kernel[.float64, MutUnsafeUntrackedOrigin],
         target=MI355X_TARGET,
         emission_kind=.llvm,
     ]().asm
@@ -82,7 +82,7 @@ def test_readfirstlane_u64() raises:
         y[0] = readfirstlane(x)
 
     var ir = _compile_code[
-        readfirstlane_u64_kernel[MutUntrackedOrigin],
+        readfirstlane_u64_kernel[MutUnsafeUntrackedOrigin],
         target=MI355X_TARGET,
         emission_kind=.llvm,
     ]().asm
@@ -106,7 +106,7 @@ def test_warp_id_broadcast_single_readfirstlane() raises:
         y[0] = readfirstlane(res)
 
     var asm = _compile_code[
-        warp_id_broadcast_kernel[MutUntrackedOrigin],
+        warp_id_broadcast_kernel[MutUnsafeUntrackedOrigin],
         target=MI355X_TARGET,
         emission_kind=.asm,
     ]().asm

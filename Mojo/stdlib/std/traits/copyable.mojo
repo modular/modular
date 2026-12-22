@@ -112,12 +112,6 @@ Parameters:
 """
 
 
-@doc_hidden
-@deprecated(use=is_trivially_copyable)
-comptime IsTriviallyCopyable[T: AnyType] = is_trivially_copyable[T]
-"""Alias for `is_trivially_copyable`."""
-
-
 @stable(since="1.0")
 trait ImplicitlyCopyable(Copyable):
     """A marker trait to permit compiler to insert implicit calls to the copy

@@ -15,6 +15,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from max import functional as F
 from max.dtype import DType
 from max.nn._graph_ops import sampling
@@ -24,7 +26,9 @@ from max.tensor.sharding import DeviceMapping, Replicated, Sharded
 __all__ = [
     "gather_replica_rows",
     "mask_padded_tail",
+    "masked_logits",
     "replica_logits",
+    "replica_scorer",
     "vocab_parallel_logits",
 ]
 
@@ -117,13 +121,13 @@ def replica_logits(
     rows: Tensor,
     weight: Tensor,
     unpadded_vocab_size: int | None = None,
-    dtype: DType = DType.float32,
+    dtype: DType | None = None,
 ) -> list[Tensor]:
     """Returns each replica's sampling logits of its ``rows``.
 
-    These are :func:`vocab_parallel_logits`'s logits in ``dtype``, the
-    dtype the sampler reads, with the head rows at or past
-    ``unpadded_vocab_size`` masked (:func:`mask_padded_tail`).
+    These are :func:`vocab_parallel_logits`'s logits, in ``dtype`` when
+    given, with the head rows at or past ``unpadded_vocab_size`` masked
+    (:func:`mask_padded_tail`).
 
     Args:
         rows: As :func:`vocab_parallel_logits` takes them, after the final
@@ -131,17 +135,50 @@ def replica_logits(
         weight: As :func:`vocab_parallel_logits` takes it.
         unpadded_vocab_size: The tokenizer's vocabulary, when the head pads
             past it.
-        dtype: The dtype the sampler reads.
+        dtype: The dtype to convert the logits to. ``None`` keeps the
+            projection's dtype.
 
     Returns:
-        One ``[replica rows, vocab]`` tensor per replica, in ``dtype``, on
-        the replica's first device.
+        One ``[replica rows, vocab]`` tensor per replica, on the replica's
+        first device.
     """
     vocab_size = int(weight.shape[0])
     return [
-        mask_padded_tail(logits.cast(dtype), vocab_size, unpadded_vocab_size)
+        masked_logits(logits, vocab_size, unpadded_vocab_size, dtype)
         for logits in vocab_parallel_logits(rows, weight)
     ]
+
+
+def replica_scorer(
+    weight: Tensor,
+    norm: Callable[[Tensor], Tensor] | None = None,
+    unpadded_vocab_size: int | None = None,
+    dtype: DType | None = None,
+) -> Callable[[Tensor], list[Tensor]]:
+    """Returns a function that scores each replica's rows with ``weight``.
+
+    Args:
+        weight: As :func:`vocab_parallel_logits` takes it.
+        norm: The final norm to run on the rows first, or ``None`` when they
+            are already normed.
+        unpadded_vocab_size: The tokenizer's vocabulary, when the head pads
+            past it.
+        dtype: As :func:`replica_logits` takes it.
+
+    Returns:
+        A function from a replica-split rows tensor to each replica's
+        masked logits, as :func:`replica_logits` returns them.
+    """
+
+    def score(rows: Tensor) -> list[Tensor]:
+        return replica_logits(
+            rows if norm is None else norm(rows),
+            weight,
+            unpadded_vocab_size,
+            dtype,
+        )
+
+    return score
 
 
 def mask_padded_tail(
@@ -156,6 +193,23 @@ def mask_padded_tail(
     return F.functional(sampling.mask_padded_tail)(
         logits, vocab_size, unpadded_vocab_size
     )
+
+
+def masked_logits(
+    logits: Tensor,
+    vocab_size: int,
+    unpadded_vocab_size: int | None,
+    dtype: DType | None = None,
+) -> Tensor:
+    """Returns complete ``logits`` with the padding masked.
+
+    The one place a head masks the ids its tokenizer doesn't decode, once
+    the vocabulary shards are gathered. ``dtype`` converts the logits first;
+    ``None`` keeps the projection's dtype, which the samplers read.
+    """
+    if dtype is not None:
+        logits = logits.cast(dtype)
+    return mask_padded_tail(logits, vocab_size, unpadded_vocab_size)
 
 
 def _splits_rows(t: Tensor, mesh_axis: int) -> bool:

@@ -23,7 +23,7 @@ from typing import Any, TypeVar
 
 import numpy as np
 from max import pipelines
-from max.driver import Device
+from max.driver import Buffer, Device, bfloat16_as_uint16_to_float32
 from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import (
@@ -169,7 +169,9 @@ def run_model(
             id: reference for id, reference in zip(ids, reference, strict=True)
         }
         replace_logits = ReplaceLogitsWithReference(
-            pipeline._devices, reference_by_id
+            pipeline._devices,
+            reference_by_id,
+            pipeline._pipeline_model.logits_dtype,
         )
         logits_processors = [stored_logits, replace_logits]
     else:
@@ -222,6 +224,13 @@ def run_model(
     return results
 
 
+def _float32_row(row: Buffer) -> np.ndarray:
+    """Copies a logits row to the host as float32; widening is exact."""
+    if row.dtype == DType.bfloat16:
+        return bfloat16_as_uint16_to_float32(row.view(DType.uint16).to_numpy())
+    return row.to_numpy().astype(np.float32)
+
+
 class StoreLogits:
     def __init__(
         self,
@@ -241,7 +250,7 @@ class StoreLogits:
         # one more forward pass than needed.
         if context.is_done:
             return
-        next_token_logits = logits[-1, :].to_numpy().copy()
+        next_token_logits = _float32_row(logits[-1, :])
         next_token = next_token_logits.argmax(axis=-1)
 
         entry: TokenInfo = {
@@ -267,6 +276,7 @@ class ReplaceLogitsWithReference:
         self,
         devices: Sequence[Device],
         reference_by_id: dict[RequestID, ModelOutput],
+        logits_dtype: DType,
     ) -> None:
         self.reference_by_id = reference_by_id
         self.step_by_id = {id: 0 for id in reference_by_id}
@@ -276,16 +286,14 @@ class ReplaceLogitsWithReference:
             logits: BufferValue, next_token: TensorValue
         ) -> None:
             logits[-1, next_token] = ops.constant(
-                1e5, dtype=DType.float32, device=device_ref
+                1e5, dtype=logits_dtype, device=device_ref
             )
 
         replace_logits_graph = Graph(
             "replace_logits",
             _replace_logits,
             input_types=[
-                BufferType(
-                    DType.float32, ("seq_len", "vocab_size"), device_ref
-                ),
+                BufferType(logits_dtype, ("seq_len", "vocab_size"), device_ref),
                 TensorType(DType.int64, (), DeviceRef.CPU()),
             ],
         )

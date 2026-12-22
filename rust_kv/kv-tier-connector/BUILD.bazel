@@ -13,10 +13,10 @@ rust_library(
     edition = "2024",
     deps = [
         "//rust_kv/kv-core",
+        "//rust_kv/max-driver",
         "//rust_kv/max-profiler",
         "@crates//:itertools",
         "@crates//:libc",
-        "@crates//:libloading",
         "@crates//:parking_lot",
         "@crates//:ring",
         "@crates//:thiserror",

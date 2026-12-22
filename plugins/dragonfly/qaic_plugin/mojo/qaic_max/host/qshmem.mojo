@@ -185,7 +185,7 @@ def qshmem_get_unique_id(ctx: DeviceContext) raises -> QAicQshmemUniqueId:
         _extension(ctx).unique_id(
             hal._context[]._core[]._raw[],
             hal._context[]._core[]._handle,
-            hal_id.data.ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+            hal_id.data.ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         )
         return hal_id^
     var result = QAicQshmemUniqueId(
@@ -233,7 +233,7 @@ def qshmem_comm_init_rank(
         var comm = _extension(ctx).comm_init(
             hal._context[]._core[]._raw[],
             hal._context[]._core[]._handle,
-            unique_id.data.ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
+            unique_id.data.ptr().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             Int(pe),
             Int(n_pes),
         )
@@ -450,7 +450,7 @@ def qshmem_copy(
             )
         var device = DeviceBuffer[DType.uint8](
             ctx,
-            Pointer[UInt8, MutUntrackedOrigin](
+            Pointer[UInt8, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(buffer) + Int(offset)
             ),
             Int(size),

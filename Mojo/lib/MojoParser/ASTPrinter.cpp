@@ -47,6 +47,18 @@ static T getSingleElementStructAttr(TypedAttr param) {
   return {};
 }
 
+/// Return `x` if `op` is `not x`, spelled `xor(x, true)`.
+static TypedAttr getNotOperand(ParamOperatorAttr op) {
+  if (op.getOpcode() != POC::Xor || op.getOperands().size() != 2 ||
+      !isScalarOf<KGENDType::kBool>(op.getType()))
+    return {};
+  if (isTriviallyTrueProposition(op.getOperand(1)))
+    return op.getOperand(0);
+  if (isTriviallyTrueProposition(op.getOperand(0)))
+    return op.getOperand(1);
+  return {};
+}
+
 /// Given a SymbolRefAttr, return the underlying symbol name.
 static StringRef getNameFromSymbolRef(SymbolRefAttr symbol) {
   StringAttr leaf;
@@ -79,6 +91,21 @@ tryGetSymbolNameAndParams(TypedAttr param) {
   if (!symbol.isFullyBound())
     return {symbol.getSymbol(), {}};
   return {symbol.getSymbol(), symbol.getParamValues()};
+}
+
+/// Returns true for Boolean conversions the printer omits.
+static bool isElidedConversion(TypedAttr value) {
+  auto op = dyn_cast<ParamOperatorAttr>(value);
+  if (!op ||
+      (op.getOpcode() != POC::Apply &&
+       op.getOpcode() != POC::ApplyResultSlot) ||
+      op.getOperands().size() != 2)
+    return false;
+  auto [nameAttr, calleeParams] = tryGetSymbolNameAndParams(op.getOperand(0));
+  if (!nameAttr)
+    return false;
+  StringRef name = getNameFromSymbolRef(nameAttr);
+  return name == "__bool__" || name == "__mlir_i1__";
 }
 
 /// If the value is a call to an implicit constructor of the value's type,
@@ -704,6 +731,65 @@ void ASTType::printParam(raw_ostream &os, TypedAttr param,
       return;
   }
 
+  // Use the precedence of the printed expression, from weakest to strongest.
+  enum BoolPrecedence { kTernary, kOr, kAnd, kNot, kAtom };
+  auto getBoolPrecedence = [&](TypedAttr value) -> BoolPrecedence {
+    while (true) {
+      if (auto sugar = dyn_cast<SugarAttr>(value))
+        value = diagShared ? sugar.getSugared() : sugar.getExpanded();
+      else if (auto cast = dyn_cast<CastFromBuiltinAttr>(value))
+        value = cast.getArg();
+      else if (auto cast = dyn_cast<CastToBuiltinAttr>(value))
+        value = cast.getArg();
+      else if (auto extract = dyn_cast<LIT::StructExtractAttr>(value);
+               extract && diagShared && extract.getField() == "_mlir_value")
+        value = extract.getStructValue();
+      else if (isElidedConversion(value))
+        value = dyn_cast<ParamOperatorAttr>(value).getOperand(1);
+      else
+        break;
+    }
+    if (auto chain = dyn_cast<PropositionChainAttr>(value))
+      return chain.getKind() == PropositionChainKind::And ? kAnd : kOr;
+    auto op = dyn_cast<ParamOperatorAttr>(value);
+    if (!op)
+      return kAtom;
+    switch (op.getOpcode()) {
+    case POC::And:
+      return kAnd;
+    case POC::Or:
+      return kOr;
+    case POC::Cond:
+      return kTernary;
+    case POC::Xor:
+      return diagShared && getNotOperand(op) ? kNot : kAtom;
+    case POC::Apply: {
+      auto [nameAttr, calleeParams] =
+          tryGetSymbolNameAndParams(op.getOperand(0));
+      return nameAttr && getNameFromSymbolRef(nameAttr) == "__invert__" ? kNot
+                                                                        : kAtom;
+    }
+    default:
+      return kAtom;
+    }
+  };
+  auto printBoolOperand = [&](TypedAttr value, BoolPrecedence minPrecedence) {
+    bool needParens = getBoolPrecedence(value) < minPrecedence;
+    if (needParens)
+      os << '(';
+    printParam(os, value, ctx);
+    if (needParens)
+      os << ')';
+  };
+  auto printLogical = [&](ArrayRef<TypedAttr> operands, bool isAnd) {
+    llvm::interleave(
+        operands,
+        [&](TypedAttr operand) {
+          printBoolOperand(operand, isAnd ? kAnd : kOr);
+        },
+        [&] { os << (isAnd ? " and " : " or "); });
+  };
+
   auto printOperands =
       [&](ArrayRef<TypedAttr> operands, StringRef separator = ", ",
           StringRef lSeparator = "(", StringRef rSeparator = ")") -> void {
@@ -899,8 +985,7 @@ void ASTType::printParam(raw_ostream &os, TypedAttr param,
 
       ArrayRef<TypedAttr> operandsToPrint = operands.drop_front();
       StringRef name = getNameFromSymbolRef(nameAttr);
-      // Don't print conversions of boolean's to i1.
-      if (name == "__mlir_i1__" && operands.size() == 2)
+      if (isElidedConversion(op))
         return printParam(os, operands.back(), ctx);
 
       // Don't print Bool.__init__ wrapping conformance attrs. The Bool wrapper
@@ -945,6 +1030,8 @@ void ASTType::printParam(raw_ostream &os, TypedAttr param,
       if (auto it = unaryOpNames.find(name); it != unaryOpNames.end()) {
         if (!operandsToPrint.empty()) {
           os << it->second;
+          if (name == "__invert__")
+            return printBoolOperand(operandsToPrint.front(), kNot);
           return printParam(os, operandsToPrint.front(), ctx);
         }
         // A unary op with no operands is malformed AST.
@@ -1051,19 +1138,9 @@ void ASTType::printParam(raw_ostream &os, TypedAttr param,
       // Finally, also print any operands.
       return printApplyOperands(operandsToPrint, fullSig, calleeIsMethod);
     }
-    // TODO(MOTO-1632): Operands are never parenthesized, so a nested operand
-    // of lower precedence reparses as something else: `(a or b) and c` prints
-    // as `a or b and c`, which reads as `a or (b and c)`. Parenthesize an
-    // operand whose opcode binds less tightly than its parent's.
     case POC::And:
-      llvm::interleave(
-          operands, [&](TypedAttr op) { printParam(os, op, ctx); },
-          [&] { os << " and "; });
-      return;
     case POC::Or:
-      llvm::interleave(
-          operands, [&](TypedAttr op) { printParam(os, op, ctx); },
-          [&] { os << " or "; });
+      printLogical(operands, op.getOpcode() == POC::And);
       return;
     case POC::Cond: {
       auto cond = operands[0];
@@ -1103,6 +1180,13 @@ void ASTType::printParam(raw_ostream &os, TypedAttr param,
       // Just omit the types.
       printParam(os, operands.front(), ctx);
       return;
+    case POC::Xor:
+      if (TypedAttr inner = getNotOperand(op); inner && diagShared) {
+        os << "not ";
+        printBoolOperand(inner, kNot);
+        return;
+      }
+      [[fallthrough]];
     default:
       // Otherwise, fall back to printing as a parenthesized form like the KGEN
       // printer does.  We don't fall back to the kgen printer because it will
@@ -1135,6 +1219,12 @@ void ASTType::printParam(raw_ostream &os, TypedAttr param,
     os << "(";
     ASTType(downcast.getType()).print(os, ctx);
     os << ")";
+    return;
+  }
+
+  if (auto chain = dyn_cast<PropositionChainAttr>(param)) {
+    printLogical(chain.getOperands(),
+                 chain.getKind() == PropositionChainKind::And);
     return;
   }
 
@@ -1562,8 +1652,6 @@ static void printFnGeneratorType(FnOrFnLiteralTypeGeneratorType type,
       ctx.closureConvention;
   StringRef resultSeparator = conventionForThisSignature ? " -> " : " thin -> ";
   ctx.closureConvention.reset();
-  if (type.isAsync())
-    os << "__async ";
   os << "def";
   if (auto fnLiteralGen = type.getIfFnLiteralTypeGenerator()) {
     os << " "

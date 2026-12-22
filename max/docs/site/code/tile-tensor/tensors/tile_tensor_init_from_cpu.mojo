@@ -32,7 +32,9 @@ def initialize_tensor_from_cpu_example() raises:
     comptime size: Int = rows * cols
 
     def kernel(
-        tensor: MutTileTensor[dtype, type_of(input_layout), MutUntrackedOrigin],
+        tensor: MutTileTensor[
+            dtype, type_of(input_layout), MutUnsafeUntrackedOrigin
+        ],
     ):
         comptime assert tensor.flat_rank == 2
         if global_idx.y < Int(tensor.dim[0]()) and global_idx.x < Int(

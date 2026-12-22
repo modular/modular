@@ -15,32 +15,59 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 
-from max.dtype import DType
-from max.nn.common_layers.lm_head import mask_padded_tail
+from max.nn.common_layers.lm_head import masked_logits
 from max.pipelines.lib.data_parallel import gather_last_tokens
+from max.pipelines.lib.output_tail import (
+    LogitsHead,
+    gather_vocabulary,
+)
 from max.tensor import Tensor
-from max.tensor.sharding import DeviceMesh
 
-__all__ = ["gather_last_tokens", "project_to_logits"]
+__all__ = ["gather_last_tokens", "glm_logits_head", "project_to_logits"]
+
+
+def glm_logits_head(
+    norm: Callable[[Tensor], Tensor],
+    lm_head: Callable[[Tensor], Tensor],
+    vocab_size: int,
+    unpadded_vocab_size: int | None,
+    *,
+    replica: Callable[[Tensor], list[Tensor]] | None = None,
+) -> LogitsHead:
+    """Returns the head that norms rows and projects them to logits.
+
+    Vocabulary rows at or past ``unpadded_vocab_size`` are masked to negative
+    infinity.
+    """
+
+    def project(rows: Tensor) -> Tensor:
+        return gather_vocabulary(lm_head(rows))
+
+    return LogitsHead(
+        norm=norm,
+        project=project,
+        convert=partial(
+            masked_logits,
+            vocab_size=vocab_size,
+            unpadded_vocab_size=unpadded_vocab_size,
+        ),
+        replica=replica,
+    )
 
 
 def project_to_logits(
     h: Tensor,
     norm: Callable[[Tensor], Tensor],
     lm_head: Callable[[Tensor], Tensor],
-    mesh: DeviceMesh | None,
     vocab_size: int,
     unpadded_vocab_size: int | None,
 ) -> Tensor:
-    """Returns the float32 logits of ``h`` on the first device of ``mesh``.
+    """Returns the logits of ``h`` on the first device.
 
     Vocabulary rows at or past ``unpadded_vocab_size`` are masked to negative
     infinity.
     """
-    logits = lm_head(norm(h))
-    if mesh is not None:
-        logits = logits.to(mesh.devices[0])
-    return mask_padded_tail(
-        logits.cast(DType.float32), vocab_size, unpadded_vocab_size
-    )
+    head = glm_logits_head(norm, lm_head, vocab_size, unpadded_vocab_size)
+    return head.finish(head(h))

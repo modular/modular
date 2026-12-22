@@ -33,6 +33,7 @@ from layout import TileTensor
 
 from qaic_max.host.qaic import QAicJitScalarArg
 
+from qaic_max.dma import DMAPointer, DMAPointerSource
 from qaic_max.qshim import INVALID_UDMA_HANDLE
 from std.sys import size_of
 from std.utils import StaticTuple
@@ -127,7 +128,7 @@ def gemma4_moe_layer_group_kernel[
     act_e: ffn_act_type = ffn_gelu_tanh,
 ](
     attn_out: Pointer[Float16, MutUnsafeAnyOrigin],
-    normed: Pointer[Float16, MutUnsafeAnyOrigin],
+    normed: DMAPointer[Float16, .jit_ptr],
     row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
     qkv: Pointer[Float16, MutUnsafeAnyOrigin],
     xq: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -150,7 +151,7 @@ def gemma4_moe_layer_group_kernel[
     residual: Pointer[Float16, MutUnsafeAnyOrigin],
     normed_next: Pointer[Float16, MutUnsafeAnyOrigin],
     residual_next: Pointer[Float16, MutUnsafeAnyOrigin],
-    gamma_in: Pointer[Float16, MutUnsafeAnyOrigin],
+    gamma_in: DMAPointer[Float16, .jit_ptr],
     freqs_l: Pointer[Float16, MutUnsafeAnyOrigin],
     cache_lengths_l: Pointer[UInt32, MutUnsafeAnyOrigin],
     kv_blocks_l: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -161,8 +162,8 @@ def gemma4_moe_layer_group_kernel[
     kv_blocks_g: Pointer[Float16, MutUnsafeAnyOrigin],
     lookup_table_g: Pointer[UInt32, MutUnsafeAnyOrigin],
     kv_scales_g: Pointer[Float16, MutUnsafeAnyOrigin],
-    qkv_w0: Pointer[UInt8, MutUnsafeAnyOrigin],
-    o_w0: Pointer[UInt8, MutUnsafeAnyOrigin],
+    qkv_w0: DMAPointer[UInt8, .jit_ptr],
+    o_w0: DMAPointer[UInt8, .jit_ptr],
     q_gamma0: Pointer[Float16, MutUnsafeAnyOrigin],
     k_gamma0: Pointer[Float16, MutUnsafeAnyOrigin],
     router_idx0: Pointer[Int32, MutUnsafeAnyOrigin],
@@ -170,19 +171,19 @@ def gemma4_moe_layer_group_kernel[
     gamma_ffn0: Pointer[Float16, MutUnsafeAnyOrigin],
     gamma_exp0: Pointer[Float16, MutUnsafeAnyOrigin],
     router_scale0: Pointer[Float16, MutUnsafeAnyOrigin],
-    router_w0: Pointer[Float16, MutUnsafeAnyOrigin],
+    router_w0: DMAPointer[Float16, .jit_ptr],
     per_expert_scale0: Pointer[Float16, MutUnsafeAnyOrigin],
-    W_sgu0: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_sdn0: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_egu0: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_edn0: Pointer[UInt8, MutUnsafeAnyOrigin],
+    W_sgu0: DMAPointer[UInt8, .jit_ptr],
+    W_sdn0: DMAPointer[UInt8, .jit_ptr],
+    W_egu0: DMAPointer[UInt8, .jit_ptr],
+    W_edn0: DMAPointer[UInt8, .jit_ptr],
     gamma_mlp0: Pointer[Float16, MutUnsafeAnyOrigin],
     gamma_moe0: Pointer[Float16, MutUnsafeAnyOrigin],
     gamma_post_ffn0: Pointer[Float16, MutUnsafeAnyOrigin],
     gamma_next0: Pointer[Float16, MutUnsafeAnyOrigin],
     layer_scalar0: Pointer[Float16, MutUnsafeAnyOrigin],
-    qkv_w1: Pointer[UInt8, MutUnsafeAnyOrigin],
-    o_w1: Pointer[UInt8, MutUnsafeAnyOrigin],
+    qkv_w1: DMAPointer[UInt8, .jit_ptr],
+    o_w1: DMAPointer[UInt8, .jit_ptr],
     q_gamma1: Pointer[Float16, MutUnsafeAnyOrigin],
     k_gamma1: Pointer[Float16, MutUnsafeAnyOrigin],
     router_idx1: Pointer[Int32, MutUnsafeAnyOrigin],
@@ -190,19 +191,19 @@ def gemma4_moe_layer_group_kernel[
     gamma_ffn1: Pointer[Float16, MutUnsafeAnyOrigin],
     gamma_exp1: Pointer[Float16, MutUnsafeAnyOrigin],
     router_scale1: Pointer[Float16, MutUnsafeAnyOrigin],
-    router_w1: Pointer[Float16, MutUnsafeAnyOrigin],
+    router_w1: DMAPointer[Float16, .jit_ptr],
     per_expert_scale1: Pointer[Float16, MutUnsafeAnyOrigin],
-    W_sgu1: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_sdn1: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_egu1: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_edn1: Pointer[UInt8, MutUnsafeAnyOrigin],
+    W_sgu1: DMAPointer[UInt8, .jit_ptr],
+    W_sdn1: DMAPointer[UInt8, .jit_ptr],
+    W_egu1: DMAPointer[UInt8, .jit_ptr],
+    W_edn1: DMAPointer[UInt8, .jit_ptr],
     gamma_mlp1: Pointer[Float16, MutUnsafeAnyOrigin],
     gamma_moe1: Pointer[Float16, MutUnsafeAnyOrigin],
     gamma_post_ffn1: Pointer[Float16, MutUnsafeAnyOrigin],
     gamma_next1: Pointer[Float16, MutUnsafeAnyOrigin],
     layer_scalar1: Pointer[Float16, MutUnsafeAnyOrigin],
-    qkv_w2: Pointer[UInt8, MutUnsafeAnyOrigin],
-    o_w2: Pointer[UInt8, MutUnsafeAnyOrigin],
+    qkv_w2: DMAPointer[UInt8, .jit_ptr],
+    o_w2: DMAPointer[UInt8, .jit_ptr],
     q_gamma2: Pointer[Float16, MutUnsafeAnyOrigin],
     k_gamma2: Pointer[Float16, MutUnsafeAnyOrigin],
     router_idx2: Pointer[Int32, MutUnsafeAnyOrigin],
@@ -210,12 +211,12 @@ def gemma4_moe_layer_group_kernel[
     gamma_ffn2: Pointer[Float16, MutUnsafeAnyOrigin],
     gamma_exp2: Pointer[Float16, MutUnsafeAnyOrigin],
     router_scale2: Pointer[Float16, MutUnsafeAnyOrigin],
-    router_w2: Pointer[Float16, MutUnsafeAnyOrigin],
+    router_w2: DMAPointer[Float16, .jit_ptr],
     per_expert_scale2: Pointer[Float16, MutUnsafeAnyOrigin],
-    W_sgu2: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_sdn2: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_egu2: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_edn2: Pointer[UInt8, MutUnsafeAnyOrigin],
+    W_sgu2: DMAPointer[UInt8, .jit_ptr],
+    W_sdn2: DMAPointer[UInt8, .jit_ptr],
+    W_egu2: DMAPointer[UInt8, .jit_ptr],
+    W_edn2: DMAPointer[UInt8, .jit_ptr],
     gamma_mlp2: Pointer[Float16, MutUnsafeAnyOrigin],
     gamma_moe2: Pointer[Float16, MutUnsafeAnyOrigin],
     gamma_post_ffn2: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -254,11 +255,13 @@ def gemma4_moe_layer_group_kernel[
     """Device entry point: the group's layers in order, each a
     `_layer_body`. Arguments are the layer kernel's, split into the shared
     ones, the sliding (`_l`) and global (`_g`) kinds' ones, and each
-    layer's own (suffix `j`)."""
-    var qkv_w_ = StaticTuple[Pointer[UInt8, MutUnsafeAnyOrigin], _LAYER_GROUP](
+    layer's own (suffix `j`). The buffers only DMA reads or writes are
+    `DMAPointer`s, which the launch maps as HSV39 where the part supports
+    it."""
+    var qkv_w_ = StaticTuple[DMAPointer[UInt8, .jit_ptr], _LAYER_GROUP](
         qkv_w0, qkv_w1, qkv_w2
     )
-    var o_w_ = StaticTuple[Pointer[UInt8, MutUnsafeAnyOrigin], _LAYER_GROUP](
+    var o_w_ = StaticTuple[DMAPointer[UInt8, .jit_ptr], _LAYER_GROUP](
         o_w0, o_w1, o_w2
     )
     var q_gamma_ = StaticTuple[
@@ -282,22 +285,22 @@ def gemma4_moe_layer_group_kernel[
     var router_scale_ = StaticTuple[
         Pointer[Float16, MutUnsafeAnyOrigin], _LAYER_GROUP
     ](router_scale0, router_scale1, router_scale2)
-    var router_w_ = StaticTuple[
-        Pointer[Float16, MutUnsafeAnyOrigin], _LAYER_GROUP
-    ](router_w0, router_w1, router_w2)
+    var router_w_ = StaticTuple[DMAPointer[Float16, .jit_ptr], _LAYER_GROUP](
+        router_w0, router_w1, router_w2
+    )
     var per_expert_scale_ = StaticTuple[
         Pointer[Float16, MutUnsafeAnyOrigin], _LAYER_GROUP
     ](per_expert_scale0, per_expert_scale1, per_expert_scale2)
-    var W_sgu_ = StaticTuple[Pointer[UInt8, MutUnsafeAnyOrigin], _LAYER_GROUP](
+    var W_sgu_ = StaticTuple[DMAPointer[UInt8, .jit_ptr], _LAYER_GROUP](
         W_sgu0, W_sgu1, W_sgu2
     )
-    var W_sdn_ = StaticTuple[Pointer[UInt8, MutUnsafeAnyOrigin], _LAYER_GROUP](
+    var W_sdn_ = StaticTuple[DMAPointer[UInt8, .jit_ptr], _LAYER_GROUP](
         W_sdn0, W_sdn1, W_sdn2
     )
-    var W_egu_ = StaticTuple[Pointer[UInt8, MutUnsafeAnyOrigin], _LAYER_GROUP](
+    var W_egu_ = StaticTuple[DMAPointer[UInt8, .jit_ptr], _LAYER_GROUP](
         W_egu0, W_egu1, W_egu2
     )
-    var W_edn_ = StaticTuple[Pointer[UInt8, MutUnsafeAnyOrigin], _LAYER_GROUP](
+    var W_edn_ = StaticTuple[DMAPointer[UInt8, .jit_ptr], _LAYER_GROUP](
         W_edn0, W_edn1, W_edn2
     )
     var gamma_mlp_ = StaticTuple[
@@ -331,6 +334,18 @@ def gemma4_moe_layer_group_kernel[
         comptime glob = ((kinds >> j) & 1) == 1
         comptime has_next = j < _LAYER_GROUP - 1
         comptime next_glob = ((kinds >> (j + 1)) & 1) == 1
+        # Layer 0 reads the group's input; the others read what the previous
+        # layer's tail wrote, which the core writes.
+        comptime InSource = (
+            DMAPointerSource.jit_ptr if j == 0 else DMAPointerSource.pointer
+        )
+        var layer_in: DMAPointer[Float16, InSource]
+        comptime if j == 0:
+            layer_in = rebind[DMAPointer[Float16, InSource]](normed)
+        else:
+            layer_in = rebind[DMAPointer[Float16, InSource]](
+                DMAPointer(normed_next)
+            )
         qkv_first = _layer_body[
             num_cores=num_cores,
             n_heads=global_n_heads if glob else local_n_heads,
@@ -356,7 +371,7 @@ def gemma4_moe_layer_group_kernel[
             act_e=act_e,
         ](
             attn_out,
-            normed if j == 0 else normed_next,
+            layer_in,
             qkv_w_[j],
             o_w_[j],
             freqs_g if glob else freqs_l,

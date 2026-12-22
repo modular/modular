@@ -48,6 +48,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Sequence
 from functools import partial
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 
 from max import tree
@@ -62,12 +63,16 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
     RecurrentStateInputsPerDevice,
 )
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import TapSpec
 from max.pipelines.speculative.block_driver import BlockBatch
+from max.pipelines.speculative.draft_prefix import (
+    merged_offsets_on_mesh,
+    verify_rows,
+)
 from max.pipelines.speculative.spec_adapters.target_adapter import (
     TargetAdapter,
 )
-from max.pipelines.speculative.spec_target import Verified
+from max.pipelines.speculative.spec_target import Verified, require_tap
 from max.tensor import Tensor
 
 from ..kimi_k3 import KimiK3Decoder
@@ -213,11 +218,16 @@ class KimiK3BlockTarget:
         _require_own_draft_leaves(batch)
         state = _state_leaves(batch)
         extent = self._mla_extent(batch) if self._mla_params else None
+        offsets = merged_offsets_on_mesh(
+            batch.merged_offsets_per_dev, self.target.embed_tokens.weight.mesh
+        )
         with self.state.capturing(batch.num_draft_tokens, state):
             outputs = self.target(
                 Tensor.from_graph_value(batch.merged_tokens),
-                Tensor.from_graph_value(batch.return_n_logits),
-                Tensor.from_graph_value(batch.merged_offsets),
+                verify_rows(
+                    offsets, Tensor.from_graph_value(batch.return_n_logits)
+                ),
+                offsets,
                 *target_kv_inputs(self.target, batch),
                 *(() if extent is None else (Tensor.from_graph_value(extent),)),
             )
@@ -229,7 +239,9 @@ class KimiK3BlockTarget:
         )
         return Verified(
             logits=TensorValue(outputs.logits),
-            hidden=_taps_per_device(outputs.hidden_states),
+            # The pairing declares one fused tap, so the outputs carry its
+            # single tensor.
+            hidden=_taps_per_device(outputs.hidden_states[0]),
             roll_forward=partial(_roll_forward, self.state),
         )
 
@@ -287,7 +299,7 @@ def _taps_per_device(taps: Tensor) -> list[TensorValue]:
 def verify(
     target: Any,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> VerifyFn:
     """Returns the verify of a Kimi K3 target, on every device it runs on.
@@ -299,17 +311,39 @@ def verify(
         ValueError: If the target wasn't built to return the layers its
             draft names, or holds no KDA layer to record.
     """
-    del target_config, draft_config
-    if hidden_states != ReturnHiddenStates.SELECTED_LAYERS:
-        raise ValueError(
-            "A Kimi K3 target verifies only for drafts that read its"
-            f" selected layers. Got {hidden_states.value}."
-        )
+    del target_config
     if isinstance(target, KimiK3Decoder):
         # The registered builder hands the pairing the constructed decoder;
         # the tower its model holds is what the verify drives.
         target = target.model
     assert isinstance(target, KimiK3Model)
+    layers = tuple(draft_config.target_layer_ids)
+    message = (
+        "A Kimi K3 target verifies only for drafts that read its"
+        " selected layers on every device."
+    )
+    if not layers or -1 in layers or any(b <= a for a, b in pairwise(layers)):
+        raise ValueError(f"{message} Got {layers}.")
+    if len(target.taps) != 1:
+        raise ValueError(
+            "A Kimi K3 target verifies one hidden-state tap, not"
+            f" {len(target.taps)}."
+        )
+    built = target.taps[0]
+    require_tap(
+        built,
+        layers=layers,
+        final_norm=False,
+        per_device=True,
+        message=message,
+    )
+    require_tap(
+        tap,
+        layers=layers,
+        final_norm=False,
+        per_device=True,
+        message=message,
+    )
     return KimiK3BlockTarget(target)
 
 

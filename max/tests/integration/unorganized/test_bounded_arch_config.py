@@ -29,13 +29,13 @@ from max.pipelines.architectures.pixtral_modulev3.model_config import (
 )
 from max.pipelines.lib.interfaces.arch_config import ArchConfig
 from test_common.mocks import DummyPipelineConfig
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from transformers.models.llava.configuration_llava import LlavaConfig
 
 _MAX_POSITION_EMBEDDINGS = 1024
 
 
-def _hf_pixtral_config() -> AutoConfig:
+def _hf_pixtral_config() -> PreTrainedConfig:
     hf_config = LlavaConfig()
     hf_config.text_config.max_position_embeddings = _MAX_POSITION_EMBEDDINGS
     return hf_config
@@ -59,7 +59,7 @@ _CASES = [
 @pytest.mark.parametrize(("config_cls", "hf_config_factory"), _CASES)
 def test_over_long_max_length_raises(
     config_cls: type[ArchConfig],
-    hf_config_factory: Callable[[], AutoConfig],
+    hf_config_factory: Callable[[], PreTrainedConfig],
 ) -> None:
     pipeline_config = _pipeline_config(_MAX_POSITION_EMBEDDINGS + 1)
 
@@ -74,7 +74,7 @@ def test_over_long_max_length_raises(
 @pytest.mark.parametrize(("config_cls", "hf_config_factory"), _CASES)
 def test_valid_max_length_resolves(
     config_cls: type[ArchConfig],
-    hf_config_factory: Callable[[], AutoConfig],
+    hf_config_factory: Callable[[], PreTrainedConfig],
 ) -> None:
     pipeline_config = _pipeline_config(64)
 

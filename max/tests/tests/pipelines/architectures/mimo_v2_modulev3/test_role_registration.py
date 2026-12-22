@@ -33,7 +33,7 @@ from max.pipelines.lib.module_registration import ModuleV3DecoderPipelineModel
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     spec_decode_architecture,
 )
-from max.pipelines.lib.role_contracts import DecoderInputs, VisionInputs
+from max.pipelines.lib.role_contracts import RowDecoderInputs, VisionInputs
 from max.pipelines.modeling.types import InputModality
 from max.tensor import Tensor
 
@@ -58,12 +58,13 @@ def test_semantic_inputs_preserve_the_positional_abi(
     with_ep: bool,
     with_vision: bool,
 ) -> None:
-    tokens, count, offsets, splits, host, kv0, kv1, ep = (
-        _tensor() for _ in range(8)
+    tokens, count, rows, offsets, splits, host, kv0, kv1, ep = (
+        _tensor() for _ in range(9)
     )
-    inputs = DecoderInputs[Tensor](
+    inputs = RowDecoderInputs[Tensor](
         tokens=tokens,
         return_n_logits=count,
+        logit_rows=rows,
         input_row_offsets=offsets,
         data_parallel_splits=splits if data_parallel else None,
         host_input_row_offsets=host if data_parallel else None,
@@ -75,7 +76,7 @@ def test_semantic_inputs_preserve_the_positional_abi(
     MiMoV2Decoder.forward(decoder, inputs)
     expected = (
         tokens,
-        count,
+        rows,
         offsets,
         *((splits, host) if data_parallel else ()),
         kv0,
@@ -121,6 +122,7 @@ def test_registration_uses_the_mimo_batch_processor() -> None:
     assert MiMoV2Decoder.input_layout == (
         "tokens",
         "return_n_logits",
+        "logit_rows",
         "input_row_offsets",
         "data_parallel_splits",
         "host_input_row_offsets",

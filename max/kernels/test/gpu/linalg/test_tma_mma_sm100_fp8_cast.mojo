@@ -103,8 +103,10 @@ def tma_umma_kernel_sgs[
     num_threads: Int = 128,
 ](
     a_tma_op: TMATensorTile[a_type, a_tile_shape, a_desc_shape],
-    b: TileTensor[b_gmem_type, b_layout, ImmUntrackedOrigin],  # FP8 in gmem
-    c: TileTensor[c_type, c_layout, MutUntrackedOrigin],
+    b: TileTensor[
+        b_gmem_type, b_layout, ImmUnsafeUntrackedOrigin
+    ],  # FP8 in gmem
+    c: TileTensor[c_type, c_layout, MutUnsafeUntrackedOrigin],
     num_iters_dev: Int32,
 ):
     """Kernel with A via TMA to smem, B from gmem->registers->cast->smem.
@@ -151,7 +153,9 @@ def tma_umma_kernel_sgs[
     ]()
 
     var a_smem = rebind[
-        MutPointer[Scalar[a_type], address_space=.shared, MutUntrackedOrigin]
+        MutPointer[
+            Scalar[a_type], address_space=.shared, MutUnsafeUntrackedOrigin
+        ]
     ](
         external_memory[
             Scalar[a_type],

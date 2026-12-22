@@ -28,7 +28,7 @@ from max.graph.weights import (
     load_weights,
     weights_format,
 )
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.context import BaseContextType
 from max.pipelines.modeling.types import (
     EmbeddingsContext,
@@ -102,7 +102,7 @@ class EmbeddingsPipeline(EmbeddingsPipelineType):
             adapter=self._weight_adapters.get(
                 weights_format(weight_paths), None
             ),
-            return_logits=ReturnLogits.ALL,
+            logit_row_kind=LogitRows.ALL,
             memory_plan=memory_plan,
         )
 

@@ -26,7 +26,7 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
     spec_decode_cache_slack,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.quant_config import QuantConfig
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
@@ -40,7 +40,7 @@ from max.pipelines.modeling.config_enums import (
 )
 from max.pipelines.speculative.config import SpeculativeMethod
 from max.support.math import ceildiv
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 
@@ -422,7 +422,7 @@ class DeepseekV4Config(ArchConfigWithKVCache):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The longest sequence that fits the KV cache."""
@@ -432,13 +432,13 @@ class DeepseekV4Config(ArchConfigWithKVCache):
         )
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """The number of hidden layers in the checkpoint."""
         return huggingface_config.num_hidden_layers
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

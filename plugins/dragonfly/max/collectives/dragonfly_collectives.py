@@ -19,10 +19,11 @@ model's devices from a one-off graph, so no collective inside a model graph
 has to build its group.
 
 A serving engine that runs no Python sets the group up with the
-``collective_init`` graph (:class:`CollectiveInitGraph`) instead. That graph
-also returns each device's DATA, SIGNAL and TCM regions, which the engine
-binds as a decoder's :class:`~max.nn.legacy.graph_groups.CollectiveRegions`
-inputs (:func:`collective_region_types`).
+``collective_init`` graph (:class:`CollectiveInitGraph`, exported through
+:func:`collective_init_spec`) instead. That graph also returns each device's
+DATA, SIGNAL and TCM regions, which the engine binds as a decoder's
+:class:`~max.nn.legacy.graph_groups.CollectiveRegions` inputs
+(:func:`collective_region_types`).
 """
 
 from __future__ import annotations
@@ -47,11 +48,13 @@ from max.graph import (
 )
 from max.graph import Module as GraphModule
 from max.nn.legacy.graph_groups import CollectiveRegions
+from max.pipelines.lib.graph_specs import GraphSpec
 
 __all__ = [
     "REGION_WORDS",
     "CollectiveInitGraph",
     "EpRegions",
+    "collective_init_spec",
     "collective_region_types",
     "collectives_setup_graph",
     "setup_collectives",
@@ -157,8 +160,10 @@ class CollectiveInitGraph:
     read (an op with no inputs would be folded into model init). It returns
     one ``int64[6]`` per device on the host, in rank order, laid out as
     :data:`REGION_WORDS` describes. The setup keeps a group that exists, so
-    running the graph again is safe; the lookup raises unless the devices
-    form one contiguous qshmem group.
+    running the graph again is safe. Where the setup builds no flat group of
+    the contiguous devices (the collectives use QCCL or the two-level route,
+    or the devices are spaced), every word is zero, and the collectives set
+    themselves up when they first run.
 
     The graph's real effect is hidden: it creates the group as process-global
     state in the kernel library, which the decoder's host collectives then
@@ -221,6 +226,29 @@ class CollectiveInitGraph:
             ],
         )
         return [r.tensor.to(DeviceRef.CPU()) for r in regions]
+
+
+def collective_init_spec(
+    devices: Sequence[DeviceRef], custom_extensions: Sequence[Path] = ()
+) -> GraphSpec | None:
+    """Returns the ``collective_init`` graph spec a pipeline exports for a
+    serving engine to run once at startup over ``devices``, or None for
+    fewer than two devices, which run no collective.
+
+    Every Dragonfly export whose decoder runs collectives across devices
+    carries it, so the engine sets the group up before the decoder's first
+    collective. The graph itself works out which group the collectives use
+    on the serving host, so the export doesn't.
+    """
+    if len(devices) < 2:
+        return None
+    init = CollectiveInitGraph(tuple(devices))
+    return GraphSpec(
+        init,
+        "collective_init",
+        init.input_types(),
+        custom_extensions=custom_extensions,
+    )
 
 
 def collective_region_types(

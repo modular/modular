@@ -29,9 +29,9 @@ import urllib.parse
 from abc import ABC, abstractmethod
 from array import array
 from collections.abc import (
-    AsyncIterator,
+    AsyncGenerator,
+    Generator,
     Iterable,
-    Iterator,
     Mapping,
     MutableMapping,
     Sequence,
@@ -98,7 +98,7 @@ logger = logging.getLogger(__name__)
 
 
 @contextlib.asynccontextmanager
-async def benchmark_client_session() -> AsyncIterator[aiohttp.ClientSession]:
+async def benchmark_client_session() -> AsyncGenerator[aiohttp.ClientSession]:
     """Yields the one keep-alive connection pool a benchmark run shares."""
     connector = aiohttp.TCPConnector(
         limit=0, limit_per_host=0, keepalive_timeout=KEEPALIVE_TIMEOUT_S
@@ -751,7 +751,7 @@ def progressbar_request_driver(
     *,
     disable_tqdm: bool = False,
     desc: str | None = None,
-) -> Iterator[RequestDriver]:
+) -> Generator[RequestDriver]:
     """Yield a request driver that advances a progress bar per request.
 
     When *disable_tqdm* is set, the driver is yielded unwrapped and no bar is

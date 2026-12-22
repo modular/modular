@@ -65,11 +65,6 @@ struct BenchMetric(ImplicitlyCopyable, Writable):
     ]
     """Default set of benchmark metrics."""
 
-    @doc_hidden
-    @deprecated(use=defaults)
-    comptime DEFAULTS = Self.defaults
-    """Alias for `defaults`."""
-
     def write_to(self, mut writer: Some[Writer]):
         """Formats this BenchMetric to the provided Writer.
 
@@ -348,11 +343,6 @@ struct BenchConfig(Copyable):
     ]
     """Labels to print verbose timing results."""
 
-    @doc_hidden
-    @deprecated(use=verbose_timing_labels)
-    comptime VERBOSE_TIMING_LABELS = Self.verbose_timing_labels
-    """Alias for `verbose_timing_labels`."""
-
     # TODO: to add median and stddev to verbose-timing
 
     # ===-------------------------------------------------------------------===#
@@ -529,14 +519,6 @@ enum Mode(Equatable, ImplicitlyCopyable):
 
     case test
     """Mode for running tests."""
-
-    @deprecated(use=benchmark)
-    comptime Benchmark = Mode.benchmark
-    """Deprecated: The former name of `benchmark`."""
-
-    @deprecated(use=test)
-    comptime Test = Mode.test
-    """Deprecated: The former name of `test`."""
 
 
 struct Bench(Writable):

@@ -24,9 +24,9 @@ from std.memory import unsafe_stack_allocation
 
 
 def matrix_mul_tiled_boundary_kernel(
-    M: MutPointer[Float32, MutUntrackedOrigin],
-    N: MutPointer[Float32, MutUntrackedOrigin],
-    P: MutPointer[Float32, MutUntrackedOrigin],
+    M: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    N: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    P: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     width_dev: Int32,
 ):
     """Tiled matrix multiplication kernel with boundary checking.

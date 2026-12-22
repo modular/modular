@@ -181,6 +181,8 @@ modular_py_test(
         "test_horizontal_fusion.py": 4,
     },
     per_test_tags = {
+        "test_cumsum.py": ["requires-device-graphs"],
+        "test_kda_ops.py": ["requires-device-graphs"],
         "test_epilogue_fusion.py": ["postsubmit"],
     },
     per_test_target_compatible_with = {
@@ -1052,6 +1054,7 @@ modular_py_test(
     precompile_mefs = True,
     tags = [
         "gpu",
+        "requires-device-graphs",
     ],
     deps = [
         "//max/python/max/driver",
@@ -1086,6 +1089,7 @@ modular_py_test(
     precompile_mefs = True,
     tags = [
         "gpu",
+        "requires-device-graphs",
     ],
     deps = [
         "//max/python/max/driver",
@@ -1114,6 +1118,7 @@ modular_py_test(
     precompile_mefs = True,
     tags = [
         "gpu",
+        "requires-device-graphs",
     ],
     deps = [
         "//max/python/max/driver",
@@ -1140,6 +1145,7 @@ modular_py_test(
     precompile_mefs = True,
     tags = [
         "gpu",
+        "requires-device-graphs",
     ],
     deps = [
         "//max/python/max/driver",
@@ -1160,6 +1166,7 @@ modular_py_test(
     precompile_mefs = True,
     tags = [
         "gpu",
+        "requires-device-graphs",
     ],
     deps = [
         "//max/python/max/driver",
@@ -1183,6 +1190,7 @@ modular_py_test(
     precompile_mefs = True,
     tags = [
         "gpu",
+        "requires-device-graphs",
     ],
     deps = [
         "//max/python/max/driver",
@@ -1218,6 +1226,7 @@ modular_py_test(
     precompile_mefs = True,
     tags = [
         "gpu",
+        "requires-device-graphs",
     ],
     deps = [
         "//max/python/max/driver",
@@ -1256,7 +1265,10 @@ modular_py_test(
     gpu_constraints = ["//:b200_gpu"],
     mojo_deps = ["//max:builtin_kernels"],
     precompile_mefs = True,
-    tags = ["gpu"],
+    tags = [
+        "gpu",
+        "requires-device-graphs",
+    ],
     deps = [
         "//max/python/max/driver",
         "//max/python/max/dtype",

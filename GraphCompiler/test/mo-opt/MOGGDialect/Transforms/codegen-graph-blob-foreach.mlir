@@ -17,7 +17,7 @@
 // operands are, and the registered `_graph_blob_foreach` picks its width from
 // the body's dtypes.
 
-// CHECK:      def {{__[A-Za-z0-9_]+}}([[A:[A-Za-z0-9_]+]]: std.memory.OpaquePointer[MutAnyOrigin], [[BIAS:[A-Za-z0-9_]+]]: std.memory.OpaquePointer[MutAnyOrigin], [[B:[A-Za-z0-9_]+]]: std.memory.OpaquePointer[MutAnyOrigin], [[C:[A-Za-z0-9_]+]]: std.memory.OpaquePointer[MutAnyOrigin], [[CTX:[A-Za-z0-9_]+]]: {{.*}}DeviceContext) raises:
+// CHECK:      def {{__[A-Za-z0-9_]+}}([[A:[A-Za-z0-9_]+]]: builtin_primitives.primitives.MutByteBuffer, [[BIAS:[A-Za-z0-9_]+]]: builtin_primitives.primitives.MutByteBuffer, [[B:[A-Za-z0-9_]+]]: builtin_primitives.primitives.MutByteBuffer, [[C:[A-Za-z0-9_]+]]: builtin_primitives.primitives.MutByteBuffer, [[CTX:[A-Za-z0-9_]+]]: {{.*}}DeviceContext) raises:
 // CHECK:        var [[CONFIG0:[A-Za-z0-9_]+]] = {{.*}}.MapLowerDeclarative.execute_configuration(
 // CHECK-NEXT:   var [[CONFIG2:[A-Za-z0-9_]+]] = {{.*}}.MapLowerDeclarative.execute_configuration(
 // CHECK-NEXT:   var [[LAUNCH:[A-Za-z0-9_]+]] = builtin_primitives.primitives._graph_blob_launch_config([[CTX]])
@@ -30,16 +30,16 @@
 // CHECK:          builtin_primitives.primitives._graph_blob_barrier()
 // CHECK-NEXT:     if {{\(?}}builtin_primitives.primitives._graph_blob_is_thread_active([[A1]]){{\)?}}:
 // CHECK-NEXT:       var [[SHAPE:[A-Za-z0-9_]+]] = layout.Coord(layout.Idx[2], layout.Idx[2])
-// CHECK:            mogg_tensor_init[{{.*}}IO.Input{{.*}}]([[Y]].unsafe_bitcast
-// CHECK-NEXT:       mogg_tensor_init[{{.*}}IO.Input{{.*}}]([[Z]].unsafe_bitcast
-// CHECK-NEXT:       mogg_tensor_init[{{.*}}IO.Output{{.*}}]([[W]].unsafe_bitcast
+// CHECK:            mogg_tensor_init[{{.*}}]([[Y]],
+// CHECK:            mogg_tensor_init[{{.*}}]([[Z]],
+// CHECK:            mogg_tensor_init[{{.*}}]([[W]],
 // CHECK:            def [[LAMBDA:lambda_[_0-9]+]][width : Int, element_alignment : Int = 1](idx: layout.Coord) {var}:
 // CHECK:              Add.elementwise
 // CHECK:            builtin_primitives.primitives._graph_blob_foreach[dtypes = std.utils.StaticTuple[DType, 1](DType.float32)]([[SHAPE]], [[LAMBDA]])
 // CHECK:          builtin_primitives.primitives._graph_blob_barrier()
 // CHECK-NEXT:     if {{\(?}}builtin_primitives.primitives._graph_blob_is_thread_active([[A2]]){{\)?}}:
-// CHECK:            mogg_tensor_init[{{.*}}IO.Input{{.*}}]([[W]].unsafe_bitcast
-// CHECK:            mogg_tensor_init[{{.*}}IO.Output{{.*}}]([[Y]].unsafe_bitcast
+// CHECK:            mogg_tensor_init[{{.*}}]([[W]],
+// CHECK:            mogg_tensor_init[{{.*}}]([[Y]],
 // CHECK:            .MapLowerDeclarative.execute_device(
 // CHECK:        mogg_launch_declarative{{\[}}[[KERNEL]]{{\]}}([[CTX]], [[LAUNCH]], [[A]], [[B]], [[BIAS]], [[C]], [[ACT0]], [[ACT1]], [[ACT2]])
 // CHECK-NOT:    mogg_launch_declarative

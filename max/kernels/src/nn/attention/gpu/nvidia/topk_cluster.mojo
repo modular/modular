@@ -62,6 +62,7 @@ from std.bit import (
 )
 from std.math import align_down, align_up, ceildiv
 from std.memory import bitcast
+from std.os import abort
 from std.sys import size_of
 from std.sys._assembly import inlined_assembly
 from std.sys.info import _is_sm_100x_or_newer
@@ -78,7 +79,13 @@ from max.gpu import (
     warp_id,
 )
 from max.gpu.host import DeviceContext, Dim, FuncAttribute
-from max.gpu.host.info import B200, H100
+from max.gpu.host.info import (
+    B200,
+    H100,
+    GPUInfo,
+    _gpc_sm_counts,
+    _max_resident_clusters,
+)
 from max.gpu.memory import (
     cp_async_bulk_shared_cluster_global,
     external_memory,
@@ -105,7 +112,6 @@ from layout.tma_async import SharedMemBarrier
 
 from std.utils.static_tuple import StaticTuple
 
-from nn.attention.gpu.nvidia.sm100.attention_utils import clusters_per_wave
 from nn.topk_bitonic import (
     PERSISTENT_TOPK_MAX_N,
     _assert_scores_16b_aligned,
@@ -727,7 +733,7 @@ def _ctopk_staged_phi[
 def _ctopk_load[
     in_dtype: DType, //, scan_items: Int
 ](
-    src: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
+    src: ImmPointer[Scalar[in_dtype], _, address_space=.global],
     base: UInt32,
     my_len: UInt32,
     aligned: Bool,
@@ -872,7 +878,7 @@ def _ctopk_tma_stream[
     sel_origin: MutOrigin,
     S: TopkSink,
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
     row_base: Int,
     my_len: UInt32,
     col0: Int32,
@@ -1001,7 +1007,7 @@ def _ctopk_scan[
     h_origin: MutOrigin,
     st_origin: MutOrigin,
 ](
-    src: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
+    src: ImmPointer[Scalar[in_dtype], _, address_space=.global],
     my_len: UInt32,
     aligned: Bool,
     hist: Pointer[UInt32, h_origin, address_space=.shared],
@@ -1212,7 +1218,7 @@ def _ctopk_scatter[
     sel_origin: MutOrigin,
     S: TopkSink,
 ](
-    src: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
+    src: ImmPointer[Scalar[in_dtype], _, address_space=.global],
     col0: Int32,
     my_len: UInt32,
     aligned: Bool,
@@ -1418,7 +1424,7 @@ def _ctopk_solo_col[in_dtype: DType](tid: UInt32, b: UInt32) -> UInt32:
 def _ctopk_solo_phi[
     in_dtype: DType
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
+    in_scores: ImmPointer[Scalar[in_dtype], _, address_space=.global],
     row_base: Int,
     c: UInt32,
 ) -> UInt32:
@@ -1432,7 +1438,7 @@ def _ctopk_solo_phi[
 def _ctopk_solo_load[
     in_dtype: DType
 ](
-    src: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
+    src: ImmPointer[Scalar[in_dtype], _, address_space=.global],
     c0: UInt32,
     count: UInt32,
     aligned: Bool,
@@ -1464,13 +1470,13 @@ def _ctopk_solo_load[
 def _ctopk_solo_select[
     in_dtype: DType, //, W: Int, S: TopkSink
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
+    in_scores: ImmPointer[Scalar[in_dtype], _, address_space=.global],
     sink: S,
     row_base: Int,
     out_base: Int,
     count: UInt32,
     K: UInt32,
-    smem: Pointer[UInt8, MutUntrackedOrigin, address_space=.shared],
+    smem: Pointer[UInt8, MutUnsafeUntrackedOrigin, address_space=.shared],
 ):
     """One CTA selects a row of at most `W` groups of live columns, in
     registers.
@@ -1744,13 +1750,13 @@ def _ctopk_solo_select[
 def _ctopk_solo_entry[
     in_dtype: DType, //, loads: Int, S: TopkSink
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
     sink: S,
     row_base: Int,
     out_base: Int,
     count: Int,
     K: Int,
-    smem: Pointer[UInt8, MutUntrackedOrigin, address_space=.shared],
+    smem: Pointer[UInt8, MutUnsafeUntrackedOrigin, address_space=.shared],
 ):
     """The single-CTA path's dispatch on payload width, kept out of line.
 
@@ -1786,7 +1792,7 @@ def _ctopk_solo_entry[
 def _topk_cluster_impl[
     in_dtype: DType, CS: Int, TMA: Bool, S: TopkSink
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
     sink: S,
     N: Int,
     K: Int,
@@ -2512,8 +2518,8 @@ def _topk_cluster_impl[
 def _topk_cluster_kernel[
     in_dtype: DType, CS: Int, TMA: Bool
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: Pointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
 ):
@@ -2532,8 +2538,8 @@ def _topk_cluster_kernel[
 def _topk_cluster_bounded_kernel[
     in_dtype: DType, CS: Int, TMA: Bool, RB: RowBound
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: Pointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
     row_bounds: RB,
@@ -2561,22 +2567,28 @@ def _topk_cluster_bounded_kernel[
 comptime _CTOPK_CLUSTER_SIZES: List[Int] = [2, 3, 4, 5, 6, 8, 10, 16]
 
 
-def _ctopk_resident_clusters[sm_count: Int](cs: Int) -> Int:
-    """Clusters of `cs` ranks that can be resident at once on `sm_count` SMs.
+def _ctopk_resident_clusters[gpu: GPUInfo](cs: Int) -> Int:
+    """Clusters of `cs` ranks that can be resident at once on `gpu`.
 
     A rank holds a whole SM (1024 threads, the full shared-memory opt-in) and
-    a cluster must fit inside one GPC, so the count is `clusters_per_wave`'s
-    per-GPC packing, which on B200 equals `cudaOccupancyMaxActiveClusters`
-    for this kernel at every size and puts the measured second-wave cliff of
-    each size exactly where it predicts. A part `clusters_per_wave` does not
-    model (H100 among them) gets the power-of-two counts scaled from B200 by
-    SM count, an estimate. A row past the count waits for a second wave,
-    which costs about 1.5x.
+    a cluster must fit inside one GPC, so the count is the per-GPC packing of
+    `_max_resident_clusters`, which on B200 equals
+    `cudaOccupancyMaxActiveClusters` for this kernel at every size and puts
+    the measured second-wave cliff of each size exactly where it predicts. A
+    GPU with no GPC layout (H100 among them) gets the power-of-two counts
+    scaled from B200 by SM count, an estimate. A row past the count waits for
+    a second wave, which costs about 1.5x.
     """
-    comptime if sm_count == 148 or sm_count == 160:
+    comptime if _gpc_sm_counts(gpu):
         comptime for c in _CTOPK_CLUSTER_SIZES:
             if cs == c:
-                return clusters_per_wave[c, sm_count]()
+                guard case .some(resident) = materialize[
+                    _max_resident_clusters[gpu](c)
+                ]() else:
+                    abort(
+                        "a GPU with a GPC layout has a resident cluster count"
+                    )
+                return resident
         return 0
     else:
         var at_148: Int
@@ -2586,15 +2598,15 @@ def _ctopk_resident_clusters[sm_count: Int](cs: Int) -> Int:
             at_148 = 33
         else:
             at_148 = 15
-        return at_148 * sm_count // 148
+        return at_148 * gpu.sm_count // 148
 
 
-def _ctopk_max_rows[sm_count: Int]() -> Int:
+def _ctopk_max_rows[gpu: GPUInfo]() -> Int:
     """The most rows the launcher sends to the cluster kernel: as many as
     clusters of two keep resident in one wave. Past it a row waits for a
     second wave, and the selects that give each row one CTA, which then fill
     the GPU, are faster."""
-    return _ctopk_resident_clusters[sm_count](2)
+    return _ctopk_resident_clusters[gpu](2)
 
 
 def _ctopk_passes(N: Int, cs: Int) -> Int:
@@ -2603,12 +2615,11 @@ def _ctopk_passes(N: Int, cs: Int) -> Int:
     return ceildiv(ceildiv(N, cs), _CTOPK_BLOCK * _HSEL_SCAN_ITEMS)
 
 
-def _choose_topk_cluster_size[sm_count: Int](rows: Int, N: Int) -> Int:
-    """Cluster size for a launch of `rows` rows of stride `N` on `sm_count`
-    SMs.
+def _choose_topk_cluster_size[gpu: GPUInfo](rows: Int, N: Int) -> Int:
+    """Cluster size for a launch of `rows` rows of stride `N` on `gpu`.
 
     The widest of 8, 6, 5, 4, 3 and 2 that keeps every row resident in one
-    wave (8, 4 and 2 on a part `clusters_per_wave` does not model), so on
+    wave (8, 4 and 2 on a GPU with no GPC layout), so on
     B200 8 up to 15 rows, 6 up to 22, 5 up to 26, 4 up to 33, 3 up to 45 and
     2 beyond. Where 8 fits, 10 replaces it if it fits too and its slices
     take one pass fewer than 8's, and 16 replaces either if it fits and even
@@ -2624,18 +2635,18 @@ def _choose_topk_cluster_size[sm_count: Int](rows: Int, N: Int) -> Int:
     stride that `_ctopk_solo_cap` covers launches without a cluster at any
     size.
     """
-    comptime modeled = sm_count == 148 or sm_count == 160
+    comptime modeled = Bool(_gpc_sm_counts(gpu))
     var cs = 8
-    while cs > 2 and rows > _ctopk_resident_clusters[sm_count](cs):
+    while cs > 2 and rows > _ctopk_resident_clusters[gpu](cs):
         cs = (6 if cs == 8 else cs - 1) if modeled else cs // 2
     comptime if modeled:
         if cs == 8:
             if (
-                rows <= _ctopk_resident_clusters[sm_count](16)
+                rows <= _ctopk_resident_clusters[gpu](16)
                 and _ctopk_passes(N, 10) > 1
             ):
                 return 16
-            if rows <= _ctopk_resident_clusters[sm_count](10) and _ctopk_passes(
+            if rows <= _ctopk_resident_clusters[gpu](10) and _ctopk_passes(
                 N, 10
             ) < _ctopk_passes(N, 8):
                 return 10
@@ -2646,8 +2657,8 @@ def topk_cluster_split[
     in_dtype: DType, //, RB: RowBound = RowBoundsPtr
 ](
     ctx: DeviceContext,
-    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: Pointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
+    out_idxs: MutPointer[Int32, _],
     N: Int,
     K: Int,
     total_seq_len: Int,
@@ -2726,9 +2737,10 @@ def topk_cluster_split[
     # off (the plain arm measures faster); tests pin it to cover the
     # pipeline.
     var want_tma = use_tma and N % _elems_per_16b[in_dtype]() == 0
+    var scores_k = in_scores.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
+    var out_k = out_idxs.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
     @inline(.always)
-    @__allow_legacy_any_origin_fields
     def launch[CS: Int, TMA: Bool]() raises {imm}:
         # A stride rank 0 selects alone sends every row down the mid-length
         # path (`count <= N`), whose idle ranks only exit: launched without
@@ -2746,8 +2758,8 @@ def topk_cluster_split[
             ctx.enqueue_function[
                 _topk_cluster_bounded_kernel[in_dtype, CS, TMA, RB]
             ](
-                in_scores,
-                out_idxs,
+                scores_k,
+                out_k,
                 Int32(N),
                 Int32(K),
                 rb,
@@ -2762,8 +2774,8 @@ def topk_cluster_split[
             )
         else:
             ctx.enqueue_function[_topk_cluster_kernel[in_dtype, CS, TMA]](
-                in_scores,
-                out_idxs,
+                scores_k,
+                out_k,
                 Int32(N),
                 Int32(K),
                 grid_dim=(total_seq_len, ranks, 1),

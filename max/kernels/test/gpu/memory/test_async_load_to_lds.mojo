@@ -13,7 +13,8 @@
 """Tests the async LDS DMA intrinsics with `async_mark` and `wait_async_mark`."""
 
 from max.gpu import WARP_SIZE, lane_id
-from max.gpu.host import DeviceContext, get_gpu_target
+from max.gpu.host import DeviceContext
+from max.gpu.host.info import MI355X
 from max.gpu.host.compile import _compile_code
 from max.gpu.intrinsics import AMDBufferResourceAsync, global_load_to_lds_async
 from max.gpu.sync import async_mark, wait_async_mark
@@ -27,8 +28,8 @@ comptime CHUNK = WARP_SIZE * WIDTH
 def _copy_two_groups[
     use_global: Bool
 ](
-    src: MutPointer[Float32, MutUntrackedOrigin],
-    dst: MutPointer[Float32, MutUntrackedOrigin],
+    src: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    dst: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     """Copies two chunks through LDS as two async groups, reading the first
     while the second is still in flight."""
@@ -56,9 +57,7 @@ def _copy_two_groups[
 
 
 def _check[use_global: Bool](ctx: DeviceContext) raises:
-    var asm = _compile_code[
-        _copy_two_groups[use_global], target=get_gpu_target["gfx950"]()
-    ]().asm
+    var asm = _compile_code[_copy_two_groups[use_global], target=MI355X]().asm
     # Waiting on the first group leaves the second group's DMA in flight.
     assert_true("vmcnt(1)" in asm, "first wait drained the second group")
     # Only the DMAs write LDS. A `ds_write` means the descriptor took a stack

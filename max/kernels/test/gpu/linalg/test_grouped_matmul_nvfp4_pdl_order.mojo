@@ -67,12 +67,12 @@ comptime bf16 = DType.bfloat16
 
 
 def publish_after_delay(
-    offsets: MutPointer[UInt32, MutUntrackedOrigin],
-    scale_offsets: MutPointer[UInt32, MutUntrackedOrigin],
-    expert_ids: MutPointer[Int32, MutUntrackedOrigin],
-    src_offsets: MutPointer[UInt32, MutUntrackedOrigin],
-    src_scale_offsets: MutPointer[UInt32, MutUntrackedOrigin],
-    src_expert_ids: MutPointer[Int32, MutUntrackedOrigin],
+    offsets: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    scale_offsets: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    expert_ids: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    src_offsets: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    src_scale_offsets: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    src_expert_ids: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     num_active_experts: Int32,
 ):
     """Releases dependents at once, then publishes the routing late."""

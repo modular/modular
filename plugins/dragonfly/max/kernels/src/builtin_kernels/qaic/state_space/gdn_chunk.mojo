@@ -22,9 +22,11 @@ from qaic_max import NPUExecutionConfiguration
 from qaic_max.hmx import HMX_ALIGNMENT, hmx_matmul_bias_init_16b
 from qaic_max.sync import sync_threads
 from qaic_max.target import (
-    npu_core_idx,
-    npu_thread_idx,
+    NPU_ALL_THREADS,
     NPU_NUM_THREADS,
+    npu_core_idx,
+    npu_num_cores,
+    npu_thread_idx,
 )
 from qaic_max.vtcm import VTCMAllocator
 from std.math import iota
@@ -48,6 +50,7 @@ from ..glm53.kda_chunk import (
     _Buffers,
     _bytes,
     _chunk_solve,
+    _F32_BYTES,
     _ITEM_BYTES,
     _KET_ELEMS,
     _ld,
@@ -56,11 +59,8 @@ from ..glm53.kda_chunk import (
     _OFF_G,
     _OFF_KD,
     _OFF_KI,
-    _OFF_KN,
     _OFF_P,
-    _OFF_PART,
     _OFF_QD,
-    _OFF_QN,
     _OFF_UV,
     _OFF_W,
     _ROW_BYTES,
@@ -75,7 +75,7 @@ from ..glm53.layer_trace import _read_utimer
 from ..glm53.mhc import _widen_f16
 from ..softmax.exp import exp_approx_fp32, rcp_approx_fp32
 from ..utils import DRAGONFLY_NUM_CORES, read_cycle_counter
-from qaic_max.dma import DMAOps
+from qaic_max.dma import DMAOps, DMAPointer
 from ..attention.msa_indexer_ops import hmx_mm
 from .recurrence import RECURRENCE_EPS
 
@@ -119,7 +119,7 @@ comptime _ST_CAST_WAIT: Int = 16
 comptime _ST_OUT_DMA: Int = 17
 comptime _ST_STATE_OUT: Int = 18
 
-comptime _StageAcc = Pointer[UInt64, MutUntrackedOrigin]
+comptime _StageAcc = Pointer[UInt64, MutUnsafeUntrackedOrigin]
 comptime StageOut = Pointer[UInt64, MutUnsafeAnyOrigin]
 comptime _UNUSED_ADDR = 128
 """Placeholder for the stamp pointers when stamps are compiled out; never
@@ -172,20 +172,23 @@ def _stage_end[stamp: Bool](acc: _StageAcc, stage_dst: StageOut):
 struct _Stage(TrivialRegisterPassable):
     """The fp16 VTCM blocks of one NSP, beside kda_chunk's buffers."""
 
-    var q: Pointer[Float16, MutUntrackedOrigin]
-    """Block of the key head's q, `[BLOCK_TOKENS, HEAD_DIM]`."""
-    var k: Pointer[Float16, MutUntrackedOrigin]
-    var v: Pointer[Float16, MutUntrackedOrigin]
+    var kn: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    """Block of the key head's normalised k, `[BLOCK_TOKENS, HEAD_DIM]`."""
+    var qn: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    var dots: Pointer[Float32, MutUnsafeUntrackedOrigin]
+    """Block of `qn_i . kn_j` (lanes 0-15) and `kn_i . kn_j` (lanes 16-31)
+    per row i, `[BLOCK_TOKENS, 32]`."""
+    var v: Pointer[Float16, MutUnsafeUntrackedOrigin]
     """Block of v, `[BLOCK_TOKENS, ITEM_COLS]`."""
-    var decay: Pointer[Float16, MutUntrackedOrigin]
+    var decay: Pointer[Float16, MutUnsafeUntrackedOrigin]
     """Block of decay, `[BLOCK_TOKENS, nv]`, 64 elements of slack."""
-    var beta: Pointer[Float16, MutUntrackedOrigin]
-    var out: Pointer[Float16, MutUntrackedOrigin]
+    var beta: Pointer[Float16, MutUnsafeUntrackedOrigin]
+    var out: Pointer[Float16, MutUnsafeUntrackedOrigin]
     """Block of outputs, `[BLOCK_TOKENS, ITEM_COLS]`."""
 
 
 @inline(.always)
-def _row16(p: Pointer[Float16, MutUntrackedOrigin], off: Int) -> F32xD:
+def _row16(p: Pointer[Float16, MutUnsafeUntrackedOrigin], off: Int) -> F32xD:
     """128 fp16 elements at `off` widened exactly."""
     return _widen_f16(p.unsafe_load[width=64, alignment=128](off)).join(
         _widen_f16(p.unsafe_load[width=64, alignment=128](off + 64))
@@ -216,7 +219,7 @@ def _log_f32(x: F32x32) -> F32x32:
 
 
 comptime U32x16 = SIMD[DType.uint32, 16]
-comptime _WordPtr = Pointer[UInt32, MutUntrackedOrigin]
+comptime _WordPtr = Pointer[UInt32, MutUnsafeUntrackedOrigin]
 
 
 @inline(.always)
@@ -270,14 +273,14 @@ def _gdn_prepare[
     """Builds chunk `chunk`'s HMX operands and `exp(G_last)` from the block."""
     var sc = buf.scratch.unsafe_offset(thread_id * _SCRATCH)
     var g = sc.unsafe_offset(_OFF_G)
-    var kn = sc.unsafe_offset(_OFF_KN)
-    var qn = sc.unsafe_offset(_OFF_QN)
+    var t0 = chunk * CHUNK
+    var kn = st.kn.unsafe_offset(t0 * HEAD_DIM)
+    var qn = st.qn.unsafe_offset(t0 * HEAD_DIM)
     var kd = sc.unsafe_offset(_OFF_KD)
     var qd = sc.unsafe_offset(_OFF_QD)
     var uv = sc.unsafe_offset(_OFF_UV)
     var ab = sc.unsafe_offset(_OFF_AB)
     var beta = sc.unsafe_offset(_OFF_BETA)
-    var part = sc.unsafe_offset(_OFF_PART)
     var wide = sc.unsafe_offset(_OFF_W)
     var picked = sc.unsafe_offset(_OFF_KI)
     # `g` holds, as scalars: G[0..15] then G twice in 32 lanes at 32, exp(G)
@@ -286,7 +289,6 @@ def _gdn_prepare[
     var e_cum = g.unsafe_offset(64)
     var e_tail = g.unsafe_offset(96)
 
-    var t0 = chunk * CHUNK
     # Widen the chunk's decay and beta (16 * num_heads fp16 each, from the
     # block's first token), then pick this head's column.
     var first = t0 * num_heads
@@ -341,15 +343,10 @@ def _gdn_prepare[
     )
 
     _mark[stamp](acc, _ST_WIDEN)
-    # Norms and v rows (GPU phases A to C).
+    # kn and qn come from the shared scratch; the ragged tail's rows are
+    # zeroed in place (past the staged rows), and v rows are widened.
     for i in range(CHUNK):
         if i < length:
-            var kv = _row16(st.k, (t0 + i) * HEAD_DIM)
-            var qv = _row16(st.q, (t0 + i) * HEAD_DIM)
-            var kv_inv = rsqrt_f32((kv * kv).reduce_add() + RECURRENCE_EPS)
-            _st(kn, i * HEAD_DIM, kv * kv_inv)
-            var qv_inv = rsqrt_f32((qv * qv).reduce_add() + RECURRENCE_EPS)
-            _st(qn, i * HEAD_DIM, qv * qv_inv)
             _st(
                 uv,
                 i * ITEM_COLS,
@@ -391,44 +388,124 @@ def _gdn_prepare[
 
     _mark[stamp](acc, _ST_DECAY)
     # A and B, one row i per pass: lanes 0-15 hold B[i, :], lanes 16-31
-    # A[i, :]; the 32 dot products reduce together as in kda_chunk.
+    # A[i, :]; the raw dot products come from the shared scratch.
     var beta_pair = _ld[32](beta, 0)
     for i in range(CHUNK):
-        var qni = _ld[HEAD_DIM](qn, i * HEAD_DIM)
-        var kni = _ld[HEAD_DIM](kn, i * HEAD_DIM)
-        # Columns past the diagonal are masked below, so skip their products.
-        comptime for j in range(CHUNK):
-            if j <= i:
-                var knj = _ld[HEAD_DIM](kn, j * HEAD_DIM)
-                _st(part, j * 32, (qni * knj).reduce_add[32]())
-                _st(part, (CHUNK + j) * 32, (kni * knj).reduce_add[32]())
-            else:
-                _st(part, j * 32, F32x32(0.0))
-                _st(part, (CHUNK + j) * 32, F32x32(0.0))
-        comptime for level in range(5):
-            comptime n = 32 >> level
-            comptime for m in range(n // 2):
-                var pair = (
-                    _ld[32](part, 2 * m * 32)
-                    .join(_ld[32](part, (2 * m + 1) * 32))
-                    .deinterleave()
-                )
-                _st(part, m * 32, pair[0] + pair[1])
+        var d = F32x32(0.0)
+        if i < length:
+            d = _ld[32](st.dots, (t0 + i) * 32)
         var row = SIMD[DType.int32, 32](Int32(i))
         var keep = (lane.lt(SIMD[DType.int32, 32](16)) & col.le(row)) | (
             lane.ge(SIMD[DType.int32, 32](16)) & col.lt(row)
         )
         var arg = min(F32x32(g.unsafe_load(i)) - g_lane, F32x32(0.0))
         var factor = exp_approx_fp32(max(arg, lo))
-        _st(
-            ab,
-            i * 32,
-            keep.select(_ld[32](part, 0) * beta_pair * factor, F32x32(0.0)),
-        )
+        _st(ab, i * 32, keep.select(d * beta_pair * factor, F32x32(0.0)))
 
     _mark[stamp](acc, _ST_AB)
     _chunk_solve(buf, thread_id, chunk)
     _mark[stamp](acc, _ST_SOLVE)
+
+
+@always_inline
+def _src_bytes[T: AnyType](p: ImmPointer[T, _]) -> DMAPointer[UInt8, .pointer]:
+    """`p` as a DMA source address."""
+    return DMAPointer(p.unsafe_bitcast[UInt8]())
+
+
+@always_inline
+def _issue_block_in(
+    tid: UInt32,
+    qkv_conv_output: ImmPointer[Float16, _],
+    decay_per_token: ImmPointer[Float16, _],
+    beta_per_token: ImmPointer[Float16, _],
+    kn_sh: ImmPointer[Float32, _],
+    qn_sh: ImmPointer[Float32, _],
+    dots_sh: ImmPointer[Float32, _],
+    st: _Stage,
+    t0: Int,
+    n: Int,
+    kh: Int,
+    head: Int,
+    col0: Int,
+    key_dim: Int,
+    conv_dim: Int,
+    nv: Int,
+    rows_cap: Int,
+) -> UInt32:
+    """Submits (never waits) a block's v, decay, beta, kn, qn and dot copies
+    as one burst; only the last takes a handle, ordered after the earlier
+    ones, and the DMA thread waits it before the block's first read."""
+    var at = kh * rows_cap + t0
+    _ = DMAOps.submit_2d_region(
+        tid,
+        _src_bytes(
+            qkv_conv_output.unsafe_offset(
+                t0 * conv_dim + 2 * key_dim + head * HEAD_DIM + col0
+            )
+        ),
+        _bytes(st.v),
+        UInt32(n),
+        UInt32(ITEM_COLS * _F16_BYTES),
+        UInt32(ITEM_COLS * _F16_BYTES),
+        UInt32(conv_dim * _F16_BYTES),
+        False,
+        True,
+        0,
+    )
+    _ = DMAOps.submit_linear_burst(
+        tid,
+        _src_bytes(decay_per_token.unsafe_offset(t0 * nv)),
+        n * nv * _F16_BYTES,
+        _bytes(st.decay),
+        False,
+    )
+    _ = DMAOps.submit_linear_burst(
+        tid,
+        _src_bytes(beta_per_token.unsafe_offset(t0 * nv)),
+        n * nv * _F16_BYTES,
+        _bytes(st.beta),
+        False,
+    )
+    _ = DMAOps.submit_linear_burst(
+        tid,
+        _src_bytes(kn_sh.unsafe_offset(at * HEAD_DIM)),
+        n * _ROW_BYTES,
+        _bytes(st.kn),
+        False,
+    )
+    _ = DMAOps.submit_linear_burst(
+        tid,
+        _src_bytes(qn_sh.unsafe_offset(at * HEAD_DIM)),
+        n * _ROW_BYTES,
+        _bytes(st.qn),
+        False,
+    )
+    return DMAOps.submit_linear_burst(
+        tid,
+        _src_bytes(dots_sh.unsafe_offset(at * 32)),
+        n * 32 * _F32_BYTES,
+        _bytes(st.dots),
+        True,
+    )
+
+
+# Out of line: inlined, LLVM hoists the vector constants above the role
+# branches, so the HMX thread (T8 on AI200) would run them too.
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def _cast_out_rows(
+    dst: Pointer[Float16, MutUnsafeUntrackedOrigin],
+    rows: Pointer[Float32, MutUnsafeUntrackedOrigin],
+    n: Int,
+    tid: Int,
+):
+    """`dst[r] = fp16(rows[r])` for `n` rows, dealt over the HVX workers."""
+    for r in range(tid, n, HVX_WORKERS):
+        dst.unsafe_store[alignment=128](
+            r * ITEM_COLS,
+            _ld[ITEM_COLS](rows, r * ITEM_COLS).cast[DType.float16](),
+        )
 
 
 @inline(.never)
@@ -447,6 +524,10 @@ def gdn_chunk_body[
     num_key_heads: Int,
     key_dim: Int,
     conv_dim: Int,
+    kn_sh: Pointer[Float32, MutUnsafeAnyOrigin],
+    qn_sh: Pointer[Float32, MutUnsafeAnyOrigin],
+    dots_sh: Pointer[Float32, MutUnsafeAnyOrigin],
+    rows_cap: Int,
     stage_out: StageOut = StageOut(unsafe_from_address=_UNUSED_ADDR),
 ):
     """One NSP's work items over every sequence; operands as
@@ -492,8 +573,9 @@ def gdn_chunk_body[
         out_rows=_alloc[Float32](vtcm, BLOCK_TOKENS * ITEM_COLS),
     )
     var st = _Stage(
-        q=_alloc[Float16](vtcm, BLOCK_TOKENS * HEAD_DIM),
-        k=_alloc[Float16](vtcm, BLOCK_TOKENS * HEAD_DIM),
+        kn=_alloc[Float32](vtcm, BLOCK_TOKENS * HEAD_DIM),
+        qn=_alloc[Float32](vtcm, BLOCK_TOKENS * HEAD_DIM),
+        dots=_alloc[Float32](vtcm, BLOCK_TOKENS * 32),
         v=_alloc[Float16](vtcm, BLOCK_TOKENS * ITEM_COLS),
         decay=_alloc[Float16](vtcm, BLOCK_TOKENS * nv + 64),
         beta=_alloc[Float16](vtcm, BLOCK_TOKENS * nv + 64),
@@ -504,11 +586,18 @@ def gdn_chunk_body[
     comptime if stamp:
         acc = _alloc[UInt64](vtcm, NPU_NUM_THREADS * STAGE_WORDS)
     _stage_begin[stamp](acc)
-    var conv_row_bytes = conv_dim * _F16_BYTES
     var out_row_bytes = nv * HEAD_DIM * _F16_BYTES
     if is_hmx:
         _ = hmx_matmul_bias_init_16b()
+    var h_out = UInt32(0)
+    var out_pending = False
+    var h_state_out = UInt32(0)
+    var state_out_pending = False
 
+    debug_assert(
+        num_cores == Int(npu_num_cores()),
+        "gdn_chunk deals items over every core of the comptime count",
+    )
     for item in range(core, num_items, num_cores):
         var head = item // (HEAD_DIM // ITEM_COLS)
         var col0 = (item % (HEAD_DIM // ITEM_COLS)) * ITEM_COLS
@@ -524,19 +613,46 @@ def gdn_chunk_body[
             var state_ddr = recurrent_state.unsafe_offset(
                 (slot * nv + head) * HEAD_DIM * HEAD_DIM + col0
             )
+            var blk_h = UInt32(0)
+            # Every DMA here is issued from HMX_THREAD, on AI100 and AI200, so
+            # the order bit (state load after the previous store) is one queue.
             if is_hmx:
-                _ = DMAOps.wait(
-                    DMAOps.submit_2d(
-                        tid,
-                        _bytes(state_ddr),
-                        _bytes(buf.state_rm),
-                        UInt32(HEAD_DIM),
-                        UInt32(_ITEM_BYTES),
-                        UInt32(_ITEM_BYTES),
-                        UInt32(_ROW_BYTES),
-                        0,
-                    )
+                var h_state = DMAOps.submit_2d(
+                    tid,
+                    _bytes(state_ddr),
+                    _bytes(buf.state_rm),
+                    UInt32(HEAD_DIM),
+                    UInt32(_ITEM_BYTES),
+                    UInt32(_ITEM_BYTES),
+                    UInt32(_ROW_BYTES),
+                    1,
                 )
+                # The first block's copies fly under the state wait.
+                blk_h = _issue_block_in(
+                    tid,
+                    qkv_conv_output,
+                    decay_per_token,
+                    beta_per_token,
+                    kn_sh,
+                    qn_sh,
+                    dots_sh,
+                    st,
+                    start,
+                    min(BLOCK_TOKENS, end - start),
+                    kh,
+                    head,
+                    col0,
+                    key_dim,
+                    conv_dim,
+                    nv,
+                    rows_cap,
+                )
+                _ = DMAOps.wait(h_state)
+                # The load is ordered after the previous state store, so this
+                # wait is free; it retires the store's handle before reuse.
+                if state_out_pending:
+                    _ = DMAOps.wait(h_state_out)
+                    state_out_pending = False
             sync_threads[THREAD_MASK](tid)
             if is_walker:
                 _state_layout(buf, Int(tid), True)
@@ -546,77 +662,8 @@ def gdn_chunk_body[
             while t0 < end:
                 var n = min(BLOCK_TOKENS, end - t0)
                 var num_chunks = (n + CHUNK - 1) // CHUNK
-                var qkv_off = t0 * conv_dim
                 if is_hmx:
-                    _ = DMAOps.wait(
-                        DMAOps.submit_2d(
-                            tid,
-                            _bytes(
-                                qkv_conv_output.unsafe_offset(
-                                    qkv_off + kh * HEAD_DIM
-                                )
-                            ),
-                            _bytes(st.q),
-                            UInt32(n),
-                            UInt32(HEAD_DIM * _F16_BYTES),
-                            UInt32(HEAD_DIM * _F16_BYTES),
-                            UInt32(conv_row_bytes),
-                            0,
-                        )
-                    )
-                    _ = DMAOps.wait(
-                        DMAOps.submit_2d(
-                            tid,
-                            _bytes(
-                                qkv_conv_output.unsafe_offset(
-                                    qkv_off + key_dim + kh * HEAD_DIM
-                                )
-                            ),
-                            _bytes(st.k),
-                            UInt32(n),
-                            UInt32(HEAD_DIM * _F16_BYTES),
-                            UInt32(HEAD_DIM * _F16_BYTES),
-                            UInt32(conv_row_bytes),
-                            0,
-                        )
-                    )
-                    _ = DMAOps.wait(
-                        DMAOps.submit_2d(
-                            tid,
-                            _bytes(
-                                qkv_conv_output.unsafe_offset(
-                                    qkv_off
-                                    + 2 * key_dim
-                                    + head * HEAD_DIM
-                                    + col0
-                                )
-                            ),
-                            _bytes(st.v),
-                            UInt32(n),
-                            UInt32(ITEM_COLS * _F16_BYTES),
-                            UInt32(ITEM_COLS * _F16_BYTES),
-                            UInt32(conv_row_bytes),
-                            0,
-                        )
-                    )
-                    _ = DMAOps.wait(
-                        DMAOps.submit_linear_copy(
-                            tid,
-                            _bytes(decay_per_token.unsafe_offset(t0 * nv)),
-                            n * nv * _F16_BYTES,
-                            _bytes(st.decay),
-                            0,
-                        )
-                    )
-                    _ = DMAOps.wait(
-                        DMAOps.submit_linear_copy(
-                            tid,
-                            _bytes(beta_per_token.unsafe_offset(t0 * nv)),
-                            n * nv * _F16_BYTES,
-                            _bytes(st.beta),
-                            0,
-                        )
-                    )
+                    _ = DMAOps.wait(blk_h)
                 sync_threads[THREAD_MASK](tid)
                 _mark[stamp](acc, _ST_DMA_IN)
 
@@ -634,6 +681,28 @@ def gdn_chunk_body[
                         )
                 sync_threads[THREAD_MASK](tid)
                 _mark[stamp](acc, _ST_PREP_WAIT)
+                # The staged inputs are dead past the prepare: the next
+                # block's copies fly under the walk, waited at the loop top.
+                if is_hmx and t0 + n < end:
+                    blk_h = _issue_block_in(
+                        tid,
+                        qkv_conv_output,
+                        decay_per_token,
+                        beta_per_token,
+                        kn_sh,
+                        qn_sh,
+                        dots_sh,
+                        st,
+                        t0 + n,
+                        min(BLOCK_TOKENS, end - t0 - n),
+                        kh,
+                        head,
+                        col0,
+                        key_dim,
+                        conv_dim,
+                        nv,
+                        rows_cap,
+                    )
 
                 for c in range(num_chunks):
                     if is_walker:
@@ -683,36 +752,34 @@ def gdn_chunk_body[
                         0,
                     )
                 _mark[stamp](acc, _ST_FINAL)
+                # The cast below rewrites `st.out`, which the previous block's
+                # store still reads until `h_out` retires.
+                if is_hmx and out_pending:
+                    _ = DMAOps.wait(h_out)
+                    out_pending = False
                 sync_threads[THREAD_MASK](tid)
                 _mark[stamp](acc, _ST_FINAL_WAIT)
                 if is_hvx:
-                    for r in range(Int(tid), n, HVX_WORKERS):
-                        st.out.unsafe_store[alignment=128](
-                            r * ITEM_COLS,
-                            _ld[ITEM_COLS](buf.out_rows, r * ITEM_COLS).cast[
-                                DType.float16
-                            ](),
-                        )
+                    _cast_out_rows(st.out, buf.out_rows, n, Int(tid))
                 _mark[stamp](acc, _ST_CAST)
                 sync_threads[THREAD_MASK](tid)
                 _mark[stamp](acc, _ST_CAST_WAIT)
                 if is_hmx:
-                    _ = DMAOps.wait(
-                        DMAOps.submit_2d(
-                            tid,
-                            _bytes(st.out),
-                            _bytes(
-                                recurrence_output.unsafe_offset(
-                                    t0 * nv * HEAD_DIM + head * HEAD_DIM + col0
-                                )
-                            ),
-                            UInt32(n),
-                            UInt32(ITEM_COLS * _F16_BYTES),
-                            UInt32(out_row_bytes),
-                            UInt32(ITEM_COLS * _F16_BYTES),
-                            0,
-                        )
+                    h_out = DMAOps.submit_2d(
+                        tid,
+                        _bytes(st.out),
+                        _bytes(
+                            recurrence_output.unsafe_offset(
+                                t0 * nv * HEAD_DIM + head * HEAD_DIM + col0
+                            )
+                        ),
+                        UInt32(n),
+                        UInt32(ITEM_COLS * _F16_BYTES),
+                        UInt32(out_row_bytes),
+                        UInt32(ITEM_COLS * _F16_BYTES),
+                        0,
                     )
+                    out_pending = True
                 _mark[stamp](acc, _ST_OUT_DMA)
                 t0 += n
 
@@ -720,21 +787,234 @@ def gdn_chunk_body[
                 _state_layout(buf, Int(tid), False)
             sync_threads[THREAD_MASK](tid)
             if is_hmx:
-                _ = DMAOps.wait(
-                    DMAOps.submit_2d(
-                        tid,
-                        _bytes(buf.state_rm),
-                        _bytes(state_ddr),
-                        UInt32(HEAD_DIM),
-                        UInt32(_ITEM_BYTES),
-                        UInt32(_ROW_BYTES),
-                        UInt32(_ITEM_BYTES),
-                        0,
-                    )
+                h_state_out = DMAOps.submit_2d(
+                    tid,
+                    _bytes(buf.state_rm),
+                    _bytes(state_ddr),
+                    UInt32(HEAD_DIM),
+                    UInt32(_ITEM_BYTES),
+                    UInt32(_ROW_BYTES),
+                    UInt32(_ITEM_BYTES),
+                    0,
                 )
+                state_out_pending = True
             sync_threads[THREAD_MASK](tid)
             _mark[stamp](acc, _ST_STATE_OUT)
+    if is_hmx:
+        if out_pending:
+            _ = DMAOps.wait(h_out)
+        if state_out_pending:
+            _ = DMAOps.wait(h_state_out)
     _stage_end[stamp](acc, stage_out)
+
+
+comptime _SHARED_THREAD_WORDS: Int = (
+    2 * CHUNK * HEAD_DIM // 2 + 2 * CHUNK * HEAD_DIM + CHUNK * 32 + 32 * 32
+)
+"""The fp32 words of VTCM per thread in `gdn_chunk_shared_body`: the chunk's raw
+fp16 k and q rows, its kn and qn rows, its dot products and the reduction
+workspace."""
+
+
+def gdn_chunk_shared_layout(
+    rows: Int, num_key_heads: Int
+) -> Tuple[Int, Int, Int]:
+    """Returns the fp32 element counts of the kn, qn and dot-product scratch
+    regions `gdn_chunk_shared_body` fills, laid out in that order."""
+    var per_row = num_key_heads * rows
+    return (per_row * HEAD_DIM, per_row * HEAD_DIM, per_row * 32)
+
+
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def _shared_chunk(
+    raw_k: Pointer[Float16, MutUnsafeUntrackedOrigin],
+    raw_q: Pointer[Float16, MutUnsafeUntrackedOrigin],
+    kn: Pointer[Float32, MutUnsafeUntrackedOrigin],
+    qn: Pointer[Float32, MutUnsafeUntrackedOrigin],
+    dots: Pointer[Float32, MutUnsafeUntrackedOrigin],
+    part: Pointer[Float32, MutUnsafeUntrackedOrigin],
+    length: Int,
+):
+    """Computes kn, qn and the dot products of a chunk's first `length` rows,
+    with the operations, their order and the reduction tree of
+    `_gdn_prepare`'s former per-item norms and A/B stages, so the results are
+    bit-equal."""
+    for i in range(length):
+        var kv = _row16(raw_k, i * HEAD_DIM)
+        var qv = _row16(raw_q, i * HEAD_DIM)
+        var kv_inv = rsqrt_f32((kv * kv).reduce_add() + RECURRENCE_EPS)
+        _st(kn, i * HEAD_DIM, kv * kv_inv)
+        var qv_inv = rsqrt_f32((qv * qv).reduce_add() + RECURRENCE_EPS)
+        _st(qn, i * HEAD_DIM, qv * qv_inv)
+    for i in range(length):
+        var qni = _ld[HEAD_DIM](qn, i * HEAD_DIM)
+        var kni = _ld[HEAD_DIM](kn, i * HEAD_DIM)
+        # Columns past the diagonal are masked by the item, so skip them.
+        comptime for j in range(CHUNK):
+            if j <= i:
+                var knj = _ld[HEAD_DIM](kn, j * HEAD_DIM)
+                _st(part, j * 32, (qni * knj).reduce_add[32]())
+                _st(part, (CHUNK + j) * 32, (kni * knj).reduce_add[32]())
+            else:
+                _st(part, j * 32, F32x32(0.0))
+                _st(part, (CHUNK + j) * 32, F32x32(0.0))
+        comptime for level in range(5):
+            comptime n = 32 >> level
+            comptime for m in range(n // 2):
+                var pair = (
+                    _ld[32](part, 2 * m * 32)
+                    .join(_ld[32](part, (2 * m + 1) * 32))
+                    .deinterleave()
+                )
+                _st(part, m * 32, pair[0] + pair[1])
+        _st(dots, i * 32, _ld[32](part, 0))
+
+
+@inline(.never)
+def gdn_chunk_shared_body[
+    num_cores: Int
+](
+    qkv_conv_output: Pointer[Float16, MutUnsafeAnyOrigin],
+    kn_out: Pointer[Float32, MutUnsafeAnyOrigin],
+    qn_out: Pointer[Float32, MutUnsafeAnyOrigin],
+    dots_out: Pointer[Float32, MutUnsafeAnyOrigin],
+    row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
+    batch_size: Int,
+    num_key_heads: Int,
+    key_dim: Int,
+    conv_dim: Int,
+    rows_cap: Int,
+):
+    """Fills `kn_out`, `qn_out` `[num_key_heads, rows_cap, HEAD_DIM]` and
+    `dots_out` `[num_key_heads, rows_cap, 32]` for every live token row, one
+    (key head, chunk) unit per HVX thread; the caller barriers before the items.
+    """
+    var tid = Int(npu_thread_idx())
+    if tid >= HVX_WORKERS:
+        return
+    var cores = min(num_cores, Int(npu_num_cores()))
+    var worker = Int(npu_core_idx()) + cores * tid
+    var workers = cores * HVX_WORKERS
+
+    var vtcm = VTCMAllocator()
+    var base = _alloc[Float32](vtcm, HVX_WORKERS * _SHARED_THREAD_WORDS)
+    var mine = base.unsafe_offset(tid * _SHARED_THREAD_WORDS)
+    var raw_k = mine.unsafe_bitcast[Float16]()
+    var raw_q = mine.unsafe_offset(CHUNK * HEAD_DIM // 2).unsafe_bitcast[
+        Float16
+    ]()
+    var kn = mine.unsafe_offset(CHUNK * HEAD_DIM)
+    var qn = kn.unsafe_offset(CHUNK * HEAD_DIM)
+    var dots = qn.unsafe_offset(CHUNK * HEAD_DIM)
+    var part = dots.unsafe_offset(CHUNK * 32)
+
+    # Each worker submits its copies under its own thread id, on AI100 and
+    # AI200, as the gated norm does.
+    var h_store = UInt32(0)
+    var store_pending = False
+    var first_unit = 0
+    for b in range(batch_size):
+        var start = Int(row_offsets.unsafe_load(b))
+        var end = Int(row_offsets.unsafe_load(b + 1))
+        if end <= start:
+            continue
+        var chunks = (end - start + CHUNK - 1) // CHUNK
+        var units = num_key_heads * chunks
+        var v = (worker - first_unit % workers + workers) % workers
+        while v < units:
+            var kh = v // chunks
+            var t0 = start + (v % chunks) * CHUNK
+            var length = min(CHUNK, end - t0)
+            debug_assert(t0 + length <= rows_cap, "rows past the scratch")
+            var src = qkv_conv_output.unsafe_offset(t0 * conv_dim)
+            _ = DMAOps.submit_2d_region(
+                UInt32(tid),
+                _bytes(src.unsafe_offset(key_dim + kh * HEAD_DIM)),
+                _bytes(raw_k),
+                UInt32(length),
+                UInt32(_ROW_BYTES // 2),
+                UInt32(_ROW_BYTES // 2),
+                UInt32(conv_dim * _F16_BYTES),
+                False,
+                True,
+                0,
+            )
+            var h_load = DMAOps.submit_2d_region(
+                UInt32(tid),
+                _bytes(src.unsafe_offset(kh * HEAD_DIM)),
+                _bytes(raw_q),
+                UInt32(length),
+                UInt32(_ROW_BYTES // 2),
+                UInt32(_ROW_BYTES // 2),
+                UInt32(conv_dim * _F16_BYTES),
+                True,
+                True,
+                0,
+            )
+            # The previous unit's stores read kn, qn and dots: drain them
+            # before this unit overwrites those buffers.
+            if store_pending:
+                _ = DMAOps.wait(h_store)
+                store_pending = False
+            _ = DMAOps.wait(h_load)
+            _shared_chunk(raw_k, raw_q, kn, qn, dots, part, length)
+            var at = kh * rows_cap + t0
+            _ = DMAOps.submit_linear_burst(
+                UInt32(tid),
+                _bytes(kn),
+                length * _ROW_BYTES,
+                _bytes(kn_out.unsafe_offset(at * HEAD_DIM)),
+                False,
+            )
+            _ = DMAOps.submit_linear_burst(
+                UInt32(tid),
+                _bytes(qn),
+                length * _ROW_BYTES,
+                _bytes(qn_out.unsafe_offset(at * HEAD_DIM)),
+                False,
+            )
+            h_store = DMAOps.submit_linear_burst(
+                UInt32(tid),
+                _bytes(dots),
+                length * 32 * _F32_BYTES,
+                _bytes(dots_out.unsafe_offset(at * 32)),
+                True,
+            )
+            store_pending = True
+            v += workers
+        first_unit += units
+    if store_pending:
+        _ = DMAOps.wait(h_store)
+
+
+def gdn_chunk_shared_kernel[
+    num_cores: Int
+](
+    qkv_conv_output: Pointer[Float16, MutUnsafeAnyOrigin],
+    kn_out: Pointer[Float32, MutUnsafeAnyOrigin],
+    qn_out: Pointer[Float32, MutUnsafeAnyOrigin],
+    dots_out: Pointer[Float32, MutUnsafeAnyOrigin],
+    row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
+    batch_size: Int,
+    num_key_heads: Int,
+    key_dim: Int,
+    conv_dim: Int,
+    rows_cap: Int,
+):
+    """Launches `gdn_chunk_shared_body`."""
+    gdn_chunk_shared_body[num_cores](
+        qkv_conv_output,
+        kn_out,
+        qn_out,
+        dots_out,
+        row_offsets,
+        batch_size,
+        num_key_heads,
+        key_dim,
+        conv_dim,
+        rows_cap,
+    )
 
 
 def gdn_chunk_kernel[
@@ -752,6 +1032,10 @@ def gdn_chunk_kernel[
     num_key_heads: Int,
     key_dim: Int,
     conv_dim: Int,
+    kn_sh: Pointer[Float32, MutUnsafeAnyOrigin],
+    qn_sh: Pointer[Float32, MutUnsafeAnyOrigin],
+    dots_sh: Pointer[Float32, MutUnsafeAnyOrigin],
+    rows_cap: Int,
     stage_out: StageOut,
 ):
     """Launches `gdn_chunk_body`."""
@@ -768,6 +1052,10 @@ def gdn_chunk_kernel[
         num_key_heads,
         key_dim,
         conv_dim,
+        kn_sh,
+        qn_sh,
+        dots_sh,
+        rows_cap,
         stage_out,
     )
 
@@ -787,10 +1075,14 @@ def _gdn_chunk_launch[
     num_key_heads: Int,
     key_dim: Int,
     conv_dim: Int,
+    shared: Pointer[Float32, MutUnsafeAnyOrigin],
+    rows: Int,
     stage_out: StageOut,
     ctx: DeviceContext,
 ) raises:
-    """Launches `gdn_chunk_kernel` over every core; see `gdn_chunk_body`."""
+    """Launches the shared stage, then `gdn_chunk_kernel`, over every core;
+    see `gdn_chunk_body`. `shared` holds the regions of
+    `gdn_chunk_shared_layout(rows, num_key_heads)`, `rows` >= the tokens."""
     if (
         num_key_heads <= 0
         or num_value_heads % num_key_heads != 0
@@ -803,6 +1095,26 @@ def _gdn_chunk_launch[
             ),
             _MAX_VALUE_HEADS,
         )
+    var layout = gdn_chunk_shared_layout(rows, num_key_heads)
+    var kn_sh = shared
+    var qn_sh = shared.unsafe_offset(layout[0])
+    var dots_sh = qn_sh.unsafe_offset(layout[1])
+    comptime shared_func = gdn_chunk_shared_kernel[DRAGONFLY_NUM_CORES]
+    var shared_compiled = ctx.compile_function[shared_func]()
+    ctx.enqueue_function(
+        NPUExecutionConfiguration(num_cores=DRAGONFLY_NUM_CORES),
+        shared_compiled,
+        qkv_conv_output,
+        kn_sh,
+        qn_sh,
+        dots_sh,
+        row_offsets,
+        batch_size,
+        num_key_heads,
+        key_dim,
+        conv_dim,
+        rows,
+    )
     comptime func = gdn_chunk_kernel[DRAGONFLY_NUM_CORES, stamp]
     var compiled = ctx.compile_function[func]()
     ctx.enqueue_function(
@@ -822,6 +1134,10 @@ def _gdn_chunk_launch[
         num_key_heads,
         key_dim,
         conv_dim,
+        kn_sh,
+        qn_sh,
+        dots_sh,
+        rows,
         stage_out,
     )
 
@@ -839,9 +1155,12 @@ def gdn_chunk(
     num_key_heads: Int,
     key_dim: Int,
     conv_dim: Int,
+    shared: Pointer[Float32, MutUnsafeAnyOrigin],
+    rows: Int,
     ctx: DeviceContext,
 ) raises:
-    """Launches the chunked recurrence over every core."""
+    """Launches the chunked recurrence over every core; `shared` is the scratch
+    of `gdn_chunk_shared_layout(rows, num_key_heads)`."""
     _gdn_chunk_launch[False](
         recurrence_output,
         qkv_conv_output,
@@ -855,6 +1174,8 @@ def gdn_chunk(
         num_key_heads,
         key_dim,
         conv_dim,
+        shared,
+        rows,
         recurrence_output.unsafe_bitcast[UInt64](),  # unread with stamps off
         ctx,
     )
@@ -873,6 +1194,8 @@ def gdn_chunk_staged(
     num_key_heads: Int,
     key_dim: Int,
     conv_dim: Int,
+    shared: Pointer[Float32, MutUnsafeAnyOrigin],
+    rows: Int,
     stage_out: StageOut,
     ctx: DeviceContext,
 ) raises:
@@ -891,6 +1214,8 @@ def gdn_chunk_staged(
         num_key_heads,
         key_dim,
         conv_dim,
+        shared,
+        rows,
         stage_out,
         ctx,
     )

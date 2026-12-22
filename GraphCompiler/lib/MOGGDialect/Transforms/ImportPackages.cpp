@@ -945,20 +945,6 @@ struct ImportPackagesPass
       bool contractFailed = false;
       if (distillTraitArgs) {
         for (mlir::Type argType : fn.getArgumentTypes()) {
-          if (isShapeFunc) {
-            if (auto legacyType = getLegacyTensorArgType(argType)) {
-              mlir::emitError(fn.getLoc())
-                  << "shape-function tensor arguments must use tensor traits "
-                     "instead of '"
-                  << legacyType.getSymbol().getLeafReference().getValue()
-                  << "'; use 'Some[Tensor]' for shapes, 'Some[TileTensorable]' "
-                     "for element values, or 'TensorTuple' for variadic "
-                     "operands";
-              contractFailed = true;
-              contractAttrs.push_back(mlir::UnitAttr::get(ctx));
-              continue;
-            }
-          }
           if (getTensorArgPackTraitType(argType)) {
             mlir::emitError(fn.getLoc())
                 << "variadic packs of tensor-trait arguments are not "
@@ -1225,9 +1211,8 @@ struct ImportPackagesPass
       // so each primitive's Mojo function needs a unique one.
       mlir::StringAttr symName = primitiveNames[index].first;
       // Primitives are identified by registration string, so skip the
-      // slot-name mapping (it fails for wrapper tensor structs like
-      // ManagedTensorSlice). They accept any arguments, so skip the trait
-      // contract too.
+      // slot-name mapping (it fails for wrapper tensor structs). They accept
+      // any arguments, so skip the trait contract too.
       auto primFunctionAttr = buildFunctionAttr(
           prim.func, /*computeResultParams=*/false,
           /*strictResultParams=*/false, /*distillTraitArgs=*/false);

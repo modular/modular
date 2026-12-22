@@ -448,7 +448,7 @@ struct _MLADecodePackLegacyABI[
     ValidLengthType: OptionalPointer,
     MaskType: MHAMask,
     SplitAccumType: OptionalPointer,
-](Copyable, TrivialRegisterPassable):
+](Copyable, ImplicitlyCopyable, RegisterPassable):
     var mask: Self.MaskType
     var valid_length: Self.ValidLengthType
     var lse_accum_split_ptr: Self.SplitAccumType
@@ -460,7 +460,7 @@ struct MLA_Decode_Pack[
     MaskType: MHAMask,
     SplitAccumType: OptionalPointer,
     prepared_bounds: Bool = False,
-](Copyable, DevicePassable, TrivialRegisterPassable):
+](Copyable, DevicePassable, ImplicitlyCopyable, RegisterPassable):
     """Bundles the mask, valid-length, and split-K accumulator pointers passed to decode kernels.
 
     Parameters:

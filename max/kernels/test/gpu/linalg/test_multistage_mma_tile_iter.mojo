@@ -124,9 +124,9 @@ def global_pipeline_kernel[
     transpose_b: Bool,
     masked_a: Bool,
 ](
-    a_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    b_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    out_ptr: MutPointer[Scalar[accum_type], MutUntrackedOrigin],
+    a_ptr: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    b_ptr: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    out_ptr: MutPointer[Scalar[accum_type], MutUnsafeUntrackedOrigin],
     M_arg: Int32,
 ):
     var M = Int(M_arg)
@@ -232,9 +232,9 @@ def _stage_tiles[
 
 
 def smem_pipeline_kernel(
-    a_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    b_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    out_ptr: MutPointer[Scalar[accum_type], MutUntrackedOrigin],
+    a_ptr: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    b_ptr: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    out_ptr: MutPointer[Scalar[accum_type], MutUnsafeUntrackedOrigin],
 ):
     """QK-style: both operands already in shared memory, static trip count.
     A is `(BM, depth)` and B is `(BN, depth)`, both row-major in global
@@ -282,7 +282,7 @@ def smem_pipeline_kernel(
         True,
         prefetch_init=False,
         static_num_iters=num_tiles,
-    ](c, a_iter, b_iter, a_iter, b_iter, num_tiles)
+    ](c, a_iter, b_iter.copy(), a_iter, b_iter, num_tiles)
 
     _dump(c, out_ptr)
 
@@ -299,8 +299,8 @@ def _p_value(thread: Int, i: Int, j: Int) -> Scalar[accum_type]:
 
 
 def local_a_kernel(
-    b_ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    out_ptr: MutPointer[Scalar[accum_type], MutUntrackedOrigin],
+    b_ptr: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    out_ptr: MutPointer[Scalar[accum_type], MutUnsafeUntrackedOrigin],
 ):
     """PV-style: A operand is an fp32 register tile, B comes from shared.
     B is `(BN, BN)` row-major in global memory.
@@ -365,7 +365,7 @@ def local_a_kernel(
         swizzle_a=False,
         prefetch_init=False,
         static_num_iters=BN // BK,
-    ](c, p_iter, b_iter, a_smem_iter, b_iter, BN // BK)
+    ](c, p_iter, b_iter.copy(), a_smem_iter, b_iter, BN // BK)
 
     var base = thread_idx.x * local_c_regs
     comptime for i in range(p_rows):

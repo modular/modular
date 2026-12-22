@@ -22,7 +22,7 @@ from std.sys.info import _current_target
 
 @fieldwise_init
 struct Box[w: Int](Movable):
-    var p: Pointer[Int, MutUntrackedOrigin]
+    var p: Pointer[Int, MutUnsafeUntrackedOrigin]
 
 
 trait HasMember(Movable):

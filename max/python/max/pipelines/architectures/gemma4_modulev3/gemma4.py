@@ -15,10 +15,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from max import functional as F
-from max.driver import CPU
 from max.dtype import DType
 from max.nn import Module
+from max.nn._graph_group import CollectiveRegions
 from max.nn.activation import GatedActivation
 from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
 from max.nn.common_layers.linear import ColumnParallelLinear
@@ -33,10 +35,18 @@ from max.nn.kv_cache import (
     KVCacheParams,
     MultiKVCacheParams,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
-from max.nn.sequential import ModuleList
+from max.nn.sequential import ModuleDict
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TailRows,
+    TapRecorder,
+    gather_vocabulary,
+    no_norm,
+    unified_tail,
+)
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
-from max.pipelines.speculative.driver import gather_verify_or_tail
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh
 
@@ -49,7 +59,7 @@ from .layers.transformer_block import Gemma4TransformerBlock
 from .model_config import Gemma4ForConditionalGenerationConfig
 
 
-class Gemma4TextModel(Module[..., tuple[Tensor, ...]]):
+class Gemma4TextModel(Module[..., TailOutputs | tuple[Tensor, ...]]):
     """The Gemma4 language model (text-only)."""
 
     def __init__(
@@ -90,17 +100,25 @@ class Gemma4TextModel(Module[..., tuple[Tensor, ...]]):
             scaling_params=text_config.global_rope_scaling,
         )
 
-        self.embed_tokens = ScaledEmbedding(
-            text_config.vocab_size,
-            dim=text_config.hidden_size,
-            embed_scale=text_config.hidden_size**0.5,
-        )
-        self.norm = Gemma4RMSNorm(
-            text_config.hidden_size, eps=text_config.rms_norm_eps
-        )
+        # A pipeline stage builds only its layers, under their global names.
+        # Only the first embeds and only the last scores; the last also embeds
+        # for a tied head or the MTP assistant.
+        ids = config.layer_ids
+        self.first = ids.start == 0
+        self.last = ids.stop == text_config.num_hidden_layers
+        if self.first or self.last:
+            self.embed_tokens = ScaledEmbedding(
+                text_config.vocab_size,
+                dim=text_config.hidden_size,
+                embed_scale=text_config.hidden_size**0.5,
+            )
+        if self.last:
+            self.norm = Gemma4RMSNorm(
+                text_config.hidden_size, eps=text_config.rms_norm_eps
+            )
 
         self.tie_word_embeddings = config.tie_word_embeddings
-        if config.tie_word_embeddings:
+        if config.tie_word_embeddings or not self.last:
             self.lm_head = None
         else:
             self.lm_head = ColumnParallelLinear(
@@ -118,8 +136,8 @@ class Gemma4TextModel(Module[..., tuple[Tensor, ...]]):
 
         layer_type_counts = {"sliding_attention": 0, "full_attention": 0}
         quant_config = text_config.quant_config
-        layers = []
-        for i in range(text_config.num_hidden_layers):
+        layers: dict[str, Gemma4TransformerBlock] = {}
+        for i in ids:
             layer_type = text_config.layer_types[i]
             is_sliding = layer_type == "sliding_attention"
             layer_idx_in_cache = layer_type_counts[layer_type]
@@ -184,56 +202,56 @@ class Gemma4TextModel(Module[..., tuple[Tensor, ...]]):
                     up_scale=ffn_scale,
                 )
 
-            layers.append(
-                Gemma4TransformerBlock(
-                    attention=Gemma4Attention(
-                        rope_global=self.rope_global,
-                        rope_local=self.rope_local,
-                        num_attention_heads=text_config.num_attention_heads,
-                        num_key_value_heads=(text_config.num_key_value_heads),
-                        num_global_key_value_heads=(
-                            text_config.num_global_key_value_heads
-                        ),
-                        attention_k_eq_v=text_config.attention_k_eq_v,
-                        hidden_size=text_config.hidden_size,
-                        kv_params=kv_params_by_type[layer_type],
-                        layer_idx_in_cache=layer_idx_in_cache,
-                        is_sliding=is_sliding,
-                        qk_norm_eps=text_config.rms_norm_eps,
-                        local_window_size=text_config.sliding_window,
-                        quant_config=(quant_config if attn_quantized else None),
+            layers[str(i)] = Gemma4TransformerBlock(
+                attention=Gemma4Attention(
+                    rope_global=self.rope_global,
+                    rope_local=self.rope_local,
+                    num_attention_heads=text_config.num_attention_heads,
+                    num_key_value_heads=(text_config.num_key_value_heads),
+                    num_global_key_value_heads=(
+                        text_config.num_global_key_value_heads
                     ),
-                    mlp=mlp,
+                    attention_k_eq_v=text_config.attention_k_eq_v,
                     hidden_size=text_config.hidden_size,
-                    rms_norm_eps=text_config.rms_norm_eps,
-                    moe_block=moe_block,
-                    # rms_norm(c * y, c**2 * eps) == rms_norm(y, eps), so
-                    # the post-FFN norm cancels the scale exactly.
-                    post_feedforward_norm_eps=(
-                        text_config.rms_norm_eps * ffn_scale**2
-                    ),
-                )
+                    kv_params=kv_params_by_type[layer_type],
+                    layer_idx_in_cache=layer_idx_in_cache,
+                    is_sliding=is_sliding,
+                    qk_norm_eps=text_config.rms_norm_eps,
+                    local_window_size=text_config.sliding_window,
+                    quant_config=(quant_config if attn_quantized else None),
+                ),
+                mlp=mlp,
+                hidden_size=text_config.hidden_size,
+                rms_norm_eps=text_config.rms_norm_eps,
+                moe_block=moe_block,
+                # rms_norm(c * y, c**2 * eps) == rms_norm(y, eps), so
+                # the post-FFN norm cancels the scale exactly.
+                post_feedforward_norm_eps=(
+                    text_config.rms_norm_eps * ffn_scale**2
+                ),
             )
-        self.layers = ModuleList(layers)
-        self._layer_kv_key = [
-            text_config.layer_types[i]
-            for i in range(text_config.num_hidden_layers)
-        ]
-        self.return_logits = text_config.return_logits
-        self.return_hidden_states = text_config.return_hidden_states
+        self.layers = ModuleDict(layers)
+        self._layer_kv_key = [text_config.layer_types[i] for i in ids]
+        self.taps = text_config.taps
+        self.logit_row_kind = text_config.logit_row_kind
 
     def _compute_logits(self, h: Tensor) -> Tensor:
         if self.tie_word_embeddings:
-            outputs = h @ self.embed_tokens.weight.T
-            outputs = F.allgather(outputs, tensor_axis=-1)
+            outputs = F.allgather(
+                h @ self.embed_tokens.weight.T, tensor_axis=-1
+            )
         else:
             assert self.lm_head is not None
-            outputs = self.lm_head(h)
+            outputs = gather_vocabulary(self.lm_head(h))
         outputs = outputs.cast(DType.float32)
         if self.logit_softcapping:
             cap = self.logit_softcapping
             outputs = F.tanh(outputs / cap) * cap
         return outputs
+
+    def head(self) -> LogitsHead:
+        """Returns the final norm and projection that make the logits."""
+        return LogitsHead(norm=self.norm, project=self._compute_logits)
 
     def prepare_freq_cis(self, mesh: DeviceMesh) -> None:
         """Computes the rotary frequencies for the global and local rope."""
@@ -249,18 +267,21 @@ class Gemma4TextModel(Module[..., tuple[Tensor, ...]]):
         tokens: Tensor,
         sliding_kv: PagedCacheValues,
         global_kv: PagedCacheValues,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         image_embeddings: Tensor | None,
         image_token_indices: Tensor | None,
-        verify_lengths: Tensor | None = None,
-    ) -> tuple[Tensor, ...]:
+        boundary: Sequence[Tensor] | None = None,
+        collective_regions: CollectiveRegions[Tensor] | None = None,
+    ) -> TailOutputs | tuple[Tensor, ...]:
         """Runs the text model over the tokens and image embeddings.
 
-        The image inputs are ``None`` in a graph that takes none.
-        ``verify_lengths`` holds each row's verified draft count under a
-        per-row verify. Only the verify outputs (``ALL_NORMALIZED``) read
-        it; every other return mode ignores it.
+        The image inputs are ``None`` in a graph that takes none. A pipeline
+        stage after the first starts from ``boundary``, each device's hidden
+        states from the previous stage. A stage before the last returns its
+        own, in the same form, in place of the logits. With
+        ``collective_regions``, each layer runs the all-reduces whose shape
+        allows it as one op per device.
         """
         # Stage on every device with one collective each. A plain transfer
         # per device lowers to mgp.buffer.device_to_device wrapped in
@@ -270,16 +291,28 @@ class Gemma4TextModel(Module[..., tuple[Tensor, ...]]):
         # signal-buffer kernel instead. Mirrors the V2 model's staging
         # (gemma4/model.py:389-394).
         tokens = F.distributed_broadcast(tokens, self.mesh)
-        input_row_offsets = F.distributed_broadcast(
-            input_row_offsets, self.mesh
-        )
+        if not input_row_offsets.is_distributed:
+            input_row_offsets = F.distributed_broadcast(
+                input_row_offsets, self.mesh
+            )
         images = None
-        if image_embeddings is not None and image_token_indices is not None:
+        # Only the first pipeline stage merges images; later ones ignore them.
+        if (
+            self.first
+            and image_embeddings is not None
+            and image_token_indices is not None
+        ):
             images = (
                 F.distributed_broadcast(image_embeddings, self.mesh),
                 F.distributed_broadcast(image_token_indices, self.mesh),
             )
-        h = self.embed_tokens(tokens)
+        if self.first:
+            h = self.embed_tokens(tokens)
+        else:
+            assert boundary is not None
+            h = Tensor.from_shard_values(
+                boundary, DeviceMapping.replicated(self.mesh)
+            )
         self.prepare_freq_cis(self.mesh)
 
         # Scatter the vision tower's soft tokens over their placeholder
@@ -297,85 +330,43 @@ class Gemma4TextModel(Module[..., tuple[Tensor, ...]]):
             "sliding_attention": sliding_kv,
             "full_attention": global_kv,
         }
-        for idx, layer in enumerate(self.layers):
-            h = layer(
-                h,
-                kv_by_type[self._layer_kv_key[idx]],
-                input_row_offsets=input_row_offsets,
+        recorder = TapRecorder(self.taps)
+        for idx, (name, layer) in enumerate(self.layers.items()):
+            h = recorder(
+                int(name),
+                layer(
+                    h,
+                    kv_by_type[self._layer_kv_key[idx]],
+                    input_row_offsets=input_row_offsets,
+                    collective_regions=collective_regions,
+                ),
             )
+        if not self.last:
+            return tuple(h.local_shards)
 
-        if self.return_hidden_states == ReturnHiddenStates.ALL_NORMALIZED:
-            return self._verify_outputs(
-                h, input_row_offsets, return_n_logits, verify_lengths
+        head = self.head()
+        if self.taps and all(
+            tap.final_norm and tap.layers == (-1,) for tap in self.taps
+        ):
+            # The verify tap and the logits read the same normed rows, so
+            # the norm runs once over the window.
+            h = recorder.final = self.norm(h)
+            head = LogitsHead(
+                norm=None,
+                project=self._compute_logits,
+                tap_norm=no_norm,
             )
-
-        last_h = F.gather(h, input_row_offsets[1:] - 1, axis=0)
-        last_logits = self._compute_logits(self.norm(last_h))
-
-        logits: Tensor | None = None
-        offsets: Tensor | None = None
-        if self.return_logits == ReturnLogits.VARIABLE:
-            return_n_logits_range = F.range(
-                return_n_logits[0],
-                0,
-                -1,
-                out_dim="return_n_logits_range",
-                device=CPU(),
-                dtype=DType.int64,
-            )
-            offsets = (
-                input_row_offsets[1:].unsqueeze(-1) - return_n_logits_range
-            )
-            last_indices = offsets.reshape((-1,))
-            last_tokens = F.gather(h, last_indices, axis=0)
-            logits = self._compute_logits(self.norm(last_tokens))
-            offsets = F.range(
-                0,
-                last_indices.shape[0] + return_n_logits[0],
-                return_n_logits[0],
-                out_dim="logit_offsets",
-                device=CPU(),
-                dtype=DType.int64,
-            )
-        elif self.return_logits == ReturnLogits.ALL:
-            logits = self._compute_logits(self.norm(h))
-            offsets = input_row_offsets
-
-        ret_val: tuple[Tensor, ...] = (last_logits,)
-        if offsets is not None:
-            assert logits is not None
-            ret_val += (logits, offsets)
-        return ret_val
-
-    def _verify_outputs(
-        self,
-        h: Tensor,
-        input_row_offsets: Tensor,
-        return_n_logits: Tensor,
-        verify_lengths: Tensor | None = None,
-    ) -> tuple[Tensor, ...]:
-        """Returns the outputs a spec-decode verify reads.
-
-        That is the variable logits, then each device's normalized hidden
-        state at every row, which the MTP assistant reads. The logits read
-        the same normalized rows, so the norm runs once over the window.
-        """
-        norm_h = self.norm(h)
-        last_logits = self._compute_logits(
-            F.gather(norm_h, input_row_offsets[1:] - 1, axis=0)
+        return unified_tail(
+            h,
+            logit_rows,
+            recorder,
+            head,
+            rows=TailRows(self.logit_row_kind),
+            input_row_offsets=input_row_offsets,
         )
-        var_h, offsets = gather_verify_or_tail(
-            norm_h,
-            input_row_offsets,
-            return_n_logits,
-            self.mesh,
-            verify_lengths,
-        )
-        logits = self._compute_logits(var_h)
-        return (last_logits, logits, offsets, *norm_h.local_shards)
 
 
-class Gemma4(Module[..., tuple[Tensor, ...]]):
+class Gemma4(Module[..., TailOutputs | tuple[Tensor, ...]]):
     """Top-level wrapper: unflattens the two-cache KV tree, delegates."""
 
     def __init__(
@@ -393,12 +384,14 @@ class Gemma4(Module[..., tuple[Tensor, ...]]):
     def forward(
         self,
         tokens: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         image_embeddings: Tensor | None,
         image_token_indices: Tensor | None,
         *variadic_args,
-    ) -> tuple[Tensor, ...]:
+        boundary: Sequence[Tensor] | None = None,
+        collective_regions: CollectiveRegions[Tensor] | None = None,
+    ) -> TailOutputs | tuple[Tensor, ...]:
         """Runs the decoder and the vision tower together."""
         assert isinstance(self.kv_params, MultiKVCacheParams)
         kv_inputs = iter(kv_input_values(variadic_args))
@@ -416,8 +409,10 @@ class Gemma4(Module[..., tuple[Tensor, ...]]):
             tokens,
             sliding_kv,
             global_kv,
-            return_n_logits,
+            logit_rows,
             input_row_offsets,
             image_embeddings,
             image_token_indices,
+            boundary=boundary,
+            collective_regions=collective_regions,
         )

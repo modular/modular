@@ -639,7 +639,7 @@ struct BundledAllGather:
                 ptr=outputs[0]
                 .to_tile_tensor[dtype]()
                 .unsafe_ptr()
-                .unsafe_origin_cast[MutUntrackedOrigin](),
+                .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
                 layout=row_major(Int(0)),
             )
         )
@@ -651,7 +651,7 @@ struct BundledAllGather:
                     ptr=outputs[i]
                     .to_tile_tensor[dtype]()
                     .unsafe_ptr()
-                    .unsafe_origin_cast[MutUntrackedOrigin](),
+                    .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
                     layout=row_major(Int(outputs[i].shape().product())),
                 )
             )
@@ -734,7 +734,7 @@ struct BundledAllGather:
                 ptr=outputs[0]
                 .to_tile_tensor[dtype]()
                 .unsafe_ptr()
-                .unsafe_origin_cast[MutUntrackedOrigin](),
+                .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
                 layout=row_major(Int(0)),
             )
         )
@@ -746,7 +746,7 @@ struct BundledAllGather:
                     ptr=outputs[i]
                     .to_tile_tensor[dtype]()
                     .unsafe_ptr()
-                    .unsafe_origin_cast[MutUntrackedOrigin](),
+                    .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
                     layout=row_major(Int(outputs[i].shape().product())),
                 )
             )

@@ -80,10 +80,8 @@ def test_only_the_scoring_rows_of_a_mixed_batch_are_scored() -> None:
 
 
 def test_variable_logits_are_refused() -> None:
-    outputs = _outputs(1)
-    outputs.logit_offsets = Buffer.from_numpy(np.array([0, 1], dtype=np.uint32))
-    with pytest.raises(ValueError, match="variable logits"):
-        _batch_scorer().score(outputs, [_context(label_token_ids=[1])])
+    with pytest.raises(ValueError, match="one logits row per request"):
+        _batch_scorer().score(_outputs(2), [_context(label_token_ids=[1])])
 
 
 def test_a_batch_without_scoring_requests_does_not_compile_the_scorer() -> None:

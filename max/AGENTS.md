@@ -363,7 +363,13 @@ When investigating model issues or comparing configurations between models:
 1. Implement operation in `//max/python/max/graph/ops/`
 2. Add C++ binding if needed in `//max/python/max/_core/`
 3. Write comprehensive tests
-4. Update documentation
+4. Update the existing documentation: the operation's docstring (the Python
+   API reference is generated from it) and any guide page that covers the
+   operation. New public docs pages need a DOCS ticket in a commit message
+   after `END_PUBLIC` (for example, `Related to DOCS-1234.`). Search Linear
+   for one that asks for the page, and ask the user when there is none.
+   The DOCS-ticket check reads the commit messages, not the branch name,
+   PR title, or description.
 
 ### Working with Weights
 

@@ -232,24 +232,6 @@ def ref_address_space_type_error[o: Origin[mut=True], addr_space: AddressSpace](
     # expected-error @+1 {{cannot implicitly convert 'def(ref[o, 2] x: MemoryType) thin -> None' value to 'Int'}}
     var d: Int = b
 
-struct SBValue(RegisterPassable):
-    pass
-
-__async def async_borrow_register_value(value: SBValue):
-    pass
-
-__async def async_borrow_register_values(*value: SBValue):
-    pass
-
-__async def borrowed_generic_arg[T: AnyType](value: T):
-    pass
-
-# expected-error @+1 {{'raises' is not supported on an '__async' function; remove 'raises' and handle the error inside the function}}
-__async def async_cannot_raise() raises: pass
-
-def valid_sbvalue_borrow(value: SBValue):
-    _ = borrowed_generic_arg(value)
-
 # expected-error @+1 {{address space must be specified once; remove duplicate address space specifications}}
 def bad_ref_as[a: AddressSpace](ref [a, a] x: Int):
     pass

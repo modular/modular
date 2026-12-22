@@ -47,13 +47,22 @@ kgen.func @copy_with_no_field_access_stays_whole(
 
 // A read of field 1 pins a boundary on each side of it, so each copy splits
 // into three: field 0, field 1, and the two fields after it, which make a
-// struct of their own.
+// struct of their own. Each new copy addresses the allocation of its
+// partition directly, with no pointer computed from the old allocation.
 // CHECK-LABEL: @copy_through_a_field_read
-// CHECK: pop.stack_allocation 1 x index
-// CHECK-NEXT: pop.stack_allocation 1 x index
-// CHECK-NEXT: pop.stack_allocation 1 x struct<(index, index)>
-// CHECK-COUNT-6: pop.memcpy
+// CHECK: %[[F0:.*]] = pop.stack_allocation 1 x index
+// CHECK-NEXT: %[[F1:.*]] = pop.stack_allocation 1 x index
+// CHECK-NEXT: %[[TAIL:.*]] = pop.stack_allocation 1 x struct<(index, index)>
+// CHECK-NOT: kgen.struct.gep
+// CHECK: pop.memcpy %[[F0]], %{{.*}},
+// CHECK: pop.memcpy %[[F1]], %{{.*}},
+// CHECK: pop.memcpy %[[TAIL]], %{{.*}},
+// CHECK: pop.memcpy %{{.*}}, %[[F0]],
+// CHECK: pop.memcpy %{{.*}}, %[[F1]],
+// CHECK: pop.memcpy %{{.*}}, %[[TAIL]],
 // CHECK-NOT: pop.memcpy
+// CHECK-NOT: kgen.struct.gep
+// CHECK: hlcf.return
 kgen.func @copy_through_a_field_read(
     %in: !kgen.pointer<struct<(index, index, index, index)>>,
     %out: !kgen.pointer<struct<(index, index, index, index)>>) -> index {
@@ -69,11 +78,19 @@ kgen.func @copy_through_a_field_read(
 // A write to element 1 pins a boundary on each side of it, so each copy
 // splits into three: element 0, element 1, and the two elements after it.
 // CHECK-LABEL: @copy_through_an_element_write
-// CHECK: pop.stack_allocation 1 x index
-// CHECK-NEXT: pop.stack_allocation 1 x index
-// CHECK-NEXT: pop.stack_allocation 1 x array<2, index>
-// CHECK-COUNT-6: pop.memcpy
+// CHECK: %[[E0:.*]] = pop.stack_allocation 1 x index
+// CHECK-NEXT: %[[E1:.*]] = pop.stack_allocation 1 x index
+// CHECK-NEXT: %[[TAIL:.*]] = pop.stack_allocation 1 x array<2, index>
+// CHECK-NOT: pop.array.gep
+// CHECK: pop.memcpy %[[E0]], %{{.*}},
+// CHECK: pop.memcpy %[[E1]], %{{.*}},
+// CHECK: pop.memcpy %[[TAIL]], %{{.*}},
+// CHECK: pop.memcpy %{{.*}}, %[[E0]],
+// CHECK: pop.memcpy %{{.*}}, %[[E1]],
+// CHECK: pop.memcpy %{{.*}}, %[[TAIL]],
 // CHECK-NOT: pop.memcpy
+// CHECK-NOT: pop.array.gep
+// CHECK: hlcf.return
 kgen.func @copy_through_an_element_write(
     %in: !kgen.pointer<array<4, index>>,
     %out: !kgen.pointer<array<4, index>>, %x: index) {
@@ -195,6 +212,45 @@ kgen.func @a_merged_run_keeps_the_alignment_of_its_offset(
   %g = kgen.struct.gep %a[1] : <struct<(index, i32, i32, i32, i32)>>
   %v = pop.load %g : !kgen.pointer<i32>
   hlcf.return %v : i32
+}
+
+// The stored struct is built here from its two fields. Each field goes to its
+// allocation directly, and no `kgen.struct.extract` reads it back out of the
+// struct.
+// CHECK-LABEL: @store_of_a_created_struct
+// CHECK: %[[F0:.*]] = pop.stack_allocation 1 x index
+// CHECK-NEXT: %[[F1:.*]] = pop.stack_allocation 1 x index
+// CHECK-NOT: kgen.struct.extract
+// CHECK: pop.store %arg0, %[[F0]]
+// CHECK-NEXT: pop.store %arg1, %[[F1]]
+// CHECK-NOT: kgen.struct.extract
+// CHECK: hlcf.return
+kgen.func @store_of_a_created_struct(%x: index, %y: index) -> index {
+  %a = pop.stack_allocation 1 x !kgen.struct<(index, index)>
+  %s = kgen.struct.create(%x, %y) : !kgen.struct<(index, index)>
+  pop.store %s, %a : !kgen.pointer<struct<(index, index)>>
+  %g = kgen.struct.gep %a[1] : <struct<(index, index)>>
+  %v = pop.load %g : !kgen.pointer<index>
+  hlcf.return %v : index
+}
+
+// The same for an array that is built here from its two elements.
+// CHECK-LABEL: @store_of_a_created_array
+// CHECK: %[[E0:.*]] = pop.stack_allocation 1 x index
+// CHECK-NEXT: %[[E1:.*]] = pop.stack_allocation 1 x index
+// CHECK-NOT: pop.array.get
+// CHECK: pop.store %arg0, %[[E0]]
+// CHECK-NEXT: pop.store %arg1, %[[E1]]
+// CHECK-NOT: pop.array.get
+// CHECK: hlcf.return
+kgen.func @store_of_a_created_array(%x: index, %y: index) -> index {
+  %c1 = kgen.param.constant: scalar<index> = <1>
+  %a = pop.stack_allocation 1 x !pop.array<2, index>
+  %s = pop.array.create [%x, %y] : !pop.array<2, index>
+  pop.store %s, %a : !kgen.pointer<array<2, index>>
+  %g = pop.array.gep %a[%c1] : <array<2, index>>
+  %v = pop.load %g : !kgen.pointer<index>
+  hlcf.return %v : index
 }
 
 }

@@ -25,7 +25,7 @@ from max.engine import InferenceSession
 from max.graph import DeviceRef, Graph, TensorType
 from max.graph.weights import Weights, WeightsAdapter
 from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import ImageMetadata
 from max.pipelines.lib import (
     CheckpointRole,
@@ -40,14 +40,23 @@ from max.pipelines.lib import (
     WeightEntry,
     apply_weight_entries,
 )
-from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
+from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
+from max.pipelines.lib.interfaces.pipeline_model import (
+    ModelLoadContext,
+    next_token_logits_for,
+)
 from max.pipelines.lib.log_probabilities import LogProbabilitiesMixin
 from max.pipelines.lib.memory_plan import MemoryPlan
+from max.pipelines.lib.module_registration import finalize_config
+from max.pipelines.lib.output_tail import (
+    rows_arguments,
+    without_last_rows_input,
+)
 from max.pipelines.lib.vision_encoder_cache import VisionEncodeResult
-from max.tensor import Tensor, default_device, default_dtype
+from max.tensor import default_device, default_dtype
 from max.tensor.compilation import CompiledCallable
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from .batch_processor import Gemma4ModuleV3BatchProcessor
 from .batch_vision_inputs import VisionRawInputs
@@ -57,11 +66,6 @@ from .inputs import Gemma4Inputs
 from .model_config import Gemma4ForConditionalGenerationConfig
 from .vision_model.vision_model import Gemma4VisionModel
 from .weight_adapters import gemma4_weight_entry
-
-
-def _to_buffer(t: Tensor) -> Buffer:
-    """Extracts a Buffer from a potentially distributed Tensor."""
-    return t.local_shards[0].driver_tensor
 
 
 def _language_dtype(config: Gemma4ForConditionalGenerationConfig) -> DType:
@@ -111,7 +115,8 @@ class Gemma4Model(
         *,
         memory_plan: MemoryPlan,
         adapter: WeightsAdapter | None = None,
-        return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN,
+        logit_row_kind: LogitRows = LogitRows.LAST,
+        taps: tuple[TapSpec, ...] = (),
         max_batch_size: int = 1,
     ) -> None:
         super().__init__(
@@ -121,7 +126,8 @@ class Gemma4Model(
             kv_cache_config,
             weights,
             adapter=adapter,
-            return_logits=return_logits,
+            logit_row_kind=logit_row_kind,
+            taps=taps,
             max_batch_size=max_batch_size,
             memory_plan=memory_plan,
         )
@@ -134,11 +140,11 @@ class Gemma4Model(
             )
 
     @classmethod
-    def get_num_layers(cls, huggingface_config: AutoConfig) -> int:
+    def get_num_layers(cls, huggingface_config: PreTrainedConfig) -> int:
         """The language model's hidden layer count."""
         return huggingface_config.text_config.num_hidden_layers
 
-    def _hf_config_for_weights(self) -> AutoConfig | None:
+    def _hf_config_for_weights(self) -> PreTrainedConfig | None:
         return self.huggingface_config.text_config
 
     @classmethod
@@ -181,12 +187,13 @@ class Gemma4Model(
             context.huggingface_config,
             {name: value.data() for name, value in context.weights.items()},
             max_seq_len=context.max_seq_len,
-            return_logits=context.return_logits,
+            outputs=ModelOutputConfig(
+                logit_row_kind=context.logit_row_kind, taps=context.taps
+            ),
         )
         if context.kv_params is not None:
             assert isinstance(context.kv_params, MultiKVCacheParams)
             config.kv_params = context.kv_params
-        config.text_config.return_hidden_states = context.return_hidden_states
         devices = [ref.to_device() for ref in config.devices]
         mesh = DeviceMesh(tuple(devices), (len(devices),), ("tp",))
         with (
@@ -226,7 +233,9 @@ class Gemma4Model(
             context.huggingface_config,
             {name: value.data() for name, value in weights.items()},
             max_seq_len=context.max_seq_len,
-            return_logits=context.return_logits,
+            outputs=ModelOutputConfig(
+                logit_row_kind=context.logit_row_kind, taps=context.taps
+            ),
         )
         vision_weights = gemma4_weight_entry(context.adapter).transform(weights)
         spec = cls._vision_tower_spec(
@@ -240,22 +249,21 @@ class Gemma4Model(
     def _finalized_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: dict[str, Any],
         *,
         max_seq_len: int,
-        return_logits: ReturnLogits,
+        outputs: ModelOutputConfig,
     ) -> Gemma4ForConditionalGenerationConfig:
-        model_config = (
+        model_config = finalize_config(
             Gemma4ForConditionalGenerationConfig.initialize_from_config(
                 pipeline_config, huggingface_config, max_seq_len=max_seq_len
-            )
+            ),
+            huggingface_config,
+            state_dict,
+            outputs,
         )
-        model_config.finalize(
-            huggingface_config=huggingface_config,
-            state_dict=state_dict,
-            return_logits=return_logits,
-        )
+        assert isinstance(model_config, Gemma4ForConditionalGenerationConfig)
         n_devices = len(model_config.devices)
         text_config = model_config.text_config
         if n_devices > 1 and any(
@@ -283,7 +291,9 @@ class Gemma4Model(
             self.huggingface_config,
             state_dict,
             max_seq_len=self.max_seq_len,
-            return_logits=self.return_logits,
+            outputs=ModelOutputConfig(
+                logit_row_kind=self.logit_row_kind, taps=self.taps
+            ),
         )
         self.config = model_config
         return model_config
@@ -372,8 +382,11 @@ class Gemma4Model(
             # empty_vision_embeddings() allocates.
             embedding_dtype=model_config.unquantized_dtype,
         )
+        module, input_types = without_last_rows_input(
+            language_nn, input_types, self.logit_row_kind
+        )
         return GraphSpec(
-            language_nn,
+            module,
             type(language_nn).__qualname__,
             input_types,
             weights=state_dict,
@@ -419,20 +432,23 @@ class Gemma4Model(
 
         model_outputs = self.language_model(
             model_inputs.tokens,
-            model_inputs.return_n_logits,
+            *rows_arguments(model_inputs.logit_rows),
             model_inputs.input_row_offsets,
             model_inputs.vision_embeddings[0],
             model_inputs.vision_scatter_indices[0],
             *tree.leaves(kv_cache_inputs),
         )
-        if len(model_outputs) == 3:
-            return ModelOutputs(
-                logits=_to_buffer(model_outputs[1]),
-                next_token_logits=_to_buffer(model_outputs[0]),
-                logit_offsets=_to_buffer(model_outputs[2]),
-            )
-        else:
-            return ModelOutputs(
-                logits=_to_buffer(model_outputs[0]),
-                next_token_logits=_to_buffer(model_outputs[0]),
-            )
+        # The tail returns one logits tensor; the host row builder owns
+        # the rows, so no offsets buffer rides beside it.
+        logits = model_outputs.logits.driver_tensor
+        return ModelOutputs(
+            logits=logits,
+            next_token_logits=next_token_logits_for(
+                logits, None, self.logit_row_kind
+            ),
+            hidden_states=tuple(
+                buffer
+                for tap in model_outputs.hidden_states
+                for buffer in tap.buffers
+            ),
+        )

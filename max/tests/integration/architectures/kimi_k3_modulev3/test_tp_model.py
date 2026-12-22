@@ -28,9 +28,10 @@ from _tp_model_test_utils import (
     tiny_model_config,
 )
 from max import functional as F
-from max.driver import CPU, Accelerator
+from max.driver import Accelerator
 from max.dtype import DType
-from max.graph import DeviceRef
+from max.graph import BufferType, DeviceRef, TensorType
+from max.nn.kv_cache import MultiKVCacheParams
 from max.pipelines.architectures.kimi_k3_modulev3.layers.kda_attention import (
     KimiK3KDAAttention,
 )
@@ -187,7 +188,16 @@ def test_model_tp1_matches_tp2() -> None:
         dtype=np.uint32,
     )
     prompt_lens = [total_seq_len // batch_size] * batch_size
-    return_n_logits_np = np.array([1], dtype=np.int64)
+    # The host's last-row indices: one per request, in request order.
+    logit_rows_np = (input_row_offsets_np[1:] - 1).astype(np.int32)
+
+    def symbolic_inputs(
+        kv_params: MultiKVCacheParams, refs: list[DeviceRef]
+    ) -> list[TensorType | BufferType]:
+        """The model's inputs: tokens, its logit rows, the offsets, the KV."""
+        return modulev3_ragged_kv_symbolic_inputs(
+            kv_params=kv_params, device_refs=refs, logit_rows=True
+        )
 
     # Both graphs compile before either runs or any cache buffer exists, and
     # the weights realize when each compiled model binds them, so a
@@ -199,10 +209,7 @@ def test_model_tp1_matches_tp2() -> None:
             model1 = KimiK3Model(config, kv_params=kv_params1)
             _assign_weights(model1, raw)
         run1 = model1.compile(
-            *modulev3_ragged_kv_symbolic_inputs(
-                kv_params=kv_params1,
-                device_refs=[DeviceRef.from_device(device0)],
-            )
+            *symbolic_inputs(kv_params1, [DeviceRef.from_device(device0)])
         )
 
     devices = [Accelerator(0), Accelerator(1)]
@@ -216,29 +223,28 @@ def test_model_tp1_matches_tp2() -> None:
             _assign_weights(model2, raw)
             tensor_parallel_kimi_k3_model(model2, mesh)
         run2 = model2.compile(
-            *modulev3_ragged_kv_symbolic_inputs(
-                kv_params=kv_params2,
-                device_refs=[DeviceRef.from_device(d) for d in devices],
+            *symbolic_inputs(
+                kv_params2, [DeviceRef.from_device(d) for d in devices]
             )
         )
 
     with default_device(device0):
         outputs1 = run1(
             Tensor(input_ids_np, dtype=DType.int64),
-            Tensor(return_n_logits_np, dtype=DType.int64, device=CPU()),
+            Tensor(logit_rows_np, dtype=DType.int32, device=device0),
             Tensor(input_row_offsets_np, dtype=DType.uint32),
             *kv_cache_inputs(config, kv_params1, [device0], prompt_lens),
         )
-        out1 = outputs1.next_token_logits.to_numpy()
+        out1 = outputs1.logits.to_numpy()
 
     with default_device(mesh):
         outputs2 = run2(
             Tensor(input_ids_np, dtype=DType.int64, device=devices[0]),
-            Tensor(return_n_logits_np, dtype=DType.int64, device=CPU()),
+            Tensor(logit_rows_np, dtype=DType.int32, device=devices[0]),
             Tensor(input_row_offsets_np, dtype=DType.uint32, device=devices[0]),
             *kv_cache_inputs(config, kv_params2, devices, prompt_lens),
         )
-        out2 = outputs2.next_token_logits.to_numpy()
+        out2 = outputs2.logits.to_numpy()
 
     err = rel_error(out2, out1)
     assert err < 1e-2, f"full model TP=1 vs TP=2 mismatch: {err}"

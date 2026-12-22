@@ -35,17 +35,16 @@ use crate::artifact::{
 
 /// Stages in `inputs` the records of the shape `capture` replays `batch` at,
 /// and returns how it replays: in place, or with its replicas padded to the
-/// shape's rows, unless it scores labels, which pad rows would join. `None`
-/// leaves `batch` for an eager forward, which stages its own records.
+/// shape's rows. `None` leaves `batch` for an eager forward, which stages its
+/// own records.
 pub(crate) fn align(
     capture: Option<&CaptureRunner>,
     inputs: &mut PlannedInputSet,
     kv: &UnifiedKv,
     batch: &ReadyBatch,
 ) -> Option<Prepared> {
-    let pad = !batch.has_label_scoring();
     let (prepared, records) = capture
-        .and_then(|capture| capture.prepare(batch, kv, pad))
+        .and_then(|capture| capture.prepare(batch, kv))
         .unzip();
     inputs.stage_at_shape(records);
     prepared
@@ -293,6 +292,10 @@ impl ShapeTarget for SpecForward<'_> {
 impl OverlapForward for SpecForward<'_> {
     fn feed_destinations(&self) -> Option<Vec<&TensorHandle>> {
         self.forward.feed_destinations()
+    }
+
+    fn feed_signals(&self) -> Vec<&TensorHandle> {
+        self.forward.feed_signals()
     }
 
     fn launch(

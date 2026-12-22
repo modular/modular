@@ -25,7 +25,9 @@ compiled, so the test needs no GPU.
 
 from __future__ import annotations
 
+import dataclasses
 import json
+from pathlib import Path
 
 import pytest
 import tiny_fixture
@@ -39,7 +41,7 @@ from max.driver import (
 from max.dtype import DType
 from max.graph import BufferType, DeviceRef, StaticDim, TensorType
 from max.graph.weights import SafetensorWeights
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.mimo_v2_modulev3.mimo_v2 import MiMoV2Decoder
 from max.pipelines.architectures.mimo_v2_modulev3.model_config import (
     MiMoV2Config,
@@ -54,7 +56,7 @@ from max.pipelines.lib.module_registration import (
 from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
 from mimo_v3_runner import kv_params
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 SIGNAL_BYTES = 294_387_728
 """One signal buffer's bytes, as ``Signals.allocate`` sizes it."""
@@ -77,7 +79,7 @@ def staged(
 
     path = tmp_path_factory.mktemp(f"mimo_v3_tree_{n_devices}")
     tiny_fixture.write(path, tiny_fixture.tensors())
-    hf = PretrainedConfig(**json.loads((path / "config.json").read_text()))
+    hf = PreTrainedConfig(**json.loads((path / "config.json").read_text()))
     # The mesh holds the virtual accelerators; the config and the symbolic
     # inputs hold their device refs, as the serving path splits them.
     devices = [Accelerator(i) for i in range(n_devices)]
@@ -88,7 +90,6 @@ def staged(
         kv_params=kv_params(hf, refs, 128),
         max_seq_len=256,
     )
-    config.return_logits = ReturnLogits.ALL
 
     weights = SafetensorWeights(sorted(path.glob("*.safetensors")))
     adapted = convert_safetensor_state_dict(dict(weights.items()))
@@ -99,6 +100,7 @@ def staged(
         inputs = decoder_input_types(
             config.kv_params,
             refs[0],
+            logit_rows=True,
             input_layout=MiMoV2Decoder.input_layout,
         )
     # A fresh lazy context for the stage, as the CPU harness does: sharing
@@ -148,19 +150,21 @@ def _kv_block(
 def test_the_tree_is_the_modulev3_abi(
     staged: tuple[tuple[TensorType | BufferType, ...], int],
 ) -> None:
-    """Pins the tokens, logit count and ONE shared row-offsets input, then the
-    two KV groups, each record ending with its split record — 19 inputs at
-    one device. No per-device row offsets and
-    no signal buffers: the graph-API base tree's extras are absent."""
+    """Pins the tokens, the shared row-offsets input and the head's rows in
+    the count slot, then the two KV groups, each record ending with its split
+    record, 19 inputs at one device. No per-device row offsets and no signal
+    buffers: the graph-API base tree's extras are absent."""
     types, n_devices = staged
-    tokens, return_n_logits, row_offsets = types[:3]
+    tokens, logit_rows, row_offsets = types[:3]
     assert isinstance(tokens, TensorType)
     assert tokens.dtype == DType.int64
-    assert isinstance(return_n_logits, TensorType)
-    assert return_n_logits.dtype == DType.int64
+    assert isinstance(logit_rows, TensorType)
+    # The host uploads the head's row indices to the first device.
+    assert logit_rows.dtype == DType.int32
     assert isinstance(row_offsets, TensorType)
     assert row_offsets.dtype == DType.uint32
     assert tokens.device == DeviceRef.GPU(0)
+    assert logit_rows.device == DeviceRef.GPU(0)
     assert row_offsets.device == DeviceRef.GPU(0), "one shared input"
 
     if n_devices == 1:
@@ -200,3 +204,34 @@ def test_a_multi_device_trace_appends_the_signals_past_the_kv_tree(
         assert signal.dtype == DType.uint8
         assert [dim for dim in signal.shape] == [StaticDim(SIGNAL_BYTES)]
         assert signal.device == DeviceRef.GPU(device)
+
+
+def test_a_mid_layer_tap_alone_keeps_the_ordinary_decoder(
+    tmp_path: Path,
+) -> None:
+    """A tap without a speculative target stays on the ordinary decoder.
+
+    The DFlash setup comes from the speculative config's layer ids, so a
+    non-final tap alone neither selects it nor asks for those ids.
+    """
+    set_virtual_device_api("cuda")
+    set_virtual_device_target_arch("sm_100a")
+    set_virtual_device_count(1)
+    tiny_fixture.write(tmp_path, tiny_fixture.tensors())
+    hf = PreTrainedConfig(**json.loads((tmp_path / "config.json").read_text()))
+    refs = [DeviceRef.GPU(0)]
+    config = MiMoV2Config.from_huggingface_config(
+        hf,
+        devices=refs,
+        kv_params=kv_params(hf, refs, 128),
+        max_seq_len=256,
+    )
+    config = dataclasses.replace(
+        config, taps=(TapSpec((0,), rows=LogitRows.ALL),)
+    )
+    assert config.target_layer_ids is None
+
+    mesh = DeviceMesh((Accelerator(0),), (1,), ("tp",))
+    with F.lazy(), default_device(mesh), default_dtype(config.dtype):
+        model = MiMoV2Decoder(config)
+    assert not hasattr(model, "target_layer_ids")

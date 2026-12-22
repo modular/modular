@@ -35,6 +35,7 @@ constexpr uint64_t kFenceScratchBytes = 128;
 // Relaxed, because a reader differences two reads taken around its own
 // submissions.
 std::atomic<uint64_t> kernelLaunches{0};
+std::atomic<uint64_t> inBandCopies{0};
 
 // Every auto-mapped extent of a command buffer stays mapped into its core's
 // address window until the command buffer completes.
@@ -283,6 +284,7 @@ M_driver_status_t M_driver_queue::destroy(M_driver_context_t ctx,
     std::lock_guard<std::mutex> lock(live.mutex);
     std::erase(live.queues, queue);
   }
+  M_driver_memory::freeFinishedPinned(queue, status == M_DRIVER_STATUS_SUCCESS);
   // Every submission has finished, and a later queue counts from zero.
   ctx->reclaimBuffers(UINT64_MAX);
   const QAICDriver &qaic = ctx->device.driver.qaic();
@@ -317,7 +319,7 @@ M_driver_status_t M_driver_queue::ensureStreamLocked() {
 M_driver_status_t M_driver_queue::submit(
     uint32_t numCommandBuffers, QAicCommandBuffer *const *commandBuffers,
     QAicSemaphore *done, std::shared_ptr<const DragonflyCompletion> completion,
-    const std::vector<QAicBuf *> &used) {
+    const std::vector<QAicBuf *> &used, bool hostCopy) {
   QAicSemaphoreSignal_t signals[] = {
       {.sem = done, .op = QAIC_SEM_OP_INC, .operand = 1},
       {.sem = submitCounter, .op = QAIC_SEM_OP_INC, .operand = 1},
@@ -338,8 +340,13 @@ M_driver_status_t M_driver_queue::submit(
       copyWait != nullptr ? &waitList : nullptr, &signalList);
   if (status != QS_SUCCESS)
     return qStatusToMDriverStatus(status);
-  kernelLaunches.fetch_add(1, std::memory_order_relaxed);
   ++numSubmitted;
+  if (hostCopy) {
+    inBandCopies.fetch_add(1, std::memory_order_relaxed);
+    lastInBandCopy.store(numSubmitted, std::memory_order_release);
+  } else {
+    kernelLaunches.fetch_add(1, std::memory_order_relaxed);
+  }
   completion->setSubmission(numSubmitted);
   graveyard->freeSome(kFreesPerSubmission);
   for (QAicBuf *buf : used)
@@ -403,6 +410,10 @@ DriverResult<QAicStream *> M_driver_queue::collectiveStream() {
 
 uint64_t M_driver_queue::kernelLaunchCount() {
   return kernelLaunches.load(std::memory_order_relaxed);
+}
+
+uint64_t M_driver_queue::inBandCopyCount() {
+  return inBandCopies.load(std::memory_order_relaxed);
 }
 
 uint64_t M_driver_queue::submissionCount() {
@@ -756,6 +767,79 @@ bool M_driver_queue::asyncHostCopies() {
     return env == nullptr || std::strcmp(env, "0") != 0;
   }();
   return enabled;
+}
+
+bool M_driver_queue::inBandHostCopies() { return asyncHostCopies(); }
+
+M_driver_status_t M_driver_queue::submitHostCopy(QAicBuf *buf, uint64_t offset,
+                                                 void *host, uint64_t size,
+                                                 QDirection dir) {
+  DriverResult<QAicDevice *> dev = ctx->ensureJitDevice();
+  if (!dev)
+    return dev.error();
+  const QAICDriver &qaic = ctx->device.driver.qaic();
+  // A copy command runs on the master NSP, alone in its command buffer.
+  QAicComputeUnitBitMap masterCore = 1;
+  QAicCommandBuffer *commandBuffer = nullptr;
+  if (QStatus status =
+          qaic.qaicJitCommandBufferCreate(*dev, &masterCore, &commandBuffer);
+      status != QS_SUCCESS)
+    return qStatusToMDriverStatus(status);
+  QAicCopyBufferParams_t params = {
+      .deviceBuffer = buf,
+      .hostBuffer = {.size = static_cast<size_t>(size),
+                     .data = static_cast<uint8_t *>(host)},
+      .dir = dir,
+      .devBufOffset = offset,
+  };
+  QAicSemaphore *sem = nullptr;
+  QStatus status = qaic.qaicJitCommandBufferBegin(commandBuffer);
+  if (status == QS_SUCCESS)
+    status = qaic.qaicJitCommandBufferCopyBuffer(commandBuffer, &params);
+  if (status == QS_SUCCESS)
+    status = qaic.qaicJitCommandBufferEnd(commandBuffer);
+  if (status == QS_SUCCESS)
+    status = qaic.qaicJitSemaphoreCreate(0, &sem);
+  if (status != QS_SUCCESS) {
+    qaic.qaicJitCommandBufferFree(commandBuffer);
+    return qStatusToMDriverStatus(status);
+  }
+
+  std::lock_guard<std::mutex> recordingLock(recordingMutex);
+  // On failure nothing will signal `sem`, so it never reaches `pending`.
+  if (M_driver_status_t submitStatus = submit(
+          1, &commandBuffer, sem,
+          std::make_shared<const DragonflyCompletion>(qaic, sem, graveyard),
+          {buf}, /*hostCopy=*/true);
+      submitStatus != M_DRIVER_STATUS_SUCCESS) {
+    qaic.qaicJitCommandBufferFree(commandBuffer);
+    return submitStatus;
+  }
+  // The command buffer is freed once the copy has finished, like a replaced
+  // recording's.
+  retired.push_back({{commandBuffer}, submissionCount()});
+  if (++submitsSinceFreeRetired >= kFreeRetiredInterval) {
+    submitsSinceFreeRetired = 0;
+    freeRetiredLocked(completedCount());
+  }
+  return M_DRIVER_STATUS_SUCCESS;
+}
+
+M_driver_status_t M_driver_queue::waitForInBandCopies() {
+  return waitForSubmission(lastInBandCopy.load(std::memory_order_acquire));
+}
+
+std::vector<std::pair<M_driver_queue *, uint64_t>>
+M_driver_queue::unfinishedInBandCopies() {
+  std::vector<std::pair<M_driver_queue *, uint64_t>> unfinished;
+  LiveQueues &live = liveQueues();
+  std::lock_guard<std::mutex> lock(live.mutex);
+  for (M_driver_queue *queue : live.queues) {
+    uint64_t last = queue->lastInBandCopy.load(std::memory_order_acquire);
+    if (last != 0 && queue->completedCount() < last)
+      unfinished.emplace_back(queue, last);
+  }
+  return unfinished;
 }
 
 M_driver_status_t M_driver_queue::waitForSubmission(uint64_t n) {

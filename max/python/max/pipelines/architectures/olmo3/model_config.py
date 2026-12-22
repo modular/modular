@@ -22,7 +22,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParamInterface, MultiKVCacheParams
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import TapSpec
 from max.nn.rope_scaling import YarnScalingParams
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
@@ -44,7 +44,7 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 
@@ -151,18 +151,18 @@ class Olmo3Config(
     interleaved_rope_weights: bool
     """True if the rope weights are in interleaved complex format."""
 
-    return_logits: ReturnLogits
-    """Whether to return the last token, all logits, or a variable number of logits."""
-
     kv_params: KVCacheParamInterface
     """KV cache parameters (sliding-window and full-attention groups)."""
 
     quantization_encoding: SupportedEncoding | None = None
 
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the decoder returns, one output each."""
+
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -341,13 +341,12 @@ class Olmo3Config(
             interleaved_rope_weights=interleaved_rope_weights,
             kv_params=kv_params,
             tie_word_embeddings=False,
-            return_logits=ReturnLogits.LAST_TOKEN,
             quantization_encoding=quantization_encoding,
         )
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
         outputs: ModelOutputConfig,
     ) -> Self:
@@ -368,15 +367,15 @@ class Olmo3Config(
         return replace(
             self,
             tie_word_embeddings=tie_word_embeddings,
-            return_logits=outputs.return_logits,
+            taps=outputs.taps,
         )
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """Retrieves the number of hidden layers from the HuggingFace configuration.
 
         Args:
-            huggingface_config: The HuggingFace model configuration object (:obj:`transformers.AutoConfig`).
+            huggingface_config: The HuggingFace model configuration object (:obj:`transformers.PreTrainedConfig`).
 
         Returns:
             The number of hidden layers specified in the configuration.

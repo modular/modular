@@ -33,7 +33,8 @@ from max.graph import (
 )
 from max.graph.weights import WeightData, Weights, WeightsAdapter
 from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import ReturnHiddenStates, legacy_modes
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import ImageMetadata
 from max.pipelines.lib import (
     AlwaysSignalBuffersMixin,
@@ -186,7 +187,7 @@ class Gemma3_MultiModalModel(
         pipeline_config: The configuration settings for the entire pipeline.
         session: The MAX inference session managing the runtime.
         huggingface_config: The configuration loaded from HuggingFace
-            (:obj:`transformers.AutoConfig`).
+            (:obj:`transformers.PreTrainedConfig`).
         devices: A list of MAX devices (:obj:`max.driver.Device`) to
             run the model on.
         kv_cache_config: Configuration settings for the Key-Value cache
@@ -195,8 +196,8 @@ class Gemma3_MultiModalModel(
         adapter: The :obj:`max.pipelines.lib.WeightTransform` built from the
             architecture's weight rules, which maps the checkpoint onto the
             language and vision graphs.
-        return_logits: The number of top logits to return from the model
-            execution.
+        logit_row_kind: The rows of the hidden states the head projects.
+        taps: The hidden-state taps the graph returns.
     """
 
     model_config_cls: ClassVar[type[Any]] = Gemma4ForConditionalGenerationConfig
@@ -222,7 +223,8 @@ class Gemma3_MultiModalModel(
         *,
         memory_plan: MemoryPlan,
         adapter: WeightsAdapter | None = None,
-        return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN,
+        logit_row_kind: LogitRows = LogitRows.LAST,
+        taps: tuple[TapSpec, ...] = (),
         max_batch_size: int = 1,
     ) -> None:
         super().__init__(
@@ -232,7 +234,8 @@ class Gemma3_MultiModalModel(
             kv_cache_config,
             weights,
             adapter=adapter,
-            return_logits=return_logits,
+            logit_row_kind=logit_row_kind,
+            taps=taps,
             memory_plan=memory_plan,
             max_batch_size=max_batch_size,
         )
@@ -411,15 +414,16 @@ class Gemma3_MultiModalModel(
         config = Gemma4ForConditionalGenerationConfig.initialize(
             context.pipeline_config, max_seq_len=context.max_seq_len
         )
+        return_logits, return_hidden_states = legacy_modes(
+            context.logit_row_kind, context.taps
+        )
         config.finalize(
             huggingface_config=context.huggingface_config,
             state_dict=state_dict,
-            return_logits=context.return_logits,
+            return_logits=return_logits,
         )
-        if context.return_hidden_states != ReturnHiddenStates.NONE:
-            config.text_config.return_hidden_states = (
-                context.return_hidden_states
-            )
+        if return_hidden_states != ReturnHiddenStates.NONE:
+            config.text_config.return_hidden_states = return_hidden_states
         if context.target_layer_ids:
             config.text_config.target_layer_ids = list(context.target_layer_ids)
         return config
@@ -554,10 +558,10 @@ class Gemma3_MultiModalModel(
             assert isinstance(model_outputs[0], Buffer)
             assert isinstance(model_outputs[1], Buffer)
             assert isinstance(model_outputs[2], Buffer)
+            # The host row builder owns the rows, so the third buffer is unused.
             return ModelOutputs(
                 logits=model_outputs[1],
                 next_token_logits=model_outputs[0],
-                logit_offsets=model_outputs[2],
             )
         else:
             assert isinstance(model_outputs[0], Buffer)

@@ -38,7 +38,7 @@ from max.driver import (
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.mimo_v2_modulev3.arch import (
     mimo_v2_modulev3_arch,
 )
@@ -58,7 +58,7 @@ from max.pipelines.kv_cache import KVCacheConfig
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.lib.module_registration import RegisteredDecoderBuilder
 from max.pipelines.speculative.spec_adapters import VerifyFn
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 N_DEVICES = 2
 """The tiny fixture's device count: divides both KV groups' heads and the
@@ -92,9 +92,9 @@ def checkpoint(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(scope="module")
-def hf(checkpoint: Path) -> PretrainedConfig:
+def hf(checkpoint: Path) -> PreTrainedConfig:
     """The checkpoint's HuggingFace config."""
-    return PretrainedConfig(
+    return PreTrainedConfig(
         **json.loads((checkpoint / "config.json").read_text())
     )
 
@@ -104,7 +104,7 @@ def _refs(n_devices: int = N_DEVICES) -> list[DeviceRef]:
 
 
 def _kv_params(
-    hf: PretrainedConfig,
+    hf: PreTrainedConfig,
     *,
     speculative: bool = False,
     n_devices: int = N_DEVICES,
@@ -174,13 +174,14 @@ def _pipeline_config(
 
 
 def _load_context(
-    hf: PretrainedConfig,
+    hf: PreTrainedConfig,
     checkpoint: Path,
     *,
     data_parallel_degree: int = 1,
     ep_size: int = 1,
     n_devices: int = N_DEVICES,
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+    logit_row_kind: LogitRows = LogitRows.LAST,
+    taps: tuple[TapSpec, ...] = (),
     target_layer_ids: tuple[int, ...] = (),
     kv_params: MultiKVCacheParams | None = None,
 ) -> ModelLoadContext:
@@ -204,8 +205,8 @@ def _load_context(
             weights=object(),
             adapter=None,
             memory_plan=SimpleNamespace(planned_max_batch_size=5),
-            return_logits=ReturnLogits.LAST_TOKEN,
-            return_hidden_states=return_hidden_states,
+            logit_row_kind=logit_row_kind,
+            taps=taps,
             target_layer_ids=target_layer_ids,
             kv_params=kv_params or _kv_params(hf, n_devices=n_devices),
             max_seq_len=256,
@@ -235,20 +236,20 @@ def _builder() -> RegisteredDecoderBuilder:
 
 
 def test_the_registered_builder_builds_the_plain_decoder(
-    hf: PretrainedConfig,
+    hf: PreTrainedConfig,
     checkpoint: Path,
 ) -> None:
     """The non-speculative build: a ``MiMoV2Decoder`` whose config took.
 
     The registered path finalizes the config with the caller's output
-    policy, so a plain build keeps ``ReturnHiddenStates.NONE`` and the
-    last-token logits the sampler reads.
+    policy, so a plain build declares no taps and keeps the last-token
+    rows the sampler reads.
     """
     module, config = _builder().build_module(_load_context(hf, checkpoint))
     assert isinstance(module, MiMoV2Decoder)
     assert isinstance(config, MiMoV2Config)
-    assert config.return_hidden_states is ReturnHiddenStates.NONE
-    assert config.return_logits is ReturnLogits.LAST_TOKEN
+    assert config.taps == ()
+    assert config.logit_row_kind is LogitRows.LAST
     assert config.data_parallel_degree == 1
     assert config.ep_config is None
     # The decoder the registered role serves: the graph name the
@@ -257,23 +258,23 @@ def test_the_registered_builder_builds_the_plain_decoder(
 
 
 def test_the_registered_builder_builds_the_speculative_decoder(
-    hf: PretrainedConfig,
+    hf: PreTrainedConfig,
     checkpoint: Path,
 ) -> None:
     """The selected-layer build: the decoder initialized the speculative
     state the DFlash adapter's verify pass reads.
 
     A speculative pairing hands the builder the planner-sized KV tree and
-    the drafter's target layers; the built decoder widens its outputs to
-    the verify pass's variable logits and captures its taps at those
-    layers.
+    the drafter's target layers; the built decoder captures its taps at
+    those layers.
     """
     kv = _kv_params(hf, speculative=True)
     module, config = _builder().build_module(
         _load_context(
             hf,
             checkpoint,
-            return_hidden_states=ReturnHiddenStates.SELECTED_LAYERS,
+            logit_row_kind=LogitRows.VERIFY,
+            taps=(TapSpec((1, 3), rows=LogitRows.ALL),),
             target_layer_ids=(1, 3),
             kv_params=kv,
         )
@@ -281,15 +282,14 @@ def test_the_registered_builder_builds_the_speculative_decoder(
     assert isinstance(module, MiMoV2Decoder)
     assert config.target_layer_ids == [1, 3]
     assert module.target_layer_ids == [1, 3]
-    # The verify pass's state: variable logits, selected-layer taps.
-    assert module.return_logits is ReturnLogits.VARIABLE
-    assert module.return_hidden_states is ReturnHiddenStates.SELECTED_LAYERS
+    # The verify pass's state: the declared taps, captured at those layers.
+    assert module.taps == (TapSpec((1, 3), rows=LogitRows.ALL),)
     # The KV tree the caller sized is the one the decoder runs on.
     assert config.kv_params is kv
 
 
 def test_the_registered_builder_refuses_a_dp_tp_mesh(
-    hf: PretrainedConfig,
+    hf: PreTrainedConfig,
     checkpoint: Path,
 ) -> None:
     """A dp x tp mesh -- 2 replicas over 4 devices -- is refused by the
@@ -319,7 +319,7 @@ def test_the_registered_builder_refuses_a_dp_tp_mesh(
 
 
 def test_the_registered_builder_refuses_dp_without_ep(
-    hf: PretrainedConfig,
+    hf: PreTrainedConfig,
     checkpoint: Path,
 ) -> None:
     """DP attention without expert parallelism over every device is
@@ -336,7 +336,7 @@ def test_the_registered_builder_refuses_dp_without_ep(
 
 
 def test_the_registered_builder_refuses_tp_spec_ep(
-    hf: PretrainedConfig,
+    hf: PreTrainedConfig,
     checkpoint: Path,
 ) -> None:
     """A TP speculative build with expert parallelism is refused: the
@@ -352,7 +352,7 @@ def test_the_registered_builder_refuses_tp_spec_ep(
                 hf,
                 checkpoint,
                 ep_size=N_DEVICES,
-                return_hidden_states=ReturnHiddenStates.SELECTED_LAYERS,
+                taps=(TapSpec((1, 3), rows=LogitRows.ALL),),
                 target_layer_ids=(1, 3),
                 kv_params=kv,
             )
@@ -360,7 +360,7 @@ def test_the_registered_builder_refuses_tp_spec_ep(
 
 
 def test_the_built_decoder_verifies_through_the_dflash_adapter(
-    hf: PretrainedConfig,
+    hf: PreTrainedConfig,
     checkpoint: Path,
 ) -> None:
     """The selected-layer build wires into the DFlash adapter's verify.
@@ -375,7 +375,7 @@ def test_the_built_decoder_verifies_through_the_dflash_adapter(
         _load_context(
             hf,
             checkpoint,
-            return_hidden_states=ReturnHiddenStates.SELECTED_LAYERS,
+            taps=(TapSpec((1, 3), rows=LogitRows.ALL, per_device=True),),
             target_layer_ids=(1, 3),
             kv_params=kv,
         )
@@ -383,7 +383,10 @@ def test_the_built_decoder_verifies_through_the_dflash_adapter(
     assert isinstance(module, MiMoV2Decoder)
     draft_config = SimpleNamespace(sampleable_vocab_size=448)
     wired: VerifyFn = wire_verify(
-        module, config, ReturnHiddenStates.SELECTED_LAYERS, draft_config
+        module,
+        config,
+        TapSpec((1, 3), rows=LogitRows.ALL, per_device=True),
+        draft_config,
     )
     assert isinstance(wired, MiMoV2BlockTarget)
     assert wired.target is module

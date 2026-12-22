@@ -162,8 +162,12 @@ def test_closure_path() raises:
     ctx.enqueue_copy(inc_dev, host)
     var zeros = List(length=BUF_LEN, fill=Float32(0))
 
-    var inc = inc_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
-    var dst = out_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var inc = inc_dev.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
+    var dst = out_dev.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
     var size = Int32(BUF_LEN)
 
     def accum_kernel() {var inc, var dst, var size}:

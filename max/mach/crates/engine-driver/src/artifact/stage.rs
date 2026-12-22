@@ -59,7 +59,7 @@ use crate::{
         boot::{
             cache_window, capture_asked, capture_refusal, capture_runner, claim_held_carried,
             decoder_graph, decoder_plan, device_memory, ep_handshake, kernel_dispatch,
-            unserved_sampling,
+            unserved_rows, unserved_sampling,
         },
         capture::{CaptureRunner, Prepared},
         decoder_plan::DecoderPlan,
@@ -548,7 +548,7 @@ impl StageForward for ArtifactStage {
                         .into_vec(),
                 })
             }
-            Some(Tokens::BlockDiffusion(_)) | None => {
+            Some(Tokens::BlockDiffusion(_) | Tokens::LabelScores(_)) | None => {
                 Err("a pipeline stage with no tokens to sample finished a sampling forward".into())
             }
         }
@@ -632,9 +632,10 @@ fn cuts(stage: ArtifactDecoder<'_>, plan: &DecoderPlan) -> Result<Cuts, String> 
 ///
 /// # Errors
 /// Stages of several replicas, of context-parallel ranks, or whose experts
-/// span more than a stage's devices, speculation other than by one draft forward per draft that every
-/// decode step verifies in full, a synthetic acceptance verdict, a
-/// block-diffusion denoiser, or a default `min_new_tokens`.
+/// span more than a stage's devices, speculation other than by one draft
+/// forward per draft that every decode step verifies in full, a synthetic
+/// acceptance verdict, a block-diffusion denoiser, a default
+/// `min_new_tokens`, or logit rows no artifact path serves.
 fn check_pipeline(artifact: &PipelineArtifact) -> Result<(), String> {
     let engine = &artifact.engine_config;
     // One device's copy of a boundary tensor crosses a cut, and each replica
@@ -692,6 +693,11 @@ fn check_pipeline(artifact: &PipelineArtifact) -> Result<(), String> {
             "its sampling_defaults.min_new_tokens is {min_tokens}, which a pipeline does not \
              apply: re-export without min_new_tokens in the checkpoint's \
              generation_config.json, or serve without pipeline parallelism"
+        ));
+    }
+    if let Some(feature) = unserved_rows(artifact.logit_row_kind) {
+        return Err(format!(
+            "it was exported with {feature}, which this path does not serve yet"
         ));
     }
     // Only a whole-decoder boot sets up a collective group.
@@ -1115,19 +1121,19 @@ pub fn load_stage(
         .map(|images| Vision::load(&mut rt, &artifact, &plan, images, weights_path))
         .transpose()
         .map_err(refuse)?;
-    // A stage after the first receives each boundary tensor into a slot per
-    // window slot, and a stage before the last holds each tensor it hands on
-    // until its send completes, one per window slot. They come out of the
-    // budget before the pool does.
-    let window_bytes = |shapes: &mut dyn Iterator<Item = &BoundaryTensorShape>| {
+    // Only the current and next receives can be live locally. Sends
+    // still lease their sources until the downstream stage consumes them.
+    let window_bytes = |shapes: &mut dyn Iterator<Item = &BoundaryTensorShape>, slots| {
         let row: usize = shapes
             .map(|shape| shape.width * shape.dtype.size_bytes())
             .sum();
-        max_tokens.checked_mul(row)?.checked_mul(bootstrap.window)
+        max_tokens.checked_mul(row)?.checked_mul(slots)
     };
-    let activation_bytes = window_bytes(&mut cuts.inputs.iter())
+    let receive_slots = PipelineStageRunnerConfig::receive_slots(bootstrap.window);
+    let activation_bytes = window_bytes(&mut cuts.inputs.iter(), receive_slots)
         .zip(window_bytes(
             &mut cuts.outputs.iter().map(|(_, shape)| shape),
+            bootstrap.window,
         ))
         .and_then(|(received, handed)| received.checked_add(handed))
         .and_then(|bytes| u64::try_from(bytes).ok())
@@ -1154,14 +1160,9 @@ pub fn load_stage(
             bootstrap.device_memory_utilization,
         )
         .map_err(|e| e.to_string())?;
-    let sm_count = rt.gpu_sm_count();
-    let mut stand_in = UnifiedKvCache::stand_in_from_layout(
-        stage.kv_cache(),
-        &bounds,
-        reference.pool_bytes,
-        sm_count,
-    )
-    .map_err(|e| e.to_string())?;
+    let mut stand_in =
+        UnifiedKvCache::stand_in_from_layout(stage.kv_cache(), &bounds, reference.pool_bytes)
+            .map_err(|e| e.to_string())?;
     kernel_dispatch(&rt, &mut stand_in).map_err(refuse)?;
     stand_in.allocate(&mut rt).map_err(|e| e.to_string())?;
     let kv = UnifiedKv::new(stand_in);
@@ -1239,7 +1240,7 @@ pub fn load_stage(
     );
     // The stage plans on its own bytes; the stages then agree on the ratios
     // and the smallest M before anything is allocated.
-    let own = UnifiedKvCache::from_layout(stage.kv_cache(), &bounds, pool_bytes, sm_count)
+    let own = UnifiedKvCache::from_layout(stage.kv_cache(), &bounds, pool_bytes)
         .map_err(|e| format!("stage {stage_id}: {e}"))?;
     let (proposal, agreed, huge_bytes) = agree_stage_plan(bootstrap, own.plan())?;
     drop(own);
@@ -1249,7 +1250,6 @@ pub fn load_stage(
         pool_bytes,
         huge_bytes,
         agreed.huge_pages,
-        sm_count,
     )
     .map_err(|e| format!("stage {stage_id}: {e}"))?;
     kernel_dispatch(&rt, &mut cache).map_err(refuse)?;
@@ -1283,8 +1283,7 @@ pub fn load_stage(
                 k: spec.num_speculative_tokens,
                 ..Speculation::default()
             });
-        let runner =
-            capture_runner(stage, None, &cache, &ordinals, &speculation).map_err(refuse)?;
+        let runner = capture_runner(stage, None, &cache, &speculation).map_err(refuse)?;
         let floor = memory_probe::capture_floor(&measurement, devices);
         let floor = compute
             .capture_decode(&mut rt, runner, &floor)
@@ -1385,19 +1384,25 @@ mod tests {
     use std::sync::Arc;
 
     use engine_batch::{Device, Field};
-    use engine_core::pipeline_artifact::{
-        DeviceSpec, KVCacheLayout, ParallelConfig, PipelineArtifact, Proposer, TokenizerIds,
-        test_support::mha_cache,
+    use engine_core::{
+        Dtype,
+        pipeline_artifact::{
+            ARTIFACT_FILE, DeviceSpec, KVCacheLayout, ParallelConfig, PipelineArtifact, Proposer,
+            TokenizerIds,
+            test_support::{self, mha_cache},
+        },
     };
     use engine_kv::{
         LayoutBounds, UnifiedKvCache,
         pool::{Plan, spec::LeafClass},
     };
+    use engine_rt::BoundaryTensorShape;
     use serde_json::Value;
 
     use super::{
-        boundary_on_first_device, check_pipeline, handoff_bounds, pipeline_handoff,
-        pipeline_sampler, stage_bounds, stage_kv, stage_kv_of, staged_pipeline,
+        boundary_on_first_device, check_pipeline, cuts, decoder_plan, handoff_bounds,
+        pipeline_handoff, pipeline_sampler, read_pipeline, stage_bounds, stage_kv, stage_kv_of,
+        staged_pipeline,
     };
     use crate::pipeline::{
         agreement::{PoolShape, StageProposal, agree_stages},
@@ -1644,13 +1649,9 @@ mod tests {
     fn agreed_plan(artifact: &PipelineArtifact) -> Plan {
         let proposals: Vec<StageProposal> = (artifact.stages())
             .map(|stage| {
-                let own = UnifiedKvCache::from_layout(
-                    stage.kv_cache(),
-                    &stage_bounds(stage),
-                    64 << 20,
-                    148,
-                )
-                .expect("the stage's plan");
+                let own =
+                    UnifiedKvCache::from_layout(stage.kv_cache(), &stage_bounds(stage), 64 << 20)
+                        .expect("the stage's plan");
                 StageProposal::from_plan(own.plan()).expect("the stage's proposal")
             })
             .collect();
@@ -1749,6 +1750,257 @@ mod tests {
         assert!(
             refusal.contains("synthetic_acceptance_length 2.5"),
             "{refusal}"
+        );
+    }
+
+    /// An echo export's head returns every row, and the last stage's sampler
+    /// would read the batch's first rows, so the stage path refuses it as the
+    /// whole-decoder boot does.
+    #[test]
+    fn a_pipeline_refuses_an_all_rows_artifact() {
+        let mut engine_config = test_support::engine_config();
+        engine_config["pipeline_partition"] = serde_json::json!([16, 16]);
+        let mha = test_support::mha_cache;
+        let dir = test_support::write_artifact(
+            &test_support::temp_artifact("stage-all-rows"),
+            &[("decoder", b"decoder mef")],
+            &serde_json::json!({
+                "engine_config": engine_config,
+                "kv_cache": {"page_size": 128, "stage_caches": [[mha("", 16)], [mha("t", 16)]]},
+                "batch_processor": {"dims": {"d0": 16}, "logit_row_kind": "all"},
+            }),
+        );
+        let file = dir.join(ARTIFACT_FILE);
+        let mut sections: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).expect("read sections"))
+                .expect("parse sections");
+        let decoder = sections["model"]["decoder"].take();
+        sections["model"]["decoder"] = serde_json::json!([decoder.clone(), decoder]);
+        std::fs::write(&file, sections.to_string()).expect("write sections");
+        test_support::write_metadata(
+            &dir,
+            &[ARTIFACT_FILE.to_string(), "decoder/model.mef".to_string()],
+        );
+
+        let Err(refusal) = read_pipeline(&dir) else {
+            panic!("an all-rows pipeline is refused");
+        };
+        assert!(
+            refusal.contains("every logit row") && refusal.contains("last-row slice"),
+            "{refusal}"
+        );
+        std::fs::remove_dir_all(&dir).expect("remove artifact");
+    }
+
+    /// The width of the hidden states a Gemma stage hands the next, and the
+    /// vocabulary its last stage's logits span.
+    const BOUNDARY_WIDTH: usize = 5376;
+    const VOCAB: usize = 262_144;
+
+    fn stage_layout(dtype: &str, shape: Value, device: &str, buffer: bool) -> Value {
+        let mut layout = test_support::layout(dtype, 0, buffer);
+        layout["shape"] = shape;
+        layout["mesh"]["devices"] = serde_json::json!([{"type": device, "id": 0}]);
+        layout
+    }
+
+    fn leaf() -> Value {
+        serde_json::json!({"kind": "leaf"})
+    }
+
+    fn per_device() -> Value {
+        serde_json::json!({"kind": "tuple", "children": [leaf()]})
+    }
+
+    fn group(kind: &str, keys: &[&str], children: &[Value]) -> Value {
+        serde_json::json!({"kind": "node", "type": kind, "keys": keys, "children": children})
+    }
+
+    fn boundary_layout() -> Value {
+        let shape = serde_json::json!(["total_seq_len", BOUNDARY_WIDTH]);
+        stage_layout("bfloat16", shape, "gpu", false)
+    }
+
+    /// The batch, vision, signal and KV input groups every Gemma stage takes.
+    fn common_input_groups() -> Vec<Value> {
+        let kv_keys = [
+            "kv_blocks",
+            "cache_lengths",
+            "lookup_table",
+            "max_prompt_length",
+            "max_cache_length",
+            "page_stride",
+        ];
+        vec![
+            group(
+                "ragged_batch",
+                &["tokens", "return_n_logits", "row_offsets"],
+                &[leaf(), leaf(), leaf()],
+            ),
+            group(
+                "vision_merge",
+                &["image_embeddings", "image_token_indices"],
+                &[per_device(), per_device()],
+            ),
+            group("tp_signals", &["signal"], &[per_device()]),
+            group(
+                "paged_kv",
+                &kv_keys,
+                &[
+                    per_device(),
+                    per_device(),
+                    per_device(),
+                    per_device(),
+                    per_device(),
+                    per_device(),
+                ],
+            ),
+        ]
+    }
+
+    /// The layouts of the input leaves, in the order the groups flatten.
+    fn common_input_layouts() -> Vec<Value> {
+        let dims = |dims: &[&str]| serde_json::json!(dims);
+        vec![
+            stage_layout("int64", dims(&["total_seq_len"]), "gpu", false),
+            stage_layout("int64", dims(&["return_n_logits"]), "cpu", false),
+            stage_layout("uint32", dims(&["input_row_offsets_len"]), "gpu", false),
+            stage_layout(
+                "bfloat16",
+                serde_json::json!(["num_image_tokens", BOUNDARY_WIDTH]),
+                "gpu",
+                false,
+            ),
+            stage_layout("int32", dims(&["total_image_tokens"]), "gpu", false),
+            stage_layout("uint8", serde_json::json!([1024]), "gpu", true),
+            stage_layout(
+                "bfloat16",
+                serde_json::json!(["total_num_pages", 2, 2, 128, 8, 128]),
+                "gpu",
+                true,
+            ),
+            stage_layout("uint32", dims(&["batch_size"]), "gpu", false),
+            stage_layout(
+                "uint32",
+                dims(&["batch_size", "max_num_pages"]),
+                "gpu",
+                false,
+            ),
+            stage_layout("uint32", serde_json::json!([1]), "cpu", false),
+            stage_layout("uint32", serde_json::json!([1]), "cpu", false),
+            stage_layout("int64", serde_json::json!([1]), "cpu", false),
+        ]
+    }
+
+    /// The `decoder` section of one stage of a Gemma graph-API pipeline
+    /// export: the common inputs, the previous stage's hidden states last on a
+    /// stage that takes them, and either those hidden states under
+    /// `stage_boundary` or the last-token `logits` as output.
+    fn gemma_stage(takes_boundary: bool, hands_on: bool) -> Value {
+        let mut keys = vec!["batch", "vision", "signals", "kv"];
+        let mut groups = common_input_groups();
+        let mut layouts = common_input_layouts();
+        if takes_boundary {
+            keys.push("stage_boundary");
+            groups.push(group("stage_boundary", &["values"], &[per_device()]));
+            layouts.push(boundary_layout());
+        }
+        let (out_tree, out_layouts) = if hands_on {
+            let hidden = group("hidden_states", &["stage_boundary"], &[per_device()]);
+            (
+                group("decoder_outputs", &["hidden_states"], &[hidden]),
+                vec![boundary_layout()],
+            )
+        } else {
+            let logits = group("logits", &["logits"], &[leaf()]);
+            let shape = serde_json::json!(["batch_size", VOCAB]);
+            (
+                group("decoder_outputs", &["logits"], &[logits]),
+                vec![stage_layout("float32", shape, "gpu", false)],
+            )
+        };
+        serde_json::json!({
+            "mef": {"$file": "decoder/model.mef"},
+            "in_layouts": layouts,
+            "in_tree": {"kind": "tuple", "children": [
+                {"kind": "tuple", "children": [
+                    {"kind": "ordered_dict", "keys": keys, "children": groups},
+                ]},
+                {"kind": "dict", "keys": [], "children": []},
+            ]},
+            "out_layouts": out_layouts,
+            "out_tree": out_tree,
+        })
+    }
+
+    /// The stage path reads what crosses a Gemma pipeline's cut and where
+    /// the last stage's logits come out from the traced trees alone: the
+    /// first stage hands its hidden states on as the runtime's first output,
+    /// the last takes them back as its boundary input, and the semantic
+    /// `logits` field is the runtime's positional `output0`.
+    #[test]
+    fn a_gemma_pipeline_plans_its_handoff_and_positional_logits() {
+        let mut engine_config = test_support::engine_config();
+        engine_config["pipeline_partition"] = serde_json::json!([16, 16]);
+        let mha = test_support::mha_cache;
+        let dir = test_support::write_artifact(
+            &test_support::temp_artifact("stage-gemma-handoff"),
+            &[("decoder", b"decoder mef")],
+            &serde_json::json!({
+                "engine_config": engine_config,
+                "kv_cache": {"page_size": 128, "stage_caches": [[mha("", 16)], [mha("t", 16)]]},
+                "batch_processor": {"dims": {
+                    "total_seq_len": 64,
+                    "return_n_logits": 1,
+                    "input_row_offsets_len": 9,
+                    "num_image_tokens": 16,
+                    "total_image_tokens": 16,
+                    "batch_size": 8,
+                    "max_num_pages": 32,
+                }},
+            }),
+        );
+        let file = dir.join(ARTIFACT_FILE);
+        let mut sections: Value =
+            serde_json::from_slice(&std::fs::read(&file).expect("read sections"))
+                .expect("parse sections");
+        sections["model"]["decoder"] =
+            serde_json::json!([gemma_stage(false, true), gemma_stage(true, false)]);
+        std::fs::write(&file, sections.to_string()).expect("write sections");
+        test_support::write_metadata(
+            &dir,
+            &[ARTIFACT_FILE.to_string(), "decoder/model.mef".to_string()],
+        );
+        let artifact = PipelineArtifact::load_pipeline(&dir).expect("load the two-stage artifact");
+        std::fs::remove_dir_all(&dir).expect("remove artifact");
+
+        let first = artifact.stage(0).expect("the first stage");
+        let first_plan = decoder_plan(first).expect("plan the first stage");
+        let first_cuts = cuts(first, &first_plan).expect("the first stage's cuts");
+        let last = artifact.stage(1).expect("the last stage");
+        let last_plan = decoder_plan(last).expect("plan the last stage");
+        let last_cuts = cuts(last, &last_plan).expect("the last stage's cuts");
+
+        let hidden = BoundaryTensorShape {
+            width: BOUNDARY_WIDTH,
+            dtype: Dtype::Bfloat16,
+        };
+        assert!(first_cuts.inputs.is_empty());
+        assert_eq!(first_cuts.outputs, vec![("output0", hidden)]);
+        assert_eq!(first_plan.output(Field::Logits), None);
+        assert_eq!(last_cuts.inputs, vec![hidden]);
+        assert!(last_cuts.outputs.is_empty());
+        assert_eq!(last_plan.output(Field::Logits), Some(0));
+        assert_eq!(last_plan.logits_output(), Some("output0"));
+        assert!(
+            last_plan
+                .output_names(Field::StageBoundaryOutputs)
+                .is_empty()
+        );
+        assert_eq!(
+            last_plan.input(Field::StageBoundaryInputs),
+            Some(last_plan.inputs.len() - 1),
+            "the boundary is the last stage's last input"
         );
     }
 

@@ -79,7 +79,7 @@ from ..gemma4_moe_route import (
 )
 from ..topk import _topk_row
 from ..utils import DRAGONFLY_NUM_CORES, DRAGONFLY_VTCM_BYTES, global_barrier
-from qaic_max.dma import DMAOps
+from qaic_max.dma import DMAOps, DMAPointer, DMAPointerSource
 from .ffn_activation import ffn_act_type, ffn_gelu_tanh
 from .ffn_gemv_arm import (
     FFN_GEMV_ARM_MAX_ROWS,
@@ -358,7 +358,7 @@ def _w_submit_window[
     win_chunks: Int, chunk_bytes: Int
 ](
     thread_id: Int,
-    tile: Pointer[UInt8, MutUnsafeAnyOrigin],
+    tile: DMAPointer[UInt8, _],
     w: Int,
     chunks_per_tile: Int,
     dst: Pointer[UInt8, MutUnsafeAnyOrigin],
@@ -510,8 +510,8 @@ def _p2_early_region(
 def _phase2_issue_early[
     num_cores: Int
 ](
-    W_sdn: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_edn: Pointer[UInt8, MutUnsafeAnyOrigin],
+    W_sdn: DMAPointer[UInt8, _],
+    W_edn: DMAPointer[UInt8, _],
     slot_experts: Pointer[Int32, MutUnsafeAnyOrigin],
     eid_vtcm: Pointer[Int32, MutUnsafeAnyOrigin],
     hidden: Int,
@@ -740,7 +740,7 @@ def _p1_first_unit(
 @inline(.always)
 def phase1_issue_first[
     num_cores: Int
-](W_sgu: Pointer[UInt8, MutUnsafeAnyOrigin], hidden: Int, inter: Int) -> UInt32:
+](W_sgu: DMAPointer[UInt8, _], hidden: Int, inter: Int) -> UInt32:
     """Issues this worker's first phase 1 window, a shared tile, into its
     slot at the top of VTCM, to pass to `gemma4_moe_route_ffn_body` as
     `p1_first` with `early_p1`; `INVALID_UDMA_HANDLE` on core 0 and for a
@@ -775,6 +775,8 @@ the DMA's alignment."""
 
 @always_inline
 def _phase1_tiles[
+    S: DMAPointerSource,
+    //,
     w_s: Int = FFN_W_MXFP6,
     w_e: Int = FFN_W_MXFP6,
     split_gu: Bool = False,
@@ -790,10 +792,10 @@ def _phase1_tiles[
     eid_vtcm: Pointer[Int32, MutUnsafeAnyOrigin],
     gu_s: Pointer[Float16, MutUnsafeAnyOrigin],
     gu_e: Pointer[Float16, MutUnsafeAnyOrigin],
-    W_sgu: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_egu: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_su: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_eu: Pointer[UInt8, MutUnsafeAnyOrigin],
+    W_sgu: DMAPointer[UInt8, S],
+    W_egu: DMAPointer[UInt8, S],
+    W_su: DMAPointer[UInt8, S],
+    W_eu: DMAPointer[UInt8, S],
     num_total_experts: Int,
     hidden: Int,
     n_shared: Int,
@@ -929,7 +931,7 @@ def _phase1_tiles[
         imm u_tile,
         imm e_expert_stride,
         imm tile_bytes,
-    } -> Pointer[UInt8, MutUnsafeAnyOrigin]:
+    } -> DMAPointer[UInt8, S]:
         var wid = Int(u_wid[i])
         if wid < 0:
             return W_sgu.unsafe_offset(Int(u_tile[i]) * tile_bytes)
@@ -1136,6 +1138,8 @@ def _phase1_tiles[
 
 @inline(.never)
 def _layer_phase1[
+    S: DMAPointerSource,
+    //,
     num_cores: Int,
     w_s: Int = FFN_W_MXFP6,
     w_e: Int = FFN_W_MXFP6,
@@ -1148,10 +1152,10 @@ def _layer_phase1[
     gu_e: Pointer[Float16, MutUnsafeAnyOrigin],
     X: Pointer[Float16, MutUnsafeAnyOrigin],
     A: Pointer[Float16, MutUnsafeAnyOrigin],
-    W_sgu: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_egu: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_su: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_eu: Pointer[UInt8, MutUnsafeAnyOrigin],
+    W_sgu: DMAPointer[UInt8, S],
+    W_egu: DMAPointer[UInt8, S],
+    W_su: DMAPointer[UInt8, S],
+    W_eu: DMAPointer[UInt8, S],
     expert_start_indices: Pointer[UInt32, MutUnsafeAnyOrigin],
     expert_ids: Pointer[Int32, MutUnsafeAnyOrigin],
     num_total_experts: Int,
@@ -1471,6 +1475,8 @@ def _layer_phase1[
 
 @inline(.never)
 def _layer_phase1_routed[
+    S: DMAPointerSource,
+    //,
     num_cores: Int,
     E: Int,
     TOP_K: Int,
@@ -1482,8 +1488,8 @@ def _layer_phase1_routed[
     gu_e: Pointer[Float16, MutUnsafeAnyOrigin],
     X: Pointer[Float16, MutUnsafeAnyOrigin],
     expert_x: Pointer[Float16, MutUnsafeAnyOrigin],
-    W_sgu: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_egu: Pointer[UInt8, MutUnsafeAnyOrigin],
+    W_sgu: DMAPointer[UInt8, S],
+    W_egu: DMAPointer[UInt8, S],
     scores: Pointer[Float16, MutUnsafeAnyOrigin],
     per_expert_scale: Pointer[Float16, MutUnsafeAnyOrigin],
     router_idx: Pointer[Int32, MutUnsafeAnyOrigin],
@@ -1497,8 +1503,8 @@ def _layer_phase1_routed[
     hidden: Int,
     n_shared: Int,
     n_expert: Int,
-    W_sdn: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_edn: Pointer[UInt8, MutUnsafeAnyOrigin],
+    W_sdn: DMAPointer[UInt8, _],
+    W_edn: DMAPointer[UInt8, _],
     inter: Int,
     moe_dim: Int,
     early_first: UInt32 = INVALID_UDMA_HANDLE,
@@ -1687,6 +1693,8 @@ def _layer_phase1_routed[
 
 @inline(.never)
 def _layer_phase2[
+    S: DMAPointerSource,
+    //,
     num_cores: Int,
     TOP_K: Int,
     gelu_scale_s: Float64,
@@ -1699,8 +1707,8 @@ def _layer_phase2[
     C: Pointer[Float16, MutUnsafeAnyOrigin],
     gu_s: Pointer[Float16, MutUnsafeAnyOrigin],
     gu_e: Pointer[Float16, MutUnsafeAnyOrigin],
-    W_sdn: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_edn: Pointer[UInt8, MutUnsafeAnyOrigin],
+    W_sdn: DMAPointer[UInt8, S],
+    W_edn: DMAPointer[UInt8, S],
     expert_start_indices: Pointer[UInt32, MutUnsafeAnyOrigin],
     expert_ids: Pointer[Int32, MutUnsafeAnyOrigin],
     restore_token_order: Pointer[UInt32, MutUnsafeAnyOrigin],
@@ -1905,7 +1913,7 @@ def _layer_phase2[
         imm e_expert_stride,
         imm s_tile_bytes,
         imm e_tile_bytes,
-    } -> Pointer[UInt8, MutUnsafeAnyOrigin]:
+    } -> DMAPointer[UInt8, S]:
         var unit = first_unit + i * unit_stride
         if unit < row_tiles:
             return W_sdn.unsafe_offset(unit * s_tile_bytes)
@@ -2032,8 +2040,8 @@ def _layer_phase2_spans[
     P: Pointer[Float16, MutUnsafeAnyOrigin],
     gu_s: Pointer[Float16, MutUnsafeAnyOrigin],
     gu_e: Pointer[Float16, MutUnsafeAnyOrigin],
-    W_sdn: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_edn: Pointer[UInt8, MutUnsafeAnyOrigin],
+    W_sdn: DMAPointer[UInt8, _],
+    W_edn: DMAPointer[UInt8, _],
     expert_ids: Pointer[Int32, MutUnsafeAnyOrigin],
     restore_token_order: Pointer[UInt32, MutUnsafeAnyOrigin],
     router_idx: Pointer[Int32, MutUnsafeAnyOrigin],

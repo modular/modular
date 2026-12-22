@@ -50,7 +50,7 @@ from std.sys import simd_width_of, size_of
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 
 
-trait TileLoader(TrivialRegisterPassable):
+trait TileLoader(Deinitable, ImplicitlyCopyable, RegisterPassable):
     """Base trait for tile loading mechanisms in matrix multiplication.
 
     This trait defines the interface for loading tiles from global memory

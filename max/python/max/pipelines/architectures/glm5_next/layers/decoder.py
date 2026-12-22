@@ -20,7 +20,9 @@ sublayer's output back into all of them.
 A layer returns its feed-forward output unwritten, as a :data:`Pending` write
 back, and the next layer's attention site applies it. On SM100 each site that
 follows a sublayer is then one ``hyper_connection.mega_mhc`` step: the write
-back, the site's gates, the collapse and the input norm in one launch.
+back, the site's gates, the collapse and the input norm in one launch. On
+gfx950 a site that follows a sublayer is one ``hyper_connection.mhc.post_pre``
+op, which saves a launch per site at decode batch sizes.
 """
 
 from __future__ import annotations
@@ -28,9 +30,14 @@ from __future__ import annotations
 from typing import Generic, TypeVar
 
 from max import functional as F
+from max.driver import accelerator_api
 from max.dtype import DType
 from max.nn import HyperConnection, Module, RMSNorm
-from max.nn._graph_ops import _is_sm10x_gpu, mhc_post_supports
+from max.nn._graph_ops import (
+    _is_sm10x_gpu,
+    mhc_post_supports,
+    mhc_pre_supports,
+)
 from max.nn.common_layers.moe_exchange import SupportsInputMapping, moe_forward
 from max.nn.common_layers.quant_moe import ExpertParallelMoE
 from max.nn.ep import EPBuffers
@@ -40,6 +47,7 @@ from max.nn.kernels import (
     mega_mhc,
     mega_mhc_shifted,
     mhc_post,
+    mhc_post_pre,
 )
 from max.tensor import Tensor
 
@@ -113,6 +121,30 @@ def _mega_mhc_applies(streams: Tensor, hc: HyperConnection) -> bool:
     )
 
 
+def _mhc_post_pre_applies(
+    streams: Tensor, y: Tensor, hc: HyperConnection, norm: RMSNorm
+) -> bool:
+    """Returns whether ``hyper_connection.mhc.post_pre`` can run a site.
+
+    The op fuses the write back with ``mhc_pre``, so it needs what
+    ``HyperConnection`` needs of the fused ``mhc_pre`` path, plus a bf16
+    sublayer output, and folds a plain ``RMSNorm`` of the streams' dtype.
+    """
+    return (
+        accelerator_api() == "hip"
+        and y.dtype == streams.dtype
+        and type(norm) is RMSNorm
+        and norm.weight.dtype == streams.dtype
+        and mhc_pre_supports(
+            hc.hc_mult,
+            hc.hidden_size,
+            streams.dtype,
+            hc.hc_fn.dtype,
+            streams.mesh.devices[0],
+        )
+    )
+
+
 def _site(
     streams: Tensor, pending: Pending | None, hc: HyperConnection, norm: RMSNorm
 ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
@@ -140,6 +172,25 @@ def _site(
             norm.eps,
         )
         return new_streams, post, comb, h
+    if pending is not None and _mhc_post_pre_applies(
+        streams, pending[0], hc, norm
+    ):
+        y, post, comb = pending
+        streams, post, comb, h, _ = mhc_post_pre(
+            streams,
+            y,
+            post,
+            comb,
+            hc.hc_fn,
+            hc.hc_base,
+            hc.hc_scale,
+            hc_sinkhorn_iters=hc.hc_sinkhorn_iters,
+            rms_eps=hc.rms_norm_eps,
+            hc_eps=hc.hc_eps,
+            gamma=norm.weight,
+            norm_eps=norm.eps,
+        )
+        return streams, post, comb, h
     if pending is not None:
         streams = write_back(streams, *pending)
     post, comb, h = hc(streams, norm)

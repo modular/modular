@@ -33,7 +33,6 @@ from max.nn._graph_ops.data_parallel import split_batch_replicated
 from max.nn.common_layers.embedding import VocabParallelEmbedding
 from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
 from max.nn.common_layers.linear import ColumnParallelLinear
-from max.nn.common_layers.lm_head import gather_replica_rows
 from max.nn.ep import EPBuffers
 from max.nn.ep import init as ep_init
 from max.nn.ep_config import EPConfig
@@ -44,13 +43,20 @@ from max.nn.kv_cache import (
     RecurrentLeafInputs,
     RecurrentStateInputsPerDevice,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.nn.sequential import ModuleList
-from max.pipelines.lib import ModuleV3Outputs
 from max.pipelines.lib.data_parallel import (
-    gather_last_tokens,
     replica_mapping,
     replica_rows_mapping,
+)
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TailRows,
+    TapRecorder,
+    gather_vocabulary,
+    unified_tail,
 )
 from max.pipelines.lib.role_contracts import VisionInputs
 from max.pipelines.lib.utils import (
@@ -60,7 +66,7 @@ from max.pipelines.lib.utils import (
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
 from max.pipelines.speculative.driver import slice_requests
 from max.tensor import Tensor, default_device, default_dtype
-from max.tensor.sharding import DeviceMapping, DeviceMesh, Sharded
+from max.tensor.sharding import DeviceMapping, DeviceMesh
 
 from .engram_lookback import (
     read_engram_lookback,
@@ -70,7 +76,7 @@ from .layers.csa2 import (
 )
 
 if TYPE_CHECKING:
-    from transformers import AutoConfig
+    from transformers import PreTrainedConfig
 
 from .history import distributed_history, history_mask, read_history
 from .interface import V41Config, extra_input_names
@@ -251,15 +257,32 @@ def _replay_decoder_start(config: DeepseekV41Config) -> int:
             "decoder replay needs every DSpark tap in the decoder (layer "
             f">= {decoder_start}); got {config.dspark_target_layer_ids}"
         )
-    if (
-        config.return_logits == ReturnLogits.ALL
-        or config.return_hidden_states == ReturnHiddenStates.ALL_NORMALIZED
+    if config.logit_row_kind is LogitRows.ALL or any(
+        tap.rows is LogitRows.ALL for tap in config.taps
     ):
         raise ValueError(
             "decoder replay returns the kept rows only; all-row logits and "
             "hidden states need every row"
         )
     return decoder_start
+
+
+def _check_served_taps(taps: Sequence[TapSpec]) -> None:
+    """Refuses the tap forms the serving tail returns no rows for.
+
+    The tail hands over the stack's final hidden state: LAST rows as main's
+    ``LAST`` did, and the normalized all-row mode as ``ALL_NORMALIZED``.
+    """
+    for tap in taps:
+        if (
+            tap.per_device
+            or (tap.rows is LogitRows.ALL and not tap.final_norm)
+            or tap.rows is LogitRows.VERIFY
+        ):
+            raise ValueError(
+                "DeepseekV41 returns no per-device, verify-row or "
+                f"unnormalized all-row hidden states; got {tap}"
+            )
 
 
 def _host_plan_rows(
@@ -398,7 +421,7 @@ class Batch:
         return self.rows if self.replay is None else self.replay.rows
 
 
-class DeepseekV41(Module[..., ModuleV3Outputs]):
+class DeepseekV41(Module[..., TailOutputs]):
     """Runs all live rows through the text decoder, over one device mesh.
 
     With ``data_parallel_degree > 1`` the mesh axis is a data-parallel
@@ -414,7 +437,7 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
         kv_params: MultiKVCacheParams,
         mesh: DeviceMesh,
         *,
-        text_config: AutoConfig,
+        text_config: PreTrainedConfig,
         token_map: np.ndarray,
         data_parallel_degree: int = 1,
         ep_config: EPConfig | None = None,
@@ -443,18 +466,16 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
                 "pass the EP config (ep_size must equal the device count)."
             )
         if self.dp > 1 and (
-            config.return_logits != ReturnLogits.LAST_TOKEN
-            or config.return_hidden_states != ReturnHiddenStates.NONE
+            config.logit_row_kind is LogitRows.VERIFY or config.taps
         ):
-            # The all-row and variable logit paths (and the hidden-state
-            # paths that read the same gathers) are wired for the
-            # replicated rows of tensor parallelism; under DP they would
-            # silently cover one rank's shard only.
+            # Both paths assume tensor parallelism's replicated rows; under DP
+            # they would silently cover one rank's shard only.
             raise ValueError(
-                "data parallelism serves next-token logits only; the "
-                "all-row and variable logit outputs and the hidden-state "
-                "outputs stay tensor-parallel."
+                "data parallelism serves next-token and all-row logits only; "
+                "the verify-row logit outputs and the hidden-state outputs "
+                "stay tensor-parallel."
             )
+        _check_served_taps(config.taps)
         self.interface_config = V41Config.from_hf(
             {"text_config": vars(text_config)},
             artifact_export=config.artifact_export,
@@ -548,6 +569,10 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
         Under data parallelism (``self.dp > 1``) the DP split inputs are
         required and every per-row/per-request field comes out per rank.
 
+        ``input_row_offsets`` may already be placed on the mesh, as the
+        driver's per-device offsets are; the batch then runs no broadcast
+        of its own.
+
         ``live_ends``, when given, splits per rank the same way, so a
         last-row gather reads each row's last live row even when the
         merge's layout parks filler behind it.
@@ -558,7 +583,11 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
         """
         mesh = self.mesh
         tokens = F.distributed_broadcast(tokens, mesh)
-        offsets = F.distributed_broadcast(input_row_offsets, mesh)
+        offsets = (
+            input_row_offsets
+            if input_row_offsets.is_distributed
+            else F.distributed_broadcast(input_row_offsets, mesh)
+        )
         if live_ends is not None:
             live_ends = F.distributed_broadcast(live_ends, mesh)
         swa_begin = F.distributed_broadcast(extras["swa_begin"], mesh)
@@ -1308,18 +1337,21 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
         return self.norm(mhc_final_collapse(stream, pre))
 
     def logits_all_rows(self, hidden: Tensor) -> Tensor:
-        """The LM head over whole hidden rows, gathered across the mesh."""
-        return self._compute_logits(hidden)
+        """The LM head over whole hidden rows, on the first device."""
+        logits = self.vocab_logits(hidden)
+        if logits.is_distributed:
+            logits = logits.local_shards[0]
+        return logits
 
     def forward(
         self,
         tokens: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         *rest: Tensor,
         vision: VisionInputs[Tensor] | None = None,
         ep: EPBuffers | None = None,
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         """Runs the model over its graph inputs, and the batch's image rows."""
         data_parallel_splits: Tensor | None = None
         input_row_offsets_i64: Tensor | None = None
@@ -1389,95 +1421,37 @@ class DeepseekV41(Module[..., ModuleV3Outputs]):
         stream, pre = self.embed_stream(b)
         stream, pre, _ = self.run_trunk(b, stream, pre, ())
         hidden = mhc_final_collapse(stream, pre)
-        return self._outputs(
-            hidden, b.row_offsets, return_n_logits, live_ends=b.live_ends
+        # The serving tail reads the host's span-end rows; only a caller that
+        # passes live ends must gather them itself (the DSpark verify does).
+        assert b.live_ends is None, (
+            "a batch that parks filler behind a live end must not use the"
+            " serving tail, which reads each row's span end"
         )
+        # The trunk outputs follow the output rows (kept rows, or each
+        # replica's rebased rows), so the raw input offsets would misindex.
+        return self._outputs(hidden, logit_rows, b.row_offsets)
 
     def _outputs(
         self,
         hidden: Tensor,
-        offsets: Tensor,
-        return_n_logits: Tensor,
-        live_ends: Tensor | None = None,
-    ) -> ModuleV3Outputs:
-        if self.dp > 1:
-            # One request's last row lives on its own rank (the offsets are
-            # rebased per rank), so the gather runs per shard and one
-            # allgather -- in rank order, which is global request order by
-            # construction of the splits -- hands the head every
-            # replica's requests.
-            normalized = self.norm(hidden)
-            last = gather_replica_rows(
-                gather_last_tokens(normalized, offsets, live_ends)
-            )
-            return ModuleV3Outputs(next_token_logits=self._compute_logits(last))
-        # A merge whose layout parks filler behind a row's live end must
-        # pass the live ends, or the gather reads a filler row.
-        last_idx = (live_ends if live_ends is not None else offsets[1:]) - 1
-        last_raw = F.gather(hidden, last_idx, axis=0)
-        hidden = self.norm(hidden)
-        last = F.gather(hidden, last_idx, axis=0)
-        next_logits = self._compute_logits(last)
-        logits = None
-        logit_offsets = None
-        if self.config.return_logits == ReturnLogits.ALL:
-            logits = self._compute_logits(hidden)
-            logit_offsets = (
-                offsets.local_shards[0] if offsets.is_distributed else offsets
-            )
-        elif self.config.return_logits == ReturnLogits.VARIABLE:
-            count = return_n_logits[0]
-            suffix = F.range(
-                count,
-                0,
-                -1,
-                out_dim="return_n_logits_range",
-                device=hidden.mapping,
-                dtype=DType.int64,
-            )
-            indices = (offsets[1:].unsqueeze(-1) - suffix).reshape([-1])
-            logits = self._compute_logits(F.gather(hidden, indices, axis=0))
-            logit_offsets = F.range(
-                0,
-                indices.shape[0] + count,
-                count,
-                out_dim="logit_offsets",
-                device=hidden.mapping,
-                dtype=DType.int64,
-            )
-            if logit_offsets.is_distributed:
-                logit_offsets = logit_offsets.local_shards[0]
-        hidden_states = None
-        if self.config.return_hidden_states == ReturnHiddenStates.LAST:
-            # Pre-final-norm rows, the same contract as the Llama3
-            # ModuleV3 model's ``last_h``; the head consumes the
-            # normalized ones.
-            hidden_states = (
-                last_raw.local_shards[0]
-                if last_raw.is_distributed
-                else last_raw
-            )
-        elif (
-            self.config.return_hidden_states
-            == ReturnHiddenStates.ALL_NORMALIZED
-        ):
-            hidden_states = (
-                hidden.local_shards[0] if hidden.is_distributed else hidden
-            )
-        return ModuleV3Outputs(
-            next_token_logits=next_logits,
-            logits=logits,
-            logit_offsets=logit_offsets,
-            hidden_states=hidden_states,
+        logit_rows: LogitRowsArg,
+        row_offsets: Tensor,
+    ) -> TailOutputs:
+        # The load serves the final layer only, so its raw collapsed state
+        # fills any tap. The rows arrive head-normed; the tap norm is separate.
+        return unified_tail(
+            self.norm(hidden),
+            logit_rows,
+            TapRecorder(self.config.taps, final=hidden),
+            LogitsHead(
+                norm=None,
+                project=self.vocab_logits,
+                tap_norm=self.norm,
+            ),
+            rows=TailRows(self.config.logit_row_kind, self.dp),
+            input_row_offsets=row_offsets,
         )
 
-    def _compute_logits(self, hidden: Tensor) -> Tensor:
-        logits = self.head(hidden)
-        if logits.is_distributed:
-            if any(
-                isinstance(p, Sharded) and p.axis in (-1, logits.rank - 1)
-                for p in logits.placements
-            ):
-                logits = F.allgather(logits, tensor_axis=-1)
-            logits = logits.local_shards[0]
-        return logits.cast(DType.float32)
+    def vocab_logits(self, hidden: Tensor) -> Tensor:
+        """The LM head over whole hidden rows, vocabulary gathered, unconverted."""
+        return gather_vocabulary(self.head(hidden))

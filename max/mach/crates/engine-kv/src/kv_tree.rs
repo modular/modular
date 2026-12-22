@@ -23,7 +23,7 @@
 use std::{collections::BTreeMap, fmt, ops::Range, sync::Arc};
 
 use engine_core::{
-    Dtype, KVCacheConfig, KvAttn, KvError, KvQuant, PartitionPolicy,
+    KVCacheConfig, KvError, KvQuant,
     config::DcpSlot,
     kv_manager::DispatchFields,
     pipeline_artifact::{KVCache, KVCacheLayout, KVPoolLeaf},
@@ -32,10 +32,7 @@ use smallvec::SmallVec;
 
 use crate::{
     attn_dispatch::KernelDispatch,
-    dispatch::{
-        AttentionGeometry, build_per_group_metadata, dense_keys_per_partition, num_partitions_for,
-        ws_d64_capture_key_code,
-    },
+    dispatch::{AttentionGeometry, build_per_group_metadata},
 };
 
 /// The upper-bound shape a step prepares its attention dispatch for: MAX's
@@ -63,10 +60,8 @@ pub struct AttnKey {
     pub max_prompt_length: u32,
     pub num_partitions: u32,
     /// What tells apart two launches with one split, as the kernels number
-    /// it (MAX's `MLAAttnKey.kernel_variant`); 0 where the engine's own rule
-    /// sizes the split, which knows one launch per count.
+    /// it (MAX's `MLAAttnKey.kernel_variant`); 0 where they name none.
     pub variant: u32,
-    pub d64_split: u32,
 }
 
 /// The tree's keys by leaf path, in path order: MAX's `MultiAttnKey`. A
@@ -86,9 +81,6 @@ impl fmt::Display for MultiAttnKey {
                 "{path}: b{} q{} np{}",
                 key.batch_size, key.max_prompt_length, key.num_partitions
             )?;
-            if key.d64_split != 0 {
-                write!(f, " d64{}", key.d64_split)?;
-            }
         }
         f.write_str("}")
     }
@@ -148,8 +140,6 @@ struct Paged {
     /// The values group, which the key is resolved for.
     values: KVCacheConfig,
     page_size: usize,
-    tp_degree: usize,
-    sm_count: usize,
     num_draft_tokens: usize,
     leaves: Vec<KVPoolLeaf>,
     /// The kernels' dispatch of the tree's groups.
@@ -174,41 +164,27 @@ impl Paged {
             max_prompt_length: u32::try_from(chars.max_prompt_length).unwrap_or(u32::MAX),
             num_partitions: 1,
             variant: resolved.key.first().map_or(0, |&variant| narrow(variant)),
-            d64_split: 0,
         })
     }
 
-    /// The split and the launch variant of the values group at `chars`.
+    /// The split and the launch variant the kernels resolve for the values
+    /// group at `chars`; one unvaried launch for an empty shape and for a
+    /// cache the kernels were never asked about.
     fn launch(&self, chars: BatchCharacteristics) -> (u32, u32) {
         let narrow = |n: i64| u32::try_from(n).unwrap_or(u32::MAX);
-        match self.kernel.resolve(
-            self.groups.start,
-            chars.batch_size,
-            chars.max_prompt_length,
-            chars.max_cache_valid_length,
-        ) {
-            Some(resolved) => (
-                resolved.key.first().map_or(1, |&np| narrow(np)),
-                resolved.key.get(1).map_or(0, |&variant| narrow(variant)),
-            ),
-            None => (self.num_partitions(chars), 0),
-        }
-    }
-
-    fn num_partitions(&self, chars: BatchCharacteristics) -> u32 {
-        if chars.batch_size == 0 {
-            return 1;
-        }
-        let narrow = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-        let np = num_partitions_for(
-            &self.values,
-            self.tp_degree,
-            self.sm_count,
-            chars.batch_size,
-            narrow(chars.max_cache_valid_length),
-            narrow(chars.max_prompt_length),
-        );
-        narrow(np)
+        self.kernel
+            .resolve(
+                self.groups.start,
+                chars.batch_size,
+                chars.max_prompt_length,
+                chars.max_cache_valid_length,
+            )
+            .map_or((1, 0), |resolved| {
+                (
+                    resolved.key.first().map_or(1, |&np| narrow(np)),
+                    resolved.key.get(1).map_or(0, |&variant| narrow(variant)),
+                )
+            })
     }
 
     fn dcp_slot(&self, pos: usize) -> Option<DcpSlot> {
@@ -219,96 +195,11 @@ impl Paged {
 /// Multi-head attention (MAX's `MHAKVCacheParams`): keyed on the batch, the
 /// query width and the split-K fan-out its decode launches.
 #[derive(Debug)]
-pub struct MhaLeaf {
-    paged: Paged,
-    d64_gqa: Option<usize>,
-}
+pub struct MhaLeaf(Paged);
 
 impl MhaLeaf {
-    /// The leaf, keying the depth-64 split of a record that carries its query
-    /// heads on a `qualified` device.
-    ///
-    /// # Errors
-    /// A record the kernel's warp-specialized depth-64 route serves, which
-    /// [`ws_d64_decode_partitions`](crate::dispatch::ws_d64_decode_partitions)
-    /// does not model.
-    fn new(paged: Paged, qualified: bool) -> Result<Self, KvError> {
-        let values = &paged.values;
-        // `mha_sm100_dispatch` routes FA4's dtypes there at depth 64 over
-        // separate K and V planes; KV scales fail its `supported()`.
-        let routed = qualified
-            && values.head_dim == 64
-            && values.arity == 2
-            && paged.groups.len() == 1
-            && matches!(
-                values.dtype,
-                Dtype::Bfloat16 | Dtype::Float16 | Dtype::Float8E4M3fn
-            );
-        let heads = match values.attn {
-            KvAttn::Mha {
-                q_heads: Some(heads),
-                ..
-            } if routed => heads.get(),
-            _ => {
-                return Ok(Self {
-                    paged,
-                    d64_gqa: None,
-                });
-            }
-        };
-        let gqa = heads / paged.tp_degree / values.kv_heads_per_device(paged.tp_degree);
-        let unmodeled = if values.dtype == Dtype::Float16 {
-            Some("float16 values".to_owned())
-        } else if values.dcp().size() != 1 {
-            Some("split positions".to_owned())
-        } else if values.tokens_per_slot.get() != 1 {
-            Some(format!("{} tokens a slot", values.tokens_per_slot))
-        } else if paged.page_size != 128 {
-            Some(format!("{}-token pages", paged.page_size))
-        } else if !32usize.is_multiple_of(gqa) {
-            Some(format!("a GQA group of {gqa}"))
-        } else {
-            values
-                .mha_attention_mask_window()
-                .filter(|w| !w.is_multiple_of(dense_keys_per_partition(64)))
-                .map(|w| format!("a {w}-token mask window"))
-        };
-        if let Some(why) = unmodeled {
-            return Err(tree_refusal(&format!(
-                "the {} cache takes the depth-64 split, which capture does not model for {why}",
-                paged.path
-            )));
-        }
-        Ok(Self {
-            paged,
-            d64_gqa: Some(gqa),
-        })
-    }
-
     fn paged(&self) -> &Paged {
-        &self.paged
-    }
-
-    fn d64_split(&self, chars: BatchCharacteristics) -> u32 {
-        let Some(rows) = self
-            .d64_gqa
-            .and_then(|gqa| gqa.checked_mul(chars.max_prompt_length))
-        else {
-            return 0;
-        };
-        if !(1..=64).contains(&rows) || chars.batch_size == 0 {
-            return 0;
-        }
-        let paged = self.paged();
-        let rank = ws_d64_capture_key_code(
-            rows,
-            chars.max_cache_valid_length,
-            paged.values.mha_attention_mask_window(),
-            chars.batch_size,
-            paged.values.kv_heads_per_device(paged.tp_degree),
-            paged.sm_count,
-        );
-        u32::try_from(rank + 1).expect("the split ladder fits in a capture key")
+        &self.0
     }
 }
 
@@ -324,7 +215,6 @@ impl CacheLeaf for MhaLeaf {
             max_prompt_length: u32::try_from(chars.max_prompt_length).unwrap_or(u32::MAX),
             num_partitions,
             variant,
-            d64_split: self.d64_split(chars),
         })
     }
 
@@ -434,7 +324,6 @@ impl CacheLeaf for MlaLeaf {
             max_prompt_length: u32::try_from(chars.max_prompt_length).unwrap_or(u32::MAX),
             num_partitions,
             variant,
-            d64_split: 0,
         })
     }
 
@@ -512,12 +401,6 @@ impl CacheLeaf for RecurrentLeaf {
     }
 }
 
-/// The target's subtree of a speculative-decoding cache tree, as MAX names
-/// it (`spec_decode_pipeline_model.py`).
-pub const TARGET_SUBTREE: &str = "target";
-/// The drafter's own subtree of that tree, absent when it shares the target's.
-pub const DRAFT_SUBTREE: &str = "draft";
-
 /// A node of the tree: a leaf, or children keyed by name (MAX's
 /// `MultiKVCacheParams`, which nests).
 #[derive(Debug)]
@@ -569,26 +452,16 @@ impl KvNode {
 pub struct KvTree {
     root: KvNode,
     attention: AttentionGeometry,
-    sm_count: usize,
 }
 
 impl KvTree {
     /// The tree of `layout`'s caches, each over its groups in `attention`
-    /// (`derive_layout`'s), keyed for a device of `sm_count` SMs.
-    ///
-    /// `qualified_d64_device` is whether every device is one the depth-64
-    /// capture split model covers.
+    /// (`derive_layout`'s).
     ///
     /// # Errors
-    /// Names that do not form a tree, groups that do not match the
-    /// layout's attention caches, or, on a qualified depth-64 device, an MHA
-    /// record the kernel's depth-64 route serves outside the split model.
-    pub fn new(
-        layout: &KVCacheLayout,
-        attention: &AttentionGeometry,
-        sm_count: usize,
-        qualified_d64_device: bool,
-    ) -> Result<Self, KvError> {
+    /// Names that do not form a tree, or groups that do not match the
+    /// layout's attention caches.
+    pub fn new(layout: &KVCacheLayout, attention: &AttentionGeometry) -> Result<Self, KvError> {
         let mut leaves: Vec<Box<dyn CacheLeaf>> = Vec::with_capacity(layout.caches.len());
         let mut next_group = 0;
         for cache in &layout.caches {
@@ -609,21 +482,16 @@ impl KvTree {
                     groups,
                     values,
                     page_size,
-                    tp_degree: attention.tp_degree,
-                    sm_count,
                     num_draft_tokens: 0,
                     leaves: cache.leaves().to_vec(),
                     kernel: attention.kernel.clone(),
                 })
             };
             let leaf: Box<dyn CacheLeaf> = match cache {
-                KVCache::Mha(mha) => Box::new(MhaLeaf::new(
-                    Paged {
-                        num_draft_tokens: mha.num_draft_tokens,
-                        ..paged(&mut next_group, &mha.name)?
-                    },
-                    qualified_d64_device,
-                )?),
+                KVCache::Mha(mha) => Box::new(MhaLeaf(Paged {
+                    num_draft_tokens: mha.num_draft_tokens,
+                    ..paged(&mut next_group, &mha.name)?
+                })),
                 KVCache::Msa(mha) | KVCache::MsaIndex(mha) => Box::new(MsaLeaf(Paged {
                     num_draft_tokens: mha.num_draft_tokens,
                     ..paged(&mut next_group, &mha.name)?
@@ -663,7 +531,6 @@ impl KvTree {
         Ok(Self {
             root,
             attention: attention.clone(),
-            sm_count,
         })
     }
 
@@ -726,8 +593,8 @@ impl KvTree {
     /// step just under a change of key aligns past it, onto a graph of the
     /// next launch.
     ///
-    /// Empty when the engine's own rules size the dispatch: this keeps their
-    /// plan what MAX's runner captures.
+    /// Empty for a cache the kernels were never asked about, the scheduler
+    /// simulator's, which captures nothing.
     #[must_use]
     pub fn key_boundaries(
         &self,
@@ -793,21 +660,7 @@ impl KvTree {
             );
             self.attention.groups.len()
         ];
-        build_per_group_metadata(
-            &self.attention,
-            self.sm_count,
-            chars.batch_size,
-            &dims,
-            None,
-        )
-    }
-
-    /// Whether every attention group's decode sizes its own split, so its
-    /// key moves with the batch alone.
-    #[must_use]
-    pub fn keys_on_batch_alone(&self) -> bool {
-        (self.attention.groups.iter())
-            .all(|group| group.dispatch_metadata.partition_policy == PartitionPolicy::SelfSized)
+        build_per_group_metadata(&self.attention, chars.batch_size, &dims, None)
     }
 }
 
@@ -817,16 +670,11 @@ fn tree_refusal(why: &str) -> KvError {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use engine_core::pipeline_artifact::{
-        ContextParallel, KVCacheQuantization, KVPoolGroup, MHAKVCache,
-        test_support::{d64_mha, mha_cache},
-    };
+    use engine_core::pipeline_artifact::test_support::mha_cache;
     use serde_json::{Value, json};
 
     use super::*;
     use crate::{LayoutBounds, artifact::derive_layout};
-
-    pub(crate) const SM_COUNT: usize = 148;
 
     /// A bfloat16 MLA cache record of 512-wide latents over `slots` slots a
     /// 128-token page, in `group` (`full`, `sliding_window` or `scratch`).
@@ -871,7 +719,7 @@ pub(crate) mod tests {
         let layout: KVCacheLayout =
             serde_json::from_value(json!({"page_size": 128, "caches": caches})).expect("layout");
         let (_, attention) = derive_layout(&layout, bounds).expect("derive");
-        KvTree::new(&layout, &attention, SM_COUNT, false).expect("tree")
+        KvTree::new(&layout, &attention).expect("tree")
     }
 
     /// A compressed-latent multi tree, as a sliding-window + compressed +
@@ -937,7 +785,7 @@ pub(crate) mod tests {
                 ..bounds(4, dp)
             };
             let (_, attention) = derive_layout(&layout, &bounds).expect("derive");
-            let tree = KvTree::new(&layout, &attention, SM_COUNT, false).expect("tree");
+            let tree = KvTree::new(&layout, &attention).expect("tree");
             assert_eq!(tree.leaves().len(), 6);
             let chars = BatchCharacteristics {
                 batch_size: 8,
@@ -1012,8 +860,8 @@ pub(crate) mod tests {
                     };
                     let (_, attention) =
                         derive_layout(&layout, &bounds).unwrap_or_else(|e| panic!("{what}: {e}"));
-                    let tree = KvTree::new(&layout, &attention, SM_COUNT, false)
-                        .unwrap_or_else(|e| panic!("{what}: {e}"));
+                    let tree =
+                        KvTree::new(&layout, &attention).unwrap_or_else(|e| panic!("{what}: {e}"));
                     for q in [1, 4] {
                         let chars = BatchCharacteristics {
                             batch_size: 8,
@@ -1065,7 +913,16 @@ pub(crate) mod tests {
     /// query keys apart from decode.
     #[test]
     fn an_mha_leaf_keys_on_its_split_and_query_width() {
-        let tree = tree_of(&[mha_cache("", 2)], &bounds(1, 1));
+        use crate::attn_dispatch::ThousandsResolver;
+
+        let mut cache = mha_cache("", 2);
+        cache["dispatch"] = json!({"kind": "mha", "num_kv_heads": 2});
+        let layout = layout(&[cache]);
+        let (_, mut attention) = derive_layout(&layout, &bounds(1, 1)).expect("derive");
+        (attention.kernel)
+            .set_resolver(Arc::new(ThousandsResolver))
+            .expect("the kernels resolve the record");
+        let tree = KvTree::new(&layout, &attention).expect("tree");
         let key = |q, len| {
             tree.resolve_attn_key(BatchCharacteristics {
                 batch_size: 1,
@@ -1094,15 +951,15 @@ pub(crate) mod tests {
             max_prompt_length: 1,
             max_cache_valid_length: 5000,
         };
-        // Without a resolver the engine's own rule sizes the split.
-        let own = KvTree::new(&layout, &attention, SM_COUNT, false)
+        // Without a resolver the kernels were never asked: one partition.
+        let own = KvTree::new(&layout, &attention)
             .expect("tree")
             .resolve_attn_key(chars);
 
         (attention.kernel)
             .set_resolver(Arc::new(ThousandsResolver))
             .expect("the kernels resolve the record");
-        let tree = KvTree::new(&layout, &attention, SM_COUNT, false).expect("tree");
+        let tree = KvTree::new(&layout, &attention).expect("tree");
         let key = tree.resolve_attn_key(chars);
         assert_eq!(
             key.0[0].1,
@@ -1111,7 +968,6 @@ pub(crate) mod tests {
                 max_prompt_length: 1,
                 num_partitions: 5,
                 variant: 7,
-                d64_split: 0,
             }
         );
         assert_ne!(key, own);
@@ -1130,13 +986,13 @@ pub(crate) mod tests {
         let layout = layout(&[cache]);
         let (_, mut attention) = derive_layout(&layout, &bounds(1, 1)).expect("derive");
         let probes = [1, 640, 1920, 2560, 4096];
-        let own = KvTree::new(&layout, &attention, SM_COUNT, false).expect("tree");
+        let own = KvTree::new(&layout, &attention).expect("tree");
         assert!(own.key_boundaries(2, 1, None, &probes).is_empty());
 
         (attention.kernel)
             .set_resolver(Arc::new(ThousandsResolver))
             .expect("the kernels resolve the record");
-        let tree = KvTree::new(&layout, &attention, SM_COUNT, false).expect("tree");
+        let tree = KvTree::new(&layout, &attention).expect("tree");
         // The stand-in's key moves at each multiple of 1,000 from 2,000 on:
         // once between 1,920 and 2,560, and twice between 2,560 and 4,096.
         assert_eq!(tree.key_boundaries(2, 1, None, &probes), [1999, 2999, 3999]);
@@ -1164,13 +1020,13 @@ pub(crate) mod tests {
             max_prompt_length: q,
             max_cache_valid_length: len,
         };
-        let own = KvTree::new(&layout, &attention, SM_COUNT, false).expect("tree");
+        let own = KvTree::new(&layout, &attention).expect("tree");
         assert_eq!(own.resolve_attn_key(chars(1, 100)).0[0].1.variant, 0);
 
         (attention.kernel)
             .set_resolver(Arc::new(ThousandsResolver))
             .expect("the kernels resolve the record");
-        let tree = KvTree::new(&layout, &attention, SM_COUNT, false).expect("tree");
+        let tree = KvTree::new(&layout, &attention).expect("tree");
         assert_eq!(tree.resolve_attn_key(chars(4, 2044)).0[0].1.variant, 1);
         assert_eq!(tree.resolve_attn_key(chars(4, 2045)).0[0].1.variant, 0);
         // The record still stages one partition: no kernel reads it.
@@ -1198,250 +1054,6 @@ pub(crate) mod tests {
             .set_resolver(Arc::new(ThousandsResolver))
             .expect("the kernels resolve the record");
         assert!(attention.kernel.has_resolver());
-    }
-
-    #[test]
-    fn windowed_mask_keys_the_split_over_full_storage() {
-        let mut draft = d64_mha("draft", 16, 8, Dtype::Bfloat16);
-        draft.attention_mask_window = Some(2048);
-        let layout = KVCacheLayout {
-            page_size: 128,
-            caches: vec![
-                KVCache::Mha(d64_mha("target", 16, 8, Dtype::Bfloat16)),
-                KVCache::Mha(draft),
-            ],
-        };
-        let (_, geometry) = derive_layout(&layout, &bounds(8, 1)).expect("geometry");
-        assert_eq!(geometry.groups[1].sliding_window(), None);
-        let tree = KvTree::new(&layout, &geometry, SM_COUNT, true).expect("tree");
-        for (name, q, rows, bound, code, split) in [
-            ("target", 1, 1, 767, 2, 2),
-            ("target", 1, 1, 768, 3, 4),
-            ("draft", 7, 1, 767, 2, 2),
-            ("draft", 7, 1, 768, 1, 1),
-            ("draft", 7, 25, 768, 2, 2),
-            ("target", 7, 25, 768, 1, 1),
-        ] {
-            let leaf = tree
-                .leaves()
-                .into_iter()
-                .find(|leaf| leaf.path() == name)
-                .expect("leaf");
-            let key = leaf
-                .resolve_attn_key(BatchCharacteristics {
-                    batch_size: rows,
-                    max_prompt_length: q,
-                    max_cache_valid_length: bound,
-                })
-                .expect("key");
-            assert_eq!((key.d64_split, key.num_partitions), (code, 1));
-            let window = geometry.groups[leaf.groups().start].mha_attention_mask_window();
-            assert_eq!(
-                crate::dispatch::ws_d64_decode_partitions(q * 8, bound, window, rows, 2, SM_COUNT),
-                Some(split)
-            );
-        }
-    }
-
-    #[test]
-    fn capture_split_requires_the_graph_and_tile_geometry() {
-        for (heads, window, dtype, qualified, q, expected) in [
-            (None, None, Dtype::Bfloat16, true, 1, 0),
-            (Some(128), None, Dtype::Bfloat16, false, 1, 0),
-            (Some(128), None, Dtype::Float32, true, 1, 0),
-            (Some(16), None, Dtype::Bfloat16, true, 65, 0),
-            (Some(16), None, Dtype::Bfloat16, true, 32, 3),
-            (Some(128), None, Dtype::Float8E4M3fn, true, 5, 1),
-        ] {
-            let mut cache = d64_mha("attn", 16, 8, dtype);
-            cache.num_q_heads = heads;
-            cache.attention_mask_window = window;
-            let layout = KVCacheLayout {
-                page_size: 128,
-                caches: vec![KVCache::Mha(cache)],
-            };
-            let (_, geometry) = derive_layout(&layout, &bounds(8, 1)).expect("geometry");
-            let key = KvTree::new(&layout, &geometry, SM_COUNT, qualified)
-                .expect("tree")
-                .resolve_attn_key(BatchCharacteristics {
-                    batch_size: 1,
-                    max_prompt_length: q,
-                    max_cache_valid_length: 768,
-                });
-            assert_eq!(key.0[0].1.d64_split, expected);
-            if expected == 0 {
-                assert_eq!(key.to_string(), format!("{{attn: b1 q{q} np1}}"));
-            }
-        }
-        let layout = KVCacheLayout {
-            page_size: 128,
-            caches: vec![KVCache::Mha(d64_mha("attn", 4, 8, Dtype::Bfloat16))],
-        };
-        let (_, geometry) = derive_layout(&layout, &bounds(8, 1)).expect("replicated");
-        let key = KvTree::new(&layout, &geometry, SM_COUNT, true)
-            .expect("tree")
-            .resolve_attn_key(BatchCharacteristics {
-                batch_size: 1,
-                max_prompt_length: 1,
-                max_cache_valid_length: 768,
-            });
-        assert_eq!(key.0[0].1.d64_split, 3);
-        // The table's fp8 row qualifies; a values cache that carries scales
-        // does not, so its split stays 0 at the same shape.
-        let mut quantized = d64_mha("attn", 16, 8, Dtype::Float8E4M3fn);
-        quantized.kvcache_quant_config = Some(KVCacheQuantization {
-            scale_dtype: "float32".into(),
-            quantization_granularity: 64,
-            fp8_tail_dim: 0,
-        });
-        quantized.leaves.push(KVPoolLeaf {
-            leaf_id: "attn.full_group/scales".into(),
-            group: KVPoolGroup::Full,
-            window_size: None,
-            bytes_per_page: 2 * 128 * 2 * 4,
-            stride_alignment: None,
-            request_private: false,
-            replayed_window: false,
-            sparse_offload: false,
-        });
-        let layout = KVCacheLayout {
-            page_size: 128,
-            caches: vec![KVCache::Mha(quantized)],
-        };
-        let (_, geometry) = derive_layout(&layout, &bounds(8, 1)).expect("quantized geometry");
-        let key = KvTree::new(&layout, &geometry, SM_COUNT, true)
-            .expect("tree")
-            .resolve_attn_key(BatchCharacteristics {
-                batch_size: 1,
-                max_prompt_length: 5,
-                max_cache_valid_length: 768,
-            });
-        assert_eq!(key.0[0].1.d64_split, 0);
-
-        // Off the route as well: a 128-wide key, and a row that packs a
-        // 48-wide key before a 16-wide value.
-        let mut wide = d64_mha("attn", 16, 8, Dtype::Bfloat16);
-        wide.head_dim = 128;
-        wide.leaves[0].bytes_per_page *= 2;
-        let mut split_row = d64_mha("attn", 16, 8, Dtype::Bfloat16);
-        split_row.head_dim = 48;
-        split_row.v_head_dim = Some(16);
-        split_row.leaves[0].bytes_per_page /= 2;
-        for cache in [wide, split_row] {
-            assert_eq!(d64_split_of(cache, 128, true, ONE_ROW), Ok(0));
-        }
-
-        // A storage window keys the split of its mask window.
-        let mut sliding = d64_mha("attn", 16, 8, Dtype::Bfloat16);
-        sliding.window_size = Some(2048);
-        sliding.attention_mask_window = Some(2048);
-        sliding.leaves[0].group = KVPoolGroup::SlidingWindow;
-        sliding.leaves[0].window_size = Some(2048);
-        let chars = BatchCharacteristics {
-            batch_size: 8,
-            max_prompt_length: 1,
-            max_cache_valid_length: 8192,
-        };
-        let code = |window| ws_d64_capture_key_code(8, 8192, window, 8, 2, SM_COUNT) + 1;
-        assert_ne!(code(Some(2048)), code(None));
-        assert_eq!(
-            d64_split_of(sliding, 128, true, chars),
-            Ok(u32::try_from(code(Some(2048))).expect("a small code"))
-        );
-    }
-
-    const ONE_ROW: BatchCharacteristics = BatchCharacteristics {
-        batch_size: 1,
-        max_prompt_length: 1,
-        max_cache_valid_length: 768,
-    };
-
-    /// `cache`'s `d64_split` at `chars`, or the tree's refusal of it.
-    fn d64_split_of(
-        cache: MHAKVCache,
-        page_size: usize,
-        qualified: bool,
-        chars: BatchCharacteristics,
-    ) -> Result<u32, String> {
-        let layout = KVCacheLayout {
-            page_size,
-            caches: vec![KVCache::Mha(cache)],
-        };
-        let (_, geometry) = derive_layout(&layout, &bounds(8, 1)).expect("geometry");
-        let tree =
-            KvTree::new(&layout, &geometry, SM_COUNT, qualified).map_err(|e| e.to_string())?;
-        Ok(tree.resolve_attn_key(chars).0[0].1.d64_split)
-    }
-
-    /// A record the kernel's depth-64 route serves outside the split model
-    /// refuses capture on a qualified device, and keys 0 on any other.
-    #[test]
-    fn capture_refuses_a_routed_split_it_does_not_model() {
-        let base = || d64_mha("attn", 16, 8, Dtype::Bfloat16);
-        let mut split_positions = base();
-        split_positions.context_parallel = Some(ContextParallel {
-            degree: 2,
-            interleave: 1,
-        });
-        let mut compressed = base();
-        compressed.slots_per_page = 64;
-        compressed.leaves[0].bytes_per_page /= 2;
-        let mut wide_pages = base();
-        wide_pages.slots_per_page = 256;
-        wide_pages.leaves[0].bytes_per_page *= 2;
-        let mut odd_group = base();
-        odd_group.num_q_heads = Some(48);
-        let mut odd_window = base();
-        odd_window.attention_mask_window = Some(700);
-        for (cache, page_size, reason) in [
-            (
-                d64_mha("attn", 16, 8, Dtype::Float16),
-                128,
-                "float16 values",
-            ),
-            (split_positions, 128, "split positions"),
-            (compressed, 128, "2 tokens a slot"),
-            (wide_pages, 256, "256-token pages"),
-            (odd_group, 128, "a GQA group of 3"),
-            (odd_window, 128, "a 700-token mask window"),
-        ] {
-            let err = d64_split_of(cache.clone(), page_size, true, ONE_ROW).expect_err(reason);
-            assert!(err.contains(reason), "{err}");
-            assert_eq!(d64_split_of(cache, page_size, false, ONE_ROW), Ok(0));
-        }
-    }
-
-    #[test]
-    fn layout_refuses_invalid_mha_graph_geometry() {
-        for (kv, heads, window, reason) in [
-            (16, Some(0), None, "query heads"),
-            (0, Some(128), None, "KV heads"),
-            (16, Some(127), None, "query heads"),
-            (16, Some(24), None, "local KV heads"),
-            (16, None, Some(2048), "without query heads"),
-            (16, Some(128), Some(0), "mask window"),
-        ] {
-            let mut cache = d64_mha("attn", 16, 8, Dtype::Bfloat16);
-            cache.n_kv_heads = kv;
-            cache.num_q_heads = heads;
-            cache.attention_mask_window = window;
-            let layout = KVCacheLayout {
-                page_size: 128,
-                caches: vec![KVCache::Mha(cache)],
-            };
-            let err = derive_layout(&layout, &bounds(8, 1)).expect_err("invalid geometry");
-            assert!(err.to_string().contains(reason), "{err}");
-        }
-        let mut sliding = d64_mha("attn", 16, 8, Dtype::Bfloat16);
-        sliding.window_size = Some(2048);
-        sliding.leaves[0].group = KVPoolGroup::SlidingWindow;
-        sliding.leaves[0].window_size = Some(2048);
-        let layout = KVCacheLayout {
-            page_size: 128,
-            caches: vec![KVCache::Mha(sliding)],
-        };
-        let err = derive_layout(&layout, &bounds(8, 1)).expect_err("an unrecorded mask window");
-        assert!(err.to_string().contains("no mask window"), "{err}");
     }
 
     /// Under decode context parallelism a split leaf maps each position to

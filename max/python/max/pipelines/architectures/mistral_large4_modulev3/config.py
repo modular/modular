@@ -49,7 +49,7 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
     spec_decode_cache_slack,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import TapSpec
 from max.nn.quant_config import (
     DISABLE_FUSED_SWIGLU_NVFP4_ENV,
     QuantConfig,
@@ -77,7 +77,7 @@ from max.pipelines.modeling.config_enums import (
 )
 from max.pipelines.speculative.config import SpeculativeMethod
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from .checkpoint import LocalCheckpoint, params_json_candidates
@@ -672,15 +672,8 @@ class MistralLarge4Config(
     takes no images; both leave this off.
     """
 
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
-    """The logits the decoder returns, set by :meth:`finalize`."""
-
-    return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
-    """The hidden states the decoder returns, set by :meth:`finalize`."""
-
-    emit_last_token_logits: bool = True
-    """Whether the decoder projects each row's last token. A speculative
-    verify reads only its variable rows, so its target skips the head."""
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the decoder returns, set by :meth:`finalize`."""
 
     def __post_init__(self) -> None:
         """Validates the per-layer schedule against the rest of the config.
@@ -860,7 +853,7 @@ class MistralLarge4Config(
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The longest sequence that fits the KV cache.
@@ -904,7 +897,7 @@ class MistralLarge4Config(
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -1199,8 +1192,7 @@ class MistralLarge4Config(
                 " checkpoint without a vision tower cannot be served"
             )
         self.quant_config = self.nvfp4_config
-        self.return_logits = outputs.return_logits
-        self.return_hidden_states = outputs.return_hidden_states
+        self.taps = tuple(outputs.taps)
 
     def apply_model_load_context(self, context: ModelLoadContext) -> Self:
         """Completes the config as a DSpark pairing's target.
@@ -1234,9 +1226,6 @@ class MistralLarge4Config(
             self,
             max_seq_len=max_seq_len,
             encodes_images=False,
-            emit_last_token_logits=(
-                context.return_logits is not ReturnLogits.VARIABLE
-            ),
         )
 
     def apply_runtime(self, runtime: ModuleRuntime) -> Self:

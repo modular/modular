@@ -88,6 +88,7 @@ from max._artifact.weight_census import (
 )
 from max.driver import DeviceSpec
 from max.dtype import DType
+from max.nn.outputs import LogitRows
 from max.pipelines.lib import (
     CheckpointRole,
     Ignore,
@@ -745,16 +746,40 @@ def test_prefix_files_moves_every_file() -> None:
     }
 
 
-def test_batch_processor_dims_round_trip(tmp_path: Path) -> None:
+@pytest.mark.parametrize("kind", [None, LogitRows.LAST, LogitRows.VERIFY])
+def test_batch_processor_dims_round_trip(
+    tmp_path: Path, kind: LogitRows | None
+) -> None:
     dims = BatchProcessorDims(
-        {"total_seq_len": 8192, "replica_0_batch_size": 64}
+        {"total_seq_len": 8192, "replica_0_batch_size": 64}, kind
     )
     dest = serialize(ModelArtifact(batch_processor=dims), tmp_path / "a")
     sections = json.loads((dest / "artifact.json").read_text())
-    assert sections["batch_processor"] == {
+    expected: dict[str, JsonValue] = {
         "dims": {"replica_0_batch_size": 64, "total_seq_len": 8192}
     }
+    if kind is not None:
+        expected["logit_row_kind"] = kind.value
+    assert sections["batch_processor"] == expected
     assert deserialize(dest).batch_processor == dims
+
+
+@pytest.mark.parametrize(
+    ("record", "message"),
+    [
+        (
+            {"dims": {"total_seq_len": 8}, "logit_row_kind": "some"},
+            "not one of",
+        ),
+        ({"dims": {"total_seq_len": 8}, "logit_row_kind": 1}, "a string"),
+        ({"dims": {"logit_rows": 8}}, "no logit_row_kind"),
+    ],
+)
+def test_batch_processor_dims_refuse_a_bad_row_kind(
+    record: Mapping[str, ArtifactType], message: str
+) -> None:
+    with pytest.raises(ArtifactError, match=message):
+        BatchProcessorDims.__deserialize__(record)
 
 
 @pytest.mark.parametrize("size", [0, -1, True, 1.5, "8"])
@@ -1800,7 +1825,7 @@ def test_a_leaf_that_shares_its_pages_omits_request_private(
     ("version", "message"),
     [
         (
-            ARTIFACT_VERSION - 1,
+            ARTIFACT_VERSION - 2,
             "changed significantly since.*share its MEF.*Regenerate"
             " the artifact with `max export` from this version of MAX",
         ),

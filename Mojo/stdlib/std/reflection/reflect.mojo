@@ -504,11 +504,6 @@ struct Reflected[T: AnyType]:
         ```
     """
 
-    @doc_hidden
-    @deprecated(use=Field)
-    comptime field[name: StringLiteral] = Self.Field[name]
-    """Alias for `Field`."""
-
     # A separate name (not an overload of `Field`) because `comptime`
     # member aliases cannot be overloaded on parameter type.
     comptime FieldAt[idx: Int] = Reflected[_field_types_of[Self.T]()[idx]]
@@ -536,11 +531,6 @@ struct Reflected[T: AnyType]:
             var v: y_type.T = 3.14  # y_type.T is Float64
         ```
     """
-
-    @doc_hidden
-    @deprecated(use=FieldAt)
-    comptime field_at[idx: Int] = Self.FieldAt[idx]
-    """Alias for `FieldAt`."""
 
     # `nodebug` (not `builtin`) because the body emits a `lit.ref.struct.ger`
     # MLIR op, which is not legal inside a `@always_inline("builtin")` function.

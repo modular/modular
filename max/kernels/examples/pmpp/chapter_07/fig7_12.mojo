@@ -27,9 +27,9 @@ from std.memory import unsafe_stack_allocation
 
 
 def convolution_tiled_2D_const_mem_kernel(
-    N: ImmPointer[Float32, ImmUntrackedOrigin],
-    F: ImmPointer[Float32, ImmUntrackedOrigin],
-    P: MutPointer[Float32, MutUntrackedOrigin],
+    N: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    F: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    P: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     width_dev: Int32,
     height_dev: Int32,
 ):

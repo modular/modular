@@ -50,15 +50,15 @@ def topk_wrapper[
     K: Int32,
     num_elements: Int32,
     num_blocks_per_input: Int32,
-    in_buffer: ImmPointer[Scalar[input_type], ImmUntrackedOrigin],
+    in_buffer: ImmPointer[Scalar[input_type], ImmUnsafeUntrackedOrigin],
     local_topk_vals: MutPointer[
-        Scalar[input_type], MutUntrackedOrigin
+        Scalar[input_type], MutUnsafeUntrackedOrigin
     ],  # Output buffer of size num_blocks_per_input * K
     local_topk_idxs: MutPointer[
-        Scalar[index_type], MutUntrackedOrigin
+        Scalar[index_type], MutUnsafeUntrackedOrigin
     ],  # Output buffer of size num_blocks_per_input * K
-    p_threshold: MutPointer[Scalar[input_type], MutUntrackedOrigin],
-    skip_sort: MutPointer[Scalar[.bool], MutUntrackedOrigin],
+    p_threshold: MutPointer[Scalar[input_type], MutUnsafeUntrackedOrigin],
+    skip_sort: MutPointer[Scalar[.bool], MutUnsafeUntrackedOrigin],
 ):
     """
     Copy of `Kernels/mojo/nn/topk.mojo:_topk_stage1` with the addition of
@@ -269,15 +269,15 @@ def radix_sort_pairs_kernel[
     NUM_BITS_PER_PASS: Int = 4,
 ](
     input_keys_: MutPointer[
-        Scalar[dtype], MutUntrackedOrigin
+        Scalar[dtype], MutUnsafeUntrackedOrigin
     ],  # modifies input
-    output_keys_: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    output_keys_: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     input_key_ids_: MutPointer[
-        Scalar[out_idx_type], MutUntrackedOrigin
+        Scalar[out_idx_type], MutUnsafeUntrackedOrigin
     ],  # modifies input
-    output_key_ids_: MutPointer[Scalar[out_idx_type], MutUntrackedOrigin],
+    output_key_ids_: MutPointer[Scalar[out_idx_type], MutUnsafeUntrackedOrigin],
     num_keys: Int32,
-    skip_sort: MutPointer[Scalar[.bool], MutUntrackedOrigin],
+    skip_sort: MutPointer[Scalar[.bool], MutUnsafeUntrackedOrigin],
 ):
     """
     Radix pair sort kernel for (default) descending order.
@@ -484,7 +484,7 @@ struct DoubleBuffer[dtype: DType](ImplicitlyCopyable):
     """
 
     var _d_buffers: Array[
-        Optional[MutPointer[Scalar[Self.dtype], MutUntrackedOrigin]], 2
+        Optional[MutPointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin]], 2
     ]
     var _selection: Int32
     var _size: Int
@@ -496,8 +496,8 @@ struct DoubleBuffer[dtype: DType](ImplicitlyCopyable):
 
     def __init__(
         out self,
-        current: MutPointer[Scalar[Self.dtype], MutUntrackedOrigin],
-        alternate: MutPointer[Scalar[Self.dtype], MutUntrackedOrigin],
+        current: MutPointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin],
+        alternate: MutPointer[Scalar[Self.dtype], MutUnsafeUntrackedOrigin],
         size: Int,
     ):
         self._d_buffers = [current, alternate]
@@ -611,11 +611,11 @@ def topp_minp_sampling_kernel[
     out_idx_type: DType,
     is_top_p: Bool,
 ](
-    p_thresholds_: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    sorted_probs_: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    sorted_ids_: MutPointer[Scalar[out_idx_type], MutUntrackedOrigin],
-    out_token_ids: MutPointer[Scalar[out_idx_type], MutUntrackedOrigin],
-    skip_sort: MutPointer[Scalar[.bool], MutUntrackedOrigin],
+    p_thresholds_: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    sorted_probs_: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    sorted_ids_: MutPointer[Scalar[out_idx_type], MutUnsafeUntrackedOrigin],
+    out_token_ids: MutPointer[Scalar[out_idx_type], MutUnsafeUntrackedOrigin],
+    skip_sort: MutPointer[Scalar[.bool], MutUnsafeUntrackedOrigin],
     vocab_size: Int32,
 ):
     """
@@ -702,9 +702,9 @@ def minp_max_threshold_kernel[
     out_idx_type: DType,
     block_size: Int,
 ](
-    min_p_coeffs_: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    probs_: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    out_token_ids: MutPointer[Scalar[out_idx_type], MutUntrackedOrigin],
+    min_p_coeffs_: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    probs_: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    out_token_ids: MutPointer[Scalar[out_idx_type], MutUnsafeUntrackedOrigin],
     vocab_size: Int32,
 ):
     """Min-p sampling with no ordering anywhere.
@@ -976,16 +976,16 @@ def _topp_minp_sampling_gpu[
     # Create the input_ids buffer
     var ids_buf = ctx.enqueue_create_buffer[out_idx_type](input_size * 2)
     var probs_double_buffer = DoubleBuffer(
-        probs_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        probs_buf.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         probs_buf.unsafe_ptr()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         .unsafe_offset(input_size),
         input_size,
     )
     var keys_double_buffer = DoubleBuffer(
-        ids_buf.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        ids_buf.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         ids_buf.unsafe_ptr()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         .unsafe_offset(input_size),
         input_size,
     )

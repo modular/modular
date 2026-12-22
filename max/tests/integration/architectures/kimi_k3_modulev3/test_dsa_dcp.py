@@ -210,6 +210,7 @@ def _pipeline_configs(
         dcp_q_replicate=None,
         prefill_context_parallel=None,
         deterministic=True,
+        pipeline_stage=None,
     )
     pipeline_config = SimpleNamespace(
         model=model_config,

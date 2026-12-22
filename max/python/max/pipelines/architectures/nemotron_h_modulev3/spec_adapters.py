@@ -51,7 +51,7 @@ from max.nn._graph_ops import argmax_with_bias
 from max.nn._graph_ops.state_space import verify_width_operand
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.kv_cache import RecurrentStateInputsPerDevice
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.speculative._tensor_compat import as_graph_values
 from max.pipelines.speculative.block_driver import (
     Accepted,
@@ -59,6 +59,10 @@ from max.pipelines.speculative.block_driver import (
     BlockBatch,
     DraftSampler,
     block_kv_with_dispatch,
+)
+from max.pipelines.speculative.draft_prefix import (
+    merged_offsets_on_mesh,
+    verify_rows,
 )
 from max.pipelines.speculative.draft_scores import (
     top_token_logit,
@@ -68,7 +72,7 @@ from max.pipelines.speculative.spec_adapters.target_adapter import (
     TargetAdapter,
     always_takes_prefill_rows,
 )
-from max.pipelines.speculative.spec_target import Verified
+from max.pipelines.speculative.spec_target import Verified, require_tap
 from max.pipelines.speculative.unified_graph_ops import broadcast_per_device
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh
@@ -185,10 +189,20 @@ class NemotronHBlockTarget:
             batch.device0,
             batch.verify_lengths,
         )
+        offsets = merged_offsets_on_mesh(
+            batch.merged_offsets_per_dev, self.mesh
+        )
         outputs, hidden, replays = self.target.verify(
             tokens=Tensor.from_graph_value(batch.merged_tokens),
-            return_n_logits=Tensor.from_graph_value(batch.return_n_logits),
-            input_row_offsets=Tensor.from_graph_value(batch.merged_offsets),
+            logit_rows=verify_rows(
+                offsets,
+                Tensor.from_graph_value(batch.return_n_logits),
+                lengths=Tensor.from_graph_value(batch.verify_lengths)
+                if batch.verify_lengths is not None
+                else None,
+                broadcast_range=batch.verify_lengths is not None,
+            ),
+            input_row_offsets=offsets,
             kv_collection=PagedCacheValues.from_upstream(
                 batch.kv_collections, DeviceMapping.replicated(self.mesh)
             ),
@@ -198,9 +212,6 @@ class NemotronHBlockTarget:
             ),
             update_state=update_state,
             verify_width=Tensor.from_graph_value(verify_width),
-            verify_lengths=Tensor.from_graph_value(batch.verify_lengths)
-            if batch.verify_lengths is not None
-            else None,
         )
         self._verified = _Verified(
             replays=replays,
@@ -427,14 +438,11 @@ class DSparkNemotronHProposer:
         logits = F.allgather(logits, tensor_axis=-1)
         # A greedy draft takes each position's argmax of base + bias in one
         # fused pass that reads the logits in place and adds in float32 in
-        # registers, the same index as an argmax of the float32 sum. The
-        # sampled draft keeps the float32 logits its sampler draws from.
+        # registers, the same index as an argmax of the float32 sum.
         fused_argmax = (
             isinstance(sampler, ArgmaxDraftSampler)
             and TensorValue(logits.local_shards[0]).device != DeviceRef.CPU()
         )
-        if not fused_argmax:
-            logits = logits.cast(DType.float32)
         vocab = logits.shape[-1]
         base = TensorValue(logits.local_shards[0]).reshape(
             ("batch_size", drafts, vocab)
@@ -458,7 +466,7 @@ class DSparkNemotronHProposer:
                 else:
                     previous = argmax_with_bias(base, bias, position=step)
             else:
-                corrected = base[:, step, :] + bias.cast(DType.float32)
+                corrected = base[:, step, :] + bias.cast(base.dtype)
                 previous = sampler.sample_next(corrected, step)
                 if self.confidence_outputs:
                     scores.append(
@@ -474,12 +482,40 @@ class DSparkNemotronHProposer:
 def verify(
     target: Any,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> VerifyFn:
     """Returns the verify on read-only live state, replayed as it proposes."""
-    del target_config, hidden_states, draft_config
+    del target_config
     assert isinstance(target, NemotronH)
+    if len(target.taps) != 1:
+        raise ValueError(
+            "A Nemotron-H target verifies one hidden-state tap, not"
+            f" {len(target.taps)}."
+        )
+    built = target.taps[0]
+    declared = tuple(draft_config.target_layer_ids)
+    message = "A Nemotron-H target verifies only its configured hidden state."
+    if (
+        not built.layers
+        or any(layer < 0 for layer in built.layers)
+        or built.layers != declared
+    ):
+        raise ValueError(f"{message} Got {built}.")
+    if (
+        built.final_norm
+        or built.rows is not LogitRows.ALL
+        or not built.per_device
+    ):
+        raise ValueError(f"{message} Got {built}.")
+    require_tap(
+        tap,
+        layers=declared,
+        final_norm=False,
+        per_device=True,
+        rows=LogitRows.ALL,
+        message=message,
+    )
     return NemotronHBlockTarget(target)
 
 

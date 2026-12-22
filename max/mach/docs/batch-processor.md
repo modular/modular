@@ -82,7 +82,8 @@ gemma4.m/
 },
 "batch_processor": {
   "dims": {"total_seq_len": 16384, "input_row_offsets_len": 65,
-           "replica_0_batch_size": 64, "num_image_tokens": 4096}
+           "replica_0_batch_size": 64, "num_image_tokens": 4096},
+  "logit_row_kind": "last"
 }
 ```
 
@@ -90,18 +91,38 @@ gemma4.m/
   shape and device; `in_tree` and `out_tree` say how they nest. Python
   writes them at export from the tree each graph's module declares, so they
   can't drift from the MEF.
-- `batch_processor` holds the one fact the trees, `kv_cache`, and
+- `batch_processor` holds two facts the trees, `kv_cache`, and
   `engine_config` don't: the maximum size of each symbolic dim on a
-  per-step input. Mach allocates each per-step input once and slices it
-  per step. The bound only sizes that staging buffer, so Mach allocates the
-  larger of it and what its own scheduler and page table can stage, such as
-  a wider lookup table or more tokens per step with chunked prefill off.
-  Image rows are the exception: Mach allocates exactly its configured
+  per-step input, and the `logit_row_kind` below. Mach allocates each
+  per-step input once and slices it per step. The bound only sizes that
+  staging buffer, so Mach allocates the larger of it and what its own
+  scheduler and page table can stage, such as a wider lookup table or more
+  tokens per step with chunked prefill off. Image rows are the exception:
+  Mach allocates exactly its configured
   `max_image_embedding_rows`, which KV sizing reserves and the scheduler
   admits up to, so a text-only serve of a vision export allocates none.
   Dims of buffers the engine owns for the model's lifetime, such as the KV
   pages and the recurrent state pool, are not listed. Their owners size
   them.
+- `logit_row_kind` is the rows the decoder's head gathers, `last`,
+  `verify` or `all`, as the export declared them. Those bounds can coincide
+  (`all` at a token budget no larger than the batch, `verify` at
+  `batch x (drafts + 1)`), so the kind is recorded rather than inferred.
+  An artifact whose graph takes a `logit_rows` input must record it. Mach
+  refuses `all` before any weight loads, in the whole-decoder boot's
+  preflight and in the pipeline supervisor's stage check: its sampler takes
+  each request's last row, through a per-request slice Mach does not have
+  yet. Mach builds the rows on the host with no allocation, in O(batch) only
+  when they can change: a decode step with one row per request and the last
+  step's batch size and replica splits reuses them, so it adds a copy of 4
+  bytes per request. The rows are a device input, staged with the other
+  ragged inputs before each step, so the captured graph holds no host copy
+  and a replay reads the rows staged for that step. A single-replica `last`
+  graph that MAX builds takes no `logit_rows`: it derives them from the row
+  offsets, and so does a data-parallel `last` or `all` graph, whose replicas
+  each cut their own frame. Mach stages nothing for those, and a hand-rolled
+  batch processor drops a `last` graph's input the same way. A `verify`
+  graph, and a single-replica `all` graph, still take them.
 
 ## Input and output trees
 
@@ -130,34 +151,44 @@ Tensor = {"name"?, "dtype", "shape", "device"}
   its kind to the list. A cache group's name (`sliding_attention`) ties it
   to the matching `kv_cache` group. Nesting with no `kind`, such as the
   `kv` container, only organises.
-- **Outputs are named the same way.** A graph's `forward` returns a named
-  tree, such as a `logits` group and a `hidden_states` group keyed by mode,
-  and its leaves are the graph's outputs in order. A pipeline stage before
-  the last returns `hidden_states.stage_boundary`, and a later stage takes
-  those tensors as the leaves of its `stage_boundary` input group.
+- **Outputs are named the same way.** A graph's `forward` returns a named tree,
+  such as a `logits` group and a `hidden_states` group with one entry per
+  declared tap, keyed by the tap's declaration (for example
+  `tap:layers=31:final_norm=1:rows=last:per_device=1`), and its leaves are the
+  graph's outputs in order. A graph-API decoder keeps its older names:
+  `next_token_logits`, which the sampler reads in place of `logits`,
+  `logit_offsets`, and hidden states keyed by mode, such as `last`. A pipeline
+  stage before the last returns `hidden_states.stage_boundary`, and a later
+  stage takes those tensors as the leaves of its `stage_boundary` input group.
 - **Every kind is known.** The group kinds MAX declares are listed in
   [graph_group_kinds.json][group-kinds], and `plan_test` fails until the kind
   table names a kind or lists it as unserved. Mach CI runs on a change to that
   file, so the MAX change that adds a kind is the one that fails.
 - **A `decoder_inputs` root is the ragged batch.** A decoder registered by
   role takes MAX's `DecoderInputs` contract: `tokens`, `input_row_offsets`
-  and `return_n_logits` as its own fields, then the `kv` tree. The engine
+  and `logit_rows` as its own fields, then the `kv` tree. The engine
   reads the root's leaves as one `ragged_batch` group with no name, so their
   paths are the field names, and `input_row_offsets` is `row_offsets`. The
   plan follows the tree, so a decoder that reorders those fields serves
   after a re-export, with no engine change.
 - **Absent optional inputs are omitted.**
+- **A fused spec graph names its count.** A `spec_decoder` graph takes
+  `return_n_logits`, the int64 count of rows a step verifies per request
+  plus the bonus row, where a decoder names the int32 `logit_rows` rows it
+  gathers. The plan picks the field the leaf names, so it serves either
+  graph kind.
 - **Shapes** mix static sizes and symbolic dim names. An output's dim can
   be an expression over input dims, such as `input_row_offsets_len + -1`
   for one logit row per sequence.
 
-Abridged Gemma 4 decoder inputs, TP=1, as the engine builds them:
+Abridged Gemma 4 verify-export decoder inputs, TP=1, as the engine builds
+them. A last-row decoder has no `logit_rows` leaf:
 
 ```json
 [
   {"name": "batch", "kind": "ragged_batch", "children": [
     {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
-    {"name": "return_n_logits", "dtype": "int64", "shape": ["return_n_logits"], "device": "cpu:0"},
+    {"name": "logit_rows", "dtype": "int32", "shape": ["logit_rows"], "device": "gpu:0"},
     {"name": "row_offsets", "dtype": "uint32", "shape": ["input_row_offsets_len"], "device": "gpu:0"}
   ]},
   {"name": "signals", "kind": "tp_signals", "children": [

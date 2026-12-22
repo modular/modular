@@ -28,14 +28,16 @@ from max.nn.kv_cache import (
     KVCacheQuantizationConfig,
     MultiKVCacheParams,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import select_quantization_encoding
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
+    LogitRowsConfig,
     ModelOutputConfig,
 )
+from max.pipelines.lib.output_tail import TapRecorder
 from max.pipelines.lib.registration_runtime import (
     ConstantInputs,
     DeploymentConfig,
@@ -46,7 +48,7 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from transformers import AutoConfig, PretrainedConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from .engram_init import build_engram_static_inputs
@@ -61,12 +63,12 @@ SWA = "sliding_attention"
 _LOOKUP_SUFFIX = ".engram_layer.lookup_table"
 
 
-def _text_config(huggingface_config: AutoConfig) -> PretrainedConfig:
+def _text_config(huggingface_config: PreTrainedConfig) -> PreTrainedConfig:
     return huggingface_config.text_config
 
 
 @dataclass(kw_only=True)
-class HYV4FlashConfig(ArchConfigWithKVCache, DeploymentConfig):
+class HYV4FlashConfig(LogitRowsConfig, ArchConfigWithKVCache, DeploymentConfig):
     """Configuration for Hy4-flash, the text model on ModuleV3."""
 
     takes_batch_context_lengths: ClassVar[bool] = True
@@ -92,7 +94,7 @@ class HYV4FlashConfig(ArchConfigWithKVCache, DeploymentConfig):
     static_constants: ConstantInputs | None = field(
         default=None, repr=False, compare=False
     )
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
+    taps: tuple[TapSpec, ...] = ()
     selection_layers: tuple[int, ...] = ()
     """The DSA layers whose selection the text model also returns, for a
     speculative draft that reads them."""
@@ -207,7 +209,7 @@ class HYV4FlashConfig(ArchConfigWithKVCache, DeploymentConfig):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The checkpoint's context length, bounded by the config's."""
@@ -264,7 +266,7 @@ class HYV4FlashConfig(ArchConfigWithKVCache, DeploymentConfig):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
         outputs: ModelOutputConfig,
     ) -> Self:
@@ -275,10 +277,17 @@ class HYV4FlashConfig(ArchConfigWithKVCache, DeploymentConfig):
         selected layers reads their DSA selections.
 
         Raises:
-            ValueError: If an FP8 scale is not the config's scale dtype, or a
-                selected layer is not a DSA layer.
+            ValueError: If an FP8 scale is not the config's scale dtype, a
+                selected layer is not a DSA layer, or a request without taps
+                asks for verify rows, which only the speculative verify
+                serves.
         """
         del huggingface_config
+        if outputs.logit_row_kind is LogitRows.VERIFY and not outputs.taps:
+            raise ValueError(
+                "Hy4-Flash returns a variable number of logits only from its"
+                " speculative verify pass"
+            )
         if self.quant is not None:
             # The graph declares each scale in this dtype and a load reads the
             # checkpoint's bytes as they are, so a different one would be
@@ -295,8 +304,8 @@ class HYV4FlashConfig(ArchConfigWithKVCache, DeploymentConfig):
                     f" {self.quant.scale_dtype}, such as {wrong[0]}"
                 )
         selection_layers: tuple[int, ...] = ()
-        if outputs.return_hidden_states == ReturnHiddenStates.SELECTED_LAYERS:
-            selection_layers = tuple(outputs.target_layer_ids or ())
+        if outputs.taps:
+            selection_layers = TapRecorder(outputs.taps).layers
             if any(self.layer_types[i] != DSA for i in selection_layers):
                 raise ValueError(
                     "Hy4-flash returns the selections of DSA layers only,"
@@ -319,7 +328,8 @@ class HYV4FlashConfig(ArchConfigWithKVCache, DeploymentConfig):
                 self.devices,
                 state_dict,
             ),
-            return_logits=outputs.return_logits,
+            logit_row_kind=outputs.logit_row_kind,
+            taps=outputs.taps,
             selection_layers=selection_layers,
         )
 
@@ -344,7 +354,7 @@ class HYV4FlashConfig(ArchConfigWithKVCache, DeploymentConfig):
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

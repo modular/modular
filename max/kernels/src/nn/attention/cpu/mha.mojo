@@ -12,8 +12,6 @@
 # ===----------------------------------------------------------------------=== #
 
 """Implements CPU-based multi-head attention kernels, including flash attention and KV-cache-backed attention variants."""
-
-from std.collections import OptionalReg
 from std.math import align_down, align_up, ceildiv, exp
 
 from std.os import abort
@@ -612,7 +610,7 @@ struct _FlashAttention[
             # tracking cannot express that each chunk is loaded before it is
             # overwritten.
             var untracked_qk_row_ptr = qk_row_ptr.unsafe_origin_cast[
-                MutUntrackedOrigin
+                MutUnsafeUntrackedOrigin
             ]()
             var qk_row = TileTensor(
                 untracked_qk_row_ptr, row_major(Int64(kv_seq_cnt))
@@ -735,7 +733,7 @@ struct _FlashAttention[
         # Max sequence length of query states.
         max_seq_len: Int,
         scale: Float32,
-        sink_weights: OptionalReg[ImmutTileTensor1D[Self.dtype]] = None,
+        sink_weights: Optional[ImmutTileTensor1D[Self.dtype]] = None,
         ctx: Optional[DeviceContext.CPU] = None,
     ):
         var kv_group_count = num_heads // num_kv_heads
@@ -1032,7 +1030,7 @@ def _flash_attention_mask_fn[
     v_shape: Coord,
     output: TileTensor[dtype, _, output_origin, address_space=.generic, ...],
     scale: Float32,
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
     ctx: Optional[DeviceContext.CPU] = None,
 ):
     comptime rank = q.rank
@@ -1114,7 +1112,7 @@ def _flash_attention[
     mask_shape: Coord,
     output: TileTensor[dtype, _, output_origin, address_space=.generic, ...],
     scale: Float32,
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
     ctx: Optional[DeviceContext.CPU] = None,
 ):
     @inline(.always)
@@ -1162,7 +1160,7 @@ def flash_attention[
     mask_shape: Coord,
     output: TileTensor[dtype, _, output_origin, address_space=.generic, ...],
     scale: Float32,
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
     ctx: Optional[DeviceContext.CPU] = None,
 ):
     """Computes scaled dot-product flash attention on CPU for the given query, key, value, and mask accessors.
@@ -1470,7 +1468,7 @@ def _flash_attention_kv_cache[
     v: cache_t,
     scale: Float32,
     output: TileTensor[dtype, _, output_origin, address_space=.generic, ...],
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
 ):
     comptime kv_params = cache_t.kv_params
 
@@ -1547,7 +1545,7 @@ def _flash_attention_kv_cache[
     num_heads: Int,
     max_seq_len: Int,
     scale: Float32,
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
 ):
     comptime num_kv_heads = cache_t.kv_params.num_heads
     comptime depth_dim = cache_t.kv_params.head_size
@@ -1609,7 +1607,7 @@ def flash_attention_kv_cache[
     mask: TileTensor[mut=False, dtype, address_space=.generic, ...],
     scale: Float32,
     output: TileTensor[dtype, _, output_origin, address_space=.generic, ...],
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
 ):
     """Computes flash attention on CPU using a KV cache with an additive TileTensor mask.
 
@@ -1654,7 +1652,7 @@ def flash_attention_kv_cache[
     mask: mask_t,
     scale: Float32,
     output: TileTensor[dtype, _, output_origin, address_space=.generic, ...],
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
 ):
     """Computes flash attention on CPU using a KV cache with an MHAMask-based mask.
 
@@ -1704,7 +1702,7 @@ def flash_attention_kv_cache[
     mask: mask_t,
     scale: Float32,
     output: TileTensor[dtype, _, output_origin, address_space=.generic, ...],
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
 ):
     """Computes flash attention on CPU for ragged tensors using a KV cache with an `MHAMask`-based mask.
 

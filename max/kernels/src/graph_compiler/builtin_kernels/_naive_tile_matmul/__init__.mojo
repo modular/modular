@@ -38,7 +38,6 @@ from layout import (
 from layout.tile_tensor import stack_allocation
 from layout.layout import Layout as _NewLayout
 from layout.tile_io import GenericToLocalTileCopier
-from std.collections import OptionalReg
 from std.utils import IndexList
 from linalg.utils import (
     NullTileOperation,
@@ -103,14 +102,12 @@ struct _NaiveMatmulTileAdapter[
     )
     comptime frag_layout = type_of(row_major[1, 1]())
 
-    var a: TileTensor[Self.a_dtype, Self.ALayout, ImmUntrackedOrigin]
-    var b: TileTensor[Self.b_dtype, Self.BLayout, ImmUntrackedOrigin]
+    var a: TileTensor[Self.a_dtype, Self.ALayout, ImmUnsafeUntrackedOrigin]
+    var b: TileTensor[Self.b_dtype, Self.BLayout, ImmUnsafeUntrackedOrigin]
     var k_dim: Int
     # The non-terminal `tile_operation`, if bound, transforms the fragment; the
     # terminal `tile_consumer` owns the store.
-    # Here we use OptionalReg, but elsewhere Optional, due to capture/passing
-    # convention differences.
-    var tile_operation: OptionalReg[Self.TileOperationType]
+    var tile_operation: Optional[Self.TileOperationType]
     var tile_consumer: Self.TileConsumerType
 
     @inline(.always)
@@ -164,7 +161,7 @@ struct _NaiveMatmulTileAdapter[
         # (case 4) leaves the fragment untouched.
         var res = dst
         comptime if is_valid_epilogue[Self.TileOperationType]():
-            var epilogue_op = self.tile_operation.value()
+            var epilogue_op = self.tile_operation.unsafe_value()
             res = epilogue_op(
                 Coord(tile_row * TM, tile_col * TN), dst, Self.thread_layout
             )
@@ -196,13 +193,17 @@ def _matmul_tile_sm100_kernel[
     has_epilogue_fusion: Bool,
 ](
     c: CHost.device_type,
-    c_tile: TileTensor[c_dtype, CLayout, MutUntrackedOrigin],
-    a: TileTensor[a_dtype, ALayout, ImmUntrackedOrigin],
-    b: TileTensor[b_dtype, BLayout, ImmUntrackedOrigin],
+    c_tile: TileTensor[c_dtype, CLayout, MutUnsafeUntrackedOrigin],
+    a: TileTensor[a_dtype, ALayout, ImmUnsafeUntrackedOrigin],
+    b: TileTensor[b_dtype, BLayout, ImmUnsafeUntrackedOrigin],
     k_dim_dev: Int64,
 ):
     comptime assert conforms_to(
-        CHost.device_type, _LegacyTileComputable & TrivialRegisterPassable
+        CHost.device_type,
+        _LegacyTileComputable
+        & Deinitable
+        & ImplicitlyCopyable
+        & RegisterPassable,
     ), "the output's device value must be _LegacyTileComputable"
     var k_dim = Int(k_dim_dev)
     var store = _TileStoreConsumer[c_dtype, CLayout](c_tile)
@@ -210,11 +211,11 @@ def _matmul_tile_sm100_kernel[
         var op = _LegacyTileComputeOp[CHost.device_type](c)
         var adapter = _NaiveMatmulTileAdapter[
             c_dtype, tile_shape=tile_shape, TileOperationType=type_of(op)
-        ](a, b, k_dim, OptionalReg(op), store)
+        ](a, b, k_dim, Optional(op), store)
         adapter()
     else:
         var adapter = _NaiveMatmulTileAdapter[c_dtype, tile_shape=tile_shape](
-            a, b, k_dim, OptionalReg[NullTileOperation](), store
+            a, b, k_dim, Optional[NullTileOperation](), store
         )
         adapter()
 

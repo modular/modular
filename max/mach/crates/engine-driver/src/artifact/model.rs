@@ -12,15 +12,19 @@
 //===----------------------------------------------------------------------===//
 //! The graphs an artifact serves text with, loaded on the runtime: the
 //! decoder with the checkpoint's weights, and the sampler its `engine_config`
-//! selects, or the fused speculative-decoding graph, which samples itself.
+//! selects (a label-scoring sampler when it records `label_scores`), or the
+//! fused speculative-decoding graph, which samples itself.
 
-use engine_batch::{Device, Field, plan::parse_device};
+use engine_batch::{Device, plan::parse_device};
 use engine_core::{
     CompiledModelHandle, ModelHandle, RuntimeBridge, Sampler, SamplerConfig, TensorSide,
     pipeline_artifact::{ArtifactDecoder, CheckpointRole, GraphRole},
     safetensors::WeightLoader,
 };
-use engine_rt::sampler::{GPUSampler, SamplerPlacement};
+use engine_rt::{
+    label_scorer::LabelScorer,
+    sampler::{GPUSampler, SamplerPlacement},
+};
 use tracing::info;
 
 use crate::artifact::{decoder_plan::DecoderPlan, spec_decode::SpecDecoder};
@@ -59,6 +63,9 @@ pub(crate) enum Tokens {
     /// The block-diffusion denoiser turns each row's committed context
     /// into its accepted canvas; the decoder's logits are discarded.
     BlockDiffusion(Box<crate::artifact::block_diffusion::BlockDiffusion>),
+    /// The label scorer reads each scoring row's candidate scores from the
+    /// decoder's logits; no row samples a token.
+    LabelScores(Box<LabelScorer>),
 }
 
 /// What [`Model::load`] takes besides the artifact.
@@ -99,6 +106,9 @@ impl Model {
         let tokens = match decoder.role() {
             GraphRole::SpecDecoder => {
                 Tokens::Speculative(Box::new(SpecDecoder::new(decoder, plan)?))
+            }
+            _ if decoder.artifact().engine_config.sampling.label_scores => {
+                Tokens::LabelScores(Box::new(scorer(rt, decoder, plan)?))
             }
             _ => Tokens::Sampled(sampler(rt, decoder, plan, load)?),
         };
@@ -197,6 +207,24 @@ impl Model {
     }
 }
 
+/// The label scorer that reads each scoring row's candidate scores from the
+/// decoder's logits.
+///
+/// # Errors
+/// A decoder without a logits output.
+fn scorer(
+    rt: &mut dyn RuntimeBridge,
+    decoder: ArtifactDecoder<'_>,
+    plan: &DecoderPlan,
+) -> Result<LabelScorer, String> {
+    let logits = plan
+        .logits_output()
+        .ok_or("its decoder names no logits output")?;
+    let path = decoder.artifact().sampler()?.path()?;
+    info!(scorer_path = %path, "loading the label scorer");
+    Ok(LabelScorer::new(rt, &path, logits))
+}
+
 /// The sampler that picks each row's next token from the decoder's logits.
 ///
 /// # Errors
@@ -215,7 +243,7 @@ fn sampler(
         .graph(role)
         .ok_or_else(|| format!("it has no {} graph", role.as_str()))?;
     let logits = plan
-        .output(Field::NextTokenLogits)
+        .logits_slot()
         .ok_or("its decoder names no logits output")?;
     let vocab_size = graph.outputs[logits]
         .shape
@@ -385,6 +413,7 @@ mod tests {
     use engine_core::{
         DeclaredTensor, Dtype, SamplerConfig, TensorSide,
         pipeline_artifact::{EngineSamplingConfig, GraphRole, PipelineArtifact, test_support},
+        ready_batch::LogitRows,
         test_util::FakeBridge,
     };
 
@@ -435,7 +464,7 @@ mod tests {
             .expect("input tree")
             .expect("named inputs");
         let outputs = decoder.output_tree().expect("output tree");
-        let plan = DecoderPlan::new(
+        let plan = DecoderPlan::gathering(
             &inputs,
             outputs.as_ref(),
             &std::collections::BTreeMap::new(),
@@ -444,6 +473,7 @@ mod tests {
                 n_devices: 1,
                 compute: engine_batch::Compute::Gpus,
             },
+            Some(LogitRows::Last),
         )
         .expect("plan");
         let mut bridge = FakeBridge::new();

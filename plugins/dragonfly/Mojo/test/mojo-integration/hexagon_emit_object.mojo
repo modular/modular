@@ -23,9 +23,9 @@ comptime WIDTH = 128
 
 @export
 def add_u8(
-    dst: MutPointer[UInt8, MutUntrackedOrigin],
-    a: ImmPointer[UInt8, ImmUntrackedOrigin],
-    b: ImmPointer[UInt8, ImmUntrackedOrigin],
+    dst: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
+    a: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
+    b: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
     n: Int,
 ) abi(.c):
     for i in range(0, n, WIDTH):

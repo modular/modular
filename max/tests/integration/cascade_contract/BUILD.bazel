@@ -75,10 +75,7 @@ modular_py_test(
         exec_properties = {
             "test.resources:gpu-memory": "32",
         },
-        gpu_constraints = [
-            "//:has_gpu",
-            "//:nvidia_gpu",
-        ],
+        gpu_constraints = ["//:nvidia_gpu"],
         ignore_extra_deps = [
             "//max/python/max/_entrypoints:_pipelines",
             "//max/python/max/pipelines/architectures/llama3",
@@ -87,6 +84,7 @@ modular_py_test(
         tags = [
             "gpu",
             "no-sandbox",
+            "requires-device-graphs",
             "requires-network",
         ] + extra_tags,
         deps = [

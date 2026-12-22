@@ -7,15 +7,17 @@
 
 // A static axis gives the Row a compile-time length.
 // CHECK-LABEL: def __reduce_add(
-// CHECK:       comptime [[SPEC_X:.*]] = [[MTS_X:.*]].static_spec
-// CHECK:       comptime [[SPEC_O:.*]] = [[MTS_O:.*]].static_spec
+// CHECK:       var [[X_TENSOR:var[_0-9]+]] = {{.*}}mogg_tensor_init[DType.float32](
+// CHECK:       comptime [[SPEC_X:[a-z_0-9]+]] = {{.*}}StaticTensorSpec[{{.*}}type_of([[X_TENSOR]]).LayoutType]({{.*}})
+// CHECK:       var [[OUT_TENSOR:var[_0-9]+]] = {{.*}}mogg_tensor_init[DType.float32](
+// CHECK:       comptime [[SPEC_OUT:[a-z_0-9]+]] = {{.*}}StaticTensorSpec[{{.*}}type_of([[OUT_TENSOR]]).LayoutType]({{.*}})
 // CHECK:       @inline(.always)
 // CHECK-NEXT:  def [[BODY:body_+[0-9]+]][params : algorithm.rowwise_types.ContextParams](row_coords: layout.Coord, mut row_ctx: algorithm.rowwise_types.Context[params]) {var}:
 // CHECK-NEXT:    comptime [[RANK:.*]] = row_coords.rank
 // CHECK-NEXT:    @__allow_legacy_any_origin_fields
 // CHECK-NEXT:    @inline(.always)
 // CHECK-NEXT:    def [[LOAD:load_+[0-9]+]][width : Int, alignment : Int](idx: std.utils.coord.DynamicCoord[DType.int, [[RANK]]]) {var} -> SIMD[DType.float32, width]:
-// CHECK-NEXT:      var [[X:.*]] = managed_tensor_slice.simd_load_from_tensor_pointer[static_spec = [[SPEC_X]], simd_width = width, element_alignment = alignment]({{.*}}idx{{.*}})
+// CHECK-NEXT:      var [[X:.*]] = extensibility.simd_load_from_tile[alignment = [[SPEC_X]].alignment, simd_width = width, element_alignment = alignment]({{.*}}idx{{.*}})
 // CHECK-NEXT:      return [[X]]
 // CHECK:         var [[ROW:.*]] = algorithm.rowwise.Row[params, DType.float32, DType.float32, 1, [[RANK]], keep_tile = False](row_coords, layout.Idx[128], row_ctx, [[LOAD]])
 // CHECK-NEXT:    @__allow_legacy_any_origin_fields
@@ -27,7 +29,7 @@
 // CHECK-NEXT:    @__allow_legacy_any_origin_fields
 // CHECK-NEXT:    @inline(.always)
 // CHECK-NEXT:    def [[WRITE:write_+[0-9]+]](oc: std.utils.coord.DynamicCoord[DType.int, [[RANK]]]) {var}:
-// CHECK-NEXT:      managed_tensor_slice.simd_store_into_tensor_pointer[static_spec = [[SPEC_O]], simd_width = params.emit_tile_width, element_alignment = 1]({{.*}}oc{{.*}}[[ACC]].acc.slice[params.emit_tile_width]()))
+// CHECK-NEXT:      extensibility.simd_store_into_tile[alignment = [[SPEC_OUT]].alignment, element_alignment = 1]({{.*}}oc{{.*}}[[ACC]].acc.slice[params.emit_tile_width]()))
 // CHECK:         [[ROW]].emit([[WRITE]])
 // CHECK:       {{.*}}._rowwise[builtin_kernels.monoids.ReduceSum[dtype = DType.float32, W = 1], DType.float32, DType.float32, axis = 1, num_phases = 1, computationally_expensive = False, dtype_size = 0]([[BODY]], {{.*}})
 mo.graph @sum(%x: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 1], f32> {
@@ -53,7 +55,7 @@ mo.graph @bf16Sum(%x: !mo.tensor<[8, 128], bf16>) -> !mo.tensor<[8, 1], f32> {
 // once per element, with the constant at the `load` closure's width.
 // CHECK-LABEL: def __static_broadcast_to_mul_{{[0-9a-f]+}}(
 // CHECK:       def {{load_+[0-9]+}}[width : Int, alignment : Int](idx: {{.*}}) {var} -> SIMD[DType.float32, width]:
-// CHECK-NEXT:    var [[V:.*]] = managed_tensor_slice.simd_load_from_tensor_pointer[{{.*}}simd_width = width, element_alignment = alignment]
+// CHECK-NEXT:    var [[V:.*]] = extensibility.simd_load_from_tile[{{.*}}simd_width = width, element_alignment = alignment]
 // CHECK-NEXT:    var [[M:.*]] = builtin_kernels.elementwise.Mul.elementwise[dtype = DType.float32]([[V]], SIMD[DType.float32, width](2.0))
 // CHECK-NEXT:    return [[M]]
 // CHECK:       def {{contribute_+[0-9]+}}[w : Int](tile: SIMD[DType.float32, w], {{.*}}) {var} -> SIMD[DType.float32, w]:
@@ -72,7 +74,7 @@ mo.graph @scaledSum(%x: !mo.tensor<[8, 128], f32>) -> !mo.tensor<[8, 1], f32> {
 // CHECK-LABEL: def __static_broadcast_to_mul_{{[0-9a-f]+}}(
 // CHECK:       def {{contribute_+[0-9]+}}[w : Int](tile: SIMD[DType.float32, w], {{.*}}) {var} -> SIMD[DType.float32, w]:
 // CHECK-NEXT:    comptime [[AL:.*]] = algorithm.rowwise_types.Context[params].element_alignment[DType.float32, w]()
-// CHECK:         managed_tensor_slice.simd_load_from_tensor_pointer[static_spec = {{.*}}, simd_width = w, element_alignment = [[AL]]]
+// CHECK:         extensibility.simd_load_from_tile[alignment = {{.*}}, simd_width = w, element_alignment = [[AL]]]
 // CHECK:       .reduce[builtin_kernels.monoids.ReduceMax
 // CHECK:       .elementwise[
 mo.graph @weightedMaxAndAdd(%x: !mo.tensor<[8, 128], f32>, %w: !mo.tensor<[128], f32>) -> !mo.tensor<[8, 128], f32> {

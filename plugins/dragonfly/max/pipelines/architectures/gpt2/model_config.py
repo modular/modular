@@ -29,7 +29,6 @@ from typing import ClassVar
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheParams
-from max.nn.outputs import ReturnLogits
 from max.pipelines.kv_cache.config import (
     KVCacheConfig,
     cache_dtype_for_encoding,
@@ -47,7 +46,7 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 
@@ -71,21 +70,20 @@ class GPT2Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     devices: list[DeviceRef]
     max_seq_len: int
     tie_word_embeddings: bool = True
-    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
     quantization_encoding: SupportedEncoding | None = None
     # Graph blobs need the declarative forms of the RoPE store and attention.
     declarative_kv_ops: bool = True
 
     @staticmethod
     @override
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         return int(huggingface_config.num_hidden_layers)
 
     @classmethod
     @override
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

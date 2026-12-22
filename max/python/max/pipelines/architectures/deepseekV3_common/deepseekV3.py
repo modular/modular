@@ -61,6 +61,7 @@ from max.nn.legacy.linear import MLP, ColumnParallelLinear
 from max.nn.legacy.moe import MoE, MoEQuantized
 from max.nn.legacy.moe.expert_parallel import forward_moe_sharded_layers
 from max.nn.legacy.norm import RMSNorm
+from max.nn.legacy.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.legacy.rotary_embedding import (
     DeepseekYarnRotaryEmbedding,
     RotaryEmbedding,
@@ -74,7 +75,6 @@ from max.nn.legacy.transformer.distributed_transformer import (
     extract_hs,
     forward_sharded_layers,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.parallelism import ParallelismMode
 from max.nn.rope_scaling import DeepseekYarnRopeScalingParams
 from max.pipelines.lib.interfaces.batch_processor import (
@@ -183,10 +183,7 @@ def deepseek_logits_postprocess(
         norm_last_token = forward_sharded_layers(
             norm_shards, last_token_distributed
         )
-        last_logits = ops.cast(
-            lm_head(norm_last_token, signal_buffers)[0],
-            DType.float32,
-        )
+        last_logits = lm_head(norm_last_token, signal_buffers)[0]
 
     logits = None
     offsets = None
@@ -221,13 +218,10 @@ def deepseek_logits_postprocess(
         if is_data_parallel_attention:
             variable_per_dev = ops.allgather(variable_per_dev, signal_buffers)
 
-        logits = ops.cast(
-            lm_head(
-                forward_sharded_layers(norm_shards, variable_per_dev),
-                signal_buffers,
-            )[0],
-            DType.float32,
-        )
+        logits = lm_head(
+            forward_sharded_layers(norm_shards, variable_per_dev),
+            signal_buffers,
+        )[0]
         offsets = ops.range(
             0,
             TensorValue(variable_per_dev[0].shape[0]) + return_n_logits[0],
@@ -239,13 +233,10 @@ def deepseek_logits_postprocess(
     elif return_logits == ReturnLogits.ALL:
         if is_data_parallel_attention:
             h = ops.allgather(h, signal_buffers)
-        logits = ops.cast(
-            lm_head(
-                forward_sharded_layers(norm_shards, h),
-                signal_buffers,
-            )[0],
-            DType.float32,
-        )
+        logits = lm_head(
+            forward_sharded_layers(norm_shards, h),
+            signal_buffers,
+        )[0]
         offsets = (
             all_logits_input_row_offsets
             if all_logits_input_row_offsets is not None
@@ -264,10 +255,11 @@ def deepseek_logits_postprocess(
             logits = mask_padded_tail(logits, vocab_size, unpadded_vocab_size)
 
     if logits_scaling != 1.0:
+        # Scaling runs in float32; unscaled logits keep the head's dtype.
         if last_logits is not None:
-            last_logits = last_logits / logits_scaling
+            last_logits = ops.cast(last_logits, DType.float32) / logits_scaling
         if logits is not None:
-            logits = logits / logits_scaling
+            logits = ops.cast(logits, DType.float32) / logits_scaling
 
     assert last_logits is not None or logits is not None, (
         "skipping last_logits requires VARIABLE/ALL logits to be emitted"

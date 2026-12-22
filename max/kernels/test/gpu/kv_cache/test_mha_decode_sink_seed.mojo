@@ -18,8 +18,6 @@
 # One decode step over a populated cache, compared against a float64 reference
 # built from the same tensors. Sink logits differ sharply across query heads,
 # so the case covers both sink-dominated and key-dominated heads.
-
-from std.collections import OptionalReg
 from std.math import abs, exp, rsqrt
 from std.random import seed
 
@@ -129,7 +127,7 @@ def test_decode_with_sink[
         )
     sinks.to_device()
 
-    var sink_view = OptionalReg[ImmutTileTensor1D[dtype]](
+    var sink_view = Optional[ImmutTileTensor1D[dtype]](
         sinks.device_tensor().as_imm().as_unsafe_any_origin()
     )
 

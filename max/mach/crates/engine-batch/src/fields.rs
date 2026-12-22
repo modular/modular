@@ -15,6 +15,8 @@
 
 use std::fmt;
 
+use serde::Deserialize;
+
 /// A feature a model's inputs come from, whatever model it appears in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Kind {
@@ -202,7 +204,10 @@ pub enum Field {
     Tokens,
     RowOffsets,
     HostRowOffsets,
+    /// The int64 count of logits rows a fused spec graph's head returns.
     ReturnNLogits,
+    /// The host-built row indices a `ModuleV3` decoder's head gathers.
+    LogitRows,
     DataParallelSplits,
     Signal,
     /// One device's data, signal and on-chip regions of the collective
@@ -311,15 +316,23 @@ pub enum Field {
     /// The EPLB expert-load tally, one running `[layers, local slots]` count
     /// per GPU.
     EplbExpertLoad,
+    /// A legacy decoder's last-token logits, which the sampler reads in place
+    /// of `Logits` when a graph returns both.
     NextTokenLogits,
+    /// The decoder's logits. A graph whose device cannot cut them to the
+    /// step's rows returns them on the host.
     Logits,
+    /// Where each sequence's rows start in a legacy decoder's `Logits`.
     LogitOffsets,
-    /// Hidden states, one field per `ReturnHiddenStates` mode.
+    /// A legacy decoder's hidden states, one field per `ReturnHiddenStates`
+    /// mode.
     LastHiddenState,
     LastHiddenStatePerDevice,
     AllHiddenStates,
     AllNormalizedHiddenStates,
     SelectedLayerHiddenStates,
+    /// One hidden-state tap, named by the declaration its export wrote.
+    HiddenStateTap,
     /// On a pipeline stage before the last, the tensors the stage hands the
     /// next stage, in the order that stage takes them.
     StageBoundaryOutputs,
@@ -403,7 +416,9 @@ pub enum Residency {
     Host,
     Device,
     /// The input's own device decides: MLA decode reads its dispatch record on
-    /// the accelerator, every other cache on the host.
+    /// the accelerator, every other cache on the host. For an output, the
+    /// graph's declared device decides, as for logits a device cannot cut to
+    /// the step's rows.
     Either,
 }
 
@@ -448,7 +463,8 @@ const FIELDS: &[Row] = {
         row(K::RaggedBatch, F::Tokens, "tokens", Either, false, true),
         row(K::RaggedBatch, F::RowOffsets, "row_offsets", Either, false, true),
         row(K::RaggedBatch, F::HostRowOffsets, "host_row_offsets", Host, false, false),
-        row(K::RaggedBatch, F::ReturnNLogits, "return_n_logits", Host, false, true),
+        row(K::RaggedBatch, F::ReturnNLogits, "return_n_logits", Host, false, false),
+        row(K::RaggedBatch, F::LogitRows, "logit_rows", Either, false, false),
         row(K::RaggedBatch, F::DataParallelSplits, "data_parallel_splits", Host, false, false),
         row(K::TpSignals, F::Signal, "signal", Device, true, true),
         row(K::CollectiveRegions, F::CollectiveRegionData, "data", Device, true, true),
@@ -500,7 +516,7 @@ const FIELDS: &[Row] = {
         row(K::EpPayload, F::RecvCountPtrs, "recv_count_ptrs", Host, true, true),
         row(K::EpPayload, F::EplbExpertLoad, "eplb_expert_load", Device, true, false),
         row(K::Logits, F::NextTokenLogits, "next_token_logits", Either, false, false),
-        row(K::Logits, F::Logits, "logits", Device, false, false),
+        row(K::Logits, F::Logits, "logits", Either, false, false),
         row(K::Logits, F::LogitOffsets, "logit_offsets", Device, false, false),
         row(K::HiddenStates, F::LastHiddenState, "last", Device, false, false),
         row(K::HiddenStates, F::LastHiddenStatePerDevice, "last_per_device", Device, false, false),
@@ -508,6 +524,7 @@ const FIELDS: &[Row] = {
         row(K::HiddenStates, F::AllNormalizedHiddenStates, "all_normalized", Device, false, false),
         row(K::HiddenStates, F::SelectedLayerHiddenStates, "selected_layers", Device, false, false),
         row(K::HiddenStates, F::StageBoundaryOutputs, "stage_boundary", Device, false, false),
+        row(K::HiddenStates, F::HiddenStateTap, "tap", Device, false, false),
         row(K::StageBoundary, F::StageBoundaryInputs, OPEN, Device, false, true),
         row(K::ConvStates, F::ConvStates, "states", Device, false, false),
         row(K::SparseIndices, F::SparseIndexRows, "rows", Device, false, false),
@@ -566,6 +583,34 @@ const ALIASES: &[(Kind, &str, Field)] = &[
     ),
 ];
 
+/// Which rows of a batch a decoder's head gathers or a tap carries, as the
+/// export declares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogitRows {
+    /// Each request's last row, one slot per request.
+    Last,
+    /// Each request's last `count` rows, from a verify step.
+    Verify,
+    /// Every row of the batch.
+    All,
+}
+
+/// Whether `name` is a hidden-state tap's declaration, in the one form the
+/// export writes: `tap:layers=2,3:final_norm=1:rows=last:per_device=0`.
+fn is_tap_declaration(name: &str) -> bool {
+    let flag = |value: &str| matches!(value, "0" | "1");
+    let mut fields = name.split(':');
+    let mut field = |key: &str| fields.next().and_then(|field| field.strip_prefix(key));
+    field("tap").is_some_and(str::is_empty)
+        && field("layers=")
+            .is_some_and(|layers| layers.split(',').all(|layer| layer.parse::<i64>().is_ok()))
+        && field("final_norm=").is_some_and(flag)
+        && field("rows=").is_some_and(|rows| matches!(rows, "last" | "verify" | "all"))
+        && field("per_device=").is_some_and(flag)
+        && fields.next().is_none()
+}
+
 impl Field {
     fn row(self) -> &'static Row {
         FIELDS
@@ -577,8 +622,13 @@ impl Field {
     /// The field of `kind` named `name`, if the engine can feed one.
     #[must_use]
     pub fn parse(kind: Kind, name: &str) -> Option<Self> {
+        // A tap is named by its declaration, never by its row's placeholder.
+        if kind == Kind::HiddenStates && is_tap_declaration(name) {
+            return Some(Self::HiddenStateTap);
+        }
         FIELDS
             .iter()
+            .filter(|row| row.field != Self::HiddenStateTap)
             .find(|row| row.kind == kind && (row.name == name || kind.is_open()))
             .map(|row| row.field)
             .or_else(|| {

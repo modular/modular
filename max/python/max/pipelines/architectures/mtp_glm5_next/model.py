@@ -43,7 +43,7 @@ from max.pipelines.lib.module_registration import device_mesh
 from max.pipelines.lib.registration_draft import DraftRegistration
 from max.pipelines.lib.registration_runtime import ModuleRuntime
 from max.pipelines.modeling.config_enums import supported_encoding_dtype
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from ..glm5_next.checkpoint import mtp_quantization_config
 from ..glm5_next.model_config import Glm5NextConfig
@@ -85,7 +85,7 @@ class MTPGlm5NextDraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

@@ -671,7 +671,7 @@ static FnTypeGeneratorType tryBuildTentativeSig(IREmitter &emitter, SMLoc loc,
   }
 
   Type abiResultType = resultType;
-  if (effects.isThrows() || effects.isAsync() ||
+  if (effects.isThrows() ||
       !ASTType(resultType).isRegisterPassable(loc, shared)) {
     assert(hasResultSlot && "a partial signature always has a result slot");
     addSlot(resultType, ArgConvention::ByRefResult, argPogs.back());

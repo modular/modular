@@ -10,6 +10,48 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //===----------------------------------------------------------------------===//
+//
+// Scalar replacement of aggregates.
+//
+// The pass replaces an aggregate `pop.stack_allocation` with one allocation
+// per partition. Three kinds of allocation are aggregates here:
+//   - `pop.stack_allocation 1 x struct<...>`, whose elements are the fields;
+//   - `pop.stack_allocation 1 x array<N, T>`, whose elements are the N array
+//     elements;
+//   - `pop.stack_allocation N x T` with N above one, whose elements are the N
+//     values of type `T`. `pop.offset` addresses one of them.
+// A partition is one element that an access addresses, or a run of elements
+// that only copies reach.
+//
+// Each allocation goes through two stages in `Replacer::run`. The analysis
+// stage does not change IR, and each of its steps can decline. The
+// transformation stage starts only when every analysis step accepted the
+// allocation to be transformed, and it cannot decline.
+//
+// Analysis:
+//   1. `collectAllocaSlices` walks every pointer based on the allocation
+//      once and records each use in an `AllocaSlices` table. It declines the
+//      allocation before the walk when `acceptsDirectUser` declines a direct
+//      user.
+//   2. `resolveSlices` finds the accesses behind an address computed in
+//      bytes, and gives each one the element whose bytes it covers. From this
+//      step on, the analysis reads the table and does not walk the IR again.
+//   3. `classifyUses` gives every use of the allocation a `UseKind`.
+//   4. `computePartitions` groups the elements into partitions.
+//   5. `planCopyRewrites` decides for each `pop.memcpy` if it moves onto one
+//      partition or splits at partition boundaries.
+//
+// Transformation:
+//   1. `createScalarAllocs` creates one allocation per partition.
+//   2. Each planned copy moves onto the new allocations.
+//   3. Each byte-addressed access moves onto the allocation of its element.
+//   4. `rewriteUse` rewrites each classified use of the old allocation.
+//
+// `SROAPass::runOnOperation` repeats both stages over all allocations until
+// no allocation changes, because a new allocation can hold an aggregate that
+// decomposes in turn.
+//
+//===----------------------------------------------------------------------===//
 
 #include "Mojo/ToolCommon/KGENPasses.h"
 
@@ -49,8 +91,8 @@ public:
 };
 
 /// The accesses that reach one allocation through an address computed in
-/// bytes, each with the element it covers. It holds no entry when some access
-/// in such a chain covers no element exactly.
+/// bytes, each with the element it covers. It is empty when some access in
+/// such a chain does not cover one element exactly.
 struct ElementSlices {
   /// Each access, and the index of the element it starts and fills.
   SmallVector<std::pair<OpOperand *, unsigned>> accesses;
@@ -64,6 +106,139 @@ struct ElementSlices {
 
   llvm::SmallPtrSet<Operation *, 8> addressingSet;
 };
+
+/// One pointer based on an allocation: the allocation itself, the result of an
+/// operation that computes an address from another such pointer, or the
+/// result that an `hlcf.yield` hands such a pointer out as.
+struct SlicePointer {
+  /// The uses of the pointer, as a range of `AllocaSlices::uses`.
+  unsigned firstUse = 0;
+  unsigned numUses = 0;
+  /// The operation that computes this pointer from another one: a GEP, a
+  /// `pop.offset` or a bitcast. Null for the allocation and for a region
+  /// result.
+  Operation *addressOp = nullptr;
+  /// The byte offset that `addressOp` adds, cached on first request. The
+  /// layout query behind it is the costly part of the walk, and most
+  /// allocations are declined before any step needs it. The inner value is
+  /// nullopt when the offset is not a constant the layout establishes.
+  mutable std::optional<std::optional<int64_t>> byteOffset;
+};
+
+/// One use of a pointer based on an allocation.
+struct SliceUse {
+  OpOperand *use;
+  /// The pointer the user derives, as an index into `AllocaSlices::pointers`,
+  /// or -1 when the user derives none.
+  int derived = -1;
+};
+
+/// Every pointer based on one allocation and every use of each one. The
+/// analysis steps read this table in place of the IR, so the users of an
+/// allocation are walked once however many steps need them, and no step can
+/// see a user that another step did not.
+struct AllocaSlices {
+  /// `pointers[0]` is the allocation.
+  SmallVector<SlicePointer> pointers;
+  SmallVector<SliceUse> uses;
+  /// True if a `pop.memcpy` uses any of the pointers.
+  bool hasCopy = false;
+
+  /// `getAddressOpByteOffset` for the operation that defines `pointer`, with
+  /// the answer cached. Zero for the allocation and for a region result.
+  std::optional<int64_t> getAddressOpByteOffset(unsigned pointer,
+                                                TargetInfoAttr target,
+                                                LayoutCache &layout) const;
+
+  ArrayRef<SliceUse> usesOf(unsigned pointer) const {
+    const SlicePointer &p = pointers[pointer];
+    return ArrayRef<SliceUse>(uses).slice(p.firstUse, p.numUses);
+  }
+
+  /// True if a `pop.memcpy` uses `pointer` or a pointer derived from it.
+  bool reachesCopy(unsigned pointer) const {
+    SmallVector<unsigned> worklist{pointer};
+    llvm::SmallDenseSet<unsigned, 8> seen{pointer};
+    while (!worklist.empty())
+      for (const SliceUse &use : usesOf(worklist.pop_back_val())) {
+        if (isa<POP::MemcpyOp>(use.use->getOwner()))
+          return true;
+        if (use.derived >= 0 && seen.insert(use.derived).second)
+          worklist.push_back(use.derived);
+      }
+    return false;
+  }
+};
+
+/// The half-open byte range `[begin, end)` of the allocation that one copy
+/// addresses.
+struct CopySlice {
+  POP::MemcpyOp copy;
+  /// Which end of the copy addresses this allocation.
+  bool allocIsDest = false;
+  int64_t begin = 0;
+  int64_t end = 0;
+};
+
+/// The rewrite of each `pop.memcpy` that reaches one allocation. The analysis
+/// fills the whole plan before the transformation starts, because one copy
+/// that fits no partition has to keep the allocation whole, and a rewrite
+/// that already ran could not be taken back.
+struct CopyPlan {
+  /// A copy inside one partition whose alloc-side operand is the allocation
+  /// itself, with that partition. No element access stands between the two
+  /// for the decomposition to rewrite, so the copy moves onto the allocation
+  /// of the partition.
+  SmallVector<std::pair<CopySlice, unsigned>> toRebind;
+
+  /// A copy that covers the partitions `[first, last)` whole, with that
+  /// range.
+  SmallVector<std::pair<CopySlice, std::pair<unsigned, unsigned>>> toSplit;
+
+  /// The byte offset of each partition, and the bytes each one holds.
+  SmallVector<int64_t> offsets;
+  SmallVector<int64_t> sizes;
+};
+
+/// The kind of one use of the allocation itself. The rewrite of a use
+/// depends on its kind alone. An allocation is accepted only when every use
+/// has a kind, so the transformation has a rewrite for every use it meets.
+enum class UseKind {
+  /// Byte addressing that the element slices resolve. The rewrite of those
+  /// slices erases it.
+  Addressing,
+  /// A `pop.memcpy`. The copy plan rewrites it.
+  Copy,
+  /// An operation that computes an address inside element `element`.
+  ElementAddress,
+  /// A load or a store through the allocation pointer itself.
+  Load,
+  Store,
+  /// A `pop.stack_alloc.lifetime.start` or `pop.stack_alloc.lifetime.end`.
+  LifetimeMarker,
+  /// A `debuginfo.value` that describes the allocation.
+  DebugValue,
+  /// A bitcast whose users read and write slot zero under its own type.
+  RoundTrip,
+};
+
+/// One use of the allocation itself, and its kind.
+struct AllocaUse {
+  Operation *user;
+  UseKind kind;
+  /// The element that the user addresses. Zero for a kind with no element.
+  unsigned element = 0;
+};
+
+static void rebindCopy(OpBuilder &builder, const CopySlice &slice,
+                       Value partition, Value allocPtr);
+static void splitCopy(OpBuilder &builder, const CopySlice &slice,
+                      unsigned first, unsigned last, const CopyPlan &plan,
+                      ArrayRef<Value> partitions);
+static TargetInfoAttr layoutFor(StackAllocationOp alloc);
+static std::optional<AllocaSlices>
+collectAllocaSlices(StackAllocationOp alloc,
+                    llvm::function_ref<bool(Operation *)> acceptsDirectUser);
 
 /// Base helper class using CRTP to wrap most of the common logic between the
 /// array and struct replacers.
@@ -87,8 +262,20 @@ struct Replacer {
   /// The layout answers of this run of the pass.
   LayoutCache &layout;
 
+  /// Every pointer based on the allocation and every use of each one. The
+  /// analysis steps read this table, so they walk the IR once between them.
+  AllocaSlices table;
+
   /// The byte-addressed accesses of the allocation, each with its element.
   ElementSlices slices;
+
+  /// The rewrite of each copy that reaches the allocation. The transformation
+  /// cannot decline, so the analysis has to place every copy first.
+  CopyPlan copies;
+
+  /// The kind of every use of the allocation itself. The transformation
+  /// rewrites from this list and does not read a user from the IR.
+  SmallVector<AllocaUse> uses;
 
   Replacer(OpBuilder &builder, StackAllocationOp alloc, ContainerType container,
            uint32_t maxNumElements, SmallVector<Value> &valueMemCache,
@@ -106,6 +293,14 @@ struct Replacer {
   bool run(SmallVectorImpl<Operation *> &toDelete) {
     Derived *derived = getDerived();
 
+    // Most declined allocations have a direct user that the replacer cannot
+    // rewrite, so that check runs before the walk.
+    std::optional<AllocaSlices> collected =
+        collectAllocaSlices(alloc, Derived::acceptsDirectUser);
+    if (!collected)
+      return false;
+    table = std::move(*collected);
+
     // An address computed in bytes selects no element, so the allow-list that
     // reads the users declines it. The slices give the element of each such
     // access, and the allow-list skips the addressing they resolve.
@@ -113,14 +308,21 @@ struct Replacer {
 
     // We check if we can perform the optimization first. The copies are
     // checked after, because establishing their byte ranges costs more than
-    // the allow-list that rejects most allocations.
-    if (!derived->canRun() || !derived->computePartitions() ||
-        !derived->prepareCopies())
+    // the allow-list that rejects most allocations. No step up to here
+    // changes IR, and no step after here declines.
+    if (!derived->classifyUses() || !derived->computePartitions() ||
+        !derived->planCopyRewrites())
       return false;
 
-    // Create a new allocation for each scalar in the container.
+    // Create a new allocation for each partition of the container.
     builder.setInsertionPointAfter(alloc);
     derived->createScalarAllocs();
+
+    // Each planned copy goes directly onto the new allocations.
+    for (auto &[slice, partition] : copies.toRebind)
+      rebindCopy(builder, slice, newAllocas[partition], alloc.getResult());
+    for (auto &[slice, range] : copies.toSplit)
+      splitCopy(builder, slice, range.first, range.second, copies, newAllocas);
 
     // Move each byte-addressed access to the allocation of its element. Its
     // addressing then has no user, and the loop below must not meet it.
@@ -137,22 +339,28 @@ struct Replacer {
     for (Operation *op : llvm::reverse(slices.addressing))
       op->erase();
 
-    // For each user of the allocation replace it with the scalar equivalent.
-    for (Operation *user : llvm::make_early_inc_range(alloc->getUsers())) {
-      builder.setInsertionPointAfter(user);
-      derived->replaceUser(user, toDelete);
-    }
+    // Every other use gets the rewrite of its kind.
+    for (const AllocaUse &use : uses)
+      rewriteUse(use, toDelete);
     toDelete.push_back(alloc);
 
     return true;
   }
 
-  // Handle the cases which are the same for both array and struct (load/store)
-  // then delegate any remaining to the derived class.
-  void replaceUser(Operation *user, SmallVectorImpl<Operation *> &toDelete) {
+  /// Rewrite one use of the allocation. A store and a lifetime marker get
+  /// the same rewrite in every replacer, and the derived class has the rest.
+  void rewriteUse(const AllocaUse &use,
+                  SmallVectorImpl<Operation *> &toDelete) {
     Derived *derived = getDerived();
-
-    if (auto store = dyn_cast<StoreOp>(user)) {
+    Operation *user = use.user;
+    switch (use.kind) {
+    case UseKind::Addressing:
+    case UseKind::Copy:
+      // The element slices and the copy plan already rewrote these.
+      return;
+    case UseKind::Store: {
+      builder.setInsertionPointAfter(user);
+      auto store = cast<StoreOp>(user);
       auto operand = store.getArg();
       int64_t index = 0;
 
@@ -172,7 +380,9 @@ struct Replacer {
           break;
       }
       toDelete.push_back(user);
-    } else if (isa<StackAllocLifetimeStartOp, StackAllocLifetimeEndOp>(user)) {
+      return;
+    }
+    case UseKind::LifetimeMarker:
       for (auto [idx, value] : llvm::enumerate(user->getOperands())) {
         if (value == alloc) {
           user->eraseOperand(idx);
@@ -180,9 +390,15 @@ struct Replacer {
         }
       }
       user->insertOperands(user->getNumOperands(), newAllocas);
-    } else {
-      derived->replaceUserImpl(user, toDelete);
+      return;
+    case UseKind::ElementAddress:
+    case UseKind::Load:
+    case UseKind::DebugValue:
+    case UseKind::RoundTrip:
+      builder.setInsertionPointAfter(user);
+      derived->rewriteUseImpl(use, toDelete);
       toDelete.push_back(user);
+      return;
     }
   }
 };
@@ -282,7 +498,8 @@ static TargetInfoAttr layoutFor(StackAllocationOp alloc) {
 /// layout measures an aggregate on the same terms as a scalar, and SROA
 /// declines any type the layout cannot measure.
 ///
-/// A bitcast to one of a union's own members needs no comparison: the union
+/// A bitcast to one of a union's own members is accepted without a
+/// comparison: the union
 /// is as wide, and as aligned, as its widest member.
 static bool canRebindPointer(Type input, Type result, TargetInfoAttr target,
                              LayoutCache &layout) {
@@ -319,24 +536,26 @@ static bool canRebindBitcast(PointerBitcastOp cast, TargetInfoAttr target,
 
 /// A rebound pointer must stay within the scalar allocation for its element.
 ///
-/// `pop.memcpy` is accepted because `prepareCopiesForDecomposition` proves its
+/// `pop.memcpy` is accepted because `planCopyRewrites` proves its
 /// range separately. The addressing in `slices` is skipped, because each
 /// access below it is already proved to cover one element.
-static bool areAllDerivedUsersSafeToPromote(Value ptr, LayoutCache &layout,
+static bool areAllDerivedUsersSafeToPromote(const AllocaSlices &table,
+                                            unsigned pointer,
+                                            TargetInfoAttr target,
+                                            LayoutCache &layout,
                                             const ElementSlices &slices) {
-  TargetInfoAttr target = lookupTargetInfo(ptr.getDefiningOp());
-  SmallVector<Value> worklist{ptr};
-  llvm::SmallPtrSet<Value, 8> seen{ptr};
+  SmallVector<unsigned> worklist{pointer};
+  llvm::SmallDenseSet<unsigned, 8> seen{pointer};
   while (!worklist.empty()) {
-    Value current = worklist.pop_back_val();
-    for (OpOperand &use : current.getUses()) {
-      Operation *user = use.getOwner();
+    for (const SliceUse &entry : table.usesOf(worklist.pop_back_val())) {
+      Value current = entry.use->get();
+      Operation *user = entry.use->getOwner();
       // An access reads or writes as many bytes as its value's type. The
       // verifier ties
       // that type to the pointee, so only IR an unchecked
       // `replaceAllUsesWith` left disagreeing arrives here wider than the
       // element -- `sroa-malformed-store.mlir` holds that shape. A copy
-      // states its own length, checked by `prepareCopies`.
+      // states its own length, checked by `planCopyRewrites`.
       auto isElementType = [&](Type type) {
         auto ptrTy = dyn_cast<PointerType>(current.getType());
         return ptrTy && ptrTy.getElementType() == type;
@@ -376,22 +595,20 @@ static bool areAllDerivedUsersSafeToPromote(Value ptr, LayoutCache &layout,
           return false;
       if (isa<StructGEPOp, POP::ArrayGEPOp, PointerBitcastOp,
               POP::UnionBitcastOp>(user)) {
-        Value derived = user->getResult(0);
-        if (seen.insert(derived).second)
-          worklist.push_back(derived);
+        if (seen.insert(entry.derived).second)
+          worklist.push_back(entry.derived);
         continue;
       }
       // A yield hands its operand out as a result of the owning operation, so
       // the pointer carries on from there. Terminators forwarding to a block
       // argument fall through to the rejection below.
-      if (auto yield = dyn_cast<HLCF::YieldOp>(user)) {
-        Operation *owner = yield->getParentOp();
-        unsigned index = use.getOperandNumber();
-        if (index >= owner->getNumResults())
+      if (isa<HLCF::YieldOp>(user)) {
+        // The table does not hold a result for an operand that the owner
+        // does not hand out.
+        if (entry.derived < 0)
           return false;
-        Value result = owner->getResult(index);
-        if (seen.insert(result).second)
-          worklist.push_back(result);
+        if (seen.insert(entry.derived).second)
+          worklist.push_back(entry.derived);
         continue;
       }
       return false;
@@ -455,7 +672,8 @@ static TypedAttr elementAlignment(OpBuilder &builder, StackAllocationOp alloc,
 }
 
 /// The pointer `use` derives from the one it is an operand of, or a null value
-/// when it derives none. Every hop `areAllDerivedUsersSafeToPromote` accepts
+/// when it derives none. Every address operation that
+/// `areAllDerivedUsersSafeToPromote` accepts
 /// has to appear here, or a copy behind it is rebound without being proved.
 static Value derivedPointer(OpOperand &use) {
   Operation *user = use.getOwner();
@@ -469,22 +687,6 @@ static Value derivedPointer(OpOperand &use) {
       return owner->getResult(index);
   }
   return {};
-}
-
-/// True if any `pop.memcpy` is reachable from `ptr`. Most allocations reach
-/// none, and this costs far less than establishing a byte range.
-static bool hasCopyUser(Value ptr) {
-  SmallVector<Value> worklist{ptr};
-  llvm::SmallPtrSet<Value, 8> seen{ptr};
-  while (!worklist.empty())
-    for (OpOperand &use : worklist.pop_back_val().getUses()) {
-      if (isa<POP::MemcpyOp>(use.getOwner()))
-        return true;
-      Value derived = derivedPointer(use);
-      if (derived && seen.insert(derived).second)
-        worklist.push_back(derived);
-    }
-  return false;
 }
 
 /// The byte offset a `kgen.struct.gep` chain reaches from the start of its
@@ -514,35 +716,122 @@ static std::optional<int64_t> structGEPByteOffset(StructGEPOp gep,
   return offset;
 }
 
-/// The half-open byte range `[begin, end)` of the allocation that one copy
-/// addresses.
-struct CopySlice {
-  POP::MemcpyOp copy;
-  /// Which end of the copy addresses this allocation.
-  bool allocIsDest = false;
-  int64_t begin = 0;
-  int64_t end = 0;
-};
+/// The byte offset that `addressOp` adds to its pointer operand: the field
+/// offset of a GEP, or index times stride for an array GEP and a
+/// `pop.offset`. A bitcast adds none. Returns nullopt for a non-constant
+/// index, and when no layout gives the sizes.
+static std::optional<int64_t> getAddressOpByteOffset(Operation *addressOp,
+                                                     TargetInfoAttr target,
+                                                     LayoutCache &layout) {
+  if (isa<PointerBitcastOp, POP::UnionBitcastOp>(addressOp))
+    return 0;
+  if (!target)
+    return std::nullopt;
+  if (auto gep = dyn_cast<StructGEPOp>(addressOp))
+    return structGEPByteOffset(gep, target, layout);
+  std::optional<int64_t> index;
+  Type element;
+  if (auto gep = dyn_cast<POP::ArrayGEPOp>(addressOp)) {
+    index = matchConstantIndex(gep.getIndex());
+    if (auto arrayTy = dyn_cast<POP::ArrayType>(
+            cast<PointerType>(gep.getArray().getType()).getElementType()))
+      element = arrayTy.getElementType();
+  } else if (auto offsetOp = dyn_cast<POP::OffsetOp>(addressOp)) {
+    index = matchConstantIndex(offsetOp.getIndex());
+    if (auto ptrTy = dyn_cast<PointerType>(offsetOp.getPtr().getType()))
+      element = ptrTy.getElementType();
+  }
+  if (!index || !element)
+    return std::nullopt;
+  std::optional<int64_t> stride = layout.getTypeAllocSize(target, element);
+  if (!stride)
+    return std::nullopt;
+  return *index * *stride;
+}
 
-/// Every `pop.memcpy` reachable from `base`, as a half-open byte range into
-/// it, or nullopt when a copy's extent cannot be established.
+std::optional<int64_t>
+AllocaSlices::getAddressOpByteOffset(unsigned pointer, TargetInfoAttr target,
+                                     LayoutCache &layout) const {
+  const SlicePointer &p = pointers[pointer];
+  if (!p.addressOp)
+    return 0;
+  if (!p.byteOffset)
+    p.byteOffset = ::getAddressOpByteOffset(p.addressOp, target, layout);
+  return *p.byteOffset;
+}
+
+/// Record every direct and indirect use of `alloc`. A direct use has the
+/// allocation itself as operand. An indirect use has a pointer that address
+/// operations compute from the allocation: a GEP, a `pop.offset`, a bitcast,
+/// or the result that an `hlcf.yield` forwards such a pointer as.
+///
+/// The walk follows pointers only. A use that is no address operation, such
+/// as a load, a store, a copy or a call, is recorded and not followed, so
+/// what a call does with the pointer is not in the table.
+///
+/// Returns nullopt when `acceptsDirectUser` declines a direct user. Most
+/// allocations have such a user, so this check runs before the walk and
+/// saves it for them.
+static std::optional<AllocaSlices>
+collectAllocaSlices(StackAllocationOp alloc,
+                    llvm::function_ref<bool(Operation *)> acceptsDirectUser) {
+  for (Operation *user : alloc->getUsers())
+    if (!acceptsDirectUser(user))
+      return std::nullopt;
+
+  AllocaSlices table;
+  SmallVector<Value> values{alloc.getResult()};
+  llvm::SmallDenseMap<Value, unsigned> indexOf;
+  indexOf.try_emplace(alloc.getResult(), 0);
+  table.pointers.emplace_back();
+
+  // `values` grows in the body, so the bound is read on every iteration.
+  for (unsigned current = 0; current != values.size(); ++current) {
+    table.pointers[current].firstUse = table.uses.size();
+    for (OpOperand &use : values[current].getUses()) {
+      Operation *user = use.getOwner();
+      table.hasCopy |= isa<POP::MemcpyOp>(user);
+      SliceUse entry{&use};
+      if (Value derived = derivedPointer(use)) {
+        auto [it, inserted] = indexOf.try_emplace(derived, values.size());
+        if (inserted) {
+          values.push_back(derived);
+          SlicePointer &pointer = table.pointers.emplace_back();
+          if (!isa<HLCF::YieldOp>(user))
+            pointer.addressOp = user;
+        }
+        entry.derived = it->second;
+      }
+      table.uses.push_back(entry);
+    }
+    table.pointers[current].numUses =
+        table.uses.size() - table.pointers[current].firstUse;
+  }
+  return table;
+}
+
+/// A budget on the pointers that one reader visits.
+static constexpr unsigned kSliceBudget = 4096;
+
+/// Every `pop.memcpy` in `table`, as a half-open byte range into the
+/// allocation, or nullopt when the extent of a copy is not established.
 ///
 /// Pointer arithmetic is followed so a copy behind a GEP is seen at the offset
 /// it really addresses, rather than being missed because the GEP itself is a
 /// user the allow-list accepts.
 static std::optional<SmallVector<CopySlice>>
-collectCopySlices(Value base, TargetInfoAttr target, LayoutCache &layout) {
+collectCopySlices(const AllocaSlices &table, TargetInfoAttr target,
+                  LayoutCache &layout) {
   SmallVector<CopySlice> slices;
-  SmallVector<std::pair<Value, int64_t>> worklist{{base, 0}};
-  llvm::SmallPtrSet<Value, 8> seen{base};
-  unsigned budget = 4096;
+  SmallVector<std::pair<unsigned, int64_t>> worklist{{0, 0}};
+  unsigned budget = kSliceBudget;
 
   while (!worklist.empty()) {
     if (budget-- == 0)
       return std::nullopt;
-    auto [ptr, offset] = worklist.pop_back_val();
-    for (OpOperand &use : ptr.getUses()) {
-      Operation *user = use.getOwner();
+    auto [pointer, offset] = worklist.pop_back_val();
+    for (const SliceUse &entry : table.usesOf(pointer)) {
+      Operation *user = entry.use->getOwner();
 
       if (auto copy = dyn_cast<POP::MemcpyOp>(user)) {
         std::optional<int64_t> length = matchConstantIndex(copy.getLen());
@@ -550,8 +839,8 @@ collectCopySlices(Value base, TargetInfoAttr target, LayoutCache &layout) {
           return std::nullopt;
         // A copy may be reached through either operand. Operand zero is the
         // destination.
-        slices.push_back(
-            {copy, use.getOperandNumber() == 0, offset, offset + *length});
+        slices.push_back({copy, entry.use->getOperandNumber() == 0, offset,
+                          offset + *length});
         continue;
       }
 
@@ -560,50 +849,20 @@ collectCopySlices(Value base, TargetInfoAttr target, LayoutCache &layout) {
         // a copy behind a region result has no single offset into this
         // allocation. A result no copy is reached through asks nothing of
         // this walk, and the allow-list judges it on its own terms.
-        Value result = derivedPointer(use);
-        if (result && hasCopyUser(result))
+        if (entry.derived >= 0 && table.reachesCopy(entry.derived))
           return std::nullopt;
         continue;
       }
-      // Not a pointer this walk follows. Whether the allocation survives it
+      // Not a pointer this reader follows. Whether the allocation survives it
       // is the allow-list's question, not this one's.
-      if (!isa<StructGEPOp, POP::ArrayGEPOp, POP::OffsetOp, PointerBitcastOp,
-               POP::UnionBitcastOp>(user))
+      if (entry.derived < 0)
         continue;
 
-      int64_t derivedOffset = offset;
-      if (auto gep = dyn_cast<StructGEPOp>(user)) {
-        std::optional<int64_t> fieldOffset =
-            structGEPByteOffset(gep, target, layout);
-        if (!fieldOffset)
-          return std::nullopt;
-        derivedOffset += *fieldOffset;
-      } else if (auto gep = dyn_cast<POP::ArrayGEPOp>(user)) {
-        std::optional<int64_t> index = matchConstantIndex(gep.getIndex());
-        auto arrayTy = dyn_cast<POP::ArrayType>(
-            cast<PointerType>(gep.getArray().getType()).getElementType());
-        if (!index || !arrayTy)
-          return std::nullopt;
-        std::optional<int64_t> stride =
-            layout.getTypeAllocSize(target, arrayTy.getElementType());
-        if (!stride)
-          return std::nullopt;
-        derivedOffset += *index * *stride;
-      } else if (auto offsetOp = dyn_cast<POP::OffsetOp>(user)) {
-        std::optional<int64_t> index = matchConstantIndex(offsetOp.getIndex());
-        auto ptrTy = dyn_cast<PointerType>(offsetOp.getPtr().getType());
-        if (!index || !ptrTy)
-          return std::nullopt;
-        std::optional<int64_t> stride =
-            layout.getTypeAllocSize(target, ptrTy.getElementType());
-        if (!stride)
-          return std::nullopt;
-        derivedOffset += *index * *stride;
-      }
-
-      Value derived = user->getResult(0);
-      if (seen.insert(derived).second)
-        worklist.emplace_back(derived, derivedOffset);
+      std::optional<int64_t> added =
+          table.getAddressOpByteOffset(entry.derived, target, layout);
+      if (!added)
+        return std::nullopt;
+      worklist.emplace_back(entry.derived, offset + *added);
     }
   }
   return slices;
@@ -640,65 +899,50 @@ accessByteSize(OpOperand &use, TargetInfoAttr target, LayoutCache &layout) {
   return std::nullopt;
 }
 
-/// Every access `base` reaches once `pop.offset` or a bitcast has computed its
-/// address in bytes, as a byte range into `base`. `chain` takes the pointer
-/// operations the walk followed, each one after the operation that defines
-/// its operand.
+/// Every access in `table` behind an address that `pop.offset` or a bitcast
+/// computed in bytes, as a byte range into the allocation. `chain` takes the
+/// pointer operations the reader followed with the pointer each one defines,
+/// each one after the operation that defines its operand.
 ///
 /// A chain of typed GEPs already selects the element it addresses, so an
 /// access below one is left out and nothing about it changes.
 ///
-/// Returns nullopt when a byte-addressed chain reaches a hop or an access this
-/// cannot measure, so the caller resolves nothing rather than part of a chain.
+/// Returns nullopt when a byte-addressed chain reaches an operation or an
+/// access this cannot measure, so the caller resolves nothing rather than part
+/// of a chain.
 static std::optional<SmallVector<AccessSlice>>
-collectAccessSlices(Value base, TargetInfoAttr target,
-                    SmallVectorImpl<Operation *> &chain, LayoutCache &layout) {
+collectAccessSlices(const AllocaSlices &table, TargetInfoAttr target,
+                    SmallVectorImpl<std::pair<Operation *, unsigned>> &chain,
+                    LayoutCache &layout) {
   SmallVector<AccessSlice> accesses;
-  SmallVector<std::tuple<Value, int64_t, bool>> worklist;
-  worklist.emplace_back(base, 0, false);
-  // Two paths may reach one pointer. They have to agree, or the offset the
-  // accesses below it are rewritten against is not the offset they address.
-  llvm::SmallDenseMap<Value, std::pair<int64_t, bool>> seen;
-  seen.try_emplace(base, 0, false);
-  unsigned budget = 4096;
+  SmallVector<std::tuple<unsigned, int64_t, bool>> worklist;
+  worklist.emplace_back(0, 0, false);
+  unsigned budget = kSliceBudget;
 
   while (!worklist.empty()) {
     if (budget-- == 0)
       return std::nullopt;
-    auto [ptr, offset, inBytes] = worklist.pop_back_val();
-    for (OpOperand &use : ptr.getUses()) {
-      Operation *user = use.getOwner();
+    auto [pointer, offset, inBytes] = worklist.pop_back_val();
+    for (const SliceUse &entry : table.usesOf(pointer)) {
+      Operation *user = entry.use->getOwner();
 
       if (isa<POP::LoadOp, POP::StoreOp, POP::MemcpyOp>(user)) {
         if (!inBytes)
           continue;
-        std::optional<int64_t> size = accessByteSize(use, target, layout);
+        std::optional<int64_t> size =
+            accessByteSize(*entry.use, target, layout);
         if (!size)
           return std::nullopt;
-        accesses.push_back({&use, offset, offset + *size});
+        accesses.push_back({entry.use, offset, offset + *size});
         continue;
       }
 
-      int64_t derivedOffset = offset;
       bool derivedInBytes = inBytes;
-      std::optional<int64_t> step;
-      if (auto gep = dyn_cast<StructGEPOp>(user)) {
-        step = structGEPByteOffset(gep, target, layout);
-      } else if (auto gep = dyn_cast<POP::ArrayGEPOp>(user)) {
-        std::optional<int64_t> index = matchConstantIndex(gep.getIndex());
-        auto arrayTy = dyn_cast<POP::ArrayType>(
-            cast<PointerType>(gep.getArray().getType()).getElementType());
-        if (index && arrayTy)
-          if (std::optional<int64_t> stride =
-                  layout.getTypeAllocSize(target, arrayTy.getElementType()))
-            step = *index * *stride;
-      } else if (auto offsetOp = dyn_cast<POP::OffsetOp>(user)) {
-        std::optional<int64_t> index = matchConstantIndex(offsetOp.getIndex());
-        auto ptrTy = dyn_cast<PointerType>(offsetOp.getPtr().getType());
-        if (index && ptrTy)
-          if (std::optional<int64_t> stride =
-                  layout.getTypeAllocSize(target, ptrTy.getElementType()))
-            step = *index * *stride;
+      std::optional<int64_t> added;
+      if (isa<StructGEPOp, POP::ArrayGEPOp, POP::UnionBitcastOp>(user)) {
+        added = table.getAddressOpByteOffset(entry.derived, target, layout);
+      } else if (isa<POP::OffsetOp>(user)) {
+        added = table.getAddressOpByteOffset(entry.derived, target, layout);
         derivedInBytes = true;
       } else if (auto cast = dyn_cast<PointerBitcastOp>(user)) {
         // A bitcast retypes the address, so below one it no longer selects
@@ -706,37 +950,26 @@ collectAccessSlices(Value base, TargetInfoAttr target,
         // reach an element without selecting it.
         //
         // A cast that leaves the address space reaches memory the element's
-        // own allocation does not hold, so the walk stops rather than resolve
-        // an access to it.
+        // own allocation does not hold, so the reader stops rather than
+        // resolve an access to it.
         auto from = dyn_cast<PointerType>(cast.getInput().getType());
         auto to = dyn_cast<PointerType>(cast.getType());
         if (from && to && from.getAddressSpace() == to.getAddressSpace()) {
-          step = 0;
+          added = 0;
           derivedInBytes = true;
         }
-      } else if (isa<POP::UnionBitcastOp>(user)) {
-        step = 0;
       }
 
-      if (!step) {
-        // The address carries on into something this walk cannot measure. It
-        // selects no element, so an access below it resolves to none.
+      if (!added) {
+        // The address carries on into something this reader cannot measure.
+        // It selects no element, so an access below it resolves to none.
         if (inBytes || derivedInBytes)
           return std::nullopt;
         continue;
       }
-      derivedOffset += *step;
 
-      Value derived = user->getResult(0);
-      auto [entry, inserted] =
-          seen.try_emplace(derived, derivedOffset, derivedInBytes);
-      if (!inserted) {
-        if (entry->second != std::make_pair(derivedOffset, derivedInBytes))
-          return std::nullopt;
-        continue;
-      }
-      chain.push_back(user);
-      worklist.emplace_back(derived, derivedOffset, derivedInBytes);
+      chain.emplace_back(user, entry.derived);
+      worklist.emplace_back(entry.derived, offset + *added, derivedInBytes);
     }
   }
   return accesses;
@@ -748,23 +981,22 @@ collectAccessSlices(Value base, TargetInfoAttr target,
 ///
 /// LLVM's SROA classifies a use by the offset it accumulates, not by the
 /// operations that build the address. This does the same for an access whose
-/// address the allow-list declines. It changes no IR, so an allocation that
-/// stays whole keeps the addressing it has.
+/// address the allow-list declines. It does not change IR, so an allocation
+/// that stays whole keeps the addressing it has.
 ///
 /// Every access has to start an element and cover it whole, through a pointer
 /// that the allocation of the element can be rebound to. The result is empty
 /// otherwise, and the allow-list then declines the addressing.
-static ElementSlices resolveElementSlices(StackAllocationOp alloc,
-                                          TargetInfoAttr target,
-                                          ArrayRef<Type> elementTypes,
-                                          ArrayRef<int64_t> elementOffsets,
-                                          LayoutCache &layout) {
+static ElementSlices
+resolveElementSlices(StackAllocationOp alloc, const AllocaSlices &table,
+                     TargetInfoAttr target, ArrayRef<Type> elementTypes,
+                     ArrayRef<int64_t> elementOffsets, LayoutCache &layout) {
   if (elementOffsets.size() != elementTypes.size() + 1)
     return {};
 
-  SmallVector<Operation *> chain;
+  SmallVector<std::pair<Operation *, unsigned>> chain;
   std::optional<SmallVector<AccessSlice>> accesses =
-      collectAccessSlices(alloc.getResult(), target, chain, layout);
+      collectAccessSlices(table, target, chain, layout);
   if (!accesses || accesses->empty())
     return {};
 
@@ -794,34 +1026,24 @@ static ElementSlices resolveElementSlices(StackAllocationOp alloc,
 
   // A user is discovered after the operation that defines its operand, so the
   // reverse order settles each user first.
-  for (Operation *op : llvm::reverse(chain)) {
-    bool onlyResolvedUses = llvm::all_of(op->getUses(), [&](OpOperand &use) {
-      return resolved.contains(&use) ||
-             slices.addressingSet.contains(use.getOwner());
-    });
+  for (auto [op, pointer] : llvm::reverse(chain)) {
+    bool onlyResolvedUses =
+        llvm::all_of(table.usesOf(pointer), [&](const SliceUse &entry) {
+          return resolved.contains(entry.use) ||
+                 slices.addressingSet.contains(entry.use->getOwner());
+        });
     if (onlyResolvedUses)
       slices.addressingSet.insert(op);
   }
-  for (Operation *op : chain)
+  for (auto [op, pointer] : chain)
     if (slices.addressingSet.contains(op))
       slices.addressing.push_back(op);
   return slices;
 }
 
-/// What the decomposition does with the copies that reach one allocation.
-struct CopyPlan {
-  /// A copy inside one element whose alloc-side operand is the allocation
-  /// itself, with that element. No element access stands between the two for
-  /// decomposition to rewrite, so the copy moves onto the element.
-  SmallVector<std::pair<CopySlice, unsigned>> toRebind;
-
-  /// A copy that covers the elements `[first, last)` whole, with that range.
-  SmallVector<std::pair<CopySlice, std::pair<unsigned, unsigned>>> toSplit;
-};
-
 /// Decide what happens to every copy in `slices` under a decomposition whose
 /// elements start at `elementStarts`, with the allocation's own size
-/// appended, and hold `elementSizes` bytes of their own. It changes no IR.
+/// appended, and hold `elementSizes` bytes of their own. It does not change IR.
 /// Returns nullopt when some copy cannot stay inside one element or be split
 /// at element boundaries, which is when the allocation has to stay whole.
 static std::optional<CopyPlan> planCopies(ArrayRef<CopySlice> slices,
@@ -870,11 +1092,12 @@ static std::optional<CopyPlan> planCopies(ArrayRef<CopySlice> slices,
         break;
       }
     if (inside) {
-      // `pop.memcpy` has no case in any `replaceUserImpl`, so `replaceUser`
-      // erases it. An element access gets rewritten and the copy follows it;
-      // the allocation's own result does not, and the copy would go with no
-      // replacement. The allocation starts its first element, so the copy
-      // sits at offset zero of the element it lands on.
+      // `rewriteUse` skips a copy, so the plan has to move it off the
+      // allocation itself. An element access gets rewritten and the copy
+      // follows it. The allocation's own result does not, and the copy would
+      // keep a use of the allocation that the rewrite erases. The allocation
+      // starts its first element, so the copy sits at offset zero of the
+      // element it lands on.
       POP::MemcpyOp copy = slice.copy;
       Value allocSide = slice.allocIsDest ? copy.getDst() : copy.getSrc();
       if (allocSide == allocPtr)
@@ -899,25 +1122,26 @@ static std::optional<CopyPlan> planCopies(ArrayRef<CopySlice> slices,
   return plan;
 }
 
-/// Move the alloc-side operand of the copy in `slice` onto element `index`.
-static void rebindCopy(
-    OpBuilder &builder, const CopySlice &slice, unsigned index, Value allocPtr,
-    llvm::function_ref<Value(OpBuilder &, Location, unsigned)> elementPointer) {
+/// Move the alloc-side operand of the copy in `slice` onto `partition`, the
+/// allocation of the partition the copy lies in.
+static void rebindCopy(OpBuilder &builder, const CopySlice &slice,
+                       Value partition, Value allocPtr) {
   POP::MemcpyOp copy = slice.copy;
-  Location loc = copy.getLoc();
   builder.setInsertionPoint(copy);
+  // Both operands of a copy have one pointer type, so the operand keeps the
+  // type of the allocation it replaces.
   Type allocPtrTy = allocPtr.getType();
-  Value rebound = elementPointer(builder, loc, index);
-  if (rebound.getType() != allocPtrTy)
-    rebound = PointerBitcastOp::create(builder, loc, allocPtrTy, rebound);
-  copy.setOperand(slice.allocIsDest ? 0 : 1, rebound);
+  if (partition.getType() != allocPtrTy)
+    partition =
+        PointerBitcastOp::create(builder, copy.getLoc(), allocPtrTy, partition);
+  copy.setOperand(slice.allocIsDest ? 0 : 1, partition);
 }
 
-/// Replace the copy in `slice` with one copy per element of `[first, last)`.
-static void splitCopy(
-    OpBuilder &builder, const CopySlice &slice, unsigned first, unsigned last,
-    ArrayRef<int64_t> elementOffsets, ArrayRef<int64_t> elementSizes,
-    llvm::function_ref<Value(OpBuilder &, Location, unsigned)> elementPointer) {
+/// Replace the copy in `slice` with one copy per partition of `[first, last)`,
+/// each onto the allocation of its partition.
+static void splitCopy(OpBuilder &builder, const CopySlice &slice,
+                      unsigned first, unsigned last, const CopyPlan &plan,
+                      ArrayRef<Value> partitions) {
   auto indexType = SIMDType::getScalarIndexType(builder.getContext());
   POP::MemcpyOp copy = slice.copy;
   Location loc = copy.getLoc();
@@ -929,10 +1153,10 @@ static void splitCopy(
   Value otherBytes = PointerBitcastOp::create(builder, loc, byteType, other);
 
   for (unsigned index = first; index < last; ++index) {
-    Value element = elementPointer(builder, loc, index);
+    Value element = partitions[index];
     // The other operand advances by the same distance into the copy.
     Value advanced = otherBytes;
-    if (int64_t delta = elementOffsets[index] - slice.begin)
+    if (int64_t delta = plan.offsets[index] - slice.begin)
       advanced = POP::OffsetOp::create(
           builder, loc, otherBytes,
           ParamConstantOp::create(
@@ -943,7 +1167,7 @@ static void splitCopy(
         builder, loc, PointerType::get(elementPointee, otherSpace), advanced);
     Value length = ParamConstantOp::create(
         builder, loc,
-        SIMDAttr::get(static_cast<uint64_t>(elementSizes[index]), indexType));
+        SIMDAttr::get(static_cast<uint64_t>(plan.sizes[index]), indexType));
     POP::MemcpyOp::create(builder, loc,
                           slice.allocIsDest ? element : otherElement,
                           slice.allocIsDest ? otherElement : element, length,
@@ -952,64 +1176,49 @@ static void splitCopy(
   copy.erase();
 }
 
-/// Rewrite every copy reaching `allocPtr` so that each one stays inside a
-/// single element of a decomposition whose elements start at `elementStarts`,
-/// with the allocation's own size appended, and hold `elementSizes` bytes of
-/// their own. Returns false when some copy cannot be expressed that way, which
-/// is when the allocation has to stay whole.
-///
-/// `elementPointer` builds a pointer to one element of the allocation, which
-/// each replacer does with its own kind of GEP.
-static bool prepareCopiesForElements(
-    OpBuilder &builder, Value allocPtr, TargetInfoAttr target,
-    ArrayRef<int64_t> elementStarts, ArrayRef<int64_t> elementSizes,
-    llvm::function_ref<Value(OpBuilder &, Location, unsigned)> elementPointer,
-    LayoutCache &layout) {
+/// Plan every copy in `table` for a decomposition whose partitions start at
+/// `starts`, with the allocation's own size appended, and hold `sizes` bytes
+/// of their own. It does not change IR. Returns nullopt when some copy can
+/// neither stay inside one partition nor be split at partition boundaries,
+/// which is when the allocation has to stay whole.
+static std::optional<CopyPlan>
+planCopiesForPartitions(Value allocPtr, const AllocaSlices &table,
+                        TargetInfoAttr target, ArrayRef<int64_t> starts,
+                        ArrayRef<int64_t> sizes, LayoutCache &layout) {
   std::optional<SmallVector<CopySlice>> slices =
-      collectCopySlices(allocPtr, target, layout);
+      collectCopySlices(table, target, layout);
   if (!slices)
-    return false;
-
-  // The plan is complete before any rewrite, so a copy that cannot be placed
-  // does not leave the allocation half rewritten.
-  std::optional<CopyPlan> plan =
-      planCopies(*slices, allocPtr, elementStarts, elementSizes);
+    return std::nullopt;
+  std::optional<CopyPlan> plan = planCopies(*slices, allocPtr, starts, sizes);
   if (!plan)
-    return false;
-
-  for (auto &[slice, index] : plan->toRebind)
-    rebindCopy(builder, slice, index, allocPtr, elementPointer);
-  for (auto &[slice, range] : plan->toSplit)
-    splitCopy(builder, slice, range.first, range.second,
-              elementStarts.drop_back(), elementSizes, elementPointer);
-  return true;
+    return std::nullopt;
+  plan->offsets.assign(starts.drop_back().begin(), starts.drop_back().end());
+  plan->sizes.assign(sizes.begin(), sizes.end());
+  return plan;
 }
 
-/// Prepare every copy reaching `alloc` for a decomposition into
-/// `elementTypes`, splitting the ones that cross an element boundary.
+/// The same for partitions of the types `partTypes`.
 ///
-/// `elementOffsets` holds each element's byte offset with the allocation's own
-/// size appended, so `elementOffsets[i + 1] - elementOffsets[i]` is element
-/// `i`'s stride.
-static bool prepareCopiesForDecomposition(
-    OpBuilder &builder, StackAllocationOp alloc, TargetInfoAttr target,
-    ArrayRef<Type> elementTypes, ArrayRef<int64_t> elementOffsets,
-    llvm::function_ref<Value(OpBuilder &, Location, unsigned)> elementPointer,
-    LayoutCache &layout) {
-  if (elementOffsets.size() != elementTypes.size() + 1)
-    return false;
+/// `partOffsets` holds the byte offset of each partition with the allocation's
+/// own size appended, so `partOffsets[i + 1] - partOffsets[i]` is the stride
+/// of partition `i`.
+static std::optional<CopyPlan>
+planCopiesForPartitionTypes(StackAllocationOp alloc, const AllocaSlices &table,
+                            TargetInfoAttr target, ArrayRef<Type> partTypes,
+                            ArrayRef<int64_t> partOffsets,
+                            LayoutCache &layout) {
+  if (partOffsets.size() != partTypes.size() + 1)
+    return std::nullopt;
 
-  // A zero stands for an element whose size cannot be established, which only
-  // matters to a copy that reaches it.
+  // A zero stands for a partition whose size cannot be established, which
+  // only matters to a copy that reaches it.
   SmallVector<int64_t> sizes;
-  for (Type elem : elementTypes) {
-    std::optional<int64_t> size = layout.getTypeStoreSize(target, elem);
+  for (Type type : partTypes) {
+    std::optional<int64_t> size = layout.getTypeStoreSize(target, type);
     sizes.push_back(size.value_or(0) > 0 ? *size : 0);
   }
-
-  return prepareCopiesForElements(builder, alloc.getResult(), target,
-                                  elementOffsets, sizes, elementPointer,
-                                  layout);
+  return planCopiesForPartitions(alloc.getResult(), table, target, partOffsets,
+                                 sizes, layout);
 }
 
 /// Group the elements into partitions, each of which becomes one allocation.
@@ -1032,6 +1241,49 @@ static void buildPartitions(ArrayRef<bool> addressed, bool hasCopy,
     partOf[i] = partStart.size() - 1;
   }
   partStart.push_back(addressed.size());
+}
+
+/// True if `user` computes an address from a pointer operand. The element
+/// slices resolve such a user of a struct or an array allocation.
+static bool isAddressOp(Operation *user) {
+  return isa<StructGEPOp, POP::ArrayGEPOp, POP::OffsetOp, PointerBitcastOp,
+             POP::UnionBitcastOp>(user);
+}
+
+/// The `UseKind` of a direct user that the struct and the array replacer
+/// rewrite the same way, or nullopt for another user, such as a call that
+/// expects the whole aggregate. The GEP of each replacer is not in this list.
+static std::optional<UseKind> getAggregateUseKind(Operation *user) {
+  if (isa<POP::StoreOp>(user))
+    return UseKind::Store;
+  if (isa<POP::LoadOp>(user))
+    return UseKind::Load;
+  if (isa<POP::MemcpyOp>(user))
+    return UseKind::Copy;
+  if (isa<DebugInfo::ValueOp>(user))
+    return UseKind::DebugValue;
+  if (isa<StackAllocLifetimeStartOp, StackAllocLifetimeEndOp>(user))
+    return UseKind::LifetimeMarker;
+  return std::nullopt;
+}
+
+/// The check of a direct user that the struct and the array replacer run
+/// before the walk. It accepts every address operation, and `classifyUses`
+/// later accepts one only when it is the GEP of the replacer or when the
+/// element slices resolve it.
+static bool acceptsAggregateDirectUser(Operation *user) {
+  return getAggregateUseKind(user) || isAddressOp(user);
+}
+
+/// True if `store` writes a value of `containerTy` and does not store the
+/// address of `alloc`. `replaceAllUsesWith` does not type-check, so the
+/// operand of a store can disagree with the element type of the pointer, and
+/// a value of another type has no elements to extract.
+static bool storesContainerValue(POP::StoreOp store, Value alloc,
+                                 Type containerTy) {
+  if (store.getArg() == alloc)
+    return false;
+  return store.getPtr() != alloc || store.getArg().getType() == containerTy;
 }
 
 /// The extra helper class for structures.
@@ -1059,8 +1311,8 @@ struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
       return std::nullopt;
     size_t numElements = containerTy.getElementTypes()->size();
 
-    // `canRun` declined a parametric alignment, so the allocation states a
-    // number here or states nothing.
+    // `classifyUses` declined a parametric alignment, so the allocation
+    // carries an integer alignment here or does not carry one.
     auto allocAlignInt =
         dyn_cast_if_present<IntegerAttr>(alloc.getAlignmentAttr());
 
@@ -1093,47 +1345,61 @@ struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
     return alignments;
   }
 
-  bool canRun() {
+  static bool acceptsDirectUser(Operation *user) {
+    return acceptsAggregateDirectUser(user);
+  }
+
+  /// Assign a `UseKind` to every use of the allocation. Returns false when some
+  /// use has none, which is when the struct stays whole.
+  bool classifyUses() {
     if (!canEstablishAlignment(alloc))
       return false;
 
     if (!getFieldAlignments())
       return false;
 
-    for (Operation *user : alloc->getUsers()) {
-      if (slices.isAddressing(user))
+    std::optional<SmallVector<Type>> fields = containerTy.getElementTypes();
+    if (!fields)
+      return false;
+
+    uses.clear();
+    TargetInfoAttr target = lookupTargetInfo(alloc);
+    for (const SliceUse &entry : table.usesOf(0)) {
+      Operation *user = entry.use->getOwner();
+      if (slices.isAddressing(user)) {
+        uses.push_back({user, UseKind::Addressing});
         continue;
+      }
 
       if (POP::isVolatileAccess(user))
         return false;
 
-      // If the user is something which actually expects the full structure like
-      // a call then we cannot perform the optimization.
-      if (!isa<StructGEPOp, POP::StoreOp, POP::LoadOp, POP::MemcpyOp,
-               DebugInfo::ValueOp, StackAllocLifetimeStartOp,
-               StackAllocLifetimeEndOp>(user))
-        return false;
-
-      // If the user is an unresolved index struct gep, we cannot yet perform
-      // the optimization.
       if (auto gep = dyn_cast<StructGEPOp>(user)) {
+        // An unresolved index does not select a field yet.
         if (!llvm::all_of(gep.getIndices(), isConstantIndex))
           return false;
 
-        if (!areAllDerivedUsersSafeToPromote(gep, layout, slices))
+        if (!areAllDerivedUsersSafeToPromote(table, entry.derived, target,
+                                             layout, slices))
           return false;
+
+        int64_t index =
+            cast<IntegerAttr>(gep.getIndices().getValue().front()).getInt();
+        if (index < 0 || index >= static_cast<int64_t>(fields->size()))
+          return false;
+        uses.push_back(
+            {user, UseKind::ElementAddress, static_cast<unsigned>(index)});
+        continue;
       }
 
-      if (auto store = dyn_cast<POP::StoreOp>(user)) {
-        // If the user is the argument of the store, then we cannot elide.
-        if (store.getArg() == alloc)
+      if (auto store = dyn_cast<POP::StoreOp>(user))
+        if (!storesContainerValue(store, alloc.getResult(), containerTy))
           return false;
-        // `replaceAllUsesWith` does not type-check, so a store operand can
-        // disagree with the pointer's element type; a non-struct value has no
-        // fields to extract.
-        if (store.getPtr() == alloc && store.getArg().getType() != containerTy)
-          return false;
-      }
+
+      std::optional<UseKind> kind = getAggregateUseKind(user);
+      if (!kind)
+        return false;
+      uses.push_back({user, *kind});
     }
     return true;
   }
@@ -1196,22 +1462,16 @@ struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
     unsigned numFields = fields->size();
 
     SmallVector<bool> addressed(numFields, false);
-    for (Operation *user : alloc->getUsers()) {
-      auto gep = dyn_cast<StructGEPOp>(user);
-      if (!gep || slices.isAddressing(user))
-        continue;
-      auto index = dyn_cast<IntegerAttr>(gep.getIndices().getValue().front());
-      if (!index || index.getInt() < 0 || index.getInt() >= numFields)
-        return false;
-      addressed[index.getInt()] = true;
-    }
+    for (const AllocaUse &use : uses)
+      if (use.kind == UseKind::ElementAddress)
+        addressed[use.element] = true;
     for (auto [use, index] : slices.accesses)
       addressed[index] = true;
 
     // A run of fields shares one allocation so that one copy over them stays
     // one copy. With no copy, the run holds fields in memory that each would
     // otherwise get an allocation of its own.
-    bool hasCopy = hasCopyUser(alloc.getResult());
+    bool hasCopy = table.hasCopy;
 
     // Without a layout no copy is split anyway, so each field stands alone,
     // and nothing has to establish what bytes a run of them occupies.
@@ -1244,25 +1504,10 @@ struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
       first = last;
     }
     partStart.push_back(numFields);
-    // A struct with no field owns no bytes and keeps no partition. The
+    // A struct with no field does not own bytes and does not keep a
+    // partition. The
     // decomposition still runs, which erases the allocation and its accesses.
     return numPartitions() > 1 || numFields <= 1;
-  }
-
-  /// A pointer to the first field of partition `p`, typed as the allocation
-  /// that partition gets.
-  Value partPointer(OpBuilder &b, Location loc, unsigned p,
-                    ArrayRef<Type> fields) {
-    auto space =
-        cast<PointerType>(alloc.getResult().getType()).getAddressSpace();
-    unsigned first = partStart[p];
-    Value ptr =
-        StructGEPOp::create(b, loc, PointerType::get(fields[first], space),
-                            alloc.getResult(), b.getIndexAttr(first));
-    if (partSize(p) == 1)
-      return ptr;
-    return PointerBitcastOp::create(b, loc,
-                                    PointerType::get(partTypes[p], space), ptr);
   }
 
   /// The fields that the byte-addressed accesses cover.
@@ -1276,17 +1521,18 @@ struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
         layout.getAggregateElementOffsets(target, containerTy);
     if (!elementTypes || !offsets)
       return {};
-    return resolveElementSlices(alloc, target, *elementTypes, *offsets, layout);
+    return resolveElementSlices(alloc, table, target, *elementTypes, *offsets,
+                                layout);
   }
 
   /// The allocation that replaces field `index`. An access addresses the
   /// field, so the field is a partition of its own.
   Value elementAllocation(unsigned index) { return newAllocas[partOf[index]]; }
 
-  bool prepareCopies() {
+  bool planCopyRewrites() {
     // Most allocations are reached by no copy at all and have nothing to
-    // prepare. Establishing byte ranges costs more than this test.
-    if (!hasCopyUser(alloc.getResult()))
+    // plan.
+    if (!table.hasCopy)
       return true;
     TargetInfoAttr target = layoutFor(alloc);
     if (!target)
@@ -1301,14 +1547,12 @@ struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
     for (unsigned p = 0, e = numPartitions(); p < e; ++p)
       partOffsets.push_back((*offsets)[partStart[p]]);
     partOffsets.push_back(offsets->back());
-    return prepareCopiesForDecomposition(
-        builder, alloc, target, partTypes, partOffsets,
-        [&](OpBuilder &b, Location loc, unsigned p) -> Value {
-          // The partition pointer stays in the allocation's address space;
-          // only `ArrayGEPOp` and `OffsetOp` infer that from the operand.
-          return partPointer(b, loc, p, *elementTypes);
-        },
-        layout);
+    std::optional<CopyPlan> plan = planCopiesForPartitionTypes(
+        alloc, table, target, partTypes, partOffsets, layout);
+    if (!plan)
+      return false;
+    copies = std::move(*plan);
+    return true;
   }
 
   // Allocate the memory which should replace the main alloc, one per
@@ -1330,16 +1574,15 @@ struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
   }
 
   /// Replace some of the struct specific things.
-  void replaceUserImpl(Operation *user,
-                       SmallVectorImpl<Operation *> &toDelete) {
-    if (auto gep = dyn_cast<StructGEPOp>(user)) {
+  void rewriteUseImpl(const AllocaUse &use,
+                      SmallVectorImpl<Operation *> &toDelete) {
+    Operation *user = use.user;
+    if (use.kind == UseKind::ElementAddress) {
+      auto gep = cast<StructGEPOp>(user);
       ArrayRef<Attribute> indices = gep.getIndices().getValue();
-      // A GEP of the input addresses its field, so the field is a partition
-      // of its own and the allocation holds the field's own type. A GEP that
-      // `partPointer` built for a partition of several fields is replaced by
-      // the allocation of that partition. Its only user is the bitcast to
-      // the type of the partition, which then casts the type to itself.
-      unsigned part = partOf[cast<IntegerAttr>(indices.front()).getInt()];
+      // The leading index addresses the field, so the field is a partition
+      // of its own and the allocation holds the field's own type.
+      unsigned part = partOf[use.element];
       Value field = newAllocas[part];
       // The leading index picked the field this alloca replaces; the rest still
       // walk into it.
@@ -1348,7 +1591,8 @@ struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
                                     indices.drop_front());
       }
       gep.replaceAllUsesWith(field);
-    } else if (auto load = dyn_cast<POP::LoadOp>(user)) {
+    } else if (use.kind == UseKind::Load) {
+      auto load = cast<POP::LoadOp>(user);
       // One load per partition, and one field value per field, using the fact
       // that C++ will make value null by default.
       unsigned numFields = partOf.size();
@@ -1426,7 +1670,8 @@ struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
         // Replace any other value user with `create(load(%newAlloc_i), ...)`.
         loadUser.set(getOrCreateAggregateLoad());
       }
-    } else if (auto value = dyn_cast<DebugInfo::ValueOp>(user)) {
+    } else {
+      auto value = cast<DebugInfo::ValueOp>(user);
       OpBuilder b(value);
       DebugInfo::DILocalVariableAttr valueInfo = value.getValueInfo();
       DebugInfo::DIExprAttr conversionExpr = value.getConversionExprAttr();
@@ -1451,14 +1696,18 @@ struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
   /// Create the value one partition's allocation holds, out of the whole
   /// struct value `operand`.
   Value createExtract(Location loc, Value operand, int64_t p) {
+    // The fold takes the field of a `kgen.struct.create` operand directly, so
+    // a stored struct that was built here does not need an extract.
+    auto field = [&](unsigned i) -> Value {
+      return builder.createOrFold<StructExtractOp>(loc, operand,
+                                                   builder.getIndexAttr(i));
+    };
     unsigned first = partStart[p];
     if (partSize(p) == 1)
-      return StructExtractOp::create(builder, loc, operand,
-                                     builder.getIndexAttr(first));
+      return field(first);
     SmallVector<Value> fields;
     for (unsigned i = first, e = partStart[p + 1]; i != e; ++i)
-      fields.push_back(StructExtractOp::create(builder, loc, operand,
-                                               builder.getIndexAttr(i)));
+      fields.push_back(field(i));
     return StructCreateOp::create(builder, loc, partTypes[p], fields);
   }
 };
@@ -1477,7 +1726,13 @@ struct ReplaceArray : public Replacer<ReplaceArray, POP::ArrayType> {
                  layout),
         leafReplacer(leafReplacer) {}
 
-  bool canRun() {
+  static bool acceptsDirectUser(Operation *user) {
+    return acceptsAggregateDirectUser(user);
+  }
+
+  /// Assign a `UseKind` to every use of the allocation. Returns false when some
+  /// use has none, which is when the array stays whole.
+  bool classifyUses() {
     if (!canEstablishAlignment(alloc))
       return false;
 
@@ -1489,30 +1744,17 @@ struct ReplaceArray : public Replacer<ReplaceArray, POP::ArrayType> {
     if (containerTy.getResolvedSize() > maxNumElements)
       return false;
 
-    for (Operation *user : alloc->getUsers()) {
-      if (slices.isAddressing(user))
+    uses.clear();
+    TargetInfoAttr target = lookupTargetInfo(alloc);
+    for (const SliceUse &entry : table.usesOf(0)) {
+      Operation *user = entry.use->getOwner();
+      if (slices.isAddressing(user)) {
+        uses.push_back({user, UseKind::Addressing});
         continue;
+      }
 
       if (POP::isVolatileAccess(user))
         return false;
-
-      // If the user is something which actually expects the full structure like
-      // a call then we cannot perform the optimization.
-      if (!isa<POP::ArrayGEPOp, POP::StoreOp, POP::LoadOp, POP::MemcpyOp,
-               DebugInfo::ValueOp, StackAllocLifetimeStartOp,
-               StackAllocLifetimeEndOp>(user))
-        return false;
-
-      if (auto store = dyn_cast<POP::StoreOp>(user)) {
-        // If the user is the argument of the store, then we cannot elide.
-        if (store.getArg() == alloc)
-          return false;
-        // `replaceAllUsesWith` does not type-check, so a store operand can
-        // disagree with the pointer's element type; a non-array value has no
-        // elements to extract.
-        if (store.getPtr() == alloc && store.getArg().getType() != containerTy)
-          return false;
-      }
 
       // We only support array GEPs of constant array indexing.
       if (auto gep = dyn_cast<POP::ArrayGEPOp>(user)) {
@@ -1524,9 +1766,22 @@ struct ReplaceArray : public Replacer<ReplaceArray, POP::ArrayType> {
         if (*index >= *containerTy.getResolvedSize())
           return false;
 
-        if (!areAllDerivedUsersSafeToPromote(gep, layout, slices))
+        if (!areAllDerivedUsersSafeToPromote(table, entry.derived, target,
+                                             layout, slices))
           return false;
+        uses.push_back(
+            {user, UseKind::ElementAddress, static_cast<unsigned>(*index)});
+        continue;
       }
+
+      if (auto store = dyn_cast<POP::StoreOp>(user))
+        if (!storesContainerValue(store, alloc.getResult(), containerTy))
+          return false;
+
+      std::optional<UseKind> kind = getAggregateUseKind(user);
+      if (!kind)
+        return false;
+      uses.push_back({user, *kind});
     }
 
     return true;
@@ -1553,20 +1808,6 @@ struct ReplaceArray : public Replacer<ReplaceArray, POP::ArrayType> {
     return POP::ArrayType::get(partSize(p), elem);
   }
 
-  /// A pointer to the first element of partition `p`, typed as the allocation
-  /// that partition gets.
-  Value partPointer(OpBuilder &b, Location loc, unsigned p) {
-    auto indexType = SIMDType::getScalarIndexType(b.getContext());
-    Value at = ParamConstantOp::create(
-        b, loc, SIMDAttr::get(static_cast<uint64_t>(partStart[p]), indexType));
-    Value ptr = ArrayGEPOp::create(b, loc, alloc.getResult(), at);
-    if (partSize(p) == 1)
-      return ptr;
-    auto space = cast<PointerType>(ptr.getType()).getAddressSpace();
-    return PointerBitcastOp::create(b, loc,
-                                    PointerType::get(partType(p), space), ptr);
-  }
-
   /// Group the elements into the allocations the decomposition creates. An
   /// access that addresses one element pins a boundary on each side of it. A
   /// copy moves bytes and splits at any boundary, so it pins none, and a run
@@ -1581,21 +1822,15 @@ struct ReplaceArray : public Replacer<ReplaceArray, POP::ArrayType> {
       return false;
 
     SmallVector<bool> addressed(numElems, false);
-    for (Operation *user : alloc->getUsers()) {
-      auto gep = dyn_cast<POP::ArrayGEPOp>(user);
-      if (!gep || slices.isAddressing(user))
-        continue;
-      std::optional<int64_t> index = matchConstantIndex(gep.getIndex());
-      if (!index)
-        return false;
-      addressed[*index] = true;
-    }
+    for (const AllocaUse &use : uses)
+      if (use.kind == UseKind::ElementAddress)
+        addressed[use.element] = true;
     for (auto [use, index] : slices.accesses)
       addressed[index] = true;
 
-    buildPartitions(addressed, hasCopyUser(alloc.getResult()), partStart,
-                    partOf);
-    // An array of no element owns no bytes and keeps no partition. The
+    buildPartitions(addressed, table.hasCopy, partStart, partOf);
+    // An array with no element does not own bytes and does not keep a
+    // partition. The
     // decomposition still runs, which erases the allocation and its accesses.
     return numPartitions() > 1 || numElems <= 1;
   }
@@ -1604,7 +1839,8 @@ struct ReplaceArray : public Replacer<ReplaceArray, POP::ArrayType> {
   ElementSlices resolveSlices() {
     TargetInfoAttr target = layoutFor(alloc);
     std::optional<int64_t> count = containerTy.getResolvedSize();
-    // `canRun` declines a longer array, so its accesses need no element.
+    // `classifyUses` declines a longer array, so its accesses do not need an
+    // element.
     if (!target || !count || *count < 0 || *count > maxNumElements)
       return {};
     std::optional<SmallVector<int64_t>> offsets =
@@ -1612,15 +1848,16 @@ struct ReplaceArray : public Replacer<ReplaceArray, POP::ArrayType> {
     if (!offsets)
       return {};
     SmallVector<Type> elementTypes(*count, containerTy.getElementType());
-    return resolveElementSlices(alloc, target, elementTypes, *offsets, layout);
+    return resolveElementSlices(alloc, table, target, elementTypes, *offsets,
+                                layout);
   }
 
   /// The allocation that replaces element `index`. An access addresses the
   /// element, so the element is a partition of its own.
   Value elementAllocation(unsigned index) { return newAllocas[partOf[index]]; }
 
-  bool prepareCopies() {
-    if (!hasCopyUser(alloc.getResult()))
+  bool planCopyRewrites() {
+    if (!table.hasCopy)
       return true;
     TargetInfoAttr target = layoutFor(alloc);
     if (!target)
@@ -1636,12 +1873,12 @@ struct ReplaceArray : public Replacer<ReplaceArray, POP::ArrayType> {
       partOffsets.push_back((*offsets)[partStart[p]]);
     }
     partOffsets.push_back(offsets->back());
-    return prepareCopiesForDecomposition(
-        builder, alloc, target, partTypes, partOffsets,
-        [&](OpBuilder &b, Location loc, unsigned p) -> Value {
-          return partPointer(b, loc, p);
-        },
-        layout);
+    std::optional<CopyPlan> plan = planCopiesForPartitionTypes(
+        alloc, table, target, partTypes, partOffsets, layout);
+    if (!plan)
+      return false;
+    copies = std::move(*plan);
+    return true;
   }
 
   /// Allocate the stack allocations which replace the single array
@@ -1670,27 +1907,32 @@ struct ReplaceArray : public Replacer<ReplaceArray, POP::ArrayType> {
   /// Create the value one partition's allocation holds, out of the whole
   /// array value `operand`.
   Value createExtract(mlir::Location loc, Value operand, int64_t p) {
+    // The fold takes the element of a `pop.array.create` operand directly, so
+    // a stored array that was built here does not need a `pop.array.get`.
+    auto element = [&](unsigned i) -> Value {
+      return builder.createOrFold<POP::ArrayGetOp>(loc, operand,
+                                                   builder.getIndexAttr(i));
+    };
     unsigned start = partStart[p];
     if (partSize(p) == 1)
-      return POP::ArrayGetOp::create(builder, loc, operand,
-                                     builder.getIndexAttr(start));
+      return element(start);
     SmallVector<Value> elements;
     for (unsigned i = start, e = partStart[p + 1]; i < e; ++i)
-      elements.push_back(POP::ArrayGetOp::create(builder, loc, operand,
-                                                 builder.getIndexAttr(i)));
+      elements.push_back(element(i));
     return POP::ArrayCreateOp::create(builder, loc, partType(p), elements);
   }
 
   /// Handle the array specific ops.
-  void replaceUserImpl(Operation *user,
-                       SmallVectorImpl<Operation *> &toDelete) {
-    if (auto gep = dyn_cast<ArrayGEPOp>(user)) {
-      // A GEP of the input addresses an element that is a partition of its
-      // own. A GEP that `partPointer` built for a longer partition has the
-      // bitcast to the type of the partition as its only user.
-      std::optional<int64_t> index = matchConstantIndex(gep.getIndex());
-      gep.replaceAllUsesWith(newAllocas[partOf[*index]]);
-    } else if (auto load = dyn_cast<POP::LoadOp>(user)) {
+  void rewriteUseImpl(const AllocaUse &use,
+                      SmallVectorImpl<Operation *> &toDelete) {
+    Operation *user = use.user;
+    if (use.kind == UseKind::ElementAddress) {
+      // The GEP addresses its element, so the element is a partition of its
+      // own.
+      cast<ArrayGEPOp>(user).replaceAllUsesWith(
+          newAllocas[partOf[use.element]]);
+    } else if (use.kind == UseKind::Load) {
+      auto load = cast<POP::LoadOp>(user);
       int64_t sizeOfArray = *containerTy.getResolvedSize();
 
       // One load per partition, and one element value per element, using the
@@ -1764,7 +2006,8 @@ struct ReplaceArray : public Replacer<ReplaceArray, POP::ArrayType> {
                                                  load.getType(), allScalars);
         load.replaceAllUsesWith(newArr.getResult());
       }
-    } else if (auto value = dyn_cast<DebugInfo::ValueOp>(user)) {
+    } else {
+      auto value = cast<DebugInfo::ValueOp>(user);
       // Re-express the debug-info value of the whole array as one per-element
       // value pointing at the corresponding scalar allocation.
       OpBuilder b(value);
@@ -1803,9 +2046,11 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
   /// True if `ptr` reaches the slot only through offset-zero bitcasts/GEPs and
   /// is used solely to load/store the slot's own element type -- a round-trip
   /// pun aliasing the slot. A different type or address-space change is not.
-  bool isRoundTripAlias(Value ptr) {
+  bool isRoundTripAlias(unsigned pointer) {
     Type slotTy = alloc.getResult().getType();
-    for (Operation *user : ptr.getUsers()) {
+    for (const SliceUse &entry : table.usesOf(pointer)) {
+      Value ptr = entry.use->get();
+      Operation *user = entry.use->getOwner();
       if (auto store = dyn_cast<POP::StoreOp>(user)) {
         if (store.getArg() == ptr || ptr.getType() != slotTy)
           return false;
@@ -1813,7 +2058,7 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
         if (ptr.getType() != slotTy)
           return false;
       } else if (isa<PointerBitcastOp>(user)) {
-        if (!isRoundTripAlias(user->getResult(0)))
+        if (!isRoundTripAlias(entry.derived))
           return false;
       } else if (auto gep = dyn_cast<StructGEPOp>(user)) {
         auto isZero = [](Attribute index) {
@@ -1821,11 +2066,11 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
           return intAttr && intAttr.getInt() == 0;
         };
         if (!llvm::all_of(gep.getIndices(), isZero) ||
-            !isRoundTripAlias(gep.getResult()))
+            !isRoundTripAlias(entry.derived))
           return false;
       } else if (auto gep = dyn_cast<POP::ArrayGEPOp>(user)) {
         if (matchConstantIndex(gep.getIndex()) != 0 ||
-            !isRoundTripAlias(gep.getResult()))
+            !isRoundTripAlias(entry.derived))
           return false;
       } else {
         return false;
@@ -1853,10 +2098,11 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
   /// -- leaving the slot for mem2reg to promote. Returns whether it changed
   /// anything. Used for scalar slots, where there is nothing to split.
   bool foldRoundTrips(SmallVectorImpl<Operation *> &toDelete) {
+    table = *collectAllocaSlices(alloc, [](Operation *) { return true; });
     SmallVector<PointerBitcastOp> puns;
-    for (Operation *user : alloc->getUsers()) {
-      if (auto bitcast = dyn_cast<PointerBitcastOp>(user))
-        if (isRoundTripAlias(bitcast.getResult()))
+    for (const SliceUse &entry : table.usesOf(0)) {
+      if (auto bitcast = dyn_cast<PointerBitcastOp>(entry.use->getOwner()))
+        if (isRoundTripAlias(entry.derived))
           puns.push_back(bitcast);
     }
     for (PointerBitcastOp bitcast : puns) {
@@ -1866,7 +2112,18 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
     return !puns.empty();
   }
 
-  bool canRun() {
+  /// The direct users that `classifyUses` reads. It accepts a bitcast only
+  /// when the bitcast is a round-trip pun, and each other op under the checks
+  /// below.
+  static bool acceptsDirectUser(Operation *user) {
+    return isa<PointerBitcastOp, POP::OffsetOp, POP::StoreOp, POP::LoadOp,
+               POP::ArrayGEPOp, POP::MemcpyOp, StructGEPOp,
+               StackAllocLifetimeStartOp, StackAllocLifetimeEndOp>(user);
+  }
+
+  /// Assign a `UseKind` to every use of the allocation. Returns false when some
+  /// use has none, which is when the stack stays whole.
+  bool classifyUses() {
     if (!canEstablishAlignment(alloc))
       return false;
 
@@ -1875,20 +2132,22 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
     if (cast<IntegerAttr>(alloc.getCount()).getInt() == 0)
       return false;
 
-    for (Operation *user : alloc->getUsers()) {
+    uses.clear();
+    TargetInfoAttr target = lookupTargetInfo(alloc);
+    for (const SliceUse &entry : table.usesOf(0)) {
+      Operation *user = entry.use->getOwner();
       if (POP::isVolatileAccess(user))
         return false;
 
       // Look through a pointer-bitcast round-trip pun.
-      if (auto bitcast = dyn_cast<PointerBitcastOp>(user)) {
-        if (!isRoundTripAlias(bitcast.getResult()))
+      if (isa<PointerBitcastOp>(user)) {
+        if (!isRoundTripAlias(entry.derived))
           return false;
+        uses.push_back({user, UseKind::RoundTrip});
         continue;
       }
 
-      if (!isa<POP::OffsetOp, POP::StoreOp, POP::LoadOp, POP::ArrayGEPOp,
-               POP::MemcpyOp, StructGEPOp, StackAllocLifetimeStartOp,
-               StackAllocLifetimeEndOp>(user))
+      if (!acceptsDirectUser(user))
         return false;
 
       // An access on the slot itself reaches its first element, so it is held
@@ -1908,8 +2167,8 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
       // A GEP addresses one element of the slot, which decomposition gives an
       // allocation of its own, so the GEP's users must stay inside it.
       if (isa<POP::ArrayGEPOp, StructGEPOp>(user)) {
-        if (!areAllDerivedUsersSafeToPromote(user->getResult(0), layout,
-                                             slices))
+        if (!areAllDerivedUsersSafeToPromote(table, entry.derived, target,
+                                             layout, slices))
           return false;
       }
 
@@ -1929,7 +2188,8 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
         // offsets, because they are canonicalized down to just one offset.
         // Same width rule as `areAllDerivedUsersSafeToPromote`.
         auto elementTy = cast<PointerType>(offset.getType()).getElementType();
-        for (Operation *user : offset->getUsers()) {
+        for (const SliceUse &offsetEntry : table.usesOf(entry.derived)) {
+          Operation *user = offsetEntry.use->getOwner();
           // If the user is the argument of the store, then we cannot elide.
           if (auto store = dyn_cast<POP::StoreOp>(user)) {
             if (store.getArg() == offset || POP::isVolatileAccess(store) ||
@@ -1940,13 +2200,29 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
                 load.getResult().getType() != elementTy)
               return false;
           } else if (isa<POP::ArrayGEPOp, StructGEPOp>(user)) {
-            if (!areAllDerivedUsersSafeToPromote(user->getResult(0), layout,
-                                                 slices))
+            if (!areAllDerivedUsersSafeToPromote(table, offsetEntry.derived,
+                                                 target, layout, slices))
               return false;
           } else {
             return false;
           }
         }
+        uses.push_back(
+            {user, UseKind::ElementAddress, static_cast<unsigned>(*index)});
+      } else if (isa<POP::ArrayGEPOp, StructGEPOp>(user)) {
+        // A GEP on the allocation pointer addresses slot zero.
+        uses.push_back({user, UseKind::ElementAddress});
+      } else if (isa<POP::StoreOp>(user)) {
+        uses.push_back({user, UseKind::Store});
+      } else if (isa<POP::LoadOp>(user)) {
+        uses.push_back({user, UseKind::Load});
+      } else if (isa<POP::MemcpyOp>(user)) {
+        uses.push_back({user, UseKind::Copy});
+      } else if (isa<StackAllocLifetimeStartOp, StackAllocLifetimeEndOp>(
+                     user)) {
+        uses.push_back({user, UseKind::LifetimeMarker});
+      } else {
+        return false;
       }
     }
 
@@ -1977,16 +2253,11 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
     int64_t numElems = cast<IntegerAttr>(alloc.getCount()).getInt();
 
     SmallVector<bool> addressed(numElems, false);
-    for (Operation *user : alloc->getUsers()) {
-      if (auto offset = dyn_cast<POP::OffsetOp>(user))
-        addressed[*matchConstantIndex(offset.getIndex())] = true;
-      else if (!isa<POP::MemcpyOp, StackAllocLifetimeStartOp,
-                    StackAllocLifetimeEndOp>(user))
-        addressed[0] = true;
-    }
+    for (const AllocaUse &use : uses)
+      if (use.kind != UseKind::Copy && use.kind != UseKind::LifetimeMarker)
+        addressed[use.element] = true;
 
-    buildPartitions(addressed, hasCopyUser(alloc.getResult()), partStart,
-                    partOf);
+    buildPartitions(addressed, table.hasCopy, partStart, partOf);
     return numPartitions() > 1;
   }
 
@@ -1996,8 +2267,8 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
 
   Value elementAllocation(unsigned) { return {}; }
 
-  bool prepareCopies() {
-    if (!hasCopyUser(alloc.getResult()))
+  bool planCopyRewrites() {
+    if (!table.hasCopy)
       return true;
     TargetInfoAttr target = layoutFor(alloc);
     if (!target)
@@ -2020,16 +2291,12 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
                                        : 0);
     }
     partOffsets.push_back(partStart.back() * *stride);
-    return prepareCopiesForElements(
-        builder, alloc.getResult(), target, partOffsets, partSizes,
-        [&](OpBuilder &b, Location loc, unsigned p) -> Value {
-          auto indexType = SIMDType::getScalarIndexType(b.getContext());
-          Value at = ParamConstantOp::create(
-              b, loc,
-              SIMDAttr::get(static_cast<uint64_t>(partStart[p]), indexType));
-          return POP::OffsetOp::create(b, loc, alloc.getResult(), at);
-        },
-        layout);
+    std::optional<CopyPlan> plan = planCopiesForPartitions(
+        alloc.getResult(), table, target, partOffsets, partSizes, layout);
+    if (!plan)
+      return false;
+    copies = std::move(*plan);
+    return true;
   }
 
   /// Allocate the stack allocations which replace the single stack
@@ -2060,13 +2327,14 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
     return operand;
   }
 
-  void replaceUserImpl(Operation *user,
-                       SmallVectorImpl<Operation *> &toDelete) {
-    if (auto bitcast = dyn_cast<PointerBitcastOp>(user)) {
-      rewriteRoundTrip(bitcast.getResult(), newAllocas[0], toDelete);
+  void rewriteUseImpl(const AllocaUse &use,
+                      SmallVectorImpl<Operation *> &toDelete) {
+    Operation *user = use.user;
+    if (use.kind == UseKind::RoundTrip) {
+      rewriteRoundTrip(cast<PointerBitcastOp>(user).getResult(), newAllocas[0],
+                       toDelete);
     } else if (auto offset = dyn_cast<OffsetOp>(user)) {
-      std::optional<int64_t> index = matchConstantIndex(offset.getIndex());
-      offset.replaceAllUsesWith(newAllocas[partOf[*index]]);
+      offset.replaceAllUsesWith(newAllocas[partOf[use.element]]);
     } else if (auto gep = dyn_cast<ArrayGEPOp>(user)) {
       // An array GEP is implicitly on the first element so swap it for a GEP on
       // that allocation. We don't need to check the index because if it is
@@ -2082,7 +2350,8 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
           StructGEPOp::create(builder, gep.getLoc(), gep.getType(),
                               newAllocas[0], gep.getIndices().getValue());
       gep.replaceAllUsesWith(newGep.getResult());
-    } else if (auto load = dyn_cast<LoadOp>(user)) {
+    } else {
+      auto load = cast<LoadOp>(user);
       // A load from a stack allocation is implicitly the first element in the
       // stack.
       Value v = POP::LoadOp::create(builder, load.getLoc(), newAllocas[0]);

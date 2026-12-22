@@ -53,7 +53,7 @@ def test_init_from_invalid_string() raises:
 
 def test_init_from_invalid_byte_span() raises:
     with assert_raises(error=NulTerminationError.missing_nul()):
-        _ = CStringSpan(Span[Byte, ImmUntrackedOrigin]())
+        _ = CStringSpan(Span[Byte, ImmUnsafeUntrackedOrigin]())
 
     with assert_raises(error=NulTerminationError.missing_nul()):
         _ = CStringSpan([Byte(1), Byte(2)])

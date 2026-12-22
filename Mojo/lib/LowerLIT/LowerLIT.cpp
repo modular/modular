@@ -2465,11 +2465,7 @@ static Value lowerOp(RefPackConcatOp op, RefPackConcatOpAdaptor adaptor,
 static Value lowerVersionOp(Operation *op, int64_t number, LITTypeLowerer &b) {
   return ParamConstantOp::create(
       b, op->getLoc(),
-      KGEN::SIMDAttr::get(
-          KGEN::DTypeValue(number, KGENDType::index),
-          SIMDType::get(
-              /*size=*/1,
-              DTypeConstantAttr::get(op->getContext(), KGENDType::index))));
+      KGEN::SIMDAttr::getScalarIndex(op->getContext(), number));
 }
 
 // lit.mojo.version.major => kgen.param.constant : scalar<index>

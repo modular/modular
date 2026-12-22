@@ -105,9 +105,9 @@ def naive_matrix_multiplication[
     BM: Int,
     BN: Int,
 ](
-    a: ImmTileTensor[dtype, a_layout, ImmUntrackedOrigin],
-    b: ImmTileTensor[dtype, b_layout, ImmUntrackedOrigin],
-    c: MutTileTensor[dtype, c_layout, MutUntrackedOrigin],
+    a: ImmTileTensor[dtype, a_layout, ImmUnsafeUntrackedOrigin],
+    b: ImmTileTensor[dtype, b_layout, ImmUnsafeUntrackedOrigin],
+    c: MutTileTensor[dtype, c_layout, MutUnsafeUntrackedOrigin],
 ):
     """
     GEMM kernel that performs matrix multiplication C = A * B.
@@ -183,9 +183,9 @@ def coalescing_matrix_multiplication[
     BM: Int,
     BN: Int,
 ](
-    a: ImmTileTensor[dtype, a_layout, ImmUntrackedOrigin],
-    b: ImmTileTensor[dtype, b_layout, ImmUntrackedOrigin],
-    c: MutTileTensor[dtype, c_layout, MutUntrackedOrigin],
+    a: ImmTileTensor[dtype, a_layout, ImmUnsafeUntrackedOrigin],
+    b: ImmTileTensor[dtype, b_layout, ImmUnsafeUntrackedOrigin],
+    c: MutTileTensor[dtype, c_layout, MutUnsafeUntrackedOrigin],
 ):
     """
     GEMM kernel that performs matrix multiplication C = A * B with
@@ -258,9 +258,9 @@ def tiled_matrix_multiplication[
     BK: Int,
     NUM_THREADS: Int,
 ](
-    a: ImmTileTensor[dtype, a_layout, ImmUntrackedOrigin],
-    b: ImmTileTensor[dtype, b_layout, ImmUntrackedOrigin],
-    c: MutTileTensor[dtype, c_layout, MutUntrackedOrigin],
+    a: ImmTileTensor[dtype, a_layout, ImmUnsafeUntrackedOrigin],
+    b: ImmTileTensor[dtype, b_layout, ImmUnsafeUntrackedOrigin],
+    c: MutTileTensor[dtype, c_layout, MutUnsafeUntrackedOrigin],
 ):
     """
     Tiled GEMM kernel that performs matrix multiplication C = A * B using
@@ -361,9 +361,9 @@ def tiled_register_matrix_multiplication[
     TM: Int,
     NUM_THREADS: Int,
 ](
-    a: ImmTileTensor[dtype, a_layout, ImmUntrackedOrigin],
-    b: ImmTileTensor[dtype, b_layout, ImmUntrackedOrigin],
-    c: MutTileTensor[dtype, c_layout, MutUntrackedOrigin],
+    a: ImmTileTensor[dtype, a_layout, ImmUnsafeUntrackedOrigin],
+    b: ImmTileTensor[dtype, b_layout, ImmUnsafeUntrackedOrigin],
+    c: MutTileTensor[dtype, c_layout, MutUnsafeUntrackedOrigin],
 ):
     """
     Tiled GEMM kernel that performs matrix multiplication C = A * B using
@@ -477,9 +477,9 @@ def block_tiled_matrix_multiplication[
     TN: Int,
     NUM_THREADS: Int,
 ](
-    a: ImmTileTensor[dtype, a_layout, ImmUntrackedOrigin],
-    b: ImmTileTensor[dtype, b_layout, ImmUntrackedOrigin],
-    c: MutTileTensor[dtype, c_layout, MutUntrackedOrigin],
+    a: ImmTileTensor[dtype, a_layout, ImmUnsafeUntrackedOrigin],
+    b: ImmTileTensor[dtype, b_layout, ImmUnsafeUntrackedOrigin],
+    c: MutTileTensor[dtype, c_layout, MutUnsafeUntrackedOrigin],
 ):
     """
     Tiled GEMM kernel that performs matrix multiplication C = A * B.
@@ -588,9 +588,9 @@ def block_tiled_vectorized_matrix_multiplication[
     TN: Int,
     NUM_THREADS: Int,
 ](
-    a: ImmTileTensor[dtype, a_layout, ImmUntrackedOrigin],
-    b: ImmTileTensor[dtype, b_layout, ImmUntrackedOrigin],
-    c: MutTileTensor[dtype, c_layout, MutUntrackedOrigin],
+    a: ImmTileTensor[dtype, a_layout, ImmUnsafeUntrackedOrigin],
+    b: ImmTileTensor[dtype, b_layout, ImmUnsafeUntrackedOrigin],
+    c: MutTileTensor[dtype, c_layout, MutUnsafeUntrackedOrigin],
 ):
     """
     Tiled GEMM kernel that performs matrix multiplication C = A * B with
@@ -731,9 +731,9 @@ def tensor_core_matrix_multiplication[
     MMA_N: Int,
     MMA_K: Int,
 ](
-    A: ImmTileTensor[dtype, layout_a, ImmUntrackedOrigin],
-    B: ImmTileTensor[dtype, layout_b, ImmUntrackedOrigin],
-    C: MutTileTensor[dtype, layout_c, MutUntrackedOrigin],
+    A: ImmTileTensor[dtype, layout_a, ImmUnsafeUntrackedOrigin],
+    B: ImmTileTensor[dtype, layout_b, ImmUnsafeUntrackedOrigin],
+    C: MutTileTensor[dtype, layout_c, MutUnsafeUntrackedOrigin],
 ):
     """
     Tiled GEMM kernel that performs matrix multiplication C = A * B using

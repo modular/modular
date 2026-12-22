@@ -231,10 +231,10 @@ def run_dispatch[
         TileTensor(Span(tables[2]), ptrs_layout),
         ctx,
         ExpertLoadTally(
-            MutPointer[UInt64, MutUntrackedOrigin](
+            MutPointer[UInt64, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(rank.load.unsafe_ptr())
             ),
-            ImmPointer[Int32, ImmUntrackedOrigin](
+            ImmPointer[Int32, ImmUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(rank.layer.unsafe_ptr())
             ),
         ),
@@ -253,7 +253,7 @@ def run_combine[
     comptime n_experts = N_LOCAL * world
     comptime ptrs_layout = row_major[world]()
     var combined_tt = TileTensor(
-        MutPointer[BFloat16, MutUntrackedOrigin](
+        MutPointer[BFloat16, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(rank.combined.unsafe_ptr())
         ),
         row_major((n, Idx[HIDDEN])),

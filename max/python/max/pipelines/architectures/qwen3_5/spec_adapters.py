@@ -37,7 +37,7 @@ verify reads from the batch's ``passthrough_kv``.
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
@@ -64,11 +64,12 @@ from max.nn.kv_cache import (
     recurrent_leaf,
 )
 from max.nn.legacy.graph_groups import MRoPEPositions
+from max.nn.legacy.outputs import ReturnHiddenStates, legacy_modes
 from max.nn.legacy.transformer.transformer import (
     captures_by_device,
     fuse_captured_hidden_states,
 )
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import TextContext
 from max.pipelines.speculative.block_driver import BlockBatch
 from max.pipelines.speculative.config import SpeculativeConfig
@@ -182,7 +183,7 @@ class Qwen3_5RecurrentState:
         self,
         n_devs: int,
         num_draft_tokens: Dim,
-    ) -> Iterator[None]:
+    ) -> Generator[None]:
         """Binds the linear blocks' replay capture for the verify inside.
 
         The binding is unwound on the way out so the capture cannot leak into
@@ -375,7 +376,7 @@ def check(speculative: SpeculativeConfig, structured_output: bool) -> None:
 def verify(
     target: Any,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> VerifyFn:
     """Returns the verify of a Qwen3.5 model.
@@ -389,6 +390,7 @@ def verify(
             MTP head reads.
     """
     del draft_config
+    _, hidden_states = legacy_modes(LogitRows.VERIFY, (tap,))
     if hidden_states not in (
         ReturnHiddenStates.SELECTED_LAYERS,
         ReturnHiddenStates.ALL_NORMALIZED,

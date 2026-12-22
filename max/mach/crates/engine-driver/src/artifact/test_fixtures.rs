@@ -131,7 +131,7 @@ pub(crate) fn cache(artifact: &PipelineArtifact, rt: &mut FakeBridge) -> Unified
         draft_query_len: (engine.speculative.as_ref()).map_or(0, |spec| spec.draft_query_len),
     };
     let cache =
-        UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 256 << 20, 148).expect("layout");
+        UnifiedKvCache::from_layout(&artifact.kv_cache, &bounds, 256 << 20).expect("layout");
     cache.allocate(rt).expect("arena");
     UnifiedKv::new(cache)
 }
@@ -313,13 +313,8 @@ pub(crate) fn capture_plan_with_groups(
 pub(crate) fn runner(artifact: &PipelineArtifact, kv: &UnifiedKv) -> CaptureRunner {
     let engine = &artifact.engine_config;
     let cache = kv.cache();
-    let tree = KvTree::new(
-        &artifact.kv_cache,
-        cache.attention().expect("attention"),
-        cache.sm_count(),
-        false,
-    )
-    .expect("tree");
+    let tree =
+        KvTree::new(&artifact.kv_cache, cache.attention().expect("attention")).expect("tree");
     let spec = engine.speculative.as_ref().expect("speculative");
     CaptureRunner::new(
         tree,
@@ -358,10 +353,26 @@ pub(crate) fn collective_regions_group(
 /// data, signal and tcm regions of 4096, 64 and 256 bytes at distinct
 /// addresses per device.
 pub(crate) fn install_collective_init_outputs(rt: &FakeBridge, devices: usize) {
+    install_collective_init_words(rt, devices, |d| {
+        let base = 0x10_0000_0000_i64 * (i64::try_from(d).expect("device fits i64") + 1);
+        [base, 4096, base + 0x1000, 64, base + 0x2000, 256]
+    });
+}
+
+/// Installs the all-zero `collective_init` outputs of devices whose
+/// collectives set up no group with regions.
+pub(crate) fn install_collective_init_without_group(rt: &FakeBridge, devices: usize) {
+    install_collective_init_words(rt, devices, |_| [0; 6]);
+}
+
+fn install_collective_init_words(
+    rt: &FakeBridge,
+    devices: usize,
+    words: impl Fn(usize) -> [i64; 6],
+) {
     for d in 0..devices {
         let id = 9_000 + u32::try_from(d).expect("device fits u32");
-        let base = 0x10_0000_0000_i64 * (i64::try_from(d).expect("device fits i64") + 1);
-        let words = [base, 4096, base + 0x1000, 64, base + 0x2000, 256];
+        let words = words(d);
         rt.set_map_lookup(&format!("output{d}"), id);
         rt.set_tensor_meta(
             id,

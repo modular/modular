@@ -23,7 +23,7 @@ from __future__ import annotations
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines.lib import (
     CheckpointRole,
     KVCacheConfig,
@@ -33,7 +33,7 @@ from max.pipelines.lib import (
 )
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.lib.utils import parse_state_dict_from_weights
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from .dflash2_qwen3_5 import DFlash2Qwen3_5
 from .model_config import (
@@ -53,7 +53,7 @@ class DFlash2Qwen3_5ArchConfig(Llama3Config):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

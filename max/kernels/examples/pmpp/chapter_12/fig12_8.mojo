@@ -130,9 +130,9 @@ def block_exclusive_scan(
 
 # ========================== KERNEL CODE ==========================
 def filter_kernel(
-    input: ImmPointer[UInt32, ImmUntrackedOrigin],
-    output: MutPointer[UInt32, MutUntrackedOrigin],
-    output_size: MutPointer[UInt32, MutUntrackedOrigin],
+    input: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    output_size: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     N: UInt32,
 ):
     """Figure 12.8: Simple stable filter kernel using scan.

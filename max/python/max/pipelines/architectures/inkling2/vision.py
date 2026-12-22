@@ -53,7 +53,7 @@ from max.nn.sequential import ModuleList
 from max.pipelines.lib import PipelineConfig, WeightRenaming, WeightRule
 from max.pipelines.lib.graph_specs import GraphSpec
 from max.tensor import Tensor, default_dtype
-from transformers import AutoTokenizer, PretrainedConfig
+from transformers import AutoTokenizer, PreTrainedConfig
 
 from .preprocess_graph import Inkling2ImagePreprocess
 from .processor import Inkling2Processor, load_processor_config
@@ -89,7 +89,7 @@ class Inkling2VisionConfig:
 
     @classmethod
     def from_hf(
-        cls, vision_config: PretrainedConfig, *, text_hidden_size: int
+        cls, vision_config: PreTrainedConfig, *, text_hidden_size: int
     ) -> Inkling2VisionConfig:
         """Builds the config from the checkpoint's ``vision_config``.
 

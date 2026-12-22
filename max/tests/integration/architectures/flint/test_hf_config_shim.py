@@ -16,14 +16,14 @@ import json
 from pathlib import Path
 
 from max.pipelines.architectures import hf_config_shims
-from transformers import AutoConfig, PretrainedConfig
+from transformers import AutoConfig, PreTrainedConfig
 
 TESTDATA = Path(__file__).parent / "testdata"
 
 FULL_ATTENTION = [0, 1, 5, 9, 13, 17, 21, 25, 29, 33, 37, 41, 45, 48]
 
 
-def _stripped_config() -> PretrainedConfig:
+def _stripped_config() -> PreTrainedConfig:
     # The published config states layer_types; drop them so the config
     # object omits the attribute and the model config must derive the
     # default schedule.
@@ -32,7 +32,7 @@ def _stripped_config() -> PretrainedConfig:
     return hf_config_shims.FlintHFConfig(**raw)
 
 
-def _check(config: PretrainedConfig) -> None:
+def _check(config: PreTrainedConfig) -> None:
     assert config.model_type == "flint"
     assert config.num_hidden_layers == 49
     assert config.vocab_size == 150144

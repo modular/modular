@@ -107,45 +107,6 @@ struct OwnedPointer[T: AnyType](
         self._inner = alloc(Layout[Self.T].single()).into_thin()
         self._inner.unsafe_ptr().unsafe_write(init_with=init_with)
 
-    @deprecated(
-        "This `OwnedPointer` initializer is deprecated. Use the by value or"
-        " in-place initializers."
-    )
-    def __init__(
-        out self, *, copy_value: Self.T
-    ) where conforms_to(Self.T, Copyable):
-        """Constructs a new `OwnedPointer` by explicitly copying the passed value into a new backing allocation.
-
-        Args:
-            copy_value: The value to explicitly copy into the `OwnedPointer`.
-        """
-        self._inner = alloc(Layout[Self.T].single()).into_thin()
-        self._inner.unsafe_ptr().unsafe_write(copy=copy_value)
-
-    # Implicitly copyable lvalues would otherwise pick this borrowing overload
-    # over the by-value one, so exclude them to keep them off the deprecation.
-    @deprecated(
-        "This `OwnedPointer` initializer is deprecated. Use the by value or"
-        " in-place initializers."
-    )
-    def __init__[
-        _T: Copyable, _low_priority: NoneType = None
-    ](out self: OwnedPointer[_T], value: _T) where not conforms_to(
-        _T, ImplicitlyCopyable
-    ):
-        """Constructs a new `OwnedPointer` by copying the passed value into a new backing allocation.
-
-        Parameters:
-            _T: The type of the data to store.
-            _low_priority: A dummy parameter that lowers the selection priority of
-                this constructor.
-
-        Args:
-            value: The value to copy into the `OwnedPointer`.
-        """
-        self._inner = alloc(Layout[_T].single()).into_thin()
-        self._inner.unsafe_ptr().unsafe_write(copy=value)
-
     def __init__(out self, *, other: Self) where conforms_to(Self.T, Copyable):
         """Constructs a new `OwnedPointer` by explicitly copying the value from another `OwnedPointer`.
 
@@ -157,7 +118,7 @@ struct OwnedPointer[T: AnyType](
     def __init__(
         out self,
         *,
-        unsafe_from_raw_pointer: Pointer[Self.T, MutUntrackedOrigin],
+        unsafe_from_raw_pointer: Pointer[Self.T, MutUnsafeUntrackedOrigin],
     ):
         """Constructs a new `OwnedPointer` by taking ownership of the provided `Pointer`.
 
@@ -194,7 +155,9 @@ struct OwnedPointer[T: AnyType](
         """
         var ptr = unsafe_from_opaque_pointer.unsafe_bitcast[Self.T]()
         self = Self(
-            unsafe_from_raw_pointer=ptr.unsafe_origin_cast[MutUntrackedOrigin]()
+            unsafe_from_raw_pointer=ptr.unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ]()
         )
 
     def __deinit__(deinit self) where conforms_to(Self.T, Deinitable):

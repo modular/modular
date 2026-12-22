@@ -77,8 +77,9 @@ struct M_driver_context {
   // Stops tracking the buffer at host address `ptr`, so lookups miss it at
   // once, but keeps it alive and resident until `pending` has completed.
   // Kernels reach buffers through raw GPU addresses, so no command buffer
-  // holds a reference to them.
-  void retireBuffer(void *ptr, std::vector<PendingWork> pending);
+  // holds a reference to them. Returns false if this context does not track
+  // `ptr`.
+  bool retireBuffer(void *ptr, std::vector<PendingWork> pending);
 
   // The last committed command buffer of each of this context's queues,
   // including destroyed ones, that has not completed. Every queue operation

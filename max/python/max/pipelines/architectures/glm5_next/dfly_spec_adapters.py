@@ -30,7 +30,6 @@ from max.driver import CPU
 from max.dtype import DType
 from max.graph import BufferValue, TensorValue, ops
 from max.nn.common_layers.kv_cache import PagedCacheValues
-from max.nn.common_layers.mesh_axis import DP
 from max.nn.kv_cache import KVCacheInputsPerDevice
 from max.nn.legacy.layer import Module
 from max.pipelines.lib.data_parallel import (
@@ -38,6 +37,7 @@ from max.pipelines.lib.data_parallel import (
     replica_mapping,
     replica_rows_mapping,
 )
+from max.pipelines.lib.output_tail import no_norm
 from max.pipelines.speculative.block_driver import (
     Accepted,
     BlockBatch,
@@ -52,10 +52,12 @@ from max.pipelines.speculative.dfly import (
     ReplicaDraw,
     flatten_requests,
     gather_source_selections,
+    head_free_score,
     on_replicas,
     replica_rows,
     requests_of,
     resolve_block_rows,
+    scored_draw,
     serial_block_head,
     source_rows,
 )
@@ -63,7 +65,7 @@ from max.pipelines.speculative.spec_adapters import VerifyFn
 from max.pipelines.speculative.spec_adapters.target_adapter import TargetAdapter
 from max.pipelines.speculative.spec_target import DistributedVerify
 from max.tensor import Tensor
-from max.tensor.sharding import DeviceMapping, Replicated, Sharded
+from max.tensor.sharding import DeviceMapping
 
 from .dfly import Glm5NextDFlyCorrection, Glm5NextDFlyDrafter
 from .glm5_next import Glm5NextTextModel, replicate
@@ -181,11 +183,15 @@ class Glm5NextDFlyProposer(
             Tensor.from_graph_value(anchor),
             Tensor.from_graph_value(batch.kv_collections[0].cache_lengths),
         )
-        gathered = [
-            F.gather(Tensor.from_graph_value(selection[0]), source, axis=0)
+        # One tensor per layer, never a stack: a layer's slice of a stack
+        # can start off the 32-byte alignment the row math loads at.
+        target_selections = [
+            replicate(
+                F.gather(Tensor.from_graph_value(selection[0]), source, axis=0),
+                self.mesh,
+            )
             for selection in taps.selections
         ]
-        target_selection = replicate(F.stack(gathered), self.mesh)
 
         # The shards are already per device; wrapping them keeps every
         # device on its own copy, where a device-0 read plus a scatter
@@ -201,10 +207,7 @@ class Glm5NextDFlyProposer(
         # The correction's context rows: the source layer's selection
         # alone, no block slots (vLLM's acorr reads context rows only).
         selection_rows = resolve_block_rows(
-            replicate(
-                gathered[self.draft.source_layer],
-                self.mesh,
-            ),
+            target_selections[self.draft.source_layer],
             kv,
             batch=batch_size,
             page_size=self.page_size,
@@ -231,7 +234,7 @@ class Glm5NextDFlyProposer(
 
         return self.draft(
             block.reshape([-1, hidden_size]),
-            target_selection,
+            target_selections,
             kv,
             state.freqs_cis,
             Tensor.from_shard_values(offsets, replicated),
@@ -294,16 +297,11 @@ class Glm5NextDFlyProposer(
                     axis=0,
                 )
             )
-        by_layer = DeviceMapping(
-            mesh,
-            tuple(
-                Sharded(1) if name == DP else Replicated()
-                for name in mesh.axis_names
-            ),
-        )
-        target_selection = Tensor.from_shard_values(
-            [F.stack(layers) for layers in gathered], by_layer
-        )
+        # One tensor per layer, as on the tensor-parallel path.
+        target_selections = [
+            Tensor.from_shard_values([layers[j] for layers in gathered], rows)
+            for j in range(len(taps.selections))
+        ]
 
         anchors = Tensor.from_shard_values(
             [kv_i.cache_lengths for kv_i in block_kv], rows
@@ -315,9 +313,6 @@ class Glm5NextDFlyProposer(
         )
         block = F.concat([first.unsqueeze(1), block[:, 1:]], axis=1)
 
-        source_selection = Tensor.from_shard_values(
-            [layers[self.draft.source_layer] for layers in gathered], rows
-        )
         selection_rows = on_replicas(
             lambda local_kv, selection: resolve_block_rows(
                 selection,
@@ -326,7 +321,7 @@ class Glm5NextDFlyProposer(
                 page_size=self.page_size,
             ),
             kv,
-            source_selection,
+            target_selections[self.draft.source_layer],
         ).cast(DType.int32)
         state.rows = self._padded_context_rows(selection_rows)
         state.context = None
@@ -354,7 +349,7 @@ class Glm5NextDFlyProposer(
 
         return self.draft(
             flatten_requests(block),
-            target_selection,
+            target_selections,
             kv,
             state.freqs_cis,
             Tensor.from_shard_values(offsets, rows),
@@ -405,14 +400,15 @@ class Glm5NextDFlyProposer(
         accepted: Accepted,
         sampler: DraftSampler,
         state: object = None,
-    ) -> TensorValue:
+    ) -> TensorValue | tuple[TensorValue, TensorValue]:
         """Drafts the block's tokens one corrected slot at a time.
 
         The shared serial head drives the loop; the state hooks carry
         the correction's per-slot block latents, beside the per-request
         context keys and rows the block forward built. Under data
         parallelism the loop runs on each replica's rows, and each
-        replica draws its own tokens; only the picked ids span the batch.
+        replica draws its own tokens; only the picked ids span the batch,
+        and a scored head joins their scores beside them.
         """
         assert isinstance(state, _BlockState)
         correction = self.draft.hidden_correction
@@ -431,6 +427,8 @@ class Glm5NextDFlyProposer(
             if keys is not None:
                 keys = F.rebind(keys, [n, keys.shape[1], keys.shape[2]])
         latents: list[Tensor] = []
+        # One confidence score per drafted slot, on the logits the draw reads.
+        score = head_free_score if self.confidence_outputs else None
 
         def prepare(states: Tensor, accepted: Accepted) -> list[Tensor]:
             pair = correction._pair(
@@ -482,33 +480,39 @@ class Glm5NextDFlyProposer(
                 slot,
             )
 
+        def embed(ids: TensorValue) -> Tensor:
+            return self._embed(batch, ids, state.requests)
+
+        draw = scored_draw(self._logits, sampler, score)
+
         if not self.data_parallel:
             return serial_block_head(
                 block_hs=block_hs,
                 accepted=accepted,
                 prepare=prepare,
                 correct=correct,
-                embed=lambda ids: self._embed(batch, ids, state.requests),
-                draw=lambda h, step: sampler.sample_next(self._logits(h), step),
+                embed=embed,
+                draw=draw,
                 block_size=self.block_size,
             )
-        draw = ReplicaDraw(
+        replica_draw = ReplicaDraw(
             sampler,
             batch,
             self.target.lm_head.weight,
             accepted.next_tokens.shape[0],
+            score=score,
         )
         drafts = serial_block_head(
             block_hs=block_hs,
             accepted=accepted,
             prepare=prepare,
             correct=correct,
-            embed=lambda ids: self._embed(batch, ids, state.requests),
-            draw=draw,
+            embed=embed,
+            draw=replica_draw,
             block_size=self.block_size,
             replica_requests=state.requests,
         )
-        draw.adopt_distributions()
+        replica_draw.adopt_distributions()
         return drafts
 
     def _context_keys(self, kv: PagedCacheValues, rows: Tensor) -> Tensor:
@@ -581,9 +585,8 @@ class Glm5NextDFlyProposer(
         return TensorValue(
             project_to_logits(
                 h,
-                lambda x: x,
+                no_norm,
                 self.target.lm_head,
-                self.mesh,
                 self.target.config.vocab_size,
                 None,
             )
@@ -597,12 +600,16 @@ def block_proposer(
     speculative: SpeculativeConfig,
 ) -> BlockProposer[Glm5NextDFlyTaps, Tensor]:
     """Returns the DFly2 proposer, on the verify's target."""
-    del draft_config, speculative
+    del draft_config
     assert isinstance(verify, DistributedVerify)
     (state,) = verify.args
     assert isinstance(state, Glm5NextSpecState)
     assert isinstance(draft, Glm5NextDFlyDrafter)
-    return Glm5NextDFlyProposer(draft, state.language_model)
+    proposer = Glm5NextDFlyProposer(draft, state.language_model)
+    # The per-row export's gate: the driver refuses a proposer that
+    # declares no confidence outputs.
+    proposer.confidence_outputs = speculative.per_row_verify
+    return proposer
 
 
 ADAPTER = TargetAdapter(
@@ -610,4 +617,7 @@ ADAPTER = TargetAdapter(
     verify=verify,
     check=check,
     block_proposer=block_proposer,
+    # The DFly2 block driver verifies a per-row prefix of K drafts on the
+    # pipeline artifact path.
+    per_row_verify_methods=frozenset({"dfly"}),
 )

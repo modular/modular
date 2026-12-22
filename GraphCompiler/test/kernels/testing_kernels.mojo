@@ -30,11 +30,7 @@ from max.gpu.host import (
     GridBlockExecutionConfig,
 )
 from max.gpu.host import DeviceGraphBuilder
-from extensibility import (
-    foreach,
-    simd_load_from_managed_tensor_slice,
-    simd_store_into_managed_tensor_slice,
-)
+from extensibility import foreach
 from extensibility import (
     _TileProjection as TileProjection,
 )
@@ -61,13 +57,6 @@ from extensibility import (
 
 from std.utils import IndexList, StaticTuple
 from std.utils.coord import Coord, coord_to_index_list
-
-
-# TODO(MOCO-1413): remove this need to keep imported exported funcs alive.
-@export
-def export() abi(.mojo):
-    comptime _simd_load_from_managed_tensor_slice = simd_load_from_managed_tensor_slice
-    comptime _simd_store_into_managed_tensor_slice = simd_store_into_managed_tensor_slice
 
 
 # ===-----------------------------------------------------------------------===#
@@ -180,9 +169,8 @@ def _gpu_negate_kernel[
 
 
 # Trait-lane dense unary kernel (Slice 3 / Phase 4 e2e proof). Uses the
-# composable tensor-argument traits instead of `ManagedTensorSlice`: the graph
-# compiler emits an inline `_MoggDenseTensorArg` for each arg and infers the
-# generic `T` from it. Computes `z[i] = -x[i]` over the flat element range.
+# composable tensor-argument traits: the graph compiler emits an inline
+# `_MoggDenseTensorArg` for each arg and infers the generic `T` from it. Computes `z[i] = -x[i]` over the flat element range.
 # A single struct serves both targets: the CPU path runs the host
 # `TileTensorable` projection; the GPU path crosses the same value as a
 # `DevicePassable` and projects to a device `TileTensor`.
@@ -253,10 +241,12 @@ struct TraitFusedLoadHostNegative:
 def _gpu_fused_load_negate_host_unified_closure_kernel[
     dtype: DType,
     LayoutType: TensorLayout,
-    LoadFn: TrivialRegisterPassable
+    LoadFn: Deinitable
+    & ImplicitlyCopyable
+    & RegisterPassable
     & def[dtype: DType, width: Int](Int) -> SIMD[dtype, width],
 ](
-    zt: TileTensor[dtype, LayoutType, MutUntrackedOrigin, Engine=_],
+    zt: TileTensor[dtype, LayoutType, MutUnsafeUntrackedOrigin, Engine=_],
     n_dev: Int32,
     load_fn: LoadFn,
 ):
@@ -284,7 +274,9 @@ def _fused_load_negate[
     regular device call can still take it as a comptime parameter.
     """
     comptime assert conforms_to(Z, TileTensorable)
-    comptime assert conforms_to(type_of(load_fn), TrivialRegisterPassable)
+    comptime assert conforms_to(
+        type_of(load_fn), Deinitable & ImplicitlyCopyable & RegisterPassable
+    )
     comptime if ctx.target.is_cpu():
         var zt = z.to_tile_tensor()
         var zf = zt.reshape(row_major(n))
@@ -333,7 +325,8 @@ struct TraitFusedLoadHostClosureNegative:
         # `Loadable & ImplicitlyCopyable` so the closure captures the host
         # proxy itself -- the case this negative is meant to reject.
         comptime assert conforms_to(
-            type_of(x), Loadable & ImplicitlyCopyable & TrivialRegisterPassable
+            type_of(x),
+            Loadable & Deinitable & ImplicitlyCopyable & RegisterPassable,
         )
 
         # Not the failing line, despite appearances, and neither is the call
@@ -1453,7 +1446,8 @@ struct AddFuseLHS:
         ctx: DeviceContext,
     ) raises:
         comptime assert conforms_to(
-            type_of(x), Loadable & TrivialRegisterPassable
+            type_of(x),
+            Loadable & Deinitable & ImplicitlyCopyable & RegisterPassable,
         )
         comptime assert conforms_to(type_of(y), TileTensorable)
         comptime dtype = type_of(z).dtype
@@ -1487,7 +1481,11 @@ struct AddComputeFusion:
 
         comptime if has_compute_lambda:
             comptime assert conforms_to(
-                type_of(z), TileTensorable & TrivialRegisterPassable
+                type_of(z),
+                TileTensorable
+                & Deinitable
+                & ImplicitlyCopyable
+                & RegisterPassable,
             )
             var zt = z.to_tile_tensor()
 
@@ -1508,7 +1506,8 @@ struct AddComputeFusion:
             elementwise[1](func, z.shape(), ctx)
         else:
             comptime assert conforms_to(
-                type_of(z), Storable & TrivialRegisterPassable
+                type_of(z),
+                Storable & Deinitable & ImplicitlyCopyable & RegisterPassable,
             )
 
             @inline(.always)
@@ -1680,7 +1679,8 @@ struct ElementwisePrintShape:
         ctx: DeviceContext,
     ) raises:
         comptime assert conforms_to(
-            type_of(x), Loadable & TrivialRegisterPassable
+            type_of(x),
+            Loadable & Deinitable & ImplicitlyCopyable & RegisterPassable,
         )
         comptime dtype = type_of(z).dtype
 
@@ -2103,7 +2103,8 @@ struct InplaceNoOutFunc:
         ctx: DeviceContext,
     ) raises:
         comptime assert conforms_to(
-            type_of(input), Loadable & TrivialRegisterPassable
+            type_of(input),
+            Loadable & Deinitable & ImplicitlyCopyable & RegisterPassable,
         )
         comptime dtype = type_of(output).dtype
         var out_tile = output.to_tile_tensor()

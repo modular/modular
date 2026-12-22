@@ -39,10 +39,20 @@ import torch
 from max import functional as F
 from max.driver import CPU
 from max.dtype import DType
+from max.nn.outputs import LogitRows, TapSpec
+from max.pipelines.architectures.mistral_large4_modulev3.mistral_large4 import (
+    MistralLarge4,
+    MistralLarge4TextModel,
+)
+from max.pipelines.architectures.mistral_large4_modulev3.modules import (
+    MistralLarge4Decoder,
+)
 from max.pipelines.architectures.mistral_large4_modulev3.spec_adapters import (
     MASK_TOKEN_ID,
     DSparkMistralLarge4Proposer,
+    MistralLarge4BlockTarget,
     block_anchors,
+    verify,
 )
 from max.tensor import Tensor
 from max.tensor.realization_context import ensure_context
@@ -346,7 +356,9 @@ def test_mixed_prefill_and_decode_positions_in_materialize_and_block(
                 Any,
                 SimpleNamespace(
                     merged_tokens=_tensor(np.arange(12, dtype=np.int64)),
-                    merged_offsets=_tensor(np.array([0, 8, 12], np.uint32)),
+                    merged_offsets_per_dev=[
+                        _tensor(np.array([0, 8, 12], np.uint32))
+                    ],
                 ),
             ),
             [_tensor(np.zeros((12, HIDDEN), np.float32))],
@@ -366,3 +378,69 @@ def test_mixed_prefill_and_decode_positions_in_materialize_and_block(
     assert ctx_pos.to_numpy().tolist() == [*range(10, 18), *range(20, 24)]
     (anchor_pos,) = block_anchor_positions
     assert anchor_pos.to_numpy().tolist() == [14, 22]
+
+
+_SELECTED_TAP = TapSpec((1, 3), rows=LogitRows.ALL, per_device=True)
+
+
+def _decoder(
+    layers: tuple[int, ...] = (1, 3),
+    taps: tuple[TapSpec, ...] | None = None,
+) -> MistralLarge4Decoder:
+    """A built decoder with a real tower carrying the given taps."""
+    tower = object.__new__(MistralLarge4TextModel)
+    tower.target_layer_ids = layers
+    tower.taps = (
+        (TapSpec(layers, rows=LogitRows.ALL, per_device=True),)
+        if taps is None
+        else taps
+    )
+    model = object.__new__(MistralLarge4)
+    model.language_model = tower
+    decoder = object.__new__(MistralLarge4Decoder)
+    decoder.model = model
+    return decoder
+
+
+def test_verify_accepts_the_registered_tower_tap() -> None:
+    decoder = _decoder()
+    verify_fn = verify(
+        decoder, SimpleNamespace(vocab_size=32), _SELECTED_TAP, None
+    )
+    assert isinstance(verify_fn, MistralLarge4BlockTarget)
+    assert verify_fn.target is decoder.model
+
+
+@pytest.mark.parametrize(
+    "tap",
+    [
+        TapSpec((3, 1), rows=LogitRows.ALL, per_device=True),
+        TapSpec((-1,), final_norm=True, rows=LogitRows.ALL, per_device=True),
+        TapSpec((1, 3), rows=LogitRows.ALL, per_device=False),
+    ],
+    ids=["reversed", "norm", "placement"],
+)
+def test_verify_refuses_an_unsupported_tap(tap: TapSpec) -> None:
+    with pytest.raises(ValueError):
+        verify(_decoder(), SimpleNamespace(vocab_size=32), tap, None)
+
+
+@pytest.mark.parametrize(
+    "taps",
+    [
+        (),
+        (TapSpec((-1,), final_norm=True, rows=LogitRows.ALL, per_device=True),),
+        (TapSpec((1,), rows=LogitRows.ALL, per_device=True),),
+    ],
+    ids=["absent", "norm", "layers"],
+)
+def test_verify_refuses_a_mismatched_tower_tap(
+    taps: tuple[TapSpec, ...],
+) -> None:
+    with pytest.raises(ValueError):
+        verify(
+            _decoder(taps=taps),
+            SimpleNamespace(vocab_size=32),
+            _SELECTED_TAP,
+            None,
+        )

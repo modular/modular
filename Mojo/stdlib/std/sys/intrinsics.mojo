@@ -144,7 +144,7 @@ def gather[
     """
 
     comptime if size == 1:
-        return Pointer[Scalar[dtype], MutUntrackedOrigin](
+        return Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(base[0])
         ).unsafe_load[invariant=invariant]() if mask else SIMD[dtype, size](
             passthrough[0]
@@ -154,7 +154,7 @@ def gather[
         var result = SIMD[dtype, size]()
 
         comptime for i in range(size):
-            result[i] = Pointer[Scalar[dtype], MutUntrackedOrigin](
+            result[i] = Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(base[i])
             ).unsafe_load[invariant=invariant]() if mask[i] else Scalar[dtype](
                 passthrough[i]
@@ -246,7 +246,7 @@ def scatter[
 
     comptime if size == 1:
         if mask:
-            var ptr = Pointer[Scalar[dtype], MutUntrackedOrigin](
+            var ptr = Pointer[Scalar[dtype], MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(base[0])
             )
             ptr.unsafe_store(value[0])
@@ -268,7 +268,7 @@ def scatter[
 
 
 comptime _PrefetchPluginHookFnType[address_space: AddressSpace] = def(
-    Pointer[NoneType, ImmUntrackedOrigin, address_space=address_space]
+    Pointer[NoneType, ImmUnsafeUntrackedOrigin, address_space=address_space]
 ) thin -> None
 """Plugin-hook signature for `PluginHooks.prefetch_fn`; keep in sync with `prefetch`."""
 
@@ -292,22 +292,6 @@ struct PrefetchLocality(TrivialRegisterPassable):
     comptime high = PrefetchLocality(3)
     """Extremely local locality (keep in cache)."""
 
-    @deprecated(use=none)
-    comptime NONE = Self.none
-    """Deprecated: The former name of `none`."""
-
-    @deprecated(use=low)
-    comptime LOW = Self.low
-    """Deprecated: The former name of `low`."""
-
-    @deprecated(use=medium)
-    comptime MEDIUM = Self.medium
-    """Deprecated: The former name of `medium`."""
-
-    @deprecated(use=high)
-    comptime HIGH = Self.high
-    """Deprecated: The former name of `high`."""
-
     @inline(.nodebug)
     def __init__(out self, value: Int):
         """Constructs a prefetch locality option.
@@ -328,14 +312,6 @@ struct PrefetchRW(TrivialRegisterPassable):
     """Read prefetch."""
     comptime write = PrefetchRW(1)
     """Write prefetch."""
-
-    @deprecated(use=read)
-    comptime READ = Self.read
-    """Deprecated: The former name of `read`."""
-
-    @deprecated(use=write)
-    comptime WRITE = Self.write
-    """Deprecated: The former name of `write`."""
 
     @inline(.nodebug)
     def __init__(out self, value: Int):
@@ -370,14 +346,6 @@ struct PrefetchCache(TrivialRegisterPassable):
     """The instruction prefetching option."""
     comptime data = PrefetchCache(1)
     """The data prefetching option."""
-
-    @deprecated(use=instruction)
-    comptime INSTRUCTION = Self.instruction
-    """Deprecated: The former name of `instruction`."""
-
-    @deprecated(use=data)
-    comptime DATA = Self.data
-    """Deprecated: The former name of `data`."""
 
     @inline(.nodebug)
     def __init__(out self, value: Int):
@@ -544,7 +512,7 @@ def prefetch[
         _prefetch(
             addr.unsafe_bitcast[NoneType]()
             .as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin]()
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         )
     else:
         llvm_intrinsic["llvm.prefetch", NoneType](

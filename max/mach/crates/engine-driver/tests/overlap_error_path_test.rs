@@ -362,9 +362,6 @@ impl RuntimeBridge for DeviceBridge {
     ) -> ModelHandle {
         ModelHandle::null()
     }
-    fn gpu_sm_count(&self) -> usize {
-        132
-    }
     fn free_gpu_memory_bytes_on(&self, _index: usize) -> usize {
         0
     }

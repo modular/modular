@@ -174,6 +174,13 @@ class Pending:
         """The form that a result row records."""
         return PENDING
 
+    def overdue(self, today: date) -> bool:
+        """Says whether the deadline has passed.
+
+        The deadline is the last day that is not overdue.
+        """
+        return self.deadline is not None and today > self.deadline
+
 
 @dataclass(frozen=True)
 class Judgement:
@@ -302,8 +309,9 @@ def judge(
     if status is Status.ERROR or value is None:
         return Judgement(Outcome.ERROR)
     if isinstance(baseline, Pending):
-        overdue = baseline.deadline is not None and today > baseline.deadline
-        return Judgement(Outcome.OVERDUE if overdue else Outcome.PENDING)
+        return Judgement(
+            Outcome.OVERDUE if baseline.overdue(today) else Outcome.PENDING
+        )
     expect = baseline.expect
     if expect is None:
         return Judgement(Outcome.MATCH)

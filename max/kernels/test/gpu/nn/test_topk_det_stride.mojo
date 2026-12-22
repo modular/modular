@@ -112,18 +112,12 @@ def _select[
     out_dev.enqueue_fill(Int32(-2))
     persistent_topk_block_split[deterministic=True](
         ctx,
-        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
-            scores_dev.unsafe_ptr()
-        ),
-        rebind[MutPointer[Int32, MutAnyOrigin]](out_dev.unsafe_ptr()),
+        scores_dev.unsafe_ptr(),
+        out_dev.unsafe_ptr(),
         stride,
         K,
         rows,
-        row_bounds=Optional(
-            RowBoundsPtr(
-                rebind[ImmPointer[Int32, ImmAnyOrigin]](bounds_dev.unsafe_ptr())
-            )
-        ),
+        row_bounds=Optional(RowBoundsPtr(bounds_dev.unsafe_ptr())),
     )
     ctx.synchronize()
     var out = List[Int32](length=rows * K, fill=0)

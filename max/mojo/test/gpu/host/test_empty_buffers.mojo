@@ -108,7 +108,7 @@ def test_empty_wrap_of_null_pointer() raises:
     # refuses address 0, so build the pointer from the address's bytes.
     var address = 0
     var null = Pointer(to=address).unsafe_bitcast[
-        Pointer[UInt32, MutUntrackedOrigin]
+        Pointer[UInt32, MutUnsafeUntrackedOrigin]
     ]()[]
     with DeviceContext() as ctx:
         var dev = DeviceBuffer[.uint32](ctx, null, 0, owning=False)

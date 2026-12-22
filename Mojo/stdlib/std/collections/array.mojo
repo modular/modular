@@ -273,7 +273,7 @@ struct Array[T: AnyType, length: Int](
     # Exposes the generic parameters so `test_utils.cabi_check` can recover
     # an array field's element type and length from a reflected field type,
     # see `_ArrayMarker` there.
-    comptime _cabi_element_type: AnyType = Self.T
+    comptime _CABIElementType: AnyType = Self.T
     comptime _cabi_length: Int = Self.length
 
     comptime __unsafe_is_trivially_deinitable: Bool = is_trivially_deinitable[
@@ -581,22 +581,22 @@ struct Array[T: AnyType, length: Int](
                 ptr.unsafe_write(init_with=lambda () {ref}: fill_with(i))
                 ptr = ptr.unsafe_offset(1)
 
-    # TODO(https://github.com/modular/modular/issues/7637): Merge into the
-    # non-raising overload above and drop `Movable` from the `T` constraint
-    # once a raising call can construct its result in place behind a
-    # `Pointer`. The non-raising overload builds each element in place, so it
-    # also accepts types that aren't `Movable`.
+    # TODO: Merge into the non-raising overload above once a call that
+    # `raises Never` counts as non-raising. Until then, a merged overload
+    # can't run in a comptime initializer, which the `SIMD` shuffles need,
+    # and its cleanup on error requires `T: Deinitable` even when `E` is
+    # `Never`.
     @inline(.always)
     def __init__[
         E: Movable, //
     ](
         out self, *, fill_with: Some[def(Int) raises E -> Self.T]
-    ) raises E where conforms_to(Self.T, Movable & Deinitable):
+    ) raises E where conforms_to(Self.T, Deinitable):
         """Constructs an array by calling `fill_with(i)` for each index `i`,
         where `fill_with` can raise.
 
-        If `fill_with` raises, the array destroys the elements it already
-        holds and propagates the error.
+        `T` does not need to be `Movable`. If `fill_with` raises, the array
+        destroys the elements it already holds and propagates the error.
 
         Parameters:
             E: The type of error that `fill_with` raises.
@@ -625,7 +625,9 @@ struct Array[T: AnyType, length: Int](
         var initialized = 0
         try:
             for i in range(Self.length):
-                ptr.unsafe_offset(i).unsafe_write(fill_with(i))
+                ptr.unsafe_offset(i).unsafe_write(
+                    init_with=lambda () raises E {ref}: fill_with(i)
+                )
                 initialized += 1
         except e:
             unsafe_destroy_n(ptr, initialized)

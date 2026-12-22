@@ -182,7 +182,7 @@ def make_pinned() raises -> Pinned:
 
 
 # CHECK-LABEL: lit.fn @"emplace_pinned
-def emplace_pinned(ptr: Pointer[Pinned, MutUntrackedOrigin]) raises:
+def emplace_pinned(ptr: Pointer[Pinned, MutUnsafeUntrackedOrigin]) raises:
     # CHECK: %[[PTR_REF:[^ ]+]] = lit.struct.extract %ptr[_mlir_value]
     # CHECK-NEXT: %[[DEST:[^ ]+]] = lit.ref.assume_referent_lifetime %[[PTR_REF]] "(reference value)" <initialize_on_success>
     # CHECK-NEXT: %{{.*}} = lit.call {{.*}}make_pinned{{.*}}(%__error__, %[[DEST]])
@@ -1084,11 +1084,6 @@ def function_types():
   # CHECK: lit.alias.decl *"p1{{.*}}<<"a": !Int, "b": {{.*}}#ParamType <:!Int *(0,0)>>>[2](?, "__error__": !lit.ref<!Error, mut *[0,0]> byref_error, "__result__": !lit.ref<none, mut *[0,1]> byref_result) throws -> !kgen.scalar<bool>
   comptime p1 = def[a: Int, b: ParamType[a]]() thin raises -> None
 
-  # CHECK: lit.alias.decl *"p2{{.*}}"Ts": !lit.struct<#TypeList{{.*}} pos_vararg{{.*}}(!lit.ref<{{.*}}#VariadicPack
-  # CHECK-SAME: <:!Bool {:scalar<bool> false},  :origin<false> *(0,2){{.*}}, :meta<!AnyType> !AnyType, :param_list<!AnyType> *(0,0), :!Bool {:scalar<bool> false}, {{.*}}>>, imm *[0,0]>
-  # CHECK-SAME: imm_mem|pack_vararg, ?, "__result__": !lit.ref<none, mut *[0,1]> byref_result) async
-  comptime p2 = __async def[*Ts: AnyType](* *Ts) thin -> None
-
   # CHECK: lit.var.decl "float0"{{.*}}(!Int, |) -> !alias_Int1
   var float0: def(Int) thin -> Int
 
@@ -1106,9 +1101,6 @@ def function_types():
 
   # CHECK: lit.var.decl "float5"{{.*}}(!Int, |, ?, "__error__": !lit.ref<!Error, mut *[0,0]> byref_error, "__result__": !lit.ref<none, mut *[0,1]> byref_result) throws -> !kgen.scalar<bool>
   var float5: def(Int) thin raises -> None
-
-  # CHECK: lit.var.decl "float6"{{.*}}(!Int, |, ?, "__result__": !lit.ref<none, mut *[0,0]> byref_result) async -> !kgen.none
-  var float6: __async def(Int) thin -> None
 
   # CHECK: lit.var.decl "float7"{{.*}}(!lit.ref<!lit.struct<#VariadicList <:!Bool {:scalar<bool> false}, :origin<false> *(0,0), :!lit.struct<#Origin <:!Bool {:scalar<bool> false}, :origin<false> *(0,0)>> *(0,1), :!AnyType !Int, :!Bool {:scalar<bool> false}>>, imm *[0,0]> imm_mem|pos_vararg, ?, {{.*}}) throws -> !kgen.scalar<bool>
   var float7: def(*Int) thin raises -> None

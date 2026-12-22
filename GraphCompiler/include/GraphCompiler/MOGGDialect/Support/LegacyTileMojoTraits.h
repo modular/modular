@@ -40,7 +40,14 @@ inline constexpr llvm::StringLiteral
 // on the host too, because the kernel gets the buffer there to pass it to the
 // launch.
 static constexpr llvm::StringLiteral kLegacyTileFusionDefs = R"mojo(
-from layout import Coord, MutTileTensor, TensorLayout, TileTensor
+from layout import (
+    Coord,
+    DefaultEngine,
+    MutTileTensor,
+    TensorEngine,
+    TensorLayout,
+    TileTensor,
+)
 from layout.tile_io import TileCopier
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.memory import MutOpaquePointer
@@ -72,10 +79,11 @@ struct _MoggLegacyTileStoreFusionTensor[
     Copyable,
     DevicePassable where _device_passable,
     Fused,
+    ImplicitlyCopyable,
     Movable,
     Output,
+    RegisterPassable,
     Tensor,
-    TrivialRegisterPassable,
     UnsafeFusedView,
     _LegacyTileStorable,
     _LegacyTileStoreAccess,
@@ -101,7 +109,7 @@ struct _MoggLegacyTileStoreFusionTensor[
         True,
     ]
 
-    comptime FusedViewType: TrivialRegisterPassable = Self.device_type
+    comptime FusedViewType: Deinitable & ImplicitlyCopyable & RegisterPassable = Self.device_type
 
     @inline(.always)
     def __init__(out self, tile_fusion: Self._TileFusion, layout: Self.LayoutType):
@@ -148,7 +156,7 @@ struct _MoggLegacyTileStoreFusionTensor[
     @inline(.always)
     def storage(
         self,
-    ) -> TileTensor[Self.dtype, Self.LayoutType, MutUntrackedOrigin]:
+    ) -> TileTensor[Self.dtype, Self.LayoutType, MutUnsafeUntrackedOrigin]:
         abort("a GPU legacy tile store output has no separate storage")
 
     @inline(.always)
@@ -186,10 +194,11 @@ struct _MoggLegacyTileTransformFusionTensor[
     Copyable,
     DevicePassable where _device_passable,
     Fused,
+    ImplicitlyCopyable,
     Movable,
     Output,
+    RegisterPassable,
     TileTensorable,
-    TrivialRegisterPassable,
     UnsafeFusedView,
     _LegacyTileComputable,
     _LegacyTileComputeOutput,
@@ -198,6 +207,9 @@ struct _MoggLegacyTileTransformFusionTensor[
     comptime LayoutType = Self._LayoutType
     comptime rank = Self.LayoutType.rank
     comptime alignment = Self._alignment
+    # `_to_tile_tensor` rebuilds a tile from the bare buffer pointer, so its
+    # engine is the pointer engine on every target, not the target's default.
+    comptime Engine: TensorEngine = DefaultEngine[element_width=1]
     comptime mut = Self._mut
     comptime device_passable = Self._device_passable
     comptime access_enabled = Self._access_enabled
@@ -206,7 +218,9 @@ struct _MoggLegacyTileTransformFusionTensor[
     comptime __shape_types = Self.LayoutType.__shape_types
     var _tile_fusion: Self._TileFusion
     var _layout: Self.LayoutType
-    var handle: Pointer[Scalar[Self.dtype], UntrackedOrigin[mut = Self.mut]]
+    var handle: Pointer[
+        Scalar[Self.dtype], UnsafeUntrackedOrigin[mut = Self.mut]
+    ]
 
     comptime device_type: AnyType = _MoggLegacyTileTransformFusionTensor[
         Self._dtype,
@@ -218,14 +232,14 @@ struct _MoggLegacyTileTransformFusionTensor[
         True,
     ]
 
-    comptime FusedViewType: TrivialRegisterPassable = Self.device_type
+    comptime FusedViewType: Deinitable & ImplicitlyCopyable & RegisterPassable = Self.device_type
 
     @inline(.always)
     def __init__(
         out self,
         tile_fusion: Self._TileFusion,
         layout: Self.LayoutType,
-        ptr: Pointer[Scalar[Self.dtype], UntrackedOrigin[mut = Self.mut]],
+        ptr: Pointer[Scalar[Self.dtype], UnsafeUntrackedOrigin[mut = Self.mut]],
     ):
         self._tile_fusion = tile_fusion
         self._layout = layout
@@ -281,12 +295,12 @@ struct _MoggLegacyTileTransformFusionTensor[
     ) -> TileTensor[
         dtype = Self.dtype,
         LayoutType = Self.LayoutType,
-        origin = UntrackedOrigin[mut = Self.mut],
+        origin = UnsafeUntrackedOrigin[mut = Self.mut],
     ]:
         return TileTensor[
             dtype = Self.dtype,
             LayoutType = Self.LayoutType,
-            origin = UntrackedOrigin[mut = Self.mut],
+            origin = UnsafeUntrackedOrigin[mut = Self.mut],
         ](ptr=self.handle, layout=self._layout)
 
     @inline(.always)

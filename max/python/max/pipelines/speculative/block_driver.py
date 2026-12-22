@@ -30,6 +30,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import Any, Generic, Literal, Protocol, TypeVar
 
@@ -53,7 +54,7 @@ from max.nn._graph_ops import (
     _dspark_draft_sample,
     _is_amd_gpu,
     _is_sm10x_gpu,
-    gumbel_argmax_from_probs,
+    topk_fused_sampling_with_dist,
 )
 from max.nn._graph_ops.sampling import (
     AcceptanceSampler,
@@ -89,6 +90,7 @@ from .driver import (
     TensorLike,
     _for_adapter,
     _from_adapter,
+    verify_width_scalar_of,
 )
 from .ragged_token_merger import (
     RaggedTokenMerger,
@@ -134,6 +136,8 @@ __all__ = [
     "SampledDraftSampler",
     "SpecWatermark",
     "TargetHeadBlockProposer",
+    "batch_verify_width",
+    "batch_verify_width_scalar",
     "block_dispatch_metadata",
     "block_kv_with_dispatch",
     "block_mla_dispatch_metadata",
@@ -459,6 +463,14 @@ class BlockBatch(Generic[_T, _B, _V]):
     behind its last row's live end, so a consumer that wants a row's last
     live row reads this tensor instead of ``merged_offsets[j + 1]``."""
 
+    verify_width_scalar: Callable[[DeviceRef, DType], TensorValue] | None = None
+    """Builds the step's verify width as a device scalar, ``None`` off a
+    per-row export.
+
+    The driver builds it once, so the state kernels and
+    :func:`batch_verify_width_scalar` read one derivation of the width.
+    """
+
     no_proposals: TensorValue | None = None
     """Per-row only: each row without real drafts, computed once at the
     merge so the accept and the output phases share one build."""
@@ -523,6 +535,37 @@ class BlockBatch(Generic[_T, _B, _V]):
         if self.packed_verify_width is None:
             return self.num_draft_tokens
         return self.packed_verify_width
+
+
+def batch_verify_width(
+    batch: BlockBatch[_T, _B, _V] | SequentialBatch[_T, _B, _V],
+) -> Dim:
+    """Returns the draft width the target's verify reads this step.
+
+    State kernels that capture or roll back per draft use this width, not
+    ``K``: a per-row export binds ``K`` drafts even on a step that verifies
+    none.
+    """
+    if isinstance(batch, BlockBatch):
+        return batch.verify_width
+    if batch.verify_width is not None:
+        return Dim(batch.verify_width)
+    return batch.num_draft_tokens
+
+
+def batch_verify_width_scalar(
+    batch: BlockBatch[_T, _B, _V] | SequentialBatch[_T, _B, _V],
+    device: DeviceRef,
+    dtype: DType = DType.int64,
+) -> TensorValue:
+    """Returns :func:`batch_verify_width` as a scalar built on ``device``.
+
+    A per-row export reads the builder its driver stored, so the scalar and
+    the driver's own width read share one derivation.
+    """
+    if batch.verify_width_scalar is not None:
+        return batch.verify_width_scalar(device, dtype)
+    return _shape_to_scalar(batch_verify_width(batch), device, dtype)
 
 
 def batch_data_parallel_splits(
@@ -830,10 +873,11 @@ class ArgmaxDraftSampler(DraftSampler):
 class SampledDraftSampler(DraftSampler):
     """Samples each position and saves the proposal the verifier will use.
 
-    The request's top-k and top-p truncate the target distribution only.
+    Each position draws as a sequential draft's sampled step does: the
+    request's temperature, top-k and top-p applied to the draft's logits.
     Rejection sampling is exact for any proposal the draft actually samples
-    from. Drawing from the full tempered softmax and saving that same tensor
-    as ``q`` keeps the two consistent.
+    from, so saving the truncated distribution the kernel drew from as ``q``
+    keeps the two consistent.
 
     A watermark can replace both the draw and the saved proposal. Its sampling
     distribution can differ from the proposal used for acceptance. With
@@ -843,14 +887,19 @@ class SampledDraftSampler(DraftSampler):
 
     @staticmethod
     def _draw(
-        logits: TensorValue, *, seed: TensorValue, temperature: TensorValue
+        logits: TensorValue,
+        *,
+        seed: TensorValue,
+        temperature: TensorValue,
+        top_k: TensorValue,
+        top_p: TensorValue,
     ) -> tuple[TensorValue, TensorValue]:
-        """Draws one token per row from the tempered full softmax.
+        """Draws one token per row under the row's sampling parameters.
 
-        Returns the drawn column index and the float32 distribution it was
-        drawn from: the full softmax of ``logits / max(temperature, 1e-6)``,
-        rows summing to one. The Gumbel noise is keyed by ``seed``, one key
-        per row, so a row's draw depends only on its own seed, never on its
+        Returns the drawn column index and the float32 masked, renormalized
+        distribution it was drawn from, as
+        :func:`~max.nn._graph_ops.topk_fused_sampling_with_dist` returns
+        them. A row's draw depends only on its own ``seed``, never on its
         slot among co-launched rows.
 
         Args:
@@ -859,13 +908,17 @@ class SampledDraftSampler(DraftSampler):
                 list.
             seed: Per-row RNG keys, uint64 ``[rows]``.
             temperature: Per-row temperature, float32 ``[rows]``.
+            top_k: Per-row top-k, int64 ``[rows]``.
+            top_p: Per-row top-p, float32 ``[rows]``.
         """
-        tempered = logits.cast(DType.float32) / ops.max(
-            ops.unsqueeze(temperature, axis=-1),
-            ops.constant(1e-6, DType.float32, device=logits.device),
+        rows = [logits.shape[0]]
+        return topk_fused_sampling_with_dist(
+            logits,
+            top_k=top_k.rebind(rows),
+            temperature=temperature.rebind(rows),
+            top_p=top_p.rebind(rows),
+            seed=seed.rebind(rows),
         )
-        dist = ops.softmax(tempered).cast(DType.float32)
-        return gumbel_argmax_from_probs(dist, seed=seed), dist
 
     def __init__(
         self,
@@ -911,6 +964,8 @@ class SampledDraftSampler(DraftSampler):
             logits.rebind([self._rows, n, vocab]).reshape((-1, vocab)),
             seed=seeds,
             temperature=per_position(self._temperature),
+            top_k=per_position(self._top_k),
+            top_p=per_position(self._top_p),
         )
         tokens = tokens.reshape((self._rows, n))
         dists = dist.reshape((self._rows, n, vocab))
@@ -946,6 +1001,8 @@ class SampledDraftSampler(DraftSampler):
             logits.rebind([self._rows, logits.shape[1]]),
             seed=_draft_step_seed(self._seed, position),
             temperature=self._temperature,
+            top_k=self._top_k,
+            top_p=self._top_p,
         )
         if token_ids is not None:
             dist = _scatter_to_vocab(dist, token_ids, self._vocab_size)
@@ -1364,12 +1421,12 @@ class TargetHeadBlockProposer(TensorAdapter, Generic[_DrafterT]):
     def _logits(
         self, batch: BlockBatch[Tensor, Tensor, Tensor], drafted: Tensor
     ) -> Tensor:
-        """Returns the target head's float32 logits at each drafted slot."""
+        """Returns the target head's logits at each drafted slot."""
         seqs, n = drafted.shape[0], drafted.shape[1]
         # The quantized head takes rank-2 rows.
         flat = drafted.reshape([Dim(1) * seqs * n, drafted.shape[-1]])
         logits = self.target.head(flat.to(self.target.mesh))
-        logits = logits.reshape([seqs, n, logits.shape[-1]]).cast(DType.float32)
+        logits = logits.reshape([seqs, n, logits.shape[-1]])
         return F.rebind(
             logits, [batch.num_draft_seqs, self.num_drafts, logits.shape[-1]]
         )
@@ -1599,7 +1656,7 @@ class BlockDriver(
         vision_embeddings: Sequence[TensorLike] | None = None,
         vision_scatter_indices: Sequence[TensorLike] | None = None,
         pinned_bitmask: TensorLike | None = None,
-        wait_payload: BufferLike | BufferValue | None = None,
+        wait_payload: TensorLike | None = None,
         device_bitmask_scratch: BufferLike | BufferValue | None = None,
         draft_slot_ids: TensorLike | None = None,
         draft_block_offsets: TensorLike | None = None,
@@ -1769,7 +1826,7 @@ class BlockDriver(
         vision_embeddings: list[TensorValue] | None = None,
         vision_scatter_indices: list[TensorValue] | None = None,
         pinned_bitmask: TensorValue | None = None,
-        wait_payload: BufferValue | None = None,
+        wait_payload: TensorValue | None = None,
         device_bitmask_scratch: BufferValue | None = None,
         draft_slot_ids: TensorValue | None = None,
         draft_block_offsets: TensorValue | None = None,
@@ -1821,6 +1878,9 @@ class BlockDriver(
         packed_verify_width: Dim | None = None
         prompt_chunk: TensorValue | None = None
         no_proposals: TensorValue | None = None
+        verify_width_scalar: (
+            Callable[[DeviceRef, DType], TensorValue] | None
+        ) = None
         if self._input_spec.include_per_row_verify:
             assert draft_scores is not None and draft_score_coeffs is not None
             num_draft_positions = self._input_spec.num_draft_positions
@@ -1838,24 +1898,14 @@ class BlockDriver(
             # The export binds `merged_seq_len` at the uniform merged
             # extent, so the packed count is that dim minus the prompt tokens.
             packed = Dim("merged_seq_len") - tokens.shape[0]
-
-            def width(device: DeviceRef, dtype: DType) -> TensorValue:
-                return _shape_to_scalar(packed, device, dtype) // (
-                    _shape_to_scalar(draft_tokens.shape[0], device, dtype)
-                )
-
+            verify_width_scalar = partial(
+                verify_width_scalar_of, packed, Dim(num_draft_positions)
+            )
             # The verify reads a zero width on a context step, as a fixed
             # export that binds no drafts there does.
-            host_packed = _shape_to_scalar(packed, DeviceRef.CPU(), DType.int64)
             packed_verify_width = ops.range(
                 start=0,
-                stop=ops.where(
-                    host_packed > 0,
-                    ops.constant(
-                        num_draft_positions, DType.int64, DeviceRef.CPU()
-                    ),
-                    ops.constant(0, DType.int64, DeviceRef.CPU()),
-                ),
+                stop=verify_width_scalar(DeviceRef.CPU(), DType.int64),
                 out_dim="verify_draft_width",
                 device=DeviceRef.CPU(),
                 dtype=DType.int64,
@@ -1864,7 +1914,15 @@ class BlockDriver(
             prompt_chunk = _shape_to_scalar(
                 tokens.shape[0], DeviceRef.CPU()
             ) > _shape_to_scalar(draft_tokens.shape[0], DeviceRef.CPU())
-            w = width(self.devices[0], DType.int32)
+
+            # The selection's per-row draft budget: the packed count over
+            # the rows, which a narrowed step shrinks below K.
+            def per_row_budget(device: DeviceRef, dtype: DType) -> TensorValue:
+                return _shape_to_scalar(packed, device, dtype) // (
+                    _shape_to_scalar(draft_tokens.shape[0], device, dtype)
+                )
+
+            w = per_row_budget(self.devices[0], DType.int32)
             no_proposals = rows_without_proposals(
                 draft_tokens,
                 Dim(num_draft_positions),
@@ -1920,7 +1978,7 @@ class BlockDriver(
                 compute_host_merged_offsets(
                     host_input_row_offsets,
                     (
-                        width(DeviceRef.CPU(), DType.uint32)
+                        per_row_budget(DeviceRef.CPU(), DType.uint32)
                         if verify_lengths is not None
                         else draft_tokens.shape[1]
                     ),
@@ -1944,6 +2002,7 @@ class BlockDriver(
             prompt_chunk=prompt_chunk,
             block_size=self.block_size,
             merged_live_ends=merged_live_ends,
+            verify_width_scalar=verify_width_scalar,
             no_proposals=no_proposals,
         )
 

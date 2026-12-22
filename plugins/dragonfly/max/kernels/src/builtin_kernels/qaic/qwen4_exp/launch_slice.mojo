@@ -13,13 +13,13 @@
 """Layer launch with per-slot descriptor extents."""
 
 from std.sys import size_of
+from std.sys.defines import get_defined_bool
 from std.utils import StaticTuple
 
 from max.gpu.host import DeviceContext
 
 from qaic_max.host.qaic import (
     QAIC_DEV_BUF_RESIDENT_CMD_BUF,
-    QAicBuf,
     QAicBufferDescriptor,
     QAicJitScalarArg,
     qaic_get_jit_buffer,
@@ -28,7 +28,7 @@ from qaic_max.host.qaic import (
 
 from qaic_max.target import NPU_ALL_THREADS
 
-from ..glm53.layer_common import MAX_LAUNCH_ARGS
+from ..glm53.layer_common import LAYER_PTR_DIRECT, MAX_LAUNCH_ARGS
 from ..qshmem_allreduce import (
     _AR_DATA_BUF_BYTES,
     _AR_TCM_BUF_BYTES,
@@ -36,6 +36,13 @@ from ..qshmem_allreduce import (
     _qshmem_allreduce_state_for_rank,
 )
 from ..utils import DRAGONFLY_NUM_CORES
+
+comptime QWEN4_EXP_PACK_LAYERS: Bool = get_defined_bool[
+    "QWEN4_EXP_PACK_LAYERS", DRAGONFLY_NUM_CORES < 16
+]()
+"""Layer launches map shared buffers by one descriptor (`enqueue_layer
+[packed=True]`). Default on AI200, where the per-tensor maps wedge the card;
+off on AI100, where packed launches cost host time. `-D` overrides."""
 
 comptime _CORES: Int = DRAGONFLY_NUM_CORES
 comptime WINDOW_ALIGN: Int = 1 << 16
@@ -51,6 +58,8 @@ comptime _MAX_CB_DESCRIPTORS: Int = 1000
 """Buffer descriptors one command buffer takes; each core's CB holds one row."""
 comptime _MAX_MAP_BYTES: Int = 3584 << 20
 """The window one command buffer maps in (`kMaxMappableAllocBytes`)."""
+comptime _BIG_SLOT_BYTES: Int = 16 << 20
+"""A slot over this size is named in the overflow error."""
 
 
 def _slot_desc(
@@ -145,6 +154,43 @@ def row_window(
     if hi >= pool_rows:
         raise Error(name, ": row ", hi, " outside the pool's ", pool_rows)
     return (lo, hi - lo + 1)
+
+
+comptime PREFIX_WINDOW_MIN_ROWS: Int = 8192
+"""Rows a position-indexed table may have and still map whole."""
+
+
+def row_prefix_rows(
+    name: StaticString, need: Int, table_rows: Int
+) raises -> Int:
+    """The rows `[0, need)` of a position-indexed table a launch reads, where
+    `need` is the largest `cache + new` of the batch. Raises past `table_rows`.
+    """
+    if need > table_rows:
+        raise Error(name, ": position ", need, " past the table's ", table_rows)
+    return need
+
+
+def prefix_windowed(need_rows: Int, table_rows: Int) -> Bool:
+    """Whether a launch maps a prefix window of a table rather than all of it:
+    only past `PREFIX_WINDOW_MIN_ROWS` rows, and only when it reads a row."""
+    return table_rows > PREFIX_WINDOW_MIN_ROWS and need_rows > 0
+
+
+def prefix_window_len(
+    ctx: DeviceContext,
+    p: Pointer[NoneType, MutUnsafeAnyOrigin],
+    need_rows: Int,
+    table_rows: Int,
+    row_bytes: Int,
+) raises -> Int:
+    """Length of the window over a table's first `need_rows` rows (pointer
+    unchanged, no bias); 0 (whole table) unless `prefix_windowed`."""
+    if not prefix_windowed(need_rows, table_rows):
+        return 0
+    return window_slot(
+        ctx, p, 0, need_rows * row_bytes, table_rows * row_bytes
+    )[1]
 
 
 def window_granule(view_bytes: Int) -> Int:
@@ -249,6 +295,7 @@ def enqueue_layer_extents[
     kernel: def(*args: *declared_arg_types) thin -> None,
     num_ptrs: Int,
     num_ints: Int,
+    packed: Bool = False,
 ](
     ctx: DeviceContext,
     ptrs: StaticTuple[Pointer[NoneType, MutUnsafeAnyOrigin], num_ptrs],
@@ -259,8 +306,11 @@ def enqueue_layer_extents[
     lengths: StaticTuple[UInt64, num_ptrs],
 ) raises:
     """`enqueue_layer` with per-slot extents: `num_ptrs` pointers, then
-    `num_ints` `Int`s, then the three qshmem regions, on every core."""
-    comptime nargs = num_ptrs + num_ints + 3
+    `num_ints` `Int`s, then the three qshmem regions, on every core. With
+    `packed`, a `layer_ptr` kernel gets an all-direct rebase table: windows
+    stay per slot."""
+    comptime nfix = 1 if packed else 0
+    comptime nargs = num_ptrs + num_ints + nfix + 3
     comptime assert (
         nargs <= MAX_LAUNCH_ARGS
     ), "enqueue_layer_extents: too many launch arguments"
@@ -276,56 +326,58 @@ def enqueue_layer_extents[
     var ints_h = List(
         length=num_ints, fill_with=lambda (i: Int) {imm ints} -> Int: ints[i]
     )
+    var fix = List(length=2 * num_ptrs, fill=LAYER_PTR_DIRECT)
+    comptime if packed:
+        scalars[num_ptrs + num_ints] = QAicJitScalarArg(
+            UInt64(Int(fix.unsafe_ptr())), UInt32(8 * num_ptrs)
+        )
     for i in range(num_ints):
         scalars[num_ptrs + i] = QAicJitScalarArg(
             UInt64(Int(ints_h.unsafe_ptr().unsafe_offset(i))),
             UInt32(size_of[Int]()),
         )
-    var region_data: QAicBuf
-    var region_tcm: QAicBuf
-    var region_signal: QAicBuf
-    var region_data_bytes = UInt64(0)
-    var region_tcm_bytes = UInt64(0)
+    # One rank has no qshmem: the int and region slots keep slot 0's own
+    # window (from the fill), which the budget counts once.
     if n_ranks > 1:
         var index = Int(rank)
         var set = _qshmem_allreduce_state_for_rank(ctx, rank, n_ranks)
-        region_data = set[].data_bufs[index]
-        region_tcm = set[].tcm_bufs[index]
-        region_signal = set[].signal_bufs[index]
-        region_data_bytes = _AR_DATA_BUF_BYTES
-        region_tcm_bytes = _AR_TCM_BUF_BYTES
-    else:
-        var cb = qaic_get_jit_buffer(ctx, ptrs[0])
-        region_data = cb[0]
-        region_tcm = cb[0]
-        region_signal = cb[0]
-    for i in range(num_ptrs, nargs - 3):
-        one[i] = _ar_desc(
-            region_data, UInt64(0), UInt64(0), QAIC_DEV_BUF_RESIDENT_CMD_BUF
+        var data = set[].data_bufs[index]
+        for i in range(num_ptrs, nargs - 3):
+            one[i] = _ar_desc(
+                data, UInt64(0), UInt64(0), QAIC_DEV_BUF_RESIDENT_CMD_BUF
+            )
+        one[nargs - 3] = _ar_desc(
+            data, UInt64(0), _AR_DATA_BUF_BYTES, QAIC_DEV_BUF_RESIDENT_CMD_BUF
         )
-    one[nargs - 3] = _ar_desc(
-        region_data,
-        UInt64(0),
-        region_data_bytes,
-        QAIC_DEV_BUF_RESIDENT_CMD_BUF,
-    )
-    one[nargs - 2] = _ar_desc(
-        region_tcm, UInt64(0), region_tcm_bytes, QAIC_DEV_BUF_RESIDENT_CMD_BUF
-    )
-    one[nargs - 1] = _ar_desc(
-        region_signal,
-        UInt64(0),
-        UInt64(4096) if n_ranks > 1 else UInt64(0),
-        QAIC_DEV_BUF_RESIDENT_CMD_BUF,
-    )
+        one[nargs - 2] = _ar_desc(
+            set[].tcm_bufs[index],
+            UInt64(0),
+            _AR_TCM_BUF_BYTES,
+            QAIC_DEV_BUF_RESIDENT_CMD_BUF,
+        )
+        one[nargs - 1] = _ar_desc(
+            set[].signal_bufs[index],
+            UInt64(0),
+            UInt64(4096),
+            QAIC_DEV_BUF_RESIDENT_CMD_BUF,
+        )
     var mapped = _mapped_bytes(one.unsafe_ptr(), nargs)
     if mapped > _MAX_MAP_BYTES:
+        var big = String()
+        for i in range(nargs):
+            if one[i].length > UInt64(_BIG_SLOT_BYTES):
+                if big:
+                    big += ", slot "
+                else:
+                    big += ": slot "
+                big += String(i, " maps ", one[i].length)
         raise Error(
             "enqueue_layer_extents: the launch maps ",
             mapped,
             " bytes per core, past the ",
             _MAX_MAP_BYTES,
             "-byte window",
+            big,
         )
     var descs = List(
         length=nargs * _CORES,
@@ -344,3 +396,4 @@ def enqueue_layer_extents[
     # The launch reads this list only through its address; keep it alive past
     # the launch.
     _ = ints_h^
+    _ = fix^

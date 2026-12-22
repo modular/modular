@@ -28,7 +28,6 @@ Weight layout: natural row-interleaved (gate, up) pairs in both swap modes.
 """
 
 from std.math import ceildiv, exp, recip
-from std.collections import OptionalReg
 from std.sys import size_of
 from std.math.uutils import umod, ufloordiv
 
@@ -1481,7 +1480,7 @@ struct SwiGLUKernelConstants[
     comptime Bias1DTile = TileTensor[
         Self.c_type,
         type_of(Self.Bias1DTileLayout),
-        ImmUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
         Engine=Self.BiasEngine,
     ]
 
@@ -1524,9 +1523,9 @@ def blackwell_swiglu_warp_specialized_kernel[
     a_tma_op: TMATensorTile[a_type, a_tile_shape, a_desc_shape],
     b_tma_op: TMATensorTile[b_type, b_tile_shape, b_desc_shape],
     c_tma_op: TMATensorTile[c_type, c_tile_shape, c_desc_shape],
-    c_gmem_ptr: MutPointer[Scalar[c_type], MutUntrackedOrigin],
+    c_gmem_ptr: MutPointer[Scalar[c_type], MutUnsafeUntrackedOrigin],
     c_gmem_stride: UInt32,
-    bias_1d_tile: OptionalReg[
+    bias_1d_tile: Optional[
         SwiGLUKernelConstants[
             a_type,
             b_type,
@@ -1538,7 +1537,7 @@ def blackwell_swiglu_warp_specialized_kernel[
     ],
     cluster_dim: StaticTuple[Int32, 3],
     mnk: StaticTuple[UInt32, 3],
-    workspace: Span[UInt64, MutUntrackedOrigin],
+    workspace: Span[UInt64, MutUnsafeUntrackedOrigin],
 ):
     """Fused GEMM+SwiGLU warp-specialized kernel for SM100.
 
@@ -2022,7 +2021,7 @@ def blackwell_swiglu_warp_specialized_kernel[
                         0
                     )
                     var src_ptr = (
-                        bias_1d_tile.value()
+                        bias_1d_tile.unsafe_value()
                         .unsafe_ptr()
                         .unsafe_offset(gmem_offset)
                         .unsafe_offset(lane_start)

@@ -85,6 +85,16 @@ Attention and rotary embeddings
    ~max.nn.common_layers.rotary_embedding.RotaryEmbedding
    ~max.nn.common_layers.rotary_embedding.YarnRotaryEmbedding
 
+Feed-forward layers
+-------------------
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/class.rst
+
+   ~max.nn.common_layers.mlp.MLP
+
 LoRA
 ----
 

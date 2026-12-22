@@ -12,11 +12,14 @@
 # ===----------------------------------------------------------------------=== #
 """Unit tests for the shared DFly2 module's generic pieces.
 
-Two tests compile and run a graph, because each guards a bug that every
-op in it can be correct without catching: the sparse-row packing (a
-wrong offset or tail puts the wrong cache rows under the drafter's
-attention) and the serial head's slot order (slot ``k`` correcting with
-the wrong row or the wrong previous token). The fusion and correction
+Two tests compile and run a graph, because each guards a bug that every op
+in it can be correct without catching: the sparse-row packing (a wrong
+offset or tail puts the wrong cache rows under the drafter's attention)
+and the serial head's slot order (slot ``k`` correcting with the wrong row
+or the wrong previous token). A model contract pins the head-free score's
+operand: it records the logits each slot's sampler read and asserts the
+score got the same value. The replica draw's score join is only traced,
+because one host CPU device cannot all-gather. The fusion and correction
 modules are compositions of ops the kernel tests cover, so their tests
 trace the graph and check the weights and output type only.
 """
@@ -30,14 +33,29 @@ from typing import Any, cast
 
 import numpy as np
 import pytest
-from dfly_test_helpers import FixedPicks, run_graph
+from dfly_test_helpers import (
+    FixedPicks,
+    run_graph,
+    virtual_sm100_devices,
+)
+from max import functional as F
+from max.driver import Accelerator
 from max.dtype import DType
-from max.graph import DeviceRef, Graph, TensorType, TensorValue, ops
+from max.graph import (
+    BufferType,
+    DeviceRef,
+    Dim,
+    Graph,
+    TensorType,
+    TensorValue,
+    ops,
+)
 from max.graph.weights import WeightData, WeightsFormat
 from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues
+from max.nn.legacy.comm import Signals
 from max.nn.norm import RMSNorm
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import TextContext
 from max.pipelines.lib import GraphRole, SupportedArchitecture
 from max.pipelines.lib.interfaces.arch_config import ArchConfig
@@ -47,14 +65,20 @@ from max.pipelines.lib.registration_draft import TargetHiddenStates
 from max.pipelines.lib.weight_transform import WeightRule
 from max.pipelines.modeling.types import PipelineTask, PipelineTokenizer
 from max.pipelines.speculative import SpeculativeConfig
-from max.pipelines.speculative.block_driver import Accepted
+from max.pipelines.speculative.block_driver import (
+    Accepted,
+    ArgmaxDraftSampler,
+    BlockBatch,
+)
 from max.pipelines.speculative.dfly import (
     DFlyDraftPlan,
     DFlySupport,
     MLPHiddenCorrection,
     MTPFusion,
+    ReplicaDraw,
     block_sparse_rows,
     capturing_taps,
+    head_free_score,
     narrow_draft_config,
     refuse_unsupported_dfly_keys,
     serial_block_head,
@@ -62,8 +86,9 @@ from max.pipelines.speculative.dfly import (
 )
 from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.realization_context import GraphRealizationContext
+from max.tensor.sharding import DeviceMapping, DeviceMesh, Sharded
 from max.tensor.tensor import realization_context
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 _HID = 4
 _MID = 8
@@ -316,7 +341,7 @@ def test_the_entry_factory_registers_the_dfly_shape() -> None:
         return cast(ArchConfig, _StubArchConfig())
 
     def _weight_rules(
-        hf_config: PretrainedConfig,
+        hf_config: PreTrainedConfig,
     ) -> Sequence[WeightRule]:
         return ()
 
@@ -337,7 +362,7 @@ def test_the_entry_factory_registers_the_dfly_shape() -> None:
             _configure,
         ),
         weight_rules=cast(
-            "Callable[[PretrainedConfig], Sequence[WeightRule]]", _weight_rules
+            "Callable[[PreTrainedConfig], Sequence[WeightRule]]", _weight_rules
         ),
         default_encoding="bfloat16",
         supported_encodings={"bfloat16"},
@@ -369,7 +394,9 @@ def test_the_entry_factory_registers_the_dfly_shape() -> None:
     )
     states = arch.draft.target_hidden_states(speculative, None)
     assert isinstance(states, TargetHiddenStates)
-    assert states.mode == ReturnHiddenStates.ALL_NORMALIZED
+    assert states.tap == TapSpec(
+        (-1,), final_norm=True, rows=LogitRows.ALL, per_device=True
+    )
 
 
 def test_serial_head_corrects_each_slot_in_order() -> None:
@@ -506,10 +533,188 @@ def test_serial_block_head_threads_the_prepared_state() -> None:
                 block_size=block,
             )
             # A draft per request per drafted slot.
+            assert isinstance(drafts, TensorValue)
             assert [int(d) for d in drafts.shape] == [batch, block - 1]
     # Slot k's correction sees the state prepare built (the committed
     # tokens, batch 2) and slot k.
     assert seen == [(1, 2), (2, 2)]
+
+
+_VOCAB = 8
+_BATCH = 3
+_SLOTS = 3
+_BLOCK = _SLOTS + 1
+_WEIGHT = np.linspace(-0.05, 0.05, _HID * _VOCAB, dtype=np.float32).reshape(
+    _HID, _VOCAB
+)
+
+
+def _one_hot_embed(ids: TensorValue) -> Tensor:
+    table = ops.constant(
+        np.eye(_VOCAB, _HID, dtype=np.float32), DType.float32, _CPU
+    )
+    flat = ops.gather(table, ops.cast(ids, DType.int64).reshape((-1,)), axis=0)
+    return Tensor.from_graph_value(flat).reshape([-1, _HID])
+
+
+def test_serial_block_head_joins_one_score_per_slot() -> None:
+    """Head-free, one device: a scored arm returns the unscored arm's token
+    columns beside one float32 score per slot, however its correction
+    scales the slot.
+
+    Only the joining is pinned here. ``spec.top_token_logit`` has its own
+    kernel test, and a model contract pins that a slot's score reads the
+    logits its sampler read.
+    """
+
+    def prepare(states: Tensor, accepted: Accepted) -> TensorValue:
+        del states
+        return accepted.next_tokens
+
+    def correct(
+        state: object, hidden: Tensor, embeds: Tensor, slot: int
+    ) -> Tensor:
+        del state, embeds, slot
+        return hidden
+
+    def scaled(
+        state: object, hidden: Tensor, embeds: Tensor, slot: int
+    ) -> Tensor:
+        del state, embeds, slot
+        return hidden * 2.0
+
+    def logits(h: Tensor) -> TensorValue:
+        return TensorValue(h @ weight)
+
+    picks = FixedPicks(picks=list(range(_SLOTS)))
+    with Graph(
+        "dfly_serial_block_scores",
+        input_types=[
+            TensorType(DType.float32, ["rows", _HID], _CPU),
+            TensorType(DType.int64, [_BATCH, 1], _CPU),
+        ],
+    ) as graph:
+        with _graph_scope(graph):
+            block_hs_in, next_tokens_in = (v.tensor for v in graph.inputs)
+            block_hs = Tensor.from_graph_value(block_hs_in)
+            accepted = cast(
+                "Accepted", SimpleNamespace(next_tokens=next_tokens_in)
+            )
+            weight = ops.constant(_WEIGHT, DType.float32, _CPU)
+
+            def draw(h: Tensor, step: int) -> TensorValue:
+                return picks.sample_next(logits(h), step)
+
+            def scored_draw(
+                h: Tensor, step: int
+            ) -> tuple[TensorValue, TensorValue]:
+                values = logits(h)
+                return picks.sample_next(values, step), head_free_score(values)
+
+            tokens_off = serial_block_head(
+                block_hs=block_hs,
+                accepted=accepted,
+                prepare=prepare,
+                correct=correct,
+                embed=_one_hot_embed,
+                draw=draw,
+                block_size=_BLOCK,
+            )
+            scored = serial_block_head(
+                block_hs=block_hs,
+                accepted=accepted,
+                prepare=prepare,
+                correct=correct,
+                embed=_one_hot_embed,
+                draw=scored_draw,
+                block_size=_BLOCK,
+            )
+            assert isinstance(scored, tuple)
+            tokens, scores = scored
+            rescaled = serial_block_head(
+                block_hs=block_hs,
+                accepted=accepted,
+                prepare=prepare,
+                correct=scaled,
+                embed=_one_hot_embed,
+                draw=scored_draw,
+                block_size=_BLOCK,
+            )
+            assert isinstance(rescaled, tuple)
+            _, doubled = rescaled
+            graph.output(tokens_off, tokens, scores, doubled)
+    assert isinstance(tokens_off, TensorValue)
+    assert tokens_off.dtype == DType.int64
+    assert [int(dim) for dim in tokens_off.shape] == [_BATCH, _SLOTS]
+    assert [int(dim) for dim in tokens.shape] == [_BATCH, _SLOTS]
+    assert scores.dtype == DType.float32
+    assert [int(dim) for dim in scores.shape] == [_BATCH, _SLOTS]
+    assert [int(dim) for dim in doubled.shape] == [_BATCH, _SLOTS]
+
+
+class _ReplicaDrawStep(Module[..., tuple[Tensor, Tensor]]):
+    """One scored replica draw step, traced over a data-parallel mesh."""
+
+    def __init__(self, mesh: DeviceMesh, batch_size: Dim) -> None:
+        super().__init__()
+        self.mesh = mesh
+        self.batch_size = batch_size
+
+    def forward(self, *inputs: Tensor) -> tuple[Tensor, Tensor]:
+        mapping = DeviceMapping(self.mesh, (Sharded(0),))
+        corrected = Tensor.from_shard_values(inputs[:2], mapping)
+        # The replica head splits its vocabulary over the mesh, so each
+        # replica scores every row against its half.
+        head_weight = Tensor.from_shard_values(inputs[2:4], mapping)
+        batch = cast(
+            "BlockBatch",
+            SimpleNamespace(
+                data_parallel_degree=2,
+                data_parallel_splits=inputs[4],
+                devices=[DeviceRef.from_device(d) for d in self.mesh.devices],
+                signal_buffers=[value._graph_value for value in inputs[5:]],
+                replica_of=[0, 1],
+                devices_per_replica=1,
+            ),
+        )
+        draw = ReplicaDraw(
+            ArgmaxDraftSampler(),
+            batch,
+            head_weight,
+            self.batch_size,
+            score=head_free_score,
+        )
+        drawn = draw(corrected, 0)
+        assert isinstance(drawn, tuple)
+        ids, scores = drawn
+        return Tensor.from_graph_value(ids), Tensor.from_graph_value(scores)
+
+
+def test_replica_draw_joins_each_replicas_scores_on_device_0() -> None:
+    """Two replicas: each replica scores its own rows from its own logits,
+    and one more all-gather joins the scores on device 0 beside the ids,
+    float32, one per request."""
+    with virtual_sm100_devices(2):
+        devices = tuple(Accelerator(i) for i in range(2))
+        refs = [DeviceRef.from_device(device) for device in devices]
+        mesh = DeviceMesh(devices, (2,), ("dp",))
+        with F.lazy(), default_device(mesh):
+            module = _ReplicaDrawStep(mesh, Dim("batch_size"))
+        inputs: list[TensorType | BufferType] = [
+            TensorType(DType.float32, ["rows_0", _HID], refs[0]),
+            TensorType(DType.float32, ["rows_1", _HID], refs[1]),
+            TensorType(DType.float32, [_VOCAB // 2, _HID], refs[0]),
+            TensorType(DType.float32, [_VOCAB // 2, _HID], refs[1]),
+            TensorType(DType.int64, [3], DeviceRef.CPU()),
+        ]
+        inputs += Signals(refs).input_types()
+        staged = module.trace(*inputs)
+    ids, scores = staged.out_layouts
+    assert ids.device.id == scores.device.id == 0
+    assert scores.dtype == DType.float32
+    assert list(scores.shape) == [Dim("batch_size")]
+    # The ids and the scores each cross the mesh once.
+    assert str(staged).count("mo.distributed.allgather") == 2
 
 
 def test_capturing_taps_plants_and_clears_the_sink() -> None:

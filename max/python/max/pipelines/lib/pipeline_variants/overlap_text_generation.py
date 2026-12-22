@@ -63,7 +63,7 @@ import copy
 import gc
 import logging
 import time
-from collections.abc import Callable, Container, Iterator, Sequence
+from collections.abc import Callable, Container, Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import (
@@ -113,7 +113,7 @@ from max.nn.kv_cache import (
     KVCacheInputsPerDevice,
     spec_decode_cache_slack,
 )
-from max.nn.outputs import ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.context import (
     EOSTracker,
     SpecDecodingState,
@@ -200,6 +200,10 @@ from max.pipelines.sampling import (
     apply_logits_processors,
     batch_max_k,
     request_row_seed,
+)
+from max.pipelines.sampling.sampling_logits_processor import (
+    sample_logits_rows,
+    sampler_rows,
 )
 
 from ..graph_capture import (
@@ -2100,10 +2104,7 @@ class OverlapTextGenerationPipeline(
         )
         self.session = session
         self._label_scorer = BatchLabelScorer(
-            session,
-            self._devices[0],
-            pipeline_config.sampling.in_dtype,
-            self.vocab_size,
+            session, self._devices[0], self.vocab_size
         )
 
         # Configure session with pipeline settings.
@@ -2125,9 +2126,9 @@ class OverlapTextGenerationPipeline(
                 "Enable Echo is not supported for speculative decoding. Please disable echo."
             )
         if is_spec_decode:
-            return_logits = ReturnLogits.VARIABLE
+            logit_row_kind = LogitRows.VERIFY
         else:
-            return_logits = ReturnLogits.LAST_TOKEN
+            logit_row_kind = LogitRows.LAST
         self._request_validator = eager_usage_validator(
             pipeline_config.runtime.eager_usage_validator, "execution"
         )
@@ -2142,7 +2143,7 @@ class OverlapTextGenerationPipeline(
                     kv_cache_config=model_config.kv_cache,
                     weights=load_weights(weight_paths),
                     adapter=weight_adapters.get(weights_format(weight_paths)),
-                    return_logits=return_logits,
+                    logit_row_kind=logit_row_kind,
                     max_batch_size=max_batch_size,
                     memory_plan=memory_plan,
                 )
@@ -2275,6 +2276,7 @@ class OverlapTextGenerationPipeline(
                 pipeline_config,
                 sampler_device_ref,
                 self.vocab_size,
+                self._pipeline_model.logits_dtype,
                 custom_extensions=sampler_extensions,
             )
             bitmask_sampler = samplers.get(GraphRole.SAMPLER_BITMASK)
@@ -2312,12 +2314,6 @@ class OverlapTextGenerationPipeline(
         # allocation on every step. Lazily created on first use to match the
         # sampler's token dtype; the host / virtual-device paths skip it.
         self._pinned_generated_tokens_host: Buffer | None = None
-
-        self._identity_logit_offsets = (
-            FusedSamplingProcessor.allocate_identity_logit_offsets(
-                pipeline_config, self._sampler_device, max_batch_size
-            )
-        )
 
         # Overlap scheduling specific initialization.
 
@@ -2627,7 +2623,7 @@ class OverlapTextGenerationPipeline(
         self,
         batch_size: int,
         batch_characteristics: BatchCharacteristics,
-    ) -> Iterator[ModelInputs]:
+    ) -> Generator[ModelInputs]:
         dp_size = self._pipeline_config.model.data_parallel_degree
         replica_batches: list[list[TextContext]] = []
 
@@ -2871,6 +2867,8 @@ class OverlapTextGenerationPipeline(
             widths_by_batch_size=self._spec_width_policy.widths_by_batch_size(
                 max_capture_batch_size
             ),
+            logit_row_kind=self._pipeline_model.logit_row_kind,
+            tap_count=len(self._pipeline_model.taps),
         )
         self._graph_capture_runner = graph_capture_runner
         self._max_graph_capture_batch_size = max_capture_batch_size
@@ -3515,7 +3513,6 @@ class OverlapTextGenerationPipeline(
             debug_verify_model_inputs.update(
                 kv_cache_inputs=self._kv_manager.runtime_inputs(inputs.batches)
             )
-
         # Execute the model and get next tokens.
         try:
             with Tracer("pipeline_model.execute"):
@@ -3583,7 +3580,6 @@ class OverlapTextGenerationPipeline(
                     context_batch=flat_batch,
                     device=self._sampler_device,
                     pinned_new_tokens=self._pinned_new_tokens,
-                    identity_logit_offsets=self._identity_logit_offsets,
                     bitmask=bitmask,
                     vocab_size=self.vocab_size,
                 )
@@ -3596,7 +3592,6 @@ class OverlapTextGenerationPipeline(
                     context_batch=flat_batch,
                     device=self._sampler_device,
                     pinned_new_tokens=self._pinned_new_tokens,
-                    identity_logit_offsets=self._identity_logit_offsets,
                 )
 
         return sampling_processor, bitmask
@@ -3619,37 +3614,31 @@ class OverlapTextGenerationPipeline(
         """
         flat_batch = inputs.flat_batch
 
-        if model_outputs.logit_offsets is None:
-            batch_size = len(flat_batch)
-            logits_batch = int(model_outputs.logits.shape[0])
-            if logits_batch != batch_size:
-                raise AssertionError(
-                    "Model returned LAST_TOKEN logits with a leading dimension "
-                    f"that does not match request batch size: logits.shape[0]={logits_batch}, "
-                    f"batch_size={batch_size}, input_tokens={sum(ctx.tokens.active_length for ctx in flat_batch)}, "
-                    f"active_lengths={[ctx.tokens.active_length for ctx in flat_batch]}, "
-                    f"generated_lengths={[ctx.tokens.generated_length for ctx in flat_batch]}."
-                )
+        row_count = int(model_outputs.logits.shape[0])
+        row_indices = sampler_rows(
+            flat_batch,
+            self._pipeline_model.logit_row_kind,
+            row_count,
+        )
 
         # Scoring precedes the logits processors, which edit the logits in
         # place. It syncs the device, so only steps with a scoring request lose
         # overlap.
         label_log_probabilities = self._label_scorer.score(
-            model_outputs, flat_batch
+            model_outputs, flat_batch, row_indices
         )
 
         with Tracer("apply_logits_processors"):
-            sample_logits, sample_offsets = (
-                sampling_processor.logits_for_sampling(
-                    logits=model_outputs.logits,
-                    next_token_logits=model_outputs.next_token_logits,
-                    logit_offsets=model_outputs.logit_offsets,
-                )
+            sample_logits = sample_logits_rows(
+                model_outputs.logits,
+                model_outputs.next_token_logits,
+                row_indices,
+                # The overlap pipeline serves no log probabilities.
+                False,
             )
             apply_logits_processors(
                 context_batch=flat_batch,
                 batch_logits=sample_logits,
-                batch_logit_offsets=sample_offsets,
                 batch_processors=[sampling_processor],
             )
         generated_tokens = sampling_processor.new_tokens

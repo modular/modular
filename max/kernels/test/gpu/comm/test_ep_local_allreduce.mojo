@@ -92,9 +92,9 @@ comptime NVFP4_ROWS = 2
 def expert_stand_in[
     dtype: DType
 ](
-    rows: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    scales: MutPointer[Float32, MutUntrackedOrigin],
-    dst: MutPointer[BFloat16, MutUntrackedOrigin],
+    rows: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    scales: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    dst: MutPointer[BFloat16, MutUnsafeUntrackedOrigin],
 ):
     """Maps each dispatched row to an expert output that depends only on the
     row's bytes and scales."""
@@ -346,7 +346,9 @@ def run_case[
     var combined_tt = TileTensor(combined, row_major((n, Idx[H])))
     var weights_tt = TileTensor(weights, row_major((n, Idx[TOP_K])))
     var topk_p = (
-        topk.unsafe_ptr().as_imm().unsafe_origin_cast[ImmUntrackedOrigin]()
+        topk.unsafe_ptr()
+        .as_imm()
+        .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
     )
 
     @inline(.always)
@@ -524,14 +526,16 @@ def run_case[
         o.expert_ids = _to_list(ctx, expert_ids, N_LOCAL + SE)
         o.src_info = _to_list(ctx, src_info, MAX_RECV * 2)
         var scales_p = scales.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
         var expert_out_p = expert_out.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
         comptime if nvfp4:
             ctx.enqueue_function[expert_stand_in[DType.uint8]](
-                rows_fp4.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+                rows_fp4.unsafe_ptr().unsafe_origin_cast[
+                    MutUnsafeUntrackedOrigin
+                ](),
                 scales_p,
                 expert_out_p,
                 grid_dim=MAX_RECV,
@@ -539,7 +543,9 @@ def run_case[
             )
         elif fp8:
             ctx.enqueue_function[expert_stand_in[FP8]](
-                rows_fp8.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+                rows_fp8.unsafe_ptr().unsafe_origin_cast[
+                    MutUnsafeUntrackedOrigin
+                ](),
                 scales_p,
                 expert_out_p,
                 grid_dim=MAX_RECV,
@@ -547,7 +553,9 @@ def run_case[
             )
         else:
             ctx.enqueue_function[expert_stand_in[DType.bfloat16]](
-                rows_bf16.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+                rows_bf16.unsafe_ptr().unsafe_origin_cast[
+                    MutUnsafeUntrackedOrigin
+                ](),
                 scales_p,
                 expert_out_p,
                 grid_dim=MAX_RECV,

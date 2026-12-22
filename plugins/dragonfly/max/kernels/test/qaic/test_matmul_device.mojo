@@ -22,12 +22,14 @@
 # also checked against the host.
 #
 # `matmul_device` runs with the shape known only at run time, which chooses the
-# body on the device, and with it known at compile time, which chooses it
-# there.
+# body on the device, with it known at compile time, which chooses it there,
+# and with only some dims known at compile time, which still chooses on the
+# device but must hold only the bodies those dims let run.
 
 from max.gpu.host import DeviceContext
 from std.math import ceildiv
 from std.sys import exit
+from std.utils.coord import Coord, CoordLike, Idx
 
 from qaic_max import NPUExecutionConfiguration
 
@@ -91,24 +93,18 @@ def _branch[b_transposed: Bool](M: Int, K: Int, N: Int) -> String:
 
 
 def _plain_kernel[
-    b_transposed: Bool, static_M: Int, static_K: Int, static_N: Int
+    b_transposed: Bool, *Ts: CoordLike
 ](
     c: AnyPtr,
     a: AnyPtr,
     b: AnyPtr,
-    M: Int,
-    K: Int,
-    N: Int,
+    shape: Coord[*Ts],
     workspace: Pointer[UInt8, MutUnsafeAnyOrigin],
 ):
     """Runs `matmul_device` with a store that writes `c` unchanged."""
-    matmul_device[
-        num_cores=DRAGONFLY_NUM_CORES,
-        b_transposed=b_transposed,
-        static_M=static_M,
-        static_K=static_K,
-        static_N=static_N,
-    ](plain_store(c, M, N), a, b, M, K, N, workspace)
+    matmul_device[num_cores=DRAGONFLY_NUM_CORES, b_transposed=b_transposed](
+        plain_store(c, Int(shape[0]), Int(shape[2])), a, b, shape, workspace
+    )
 
 
 def _static_label[static_M: Int, static_K: Int, static_N: Int]() -> String:
@@ -149,28 +145,23 @@ def _bodies(asm: String) -> String:
 struct _BodyCheck(Movable):
     var counts: String
     var expected: String
+    var asm_bytes: Int
     var passed: Bool
 
 
 def _check_bodies[
-    kernel: def(
-        AnyPtr,
-        AnyPtr,
-        AnyPtr,
-        Int,
-        Int,
-        Int,
-        Pointer[UInt8, MutUnsafeAnyOrigin],
-    ) thin -> None,
     b_transposed: Bool,
     static_M: Int,
     static_K: Int,
     static_N: Int,
-](branch: String) -> _BodyCheck:
-    """Checks the bodies `kernel` holds: only `branch`'s with the whole shape
-    static; otherwise every one for a transposed B, and only the two generic
-    variants for a row-major B, which never runs a GEMV."""
-    var counts = _bodies(compile_info_npu[kernel, emission_kind=.asm]().asm)
+](asm: String, branch: String, partial: StaticString) -> _BodyCheck:
+    """Checks the bodies that the kernel's assembly `asm` holds: only
+    `branch`'s with the whole shape static; `partial` with some dims static;
+    otherwise every one for a transposed B, and only the two generic variants
+    for a row-major B, which never runs a GEMV. Also reports the size of the
+    assembly, since the generic body is several times the size of a batched
+    GEMV."""
+    var counts = _bodies(asm)
     var expected: String
     comptime if static_M >= 0 and static_K >= 0 and static_N >= 0:
         if branch == "gemv":
@@ -179,13 +170,15 @@ def _check_bodies[
             expected = "0/1/0"
         else:
             expected = "0/0/1"
+    elif static_M >= 0 or static_K >= 0 or static_N >= 0:
+        expected = String(partial)
     elif b_transposed:
         # One batched GEMV for each row count in the band and each unroll.
         expected = String("1/", 2 * (_GEMV_BATCH_M_MAX - 1), "/2")
     else:
         expected = "0/0/2"
     var passed = counts == expected
-    return _BodyCheck(counts^, expected^, passed)
+    return _BodyCheck(counts^, expected^, asm.byte_length(), passed)
 
 
 def _host_product[
@@ -223,26 +216,37 @@ def _guard_writes(
 
 
 def run_case[
-    b_transposed: Bool,
-    static_M: Int = -1,
-    static_K: Int = -1,
-    static_N: Int = -1,
+    b_transposed: Bool
 ](
     ctx: DeviceContext,
-    M: Int,
-    K: Int,
-    N: Int,
+    M: Some[CoordLike],
+    K: Some[CoordLike],
+    N: Some[CoordLike],
     seed: UInt32,
     prepack: Bool = False,
+    partial_bodies: StaticString = "",
 ) raises -> Bool:
-    """Runs `C = A @ B` with `matmul` and with `matmul_device[static_M,
-    static_K, static_N]` and compares the bits of C. Also checks the bodies
-    the kernel holds, and that the shape packs B into the workspace exactly
-    when `prepack` says so."""
-    var branch = _branch[b_transposed](M, K, N)
-    var a_elems = M * K
-    var b_elems = K * N
-    var c_elems = M * N
+    """Runs `C = A @ B` with `matmul` and with `matmul_device`, given each dim
+    as an `Idx` where the kernel knows it at compile time, and compares the
+    bits of C. Also checks the bodies the kernel holds, which are
+    `partial_bodies` when only some dims are static, and that the shape packs
+    B into the workspace exactly when `prepack` says so."""
+    comptime static_M = type_of(M).static_value
+    comptime static_K = type_of(K).static_value
+    comptime static_N = type_of(N).static_value
+    comptime partly_static = (
+        static_M >= 0 or static_K >= 0 or static_N >= 0
+    ) and not (static_M >= 0 and static_K >= 0 and static_N >= 0)
+    comptime if partly_static:
+        if not partial_bodies:
+            raise Error(
+                "run_case: give partial_bodies for a partly static shape"
+            )
+    var m, k, n = Int(M), Int(K), Int(N)
+    var branch = _branch[b_transposed](m, k, n)
+    var a_elems = m * k
+    var b_elems = k * n
+    var c_elems = m * n
 
     var unwritten = Scalar[DTYPE](-7.0)
     var a_h = List(length=a_elems, fill=Scalar[DTYPE](0))
@@ -258,7 +262,7 @@ def run_case[
 
     var workspace_bytes = matmul_device_workspace_size[
         DTYPE, DRAGONFLY_NUM_CORES
-    ](M, K, N)
+    ](m, k, n)
     var workspace_init = List(
         length=workspace_bytes + GUARD, fill=WORKSPACE_FILL
     )
@@ -280,13 +284,14 @@ def run_case[
 
     ctx.enqueue_copy(c_d, c_init)
     matmul[num_cores=DRAGONFLY_NUM_CORES, b_transposed=b_transposed](
-        c_p, a_p, b_p, Int32(M), Int32(K), Int32(N), ctx
+        c_p, a_p, b_p, Int32(m), Int32(k), Int32(n), ctx
     )
     ctx.enqueue_copy(c_ref, c_d)
     ctx.synchronize()
 
     ctx.enqueue_copy(c_d, c_init)
-    comptime kernel = _plain_kernel[b_transposed, static_M, static_K, static_N]
+    var shape = Coord(M, K, N)
+    comptime kernel = _plain_kernel[b_transposed, *type_of(shape).Ts]
     var compiled = ctx.compile_function[kernel]()
     ctx.enqueue_function(
         NPUExecutionConfiguration(num_cores=DRAGONFLY_NUM_CORES),
@@ -294,9 +299,7 @@ def run_case[
         c_p,
         a_p,
         b_p,
-        M,
-        K,
-        N,
+        shape,
         workspace_p,
     )
     ctx.enqueue_copy(c_h, c_d)
@@ -326,7 +329,7 @@ def run_case[
     for _ in range(HOST_SAMPLES):
         var i = Int(rng.next_u32()) % c_elems
         var want = _host_product[b_transposed](
-            a_h.unsafe_ptr(), b_h.unsafe_ptr(), K, N, i // N, i % N
+            a_h.unsafe_ptr(), b_h.unsafe_ptr(), k, n, i // n, i % n
         )
         host_diff = max(host_diff, abs(Float32(c_ref[i]) - Float32(want)))
 
@@ -337,25 +340,29 @@ def run_case[
         and host_diff <= HOST_TOLERANCE
         and mismatches == 0
     )
-    var bodies = _check_bodies[
-        kernel, b_transposed, static_M, static_K, static_N
-    ](branch)
+    var bodies = _check_bodies[b_transposed, static_M, static_K, static_N](
+        compile_info_npu[kernel, emission_kind=.asm]().asm,
+        branch,
+        partial_bodies,
+    )
     passed = passed and bodies.passed
     print(
         "  ",
         _static_label[static_M, static_K, static_N](),
         "bodies=",
         bodies.counts,
+        " asm_bytes=",
+        bodies.asm_bytes,
         " (expected ",
         bodies.expected,
         ") b_transposed=",
         b_transposed,
         " M=",
-        M,
+        m,
         " K=",
-        K,
+        k,
         " N=",
-        N,
+        n,
         " [",
         branch,
         "] mismatches=",
@@ -380,13 +387,6 @@ def run_case[
     _ = c_d^
     _ = workspace_d^
     return passed
-
-
-def run_static_case[
-    b_transposed: Bool, M: Int, K: Int, N: Int
-](ctx: DeviceContext, seed: UInt32, prepack: Bool = False) raises -> Bool:
-    """Runs `run_case` with the whole shape known at compile time."""
-    return run_case[b_transposed, M, K, N](ctx, M, K, N, seed, prepack)
 
 
 def main() raises:
@@ -424,21 +424,62 @@ def main() raises:
         # only the chosen body: each branch, both batched unrolls, each edge
         # that leaves a branch, and a ragged, a prefill and a prepack M on the
         # generic backend.
-        all_passed &= run_static_case[True, 1, 768, 2304](ctx, 0x31)
-        all_passed &= run_static_case[True, 1, 3072, 768](ctx, 0x32)
-        all_passed &= run_static_case[True, 1, 100, 256](ctx, 0x33)
-        all_passed &= run_static_case[True, 2, 4096, 512](ctx, 0x34)
-        all_passed &= run_static_case[True, 4, 768, 768](ctx, 0x35)
-        all_passed &= run_static_case[True, 8, 3072, 768](ctx, 0x36)
-        all_passed &= run_static_case[True, 5, 768, 9216](ctx, 0x37)
-        all_passed &= run_static_case[True, 37, 768, 2304](ctx, 0x38)
-        all_passed &= run_static_case[True, 336, 768, 768](ctx, 0x39)
-        all_passed &= run_static_case[True, 8192, 768, 768](
-            ctx, 0x3C, prepack=True
+        all_passed &= run_case[True](ctx, Idx[1], Idx[768], Idx[2304], 0x31)
+        all_passed &= run_case[True](ctx, Idx[1], Idx[3072], Idx[768], 0x32)
+        all_passed &= run_case[True](ctx, Idx[1], Idx[100], Idx[256], 0x33)
+        all_passed &= run_case[True](ctx, Idx[2], Idx[4096], Idx[512], 0x34)
+        all_passed &= run_case[True](ctx, Idx[4], Idx[768], Idx[768], 0x35)
+        all_passed &= run_case[True](ctx, Idx[8], Idx[3072], Idx[768], 0x36)
+        all_passed &= run_case[True](ctx, Idx[5], Idx[768], Idx[9216], 0x37)
+        all_passed &= run_case[True](ctx, Idx[37], Idx[768], Idx[2304], 0x38)
+        all_passed &= run_case[True](ctx, Idx[336], Idx[768], Idx[768], 0x39)
+        all_passed &= run_case[True](
+            ctx, Idx[8192], Idx[768], Idx[768], 0x3C, prepack=True
         )
-        all_passed &= run_static_case[False, 1, 768, 768](ctx, 0x3A)
-        # M alone is not enough to choose: the kernel keeps every body.
-        all_passed &= run_case[True, static_M=4](ctx, 4, 768, 768, 0x3B)
+        all_passed &= run_case[False](ctx, Idx[1], Idx[768], Idx[768], 0x3A)
+        # Some dims known at compile time, counted as `gemv/batched/generic`.
+        # M alone keeps its batched GEMV, at both unrolls, and the generic
+        # backend. Four rows fill one M tile, which never packs B, so the
+        # compiler also drops the generic prepack variant.
+        all_passed &= run_case[True](
+            ctx, Idx[4], 768, 768, 0x3B, partial_bodies="0/2/1"
+        )
+        # Static weights with M dynamic, as a graph launches prefill. The static
+        # K fixes the batched unroll.
+        all_passed &= run_case[True](
+            ctx, 336, Idx[768], Idx[768], 0x3D, partial_bodies="1/7/2"
+        )
+        all_passed &= run_case[True](
+            ctx, 3, Idx[768], Idx[768], 0x3E, partial_bodies="1/7/2"
+        )
+        # N past the band leaves out the batched GEMV.
+        all_passed &= run_case[True](
+            ctx, 5, Idx[768], Idx[9216], 0x3F, partial_bodies="1/0/2"
+        )
+        # K not a multiple of 64 leaves out both GEMVs.
+        all_passed &= run_case[True](
+            ctx, 1, Idx[100], 256, 0x40, partial_bodies="0/0/2"
+        )
+        # M past the band leaves out both GEMVs.
+        all_passed &= run_case[True](
+            ctx, Idx[37], 768, 2304, 0x41, partial_bodies="0/0/2"
+        )
+        # M and K choose the GEMV without N.
+        all_passed &= run_case[True](
+            ctx, Idx[1], Idx[768], 2304, 0x42, partial_bodies="1/0/0"
+        )
+        # M and K in the band keep one batched GEMV and the generic backend.
+        all_passed &= run_case[True](
+            ctx, Idx[4], Idx[768], 768, 0x43, partial_bodies="0/1/1"
+        )
+        # N past the band alone leaves out the batched GEMV.
+        all_passed &= run_case[True](
+            ctx, 4, 768, Idx[9216], 0x44, partial_bodies="1/0/2"
+        )
+        # A row-major B never runs a GEMV, whatever is static.
+        all_passed &= run_case[False](
+            ctx, 4, Idx[768], Idx[768], 0x45, partial_bodies="0/0/2"
+        )
     if not all_passed:
         print("FAIL")
         exit(1)

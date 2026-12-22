@@ -33,7 +33,13 @@ from max.graph import TensorValue
 from max.nn._graph_ops.sampling import mask_padded_tail
 from max.nn.ep import init as ep_init
 from max.nn.kv_cache import KVCacheInputsPerDevice
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import TapSpec
+from max.pipelines.lib.output_tail import (
+    LogitsHead,
+    TapRecorder,
+    concat_taps,
+    unified_tail,
+)
 from max.pipelines.speculative._tensor_compat import as_graph_values
 from max.pipelines.speculative.block_driver import (
     Accepted,
@@ -41,12 +47,13 @@ from max.pipelines.speculative.block_driver import (
     DraftSampler,
     block_kv_with_dispatch,
 )
+from max.pipelines.speculative.draft_prefix import verify_rows
 from max.pipelines.speculative.driver import TensorAdapter
 from max.pipelines.speculative.spec_adapters.target_adapter import (
     TargetAdapter,
     always_takes_prefill_rows,
 )
-from max.pipelines.speculative.spec_target import Verified
+from max.pipelines.speculative.spec_target import Verified, require_tap
 from max.tensor import Tensor
 from max.tensor.realization_context import ensure_context
 from max.tensor.sharding import DeviceMapping, DeviceMesh
@@ -123,30 +130,26 @@ class BeamBlockTarget:
         }
         h, offsets, taps = target.run_layers(
             Tensor.from_graph_value(batch.merged_tokens),
-            Tensor.from_graph_value(batch.merged_offsets),
+            _replicated(batch.merged_offsets_per_dev, target.mesh),
             [caches[name] for name in target.kv_params.children],
             ep,
             taps=self.target_layer_ids,
         )
-        # Each request scores its trailing `count` rows; the count is a host
-        # tensor, which the range takes.
-        count = Tensor.from_graph_value(batch.return_n_logits)[0]
-        distance = F.range(
-            count,
-            0,
-            -1,
-            out_dim="return_n_logits_range",
-            dtype=DType.int64,
-            device=target.mesh,
+
+        tail = unified_tail(
+            h,
+            verify_rows(
+                offsets, Tensor.from_graph_value(batch.return_n_logits)
+            ),
+            TapRecorder(()),
+            # The target's logits method applies the final norm itself.
+            LogitsHead(norm=None, project=target._logits),
         )
-        rows = (offsets[1:].cast(DType.int64).unsqueeze(-1) - distance).reshape(
-            [-1]
-        )
-        logits = target._logits(F.gather(h, rows, axis=0))
-        hidden = F.concat(taps, axis=-1)
+        logits = tail.logits
+        hidden = concat_taps(taps)
         return Verified(
             logits=mask_padded_tail(
-                TensorValue(logits.local_shards[0]),
+                TensorValue(logits),
                 int(logits.shape[-1]),
                 self.sampleable_vocab_size,
             ),
@@ -275,7 +278,7 @@ class DFlash2BeamProposer(TensorAdapter):
 def verify(
     target: Any,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> VerifyFn:
     """Returns the verify of a Beam target, tapping the drafter's layers.
@@ -285,13 +288,18 @@ def verify(
             which only a block drafter reads.
     """
     del target_config
-    if hidden_states != ReturnHiddenStates.SELECTED_LAYERS:
-        raise ValueError(
-            "A Beam target verifies only for a block drafter, which reads"
-            f" selected layers. Got {hidden_states.value}."
-        )
     assert isinstance(target, Beam)
     assert isinstance(draft_config, DFlash2BeamDraftConfig)
+    require_tap(
+        tap,
+        layers=tuple(draft_config.target_layer_ids),
+        final_norm=False,
+        per_device=True,
+        message=(
+            "A Beam target verifies only for a block drafter, which reads"
+            " selected layers."
+        ),
+    )
     return BeamBlockTarget(
         target,
         draft_config.target_layer_ids,

@@ -23,7 +23,7 @@ from std.testing import assert_equal
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 
-comptime _F32Ptr = Pointer[Float32, MutUntrackedOrigin]
+comptime _F32Ptr = Pointer[Float32, MutUnsafeUntrackedOrigin]
 
 comptime _N = 1000
 comptime _BLOCK = 32

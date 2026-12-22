@@ -1610,6 +1610,37 @@ def test_cbrt_f32_mixed_lanes() raises:
     assert_equal(bitcast[.float32](got[7]), -3.0)
 
 
+def test_acos_outside_domain() raises:
+    comptime inf = FloatLiteral.infinity
+    comptime for dtype in [DType.float16, DType.bfloat16, DType.float32]:
+        comptime assert dtype.is_floating_point()
+        comptime S = Scalar[dtype]
+        for v in [S(1.01), S(-1.01), S(2.0), S(-2.0), S(inf), S(-inf)]:
+            assert_true(isnan(acos(v)), String(t"acos({v}) is not NaN"))
+        assert_true(isnan(acos(nan[dtype]())))
+        assert_equal(acos(S(1.0)), 0.0)
+        assert_equal(acos(S(-1.0)), S(pi))
+
+
+def test_acos_mixed_lanes() raises:
+    # Valid lanes on both sides of the |x| < 0.5 split keep their scalar
+    # results next to invalid lanes.
+    comptime inf = FloatLiteral.infinity
+    comptime for dtype in [DType.float16, DType.bfloat16, DType.float32]:
+        comptime assert dtype.is_floating_point()
+        var x = SIMD[dtype, 8](
+            0.25, 2.0, -0.75, nan[dtype](), -1.0, -inf, -0.3, 1.0
+        )
+        var got = acos(x)
+        comptime for i in range(8):
+            var want = acos(x[i])
+            if isnan(want):
+                assert_true(isnan(got[i]), String(t"acos({x[i]}) lane {i}"))
+            else:
+                assert_equal(got[i], want, String(t"acos({x[i]}) lane {i}"))
+        assert_true(isnan(got[1]) and isnan(got[3]) and isnan(got[5]))
+
+
 def test_acos() raises:
     comptime n = 1_000
     for i in range(n):

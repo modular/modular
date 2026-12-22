@@ -627,13 +627,10 @@ struct QAicSemaphoreSignalList_t {
 
 /// JIT command buffer copy parameters
 struct QAicCopyBufferParams_t {
-  QAicDescriptorIndex_t sourceIndex;
-  QAicDescriptorIndex_t targetIndex;
-  uint64_t sourceOffset;
-  uint64_t targetOffset;
-  uint64_t length;
-  const QAicSemaphoreWaitList_t *semWaitList;
-  const QAicSemaphoreSignalList_t *semSignalList;
+  const QAicBuf *deviceBuffer;
+  QData hostBuffer;
+  QDirection dir;
+  uint64_t devBufOffset;
 };
 
 /// JIT dispatch parameters for kernel execution

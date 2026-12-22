@@ -16,8 +16,8 @@ The graph compiler passes a fused operand to the device as one struct argument,
 which the kernel receives as the fused tensor's device type. The kernels in
 `declarative_fusion_ops` copy their input to their output, so each graph's
 result comes from the ops fused into the copy, and no other kernel runs.
-`matmul.declarative`, from the built `qaic` package, takes the same fused
-output into each of its device bodies.
+`mo.matmul`, from the built `qaic` package, takes the same fused output
+into each of its device bodies.
 """
 
 import os
@@ -137,8 +137,8 @@ def _gelu_tanh(x: np.ndarray) -> np.ndarray:
 
 @pytest.mark.parametrize("out_dtype", [DType.float16, DType.float32])
 def test_matmul_fused_store(out_dtype: DType, tmp_path: Path) -> None:
-    """A bias add, a gelu, a residual add and a cast after `matmul.declarative`
-    run in its fused store, in each body it chooses on the device: the GEMV at
+    """A bias add, a gelu, a residual add and a cast after `mo.matmul` run in
+    its fused store, in each body it chooses on the device: the GEMV at
     1 row, the batched GEMV at 5, the HMX matmul at 37, and at 8192 the HMX
     matmul that packs B once into its workspace."""
     k, n = 768, 768
@@ -154,15 +154,7 @@ def test_matmul_fused_store(out_dtype: DType, tmp_path: Path) -> None:
         ],
     ) as graph:
         a, b, bias, residual = (x.tensor for x in graph.inputs)
-        product = ops.custom(
-            "matmul.declarative",
-            device=dev_ref,
-            values=[a, b],
-            out_types=[
-                TensorType(DType.float16, (a.shape[0], n), device=dev_ref)
-            ],
-            parameters={"transpose_b": True},
-        )[0].tensor
+        product = a @ b.T
         y = ops.gelu(product + bias, approximate="tanh") + residual
         graph.output(y.cast(out_dtype))
 

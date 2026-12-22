@@ -30,9 +30,14 @@ from nn.attention.gpu.mha_decode_partition_heuristic import (
     amd_mla_decode_dispatch_scalars,
     mha_decoding_num_partitions,
 )
+from max.gpu.host.info import B200, B300, GPUInfo
+from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from nn.attention.gpu.nvidia.sm100.dispatch import (
+    FA4DecodeRoutes,
+    MaskKeyBand,
     mha_split_kv_decode_num_partitions,
 )
+from nn.attention.mha_mask import CausalMask, MHAMask, SlidingWindowCausalMask
 from nn.attention.gpu.nvidia.sm100.fa4_splitk_combine import P_MAX
 from nn.attention.gpu.nvidia.sm100.mla_decode_dispatch import (
     MLA_SPARSE_KV_FORM_NVFP4,
@@ -40,7 +45,7 @@ from nn.attention.gpu.nvidia.sm100.mla_decode_dispatch import (
     MLA_SPARSE_KV_FORM_SCALED_FP8,
     compute_mla_dispatch_key_runtime,
 )
-from std.testing import assert_equal, assert_raises
+from std.testing import assert_equal, assert_raises, assert_true
 
 
 def _batch_sizes() -> List[Int]:
@@ -79,8 +84,10 @@ def _check_mha(ctx: DeviceContext) raises:
                 var got = attn_dispatch_resolve(
                     ctx, desc, batch_size, 1, cache_length
                 )
-                assert_equal(len(got.key), 1)
+                assert_equal(len(got.key), 2)
                 assert_equal(got.key[0], want)
+                # No query head count: the FA4 launch is not named.
+                assert_equal(got.key[1], 0)
                 assert_equal(len(got.metadata), 4)
                 assert_equal(got.metadata[0], batch_size)
                 assert_equal(got.metadata[1], 1)
@@ -110,6 +117,119 @@ def _check_mha_split_head_dims(ctx: DeviceContext) raises:
                 )
                 assert_equal(got.key[0], want)
                 assert_equal(got.metadata[2], want)
+
+
+def _check_fa4_launch_with[
+    MaskType: MHAMask, gpu: GPUInfo, dtype: DType, group: Int
+](ctx: DeviceContext, mask: MaskType, window: Int, kv_dtype: Int) raises:
+    comptime R = FA4DecodeRoutes[
+        dtype,
+        num_q_heads=group,
+        group=group,
+        depth=64,
+        swizzle_mode=TensorMapSwizzle.SWIZZLE_128B,
+        page_size=128,
+        gpu=gpu,
+    ]
+    for kv_heads in [1, 2, 8]:
+        var desc = _desc("mha")
+        desc.num_kv_heads = kv_heads
+        desc.num_q_heads = kv_heads * group
+        desc.head_dim = 64
+        desc.page_size = 128
+        desc.window_size = window
+        desc.kv_dtype = kv_dtype
+        for batch_size in _batch_sizes():
+            for q in [1, 2, 4, 8, 9]:
+                for cache_length in _cache_lengths():
+                    var want = R.plan(
+                        MaskKeyBand[MaskType](mask),
+                        UInt32(q),
+                        UInt32(batch_size),
+                        UInt32(cache_length),
+                        UInt32(kv_heads * group),
+                        UInt32(q * batch_size),
+                    ).code()
+                    var got = attn_dispatch_resolve(
+                        ctx, desc, batch_size, q, cache_length
+                    )
+                    assert_equal(
+                        got.key[1],
+                        want,
+                        String(
+                            "group ",
+                            group,
+                            " window ",
+                            window,
+                            " kv ",
+                            kv_heads,
+                            " b",
+                            batch_size,
+                            " q",
+                            q,
+                            " c",
+                            cache_length,
+                        ),
+                    )
+                    assert_true(want > 0)
+
+
+def _check_fa4_launch_on[gpu: GPUInfo](ctx: DeviceContext) raises:
+    comptime for group in [1, 4, 8, 9]:
+        comptime for fp8 in [False, True]:
+            comptime dtype = DType.float8_e4m3fn if fp8 else DType.bfloat16
+            var kv_dtype = ATTN_KV_DTYPE_FP8 if fp8 else ATTN_KV_DTYPE_OTHER
+            _check_fa4_launch_with[CausalMask, gpu, dtype, group](
+                ctx, CausalMask(), ATTN_DISPATCH_UNSET, kv_dtype
+            )
+            comptime for window in [128, 1000, 2048, 4096]:
+                _check_fa4_launch_with[
+                    SlidingWindowCausalMask[window],
+                    gpu,
+                    dtype,
+                    group,
+                ](ctx, SlidingWindowCausalMask[window](), window, kv_dtype)
+
+
+def _check_fa4_launch(ctx: DeviceContext) raises:
+    """The MHA key names SM100 FA4's depth-64 launch as `plan` picks it over
+    the launch's own masks, whose windows the policy knows only at run
+    time."""
+    var sm_count = ctx.device().multiprocessor_count()
+    var compute = ctx.compute_capability()
+    if sm_count == B200.gpu_info().sm_count and compute == 100:
+        _check_fa4_launch_on[B200.gpu_info()](ctx)
+    elif sm_count == B300.gpu_info().sm_count and compute == 103:
+        _check_fa4_launch_on[B300.gpu_info()](ctx)
+    else:
+        # An SM100-family device off the B200/B300 SM counts must fail here,
+        # not skip.
+        assert_true(
+            compute < 100 or compute > 103,
+            String(
+                "no FA4 launch key for sm_", compute, " with ", sm_count, " SMs"
+            ),
+        )
+        return
+    print("checked the FA4 launch key on", sm_count, "SMs")
+    # A depth or a group the key does not name keeps a code of 0.
+    var wide = _desc("mha")
+    wide.num_kv_heads = 2
+    wide.num_q_heads = 16
+    wide.head_dim = 128
+    wide.page_size = 128
+    assert_equal(attn_dispatch_resolve(ctx, wide, 1, 1, 4096).key[1], 0)
+    var odd_group = wide.copy()
+    odd_group.head_dim = 64
+    odd_group.num_q_heads = 2 * 11
+    assert_equal(attn_dispatch_resolve(ctx, odd_group, 1, 1, 4096).key[1], 0)
+    # The split moves with the cache length: a short and a long cache launch
+    # apart at batch 1.
+    var muse = wide.copy()
+    muse.head_dim = 64
+    var short = attn_dispatch_resolve(ctx, muse, 1, 1, 128).key[1]
+    var long = attn_dispatch_resolve(ctx, muse, 1, 1, 1000000).key[1]
+    assert_true(short != long)
 
 
 def _check_split_ladder() raises:
@@ -330,6 +450,8 @@ def main() raises:
         _check_errors(ctx)
         _check_split_ladder()
         var api = ctx.api()
+        if api == "cuda":
+            _check_fa4_launch(ctx)
         if api == "cuda" or api == "hip":
             _check_mha_split_head_dims(ctx)
             _check_mla(ctx)

@@ -2307,9 +2307,8 @@ LogicalResult DefASTDecl::resolveSignature(Lexer &lexer) {
   FnOp funcOp = getOp();
   ParserBase p(shared, lexer);
   auto decoratorExprs = p.parseDecorators(*this);
-  assert(p.getToken().isAny(Token::kw___async, Token::kw_def, Token::kw_fn) &&
+  assert(p.getToken().isAny(Token::kw_def, Token::kw_fn) &&
          "not a function definition?");
-  bool isAsync = p.consumeIf(Token::kw___async);
   // FIXME(26.5): Remove support for 'fn'.
   if (p.getToken().is(Token::kw_fn)) {
     shared.emitError(p.getToken().getLoc(),
@@ -2416,19 +2415,6 @@ LogicalResult DefASTDecl::resolveSignature(Lexer &lexer) {
   }
 
   ParsedArgumentList fnSignature;
-  // Set up the known effects.
-  if (isAsync) {
-    fnSignature.effects.setAsync(true);
-
-    if (funcOp.isDefaultedTraitFn()) {
-      // TODO(MOCO-2287): Support async defaulted trait methods
-      shared.emitError(funcOp.getLoc())
-          << "async defaulted trait methods are not supported; remove the "
-             "method or remove '__async'";
-      return failure();
-    }
-  }
-
   // Parse the argument list next if present.
   if (fnSignature.parseArgumentListAndEffects(p, ArgListKind::kArgList))
     return failure();
@@ -3357,11 +3343,13 @@ static LogicalResult resolvePropagatedConstraints(
     }
 
     // Single path or all paths carry the same constraint: auto-propagate.
-    // Canonicalization already normalizes operand order for commutative ops
-    // like AND/OR, so structural equality suffices here.
+    // Compare the logical forms so reordered chains agree, but propagate
+    // the original order for short-circuit evaluation.
     TypedAttr firstProp = getCanonicalAttr(paths.front().getProposition());
-    bool allSame = llvm::all_of(paths, [&](ConstraintAttr c) {
-      return getCanonicalAttr(c.getProposition()) == firstProp;
+    TypedAttr firstForm = PropositionChainAttr::getLogicalForm(firstProp);
+    bool allSame = llvm::all_of(llvm::drop_begin(paths), [&](ConstraintAttr c) {
+      return PropositionChainAttr::getLogicalForm(c.getProposition()) ==
+             firstForm;
     });
 
     if (allSame) {
@@ -3466,9 +3454,9 @@ static LogicalResult buildTraitConstraintsMap(
           diag.attachNote(optOutLoc) << "opted out here";
         }
         hasErrors = true;
-      } else if (!inserted &&
-                 getCanonicalAttr(prior.constraint.getProposition()) !=
-                     getCanonicalAttr(prop)) {
+      } else if (!inserted && PropositionChainAttr::getLogicalForm(
+                                  prior.constraint.getProposition()) !=
+                                  PropositionChainAttr::getLogicalForm(prop)) {
         // Catches when a trait is listed twice under different conditions.
         StringRef traitName = pc.traitSymbol.getSymbol().getLeafReference();
         shared.emitError(pc.constraint.getLoc())
@@ -3719,9 +3707,8 @@ static ParseResult resolveConformanceList(
         constraintEmitter.emitErrorForDynamicValueInParameter(conformance.loc);
         return failure();
       }
-      TypedAttr simplifiedProp = LIT::deShortCircuitCond(propVal);
       constraint = ConstraintAttr::get(
-          simplifiedProp, shared.diags.translateLocation(conformance.loc),
+          propVal, shared.diags.translateLocation(conformance.loc),
           conformance.constraint->message);
     }
 
@@ -5162,8 +5149,9 @@ LogicalResult StructFieldASTDecl::resolveBody(Lexer &) {
                 << op.getNameAttr().getValue() << " has type " << fieldType;
     diag.attachNote(*this)
         << "consider parameterizing enclosing struct with an Origin";
-    diag.attachNote(op.getLoc()) << "alternatively, use UntrackedOrigin if "
-                                    "lifetime is managed explicitly";
+    diag.attachNote(op.getLoc())
+        << "alternatively, use UnsafeUntrackedOrigin if "
+           "lifetime is managed explicitly";
     return failure();
   }
   return success();

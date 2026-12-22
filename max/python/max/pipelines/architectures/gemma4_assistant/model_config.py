@@ -19,7 +19,7 @@ from typing import Any, ClassVar
 
 from max.dtype import DType
 from max.graph import DeviceRef
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
     ProportionalScalingParams,
 )
@@ -32,7 +32,7 @@ from max.pipelines.lib import (
     PipelineConfig,
 )
 from max.pipelines.modeling.config_enums import SupportedEncoding
-from transformers import AutoConfig, PretrainedConfig
+from transformers import AutoConfig, PreTrainedConfig
 from typing_extensions import Self
 
 # Use the native config if available once transformers ships support,
@@ -41,7 +41,7 @@ try:
     from transformers import Gemma4AssistantConfig as Gemma4AssistantHFConfig
 except ImportError:
 
-    class Gemma4AssistantHFConfig(PretrainedConfig):  # type: ignore[no-redef]
+    class Gemma4AssistantHFConfig(PreTrainedConfig):  # type: ignore[no-redef]
         """Fallback config for when ``transformers`` ships none."""
 
         model_type = "gemma4_assistant"
@@ -173,7 +173,7 @@ class Gemma4AssistantConfig:
     @classmethod
     def from_huggingface_config(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         *,
         backbone_hidden_size: int,
         devices: list[DeviceRef],
@@ -240,7 +240,7 @@ class Gemma4AssistantConfig:
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -257,7 +257,7 @@ class Gemma4AssistantConfig:
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """Returns the checkpoint's ``max_position_embeddings``."""

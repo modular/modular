@@ -574,7 +574,7 @@ def match_color(c: Color):
 # CHECK:         hlcf.yield
 # CHECK:       }
 def match_color_complex(tc: Tuple[Color, Int]):
-    # expected-warning @+1 {{'match' is not exhaustive; add a '_' case}}
+    # expected-warning @+1 {{'match' is not exhaustive; missing cases for 'red, _' and 'green, _'}}
     match tc:
     case (Color.red, 0):
         case_callee[0]()
@@ -1593,8 +1593,8 @@ def comptime_match_bool_unreachable_wildcard[flag: Bool]():
 
 # CHECK-LABEL: lit.fn @"comptime_match_or
 def comptime_match_or[x: Int]():
-    # Or-pattern lowers to cond(eq0, eq0, eq1) — same as comptime `or`.
-    # CHECK:      hlcf.comptime.if cond({{.*}}identical{{.*}}x{{.*}}0{{.*}}, {{.*}}identical{{.*}}x{{.*}}0{{.*}}, {{.*}}identical{{.*}}x{{.*}}1{{.*}}) {
+    # An or-pattern must preserve the order of its alternatives.
+    # CHECK:      hlcf.comptime.if #kgen.prop_chain<or, [{{.*}}identical{{.*}}x{{.*}}0{{.*}}, {{.*}}identical{{.*}}x{{.*}}1{{.*}}]> {
     # CHECK:        lit.call {{.*}}@"case_callee{{.*}}<index> 0
     # CHECK:        hlcf.comptime.yield
     # CHECK:      } else {
@@ -1611,9 +1611,9 @@ def comptime_match_or[x: Int]():
 # CHECK-LABEL: lit.fn @"comptime_match_or_binding
 def comptime_match_or_binding[x: Tuple[Int, Int]]():
     # Binding values are Cond-selected with the same cond as the or:
-    #   or(c0, c1) = cond(c0, c0, c1)
+    #   or(c0, c1) = prop_chain<or, [c0, c1]>
     #   y          = cond(c0, y0, y1)  (different paths → Cond does not fold)
-    # CHECK:      hlcf.comptime.if cond({{.*}}identical{{.*}}0{{.*}}, {{.*}}identical{{.*}}0{{.*}}, {{.*}}identical{{.*}}1{{.*}}) {
+    # CHECK:      hlcf.comptime.if #kgen.prop_chain<or, [{{.*}}identical{{.*}}0{{.*}}, {{.*}}identical{{.*}}1{{.*}}]> {
     # CHECK:        lit.call {{.*}}@"case_callee{{.*}}cond(
     # CHECK:        hlcf.comptime.yield
     # CHECK:      } else {
@@ -1657,7 +1657,7 @@ def comptime_match_binding_guard[x: Int]():
 # CHECK-LABEL: lit.fn @"comptime_match_literal_guard
 def comptime_match_literal_guard[x: Int, flag: Bool]():
     # Value test AND guard.
-    # CHECK:      hlcf.comptime.if cond({{.*}}identical{{.*}}x{{.*}}0{{.*}}, {{.*}}flag{{.*}}, {{.*}}identical{{.*}}x{{.*}}0{{.*}}) {
+    # CHECK:      hlcf.comptime.if #kgen.prop_chain<and, [{{.*}}identical{{.*}}x{{.*}}0{{.*}}, {{.*}}flag{{.*}}]> {
     # CHECK:        lit.call {{.*}}@"case_callee{{.*}}<index> 0
     # CHECK:        hlcf.comptime.yield
     # CHECK:      } else {

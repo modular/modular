@@ -707,8 +707,6 @@ pub trait RuntimeBridge: Send + Sync {
 
     // Device info
 
-    #[must_use]
-    fn gpu_sm_count(&self) -> usize;
     /// Free GPU bytes on the accelerator at registration index `index`.
     #[must_use]
     fn free_gpu_memory_bytes_on(&self, index: usize) -> usize;
@@ -1006,50 +1004,11 @@ pub trait Sampler: Send + Sync {
         None
     }
 
-    /// Scores each row carrying [`SequenceInfo::label_scoring`] from this
-    /// step's logits and publishes the outcome on its handle. Called only when
-    /// [`ReadyBatch::has_label_scoring`], before `sample` or any dispatch of
-    /// the sampler MEF: penalty processors edit logits in place, and a row is
-    /// scored on the logits the model produced. A sampler that does not
-    /// override this leaves the handle unpublished, which the service reports
-    /// as a failed request rather than as scores. Default: no-op.
-    ///
-    /// [`SequenceInfo::label_scoring`]: crate::ready_batch::SequenceInfo::label_scoring
-    fn score_labels(
-        &mut self,
-        _rt: &mut dyn RuntimeBridge,
-        _output_map: &mut TensorMapHandle,
-        _batch: &ReadyBatch,
-    ) {
-    }
-
-    /// The logits [`Self::score_labels`] reads from `output_map`, with the
-    /// width of a row and the sampleable prefix of it that a row is scored
-    /// over, for an overlap chain that copies them to the host behind the
-    /// forward and scores at retire instead of waiting for the forward.
-    /// `None` keeps the chain on [`Self::score_labels`]. Default: `None`.
-    fn label_logits(
-        &mut self,
-        _rt: &mut dyn RuntimeBridge,
-        _output_map: &mut TensorMapHandle,
-    ) -> Option<LabelLogits> {
-        None
-    }
-
     /// Defaults to none so a sampler opts in rather than inheriting a claim.
     #[must_use]
     fn capabilities(&self) -> SamplerCapabilities {
         SamplerCapabilities::none()
     }
-}
-
-/// A step's `[rows, vocab_size]` next-token logits on the device
-/// ([`Sampler::label_logits`]): ids at or past `sampleable_vocab` are
-/// `lm_head` padding, which takes no probability mass.
-pub struct LabelLogits {
-    pub logits: TensorHandle,
-    pub vocab_size: usize,
-    pub sampleable_vocab: usize,
 }
 
 /// Per-request features a sampler can honor. One value so a new capability
@@ -1088,11 +1047,11 @@ pub struct ExecutorFacts {
     /// What the sampler serves: none until the boot builds it; on a
     /// spec-only boot, what the fused graph's rows support.
     pub sampler: SamplerCapabilities,
-    /// Whether every path this executor runs a prompt on calls
-    /// [`Sampler::score_labels`] before sampling, so a request carrying
+    /// Whether the artifact's sampler scores labels instead of sampling
+    /// tokens: every step publishes the scores of each row carrying
     /// [`SequenceInfo::label_scoring`](crate::ready_batch::SequenceInfo::label_scoring)
-    /// is answered rather than silently generated. Reported as
-    /// `supports_label_scoring` over `GetModelInfo`.
+    /// and samples nothing, so the engine answers scoring requests only.
+    /// Reported as `supports_label_scoring` over `GetModelInfo`.
     pub label_scoring: bool,
     /// How a keyframe request's prompt presents its images, or why an
     /// audio-video request may carry no keyframe conditions

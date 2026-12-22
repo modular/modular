@@ -67,7 +67,7 @@ comptime _QAIC_MAX_THREADS = 16
 
 @inline(.never)
 def _qaic_unwind_slots() -> (
-    Pointer[SIMD[DType.uint32, _QAIC_MAX_THREADS], MutUntrackedOrigin]
+    Pointer[SIMD[DType.uint32, _QAIC_MAX_THREADS], MutUnsafeUntrackedOrigin]
 ):
     """Returns the per-thread table of active `jmp_buf` addresses.
 
@@ -83,7 +83,7 @@ def _qaic_unwind_slots() -> (
             name=_get_kgen_string["qaic_unwind._aic_syncpoint"](),
             count=Int(1).__mlir_index__(),
             _type=Pointer[
-                SIMD[DType.uint32, _QAIC_MAX_THREADS], MutUntrackedOrigin
+                SIMD[DType.uint32, _QAIC_MAX_THREADS], MutUnsafeUntrackedOrigin
             ]._mlir_kgen_pointer_type,
             alignment=Int(64).__mlir_index__(),
             initializer=SIMD[DType.uint32, _QAIC_MAX_THREADS](0),
@@ -92,7 +92,7 @@ def _qaic_unwind_slots() -> (
 
 
 @inline(.always)
-def _qaic_unwind_slot() -> Pointer[UInt32, MutUntrackedOrigin]:
+def _qaic_unwind_slot() -> Pointer[UInt32, MutUnsafeUntrackedOrigin]:
     return (
         _qaic_unwind_slots()
         .unsafe_bitcast[UInt32]()
@@ -1192,7 +1192,7 @@ def make_npu_wrapper[
 # `TileTensor` (whose first field is the data pointer). Captures can be
 # arbitrarily nested through plain structs and nested RegisterPassable
 # closures (e.g. `foreach`'s RegisterPassable wrapper captures a
-# `ManagedTensorSlice` whose `_ptr` field is the leaf pointer).
+# `TileTensor`).
 #
 # The walk has no depth cap: it stops at pointer-like leaves and bottoms out
 # on the finite acyclic by-value field tree, reaching exactly the leaves
@@ -1277,8 +1277,8 @@ struct _NpuPointerPatcher(NpuCaptureLeafVisitor):
     """Device-side leaf visitor: write each FAM slot's 32-bit device address
     into the zeroed 4-byte field at the leaf's (device) offset."""
 
-    var blob_base: Pointer[UInt8, MutUntrackedOrigin]
-    var fam_base: Pointer[UInt64, MutUntrackedOrigin]
+    var blob_base: Pointer[UInt8, MutUnsafeUntrackedOrigin]
+    var fam_base: Pointer[UInt64, MutUnsafeUntrackedOrigin]
     var fam_idx: Int
 
     def visit_leaf(mut self, field_off: Int):
@@ -1325,8 +1325,8 @@ def _patch_npu_capture_pointers[
             one slot.
     """
     var visitor = _NpuPointerPatcher(
-        blob_base.unsafe_origin_cast[MutUntrackedOrigin](),
-        fam_base.unsafe_origin_cast[MutUntrackedOrigin](),
+        blob_base.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        fam_base.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         fam_idx,
     )
     _walk_npu_capture_leaves[T, _NpuPointerPatcher](visitor, base_off)

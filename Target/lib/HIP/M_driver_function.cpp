@@ -17,6 +17,7 @@
 #include "HAL/M_driver_bundle.h"
 #include "HAL/M_driver_common.h"
 #include "Target/lib/Support/Validate.h"
+#include "llvm/ADT/StringRef.h"
 
 using M::Target::checkArgs;
 
@@ -45,9 +46,6 @@ M_driver_status_t M_driver_function_unload(M_driver_context_t context,
   return M_driver_function::unload(function);
 }
 
-// Mirrors the HIP DeviceContext: it exposes no native module handle and does
-// not support setting function attributes on module-loaded functions.
-
 M_driver_status_t M_driver_function_property(M_driver_context_t context,
                                              M_driver_function_t function,
                                              const char *property_name,
@@ -55,9 +53,17 @@ M_driver_status_t M_driver_function_property(M_driver_context_t context,
   if (M_driver_status_t status =
           checkArgs(context, function, property_name, value))
     return status;
+  if (llvm::StringRef(property_name) ==
+      M_DRIVER_FUNCTION_PROPERTY_NATIVE_HANDLE) {
+    *static_cast<uint64_t *>(value) =
+        reinterpret_cast<uint64_t>(function->module);
+    return M_DRIVER_STATUS_SUCCESS;
+  }
   return M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME;
 }
 
+// Mirrors the HIP DeviceContext: it does not support setting function
+// attributes on module-loaded functions.
 M_driver_status_t
 M_driver_function_set_attribute([[maybe_unused]] M_driver_context_t context,
                                 [[maybe_unused]] M_driver_function_t function,

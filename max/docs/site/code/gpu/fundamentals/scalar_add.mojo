@@ -22,7 +22,7 @@ comptime num_elements = 20
 
 
 def scalar_add(
-    vector: MutPointer[Float32, MutUntrackedOrigin],
+    vector: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     size: Int32,
     scalar: Float32,
 ):

@@ -206,7 +206,7 @@ LogicalResult DeviceGraphDependenciesOp::emitMojo(MOGG::EmitMojoState &state) {
       // Never inline: single-use per-kernel bodies otherwise merge into the
       // build closure (see the build lambda in DeviceGraphCreateOp).
       MojoBuilder::LambdaInline::kNever,
-      /*isAsync=*/false, /*raises=*/true, /*captureConvention=*/workConvention,
+      /*raises=*/true, /*captureConvention=*/workConvention,
       [&](const FunctionBody &functionBody) {
         state.setMojoValueFor(builderArg,
                               functionBody.arguments.front().resolvedName);
@@ -262,9 +262,8 @@ LogicalResult DeviceGraphStablePlaceOp::emitMojo(MOGG::EmitMojoState &state) {
   MojoValue extractBuffer(extractDecl.getSymNameAttr().strref());
   MojoValue buffer =
       state.file->var(extractBuffer({state.getMojoValueFor(getTensor())}));
-  MojoValue dataPtr =
-      OpaquePointerRef(ManagedTensorSliceRef(buffer).unsafePtr())
-          .bitcast(kComptimeDTypeNoneType)();
+  MojoValue dataPtr = OpaquePointerRef(OwnedByteBufferRef(buffer).unsafePtr())
+                          .bitcast(kComptimeDTypeNoneType)();
 
   DeviceGraphBuilderRef builder(state.getMojoValueFor(getGraphBuilder()));
   state.setMojoValueFor(getPlacedAddr(),
@@ -324,7 +323,7 @@ emitCollectiveBuildForClosure(MOGG::EmitMojoState &state,
       "collective_build_for", /*parameters=*/{nParam},
       /*arguments=*/{builderParam},
       /*returnType=*/std::nullopt, MojoBuilder::LambdaInline::kNever,
-      /*isAsync=*/false, /*raises=*/true,
+      /*raises=*/true,
       /*captureConvention=*/"imm", [&](const FunctionBody &buildBody) {
         MojoValue n = buildBody.parameters.front().resolvedName;
         MojoValue builderArgMojo = buildBody.arguments.front().resolvedName;
@@ -391,7 +390,7 @@ emitCollectiveKeyForClosure(MOGG::EmitMojoState &state,
       "collective_key_for", /*parameters=*/{nParam},
       /*arguments=*/{},
       /*returnType=*/kStructString, MojoBuilder::LambdaInline::kNever,
-      /*isAsync=*/false, /*raises=*/true, /*captureConvention=*/"imm",
+      /*raises=*/true, /*captureConvention=*/"imm",
       [&](const FunctionBody &keyBody) {
         MojoValue n = keyBody.parameters.front().resolvedName;
 
@@ -510,7 +509,7 @@ DeviceGraphCollectiveCreateOp::emitMojo(MOGG::EmitMojoState &state) {
           "collective_build_device", /*parameters=*/{},
           /*arguments=*/{builderParam},
           /*returnType=*/std::nullopt, MojoBuilder::LambdaInline::kNever,
-          /*isAsync=*/false, /*raises=*/true,
+          /*raises=*/true,
           /*captureConvention=*/"var", [&](const FunctionBody &bd) {
             state.file->call(*buildFor, /*parameters=*/{idx},
                              /*operands=*/{bd.arguments.front().resolvedName});

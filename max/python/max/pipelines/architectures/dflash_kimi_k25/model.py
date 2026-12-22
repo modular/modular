@@ -37,7 +37,7 @@ from max.pipelines.lib.interfaces.pipeline_model import (
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from max.pipelines.speculative import DraftAliases, validate_draft_state_dict
 from max.pipelines.speculative._dflash import parse_dflash_draft_hf_config
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from ..llama3.weight_adapters import _convert_safetensor_with_model_config
 from .dflash_kimi_k25 import DFlashKimiK25, DFlashKimiK25DraftConfig
@@ -68,7 +68,7 @@ class DFlashKimiK25DraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

@@ -63,7 +63,7 @@ def seal_kernel[
         TileTensor(smem.unsafe_offset(t * VALUES), row_major[1, VALUES]()),
         TileTensor(g.unsafe_offset(t * VALUES), row_major[1, VALUES]()),
     )
-    A.AsyncEngine.Barrier.Seal[MutUntrackedOrigin](mbar)()
+    A.AsyncEngine.Barrier.Seal[MutUnsafeUntrackedOrigin](mbar)()
 
     var done = False
     for _ in range(POLL_LIMIT):

@@ -38,9 +38,9 @@ from qaic_max.target import (
 
 
 comptime DTYPE = DType.float16
-comptime DataPtr = Pointer[Scalar[DTYPE], MutUntrackedOrigin]
-comptime IdxPtr = Pointer[UInt32, MutUntrackedOrigin]
-comptime ScalePtr = Pointer[Float16, MutUntrackedOrigin]
+comptime DataPtr = Pointer[Scalar[DTYPE], MutUnsafeUntrackedOrigin]
+comptime IdxPtr = Pointer[UInt32, MutUnsafeUntrackedOrigin]
+comptime ScalePtr = Pointer[Float16, MutUnsafeUntrackedOrigin]
 comptime EPS = Float32(1e-6)
 
 
@@ -260,18 +260,18 @@ def run_case[
     ctx.enqueue_copy(lut_d, lut_h)
 
     var args = Args(
-        qkv_d.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        freqs_d.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        q_d.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        roff_d.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        clen_d.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        qkv_d.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        freqs_d.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        q_d.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        roff_d.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        clen_d.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         kv_d.unsafe_ptr()
         .unsafe_bitcast[Scalar[DTYPE]]()
-        .unsafe_origin_cast[MutUntrackedOrigin](),
-        lut_d.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        q_gamma_d.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        k_gamma_d.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        scale_d.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        lut_d.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        q_gamma_d.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        k_gamma_d.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
+        scale_d.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         total_seq_len,
         batch_size,
         q_dim,

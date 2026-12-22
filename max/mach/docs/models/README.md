@@ -29,7 +29,7 @@ through `engine-executor`.
 | [Decider](decider.md)                               | Artifact   | Qwen3.5 text-only bf16 at TP1 from a `max export` artifact, the DeltaNet pool.                                                                   |
 | [Beam](beam.md)                                     | Artifact   | ModuleV3 NVFP4 at TP4/EP4 from a `max export` artifact, hybrid 512-window attention, DFlash2.                                                    |
 | [Inkling](inkling.md)                               | Artifact   | ModuleV3 NVFP4 text and images at TP2 from a `max export` artifact, MTP, eight short-conv rings.                                                 |
-| [Inkling 2 Small](inkling-2-small.md)               | Artifact   | ModuleV3 NVFP4 text and images at TP4 from a `max export` artifact, eight short-conv rings, the `inkling2_blocks` image layout.                  |
+| [Inkling 2 Small](inkling-2-small.md)               | Artifact   | ModuleV3 NVFP4 text and images at TP8 from a `max export` artifact, eight short-conv rings, the `inkling2_blocks` image layout.                  |
 | [DeepSeek-V4-Flash](deepseek-v4-flash.md)           | Artifact   | ModuleV3 0731 at TP2 and a TP1 fixture from a `max export` artifact: seven mixed KV leaves, raw-checkpoint weight rules with init-time stacks.   |
 | [Mistral Large 4](mistral-large-4.md)               | Artifact   | ModuleV3 NVFP4 text at TP8 from a `max export` artifact: EP8 opt-in, DSpark, batch 64.                                                           |
 | [Hy4-flash](hy4-flash.md)                           | Artifact   | ModuleV3 bf16 text at TP4 with its DFly drafter, a 6L fixture from a `max export` artifact, windowed and pooled MLA leaves, the Engram lookback. |

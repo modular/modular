@@ -20,19 +20,26 @@ assistant runs through :class:`CrossAttentionModuleV3MTPProposer`.
 
 from __future__ import annotations
 
-from typing import Any, Protocol, runtime_checkable
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from max import functional as F
 from max.driver import CPU
 from max.dtype import DType
 from max.graph import DeviceRef, DimLike, TensorValue, ops
 from max.nn.common_layers.kv_cache import PagedCacheValues
+from max.nn.legacy.outputs import DraftOutputModes, configure_draft_outputs
 from max.nn.legacy.transformer import DecoderOutputs
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh
 
+if TYPE_CHECKING:
+    # A lib import would close the package cycle (lib depends on speculative).
+    from max.pipelines.lib.output_tail import TailOutputs
+
 from ._tensor_compat import as_tensors
+from .draft_prefix import merged_offsets_on_mesh, verify_rows
 from .driver import (
     CarryDimNames,
     DecodeKVSwap,
@@ -57,11 +64,8 @@ the sliding-window leaf the driver dispatches over."""
 
 
 @runtime_checkable
-class CrossAttentionDraft(Protocol):
+class CrossAttentionDraft(DraftOutputModes, Protocol):
     """The draft-side surface :class:`CrossAttentionMTPProposer` drives."""
-
-    return_hidden_states: ReturnHiddenStates
-    return_logits: ReturnLogits
 
     def __call__(self, **kwargs: Any) -> DecoderOutputs:
         """Runs the draft on one step's inputs."""
@@ -85,7 +89,7 @@ class CrossAttentionMTPProposer:
     reuse: ReuseSpec | None = None
     split_prefix = "mtp"
     carry_dim_names = CarryDimNames(prefix="mtp_step")
-    step_hidden_mode = ReturnHiddenStates.LAST_PER_DEVICE
+    step_hidden_tap = TapSpec((-1,), rows=LogitRows.LAST, per_device=True)
     uses_thinking_phase = True
     supports_zero_draft_rows = True
     takes_distributed_inputs = True
@@ -101,8 +105,9 @@ class CrossAttentionMTPProposer:
         target_hidden: list[TensorValue],
     ) -> Proposed:
         """Runs the first draft step over the target's hidden states."""
-        self.draft.return_hidden_states = ReturnHiddenStates.ALL
-        self.draft.return_logits = ReturnLogits.VARIABLE
+        configure_draft_outputs(
+            self.draft, prefill=True, step_hidden_tap=self.step_hidden_tap
+        )
         outputs = self.draft(
             tokens=tokens,
             hidden_states=target_hidden,
@@ -114,8 +119,9 @@ class CrossAttentionMTPProposer:
             kv_input_row_offsets=batch.merged_offsets_per_dev,
             q_max_seq_len=_host_q_max_seq_len(batch.dist.host_query_offsets),
         )
-        self.draft.return_hidden_states = self.step_hidden_mode
-        self.draft.return_logits = ReturnLogits.LAST_TOKEN
+        configure_draft_outputs(
+            self.draft, prefill=False, step_hidden_tap=self.step_hidden_tap
+        )
         return Proposed(
             logits=outputs.logits["logits"],
             hidden=list(outputs.hidden_states.tensors())[: batch.n_devs],
@@ -154,8 +160,8 @@ class CrossAttentionModuleV3Draft(Protocol):
 
     mesh: DeviceMesh
 
-    def __call__(self, *args: Any, **kwargs: Any) -> tuple[Tensor, ...]:
-        """Runs the draft on one step's inputs."""
+    def __call__(self, *args: Any, **kwargs: Any) -> TailOutputs:
+        """Runs the draft on one step's inputs, as a unified tail."""
         ...
 
 
@@ -181,7 +187,7 @@ class CrossAttentionModuleV3MTPProposer(TensorAdapter):
     reuse: ReuseSpec | None = None
     split_prefix = "mtp"
     carry_dim_names = CarryDimNames(prefix="mtp_step")
-    step_hidden_mode = ReturnHiddenStates.LAST_PER_DEVICE
+    step_hidden_tap = TapSpec((-1,), rows=LogitRows.LAST, per_device=True)
     uses_thinking_phase = True
     supports_zero_draft_rows = True
     takes_distributed_inputs = True
@@ -214,27 +220,36 @@ class CrossAttentionModuleV3MTPProposer(TensorAdapter):
         target_hidden: list[Tensor],
     ) -> Proposed[Tensor]:
         """Runs the first draft step over the target's hidden states."""
-        outputs = self.draft(
-            tokens,
-            target_hidden,
-            *self._target_kv(batch),
+        offsets = merged_offsets_on_mesh(
+            batch.query_offsets_per_dev, self.draft.mesh
+        )
+        rows = verify_rows(
+            offsets,
             batch.return_n_logits,
-            batch.query_offsets_per_dev,
-            batch.merged_offsets_per_dev,
-            _host_q_max_seq_len_tensor(batch.dist.host_query_offsets),
-            None,
-            return_logits=ReturnLogits.VARIABLE,
-            return_hidden_states=ReturnHiddenStates.ALL,
-            verify_lengths=(
+            lengths=(
                 as_tensors(batch.verify_lengths)
                 if batch.verify_lengths is not None
                 else None
             ),
+            mesh=self.draft.mesh,
+            name="draft_verify_rows_flat",
+            broadcast_range=True,
         )
-        # (last_logits, logits, offsets, hs_0..hs_{n-1}).
+        outputs = self.draft(
+            tokens,
+            target_hidden,
+            *self._target_kv(batch),
+            rows,
+            offsets,
+            batch.merged_offsets_per_dev,
+            _host_q_max_seq_len_tensor(batch.dist.host_query_offsets),
+            None,
+            logit_row_kind=LogitRows.VERIFY,
+            taps=(replace(self.step_hidden_tap, rows=LogitRows.ALL),),
+        )
         return Proposed(
-            logits=outputs[1].local_shards[0],
-            hidden=list(outputs[3 : 3 + len(self.draft.mesh.devices)]),
+            logits=outputs.logits,
+            hidden=list(outputs.hidden_states[0].local_shards),
         )
 
     def step(
@@ -249,18 +264,19 @@ class CrossAttentionModuleV3MTPProposer(TensorAdapter):
             draft_input.tokens,
             draft_input.hidden,
             *self._target_kv(batch),
-            batch.return_n_logits,
-            batch.query_offsets_per_dev,
+            None,
+            merged_offsets_on_mesh(
+                batch.query_offsets_per_dev, self.draft.mesh
+            ),
             # The cache still spans the merged verify window, so these stay
             # the merged offsets.
             batch.merged_offsets_per_dev,
             F.constant(1, DType.uint32, device=CPU()).broadcast_to([1]),
             batch.draft_cache_lengths,
-            return_logits=ReturnLogits.LAST_TOKEN,
-            return_hidden_states=self.step_hidden_mode,
+            logit_row_kind=LogitRows.LAST,
+            taps=(self.step_hidden_tap,),
         )
-        # (last_logits, hs_0..hs_{n-1}).
         return Proposed(
-            logits=outputs[0].local_shards[0],
-            hidden=list(outputs[1 : 1 + len(self.draft.mesh.devices)]),
+            logits=outputs.logits,
+            hidden=list(outputs.hidden_states[0].local_shards),
         )

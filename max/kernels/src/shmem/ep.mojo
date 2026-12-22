@@ -25,7 +25,7 @@ from max.gpu.host import (
     DeviceContext,
     FuncAttribute,
     GridBlockLaunchConfig,
-    get_gpu_target,
+    default_accelerator,
 )
 from max.gpu.host.info import is_gpu
 from std.math import ceildiv
@@ -142,7 +142,7 @@ def pack_ptrs_array[
     _ptrs: TileTensor[.uint64, ptrs_layout, ...],
     my_rank: Int32,
     out result: Array[
-        MutPointer[Scalar[ptr_type], MutUntrackedOrigin], n_gpus_per_node
+        MutPointer[Scalar[ptr_type], MutUnsafeUntrackedOrigin], n_gpus_per_node
     ],
 ):
     """Pack the pointers into an inline array.
@@ -170,13 +170,13 @@ def pack_ptrs_array[
     @inline(.always)
     def ptr_arr_init(
         i: Int,
-    ) {imm} -> MutPointer[Scalar[ptr_type], MutUntrackedOrigin]:
+    ) {imm} -> MutPointer[Scalar[ptr_type], MutUnsafeUntrackedOrigin]:
         comptime if local_rank_only:
-            return MutPointer[Scalar[ptr_type], MutUntrackedOrigin](
+            return MutPointer[Scalar[ptr_type], MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(_ptrs[my_rank])
             )
         else:
-            return MutPointer[Scalar[ptr_type], MutUntrackedOrigin](
+            return MutPointer[Scalar[ptr_type], MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(_ptrs[i])
             )
 
@@ -544,12 +544,12 @@ def ep_dispatch_async_kernel_api[
                 shmem_module_init(func)
                 global_cache_insert(
                     cached_module_key,
-                    MutPointer[NoneType, MutUntrackedOrigin](
+                    MutPointer[NoneType, MutUnsafeUntrackedOrigin](
                         unsafe_from_address=1
                     ),
                 )
 
-        var send_ptr = MutPointer[UInt8, MutUntrackedOrigin](
+        var send_ptr = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(send_ptrs[gpu_id])
         )
         var recv_ptrs_arr = pack_ptrs_array[.uint8](recv_ptrs, my_rank)
@@ -557,7 +557,7 @@ def ep_dispatch_async_kernel_api[
             recv_count_ptrs, my_rank
         )
         var ep_counters = EPLocalSyncCounters[n_experts](
-            MutPointer[Int32, MutUntrackedOrigin](
+            MutPointer[Int32, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
@@ -702,14 +702,14 @@ def ep_dispatch_wait_kernel_api[
         Trace[TraceLevel.OP]._get_detail_str(description_fn),
         task_id=get_safe_task_id(context),
     ):
-        var recv_buf_ptr = MutPointer[UInt8, MutUntrackedOrigin](
+        var recv_buf_ptr = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(recv_ptrs[gpu_id])
         )
-        var recv_count_ptr = MutPointer[UInt64, MutUntrackedOrigin](
+        var recv_count_ptr = MutPointer[UInt64, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(recv_count_ptrs[gpu_id])
         )
         var ep_counters = EPLocalSyncCounters[n_experts](
-            MutPointer[Int32, MutUntrackedOrigin](
+            MutPointer[Int32, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
@@ -1093,7 +1093,7 @@ def ep_fused_dispatch_kernel_api[
             ]
             var small_nv_func = gpu_ctx.compile_function[small_nv_dispatch]()
             var small_nv_counters = EPLocalSyncCounters[n_experts](
-                MutPointer[Int32, MutUntrackedOrigin](
+                MutPointer[Int32, MutUnsafeUntrackedOrigin](
                     unsafe_from_address=Int(atomic_counters.unsafe_ptr())
                 )
             )
@@ -1165,7 +1165,7 @@ def ep_fused_dispatch_kernel_api[
         ]
         var small_func = gpu_ctx.compile_function[small_dispatch]()
         var small_counters = EPLocalSyncCounters[n_experts](
-            MutPointer[Int32, MutUntrackedOrigin](
+            MutPointer[Int32, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
@@ -1204,7 +1204,7 @@ def ep_fused_dispatch_kernel_api[
         var n_tok = Int(input_tokens.dim(0))
         var pf_recv = pack_ptrs_array[DType.uint8](recv_ptrs, my_rank)
         var pf_words = EPLocalSyncCounters[n_experts](
-            MutPointer[Int32, MutUntrackedOrigin](
+            MutPointer[Int32, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         ).get_p2p_small_ptr[counter_words]()
@@ -1473,12 +1473,12 @@ def _ep_fused_dispatch_protocol[
                 shmem_module_init(func)
                 global_cache_insert(
                     cached_module_key,
-                    MutPointer[NoneType, MutUntrackedOrigin](
+                    MutPointer[NoneType, MutUnsafeUntrackedOrigin](
                         unsafe_from_address=1
                     ),
                 )
 
-        var send_ptr = MutPointer[UInt8, MutUntrackedOrigin](
+        var send_ptr = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(send_ptrs[gpu_id])
         )
         # Create inline arrays to store all the p2p accessible pointers
@@ -1489,7 +1489,7 @@ def _ep_fused_dispatch_protocol[
             DType.uint64, local_rank_only=skip_a2a
         ](recv_count_ptrs, my_rank)
         var ep_counters = EPLocalSyncCounters[n_experts](
-            MutPointer[Int32, MutUntrackedOrigin](
+            MutPointer[Int32, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
@@ -1675,16 +1675,18 @@ def ep_combine_async_kernel_api[
                 shmem_module_init(func)
                 global_cache_insert(
                     cached_module_key,
-                    MutPointer[NoneType, MutUntrackedOrigin](
+                    MutPointer[NoneType, MutUnsafeUntrackedOrigin](
                         unsafe_from_address=1
                     ),
                 )
 
         # On one node `ep.init` allocates no combine send buffer and stores 0
         # for it; the combine kernels read the buffer only with `use_shmem`.
-        var send_ptr = MutPointer[UInt8, MutUntrackedOrigin].unsafe_dangling()
+        var send_ptr = MutPointer[
+            UInt8, MutUnsafeUntrackedOrigin
+        ].unsafe_dangling()
         comptime if use_shmem:
-            send_ptr = MutPointer[UInt8, MutUntrackedOrigin](
+            send_ptr = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(send_ptrs[gpu_id])
             )
         # Create inline arrays to store all the p2p accessible pointers
@@ -1693,7 +1695,7 @@ def ep_combine_async_kernel_api[
             recv_count_ptrs, my_rank
         )
         var ep_counters = EPLocalSyncCounters[n_experts](
-            MutPointer[Int32, MutUntrackedOrigin](
+            MutPointer[Int32, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
@@ -1933,14 +1935,14 @@ def ep_combine_wait_kernel_api[
         Trace[TraceLevel.OP]._get_detail_str(description_fn),
         task_id=get_safe_task_id(context),
     ):
-        var recv_buf_ptr = MutPointer[UInt8, MutUntrackedOrigin](
+        var recv_buf_ptr = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(recv_ptrs[gpu_id])
         )
-        var recv_count_ptr = MutPointer[UInt64, MutUntrackedOrigin](
+        var recv_count_ptr = MutPointer[UInt64, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(recv_count_ptrs[gpu_id])
         )
         var ep_counters = EPLocalSyncCounters[n_experts](
-            MutPointer[Int32, MutUntrackedOrigin](
+            MutPointer[Int32, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
@@ -1949,7 +1951,7 @@ def ep_combine_wait_kernel_api[
         # simd_width_of resolves for the host CPU (32 bf16 lanes on AVX-512 vs
         # 8 on the GPU).
         comptime dst_simd_width = simd_width_of[
-            combine_dtype, target=get_gpu_target()
+            combine_dtype, target=default_accelerator()
         ]()
         comptime n_chunks_per_tok = hidden_size // (
             hw_info.warp_size * dst_simd_width
@@ -2022,7 +2024,7 @@ def ep_fused_combine_kernel_api[
     recv_count_ptrs: TileTensor[.uint64, Engine=RecvCountPtrsEngine, ...],
     context: DeviceContext,
     store_fn: StoreFnType,
-    topk_ids_p: Optional[ImmPointer[Int32, ImmUntrackedOrigin]] = None,
+    topk_ids_p: Optional[ImmPointer[Int32, ImmUnsafeUntrackedOrigin]] = None,
 ) raises:
     """Execute the fused Expert Parallelism combine kernel, unweighted.
 
@@ -2154,7 +2156,7 @@ def ep_fused_combine_kernel_api[
     context: DeviceContext,
     store_fn: StoreFnType,
     router_weights_fn: RouterWeightsFnType,
-    topk_ids_p: Optional[ImmPointer[Int32, ImmUntrackedOrigin]] = None,
+    topk_ids_p: Optional[ImmPointer[Int32, ImmUnsafeUntrackedOrigin]] = None,
 ) raises:
     """Execute the fused Expert Parallelism combine kernel.
 
@@ -2284,7 +2286,7 @@ def ep_fused_combine_kernel_api[
             ]
             var small_func = gpu_ctx.compile_function[small_combine]()
             var small_counters = EPLocalSyncCounters[n_experts](
-                MutPointer[Int32, MutUntrackedOrigin](
+                MutPointer[Int32, MutUnsafeUntrackedOrigin](
                     unsafe_from_address=Int(atomic_counters.unsafe_ptr())
                 )
             )
@@ -2316,7 +2318,7 @@ def ep_fused_combine_kernel_api[
     comptime if p2p_prefill:
         comptime prefill_threads = 256
         var prefill_counters = EPLocalSyncCounters[n_experts](
-            MutPointer[Int32, MutUntrackedOrigin](
+            MutPointer[Int32, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
@@ -2470,7 +2472,7 @@ def _ep_fused_combine_protocol[
     my_rank: Int32,
     store_fn: StoreFnType,
     router_weights_fn: RouterWeightsFnType,
-    topk_ids_p: Optional[ImmPointer[Int32, ImmUntrackedOrigin]],
+    topk_ids_p: Optional[ImmPointer[Int32, ImmUnsafeUntrackedOrigin]],
 ) raises:
     """Launches `combine_kernel`, the fused combine's protocol kernel.
 
@@ -2543,16 +2545,18 @@ def _ep_fused_combine_protocol[
                 shmem_module_init(func)
                 global_cache_insert(
                     cached_module_key,
-                    MutPointer[NoneType, MutUntrackedOrigin](
+                    MutPointer[NoneType, MutUnsafeUntrackedOrigin](
                         unsafe_from_address=1
                     ),
                 )
 
         # On one node `ep.init` allocates no combine send buffer and stores 0
         # for it; the combine kernels read the buffer only with `use_shmem`.
-        var send_ptr = MutPointer[UInt8, MutUntrackedOrigin].unsafe_dangling()
+        var send_ptr = MutPointer[
+            UInt8, MutUnsafeUntrackedOrigin
+        ].unsafe_dangling()
         comptime if use_shmem:
-            send_ptr = MutPointer[UInt8, MutUntrackedOrigin](
+            send_ptr = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(send_ptrs[gpu_id])
             )
         # Create inline arrays to store all the p2p accessible pointers
@@ -2563,7 +2567,7 @@ def _ep_fused_combine_protocol[
             DType.uint64, local_rank_only=skip_a2a
         ](recv_count_ptrs, my_rank)
         var ep_counters = EPLocalSyncCounters[n_experts](
-            MutPointer[Int32, MutUntrackedOrigin](
+            MutPointer[Int32, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         )
@@ -2578,7 +2582,7 @@ def _ep_fused_combine_protocol[
         # simd_width_of resolves for the host CPU (32 bf16 lanes on AVX-512 vs
         # 8 on the GPU).
         comptime dst_simd_width = simd_width_of[
-            combine_dtype, target=get_gpu_target()
+            combine_dtype, target=default_accelerator()
         ]()
         comptime n_chunks_per_tok = hidden_size // (
             hw_info.warp_size * dst_simd_width

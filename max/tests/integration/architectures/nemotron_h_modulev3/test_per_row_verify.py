@@ -38,7 +38,7 @@ from max.nn.kv_cache import (
     RecurrentStateInputsPerDevice,
     RecurrentStateParams,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures.nemotron_h_modulev3.model_config import (
     STATE_CACHE_KEY,
     NemotronHConfig,
@@ -53,6 +53,8 @@ from max.pipelines.architectures.nemotron_h_modulev3.state_rollback import (
     replay_plan,
     verify_window,
 )
+from max.pipelines.lib.output_tail import TapRecorder
+from max.pipelines.speculative.draft_prefix import verify_rows
 from max.tensor import Tensor, default_dtype
 from max.tensor.compilation import CompiledCallable
 
@@ -94,10 +96,20 @@ def _window_rows(offsets: np.ndarray, drafts: np.ndarray | None) -> np.ndarray:
     return rows.reshape(-1)
 
 
+def _host_tail_rows(offsets: np.ndarray) -> np.ndarray:
+    """The rows the flag-off ``VERIFY`` frame reads without per-row lengths.
+
+    The last ``K + 1`` rows of each request, with no clamp: the merge appends
+    ``K`` drafts to every request, so each has at least ``K + 1`` rows.
+    """
+    ends = offsets[1:].astype(np.int64)
+    rows = ends[:, None] - (_K + 1) + np.arange(_K + 1)[None, :]
+    return rows.reshape(-1)
+
+
 def _config() -> NemotronHConfig:
     config = model_config(_LAYERS, _DIMS)
-    config.return_logits = ReturnLogits.VARIABLE
-    config.return_hidden_states = ReturnHiddenStates.LAST
+    config.taps = (TapSpec((-1,), rows=LogitRows.LAST),)
     return config
 
 
@@ -328,25 +340,29 @@ class _VerifyMode(Module[..., tuple[Tensor, Tensor]]):
     ) -> tuple[Tensor, Tensor]:
         outputs, _, _ = self.model.verify(
             tokens=tokens,
-            return_n_logits=return_n_logits,
+            logit_rows=verify_rows(
+                input_row_offsets,
+                return_n_logits,
+                lengths=verify_lengths if self.per_row else None,
+            ),
             input_row_offsets=input_row_offsets,
             kv_collection=cast(Any, None),
             state=_state(conv_pool, ssm_pool, live_row_ids),
             capture_rows=capture_rows,
             update_state=update_state,
             verify_width=verify_width,
-            verify_lengths=verify_lengths if self.per_row else None,
         )
-        h, _, _ = self.model.backbone(
+        h, _ = self.model.backbone(
             tokens,
             cast(Any, None),
             _state(conv_pool, ssm_pool, live_row_ids),
             input_row_offsets,
+            TapRecorder(()),
             None,
             update_state,
         )
         assert outputs.logits is not None
-        return outputs.logits, self.model._logits(h)
+        return outputs.logits, self.model.logits_head()(h)
 
 
 def _verify_types(config: NemotronHConfig, slots: int, batch: int) -> list[Any]:
@@ -409,11 +425,13 @@ def test_per_row_verify_logits_read_each_rows_prefix() -> None:
         verify_logits, all_logits[_window_rows(offsets, _A_DRAFTS)]
     )
 
-    # The off arm: without ``verify_lengths`` the gather keeps today's tail,
-    # which runs off a short row.
-    fixed_logits, all_logits = _run_verify(_A_LENGTHS, _A_DRAFTS, False)
+    # The off arm: without ``verify_lengths`` the gather reads the trailing
+    # ``K + 1`` rows of each request with no clamp, which fixture B's rows
+    # (each exactly ``K + 1`` long) satisfy.
+    offsets = _offsets(_B_LENGTHS)
+    fixed_logits, all_logits = _run_verify(_B_LENGTHS, _B_DRAFTS, False)
     np.testing.assert_array_equal(
-        fixed_logits, all_logits[_window_rows(offsets, None)]
+        fixed_logits, all_logits[_host_tail_rows(offsets)]
     )
 
 
@@ -458,20 +476,22 @@ class _ContextStep(Module[..., tuple[Tensor, Tensor, Tensor, Tensor]]):
         state_a = _state(conv_a, ssm_a, live_row_ids)
         outputs, _, _ = self.model.verify(
             tokens=tokens,
-            return_n_logits=return_n_logits,
+            logit_rows=verify_rows(
+                input_row_offsets, return_n_logits, lengths=verify_lengths
+            ),
             input_row_offsets=input_row_offsets,
             kv_collection=cast(Any, None),
             state=state_a,
             capture_rows=capture_rows,
             update_state=update_state.local_shards[0],
             verify_width=Tensor.from_graph_value(operand),
-            verify_lengths=verify_lengths,
         )
-        ref_h, _, _ = self.model.backbone(
+        ref_h, _ = self.model.backbone(
             tokens,
             cast(Any, None),
             _state(conv_b, ssm_b, live_row_ids),
             input_row_offsets,
+            TapRecorder(()),
             None,
             prefill_flags,
         )
@@ -480,7 +500,7 @@ class _ContextStep(Module[..., tuple[Tensor, Tensor, Tensor, Tensor]]):
         return (
             outputs.logits,
             update_state.local_shards[0],
-            self.model._logits(ref_h),
+            self.model.logits_head()(ref_h),
             Tensor.from_graph_value(operand),
         )
 

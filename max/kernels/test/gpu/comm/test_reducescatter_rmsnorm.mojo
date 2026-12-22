@@ -31,7 +31,7 @@ from std.sys import simd_width_of, size_of
 
 from std.math.uutils import ualign_down
 from std.math import rsqrt
-from max.gpu.host import DeviceBuffer, DeviceContext, get_gpu_target
+from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 from std.utils.index import Index
 from std.utils.numerics import get_accum_type
 from std.testing import assert_raises, assert_true
@@ -74,7 +74,9 @@ def _run_case[
     rank-variant gate would split ranks across fused/`two_launch` on the same
     `rank_sigs` and DEADLOCK; the rank-invariant gate (`rank_units(0)`) makes all
     ranks agree. A regression hangs this case."""
-    comptime simd_width = simd_width_of[in_dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[
+        in_dtype, target=default_accelerator()
+    ]()
 
     # Preconditions for bit-identical `sum_out` on AMD non-multimem: peer
     # rotation `(my_rank+i)%ngpus == circular_add` and f32 accum (asserted so a

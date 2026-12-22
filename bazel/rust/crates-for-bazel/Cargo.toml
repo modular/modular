@@ -15,9 +15,9 @@ kv-core = { path = "../../../rust_kv/kv-core" }
 kv-core-pyo3 = { path = "../../../rust_kv/kv-core-pyo3" }
 kv-tier-connector = { path = "../../../rust_kv/kv-tier-connector" }
 kv-tier-connector-pyo3 = { path = "../../../rust_kv/kv-tier-connector-pyo3" }
-libloading = "0.8"
 ring = "0.17"
 max-profiler = { path = "../../../rust_kv/max-profiler" }
+max-driver = { path = "../../../rust_kv/max-driver" }
 parking_lot = "0.12"
 serde_json = "1.0.139"
 sha2 = "0.10.9"

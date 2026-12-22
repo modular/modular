@@ -83,8 +83,8 @@ def _submit_seed_tile(
 
 @inline(.never)
 def keyed_uniform_kernel(
-    input: ImmPointer[UInt64, ImmUntrackedOrigin],
-    output: MutPointer[Scalar[.float32], MutUntrackedOrigin],
+    input: ImmPointer[UInt64, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Scalar[.float32], MutUnsafeUntrackedOrigin],
     n: Int,
     active_cores: Int,
 ):
@@ -98,8 +98,8 @@ def keyed_uniform_kernel(
     var num_tiles = ceildiv(data_len, tile)
 
     var vtcm = VTCMAllocator[UInt64]()
-    var buf0 = vtcm.alloc(tile).unsafe_origin_cast[MutUntrackedOrigin]()
-    var buf1 = vtcm.alloc(tile).unsafe_origin_cast[MutUntrackedOrigin]()
+    var buf0 = vtcm.alloc(tile).unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+    var buf1 = vtcm.alloc(tile).unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     var handles = Array[UInt32, 2](fill=0)
     var buf = DoubleBufferState()
 
@@ -181,11 +181,11 @@ struct QaicKeyedUniform:
             seed.to_tile_tensor[.uint64]()
             .unsafe_ptr()
             .as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin]()
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         )
         var output_tile = (
             output.to_tile_tensor[.float32]()
             .unsafe_ptr()
-            .unsafe_origin_cast[MutUntrackedOrigin]()
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         )
         keyed_uniform_kernel(input_tile, output_tile, n, active_cores)

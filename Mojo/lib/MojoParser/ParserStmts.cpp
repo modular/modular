@@ -115,7 +115,6 @@ static bool isStatementThatMightHaveDecorators(Token::Kind tokenKind) {
   case Token::kw_match:
   case Token::kw___match:
   case Token::kw_guard:
-  case Token::kw___async:
   case Token::kw_def:
   case Token::kw_fn:
   case Token::kw_struct:
@@ -821,17 +820,6 @@ static void diagnoseIgnoredResult(const ExprNode *expr, CValue value,
     }
   }
 
-  // If the expression returned an unawaited value, then the expression should
-  // be awaited. Check for an '__await__' function.
-  // TODO: This should be handled with linear types.
-  if (shared.typeHasMember(valueType, "__await__", expr->getLoc())) {
-    shared.emitWarning(expr->getLoc())
-        << valueType << " value is not awaited; use '__await' to get its result"
-        << expr->getRange()
-        << FixIt::insertBeforeToken(expr->getRangeStart(), "__await ");
-    return;
-  }
-
   // Otherwise emit a warning, and suggest assigning to _.
   auto startLoc = expr->getRange().getStart();
   shared.emitWarning(expr->getLoc())
@@ -1091,7 +1079,6 @@ ParseResult StmtParser::parseStmt(bool onlySimpleStmt, bool &parsedCompound,
     if (rejectInNonFunctionScope())
       return success();
     return parseWithStmt(stmtIndent);
-  case Token::kw___async:
   case Token::kw_def:
   case Token::kw_fn:
     rejectSimpleStmt(); // Not a simple_stmt.
@@ -1448,14 +1435,12 @@ ParseResult StmtParser::parseComptimeAssertStmtBody(LexerCursor startCursor,
   curDeclScope = &getDeclResolver().addFullyResolvedDecl(assertOp, StringAttr(),
                                                          kwLoc, curDeclScope);
   // Inject this assumption into the newly created context.
-  // Convert `x and y` to `x & y` so we get better canonicalization.
-  TypedAttr deShortCircuitCond = LIT::deShortCircuitCond(propVal.get());
   // This constraint is an assumption (a premise the scope now knows to hold),
   // not a checked constraint, so it carries no failure message: an assumption
   // is never the subject of a violation diagnostic. The assert's own message
   // lives on the `ParamAssertOp` above and surfaces if the assert fails.
   ConstraintAttr assumption =
-      ConstraintAttr::get(deShortCircuitCond, loc, /*message=*/StringAttr());
+      ConstraintAttr::get(propVal.get(), loc, /*message=*/StringAttr());
   curDeclScope->insertKnownAssumptions(assumption);
   shadowRefinedTypeParams(assumption, *curDeclScope);
   return success();
@@ -5628,9 +5613,6 @@ static bool scanOrdinaryInitializer(ParserBase &p, size_t indent) {
 ParseResult StmtParser::parseDefFnStmt(LexerCursor startCursor,
                                        size_t curIndent,
                                        bool mayHaveImplicitDecorator) {
-  warnIfUnprefixedAsyncSpelling(getToken());
-  if (consumeIf(Token::kw___async) && rejectTokenAtStartOfLine("'def' keyword"))
-    return failure();
   consumeToken(); // Consume either 'def' or 'fn'.
 
   SMLoc loc;

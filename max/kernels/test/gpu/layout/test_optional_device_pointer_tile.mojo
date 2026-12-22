@@ -59,7 +59,7 @@ def _fill_ramp[
 
 def optional_reg_kernel[
     LayoutType: TensorLayout, tile_origin: MutOrigin
-](tile: OptionalReg[_Tile[LayoutType, tile_origin]]):
+](tile: Optional[_Tile[LayoutType, tile_origin]]):
     if global_idx.x != 0:
         return
     if case .some(tile) = tile:
@@ -91,7 +91,7 @@ def test_optional_reg_argument(ctx: DeviceContext, engaged: Bool) raises:
     buf.enqueue_fill(Float32(-1))
     var n = _N
     var tile = TileTensor(buf.device_ptr(), row_major(n))
-    comptime Arg = OptionalReg[_Tile[tile.LayoutType, tile.origin]]
+    comptime Arg = Optional[_Tile[tile.LayoutType, tile.origin]]
     var arg = Arg(tile) if engaged else Arg()
     ctx.enqueue_function[
         optional_reg_kernel[tile.LayoutType, tile_origin=tile.origin]
@@ -119,7 +119,7 @@ def test_optional_reg_capture(ctx: DeviceContext, engaged: Bool) raises:
     buf.enqueue_fill(Float32(-1))
     var n = _N
     var tile = TileTensor(buf.device_ptr(), row_major(n))
-    comptime Arg = OptionalReg[_Tile[tile.LayoutType, tile.origin]]
+    comptime Arg = Optional[_Tile[tile.LayoutType, tile.origin]]
     var arg = Arg(tile) if engaged else Arg()
 
     # The capture is encoded through `encode_closure_state`, which dispatches

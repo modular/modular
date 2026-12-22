@@ -44,7 +44,6 @@ from layout import (
     stack_allocation as tt_stack_allocation,
 )
 from layout.layout import TensorLayout
-from std.collections import OptionalReg
 from std.logger import Logger
 import max.gpu.primitives.block as block
 from max.gpu.primitives import warp
@@ -75,7 +74,12 @@ from .fp4_utils import (
     get_scale_factor,
     get_scaling_kind,
 )
-from max.gpu.host.info import B200, MI355X, _is_sm10x_gpu, _is_sm12x_gpu
+from max.gpu.host.info import (
+    MI355X,
+    Rubin,
+    _is_sm10x_gpu,
+    _is_sm12x_gpu,
+)
 from std.utils import StaticTuple
 from linalg.utils import (
     ElementwiseComputeFn,
@@ -183,10 +187,10 @@ def quantize_dynamic_scaled_fp4fp8[
     num_cols: Int,
     num_cols_padded: Int,
     tensor_sf: Float32 = 1.0,  # tensor-wise scale factor
-    rope_freqs: OptionalReg[
+    rope_freqs: Optional[
         TileTensor[.float32, rope_layout, ImmUnsafeAnyOrigin]
     ] = None,
-    block_amax: OptionalReg[
+    block_amax: Optional[
         TileTensor[.float32, block_amax_layout, ImmUnsafeAnyOrigin]
     ] = None,
 ) raises:
@@ -283,7 +287,8 @@ def quantize_dynamic_scaled_fp4fp8[
         ), "N must be a multiple of 8"
 
     comptime ELEMENTS_PER_THREAD = 8
-    comptime num_SMs = B200.gpu_info().sm_count
+    comptime hw_info = ctx.default_device_info
+    comptime num_SMs = hw_info.sm_count
 
     var num_rows = Int(input_tile.dim[0]())
     if num_rows == 0 or num_cols == 0:
@@ -316,7 +321,7 @@ def quantize_dynamic_scaled_fp4fp8[
         1,
     )
     var num_blocks_per_SM = max(
-        1, B200.gpu_info().threads_per_multiprocessor // block_dim[0]
+        1, hw_info.threads_per_multiprocessor // block_dim[0]
     )
     comptime if grid_by_occupancy:
         # One resident wave: a second, partial wave of blocks waits for the
@@ -396,10 +401,10 @@ def quantize_dynamic_scaled_fp4fp8_kernel[
     num_cols: Int32,
     num_cols_padded: Int32,
     tensor_sf: Float32,
-    rope_freqs: OptionalReg[
+    rope_freqs: Optional[
         TileTensor[.float32, rope_layout, ImmUnsafeAnyOrigin]
     ] = None,
-    block_amax: OptionalReg[
+    block_amax: Optional[
         TileTensor[.float32, block_amax_layout, ImmUnsafeAnyOrigin]
     ] = None,
 ):
@@ -517,14 +522,14 @@ def quantize_dynamic_scaled_fp4fp8_kernel[
                                     inverse=rope_inverse
                                 ](
                                     input_vector,
-                                    rope_freqs.value().load[
+                                    rope_freqs.unsafe_value().load[
                                         width=ELEMENTS_PER_THREAD
                                     ]((Int(row), Int(head_col - rope_start))),
                                 )
 
                     var group_max: Float32
                     comptime if given_block_amax:
-                        group_max = block_amax.value().load[width=1](
+                        group_max = block_amax.unsafe_value().load[width=1](
                             (Int(row), Int(col // UInt32(SF_VECTOR_SIZE)))
                         )
                     else:
@@ -643,7 +648,8 @@ def block_scales_interleave_fp4[
     ):
         return
 
-    comptime num_SMs = B200.gpu_info().sm_count
+    comptime hw_info = ctx.default_device_info
+    comptime num_SMs = hw_info.sm_count
 
     var num_rows = Int(input_scales_tile.dim[0]())
     var num_rows_padded = align_up(num_rows, SF_MN_GROUP_SIZE)
@@ -653,7 +659,7 @@ def block_scales_interleave_fp4[
     # each thread handle just one scale factor for SF_VECTOR_SIZE of elements
     var block_dim = (min(num_col_padded, num_max_threads), 1, 1)
     var num_blocks_per_SM = max(
-        1, 2 * B200.gpu_info().threads_per_multiprocessor // block_dim[0]
+        1, 2 * hw_info.threads_per_multiprocessor // block_dim[0]
     )
     var grid_dim = (min(num_rows_padded, num_SMs * num_blocks_per_SM), 1, 1)
 
@@ -1697,7 +1703,7 @@ def grouped_quantize_dynamic_scaled_fp4_async_kernel[
     RowIndicesEngine: TensorEngine = DefaultEngine[element_width=1],
     row_indices_dtype: DType = .uint32,
     row_index_divisor: Int = 1,
-    row_indices_origin: ImmOrigin = ImmUntrackedOrigin,
+    row_indices_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
     num_threads: Int = 128,
     k_tiles_per_block: Int = 1,
 ](
@@ -1725,7 +1731,7 @@ def grouped_quantize_dynamic_scaled_fp4_async_kernel[
     sf_tensor: TileTensor[
         .float32, sf_layout, ImmAnyOrigin, Engine=SfEngine
     ],  # tensor-wise scale factor
-    row_indices: OptionalReg[
+    row_indices: Optional[
         TileTensor[
             row_indices_dtype,
             row_indices_layout,
@@ -2046,7 +2052,7 @@ def grouped_quantize_dynamic_scaled_fp4_async[
     RowIndicesEngine: TensorEngine = DefaultEngine[element_width=1],
     row_indices_dtype: DType = .uint32,
     row_index_divisor: Int = 1,
-    row_indices_origin: ImmOrigin = ImmUntrackedOrigin,
+    row_indices_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
 ](
     output_tensor: TileTensor[
         mut=True, output_dtype, address_space=.generic, ..., Engine=OutputEngine
@@ -2078,7 +2084,7 @@ def grouped_quantize_dynamic_scaled_fp4_async[
         mut=False, .float32, address_space=.generic, ..., Engine=SfEngine
     ],
     ctx: DeviceContext,
-    row_indices: OptionalReg[
+    row_indices: Optional[
         TileTensor[
             mut=False,
             row_indices_dtype,
@@ -2895,7 +2901,7 @@ def grouped_quantize_nvfp4_row_amax_kernel[
     row_indices_dtype: DType = .uint32,
     row_index_divisor: Int = 1,
     rows_per_block: Int = _ROW_AMAX_ROWS_PER_BLOCK,
-    row_indices_origin: ImmOrigin = ImmUntrackedOrigin,
+    row_indices_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
 ](
     output_tensor: TileTensor[
         output_dtype, output_layout, MutAnyOrigin, Engine=OutputEngine
@@ -2918,7 +2924,7 @@ def grouped_quantize_nvfp4_row_amax_kernel[
         ImmAnyOrigin,
         Engine=ScalesOffsetsEngine,
     ],
-    row_indices: OptionalReg[
+    row_indices: Optional[
         TileTensor[
             row_indices_dtype,
             row_indices_layout,
@@ -3273,7 +3279,7 @@ def grouped_quantize_nvfp4_row_amax[
     row_indices_dtype: DType = .uint32,
     row_index_divisor: Int = 1,
     rows_per_block: Int = _ROW_AMAX_ROWS_PER_BLOCK,
-    row_indices_origin: ImmOrigin = ImmUntrackedOrigin,
+    row_indices_origin: ImmOrigin = ImmUnsafeUntrackedOrigin,
 ](
     output_tensor: TileTensor[
         mut=True, output_dtype, address_space=.generic, ..., Engine=OutputEngine
@@ -3302,7 +3308,7 @@ def grouped_quantize_nvfp4_row_amax[
         Engine=ScalesOffsetsEngine,
     ],
     ctx: DeviceContext,
-    row_indices: OptionalReg[
+    row_indices: Optional[
         TileTensor[
             mut=False,
             row_indices_dtype,
@@ -4149,9 +4155,13 @@ def quantize_dynamic_block_scaled[
         comptime if (is_nvfp4 or is_fp8) and static_input_N % 32 == 0:
             # One block a row keeps every SM busy at small M, where 128-row
             # TMA tiles leave most SMs idle. Past this size the TMA kernel
-            # streams faster.
-            comptime if is_fp8 and static_input_N <= 8192:
-                if num_rows * num_cols <= 3 * 2**23:
+            # streams faster. Rubin's 212 SMs reach that crossover at a
+            # smaller problem than the 148-SM B200 the old limit was tuned on.
+            comptime rubin = ctx.default_device_info == Rubin.gpu_info()
+            comptime sync_limit = (9 * 2**18) if rubin else (3 * 2**23)
+            comptime sync_width_ok = rubin or static_input_N <= 8192
+            comptime if is_fp8 and sync_width_ok:
+                if Int(num_rows) * Int(num_cols) <= sync_limit:
                     quantize_dynamic_scaled_fp4fp8[
                         SF_VECTOR_SIZE=SF_VECTOR_SIZE,
                         num_max_threads=1024,

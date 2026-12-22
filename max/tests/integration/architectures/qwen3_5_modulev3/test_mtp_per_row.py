@@ -21,7 +21,9 @@ drives them.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 
 import ml_dtypes
 import numpy as np
@@ -30,7 +32,7 @@ import torch
 from max import functional as F
 from max.driver import CPU, Buffer
 from max.dtype import DType
-from max.engine import InferenceSession
+from max.engine import InferenceSession, Model
 from max.graph import DeviceRef, Dim, Graph, TensorType
 from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues
@@ -45,12 +47,17 @@ from max.pipelines.architectures.qwen3_5_modulev3.qwen3_5 import (
 from max.pipelines.architectures.qwen3_5_modulev3.spec_adapters import (
     Qwen3_5MTPProposer,
     _prompt_chunk,
-    _verify_width,
 )
+from max.pipelines.speculative._tensor_compat import as_tensors
+from max.pipelines.speculative.block_driver import (
+    batch_verify_width,
+    batch_verify_width_scalar,
+)
+from max.pipelines.speculative.draft_prefix import verify_rows
 from max.pipelines.speculative.driver import (
     DistributedInputs,
     SequentialBatch,
-    gather_verify_prefix,
+    verify_width_scalar_of,
 )
 from max.pipelines.speculative.gated_delta_rollback import window_row_plan
 from max.tensor import Tensor, default_device, default_dtype
@@ -259,17 +266,19 @@ class _Prefill(Module[..., tuple[Tensor, Tensor]]):
             assert proposed.logits is not None
             # The same rows through the flag-off projection, in this
             # graph so the case compares like numerics.
-            rows, _ = gather_verify_prefix(
+            rows = F.gather(
                 Tensor.from_shard_values(
                     list(proposed.hidden), self.proposer._replicated
                 ),
-                Tensor.from_shard_values(
-                    list(batch.query_offsets_per_dev),
-                    self.proposer._replicated,
+                verify_rows(
+                    Tensor.from_shard_values(
+                        list(batch.query_offsets_per_dev),
+                        self.proposer._replicated,
+                    ),
+                    as_tensors(batch.return_n_logits),
+                    lengths=as_tensors(verify_lengths),
                 ),
-                verify_lengths,
-                batch.return_n_logits,
-                self.proposer.mesh,
+                axis=0,
             )
             return proposed.logits, self.proposer._logits(
                 list(rows.local_shards)
@@ -555,9 +564,96 @@ def test_mtp_verify_width_reads_the_batch_not_the_buffer() -> None:
         )
         # A context step, a draft-packing step, and a narrowed staged value.
         for budget, want in ((Dim(0), 0), (Dim(K), K), (Dim(2), 2)):
-            assert _verify_width(replace(batch, verify_width=budget)) == want
+            assert (
+                batch_verify_width(replace(batch, verify_width=budget)) == want
+            )
         # A step without a per-row width keeps the draft buffer's width.
-        assert _verify_width(replace(batch, verify_width=None)) == Dim(
+        assert batch_verify_width(replace(batch, verify_width=None)) == Dim(
             "num_steps"
         )
         graph.output()
+
+
+@pytest.fixture(scope="module")
+def verify_width_scalar_models() -> Callable[[Dim | None], Model]:
+    """One compiled width-scalar graph per ``verify_width`` value."""
+    models: dict[Dim | None, Model] = {}
+
+    def build(verify_width: Dim | None) -> Model:
+        with Graph(
+            "verify_width_scalar",
+            input_types=[
+                TensorType(DType.int64, ["total_seq_len"], _CPU),
+                TensorType(DType.int64, ["merged_seq_len"], _CPU),
+                TensorType(DType.int64, ["batch_size", "num_steps"], _CPU),
+            ],
+        ) as graph:
+            prompt, merged, drafts = (value.tensor for value in graph.inputs)
+            packed = merged.shape[0] - prompt.shape[0]
+            batch = SequentialBatch(
+                tokens=prompt,
+                input_row_offsets=drafts,
+                draft_tokens=drafts,
+                signal_buffers=[],
+                kv_collections=[],
+                draft_kv_collections=[],
+                passthrough_kv={},
+                draft_cache_lengths=[],
+                return_n_logits=drafts,
+                distributed=None,
+                batch_context_lengths=[],
+                ep_inputs=None,
+                devices=[_CPU],
+                data_parallel_degree=1,
+                vision_embeddings=[],
+                vision_scatter_indices=[],
+                merged_tokens=merged,
+                merged_offsets=drafts,
+                merged_offsets_per_dev=[drafts],
+                query_offsets_per_dev=[drafts],
+                extra={},
+                num_accepted=None,
+                verify_lengths=drafts,
+                verify_width=verify_width,
+                verify_width_scalar=(
+                    None
+                    if verify_width is None
+                    else partial(verify_width_scalar_of, packed, Dim(K))
+                ),
+            )
+            graph.output(batch_verify_width_scalar(batch, _CPU))
+        return InferenceSession(devices=[CPU()]).load(graph)
+
+    def get(verify_width: Dim | None) -> Model:
+        if verify_width not in models:
+            models[verify_width] = build(verify_width)
+        return models[verify_width]
+
+    return get
+
+
+def test_mtp_verify_width_scalar_reads_the_packed_count(
+    verify_width_scalar_models: Callable[[Dim | None], Model],
+) -> None:
+    """A per-row batch's width scalar reads the packed count on the device.
+
+    The width's own dim is a host range's extent, which faults as a device
+    scalar, so a drafting step reads K off the packed rows and a context
+    step zero.
+    """
+
+    def width(
+        verify_width: Dim | None, prompt_len: int, merged_len: int
+    ) -> int:
+        out = verify_width_scalar_models(verify_width).execute(
+            Buffer.from_numpy(np.zeros(prompt_len, dtype=np.int64)),
+            Buffer.from_numpy(np.zeros(merged_len, dtype=np.int64)),
+            Buffer.from_numpy(np.zeros((B, K), dtype=np.int64)),
+        )[0]
+        return int(out.to_numpy().reshape(-1)[0])
+
+    # A drafting step reads K; a step that packs nothing reads zero even
+    # though the batch stages K; flag-off keeps the buffer's own width.
+    assert width(Dim(K), 5, 5 + B * K) == K
+    assert width(Dim(K), B, B) == 0
+    assert width(None, 5, 5 + B * K) == K

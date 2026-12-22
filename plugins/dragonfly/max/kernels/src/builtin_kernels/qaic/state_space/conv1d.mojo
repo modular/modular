@@ -13,8 +13,8 @@
 """Gated DeltaNet causal depthwise conv1d for the Dragonfly NPU backend.
 
 The NPU implementation of the `gated_delta_conv1d_fwd` custom op, used by the
-Gated DeltaNet layers of Qwen3.5 and Qwen3.8-Flash-Next (both use
-`kernel_size=4`). The GPU reference is
+Gated DeltaNet layers of Qwen3.5 and Qwen3.8-Flash-Next and the KDA layers of
+GLM-5.3-Flash (all use `kernel_size=4`). The GPU reference is
 `max/kernels/src/state_space/gated_delta_conv1d.mojo`; per sequence `b` and
 channel `c`:
 
@@ -24,7 +24,12 @@ out[t,c] = sum_k weight[c, k] * ext[t + k]                        k = 0 .. K-1
 pool[slot_idx[b], c, :] = last K-1 entries of ext
 ```
 
-The conv has no activation; the layer applies SiLU to its output.
+With `SILU`, `out[t,c]` is SiLU of the fp32 sum, as the GLM layer asks.
+Without it the conv has no activation,
+and the Qwen layers apply SiLU to its output.
+`SILU` compiles for fp32 activations only, which the stock op passes:
+the vector kernel faults the device with SiLU on bf16 activations,
+and no caller passes fp16 ones.
 
 Operands (see `max/python/max/nn/_graph_ops/state_space/gated_delta.py`):
 
@@ -64,9 +69,11 @@ from layout import Coord, coord_to_index_list
 from qaic_max import NPUExecutionConfiguration
 
 from qaic_max.sync import sync_threads
-from qaic_max.target import npu_core_idx, npu_thread_idx
+from qaic_max.target import npu_core_idx, npu_num_cores, npu_thread_idx
 from qaic_max.vtcm import VTCMAllocator
 from std.utils.index import IndexList
+
+from qaic_max import hvx_math
 
 from ..topk import _core_row_range
 from ..utils import DoubleBufferState, DRAGONFLY_NUM_CORES
@@ -102,6 +109,14 @@ def conv1d_vector_lanes[dtype: DType]() -> Int:
     One HVX vector of that element size: 32 for fp32, 64 for fp16 and bf16.
     """
     return vector_lanes[dtype]()
+
+
+@always_inline
+def _activate[SILU: Bool](acc: SIMD) -> type_of(acc):
+    comptime assert acc.dtype == DType.float32
+    comptime if SILU:
+        return hvx_math.silu(acc)
+    return acc
 
 
 def _window_gather_mask[
@@ -166,7 +181,7 @@ def _dma_wait_all(handles: Array[UInt32, 4 * _MAX_EDGE_SEQS], count: Int):
 
 @__llvm_metadata(`llvm.hexagon_hvx`)
 def _conv1d_body_rows[
-    work_dtype: DType, //
+    work_dtype: DType, //, SILU: Bool = False
 ](
     out_tile: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
     in_tile: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
@@ -196,7 +211,8 @@ def _conv1d_body_rows[
                     in_tile.unsafe_load[width=LANES](first + k * conv_dim)
                 )
             out_tile.unsafe_store[width=LANES](
-                (t - out_base) * conv_dim + c, from_f32[work_dtype](acc)
+                (t - out_base) * conv_dim + c,
+                from_f32[work_dtype](_activate[SILU](acc)),
             )
 
 
@@ -206,6 +222,7 @@ def _conv1d_seq_edges[
     state_dtype: DType,
     //,
     WRITE_STATE: Bool,
+    SILU: Bool = False,
 ](
     head_out: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
     edge_rows: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
@@ -249,7 +266,7 @@ def _conv1d_seq_edges[
                             )
                         )
                 head_out.unsafe_store[width=L](
-                    m * width + c, from_f32[work_dtype](acc)
+                    m * width + c, from_f32[work_dtype](_activate[SILU](acc))
                 )
 
         comptime if WRITE_STATE:
@@ -314,7 +331,7 @@ def _tile_body_meta(
 
 @always_inline
 def _tile_compute[
-    work_dtype: DType, //
+    work_dtype: DType, //, SILU: Bool = False
 ](
     out_tile: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
     in_tile: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
@@ -336,7 +353,7 @@ def _tile_compute[
         var lo = max(tile_start, Int(roff[b]) + 3)
         var hi = min(tile_end, Int(roff[b + 1]))
         if lo < hi:
-            _conv1d_body_rows(
+            _conv1d_body_rows[SILU=SILU](
                 out_tile,
                 in_tile,
                 weight,
@@ -399,6 +416,7 @@ def _gated_delta_conv1d_kernel[
     //,
     WRITE_STATE: Bool,
     num_cores: Int,
+    SILU: Bool = False,
 ](
     conv_output: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
     qkv_input: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
@@ -418,6 +436,10 @@ def _gated_delta_conv1d_kernel[
     var thread_id = UInt32(npu_thread_idx())
     var is_dma = thread_id == DMA_THREAD
     var is_compute = Int(thread_id) < COMPUTE_THREADS
+    debug_assert(
+        num_cores == Int(npu_num_cores()),
+        "conv1d splits rows over every core of the comptime count",
+    )
 
     var vtcm = VTCMAllocator()
     var roff = vtcm.alloc[UInt32](batch_size + 1)
@@ -532,7 +554,7 @@ def _gated_delta_conv1d_kernel[
         if is_compute:
             for i in range(count):
                 var b = ids[i]
-                _conv1d_seq_edges[WRITE_STATE=WRITE_STATE](
+                _conv1d_seq_edges[WRITE_STATE=WRITE_STATE, SILU=SILU](
                     head_out.unsafe_offset(i * 3 * e_width),
                     edge_rows.unsafe_offset(i * 6 * e_width),
                     windows.unsafe_offset(i * window_stride),
@@ -628,7 +650,7 @@ def _gated_delta_conv1d_kernel[
             )
         _ = sync_threads(thread_id)
         if is_compute:
-            _tile_compute(
+            _tile_compute[SILU=SILU](
                 out_tile,
                 in_tile,
                 weight,
@@ -742,7 +764,7 @@ def _gated_delta_conv1d_kernel[
         _ = sync_threads(thread_id)
 
         if tile_has_body[buf.curr] and is_compute:
-            _tile_compute(
+            _tile_compute[SILU=SILU](
                 out_tile[buf.curr],
                 in_tile[buf.curr],
                 weight,
@@ -786,7 +808,7 @@ def _gated_delta_conv1d_kernel[
     _ = sync_threads(thread_id)
 
     if tile_has_body[buf.curr] and is_compute:
-        _tile_compute(
+        _tile_compute[SILU=SILU](
             out_tile[buf.curr],
             in_tile[buf.curr],
             weight,
@@ -832,6 +854,7 @@ def gated_delta_conv1d_fwd_npu[
     *,
     KERNEL_SIZE: Int,
     WRITE_STATE: Bool = True,
+    SILU: Bool = False,
 ](
     conv_output: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
     qkv_input: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
@@ -855,6 +878,8 @@ def gated_delta_conv1d_fwd_npu[
         state_dtype: The dtype of the conv-state pool.
         KERNEL_SIZE: The conv width.
         WRITE_STATE: Whether to write each sequence's last window back.
+        SILU: Whether each output is SiLU of the fp32 sum,
+            for fp32 activations only.
 
     Args:
         conv_output: The `[total_seq_len, conv_dim]` output.
@@ -876,6 +901,10 @@ def gated_delta_conv1d_fwd_npu[
         "gated_delta_conv1d_fwd_npu: the taps are deinterleaved for"
         " kernel_size 4"
     )
+    comptime assert (
+        not SILU or work_dtype == DType.float32
+    ), "gated_delta_conv1d_fwd_npu: SILU takes fp32 activations only"
+
     comptime LANES = conv1d_vector_lanes[work_dtype]()
     if conv_dim % LANES != 0:
         raise Error(
@@ -887,6 +916,7 @@ def gated_delta_conv1d_fwd_npu[
         work_dtype=work_dtype,
         state_dtype=state_dtype,
         WRITE_STATE=WRITE_STATE,
+        SILU=SILU,
         num_cores=DRAGONFLY_NUM_CORES,
     ]
     var stride = state_stride if state_stride > 0 else conv_dim
@@ -913,6 +943,7 @@ def gated_delta_conv1d_fwd_scalar_npu[
     *,
     KERNEL_SIZE: Int,
     WRITE_STATE: Bool = True,
+    SILU: Bool = False,
 ](
     conv_output: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
     qkv_input: Pointer[Scalar[work_dtype], MutUnsafeAnyOrigin],
@@ -936,6 +967,8 @@ def gated_delta_conv1d_fwd_scalar_npu[
         state_dtype: The dtype of the conv-state pool.
         KERNEL_SIZE: The conv width.
         WRITE_STATE: Whether to write each sequence's last window back.
+        SILU: Whether each output is SiLU of the fp32 sum,
+            for fp32 activations only.
 
     Args:
         conv_output: The `[total_seq_len, conv_dim]` output.
@@ -955,6 +988,9 @@ def gated_delta_conv1d_fwd_scalar_npu[
     comptime assert (
         KERNEL_SIZE >= 2
     ), "gated_delta_conv1d_fwd on QAIC: kernel_size must be >= 2"
+    comptime assert (
+        not SILU or work_dtype == DType.float32
+    ), "gated_delta_conv1d_fwd_scalar_npu: SILU takes fp32 activations only"
     comptime K_MINUS_1 = KERNEL_SIZE - 1
 
     var p_out = conv_output
@@ -1003,7 +1039,9 @@ def gated_delta_conv1d_fwd_scalar_npu[
             comptime for k in range(1, K_MINUS_1):
                 acc += taps[k] * window[k]
             acc += taps[K_MINUS_1] * x
-            p_out[t * v_conv_dim + channel] = Scalar[work_dtype](acc)
+            p_out[t * v_conv_dim + channel] = Scalar[work_dtype](
+                _activate[SILU](acc)
+            )
             comptime for j in range(K_MINUS_1 - 1):
                 window[j] = window[j + 1]
             window[K_MINUS_1 - 1] = x

@@ -183,11 +183,11 @@ def merge_sequential_shared(
 
 
 def merge_tiled_kernel(
-    A: ImmPointer[Int32, ImmUntrackedOrigin],
+    A: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
     m_dev: Int32,
-    B: ImmPointer[Int32, ImmUntrackedOrigin],
+    B: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
     n_dev: Int32,
-    C: MutPointer[Int32, MutUntrackedOrigin],
+    C: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     tile_size_dev: Int32,
 ):
     """Tiled merge kernel using shared memory.

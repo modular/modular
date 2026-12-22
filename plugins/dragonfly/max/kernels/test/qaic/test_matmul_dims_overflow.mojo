@@ -35,12 +35,12 @@ from qaic_max import DeviceContext  # extend DeviceContext
 from builtin_kernels.qaic.matmul.adapter import matmul_universal_combined_kernel
 from builtin_kernels.qaic.matmul.matmul_universal import MATMUL_GENERIC_KIND
 from builtin_kernels.qaic.matmul.epilogue import EpilogueStore, plain_store
-from qaic_max.target import NPU_ALL_THREADS
+from qaic_max.target import NPU_ALL_THREADS, NPU_NUM_CORES
 from pre_pack_crouton_test_utils import (
     pre_pack_crouton_b_transposed_npu_kernel,
 )
 
-comptime NUM_CORES: Int = 16
+comptime NUM_CORES: Int = NPU_NUM_CORES
 
 # 16-bit UDMA width/stride limit (bytes). A crouton tile at or below this fits a
 # single 2D submit; above it the packed read must fall back to a linear DMA.

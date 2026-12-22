@@ -44,7 +44,7 @@ def _initialize_poison() -> Bool:
     return False
 
 
-def _poison_ptr() -> Pointer[Bool, MutUntrackedOrigin]:
+def _poison_ptr() -> Pointer[Bool, MutUnsafeUntrackedOrigin]:
     try:
         return TEST_VARIANT_POISON.get_or_create_ptr()
     except:

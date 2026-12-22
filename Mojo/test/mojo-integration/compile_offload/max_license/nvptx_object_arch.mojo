@@ -22,7 +22,7 @@
 # RUN: %mojo --target-accelerator=sm_90a %s | FileCheck %s
 
 from std.compile import compile_info
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import H100
 
 
 def add_one(dst: Pointer[Float32, MutAnyOrigin], x: Float32):
@@ -31,7 +31,7 @@ def add_one(dst: Pointer[Float32, MutAnyOrigin], x: Float32):
 
 def main():
     var cubin = compile_info[
-        add_one, emission_kind=.object, target=get_gpu_target["sm_90a"]()
+        add_one, emission_kind=.object, target=H100
     ]().asm.as_bytes()
     # A cubin is an ELF64, whose `e_flags` word starts at byte 48. A cubin keeps
     # its SM version in the second of those bytes (llvm `ELF::EF_CUDA_SM_MASK`

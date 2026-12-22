@@ -38,14 +38,17 @@ from max.pipelines.lib.config.model_config import (
     _select_quantization_encoding,
 )
 from max.pipelines.lib.interfaces import ArchConfigWithKVCache
-from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
+from max.pipelines.lib.interfaces.arch_config import (
+    ModelOutputConfig,
+    TapLayers,
+)
 from max.pipelines.lib.registration_runtime import DeploymentConfig
 from max.pipelines.lib.utils import upper_bounded_default
 from max.pipelines.modeling.config_enums import SupportedEncoding
-from transformers import AutoConfig, PretrainedConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
-from .state_cache import ConvStateLayout
+from .state_cache import CONV_CHECKPOINT_SLOTS, ConvStateLayout
 from .vision import Inkling2VisionConfig
 
 _MAX_IMAGE_PIXELS = 64 * 2**20
@@ -112,7 +115,7 @@ class Inkling2LoopConfig:
 
     @classmethod
     def from_hf(
-        cls, loop_config: Mapping[str, Any] | PretrainedConfig
+        cls, loop_config: Mapping[str, Any] | PreTrainedConfig
     ) -> Inkling2LoopConfig:
         """Reads the checkpoint's ``text_config.loop_config``.
 
@@ -291,7 +294,7 @@ class Inkling2TextConfig:
         return self.num_kv_heads(is_local) * self.head_dim_for(is_local)
 
     @classmethod
-    def from_hf(cls, text_config: PretrainedConfig) -> Inkling2TextConfig:
+    def from_hf(cls, text_config: PreTrainedConfig) -> Inkling2TextConfig:
         """Reads the checkpoint's ``text_config``."""
         loop_config = getattr(text_config, "loop_config", None)
         return cls(
@@ -337,6 +340,7 @@ class Inkling2TextConfig:
 class Inkling2Config(ArchConfigWithKVCache, DeploymentConfig):
     """Top-level Inkling 2 config for the registered decoder."""
 
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "bfloat16"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {
         "bfloat16",
@@ -366,7 +370,7 @@ class Inkling2Config(ArchConfigWithKVCache, DeploymentConfig):
 
     @staticmethod
     def calculate_max_seq_len(
-        huggingface_config: AutoConfig, model_config: MAXModelConfig
+        huggingface_config: PreTrainedConfig, model_config: MAXModelConfig
     ) -> int:
         """The checkpoint's context length, bounded by the config's."""
         # Relative-bias attention has no position-embedding table, so the
@@ -392,7 +396,7 @@ class Inkling2Config(ArchConfigWithKVCache, DeploymentConfig):
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -454,6 +458,7 @@ class Inkling2Config(ArchConfigWithKVCache, DeploymentConfig):
             ).regions(),
             devices=devices,
             data_parallel_degree=pipeline_config.model.data_parallel_degree,
+            checkpoint_slots=CONV_CHECKPOINT_SLOTS,
         )
         return MultiKVCacheParams.from_params(
             {**attention.children, STATE_CACHE_KEY: state}
@@ -461,14 +466,14 @@ class Inkling2Config(ArchConfigWithKVCache, DeploymentConfig):
 
     @classmethod
     def get_vision_cache_row_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> tuple[int, DType]:
         """One decoder-width bfloat16 row per image token."""
         return huggingface_config.text_config.hidden_size, DType.bfloat16
 
     @classmethod
     def estimate_vision_cache_entry_bytes(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> int:
         """Bytes of the largest image's embeddings.
 
@@ -532,7 +537,7 @@ class Inkling2Config(ArchConfigWithKVCache, DeploymentConfig):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
         outputs: ModelOutputConfig | None = None,
     ) -> None:

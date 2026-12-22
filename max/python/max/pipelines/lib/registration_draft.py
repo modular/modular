@@ -45,7 +45,7 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
 )
 from max.nn.legacy.layer import Module as GraphApiModule
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import TapSpec
 from max.pipelines.kv_cache.config import KVCacheConfig
 from max.pipelines.speculative import (
     DraftAliases,
@@ -56,7 +56,7 @@ from max.pipelines.speculative import (
 )
 from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.sharding import DeviceMapping, DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from .arch_lookup import ARCH_LOOKUP, SupportedArchitecture
 from .graph_specs import GraphRole
@@ -112,7 +112,7 @@ class DraftProposerFactory(Protocol[_ModuleT_contra, _ConfigT_contra]):
         *,
         speculative: SpeculativeConfig,
         takes_distributed_inputs: bool,
-        target_text_config: AutoConfig,
+        target_text_config: PreTrainedConfig,
     ) -> SequentialProposer[Any, Any, Any, Any] | BlockProposer[Any, Any]:
         """Returns the proposer for ``module``, built from ``config``.
 
@@ -142,8 +142,8 @@ class ConfigAwareDraftProposerFactory(
         *,
         speculative: SpeculativeConfig,
         takes_distributed_inputs: bool,
-        target_text_config: AutoConfig,
-        huggingface_config: AutoConfig,
+        target_text_config: PreTrainedConfig,
+        huggingface_config: PreTrainedConfig,
     ) -> SequentialProposer[Any, Any, Any, Any] | BlockProposer[Any, Any]:
         """Returns what :class:`DraftProposerFactory` documents.
 
@@ -156,11 +156,13 @@ class ConfigAwareDraftProposerFactory(
 class TargetHiddenStates:
     """The hidden states a draft reads off its target."""
 
-    mode: ReturnHiddenStates
-    """What the target returns."""
-    layer_ids: tuple[int, ...] = ()
-    """The target layers it captures, as MAX indices, for
-    :attr:`~max.nn.legacy.transformer.ReturnHiddenStates.SELECTED_LAYERS`."""
+    tap: TapSpec
+    """The target's hidden-state tap: its layers, rows and norm."""
+
+    @property
+    def layer_ids(self) -> tuple[int, ...]:
+        """The target layers it captures, as MAX indices."""
+        return tuple(index for index in self.tap.layers if index >= 0)
 
 
 def default_target_hidden_states(
@@ -172,8 +174,7 @@ def default_target_hidden_states(
     any other reads the target's last normalized layer.
     """
     return TargetHiddenStates(
-        mode=proposers.target_hidden_states(speculative, draft_config),
-        layer_ids=proposers.capture_layers(speculative, draft_config),
+        tap=proposers.target_hidden_states(speculative, draft_config)
     )
 
 
@@ -738,7 +739,7 @@ class _ConstructsKVParams(Protocol):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

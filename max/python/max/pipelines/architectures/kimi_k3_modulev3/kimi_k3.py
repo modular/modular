@@ -25,7 +25,8 @@ from typing import ClassVar
 from max import tree
 from max.dtype import DType
 from max.nn import Module
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.output_tail import TailOutputs
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.tensor import default_device, default_dtype
 
 from .model import (
@@ -37,17 +38,17 @@ from .model_config import KimiK3Config
 from .spec_mla import kimi_k3_mla_table_rows
 
 
-class KimiK3Decoder(Module[[DecoderInputs], DecoderOutputs]):
+class KimiK3Decoder(Module[[RowDecoderInputs], TailOutputs]):
     """Kimi K3's text tower, registered for the ``DECODER`` role.
 
     It runs tensor-parallel, or with its routed experts spread across the
     devices under expert parallelism. A speculative pairing builds the
-    same decoder, on a config whose finalize stamped the draft's tap ids
-    (``return_hidden_states``/``target_layer_ids``) and whose
-    ``apply_runtime`` sized the draft-aware MLA plan cap, so the tower it
-    builds reads the attention-residual mixture the drafter was trained
-    against (``KimiK3TapMode``); a DSpark pairing pairs with the TP trunk
-    alone (``KimiK3Config.expert_parallel_config`` refuses the rest).
+    same decoder, on a config whose finalize stamped the draft's taps
+    (``taps``) and whose ``apply_runtime`` sized the draft-aware MLA plan
+    cap, so the tower it builds reads the attention-residual mixture the
+    drafter was trained against (``KimiK3TapMode``); a DSpark pairing pairs
+    with the TP trunk alone (``KimiK3Config.expert_parallel_config``
+    refuses the rest).
     """
 
     graph_name: ClassVar[str] = "KimiK3Model"
@@ -66,9 +67,7 @@ class KimiK3Decoder(Module[[DecoderInputs], DecoderOutputs]):
             model = KimiK3Model(
                 config.model,
                 kv_params=config.kv_params,
-                return_logits=config.return_logits,
-                return_hidden_states=config.return_hidden_states,
-                target_layer_ids=config.target_layer_ids,
+                taps=config.taps,
                 tap_mode=config.tap_mode,
                 mla_buffer_size=config.max_batch_context_length,
                 # The rope table is indexed at one request's positions,
@@ -104,12 +103,12 @@ class KimiK3Decoder(Module[[DecoderInputs], DecoderOutputs]):
         # Only the MLA cache's prefill plan reads the batch's context length.
         self._reads_context_length = config.mla_latent_cache
 
-    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs) -> TailOutputs:
         """Runs the tower over the batch."""
         assert inputs.batch_context_lengths is not None
         return self.model(
             inputs.tokens,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
             *tree.leaves(inputs.kv),
             *(

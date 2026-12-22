@@ -23,7 +23,7 @@ not the shared served check.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import cache, partial
 from types import SimpleNamespace
 from typing import cast
@@ -32,10 +32,11 @@ import numpy as np
 import pytest
 from dfly_contract_cases import (
     CONTRACT_CASES,
+    PER_ROW_CASES,
     DFlyContractFixture,
     peaked_acceptance,
 )
-from dfly_test_helpers import virtual_sm100_devices
+from dfly_test_helpers import RecordingSampler, virtual_sm100_devices
 from hy4_dfly_fixtures import (
     BLOCK,
     HIDDEN,
@@ -49,9 +50,9 @@ from max import functional as F
 from max.driver import CPU, Accelerator, Buffer
 from max.dtype import DType
 from max.engine import InferenceSession
-from max.graph import DeviceRef, Graph, TensorType, ops
+from max.graph import DeviceRef, Graph, TensorType, TensorValue, ops
 from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures import register_all_models
 from max.pipelines.architectures.hy_v4.decoder import HYV4VLDecoder
 from max.pipelines.architectures.hy_v4.dfly import (
@@ -64,7 +65,11 @@ from max.pipelines.architectures.hy_v4.model_config import (
     HYV4VLConfig,
     check_parallelism,
 )
-from max.pipelines.architectures.hy_v4.vl_spec_adapters import HYV4DFlyProposer
+from max.pipelines.architectures.hy_v4.vl_spec_adapters import (
+    POSITION_IDS,
+    HYV4DFlyProposer,
+    _trunk_positions,
+)
 from max.pipelines.lib import PipelineConfig
 from max.pipelines.lib.module_registration import device_mesh
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
@@ -77,6 +82,7 @@ from max.pipelines.speculative.block_driver import (
     ArgmaxDraftSampler,
     BlockBatch,
 )
+from max.pipelines.speculative.spec_adapters import merged_rows_marker
 from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.realization_context import GraphRealizationContext
 from max.tensor.tensor import realization_context
@@ -85,9 +91,15 @@ _CORRECTION_HIDDEN = 64
 _CORRECTION_VOCAB = 128
 _CORRECTION_BATCH = 2
 _CPU = DeviceRef.CPU()
+_ADAPTER_ARCH = f"{TARGET_ARCH}_ModuleV3"
+"""The adapter name the ModuleV3 build resolves to."""
 
 
-def _pipeline_config(*, sampled: bool = False) -> PipelineConfig:
+def _pipeline_config(
+    *,
+    sampled: bool = False,
+    per_row: bool = False,
+) -> PipelineConfig:
     """What the pairing reads of a served config that prefers ModuleV3."""
     text_config = SimpleNamespace(vocab_size=VOCAB, hidden_size=HIDDEN)
     return cast(
@@ -99,6 +111,7 @@ def _pipeline_config(*, sampled: bool = False) -> PipelineConfig:
                 speculative_method="dfly",
                 num_speculative_tokens=NUM_DRAFTS,
                 draft_proposal="sampled" if sampled else "argmax",
+                per_row_verify=per_row,
             ),
             needs_bitmask_constraints=False,
             runtime=SimpleNamespace(
@@ -115,7 +128,12 @@ def _pipeline_config(*, sampled: bool = False) -> PipelineConfig:
     )
 
 
-def _staged_module(devices: int, *, sampled: bool = False) -> _SpecDecodeModule:
+def _staged_module(
+    devices: int,
+    *,
+    sampled: bool = False,
+    per_row: bool = False,
+) -> _SpecDecodeModule:
     """The fused module the pairing compiles, on ``devices`` virtual GPUs."""
     register_all_models()
     mesh = device_mesh([Accelerator(rank) for rank in range(devices)], 1)
@@ -130,7 +148,7 @@ def _staged_module(devices: int, *, sampled: bool = False) -> _SpecDecodeModule:
         draft,
         partial(
             _driver_call,
-            _pipeline_config(sampled=sampled),
+            _pipeline_config(sampled=sampled, per_row=per_row),
             MultiKVCacheParams.from_params({"target": target_config.kv_params}),
             device_refs,
             include_signal_buffers=True,
@@ -138,7 +156,9 @@ def _staged_module(devices: int, *, sampled: bool = False) -> _SpecDecodeModule:
             target_config=target_config,
             draft=draft,
             draft_config=draft_cfg,
-            hidden_states=ReturnHiddenStates.ALL_NORMALIZED,
+            tap=TapSpec(
+                (-1,), final_norm=True, rows=LogitRows.ALL, per_device=True
+            ),
         ),
     )
 
@@ -154,6 +174,10 @@ def _stage(devices: int, *, sampled: bool = False) -> str:
             name=f"hy4_vl_dfly_contract_{devices}{'_sampled' if sampled else ''}",
         )
     return str(staged)
+
+
+_LAYOUT_DEVICES = {"tp2": 2, "dp2": 2, "ep2": 2}
+"""The devices each layout case stages the pairing at."""
 
 
 def _layout_pipeline(dp_degree: int, ep_size: int) -> PipelineConfig:
@@ -212,8 +236,29 @@ class _Hy4DFlyFixture:
 
     num_drafts = NUM_DRAFTS
 
+    merged_rows_marker = merged_rows_marker(_ADAPTER_ARCH, "dfly")
+    """The per-row arm pins the merged extent through ``merged_rows``."""
+
+    def pairing_signature(
+        self, layout: str, *, per_row: bool
+    ) -> tuple[Sequence[str], Sequence[str]]:
+        """The layout's pairing's declared input and output leaf paths."""
+        devices = _LAYOUT_DEVICES[layout]
+        with virtual_sm100_devices(devices):
+            module = _staged_module(devices, per_row=per_row)
+            call = module.driver_call()
+            assert call.input_tree is not None, "Hy4's signature is named"
+            staged = module.trace(
+                call.input_tree,
+                name=(
+                    "hy4_vl_dfly_pairing"
+                    f"_{layout}{'_per_row' if per_row else ''}"
+                ),
+            )
+        return staged.in_tree.leaf_paths, staged.out_tree.leaf_paths
+
     def layout_error(self, layout: str) -> str | None:
-        devices = 2
+        devices = _LAYOUT_DEVICES[layout]
         dp_degree, ep_size = {
             "tp2": (1, 1),
             "dp2": (2, 1),
@@ -305,6 +350,9 @@ class _Hy4DFlyFixture:
                     ArgmaxDraftSampler(),
                     state=None,
                 )
+                assert not isinstance(drafts, tuple), (
+                    "the flag-off head scores nothing"
+                )
                 graph.output(drafts)
         compiled = InferenceSession(devices=[CPU()]).load(graph)
         (out,) = compiled.execute(
@@ -351,3 +399,182 @@ def test_dp2_is_refused_by_name() -> None:
     error = _Hy4DFlyFixture().layout_error("dp2")
     assert error is not None
     assert "data_parallel_degree" in error
+
+
+def test_the_trunk_positions_re_lay_only_a_per_row_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A per-row step moves the staged window onto each row's merged span;
+    a flag-off step keeps the staged window.
+
+    The re-lay is the shared ``per_row_merged_positions``, whose values
+    ``test_per_row_merged_positions.py`` pins. This pins the branch that
+    calls it, which a value test of the shared op cannot see.
+    """
+    layered: list[TensorValue] = []
+
+    def lay(
+        staged: TensorValue,
+        prompt_offsets: TensorValue,
+        merged_offsets: TensorValue,
+    ) -> TensorValue:
+        layered.append(staged)
+        return staged
+
+    monkeypatch.setattr(
+        "max.pipelines.architectures.hy_v4.vl_spec_adapters.per_row_merged_positions",
+        lay,
+    )
+    with Graph(
+        "hy4_vl_trunk_positions",
+        input_types=[
+            TensorType(DType.int64, [3, "merged_len"], _CPU),
+            TensorType(DType.uint32, [4], _CPU),
+            TensorType(DType.uint32, [4], _CPU),
+            TensorType(DType.int32, [3], _CPU),
+            TensorType(DType.uint8, ["merged_len"], _CPU),
+        ],
+    ) as graph:
+        ctx = GraphRealizationContext(graph)
+        with realization_context(ctx), ctx:
+            positions, prompt_offsets, merged_offsets, lengths, merged = (
+                v.tensor for v in graph.inputs
+            )
+            fields = {
+                "extra": {POSITION_IDS: positions},
+                "input_row_offsets": prompt_offsets,
+                "merged_offsets": merged_offsets,
+                "merged_tokens": merged,
+            }
+            _trunk_positions(
+                cast(
+                    "BlockBatch",
+                    SimpleNamespace(**fields, verify_lengths=lengths),
+                ),
+                device_mesh([CPU()], 1),
+            )
+            assert len(layered) == 1, "a per-row step re-lays the positions"
+            _trunk_positions(
+                cast(
+                    "BlockBatch", SimpleNamespace(**fields, verify_lengths=None)
+                ),
+                device_mesh([CPU()], 1),
+            )
+            assert len(layered) == 1, "flag-off keeps the staged window"
+
+
+_PER_ROW_CASES = tuple(
+    (name, case) for name, case in PER_ROW_CASES if name != "per_row_dp2"
+)
+"""The opt-in per-row cases Hy4 serves; ``dp2`` is refused by name."""
+
+
+@pytest.mark.parametrize("name,case", _PER_ROW_CASES)
+def test_the_shared_per_row_contract(
+    name: str, case: Callable[[DFlyContractFixture], None]
+) -> None:
+    """Each per-row case passes on the Hy4 pairing."""
+    del name
+    case(_Hy4DFlyFixture())
+
+
+def test_the_head_scores_the_logits_it_draws_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Per-row: each drafted slot's score reads the very logits the sampler
+    read for that slot.
+
+    A score reading the uncorrected slot, or the previous slot's logits,
+    passes every shape and dtype check, so this pins the operand.
+    """
+    rng = np.random.default_rng(5)
+    scored: list[TensorValue] = []
+
+    def score(logits: TensorValue) -> TensorValue:
+        scored.append(logits)
+        return ops.constant(
+            np.zeros(_CORRECTION_BATCH, np.float32), DType.float32, _CPU
+        )
+
+    monkeypatch.setattr(
+        "max.pipelines.architectures.hy_v4.vl_spec_adapters.head_free_score",
+        score,
+    )
+    with (
+        default_device(_CPU.to_device()),
+        default_dtype(DType.float32),
+        Graph(
+            "hy4_vl_dfly_contract_scores",
+            input_types=[
+                TensorType(
+                    DType.float32,
+                    [_CORRECTION_BATCH * BLOCK, _CORRECTION_HIDDEN],
+                    _CPU,
+                ),
+                TensorType(DType.int64, [_CORRECTION_BATCH], _CPU),
+            ],
+        ) as graph,
+    ):
+        ctx = GraphRealizationContext(graph)
+        with realization_context(ctx), ctx:
+            correction = HYV4DFlyHiddenCorrection(_correction_config())
+            for name, weight_value in _weights(rng).items():
+                getattr(correction, name).weight = Tensor(
+                    weight_value, dtype=DType.float32
+                )
+            table = ops.constant(
+                np.eye(_CORRECTION_VOCAB, _CORRECTION_HIDDEN, dtype=np.float32),
+                DType.float32,
+                _CPU,
+            )
+            head = ops.constant(
+                rng.standard_normal(
+                    (_CORRECTION_HIDDEN, _CORRECTION_VOCAB)
+                ).astype(np.float32),
+                DType.float32,
+                _CPU,
+            )
+
+            def logits(h: Tensor) -> Tensor:
+                return h @ Tensor.from_graph_value(head)
+
+            target = SimpleNamespace(
+                embed_tokens=_StubEmbedding(Tensor.from_graph_value(table)),
+                logits=logits,
+            )
+            draft = SimpleNamespace(
+                width=BLOCK,
+                mask_token_id=_CORRECTION_VOCAB - 1,
+                hidden_correction=correction,
+            )
+            proposer = HYV4DFlyProposer(
+                cast("HYV4DFlyDrafter", draft),
+                cast("HYV4TextModel", target),
+            )
+            proposer.confidence_outputs = True
+            block_in, tokens_in = (v.tensor for v in graph.inputs)
+            accepted = Accepted(
+                num_accepted=tokens_in,
+                next_tokens=tokens_in,
+                commit_lengths=tokens_in,
+                is_prefill=tokens_in,
+            )
+            sampler = RecordingSampler(_CORRECTION_BATCH)
+            headed = proposer.head(
+                cast("BlockBatch", None),
+                Tensor.from_graph_value(block_in),
+                accepted,
+                sampler,
+                state=None,
+            )
+            assert isinstance(headed, tuple)
+            drafts, scores = headed
+            graph.output()
+    assert len(scored) == len(sampler.read) == NUM_DRAFTS
+    assert all(
+        scored_value is read_value
+        for scored_value, read_value in zip(scored, sampler.read, strict=True)
+    )
+    assert [int(dim) for dim in drafts.shape] == [_CORRECTION_BATCH, NUM_DRAFTS]
+    assert scores.dtype == DType.float32
+    assert [int(dim) for dim in scores.shape] == [_CORRECTION_BATCH, NUM_DRAFTS]

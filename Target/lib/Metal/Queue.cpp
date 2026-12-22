@@ -583,6 +583,10 @@ M_driver_status_t M_driver_queue::freeAsync(M_driver_memory_t memory) {
   // A non-owning handle wraps a buffer something else frees.
   if (!memory->owning)
     return context->free(memory);
+  // Rejects a buffer from another context before any work is encoded.
+  if (context->getBufferWithOffset(memory->mBuffer->contents()).buffer !=
+      memory->mBuffer)
+    return M_DRIVER_STATUS_BAD_MEMORY;
 
   NS::SharedPtr<NS::AutoreleasePool> autoreleasePool =
       NS::TransferPtr(NS::AutoreleasePool::alloc()->init());
@@ -603,6 +607,7 @@ M_driver_status_t M_driver_queue::freeAsync(M_driver_memory_t memory) {
 
   // The blit waits for the work queued ahead of the free, which may still use
   // the buffer, so the buffer stays alive and resident until it completes.
+  // The ownership check above guarantees that the retire finds the buffer.
   context->retireBuffer(memory->mBuffer->contents(),
                         {{mRetireList, NS::RetainPtr(cmdBuffer)}});
   delete memory;

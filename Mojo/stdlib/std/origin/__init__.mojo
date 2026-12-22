@@ -49,10 +49,6 @@ comptime ImmAnyOrigin = AnyOrigin[mut=False]
 """The immutable origin that might access any memory value."""
 
 
-@doc_hidden
-@deprecated(use=ImmAnyOrigin)
-comptime ImmutAnyOrigin = ImmAnyOrigin
-
 comptime MutAnyOrigin = AnyOrigin[mut=True]
 """The mutable origin that might access any memory value."""
 
@@ -143,18 +139,32 @@ comptime MutUnsafeUntrackedOrigin = UnsafeUntrackedOrigin[mut=True]
 See `UnsafeUntrackedOrigin` for why this origin is unsafe.
 """
 
+
+@deprecated(use=UnsafeUntrackedOrigin)
 comptime UntrackedOrigin[*, mut: Bool] = UnsafeUntrackedOrigin[mut=mut]
-"""The previous name of `UnsafeUntrackedOrigin`. Prefer the new name.
+"""Deprecated: The former name of `UnsafeUntrackedOrigin`.
+
+Use `UnsafeUntrackedOrigin` instead.
 
 Parameters:
     mut: Whether the origin is mutable.
 """
 
-comptime ImmUntrackedOrigin = ImmUnsafeUntrackedOrigin
-"""The previous name of `ImmUnsafeUntrackedOrigin`. Prefer the new name."""
 
+@deprecated(use=ImmUnsafeUntrackedOrigin)
+comptime ImmUntrackedOrigin = ImmUnsafeUntrackedOrigin
+"""Deprecated: The former name of `ImmUnsafeUntrackedOrigin`.
+
+Use `ImmUnsafeUntrackedOrigin` instead.
+"""
+
+
+@deprecated(use=MutUnsafeUntrackedOrigin)
 comptime MutUntrackedOrigin = MutUnsafeUntrackedOrigin
-"""The previous name of `MutUnsafeUntrackedOrigin`. Prefer the new name."""
+"""Deprecated: The former name of `MutUnsafeUntrackedOrigin`.
+
+Use `MutUnsafeUntrackedOrigin` instead.
+"""
 
 # Static constants are a named subset of the global origin.
 comptime ImmStaticOrigin = Origin[

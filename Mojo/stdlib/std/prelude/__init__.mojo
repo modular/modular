@@ -36,12 +36,9 @@ from std.collections import (
 )
 from std.collections.string import (
     Codepoint,
-    ImmStringSpan,
-    ImmStringSlice,
     StaticString,
     String,
     StringSpan,
-    StringSlice,
     ascii,
     atof,
     atol,
@@ -154,14 +151,7 @@ from std.iter import (
     zip,
 )
 from std.memory import (
-    alloc as _alloc,
     AddressSpace,
-    ImmOpaquePointer as _ImmOpaquePointer,
-    MutOpaquePointer as _MutOpaquePointer,
-    OpaquePointer as _OpaquePointer,
-    OptionalImmPointer,
-    OptionalMutPointer,
-    OptionalPointer,
     ImmPointer,
     MutPointer,
     Pointer,
@@ -169,7 +159,6 @@ from std.memory import (
 from std.origin import (
     AnyOrigin,
     ImmAnyOrigin,
-    ImmutAnyOrigin,
     ImmOrigin,
     MutAnyOrigin,
     MutOrigin,
@@ -179,9 +168,9 @@ from std.origin import (
     UntrackedOrigin,
     ImmUntrackedOrigin,
     MutUntrackedOrigin,
-    UnsafeUntrackedOrigin,
     ImmUnsafeUntrackedOrigin,
     MutUnsafeUntrackedOrigin,
+    UnsafeUntrackedOrigin,
     UnsafeAnyOrigin,
     MutUnsafeAnyOrigin,
     ImmUnsafeAnyOrigin,
@@ -195,35 +184,3 @@ from std.traits import (
     Movable,
 )
 from std.traits.deinitable import deinit
-
-# These names left the prelude. The aliases keep code that relied on the
-# prelude compiling, with a warning that says where to import from.
-# TODO: Remove these aliases after the next stable release.
-
-
-@deprecated(
-    "`OpaquePointer` is no longer in the prelude; import it from `std.memory`."
-)
-comptime OpaquePointer = _OpaquePointer
-"""Deprecated: import `OpaquePointer` from `std.memory`."""
-
-
-@deprecated(
-    "`MutOpaquePointer` is no longer in the prelude; import it from"
-    " `std.memory`."
-)
-comptime MutOpaquePointer = _MutOpaquePointer
-"""Deprecated: import `MutOpaquePointer` from `std.memory`."""
-
-
-@deprecated(
-    "`ImmOpaquePointer` is no longer in the prelude; import it from"
-    " `std.memory`."
-)
-comptime ImmOpaquePointer = _ImmOpaquePointer
-"""Deprecated: import `ImmOpaquePointer` from `std.memory`."""
-
-
-@deprecated("`alloc` is no longer in the prelude; import it from `std.memory`.")
-comptime alloc = _alloc
-"""Deprecated: import `alloc` from `std.memory`."""

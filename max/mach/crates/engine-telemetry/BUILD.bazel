@@ -44,7 +44,11 @@ rust_library(
     deps = [
         # `otel`'s optional deps. No crate enables `otel` by default, so
         # all_crate_deps doesn't return them.
+        "@crates//:async-trait",
+        "@crates//:opentelemetry-http",
         "@crates//:opentelemetry-otlp",
+        "@crates//:reqwest",
+        "@crates//:rustls",
         "@crates//:tracing-opentelemetry",
     ] + all_crate_deps(
         cargo_only = True,
@@ -108,6 +112,66 @@ rust_test_per_process(
         "otel",
     ],
     crate_root = "tests/digest_endpoint_test.rs",
+    data = [":crate_files"] + _DATA,
+    edition = "2024",
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-telemetry",
+        # `otel`'s optional deps. No crate enables `otel` by default, so
+        # all_crate_deps doesn't return them.
+        "@crates//:opentelemetry-otlp",
+        "@crates//:tracing-opentelemetry",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "meter_setup_test",
+    srcs = ["tests/meter_setup_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "otel",
+    ],
+    crate_root = "tests/meter_setup_test.rs",
+    data = [":crate_files"] + _DATA,
+    edition = "2024",
+    rustc_env = {
+        "CARGO_MANIFEST_DIR": "/proc/self/cwd/" + package_name(),
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":engine-telemetry",
+        # `otel`'s optional deps. No crate enables `otel` by default, so
+        # all_crate_deps doesn't return them.
+        "@crates//:opentelemetry-otlp",
+        "@crates//:tracing-opentelemetry",
+    ] + all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+rust_test_per_process(
+    name = "otlp_traces_test",
+    srcs = ["tests/otlp_traces_test.rs"] + glob(
+        ["tests/*/**/*.rs"],
+        allow_empty = True,
+    ),
+    compile_data = [":crate_files"] + _DATA,
+    crate_features = [
+        "otel",
+    ],
+    crate_root = "tests/otlp_traces_test.rs",
     data = [":crate_files"] + _DATA,
     edition = "2024",
     rustc_env = {

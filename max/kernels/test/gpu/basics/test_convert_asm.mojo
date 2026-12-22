@@ -11,8 +11,8 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from max.gpu.host import get_gpu_target
 from max.gpu.host.compile import _compile_code
+from max.gpu.host.info import A100, MI355X
 from std.testing import *
 
 
@@ -25,36 +25,36 @@ def test_convert_asm() raises:
     assert_true(
         "cvt.rn.f16.f32"
         in _compile_code[
-            my_cast[.float32, .float16, MutUntrackedOrigin],
+            my_cast[.float32, .float16, MutUnsafeUntrackedOrigin],
             emission_kind=.asm,
-            target=get_gpu_target["sm_80"](),
+            target=A100,
         ]()
     )
 
     assert_true(
         "v_cvt_f16_f32_e32"
         in _compile_code[
-            my_cast[.float32, .float16, MutUntrackedOrigin],
+            my_cast[.float32, .float16, MutUnsafeUntrackedOrigin],
             emission_kind=.asm,
-            target=get_gpu_target["mi355x"](),
+            target=MI355X,
         ]()
     )
 
     assert_true(
         "cvt.f32.f16"
         in _compile_code[
-            my_cast[.float16, .float32, MutUntrackedOrigin],
+            my_cast[.float16, .float32, MutUnsafeUntrackedOrigin],
             emission_kind=.asm,
-            target=get_gpu_target["sm_80"](),
+            target=A100,
         ]()
     )
 
     assert_true(
         "v_cvt_f32_f16_e32"
         in _compile_code[
-            my_cast[.float16, .float32, MutUntrackedOrigin],
+            my_cast[.float16, .float32, MutUnsafeUntrackedOrigin],
             emission_kind=.asm,
-            target=get_gpu_target["mi355x"](),
+            target=MI355X,
         ]()
     )
 

@@ -32,6 +32,7 @@ from __future__ import annotations
 import functools
 import inspect
 from collections.abc import (
+    AsyncGenerator,
     AsyncIterator,
     Awaitable,
     Callable,
@@ -66,7 +67,7 @@ def _get_pipeline_context() -> AsyncExitStack:
 
 
 @asynccontextmanager
-async def _pipeline_method_scope() -> AsyncIterator[AsyncExitStack]:
+async def _pipeline_method_scope() -> AsyncGenerator[AsyncExitStack]:
     """Establish a pipeline-method scope for the duration of the block.
 
     Framework-internal primitive backing :py:func:`pipeline_method`. All

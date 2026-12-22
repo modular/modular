@@ -144,7 +144,7 @@ impl AttnDispatchResolver for KernelAttnDispatch {
 
 #[cfg(test)]
 mod gpu_tests {
-    use engine_kv::{attn_dispatch::UNSET, dispatch::mla_num_partitions};
+    use engine_kv::attn_dispatch::UNSET;
 
     use super::*;
 
@@ -163,19 +163,11 @@ mod gpu_tests {
         }
     }
 
-    fn sm_count() -> usize {
-        let count = Device::accelerator(0)
-            .and_then(|device| device.multiprocessor_count())
-            .expect("the device reports its multiprocessor count");
-        usize::try_from(count).expect("a positive count")
-    }
-
-    /// The kernels answer through the entry what the Rust port of the
-    /// 64-head SM100 MLA split answers, at the shapes that port covers. A
-    /// CUDA device only: the port is the CUDA rule.
+    /// MHA and MLA decode resolve through the entry, each staging the split
+    /// its key holds. A CUDA device only.
     #[test]
     #[ignore = "requires GPU"]
-    fn the_kernels_answer_what_the_rust_ports_answered() {
+    fn mha_and_mla_decode_resolve_through_the_entry() {
         let resolver = KernelAttnDispatch::accelerator(0)
             .expect("open device 0")
             .expect("the driver hands out its context");
@@ -187,7 +179,6 @@ mod gpu_tests {
         {
             return;
         }
-        let sm_count = sm_count();
         let mha = AttnDispatchDesc {
             num_kv_heads: 8,
             ..desc("mha")
@@ -201,12 +192,12 @@ mod gpu_tests {
         };
         for batch in [1, 4, 32] {
             for cache in [1, 500, 4096, 65_536, 1_000_000] {
-                // No comparison for MHA: the Rust port rounds its count up to a
-                // power of two, which the kernels' CUDA rule does not.
                 let got = resolver
                     .resolve(&mha, batch, 1, cache)
                     .expect("mha resolves");
-                assert_eq!(got.key.len(), 1);
+                // The split, then the FA4 launch code: 0 without query heads.
+                assert_eq!(got.key.len(), 2);
+                assert_eq!(got.key[1], 0);
                 assert!((1..=32).contains(&got.key[0]), "b{batch} c{cache}");
                 let wide = |n: usize| i64::try_from(n).unwrap();
                 assert_eq!(
@@ -217,12 +208,7 @@ mod gpu_tests {
                 let got = resolver
                     .resolve(&mla, batch, 1, cache)
                     .expect("mla resolves");
-                let want = mla_num_partitions(batch, cache, 1, 64, sm_count);
-                assert_eq!(
-                    got.key[0],
-                    i64::try_from(want).unwrap(),
-                    "b{batch} c{cache}"
-                );
+                assert!(got.key[0] >= 1, "b{batch} c{cache}");
                 assert_eq!(got.metadata.as_slice()[2], got.key[0]);
             }
         }

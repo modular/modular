@@ -42,14 +42,16 @@ struct _QAicQshmemComm:
     pass
 
 
-comptime QAicContext = Pointer[_QAicContext, MutUntrackedOrigin]
-comptime QAicDevice = Pointer[_QAicDevice, MutUntrackedOrigin]
-comptime QAicStream = Pointer[_QAicStream, MutUntrackedOrigin]
-comptime QAicCommandBuffer = Pointer[_QAicCommandBuffer, MutUntrackedOrigin]
-comptime QAicJitFunction = Pointer[_QAicJitFunction, MutUntrackedOrigin]
-comptime QAicQcclComm = Pointer[_QAicQcclComm, MutUntrackedOrigin]
-comptime QAicSemaphore = Pointer[_QAicSemaphore, MutUntrackedOrigin]
-comptime QAicQshmemComm = Pointer[_QAicQshmemComm, MutUntrackedOrigin]
+comptime QAicContext = Pointer[_QAicContext, MutUnsafeUntrackedOrigin]
+comptime QAicDevice = Pointer[_QAicDevice, MutUnsafeUntrackedOrigin]
+comptime QAicStream = Pointer[_QAicStream, MutUnsafeUntrackedOrigin]
+comptime QAicCommandBuffer = Pointer[
+    _QAicCommandBuffer, MutUnsafeUntrackedOrigin
+]
+comptime QAicJitFunction = Pointer[_QAicJitFunction, MutUnsafeUntrackedOrigin]
+comptime QAicQcclComm = Pointer[_QAicQcclComm, MutUnsafeUntrackedOrigin]
+comptime QAicSemaphore = Pointer[_QAicSemaphore, MutUnsafeUntrackedOrigin]
+comptime QAicQshmemComm = Pointer[_QAicQshmemComm, MutUnsafeUntrackedOrigin]
 comptime QAicDescriptorIndex = UInt32
 comptime QAicComputeUnitBitMap = UInt64
 comptime QAicThreadBitmap = UInt32
@@ -188,7 +190,7 @@ struct _QAicBuf:
     pass
 
 
-comptime QAicBuf = Pointer[_QAicBuf, MutUntrackedOrigin]
+comptime QAicBuf = Pointer[_QAicBuf, MutUnsafeUntrackedOrigin]
 
 # QAicIoDataTypeEnum
 comptime _QAIC_FLOAT16_TYPE: UInt32 = 1

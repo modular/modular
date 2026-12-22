@@ -19,7 +19,6 @@ import functools
 from max import functional as F
 from max import tree
 from max.dtype import DType
-from max.graph import ops
 from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.common_layers.mlp import MLP
@@ -29,10 +28,15 @@ from max.nn.common_layers.rotary_embedding import (
 from max.nn.embedding import Embedding
 from max.nn.linear import Linear
 from max.nn.norm import RMSNorm
-from max.nn.outputs import ReturnLogits
 from max.nn.sequential import ModuleList
-from max.pipelines.lib import ModuleV3Outputs
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    unified_tail,
+)
+from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.tensor import Tensor
 
 from .layers.attention import FlintAttention
@@ -86,8 +90,8 @@ def _make_mlp(config: FlintConfig, layer_idx: int) -> MLP | FlintMoE:
 
 class FlintTextModel(
     Module[
-        [Tensor, PagedCacheValues, PagedCacheValues, Tensor, Tensor],
-        ModuleV3Outputs,
+        [Tensor, PagedCacheValues, PagedCacheValues, LogitRowsArg, Tensor],
+        TailOutputs,
     ],
 ):
     """The Flint language model.
@@ -165,7 +169,6 @@ class FlintTextModel(
         self.layers = ModuleList(layers)
         self._layer_kv_key = list(config.layer_types)
         self.kv_params = config.kv_params
-        self.return_logits = config.return_logits
 
     def _compute_logits(self, h: Tensor) -> Tensor:
         # TRANSPOSED logits GEMM: vocab is the matmul row count, not
@@ -178,16 +181,16 @@ class FlintTextModel(
             else self.lm_head.weight
         )
         logits_t = w @ F.transpose(h, 1, 0)
-        return F.cast(F.transpose(logits_t, 1, 0), DType.float32)
+        return F.transpose(logits_t, 1, 0)
 
     def forward(
         self,
         tokens: Tensor,
         sliding_kv: PagedCacheValues,
         full_kv: PagedCacheValues,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         """Runs the text model over the graph inputs."""
         kv_by_type = {SLIDING: sliding_kv, FULL: full_kv}
         h = self.embed_tokens(tokens)
@@ -201,45 +204,17 @@ class FlintTextModel(
                 input_row_offsets=input_row_offsets,
             )
 
-        last_h = F.gather(h, input_row_offsets[1:] - 1, axis=0)
-        last_logits = self._compute_logits(self.norm(last_h))
-        logits = None
-        offsets = None
-        if self.return_logits == ReturnLogits.VARIABLE:
-            return_n_logits_range = ops.range(
-                return_n_logits[0],
-                0,
-                -1,
-                out_dim="return_n_logits_range",
-                device=h.device,
-                dtype=DType.int64,
-            )
-            offsets = (
-                F.unsqueeze(input_row_offsets[1:], -1) - return_n_logits_range
-            )
-            last_indices = F.reshape(offsets, shape=(-1,))
-            last_tokens = F.gather(h, last_indices, axis=0)
-            logits = self._compute_logits(self.norm(last_tokens))
-            offsets = ops.range(
-                0,
-                last_indices.shape[0] + return_n_logits[0],
-                return_n_logits[0],
-                out_dim="logit_offsets",
-                device=h.device,
-                dtype=DType.int64,
-            )
-        elif self.return_logits == ReturnLogits.ALL:
-            logits = self._compute_logits(self.norm(h))
-            offsets = input_row_offsets
-        return ModuleV3Outputs(
-            next_token_logits=last_logits,
-            logits=logits,
-            logit_offsets=offsets,
-            hidden_states=None,
+        head = LogitsHead(norm=self.norm, project=self._compute_logits)
+        return unified_tail(
+            h,
+            logit_rows,
+            TapRecorder(()),
+            head,
+            input_row_offsets=input_row_offsets,
         )
 
 
-class Flint(Module[[DecoderInputs], DecoderOutputs]):
+class Flint(Module[[RowDecoderInputs], TailOutputs]):
     """The Flint decoder, registered for the ``DECODER`` role.
 
     Unflattens the hybrid KV inputs and delegates to :class:`FlintTextModel`.
@@ -250,7 +225,7 @@ class Flint(Module[[DecoderInputs], DecoderOutputs]):
         self.language_model = FlintTextModel(config)
         self.kv_params = config.kv_params
 
-    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+    def forward(self, inputs: RowDecoderInputs) -> TailOutputs:
         """Unflattens the hybrid KV leaves, then runs the text model."""
         sliding_kv, full_kv = unflatten_hybrid_kv(
             self.kv_params, tree.leaves(inputs.kv), inputs.tokens
@@ -259,6 +234,6 @@ class Flint(Module[[DecoderInputs], DecoderOutputs]):
             inputs.tokens,
             sliding_kv,
             full_kv,
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
         )

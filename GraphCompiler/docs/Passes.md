@@ -347,7 +347,7 @@ Consumes `map` and produces `mogg` (depends on `mo` and `mosh`).
 Each lowered kernel becomes a `mogg.routine` container whose body calls the
 selected kernel (`mogg.call.opaque` for opaque kernels, `mogg.call.elementwise`
 / `mogg.call.foreach` for elementwise loops). The `enableComputeLambdas` option
-controls whether an epilogue feeding a `_FusedComputeOutputTensor` argument gets
+controls whether an epilogue feeding a `_LegacyComputeOutput` argument gets
 a compute lambda or a classic store lambda.
 
 Source: `GraphCompiler/lib/Conversion/MAPToMOGG/MAPToMOGG.cpp`.

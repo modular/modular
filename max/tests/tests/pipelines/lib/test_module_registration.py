@@ -19,12 +19,14 @@ import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields, replace
+from functools import cached_property
 from types import SimpleNamespace
 from typing import Any, ClassVar
-from unittest.mock import NonCallableMock
+from unittest.mock import Mock, NonCallableMock, patch
 
 import numpy as np
 import pytest
+from max import functional as F
 from max import tree
 from max._artifact.value_types import treedef_to_json
 from max._artifact.vision import VisionMetadata
@@ -35,7 +37,7 @@ from max.graph import BufferType, DeviceRef, TensorType
 from max.graph.weights import WeightData, WeightsFormat
 from max.nn import Module
 from max.nn.ep_config import EPConfig
-from max.nn.kv_cache import KVCacheInputsPerDevice
+from max.nn.kv_cache import KVCacheInputs, KVCacheInputsPerDevice
 from max.nn.legacy.graph_groups import (
     BatchContext,
     DecoderGraphInputs,
@@ -49,20 +51,50 @@ from max.nn.legacy.graph_groups import (
 from max.nn.legacy.graph_groups import (
     DecoderOutputs as GroupedDecoderOutputs,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import (
+    ReturnHiddenStates,
+    ReturnLogits,
+    legacy_modes,
+)
+from max.nn.outputs import LogitRows, TapSpec
+from max.pipelines.architectures.d1.model import D1Model, D1Outputs
+from max.pipelines.architectures.flint.model_config import FlintConfig
+from max.pipelines.architectures.lfm2_vl.model_config import Lfm2VlConfig
+from max.pipelines.architectures.muse_glimmer.model_config import (
+    MuseGlimmerConfig,
+)
+from max.pipelines.architectures.muse_spark.model_config import MuseSparkConfig
+from max.pipelines.architectures.qwen3vl_moe.model_config import Qwen3VLConfig
 from max.pipelines.context import TextContext
 from max.pipelines.lib import (
     GraphRole,
+    ModelInputs,
     SupportedArchitecture,
     TextTokenizer,
     WeightRenaming,
     WeightTransform,
 )
+from max.pipelines.lib.decode_buckets import (
+    DecodeBuckets,
+    default_decode_buckets,
+)
 from max.pipelines.lib.decoder_scratch import build_decoder_scratch
-from max.pipelines.lib.graph_specs import _EagerCallable
-from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
-from max.pipelines.lib.interfaces.batch_processor import BatchProcessorRuntime
-from max.pipelines.lib.interfaces.pipeline_model import PipelineModel
+from max.pipelines.lib.graph_specs import GraphSpec, _EagerCallable
+from max.pipelines.lib.interfaces.arch_config import (
+    ModelOutputConfig,
+    TapLayers,
+    check_taps,
+)
+from max.pipelines.lib.interfaces.batch_processor import (
+    BatchProcessorRuntime,
+    ModuleV3SingleReplicaBatchProcessor,
+)
+from max.pipelines.lib.interfaces.pipeline_model import (
+    ModuleV3Outputs,
+    ModuleV3PipelineModelWithKVCache,
+    PipelineModel,
+    PipelineModelWithKVCache,
+)
 from max.pipelines.lib.module_registration import (
     BlockDiffusionPipelineModel,
     DecoderBatchProcessor,
@@ -72,11 +104,14 @@ from max.pipelines.lib.module_registration import (
     _block_diffusion_input_types,
     _decoder_fields,
     _DecoderGraph,
+    _grouped_outputs,
     _max_canvas_batch,
     _registered_weight_naming,
     _returned_types,
+    _role_outputs,
     _stage_layer_adapter,
     bind_decoder_scratch,
+    broadcasts_verify_range,
     consumes_vision,
     decoder_input_types,
     decoder_vision_input_types,
@@ -89,10 +124,16 @@ from max.pipelines.lib.module_registration import (
     supports_multi_device_replicas,
     supports_pipeline_stages,
 )
+from max.pipelines.lib.output_tail import TailOutputs
 from max.pipelines.lib.pipeline_parallel import PipelinedModel, StageTraced
+from max.pipelines.lib.pipeline_runtime_config import PipelineRuntimeConfig
 from max.pipelines.lib.pipeline_stage import PipelineStage
 from max.pipelines.lib.pipeline_variants.block_diffusion_text_generation import (
     BlockDiffusionTextGenerationPipeline,
+)
+from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
+    _config_cls,
+    _declared_target_taps,
 )
 from max.pipelines.lib.registration_draft import (
     draft_context_architecture,
@@ -113,6 +154,7 @@ from max.pipelines.lib.registry import architecture_pipeline
 from max.pipelines.lib.role_contracts import (
     BlockDiffusionInputs,
     BlockDiffusionOutputs,
+    BroadcastsVerifyRange,
     DecoderInputs,
     DecoderOutputs,
     VisionInputs,
@@ -126,7 +168,7 @@ from max.pipelines.lora import LoRAManagerV3, LoRATargetModule
 from max.pipelines.modeling.types import PipelineTask
 from max.tensor import Tensor, defaults
 from max.tensor.sharding import DeviceMesh, TensorLayout
-from transformers import AutoConfig
+from transformers import AutoConfig, PreTrainedConfig
 from typing_extensions import Self
 
 X = TensorType(DType.float32, [2], device=DeviceRef.CPU())
@@ -153,13 +195,13 @@ class ToyConfig:
 
     @classmethod
     def calculate_max_seq_len(
-        cls, huggingface_config: AutoConfig, model_config: Any
+        cls, huggingface_config: PreTrainedConfig, model_config: Any
     ) -> int:
         return 16
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> ToyConfig:
@@ -185,6 +227,7 @@ class ToyDecoder(Module[[DecoderInputs], DecoderOutputs]):
         self.scale = Scale()
 
     def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+        assert inputs.return_n_logits is not None
         logits = (
             self.scale(inputs.tokens)
             + inputs.input_row_offsets * 10
@@ -342,7 +385,7 @@ def _toy_input_types(**extra: Any) -> DecoderGraphInputs:
 def test_the_graph_feeds_each_field_and_keeps_weight_names() -> None:
     decoder = ToyDecoder(ToyConfig())
     names = [name for name, _ in decoder.parameters]
-    adapter = _DecoderGraph(decoder)
+    adapter = _DecoderGraph(decoder, derived_rows=LogitRows.LAST)
 
     assert [name for name, _ in adapter.parameters] == names == ["scale.weight"]
 
@@ -363,7 +406,9 @@ def test_the_graph_feeds_each_field_and_keeps_weight_names() -> None:
 def test_the_graph_binds_lora_inputs_rather_than_reading_them_as_kv() -> None:
     decoder = ToyDecoder(ToyConfig())
     manager = NonCallableMock(spec=LoRAManagerV3)
-    adapter = _DecoderGraph(decoder, lora_manager=manager)
+    adapter = _DecoderGraph(
+        decoder, lora_manager=manager, derived_rows=LogitRows.LAST
+    )
 
     # The LoRA weight adapter nests the checkpoint's keys under `model.`.
     assert [name for name, _ in adapter.parameters] == ["model.scale.weight"]
@@ -386,6 +431,115 @@ def test_the_graph_binds_lora_inputs_rather_than_reading_them_as_kv() -> None:
     # Compiling traces a copy of the module, so the bound decoder is the copy.
     assert type(bound_model) is ToyDecoder
     assert len(lora_inputs) == 2
+
+
+class Factor(Module[[], Tensor]):
+    """Stands in for a RoPE module, whose table the first branch caches."""
+
+    @cached_property
+    def value(self) -> Tensor:
+        return F.constant(2.0, DType.float32, device=CPU())
+
+    def forward(self) -> Tensor:
+        return self.value
+
+
+class RowsDecoder(Module[[DecoderInputs], DecoderOutputs]):
+    """Returns an output per token, per row offset, and per KV row."""
+
+    def __init__(self, config: ToyConfig) -> None:
+        super().__init__()
+        self.scale = Scale()
+        # Held in a dict, as some decoders hold their RoPE modules.
+        self.factors = {"a": Factor()}
+
+    def forward(self, inputs: DecoderInputs) -> DecoderOutputs:
+        return DecoderOutputs(
+            next_token_logits=self.scale(inputs.tokens) * self.factors["a"](),
+            logits=inputs.kv["a"],
+            logit_offsets=inputs.input_row_offsets,
+        )
+
+
+def test_decode_buckets_run_static_steps_beside_the_symbolic_graph() -> None:
+    cpu = DeviceRef.CPU()
+    types = DecoderGraphInputs(
+        tokens=TensorType(DType.float32, ["total_seq_len", 2], device=cpu),
+        input_row_offsets=TensorType(
+            DType.uint32, ["input_row_offsets_len"], device=cpu
+        ),
+        return_n_logits=X,
+        kv={"a": TensorType(DType.float32, ["batch_size"], device=cpu)},
+    )
+    wrapped = DecodeBuckets(
+        _DecoderGraph(RowsDecoder(ToyConfig()), derived_rows=LogitRows.LAST),
+        [1, 4],
+    )
+
+    assert [name for name, _ in wrapped.parameters] == ["scale.weight"]
+    staged = str(wrapped.trace(types))
+    # One `mo.if` per bucket, and the innermost runs the symbolic graph.
+    assert staged.count("mo.if") == 2
+    for rows in (1, 4):
+        assert f"!mo.tensor<[{rows}, 2], f32>" in staged
+        assert f"!mo.tensor<[{rows + 1}], ui32>" in staged
+        assert f"!mo.tensor<[{rows}], f32>" in staged
+
+
+def test_decode_buckets_wrap_the_decoder_only_without_prefill_buckets() -> None:
+    spec = GraphSpec(_DecoderGraph(RowsDecoder(ToyConfig())), "decoder", ())
+
+    def bucketed(
+        prefill: list[int],
+        data_parallel_degree: int,
+        decode: list[int],
+        stage: PipelineStage | None = None,
+        eager: bool = False,
+    ) -> GraphSpec:
+        owner: Any = SimpleNamespace(
+            _runs_eagerly=eager,
+            max_batch_size=6,
+            pipeline_config=SimpleNamespace(
+                model=SimpleNamespace(
+                    pipeline_stage=stage,
+                    data_parallel_degree=data_parallel_degree,
+                ),
+                runtime=SimpleNamespace(
+                    enable_shape_bucketing=True,
+                    prefill_seq_len_buckets=prefill,
+                    decode_batch_buckets=decode,
+                ),
+            ),
+        )
+        return ModuleV3PipelineModelWithKVCache._bucket_decode(owner, spec)
+
+    def buckets(module: object) -> tuple[int, ...]:
+        assert isinstance(module, DecodeBuckets)
+        return module.buckets
+
+    assert buckets(bucketed([], 1, [1, 4]).module) == (1, 4)
+    assert buckets(bucketed([], 1, []).module) == (1, 2, 3, 4)
+    assert bucketed([512], 1, [1, 4]) is spec
+    assert bucketed([], 1, [1, 4], eager=True) is spec
+    refusal = "enable_shape_bucketing with no prefill_seq_len_buckets needs"
+    with pytest.raises(ValueError, match=refusal):
+        bucketed([], 2, [1, 4])
+    with pytest.raises(ValueError, match=refusal):
+        bucketed([], 1, [1, 4], PipelineStage(0, 2, range(1)))
+
+
+@pytest.mark.parametrize(
+    ("max_batch_size", "expected"),
+    [
+        (1, [1]),
+        (3, [1, 2, 3]),
+        (32, [1, 2, 3, 4]),
+    ],
+)
+def test_default_decode_buckets_are_each_size_up_to_4(
+    max_batch_size: int, expected: list[int]
+) -> None:
+    assert default_decode_buckets(max_batch_size) == expected
 
 
 class EchoDecoder(PlainDecoder):
@@ -413,8 +567,9 @@ def test_the_graph_names_its_inputs_and_outputs_in_buffer_order() -> None:
         vision=VisionInputs(embeddings=X, scatter_indices=X),
         state=(X,),
     )
+    tap = TapSpec((-1,))
     run = _DecoderGraph(
-        EchoDecoder(ToyConfig()), return_hidden_states=ReturnHiddenStates.LAST
+        EchoDecoder(ToyConfig()), taps=(tap,), derived_rows=LogitRows.LAST
     ).compile(types)
 
     # An exported graph records both trees, which name every buffer.
@@ -454,7 +609,7 @@ def test_the_graph_names_its_inputs_and_outputs_in_buffer_order() -> None:
                     {
                         "kind": "node",
                         "type": "hidden_states",
-                        "keys": ["last"],
+                        "keys": [tap.name],
                         "children": [{"kind": "tuple", "children": [leaf]}],
                     },
                 ],
@@ -503,6 +658,254 @@ def test_the_graph_names_its_inputs_and_outputs_in_buffer_order() -> None:
     ] == [0, 1, 3, 2, 6]
 
 
+class TwoTapTailDecoder(Module[[DecoderInputs], DecoderOutputs | TailOutputs]):
+    """Returns a unified tail over the batch's rows, one state per tap."""
+
+    def __init__(self, config: ToyConfig) -> None:
+        super().__init__()
+
+    def forward(self, inputs: DecoderInputs) -> TailOutputs:
+        assert inputs.logit_rows is not None
+        (kv,) = inputs.kv
+        return TailOutputs(logits=kv, hidden_states=(kv, kv))
+
+
+def test_a_two_tap_modulev3_build_skips_the_legacy_modes() -> None:
+    """The legacy one-tap mode keys only a graph-API decoder's group, so a
+    unified tail may declare two taps."""
+    taps = (
+        TapSpec((-1,), rows=LogitRows.ALL),
+        TapSpec((0,), rows=LogitRows.ALL),
+    )
+    model = _staged_model(TwoTapTailDecoder, None)
+    model.taps = taps
+    spec = model.graph_specs(StagedConfig())[GraphRole.DECODER]
+    outputs = _returned_types(spec)
+    assert isinstance(outputs, GroupedDecoderOutputs)
+    hidden = outputs["hidden_states"]
+    assert isinstance(hidden, HiddenStates)
+    assert list(hidden) == [tap.name for tap in taps]
+
+
+def test_a_tail_outputs_decoder_is_grouped_and_mapped_by_name() -> None:
+    tap = TapSpec((0,), rows=LogitRows.LAST)
+    logits = Tensor.from_dlpack(np.ones((2, 4), np.float32))
+    hidden = Tensor.from_dlpack(np.zeros((2, 8), np.float32))
+    grouped = _grouped_outputs(TailOutputs(logits, (hidden,)), (tap,))
+
+    # The tail's single logits tensor and its taps are named by group, so
+    # serve maps them back by name.
+    assert isinstance(grouped, GroupedDecoderOutputs)
+    assert list(grouped) == ["logits", "hidden_states"]
+    assert list(grouped["hidden_states"]) == [tap.name]
+
+    # The role's outputs come back by name: the tail's one logits tensor
+    # keeps the logits slot, and ``_to_model_outputs`` sets the other.
+    role = _role_outputs(grouped)
+    assert role.logits is logits
+    assert role.next_token_logits is None
+    hidden_states = role.hidden_states
+    assert isinstance(hidden_states, tuple)
+    assert len(hidden_states) == 1
+    assert hidden_states[0] is hidden
+
+
+@pytest.mark.parametrize("kind", [LogitRows.LAST, LogitRows.ALL])
+def test_a_tail_role_output_maps_to_model_outputs(kind: LogitRows) -> None:
+    """Under last rows the sampler reads the tail's logits in place, so a
+    decode step pays no copy; other rows leave the consumers to slice."""
+    logits = Tensor.from_dlpack(np.ones((2, 4), np.float32))
+    grouped = _grouped_outputs(TailOutputs(logits))
+    model = object.__new__(ModuleV3PipelineModelWithKVCache)
+    model.logit_row_kind = kind
+    outputs = model._to_model_outputs(_role_outputs(grouped))
+    assert outputs.logits is logits.driver_tensor
+    if kind is LogitRows.LAST:
+        assert outputs.next_token_logits is outputs.logits
+    else:
+        assert outputs.next_token_logits is None
+
+
+class _PlainDecoder(Module[..., object]):
+    pass
+
+
+class _BroadcastingDecoder(Module[..., object], BroadcastsVerifyRange):
+    pass
+
+
+def test_a_decoder_names_whether_its_verify_range_is_broadcast(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The four decoders whose gather built one range and broadcast it on
+    main say so; every other decoder builds its range on each device."""
+    model = object.__new__(ModuleV3DecoderPipelineModel)
+    model.logit_row_kind = LogitRows.VERIFY
+    model.device_refs = [DeviceRef.CPU()] * 2
+    model.pipeline_config = NonCallableMock(
+        model=NonCallableMock(data_parallel_degree=1)
+    )
+    monkeypatch.setattr(
+        model, "decoder_cls", _BroadcastingDecoder, raising=False
+    )
+    assert model._derived_rows(None) is LogitRows.VERIFY
+    assert broadcasts_verify_range(_BroadcastingDecoder)
+    assert not broadcasts_verify_range(_PlainDecoder)
+
+
+@pytest.mark.parametrize(
+    ("kind", "dp", "devices", "layout", "expected"),
+    [
+        (LogitRows.LAST, 1, 1, None, LogitRows.LAST),
+        (LogitRows.LAST, 2, 2, None, LogitRows.LAST),
+        (LogitRows.ALL, 1, 2, None, LogitRows.ALL),
+        (LogitRows.ALL, 2, 2, None, LogitRows.ALL),
+        (LogitRows.VERIFY, 1, 1, None, None),
+        (LogitRows.VERIFY, 1, 2, None, LogitRows.VERIFY),
+        (
+            LogitRows.VERIFY,
+            1,
+            2,
+            ("tokens", "return_n_logits"),
+            LogitRows.VERIFY,
+        ),
+        # A layout with no count has nothing to build the rows from.
+        (LogitRows.VERIFY, 1, 2, ("tokens", "logit_rows"), None),
+    ],
+)
+def test_one_decision_names_the_rows_the_graph_builds(
+    kind: LogitRows,
+    dp: int,
+    devices: int,
+    layout: tuple[str, ...] | None,
+    expected: LogitRows | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = object.__new__(ModuleV3DecoderPipelineModel)
+    monkeypatch.setattr(model, "decoder_cls", _PlainDecoder, raising=False)
+    model.logit_row_kind = kind
+    model.device_refs = [DeviceRef.CPU()] * devices
+    model.pipeline_config = NonCallableMock(
+        model=NonCallableMock(data_parallel_degree=dp)
+    )
+    assert model._derived_rows(layout) is expected
+
+
+@pytest.mark.parametrize(
+    ("derived", "has_count"),
+    [
+        (LogitRows.LAST, False),
+        (LogitRows.ALL, False),
+        (LogitRows.VERIFY, True),
+    ],
+)
+def test_the_derived_rows_fix_the_graphs_inputs(
+    derived: LogitRows, has_count: bool
+) -> None:
+    """A derived source uploads no rows. Only a verify keeps its width, so an
+    ``ALL`` step derives its rows in every layout."""
+    types = decoder_input_types(
+        NonCallableMock(get_symbolic_inputs=lambda: (X,)),
+        DeviceRef.CPU(),
+        logit_rows=True,
+        derived_rows=derived,
+    )
+    assert "logit_rows" not in types
+    assert ("return_n_logits" in types) is has_count
+
+
+def test_a_positional_data_parallel_verify_decoder_is_refused() -> None:
+    """An ordinary decoder, registered or positional, has no replica verify
+    frames, so its constructor refuses before it loads anything."""
+    config = NonCallableMock()
+    config.model.data_parallel_degree = 2
+    with patch.object(PipelineModelWithKVCache, "__init__", return_value=None):
+        with pytest.raises(NotImplementedError, match="no verify rows"):
+            ModuleV3PipelineModelWithKVCache.__init__(
+                object.__new__(ModuleV3PipelineModelWithKVCache),
+                config,
+                NonCallableMock(),
+                [],
+                NonCallableMock(),
+                NonCallableMock(),
+                memory_plan=NonCallableMock(),
+                logit_row_kind=LogitRows.VERIFY,
+            )
+
+
+def test_a_role_output_without_logits_is_refused() -> None:
+    # Neither slot holds a tensor, so no consumer can read one.
+    model = object.__new__(ModuleV3PipelineModelWithKVCache)
+    with pytest.raises(AssertionError, match="a decoder returns no logits"):
+        model._to_model_outputs(ModuleV3Outputs())
+
+
+def test_legacy_modes_maps_the_neutral_request() -> None:
+    # Every legacy mode the tree requests today maps from a neutral
+    # request, and the two a legacy model cannot express raise.
+    last = TapSpec((-1,), rows=LogitRows.LAST)
+    assert legacy_modes(LogitRows.LAST, ()) == (
+        ReturnLogits.LAST_TOKEN,
+        ReturnHiddenStates.NONE,
+    )
+    assert legacy_modes(LogitRows.VERIFY, ()) == (
+        ReturnLogits.VARIABLE,
+        ReturnHiddenStates.NONE,
+    )
+    assert legacy_modes(LogitRows.ALL, ()) == (
+        ReturnLogits.ALL,
+        ReturnHiddenStates.NONE,
+    )
+    assert legacy_modes(LogitRows.LAST, (last,)) == (
+        ReturnLogits.LAST_TOKEN,
+        ReturnHiddenStates.LAST,
+    )
+    assert legacy_modes(LogitRows.LAST, (replace(last, per_device=True),)) == (
+        ReturnLogits.LAST_TOKEN,
+        ReturnHiddenStates.LAST_PER_DEVICE,
+    )
+    assert legacy_modes(
+        LogitRows.LAST,
+        (TapSpec((-1,), rows=LogitRows.ALL, per_device=True),),
+    ) == (ReturnLogits.LAST_TOKEN, ReturnHiddenStates.ALL)
+    assert legacy_modes(
+        LogitRows.LAST,
+        (TapSpec((-1,), final_norm=True, rows=LogitRows.ALL, per_device=True),),
+    ) == (ReturnLogits.LAST_TOKEN, ReturnHiddenStates.ALL_NORMALIZED)
+    assert legacy_modes(
+        LogitRows.LAST,
+        (TapSpec((1, 2), rows=LogitRows.ALL, per_device=True),),
+    ) == (ReturnLogits.LAST_TOKEN, ReturnHiddenStates.SELECTED_LAYERS)
+
+    with pytest.raises(ValueError, match="verify rows"):
+        legacy_modes(LogitRows.LAST, (replace(last, rows=LogitRows.VERIFY),))
+    with pytest.raises(ValueError, match="selected layers take every row"):
+        legacy_modes(LogitRows.LAST, (TapSpec((1, 2), rows=LogitRows.LAST),))
+    with pytest.raises(ValueError, match="one hidden state"):
+        legacy_modes(LogitRows.LAST, (last, last))
+    with pytest.raises(ValueError, match="not normalized"):
+        legacy_modes(LogitRows.LAST, (replace(last, final_norm=True),))
+    with pytest.raises(ValueError, match="not normalized"):
+        legacy_modes(
+            LogitRows.LAST,
+            (
+                TapSpec(
+                    (1,),
+                    final_norm=True,
+                    rows=LogitRows.ALL,
+                    per_device=True,
+                ),
+            ),
+        )
+    for tap in (
+        TapSpec((-1,), rows=LogitRows.ALL),
+        TapSpec((-1,), final_norm=True, rows=LogitRows.ALL),
+        TapSpec((1, 2), rows=LogitRows.ALL),
+    ):
+        with pytest.raises(ValueError, match="come from every device"):
+            legacy_modes(LogitRows.LAST, (tap,))
+
+
 def test_decoder_inputs_take_the_canonical_order() -> None:
     assert [field.name for field in fields(DecoderInputs)] == [
         "tokens",
@@ -511,6 +914,7 @@ def test_decoder_inputs_take_the_canonical_order() -> None:
         "token_positions",
         "host_input_row_offsets",
         "return_n_logits",
+        "logit_rows",
         "data_parallel_splits",
         "signals",
         "kv",
@@ -710,7 +1114,8 @@ def _batch_processor(
         BatchProcessorRuntime(
             pipeline_config=pipeline_config,
             devices=[CPU()],
-            return_logits=ReturnLogits.LAST_TOKEN,
+            logit_row_kind=LogitRows.LAST,
+            taps=(),
             max_batch_size=4,
             max_seq_len=16,
             max_batch_input_tokens=16,
@@ -766,11 +1171,14 @@ def test_the_batch_processor_omits_data_parallel_inputs_on_one_replica() -> (
     )
 
 
-def test_the_batch_processor_fills_the_optional_inputs_its_graph_takes() -> (
+def test_the_host_batch_format_fills_the_optional_inputs_its_graph_takes() -> (
     None
 ):
+    """Tests the host batch format for a decoder that refuses data-parallel
+    verify rows."""
     kv = NonCallableMock(spec=KVCacheInputsPerDevice)
     processor = _batch_processor(2, page_size=4)
+    processor.runtime.logit_row_kind = LogitRows.VERIFY
     processor.bind_input_tree(
         decoder_input_types(
             NonCallableMock(get_symbolic_inputs=lambda: (X,)),
@@ -778,6 +1186,7 @@ def test_the_batch_processor_fills_the_optional_inputs_its_graph_takes() -> (
             data_parallel_degree=2,
             batch_context_lengths=BatchContext(length=(X, X)),
             ep=NonCallableMock(),
+            logit_rows=True,
         )
     )
     ep_buffer = Buffer.zeros((1,), dtype=DType.int32)
@@ -787,7 +1196,11 @@ def test_the_batch_processor_fills_the_optional_inputs_its_graph_takes() -> (
     inputs = processor.prepare_initial_token_inputs(
         [[_context(1, 2, position=5), _context(3, position=1)], []],
         kv_cache_inputs=(kv,),
+        return_n_logits=2,
     )
+    # The host builds one frame for the batch; the empty frame adds no rows.
+    assert inputs.logit_rows is not None
+    np.testing.assert_array_equal(inputs.logit_rows.to_numpy(), [0, 1, 2, 2])
     assert inputs.batch_context_lengths is not None
     assert [b.to_numpy()[0] for b in inputs.batch_context_lengths] == [12, 0]
     assert inputs.ep_inputs == (ep_buffer,)
@@ -831,6 +1244,88 @@ def test_the_batch_processor_runs_an_empty_batch() -> None:
     )
     assert inputs.tokens.to_numpy().shape == (0,)
     np.testing.assert_array_equal(inputs.input_row_offsets.to_numpy(), [0])
+
+
+@dataclass
+class _RowsInputs(ModelInputs):
+    tokens: Buffer
+    input_row_offsets: Buffer
+    logit_rows: Buffer | None
+
+
+class _RowsProcessor(
+    ModuleV3SingleReplicaBatchProcessor[TextContext, _RowsInputs]
+):
+    def _make_inputs(
+        self,
+        *,
+        tokens: Buffer,
+        input_row_offsets: Buffer,
+        return_n_logits: Buffer,
+        kv_cache_inputs: KVCacheInputs[Buffer, Buffer],
+    ) -> _RowsInputs:
+        return _RowsInputs(
+            tokens=tokens,
+            input_row_offsets=input_row_offsets,
+            logit_rows=None,
+            kv_cache_inputs=kv_cache_inputs,
+        )
+
+
+@pytest.mark.parametrize(
+    ("kind", "rows"),
+    [
+        (LogitRows.LAST, None),
+        (LogitRows.VERIFY, [1, 2, 3, 3]),
+        (LogitRows.ALL, None),
+    ],
+)
+def test_a_single_replica_processor_backfills_the_rows_its_inputs_leave_unset(
+    kind: LogitRows, rows: list[int] | None
+) -> None:
+    runtime = _batch_processor(1).runtime
+    runtime.logit_row_kind = kind
+    inputs = _RowsProcessor(ToyConfig(), runtime).prepare_initial_token_inputs(
+        [[_context(1, 2, 3), _context(4)]],
+        kv_cache_inputs=NonCallableMock(spec=KVCacheInputsPerDevice),
+        return_n_logits=2,
+    )
+    if rows is None:
+        assert inputs.logit_rows is None
+    else:
+        assert inputs.logit_rows is not None
+        np.testing.assert_array_equal(inputs.logit_rows.to_numpy(), rows)
+
+
+def test_a_rows_decoder_stages_without_the_logit_count() -> None:
+    """A rows decoder builds its ``DecoderInputs`` with no
+    count: the graph's input tree drops ``return_n_logits`` and the role
+    tree the ``_DecoderGraph`` forward builds still constructs."""
+    types = decoder_input_types(
+        NonCallableMock(get_symbolic_inputs=lambda: (X,)),
+        DeviceRef.CPU(),
+        logit_rows=True,
+    )
+    assert "return_n_logits" not in types
+    assert isinstance(types["logit_rows"], TensorType)
+    # The _DecoderGraph forward's own path: the graph's named inputs
+    # become the role's fields, with the count left at its default.
+    fields = DecoderInputs(**_decoder_fields(types))
+    assert fields.return_n_logits is None
+    assert fields.logit_rows is not None
+
+
+def test_a_derived_last_rows_graph_takes_neither_rows_nor_count() -> None:
+    """The graph builds LAST rows from the row offsets, so a decode step
+    uploads nothing for them."""
+    types = decoder_input_types(
+        NonCallableMock(get_symbolic_inputs=lambda: (X,)),
+        DeviceRef.CPU(),
+        logit_rows=True,
+        derived_rows=LogitRows.LAST,
+    )
+    assert "return_n_logits" not in types
+    assert "logit_rows" not in types
 
 
 @dataclass(frozen=True)
@@ -1480,9 +1975,11 @@ def _denoised_model(
     cls = module_pipeline_model(DenoisedConfig, roles, None)
     model: Any = cls.__new__(cls)
     model.pipeline_config = SimpleNamespace(
-        model=SimpleNamespace(pipeline_stage=None, data_parallel_degree=1)
+        model=SimpleNamespace(pipeline_stage=None, data_parallel_degree=1),
+        runtime=PipelineRuntimeConfig(),
     )
-    model.return_hidden_states = ReturnHiddenStates.NONE
+    model.logit_row_kind = LogitRows.LAST
+    model.taps = ()
     model._lora_manager = None
     model._batch_processor = None
     model.max_batch_size = 1
@@ -1572,13 +2069,13 @@ def test_finalize_config_finalizes_an_in_place_config_on_a_copy() -> None:
 
         @classmethod
         def calculate_max_seq_len(
-            cls, huggingface_config: AutoConfig, model_config: Any
+            cls, huggingface_config: PreTrainedConfig, model_config: Any
         ) -> int:
             return 16
 
         def finalize(
             self,
-            huggingface_config: AutoConfig,
+            huggingface_config: PreTrainedConfig,
             state_dict: Mapping[str, Any],
             outputs: ModelOutputConfig,
         ) -> None:
@@ -1596,7 +2093,7 @@ def test_finalize_config_rejects_another_config_type() -> None:
     class Wrong(ToyConfig):
         def finalize(
             self,
-            huggingface_config: AutoConfig,
+            huggingface_config: PreTrainedConfig,
             state_dict: Mapping[str, Any],
             outputs: ModelOutputConfig,
         ) -> Any:
@@ -1604,6 +2101,148 @@ def test_finalize_config_rejects_another_config_type() -> None:
 
     with pytest.raises(TypeError, match="not the config"):
         finalize_config(Wrong(), _HF_CONFIG, {}, ModelOutputConfig())
+
+
+@pytest.mark.parametrize(
+    "config_cls",
+    [
+        FlintConfig,
+        Lfm2VlConfig,
+        MuseGlimmerConfig,
+        MuseSparkConfig,
+        Qwen3VLConfig,
+    ],
+)
+def test_a_decoder_without_a_hidden_state_refuses_a_declared_tap(
+    config_cls: type[
+        FlintConfig
+        | Lfm2VlConfig
+        | MuseGlimmerConfig
+        | MuseSparkConfig
+        | Qwen3VLConfig
+    ],
+) -> None:
+    """The decoder's one logits output serves no tap, so the load stops
+    before an export records a leaf nothing fills.
+    """
+    tap = TapSpec((0,), rows=LogitRows.ALL)
+    assert config_cls.tap_layers is TapLayers.NONE
+    assert _declared_target_taps(config_cls, tap) == ()
+    with pytest.raises(ValueError, match="serves no hidden-state tap"):
+        check_taps(config_cls, (tap,))
+
+
+@pytest.mark.parametrize(
+    ("served", "refused", "match"),
+    [
+        (
+            TapLayers.NONE,
+            TapSpec((-1,), rows=LogitRows.ALL),
+            "serves no hidden",
+        ),
+        (TapLayers.FINAL, TapSpec((0, 3), rows=LogitRows.ALL), "over layers"),
+    ],
+)
+def test_finalize_config_refuses_a_tap_the_decoder_cannot_fill(
+    served: TapLayers, refused: TapSpec, match: str
+) -> None:
+    """The config's ``tap_layers`` is checked before its ``finalize`` runs,
+    and the pairing reads the same declaration."""
+
+    class Declared:
+        tap_layers: ClassVar[TapLayers] = served
+
+        def finalize(self, *args: object) -> None:
+            raise AssertionError("the check runs first")
+
+    config: Any = Declared()
+    with pytest.raises(ValueError, match=match):
+        finalize_config(
+            config,
+            _HF_CONFIG,
+            {},
+            ModelOutputConfig(taps=(refused,)),
+        )
+    final = TapSpec((-1,), rows=LogitRows.ALL)
+    expected = () if served is TapLayers.NONE else (final,)
+    assert _declared_target_taps(Declared, final) == expected
+    if served is TapLayers.FINAL:
+        check_taps(Declared, (final,))
+
+
+def test_check_taps_refuses_a_repeated_tap() -> None:
+    """Two equal taps would share one named output."""
+    tap = TapSpec((-1,), rows=LogitRows.ALL)
+    with pytest.raises(ValueError, match="repeated tap"):
+        check_taps(ToyConfig, (tap, tap))
+
+
+@pytest.mark.parametrize(
+    ("layers", "final_norm", "match"),
+    [
+        ((-2,), False, "below -1"),
+        ((0, -1), True, "not to several"),
+    ],
+)
+def test_a_tap_cannot_name_no_single_layer(
+    layers: tuple[int, ...], final_norm: bool, match: str
+) -> None:
+    """The declaration refuses at construction, outside any registration."""
+    with pytest.raises(ValueError, match=match):
+        TapSpec(layers, final_norm=final_norm)
+
+
+def test_a_tap_names_a_layer() -> None:
+    with pytest.raises(ValueError, match="at least one layer"):
+        TapSpec(())
+
+
+def test_a_tap_takes_the_rows_the_deployment_stages() -> None:
+    """Only a verify deployment builds each request's trailing rows, so any
+    other row kind would hand a verify-rows tap its last-row buffer.
+    """
+    verify = TapSpec((-1,), rows=LogitRows.VERIFY)
+    for kind in (LogitRows.LAST, LogitRows.ALL):
+        with pytest.raises(ValueError, match="serves no tap with verify"):
+            ModelOutputConfig(logit_row_kind=kind, taps=(verify,))
+    ModelOutputConfig(logit_row_kind=LogitRows.VERIFY, taps=(verify,))
+
+
+def test_a_pairing_declares_no_tap_its_target_does_not_serve() -> None:
+    """A draft's read tap reaches only a target built to return it.
+
+    Muse-Spark's DSpark draft reads the target's layers through its own
+    adapter, so the pairing declares no tap there. A tap-serving target
+    keeps the draft's tap.
+    """
+    tap = TapSpec((0,), rows=LogitRows.ALL)
+    assert _declared_target_taps(MuseSparkConfig, tap) == ()
+    assert _declared_target_taps(ToyConfig, tap) == (tap,)
+
+
+def test_a_pairing_declares_no_inner_tap_to_a_final_only_target() -> None:
+    """A final-only target would refuse the draft's inner-layer tap in
+    ``finalize_config``, so the pairing leaves the adapter to read it."""
+
+    class FinalOnly:
+        tap_layers: ClassVar[TapLayers] = TapLayers.FINAL
+
+    inner = TapSpec((0, 3), rows=LogitRows.ALL)
+    final = TapSpec((-1,), rows=LogitRows.ALL)
+    assert _declared_target_taps(FinalOnly, inner) == ()
+    assert _declared_target_taps(FinalOnly, final) == (final,)
+
+
+def test_a_legacy_pairing_declares_the_tap_its_target_serves() -> None:
+    """A legacy target builds through its ``PipelineModel`` class, which has
+    no builder, so the pairing reads the tap off the class's config."""
+    tap = TapSpec((0,), rows=LogitRows.ALL)
+
+    class LegacyToyModel(PipelineModel[TextContext]):
+        model_config_cls: ClassVar[type[ToyConfig]] = ToyConfig
+
+    arch = _arch(pipeline_model=LegacyToyModel)
+    assert _declared_target_taps(_config_cls(arch), tap) == (tap,)
 
 
 _EP = NonCallableMock(spec=EPConfig)
@@ -1620,7 +2259,7 @@ class TargetConfig(ToyConfig, ExpertParallelDeploymentConfig):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> TargetConfig:
@@ -1665,8 +2304,8 @@ def _target_context(started: list[EPConfig], *, ep_size: int) -> Any:
         max_batch_total_tokens=32,
         memory_plan=SimpleNamespace(planned_max_batch_size=5),
         huggingface_config=_HF_CONFIG,
-        return_logits=ReturnLogits.VARIABLE,
-        return_hidden_states=ReturnHiddenStates.ALL_NORMALIZED,
+        logit_row_kind=LogitRows.VERIFY,
+        taps=(TapSpec((-1,), final_norm=True, rows=LogitRows.ALL),),
         target_layer_ids=(3, 7),
         start_ep=start,
     )
@@ -1693,8 +2332,8 @@ def test_a_composed_decoder_completes_its_config_as_serving_does(
     assert isinstance(config, TargetConfig) and config.finalized
     assert config.kv_params is context.kv_params
     assert config.outputs == ModelOutputConfig(
-        return_logits=ReturnLogits.VARIABLE,
-        return_hidden_states=ReturnHiddenStates.ALL_NORMALIZED,
+        logit_row_kind=LogitRows.VERIFY,
+        taps=(TapSpec((-1,), final_norm=True, rows=LogitRows.ALL),),
         target_layer_ids=(3, 7),
     )
     # Expert parallelism starts through the caller, which shares it.
@@ -1721,6 +2360,7 @@ def test_a_modulev3_model_initializes_expert_parallelism_with_max_nn_ep(
             data_parallel_degree=1, huggingface_config=_HF_CONFIG
         ),
         runtime=SimpleNamespace(
+            enable_shape_bucketing=False,
             max_batch_input_tokens=8,
             ep_size=2,
             ep_use_allreduce=False,
@@ -1729,8 +2369,8 @@ def test_a_modulev3_model_initializes_expert_parallelism_with_max_nn_ep(
         ),
     )
     model.arch_config = TargetConfig()
-    model.return_logits = ReturnLogits.LAST_TOKEN
-    model.return_hidden_states = ReturnHiddenStates.NONE
+    model.logit_row_kind = LogitRows.LAST
+    model.taps = ()
     model.memory_plan = SimpleNamespace(planned_max_batch_total_tokens=32)
     model.devices = [CPU(), CPU()]
     model.max_batch_size = 4
@@ -1916,14 +2556,16 @@ def _staged_model(
         modules,
         ToyVisionBatchProcessor if vision is not None else None,
     )
-    model = cls.__new__(cls)
+    model: Any = cls.__new__(cls)
     pipeline_config: Any = SimpleNamespace(
         model=SimpleNamespace(pipeline_stage=stage, data_parallel_degree=1),
+        runtime=PipelineRuntimeConfig(),
         draft_model=None,
         speculative=None,
     )
     model.pipeline_config = pipeline_config
-    model.return_hidden_states = ReturnHiddenStates.NONE
+    model.logit_row_kind = LogitRows.LAST
+    model.taps = ()
     model._lora_manager = None
     model._batch_processor = None
     model.max_batch_size = 1
@@ -2003,7 +2645,6 @@ def test_a_later_stage_starts_from_the_boundary_with_its_own_weights() -> None:
     (logits,) = run.execute_raw(
         Buffer.from_numpy(np.zeros(1, np.int64)),
         Buffer.from_numpy(np.array([0, 1], np.uint32)),
-        Buffer.from_numpy(np.ones(1, np.int64)),
         Buffer.from_numpy(np.full(2, 4, np.float32)),
         Buffer.from_numpy(np.full(2, 5, np.float32)),
     )
@@ -2136,7 +2777,6 @@ def test_the_next_stage_takes_the_tree_the_last_one_returned() -> None:
     (logits,) = run.execute_raw(
         Buffer.from_numpy(np.zeros(1, np.int64)),
         Buffer.from_numpy(np.array([0, 1], np.uint32)),
-        Buffer.from_numpy(np.ones(1, np.int64)),
         Buffer.from_numpy(np.full(2, 4, np.float32)),
         Buffer.from_numpy(np.full(2, 5, np.float32)),
         Buffer.from_numpy(np.full(2, 7, np.float32)),
@@ -2163,7 +2803,6 @@ class SignalLayoutDecoder(PlainDecoder):
     input_layout: ClassVar[tuple[str, ...]] = (
         "tokens",
         "input_row_offsets",
-        "return_n_logits",
         "signals",
         "kv",
     )
@@ -2173,11 +2812,34 @@ def test_a_decoder_places_its_signal_buffers_by_its_input_layout() -> None:
     spec = _staged_model(SignalLayoutDecoder, None).graph_specs(StagedConfig())[
         GraphRole.DECODER
     ]
-    assert spec.signal_buffer_index == 3
+    assert spec.signal_buffer_index == 2
     plain = _staged_model(PlainDecoder, None).graph_specs(StagedConfig())[
         GraphRole.DECODER
     ]
     assert plain.signal_buffer_index is None
+
+
+class DeviceGraphDecoder(PlainDecoder):
+    supports_device_graph_synthesis: ClassVar[bool] = True
+
+
+@pytest.mark.parametrize(
+    ("decoder", "synthesis", "expected"),
+    [
+        (DeviceGraphDecoder, True, True),
+        (DeviceGraphDecoder, False, False),
+        (PlainDecoder, True, False),
+    ],
+)
+def test_only_an_opted_in_decoder_compiles_as_a_device_graph(
+    decoder: type[Module[..., Any]], synthesis: bool, expected: bool
+) -> None:
+    model = _staged_model(decoder, None)
+    model.pipeline_config.runtime = PipelineRuntimeConfig(
+        experimental_device_graph_synthesis=synthesis
+    )
+    spec = model.graph_specs(StagedConfig())[GraphRole.DECODER]
+    assert spec.is_device_graph is expected
 
 
 @dataclass(frozen=True)
@@ -2213,6 +2875,20 @@ def test_a_decoder_without_stages_refuses_one() -> None:
     stage = PipelineStage(0, 2, range(1))
     with pytest.raises(ValueError, match="doesn't build pipeline stages"):
         _staged_model(PlainDecoder, stage).graph_specs(StagedConfig())
+
+
+def test_shape_bucketing_wraps_the_decoder_before_a_stage_traces() -> None:
+    bucketing = PipelineRuntimeConfig(enable_shape_bucketing=True)
+    model = _staged_model(PlainDecoder, None)
+    model.pipeline_config.runtime = bucketing
+    spec = model.graph_specs(StagedConfig())[GraphRole.DECODER]
+    assert isinstance(spec.module, DecodeBuckets)
+
+    stage = PipelineStage(0, 2, range(1), trace_only=True)
+    staged = _staged_model(StagedDecoder, stage)
+    staged.pipeline_config.runtime = bucketing
+    with pytest.raises(ValueError, match="enable_shape_bucketing"):
+        staged.graph_specs(StagedConfig(layers=stage.layers))
 
 
 _SCRATCH = BufferType(DType.float32, [2, 3], device=DeviceRef.CPU())
@@ -2338,7 +3014,9 @@ def test_the_graph_hands_the_decoder_its_workspace() -> None:
     workspace = BufferType(DType.float32, [1, 2], device=DeviceRef.CPU())
     types = _toy_input_types(scratch=DecoderGraphScratch(buffers=(workspace,)))
     types["kv"] = (X,)
-    run = _DecoderGraph(ScratchReader(ToyConfig())).compile(types)
+    run = _DecoderGraph(
+        ScratchReader(ToyConfig()), derived_rows=LogitRows.LAST
+    ).compile(types)
     (logits,) = run.execute_raw(
         *(Buffer.from_numpy(np.full(2, 1, np.float32)) for _ in range(4)),
         Buffer.from_numpy(np.full((1, 2), 2, np.float32)),
@@ -2364,6 +3042,7 @@ def _deployed_model(config: RuntimeRecordingConfig) -> Any:
             data_parallel_degree=1, huggingface_config=_HF_CONFIG
         ),
         runtime=SimpleNamespace(
+            enable_shape_bucketing=False,
             max_batch_input_tokens=8,
             ep_size=1,
             ep_use_allreduce=False,
@@ -2373,8 +3052,8 @@ def _deployed_model(config: RuntimeRecordingConfig) -> Any:
     )
     model.pipeline_config = pipeline_config
     model.arch_config = config
-    model.return_logits = ReturnLogits.LAST_TOKEN
-    model.return_hidden_states = ReturnHiddenStates.NONE
+    model.logit_row_kind = LogitRows.LAST
+    model.taps = ()
     model.devices = [CPU()]
     model.max_batch_size = 7
     model.memory_plan = SimpleNamespace(planned_max_batch_total_tokens=64)
@@ -2515,3 +3194,53 @@ def test_checkpoint_preparation_precedes_role_prefixes() -> None:
     assert role_weights(prepared, config, GraphRole.DECODER) == {
         "weight": value
     }
+
+
+def test_d1_extra_outputs_export() -> None:
+    """d1 exports its two scoring reads after the shared tail fields."""
+    values = np.arange(6, dtype=np.float32).reshape(2, 3)
+    logits = Tensor.from_dlpack(values)
+    outputs = D1Outputs(
+        logits,
+        (),
+        (),
+        slot_logits=logits,
+        pointer_logits=logits,
+    )
+
+    # The graph's outputs name the five fields, in this order.
+    _, treedef = tree.flatten(outputs)
+    assert treedef.child_keys == (
+        "logits",
+        "hidden_states",
+        "state",
+        "slot_logits",
+        "pointer_logits",
+    )
+
+
+def test_d1_model_execute_maps_the_tail() -> None:
+    """``D1Model.execute`` maps the tail's logits and taps, not the reads."""
+    values = np.arange(6, dtype=np.float32).reshape(2, 3)
+    tap_values = np.ones((2, 4), dtype=np.float32)
+    logits = Tensor.from_dlpack(values)
+    tap = Tensor.from_dlpack(tap_values)
+    outputs = D1Outputs(
+        logits,
+        (tap,),
+        (),
+        slot_logits=logits,
+        pointer_logits=logits,
+    )
+
+    model = object.__new__(D1Model)
+    model.language_model = Mock(return_value=outputs)
+    model.logit_row_kind = LogitRows.LAST
+    mapped = D1Model.execute(model, NonCallableMock(buffers=(None,)))
+
+    np.testing.assert_array_equal(mapped.logits.to_numpy(), values)
+    assert mapped.next_token_logits is mapped.logits
+    assert len(mapped.hidden_states) == 1
+    np.testing.assert_array_equal(
+        mapped.hidden_states[0].to_numpy(), tap_values
+    )

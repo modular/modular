@@ -560,6 +560,14 @@ ErrorOr<Value> MOGraphLoweringState::lowerExpressionImpl(
                                                     operands.front(), operand));
     return buildVariadicOp<KGEN::POP::SIMDAndOp>(builder, loc, equalities,
                                                  boolType);
+  } else if (auto chain = dyn_cast<KGEN::PropositionChainAttr>(attr)) {
+    // Graph selects evaluate both arms, so chains derived from them
+    // need no short-circuiting.
+    if (chain.getKind() == KGEN::PropositionChainKind::And)
+      return buildVariadicOp<KGEN::POP::SIMDAndOp>(builder, loc, operands,
+                                                   chain.getType());
+    return buildVariadicOp<KGEN::POP::SIMDOrOp>(builder, loc, operands,
+                                                chain.getType());
   } else if (auto opAttr = dyn_cast<KGEN::MLIROpAttr>(attr)) {
     StringAttr opName = opAttr.getName();
     if (opName != MO::AssertOp::getOperationName()) {

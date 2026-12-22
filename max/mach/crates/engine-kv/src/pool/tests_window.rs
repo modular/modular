@@ -390,11 +390,17 @@ fn turn(s: &mut Sim, id: u64, tokens: &[u32], out: u32) -> u32 {
 /// turn, and kept `Default` turn after turn it would crowd the full-attention
 /// prefix out of the pool. A branch point's window, which every sibling
 /// resumes from, stays `Default`. A pool that does not fill keeps the
-/// prompt-end windows `Default`.
+/// prompt-end windows `Default`, unless it has recurrent state: there a
+/// window serves a hit only beside the rung at its end, which the next
+/// turn's prompt-end rung demotes.
 #[test]
 fn a_superseded_prompt_end_window_goes_demoted_where_windows_fill() {
-    for (ratio, fills) in [(12, true), (4, false)] {
-        let mut plan = plan_of(16, &[(LeafKind::Full, 8), (win(32), ratio)]);
+    for (ratio, recurrent, fills) in [(12, false, true), (4, false, false), (4, true, false)] {
+        let mut leaves = vec![(LeafKind::Full, 8), (win(32), ratio)];
+        if recurrent {
+            leaves.push((LeafKind::Recurrent, 8));
+        }
+        let mut plan = plan_of(16, &leaves);
         plan.max_seq_len = 1024;
         plan.huge_pages = 64;
         let mut s = Sim::with_engine(Engine::new(plan, EngineConfig::default()));
@@ -411,7 +417,7 @@ fn a_superseded_prompt_end_window_goes_demoted_where_windows_fill() {
         assert_eq!(turn(&mut s, 1, &turn1, 2), 0);
         assert_eq!(turn(&mut s, 2, &turn2, 2), 8);
         assert_eq!(turn(&mut s, 3, &turn3, 2), 10);
-        let superseded = if fills {
+        let superseded = if fills || recurrent {
             Bucket::Demoted
         } else {
             Bucket::Default
@@ -419,17 +425,17 @@ fn a_superseded_prompt_end_window_goes_demoted_where_windows_fill() {
         assert_eq!(
             window_buckets(&s, &turn3, 8),
             [superseded; 2],
-            "ratio {ratio}"
+            "ratio {ratio} recurrent {recurrent}"
         );
         assert_eq!(
             window_buckets(&s, &turn3, 10),
             [superseded; 2],
-            "ratio {ratio}"
+            "ratio {ratio} recurrent {recurrent}"
         );
         assert_eq!(
             window_buckets(&s, &turn3, 12),
             [Bucket::Default; 2],
-            "ratio {ratio}"
+            "ratio {ratio} recurrent {recurrent}"
         );
 
         // Conversations under one system prompt all resume at its end. Where
@@ -440,11 +446,19 @@ fn a_superseded_prompt_end_window_goes_demoted_where_windows_fill() {
         let conv = |k: u64| [system.clone(), prompt(10 + k, 3, 5)].concat();
         turn(&mut s, 11, &conv(1), 1);
         turn(&mut s, 12, &conv(2), 1);
-        assert_eq!(turn(&mut s, 13, &conv(3), 1), 6, "ratio {ratio}");
+        assert_eq!(
+            turn(&mut s, 13, &conv(3), 1),
+            6,
+            "ratio {ratio} recurrent {recurrent}"
+        );
         if fills {
             assert_eq!(window_buckets(&s, &system, 6), [Bucket::Default; 2]);
         }
-        assert_eq!(turn(&mut s, 14, &conv(4), 1), 6, "ratio {ratio}");
+        assert_eq!(
+            turn(&mut s, 14, &conv(4), 1),
+            6,
+            "ratio {ratio} recurrent {recurrent}"
+        );
         super::check_invariants(&s.eng).unwrap();
     }
 }

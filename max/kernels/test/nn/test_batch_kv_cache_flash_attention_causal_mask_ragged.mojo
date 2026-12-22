@@ -47,10 +47,10 @@ def execute_ragged_flash_attention[
         dtype,
         kv_params,
         page_size,
-        MutUntrackedOrigin,
-        ImmUntrackedOrigin,
-        ImmUntrackedOrigin,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
+        ImmUnsafeUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
     ].blocks_tt_layout
 
     var batch_size = len(valid_lengths_list)
@@ -208,7 +208,7 @@ def execute_ragged_flash_attention[
         idx += 1
 
     var kv_collection = PagedKVCacheCollection[
-        dtype, kv_params, page_size, scales_origin=MutUntrackedOrigin
+        dtype, kv_params, page_size, scales_origin=MutUnsafeUntrackedOrigin
     ](
         kv_block,
         cache_lengths.as_imm(),

@@ -750,6 +750,19 @@ struct LinearType(
         pass
 
 
+def test_materialized_linear():
+    var tok: LinearType
+    # expected-error @+2 {{abandoned without being explicitly destroyed}}
+    # expected-warning @+1 {{assignment to 'tok' was never used}}
+    __mlir_op.`lit.materialize_into`[value=LinearType()](
+        __get_mvalue_as_litref(tok)
+    )
+    __mlir_op.`lit.materialize_into`[value=LinearType()](
+        __get_mvalue_as_litref(tok)
+    )
+    tok^.consume()
+
+
 def do_something() raises:
     pass
 
@@ -982,7 +995,7 @@ def make_string_for_emplacement() raises -> String:
 
 
 def emplacement_requires_live_pointee_on_error(
-    p: Pointer[String, MutUntrackedOrigin],
+    p: Pointer[String, MutUnsafeUntrackedOrigin],
 ) raises:
     # expected-note @below {{'(reference value)' declared here}}
     __unsafe_assume_referent_lifetime[

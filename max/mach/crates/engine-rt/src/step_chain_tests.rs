@@ -30,6 +30,8 @@ struct FakeForward {
     stages: usize,
     /// The buffers its feed writes, when it can be fed.
     feed: Vec<TensorHandle>,
+    /// Its signal buffers, one per device.
+    signals: Vec<TensorHandle>,
 }
 
 impl FakeForward {
@@ -39,6 +41,7 @@ impl FakeForward {
             map: TensorMapHandle::test_sentinel(1),
             stages: 0,
             feed: Vec::new(),
+            signals: Vec::new(),
         }
     }
 
@@ -50,6 +53,17 @@ impl FakeForward {
                 .map(|&id| TensorHandle::test_sentinel(id))
                 .collect(),
             ..Self::new()
+        }
+    }
+
+    /// This forward, taking signal buffers that are sentinel tensors `ids`.
+    fn with_signals(self, ids: &[u32]) -> Self {
+        Self {
+            signals: ids
+                .iter()
+                .map(|&id| TensorHandle::test_sentinel(id))
+                .collect(),
+            ..self
         }
     }
 }
@@ -71,6 +85,10 @@ impl CaptureTarget for FakeForward {
 impl OverlapForward for FakeForward {
     fn feed_destinations(&self) -> Option<Vec<&TensorHandle>> {
         (!self.feed.is_empty()).then(|| self.feed.iter().collect())
+    }
+
+    fn feed_signals(&self) -> Vec<&TensorHandle> {
+        self.signals.iter().collect()
     }
 
     fn launch(
@@ -103,12 +121,23 @@ fn fused<'a>(
 /// An artifact's packed feed for `replicas` replicas, with the `_scores`
 /// scatter when `draft_scores`.
 fn packed(rt: &mut FakeBridge, replicas: usize, draft_scores: bool) -> FeedModel {
+    broadcasting(rt, replicas, draft_scores, 0)
+}
+
+/// [`packed`], broadcasting over the forward's `signals` signal buffers.
+fn broadcasting(
+    rt: &mut FakeBridge,
+    replicas: usize,
+    draft_scores: bool,
+    signals: usize,
+) -> FeedModel {
     FeedModel::load(
         rt,
         "feed.mef",
         FeedLayout::Packed {
             replicas,
             draft_scores,
+            signals,
         },
     )
 }
@@ -672,6 +701,107 @@ fn a_data_parallel_verify_step_is_fed_its_replica_bounds_after_the_row_map() {
     chain.retire_spec(&mut rt, second, 3, 3).expect("parses");
 }
 
+/// A feed that broadcasts the cache-length bump takes the forward's signal
+/// buffers right after the replica bounds, in device order, and refuses a
+/// forward with another count.
+#[test]
+fn a_broadcasting_feed_takes_the_forwards_signal_buffers_after_the_bounds() {
+    let mut rt = bridge().with_scalar_recording();
+    let names = named();
+    let feed = broadcasting(&mut rt, 2, false, 2);
+    let mut chain = StepChain::new();
+    let mut forward = FakeForward::fed(&[601, 602, 603, 604]).with_signals(&[701, 702]);
+
+    serve_verify(&rt, &names, 8_800, &[1, 0, 2], 3);
+    let first = chain
+        .launch(
+            &mut rt,
+            &replica_batch(&[10, 11, 12], 3, &[0, 2, 3]),
+            None,
+            fused(&mut forward, &names, Some(&feed)),
+        )
+        .expect("launches unfed");
+
+    serve_verify(&rt, &names, 8_810, &[0, 3, 1], 3);
+    let second = chain
+        .launch(
+            &mut rt,
+            &replica_batch(&[10, 12, 13], 3, &[0, 1, 3]),
+            Some(&first),
+            fused(&mut forward, &names, Some(&feed)),
+        )
+        .expect("launches fed");
+    let wired = rt.wire_slot_calls();
+    assert_eq!(
+        wired.iter().map(|call| call.slot_idx).collect::<Vec<_>>(),
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11],
+        "the bounds are slot 9, on the host"
+    );
+    assert_eq!(
+        wired[9..]
+            .iter()
+            .map(|call| call.tensor_id)
+            .collect::<Vec<_>>(),
+        [Some(701), Some(702)]
+    );
+    chain.retire_spec(&mut rt, first, 3, 3).expect("parses");
+
+    serve_verify(&rt, &names, 8_820, &[1, 1, 1], 3);
+    let mut short = FakeForward::fed(&[601, 602, 603, 604]).with_signals(&[701]);
+    let refused = chain.launch(
+        &mut rt,
+        &replica_batch(&[10, 12, 13], 3, &[0, 1, 3]),
+        Some(&second),
+        fused(&mut short, &names, Some(&feed)),
+    );
+    assert!(
+        matches!(&refused, Err(OverlapError(why)) if why.contains("signal buffers")),
+        "one signal buffer short"
+    );
+    chain.retire_spec(&mut rt, second, 3, 3).expect("parses");
+}
+
+/// A feed that broadcasts nothing takes no signal buffers, so a one-device
+/// forward that holds one is fed as if it held none.
+#[test]
+fn a_feed_without_signals_ignores_the_forwards_signal_buffer() {
+    let mut rt = bridge();
+    let names = named();
+    let feed = packed(&mut rt, 1, false);
+    let mut chain = StepChain::new();
+    let mut forward = FakeForward::fed(&[601, 602, 603]).with_signals(&[701]);
+
+    serve_verify(&rt, &names, 8_800, &[1, 0, 2], 3);
+    let first = chain
+        .launch(
+            &mut rt,
+            &verify_batch(&[10, 11, 12], 3),
+            None,
+            fused(&mut forward, &names, Some(&feed)),
+        )
+        .expect("launches unfed");
+    serve_verify(&rt, &names, 8_810, &[0, 3, 1], 3);
+    let second = chain
+        .launch(
+            &mut rt,
+            &verify_batch(&[10, 11, 12], 3),
+            Some(&first),
+            fused(&mut forward, &names, Some(&feed)),
+        )
+        .expect("launches fed");
+    let wired = rt.wire_slot_calls();
+    assert_eq!(
+        wired.iter().map(|call| call.slot_idx).collect::<Vec<_>>(),
+        [0, 1, 2, 3, 4, 5, 6, 7]
+    );
+    assert!(
+        wired.iter().all(|call| call.tensor_id != Some(701)),
+        "no signal buffer is wired"
+    );
+    chain.retire_spec(&mut rt, first, 3, 3).expect("parses");
+    chain.retire_spec(&mut rt, second, 3, 3).expect("parses");
+}
+
 fn i64s(rt: &FakeBridge, id: u32) -> Vec<i64> {
     rt.device_bytes_id(id)
         .as_chunks::<8>()
@@ -1210,9 +1340,6 @@ fn warm_pads_cover_two_per_row_scores_steps_in_flight() {
 struct FakeSampler {
     model: engine_core::ModelHandle,
     inputs: TensorMapHandle,
-    /// The logits tensor a scoring step reads, its row width and sampleable
-    /// prefix.
-    scoring: Option<(u32, usize, usize)>,
     /// The forward's logits output, by name, when the sampler chains onto
     /// an eager forward in flight, as the artifact's sampler does.
     chains: Option<&'static str>,
@@ -1226,7 +1353,6 @@ impl FakeSampler {
         Self {
             model: engine_core::ModelHandle::test_sentinel(8),
             inputs: TensorMapHandle::test_sentinel(2),
-            scoring: None,
             chains: None,
         }
     }
@@ -1265,19 +1391,6 @@ impl Sampler for FakeSampler {
             logits,
             "input0",
         ))
-    }
-
-    fn label_logits(
-        &mut self,
-        _: &mut dyn RuntimeBridge,
-        _: &mut TensorMapHandle,
-    ) -> Option<engine_core::traits::LabelLogits> {
-        let (logits, vocab_size, sampleable_vocab) = self.scoring?;
-        Some(engine_core::traits::LabelLogits {
-            logits: TensorHandle::test_sentinel(logits),
-            vocab_size,
-            sampleable_vocab,
-        })
     }
 }
 
@@ -1849,63 +1962,54 @@ fn the_chain_refuses_to_retire_a_step_it_did_not_launch() {
     assert!(matches!(refused, Err(OverlapError(_))));
 }
 
-/// A scoring step copies its raw logits to the host behind its forward and
-/// ahead of its sampler, which may edit them in place, and scores them at
-/// retire.
+/// A label-scoring step dispatches its scorer over the forward's logits,
+/// reads the scores back behind it, and publishes them at retire, sampling
+/// no token.
 #[test]
-fn a_scoring_step_reads_its_logits_back_behind_the_forward_and_scores_at_retire() {
+fn a_scoring_step_reads_its_scores_back_and_publishes_them_at_retire() {
     let mut rt = bridge();
     let mut chain = StepChain::new();
+    chain.warmup_score_pads(&mut rt, 2);
     let mut forward = FakeForward::new();
-    let mut sampler = FakeSampler {
-        scoring: Some((9_100, 4, 3)),
-        ..FakeSampler::new()
-    };
+    let mut scorer = LabelScorer::new(&mut rt, "/scorer.mef", "output1");
+    rt.set_map_lookup("output1", 9_100);
+    rt.set_map_lookup(SCORES_OUTPUT, 9_200);
     rt.set_tensor_meta(
-        9_100,
+        9_200,
         FakeTensorMeta {
             dtype: Dtype::Float32,
             num_elements: 4,
-            data: [0.0f32, 1.0, 2.0, 9.0]
+            data: [-0.5f32, -1.5, 7.0, 7.0]
                 .iter()
                 .flat_map(|v| v.to_ne_bytes())
                 .collect(),
         },
     );
-    serve_tokens(&rt, 9_001, &[5]);
-    let mut batch = rows(&[1], &[]);
-    let scoring = std::sync::Arc::new(engine_core::LabelScoring::new(vec![0, 2]));
+    let mut batch = rows(&[1, 2], &[]);
+    let scoring = std::sync::Arc::new(engine_core::LabelScoring::new(vec![3, 4]));
     batch.sequences[0].label_scoring = Some(std::sync::Arc::clone(&scoring));
     let launched = chain
         .launch(
             &mut rt,
             &batch,
             None,
-            sampled(&mut forward, &mut sampler, None),
+            Step {
+                forward: &mut forward,
+                feed: None,
+                capture: None,
+                outputs: Outputs::Scored(&mut scorer),
+                forward_batch: None,
+            },
         )
         .expect("launches")
         .into_launched(batch);
-    assert_eq!(
-        rt.host_pad_addrs().len(),
-        2,
-        "the logits pad and the tokens pad"
-    );
-    assert_eq!(
-        rt.copy_tensor_to_host_calls(),
-        0,
-        "the launch waits for nothing"
-    );
-    assert!(scoring.result().is_none(), "scored at retire");
-    assert_eq!(tokens(&mut chain, &mut rt, launched), [5]);
-    let scores = (scoring.result().expect("published").clone()).expect("usable logits");
-    // log_softmax over the 3 sampleable ids: the padding id takes no mass.
-    let lse = (0.0_f64.exp() + 1.0_f64.exp() + 2.0_f64.exp()).ln();
-    for (score, logit) in scores.iter().zip([0.0, 2.0]) {
-        assert!(
-            (f64::from(*score) - (logit - lse)).abs() < 1e-5,
-            "{scores:?}"
-        );
-    }
+    assert_eq!(rt.host_pad_addrs().len(), 2, "the scores take a warm pad");
+    assert!(scoring.result().is_none(), "published at retire");
+    let retired = chain
+        .retire(&mut rt, launched, Outputs::Scored(&mut scorer), None, 0)
+        .expect("retires");
+    assert!(matches!(retired.outputs, Ok(Retired::Scored)));
+    assert_eq!(scoring.result(), Some(&Ok(vec![-0.5, -1.5])));
 }
 
 /// Warmup sizes the two token pads two sampled steps in flight take, so

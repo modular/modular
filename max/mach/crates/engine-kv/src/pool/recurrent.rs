@@ -42,10 +42,14 @@
 //! into the pages of a [`InForwardCheckpoint::Written`] leaf
 //! (`checkpoint_tokens`, `checkpoint_row_ids`), and the pool zeroes those of
 //! an [`InForwardCheckpoint::EmptyAtPageBoundary`] one; the forward's retire
-//! publishes it like any rung. Only a forward that starts on a page boundary
-//! checkpoints inside, so every offset is a whole number of pages from the
-//! row's first token, which the spec checks each written granularity
-//! divides.
+//! publishes it like any rung. Only a forward whose start is a multiple of
+//! every written leaf's granularity
+//! ([`Plan::checkpoint_granularity`](super::geometry::Plan::checkpoint_granularity))
+//! checkpoints inside, so every offset from the row's first token to a page
+//! boundary is one each leaf can write: the spec checks that each
+//! granularity divides the page. A granularity of 1 (a position-indexed conv
+//! ring) lets a forward that resumes inside a page, from an exact-end tail,
+//! checkpoint inside too.
 
 use std::collections::VecDeque;
 
@@ -326,13 +330,13 @@ impl Engine {
 
     /// Whether a prefill forward starting at depth `start` publishes the rungs
     /// due inside it from inside: the plan's recurrent groups write
-    /// in-forward checkpoints, and the forward starts on a page boundary, so
-    /// its offsets are whole pages.
+    /// in-forward checkpoints, and `start` is a multiple of their
+    /// granularity, so each offset to a page boundary is one they write.
     #[must_use]
     pub fn checkpoints_inside(&self, start: u32) -> bool {
         self.plan.prefix_caching
             && self.plan.checkpoint_slots() > 0
-            && start.is_multiple_of(self.plan.page_size)
+            && start.is_multiple_of(self.checkpoint_granularity)
     }
 
     /// Whether the graph writes `leaf`'s in-forward checkpoints into rows the
@@ -389,14 +393,15 @@ impl Engine {
     }
 
     /// Whether the prefill forward `s` of `req`, in a plan that checkpoints
-    /// inside forwards, starts inside a page with a rung due in it, so only
-    /// the cut [`Engine::chunk_hint`] makes at the boundary lands it.
+    /// inside forwards, starts off the checkpoint granularity with a rung due
+    /// in it, so only the cut [`Engine::chunk_hint`] makes at the boundary
+    /// lands it.
     fn falls_back_to_the_cut(&self, req: &RequestKv, s: &Stamp) -> bool {
         s.phase == Phase::Prefill
             && !s.speculative
             && self.plan.prefix_caching
             && self.plan.checkpoint_slots() > 0
-            && !s.start_tokens.is_multiple_of(self.plan.page_size)
+            && !s.start_tokens.is_multiple_of(self.checkpoint_granularity)
             && !self
                 .due_boundaries(req, s.start_tokens, s.end_tokens)
                 .is_empty()

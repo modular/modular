@@ -188,13 +188,7 @@ fn model_cache(
     bounds: &LayoutBounds,
     bytes: u64,
 ) -> (UnifiedKvCache, engine_core::test_util::FakeBridge) {
-    let kv = UnifiedKvCache::from_layout(
-        layout,
-        bounds,
-        bytes,
-        engine_core::test_util::FakeBridge::SM_COUNT,
-    )
-    .unwrap();
+    let kv = UnifiedKvCache::from_layout(layout, bounds, bytes).unwrap();
     let mut rt = engine_core::test_util::FakeBridge::new();
     kv.allocate(&mut rt).unwrap();
     (kv, rt)
@@ -340,8 +334,7 @@ fn a_stand_in_is_sized_at_its_own_geometry() {
     let layout = test_support::windowed_full_hybrid();
     let bounds = run(1);
     let offer: u64 = 20 << 30;
-    let sm = engine_core::test_util::FakeBridge::SM_COUNT;
-    let stand_in = UnifiedKvCache::stand_in_from_layout(&layout, &bounds, offer, sm).unwrap();
+    let stand_in = UnifiedKvCache::stand_in_from_layout(&layout, &bounds, offer).unwrap();
     assert!(stand_in.is_stand_in());
     assert_eq!(
         stand_in.plan().huge_pages as usize,
@@ -358,7 +351,7 @@ fn a_stand_in_is_sized_at_its_own_geometry() {
         stand_in.plan().layout,
         "same huge page and strides"
     );
-    let direct = UnifiedKvCache::from_layout(&layout, &bounds, offer, sm).unwrap();
+    let direct = UnifiedKvCache::from_layout(&layout, &bounds, offer).unwrap();
     assert!(sized.plan().huge_pages < direct.plan().huge_pages);
 
     sized.allocate_replacing(&mut rt, &stand_in).unwrap();

@@ -39,7 +39,7 @@ from max.pipelines.architectures.glm5_next.model_config import (
     Glm5NextDFlyConfig,
 )
 from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 
 def test_draft_config_narrows_to_the_drafter() -> None:
@@ -121,9 +121,9 @@ def test_from_hf_and_finalize_read_the_dflash_config_block() -> None:
     config = target_config()
     config.dfly = None
     finalized = config.finalize(
-        cast("AutoConfig", _dflash_hf()),
+        cast("PreTrainedConfig", _dflash_hf()),
         cast("Mapping[str, Any]", {}),
-        cast("ModelOutputConfig", SimpleNamespace()),
+        ModelOutputConfig(),
     )
     assert finalized.dfly is not None
     assert finalized.dfly.block_size == 6
@@ -133,9 +133,9 @@ def test_from_hf_and_finalize_read_the_dflash_config_block() -> None:
     plain = target_config()
     plain.dfly = None
     plain = plain.finalize(
-        cast("AutoConfig", SimpleNamespace(num_hidden_layers=4)),
+        cast("PreTrainedConfig", SimpleNamespace(num_hidden_layers=4)),
         cast("Mapping[str, Any]", {}),
-        cast("ModelOutputConfig", SimpleNamespace()),
+        ModelOutputConfig(),
     )
     assert plain.dfly is None
 

@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import TextContext
 from max.pipelines.lib import MAXModelConfig, PipelineConfig
 from max.pipelines.lib.interfaces.arch_config import (
@@ -73,8 +73,11 @@ def _target_reads(
     """Returns the target layers whose selections the drafter reads."""
     del speculative
     return TargetHiddenStates(
-        mode=ReturnHiddenStates.SELECTED_LAYERS,
-        layer_ids=config.target_index_layers,
+        tap=TapSpec(
+            tuple(config.target_index_layers),
+            rows=LogitRows.ALL,
+            per_device=True,
+        )
     )
 
 

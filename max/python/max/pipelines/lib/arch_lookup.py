@@ -58,7 +58,7 @@ if TYPE_CHECKING:
     )
     from max.pipelines.speculative import SpeculativeConfig
     from max.pipelines.weights.hf_utils import HuggingFaceRepo
-    from transformers import PretrainedConfig
+    from transformers import PreTrainedConfig
 
     from .config import PipelineConfig
     from .interfaces import ArchConfig
@@ -305,7 +305,7 @@ class SupportedArchitecture:
     )
     """A dictionary of weight format adapters for converting checkpoints from different formats to the default format."""
 
-    weight_rules: Callable[[PretrainedConfig], Sequence[WeightRule]] | None = (
+    weight_rules: Callable[[PreTrainedConfig], Sequence[WeightRule]] | None = (
         None
     )
     """Returns the rules that map a checkpoint in :attr:`default_weights_format`
@@ -391,6 +391,11 @@ class SupportedArchitecture:
     architecture whose request-private window caches
     (:attr:`~max.nn.kv_cache.KVCacheParams.request_private`) only the
     artifact's engine rebuilds on a prefix hit."""
+
+    prefill_chunks_start_on_pages: bool = False
+    """Whether every prefill chunk must start on a KV page. A pipeline
+    artifact export then rounds the prefill tokens a step takes down to a
+    whole number of pages."""
 
     multi_gpu_supported: bool = False
     """Whether the architecture supports multi-GPU execution."""
@@ -739,7 +744,7 @@ class SupportedArchitecture:
             )
 
     def checkpoint_adapters(
-        self, huggingface_config: PretrainedConfig, *, artifact_export: bool
+        self, huggingface_config: PreTrainedConfig, *, artifact_export: bool
     ) -> dict[WeightsFormat, WeightsAdapter]:
         """Returns the adapters a pipeline loads the checkpoint through.
 
@@ -767,7 +772,7 @@ class SupportedArchitecture:
         return {**self.weight_adapters, self.default_weights_format: transform}
 
     def artifact_adapter(
-        self, huggingface_config: PretrainedConfig
+        self, huggingface_config: PreTrainedConfig
     ) -> WeightsAdapter | None:
         """Returns the adapter a pipeline artifact loads its checkpoint through.
 

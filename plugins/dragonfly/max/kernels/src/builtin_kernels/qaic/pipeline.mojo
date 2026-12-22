@@ -183,7 +183,7 @@ isSharedMemoryGlobal` exempts names containing this suffix, as for
 @inline(.always)
 def _zeroed_counters[
     name: StaticString, suffix: StaticString, words: Int
-]() -> Pointer[_QAicCounter, MutUntrackedOrigin]:
+]() -> Pointer[_QAicCounter, MutUnsafeUntrackedOrigin]:
     """`words` zeroed counters (a cache line each) in one kernel global. An
     allocation with an initializer holds one element, so several counters
     are one vector of their lines."""
@@ -193,7 +193,7 @@ def _zeroed_counters[
                 name=_get_kgen_string[name, suffix, _SYNC_SUFFIX](),
                 count=Int(1).__mlir_index__(),
                 _type=Pointer[
-                    _QAicCounter, MutUntrackedOrigin
+                    _QAicCounter, MutUnsafeUntrackedOrigin
                 ]._mlir_kgen_pointer_type,
                 alignment=Int(128).__mlir_index__(),
                 initializer=_QAicCounter(value=0),
@@ -202,12 +202,14 @@ def _zeroed_counters[
     else:
         comptime lanes = size_of[_QAicCounter]() // size_of[UInt32]()
         comptime width = Int(next_power_of_two(UInt64(words * lanes)))
-        var vec: Pointer[SIMD[DType.uint32, width], MutUntrackedOrigin] = {
+        var vec: Pointer[
+            SIMD[DType.uint32, width], MutUnsafeUntrackedOrigin
+        ] = {
             kgen_pointer = __mlir_op.`pop.global_alloc`[
                 name=_get_kgen_string[name, suffix, _SYNC_SUFFIX](),
                 count=Int(1).__mlir_index__(),
                 _type=Pointer[
-                    SIMD[DType.uint32, width], MutUntrackedOrigin
+                    SIMD[DType.uint32, width], MutUnsafeUntrackedOrigin
                 ]._mlir_kgen_pointer_type,
                 alignment=Int(128).__mlir_index__(),
                 initializer=SIMD[DType.uint32, width](0),
@@ -218,7 +220,7 @@ def _zeroed_counters[
 
 @inline(.always)
 def _count(
-    side: Pointer[_QAicCounter, MutUntrackedOrigin], slot: Int
+    side: Pointer[_QAicCounter, MutUnsafeUntrackedOrigin], slot: Int
 ) -> UInt32:
     return Atomic[UInt32].load[ordering=.acquire](
         Pointer(to=side.unsafe_offset(slot)[].value)
@@ -227,14 +229,16 @@ def _count(
 
 @inline(.always)
 def _own_trip(
-    side: Pointer[_QAicCounter, MutUntrackedOrigin], depth: Int
+    side: Pointer[_QAicCounter, MutUnsafeUntrackedOrigin], depth: Int
 ) -> UInt32:
     """The calling thread's trip on this side (only it writes the word)."""
     return side.unsafe_offset(depth + npu_thread_idx())[].value
 
 
 @inline(.always)
-def _slot_done(side: Pointer[_QAicCounter, MutUntrackedOrigin], depth: Int):
+def _slot_done(
+    side: Pointer[_QAicCounter, MutUnsafeUntrackedOrigin], depth: Int
+):
     """Counts the calling thread's current slot and moves it a trip on."""
     var mine = side.unsafe_offset(depth + npu_thread_idx())
     var trip = mine[].value
@@ -268,8 +272,8 @@ struct QaicPipelineProducer[
             waits for all N consumer acks before recycling the slot.
     """
 
-    var _produced: Pointer[_QAicCounter, MutUntrackedOrigin]
-    var _consumed: Pointer[_QAicCounter, MutUntrackedOrigin]
+    var _produced: Pointer[_QAicCounter, MutUnsafeUntrackedOrigin]
+    var _consumed: Pointer[_QAicCounter, MutUnsafeUntrackedOrigin]
 
     @inline(.always)
     def wait(self) -> UInt32:
@@ -363,8 +367,8 @@ struct QaicPipelineConsumer[
             N-consumer patterns.
     """
 
-    var _produced: Pointer[_QAicCounter, MutUntrackedOrigin]
-    var _consumed: Pointer[_QAicCounter, MutUntrackedOrigin]
+    var _produced: Pointer[_QAicCounter, MutUnsafeUntrackedOrigin]
+    var _consumed: Pointer[_QAicCounter, MutUnsafeUntrackedOrigin]
 
     @inline(.always)
     def wait(self) -> UInt32:
@@ -462,8 +466,8 @@ struct QaicPipelineSync[
             1-producer / N-consumer patterns.
     """
 
-    var _produced: Pointer[_QAicCounter, MutUntrackedOrigin]
-    var _consumed: Pointer[_QAicCounter, MutUntrackedOrigin]
+    var _produced: Pointer[_QAicCounter, MutUnsafeUntrackedOrigin]
+    var _consumed: Pointer[_QAicCounter, MutUnsafeUntrackedOrigin]
 
     @staticmethod
     def create[name: StaticString = "_qaic_pipe"]() -> Self:
@@ -530,7 +534,9 @@ struct QaicPipelineSync[
 @inline(.always)
 def _spin_until_at_least[
     cap: Int
-](counter: Pointer[_QAicCounter, MutUntrackedOrigin], target: UInt32) -> Bool:
+](
+    counter: Pointer[_QAicCounter, MutUnsafeUntrackedOrigin], target: UInt32
+) -> Bool:
     """Spins until `counter >= target` with acquire semantics. With `cap`
     above 0, gives up after that many polls and returns False."""
     var polls = 0
@@ -554,8 +560,8 @@ struct QaicSlotPipeProducer[
     its slot and the generation it waits for never depend on how far the
     other threads of either side have run."""
 
-    var _produced: Pointer[_QAicCounter, MutUntrackedOrigin]
-    var _consumed: Pointer[_QAicCounter, MutUntrackedOrigin]
+    var _produced: Pointer[_QAicCounter, MutUnsafeUntrackedOrigin]
+    var _consumed: Pointer[_QAicCounter, MutUnsafeUntrackedOrigin]
     var _trip: UInt32
 
     @inline(.always)
@@ -593,8 +599,8 @@ struct QaicSlotPipeConsumer[
 ](TrivialRegisterPassable):
     """Consumer end of a `QaicSlotPipe`."""
 
-    var _produced: Pointer[_QAicCounter, MutUntrackedOrigin]
-    var _consumed: Pointer[_QAicCounter, MutUntrackedOrigin]
+    var _produced: Pointer[_QAicCounter, MutUnsafeUntrackedOrigin]
+    var _consumed: Pointer[_QAicCounter, MutUnsafeUntrackedOrigin]
     var _trip: UInt32
 
     @inline(.always)
@@ -651,8 +657,8 @@ struct QaicSlotPipe[
         cap: Polls before a wait gives up (0: never).
     """
 
-    var _produced: Pointer[_QAicCounter, MutUntrackedOrigin]
-    var _consumed: Pointer[_QAicCounter, MutUntrackedOrigin]
+    var _produced: Pointer[_QAicCounter, MutUnsafeUntrackedOrigin]
+    var _consumed: Pointer[_QAicCounter, MutUnsafeUntrackedOrigin]
 
     @staticmethod
     def create[name: StaticString = "_qaic_slot_pipe"]() -> Self:
@@ -680,7 +686,7 @@ struct QaicSlotPipe[
         Returns:
             The pipe.
         """
-        var produced = Pointer[_QAicCounter, MutUntrackedOrigin](
+        var produced = Pointer[_QAicCounter, MutUnsafeUntrackedOrigin](
             unsafe_from_address=Int(storage)
         )
         return Self(produced, produced.unsafe_offset(Self.depth))

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Sequence
+from functools import partial
 from typing import ClassVar
 
 from max import functional as F
@@ -27,7 +28,7 @@ from max.nn import Module, as_subgraph
 from max.nn.common_layers.embedding import VocabParallelEmbedding
 from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
 from max.nn.common_layers.linear import ColumnParallelLinear
-from max.nn.common_layers.lm_head import gather_replica_rows, mask_padded_tail
+from max.nn.common_layers.lm_head import masked_logits
 from max.nn.common_layers.mesh_axis import DP, TP
 from max.nn.common_layers.multi_latent_attention import MLAPrefillMetadata
 from max.nn.common_layers.quant_moe import QuantizedMoE
@@ -37,24 +38,28 @@ from max.nn.ep import init as ep_init
 from max.nn.ep_config import EPConfig
 from max.nn.kernels import mla_sparse_selection_rows
 from max.nn.kv_cache import KVCacheInputsPerDevice, KVCacheParamInterface
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.rope_scaling import DeepseekYarnRopeScalingParams
-from max.pipelines.lib import ModuleV3Outputs
 from max.pipelines.lib.data_parallel import (
     DataParallelBatch,
     replica_context_lengths,
     replica_mapping,
     split_replicas,
 )
-from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
-from max.pipelines.lib.utils import _replica_live_ends
+from max.pipelines.lib.output_tail import (
+    Join,
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    gather_vocabulary,
+    unified_tail,
+)
+from max.pipelines.lib.role_contracts import (
+    BroadcastsVerifyRange,
+    RowDecoderInputs,
+)
 from max.pipelines.speculative.driver import (
-    gather_variable_rows,
-    gather_verify_prefix,
     replica_size,
-    replica_variable_rows,
-    replica_verify_prefix,
-    variable_row_offsets,
 )
 from max.tensor import Tensor, default_dtype
 from max.tensor.sharding import (
@@ -65,9 +70,6 @@ from max.tensor.sharding import (
 
 from ..deepseekV2_modulev3.layers.rotary_embedding import (
     DeepseekYarnRotaryEmbedding,
-)
-from ..deepseekV3_modulev3.deepseekV3 import (
-    gather_last_tokens,
 )
 from .layers.prefill_context_parallel import (
     PrefillContextParallelStep,
@@ -86,21 +88,6 @@ from .model_config import (
     indexer_cache_layer_map,
     stage_indexer_types,
 )
-
-
-def _replica_rows_on_first_device(t: Tensor, mesh: DeviceMesh) -> Tensor:
-    """Concatenates each replica's rows on the mesh's first device.
-
-    ``t`` is replicated over the ``tp`` axis; each replica's first device's
-    copy moves to the first device, in replica order.
-    """
-    group = replica_size(mesh)
-    first = mesh.devices[0]
-    rows = [
-        t.local_shards[r * group].to(first)
-        for r in range(mesh.num_devices // group)
-    ]
-    return F.concat(rows, axis=0)
 
 
 def rotary_embedding(config: DeepseekV3_2Config) -> RotaryEmbedding:
@@ -141,7 +128,7 @@ def rotary_embedding(config: DeepseekV3_2Config) -> RotaryEmbedding:
     )
 
 
-class DeepseekV3_2TextModel(Module[..., tuple[Tensor, ...]]):
+class DeepseekV3_2TextModel(Module[..., tuple[Tensor, ...] | TailOutputs]):
     """The DeepseekV3.2 language model.
 
     DeepseekV3 with sparse attention: a lightning indexer selects the keys each
@@ -218,12 +205,7 @@ class DeepseekV3_2TextModel(Module[..., tuple[Tensor, ...]]):
         self.kv_params = config.kv_params
         self.config = config
         self.mesh = config.mesh
-        # A unified spec-decode graph sets these as the graph-API model does:
-        # it reads VARIABLE logits and every token's normalized hidden state,
-        # and skips the last-token projection it never uses.
-        self.return_logits = ReturnLogits.LAST_TOKEN
-        self.return_hidden_states = ReturnHiddenStates.NONE
-        self.emit_last_token_logits = True
+        self.taps = config.taps
 
     @property
     def first_layer(self) -> DeepseekV3_2TransformerBlock:
@@ -235,7 +217,7 @@ class DeepseekV3_2TextModel(Module[..., tuple[Tensor, ...]]):
         tokens: Tensor,
         kv_collection: PagedCacheValues,
         indexer_kv_collection: PagedCacheValues,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         batch_context_length: Tensor,
         data_parallel_splits: Tensor | None = None,
@@ -243,18 +225,12 @@ class DeepseekV3_2TextModel(Module[..., tuple[Tensor, ...]]):
         ep: EPBuffers | None = None,
         hisparse: HiSparseInputs | None = None,
         boundary: Sequence[Tensor] | None = None,
-        verify_lengths: Tensor | None = None,
-        live_ends: Tensor | None = None,
-    ) -> tuple[Tensor, ...]:
+    ) -> tuple[Tensor, ...] | TailOutputs:
         """Runs the embedding and decoder stack over the tokens.
 
         A pipeline stage after the first starts from ``boundary``, each
         device's hidden states from the previous stage. A stage before the
         last returns its own, in the same form, in place of the logits.
-
-        ``live_ends``, each row's merged live end in the global frame,
-        makes a per-row verify gather back from the live end rather than
-        the span end, which an anchored merge's filler can sit behind.
         """
         if self.mesh is not None:
             if self.mesh.num_devices > 1:
@@ -283,7 +259,6 @@ class DeepseekV3_2TextModel(Module[..., tuple[Tensor, ...]]):
             n = self.mesh.num_devices
             h = Tensor.from_shard_values(boundary[:n], replicated)
             carried = Tensor.from_shard_values(boundary[n:], replicated)
-        global_offsets = input_row_offsets
         if self.config.data_parallel_degree > 1:
             assert data_parallel_splits is not None
             assert input_row_offsets_i64 is not None
@@ -294,16 +269,6 @@ class DeepseekV3_2TextModel(Module[..., tuple[Tensor, ...]]):
                 DataParallelBatch(input_row_offsets_i64, data_parallel_splits),
                 group_size=replica_size(self.mesh),
             )
-        if live_ends is not None:
-            assert self.mesh is not None
-            live_ends = _replica_live_ends(
-                live_ends,
-                global_offsets,
-                data_parallel_splits,
-                self.mesh,
-                self.config.data_parallel_degree,
-            )
-
         freqs_cis = F.cast(self.rope.freqs_cis, h.dtype)
         if self.mesh is not None:
             freqs_cis = freqs_cis.to(self.mesh)
@@ -367,32 +332,28 @@ class DeepseekV3_2TextModel(Module[..., tuple[Tensor, ...]]):
             assert isinstance(selection, CarriedSelection)
             return (*h.local_shards, *selection.positions.local_shards)
 
-        self._check_output_modes()
-        outputs: list[Tensor] = []
-        if self.emit_last_token_logits:
-            last_token_h = gather_last_tokens(h, input_row_offsets)
-            # Replicas of one device gather their rows before the vocabulary
-            # projection; replicas of several gather their logits after it
-            # (see :func:`project_to_logits`).
-            if self.config.data_parallel_degree > 1 and (
-                self.mesh is None or replica_size(self.mesh) == 1
-            ):
-                last_token_h = gather_replica_rows(last_token_h)
-            outputs.append(self._project(last_token_h))
-        if self.return_logits is ReturnLogits.VARIABLE:
-            outputs.extend(
-                self._variable_logits(
-                    h,
-                    input_row_offsets,
-                    return_n_logits,
-                    verify_lengths,
-                    data_parallel_splits,
-                    live_ends,
-                )
+        if self.config.data_parallel_degree > 1 and self.taps:
+            raise ValueError(
+                "data parallelism serves no tap: the replicas' rows join "
+                f"into one row set, got {self.taps}"
             )
-        if self.return_hidden_states is ReturnHiddenStates.ALL_NORMALIZED:
-            outputs.append(self.norm(h))
-        return tuple(outputs)
+        return unified_tail(
+            h,
+            logit_rows,
+            TapRecorder(self.taps),
+            self._head(),
+            rows=self.config,
+            input_row_offsets=input_row_offsets,
+        )
+
+    def _head(self) -> LogitsHead:
+        return _logits_head(
+            self.norm,
+            self.lm_head,
+            self.mesh,
+            self.config.vocab_size,
+            self.config.unpadded_vocab_size,
+        )
 
     def _run_layers(
         self,
@@ -498,140 +459,46 @@ class DeepseekV3_2TextModel(Module[..., tuple[Tensor, ...]]):
             norm_h = rest[0] if rest else None
         return h, topk_indices
 
-    def module_outputs(self, outputs: tuple[Tensor, ...]) -> ModuleV3Outputs:
-        """Names the outputs of :meth:`forward` for the pipeline model."""
-        if not self.emit_last_token_logits:
-            raise ValueError(
-                "The pipeline model reads the last-token logits, which this"
-                " model was configured to skip."
-            )
-        rest = iter(outputs)
-        next_token_logits = next(rest)
-        logits = logit_offsets = hidden_states = None
-        if self.return_logits is ReturnLogits.VARIABLE:
-            logits, logit_offsets = next(rest), next(rest)
-        if self.return_hidden_states is ReturnHiddenStates.ALL_NORMALIZED:
-            hidden_states = next(rest)
-        return ModuleV3Outputs(
-            next_token_logits=next_token_logits,
-            logits=logits,
-            logit_offsets=logit_offsets,
-            hidden_states=hidden_states,
-        )
 
-    def _check_output_modes(self) -> None:
-        supported_logits = (ReturnLogits.LAST_TOKEN, ReturnLogits.VARIABLE)
-        supported_hidden = (
-            ReturnHiddenStates.NONE,
-            ReturnHiddenStates.ALL_NORMALIZED,
-        )
-        if (
-            self.return_logits not in supported_logits
-            or self.return_hidden_states not in supported_hidden
-        ):
-            raise NotImplementedError(
-                f"return_logits={self.return_logits} with "
-                f"return_hidden_states={self.return_hidden_states} is not "
-                "implemented on ModuleV3."
-            )
-        if not self.emit_last_token_logits and (
-            self.return_logits is not ReturnLogits.VARIABLE
-        ):
-            raise ValueError(
-                "Skipping the last-token logits requires VARIABLE logits."
-            )
-
-    def _project(self, h: Tensor) -> Tensor:
-        return project_to_logits(
-            h,
-            self.norm,
-            self.lm_head,
-            self.mesh,
-            self.config.vocab_size,
-            self.config.unpadded_vocab_size,
-        )
-
-    def _variable_logits(
-        self,
-        h: Tensor,
-        input_row_offsets: Tensor,
-        return_n_logits: Tensor,
-        verify_lengths: Tensor | None = None,
-        data_parallel_splits: Tensor | None = None,
-        live_ends: Tensor | None = None,
-    ) -> tuple[Tensor, Tensor]:
-        assert self.mesh is not None
-        degree = self.config.data_parallel_degree
-        if degree > 1:
-            # Each replica gathers its own rows.
-            if verify_lengths is not None:
-                assert data_parallel_splits is not None
-                rows = replica_verify_prefix(
-                    h,
-                    input_row_offsets,
-                    verify_lengths,
-                    data_parallel_splits,
-                    return_n_logits,
-                    self.mesh,
-                    degree,
-                    live_ends=live_ends,
-                )
-            else:
-                rows = replica_variable_rows(
-                    h, input_row_offsets, return_n_logits, self.mesh
-                )
-            # As with the last-token rows in ``forward``: replicas of one
-            # device join their rows before the vocabulary projection, and
-            # replicas of several join their logits after it.
-            if replica_size(self.mesh) == 1:
-                rows = gather_replica_rows(rows)
-            logits = self._project(rows)
-            return logits, variable_row_offsets(
-                logits, return_n_logits, self.mesh
-            )
-        if verify_lengths is not None:
-            variable_h, offsets = gather_verify_prefix(
-                h,
-                input_row_offsets,
-                verify_lengths,
-                return_n_logits,
-                self.mesh,
-                live_ends=live_ends,
-            )
-        else:
-            variable_h, offsets = gather_variable_rows(
-                h, input_row_offsets, return_n_logits, self.mesh
-            )
-        return self._project(variable_h), offsets
-
-
-def project_to_logits(
-    h: Tensor,
+def _logits_head(
     norm: Callable[[Tensor], Tensor],
     lm_head: Callable[[Tensor], Tensor],
     mesh: DeviceMesh | None,
     vocab_size: int,
     unpadded_vocab_size: int | None,
-) -> Tensor:
-    """Returns the float32 logits of ``h`` on the first device of ``mesh``.
-
-    Vocabulary rows at or past ``unpadded_vocab_size`` are masked to negative
-    infinity.
-
-    On a ``(dp, tp)`` mesh ``h`` holds each replica's own rows: every replica
-    projects them over its ``tp`` axis, and the first device copies in each
-    replica's logits. No collective spans the ``dp`` axis, whose groups are
-    not runs of consecutive devices.
-    """
-    logits = lm_head(norm(h))
-    if mesh is not None and replica_size(mesh) > 1 and DP in mesh.axis_names:
-        logits = F.allgather(logits, tensor_axis=logits.rank - 1, mesh_axis=TP)
-        logits = _replica_rows_on_first_device(logits, mesh)
-    elif mesh is not None:
-        logits = logits.to(mesh.devices[0])
-    return mask_padded_tail(
-        logits.cast(DType.float32), vocab_size, unpadded_vocab_size
+) -> LogitsHead:
+    # One-device replicas gather rows before the projection; wider
+    # replicas gather logits after it.
+    wide = mesh is not None and replica_size(mesh) > 1
+    return LogitsHead(
+        norm=norm,
+        project=partial(_vocab_logits, lm_head=lm_head, mesh=mesh),
+        join=Join.LOGITS if wide else Join.ROWS,
+        convert=partial(
+            masked_logits,
+            vocab_size=vocab_size,
+            unpadded_vocab_size=unpadded_vocab_size,
+        ),
     )
+
+
+def _vocab_logits(
+    rows: Tensor,
+    lm_head: Callable[[Tensor], Tensor],
+    mesh: DeviceMesh | None,
+) -> Tensor:
+    """Returns the head's logits of normed ``rows``, with no join or cast.
+
+    On a ``(dp, tp)`` mesh every replica projects its own rows over its
+    ``tp`` axis and gathers its vocabulary shards. No collective spans the
+    ``dp`` axis, whose groups are not runs of consecutive devices.
+    """
+    logits = lm_head(rows)
+    if mesh is None:
+        return logits
+    if replica_size(mesh) > 1 and DP in mesh.axis_names:
+        return F.allgather(logits, tensor_axis=logits.rank - 1, mesh_axis=TP)
+    return gather_vocabulary(logits)
 
 
 def hisparse_inputs_from_values(
@@ -687,7 +554,7 @@ def hisparse_inputs_from_values(
     )
 
 
-class DeepseekV3_2(Module[..., ModuleV3Outputs]):
+class DeepseekV3_2(Module[..., TailOutputs]):
     """Top-level DeepseekV3.2 wrapper that unflattens variadic KV cache args."""
 
     def __init__(
@@ -704,10 +571,10 @@ class DeepseekV3_2(Module[..., ModuleV3Outputs]):
     def forward(
         self,
         tokens: Tensor,
-        return_n_logits: Tensor,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         *variadic_args: Tensor,
-    ) -> ModuleV3Outputs:
+    ) -> TailOutputs:
         """Runs the model over its graph inputs."""
         mesh = self.config.mesh
         assert mesh is not None
@@ -750,11 +617,11 @@ class DeepseekV3_2(Module[..., ModuleV3Outputs]):
             self.language_model.ep_config, kv_inputs, mesh
         )
         hisparse = self._hisparse_inputs(list(kv_inputs))
-        outputs = self.language_model(
+        out = self.language_model(
             tokens,
             kv_collection,
             indexer_kv_collection,
-            return_n_logits,
+            logit_rows,
             input_row_offsets,
             batch_context_lengths_tensor,
             data_parallel_splits,
@@ -762,7 +629,10 @@ class DeepseekV3_2(Module[..., ModuleV3Outputs]):
             ep,
             hisparse,
         )
-        return self.language_model.module_outputs(outputs)
+        # The wrapper takes no pipeline-stage boundary, so it is always the
+        # last stage and returns the tail.
+        assert isinstance(out, TailOutputs)
+        return out
 
     def _hisparse_inputs(
         self, values: Sequence[TensorValue | BufferValue]
@@ -778,7 +648,8 @@ class DeepseekV3_2(Module[..., ModuleV3Outputs]):
 
 
 class DeepseekV3_2Decoder(
-    Module[[DecoderInputs], DecoderOutputs | tuple[Tensor, ...]]
+    Module[[RowDecoderInputs], TailOutputs | tuple[Tensor, ...]],
+    BroadcastsVerifyRange,
 ):
     """DeepSeek-V3.2's sparse-MLA decoder, registered for the ``DECODER`` role.
 
@@ -811,8 +682,8 @@ class DeepseekV3_2Decoder(
         self.kv_params = config.kv_params
 
     def forward(
-        self, inputs: DecoderInputs
-    ) -> DecoderOutputs | tuple[Tensor, ...]:
+        self, inputs: RowDecoderInputs
+    ) -> TailOutputs | tuple[Tensor, ...]:
         """Runs the decoder over the batch.
 
         A pipeline stage before the last returns each device's hidden
@@ -854,7 +725,7 @@ class DeepseekV3_2Decoder(
             inputs.tokens,
             collection("mla"),
             collection("indexer"),
-            inputs.return_n_logits,
+            inputs.logit_rows,
             inputs.input_row_offsets,
             batch_context_length,
             data_parallel_splits,
@@ -866,6 +737,4 @@ class DeepseekV3_2Decoder(
                 else list(inputs.stage_boundary)
             ),
         )
-        if not self.language_model.last:
-            return outputs
-        return self.language_model.module_outputs(outputs)
+        return outputs

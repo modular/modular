@@ -82,7 +82,7 @@ static_assert(sizeof(QAicSemaphoreWaitList_t) == 16 &&
               alignof(QAicSemaphoreWaitList_t) == 8);
 static_assert(sizeof(QAicSemaphoreSignalList_t) == 16 &&
               alignof(QAicSemaphoreSignalList_t) == 8);
-static_assert(sizeof(QAicCopyBufferParams_t) == 48 &&
+static_assert(sizeof(QAicCopyBufferParams_t) == 40 &&
               alignof(QAicCopyBufferParams_t) == 8);
 static_assert(sizeof(QAicDispatchParams_t) == 48 &&
               alignof(QAicDispatchParams_t) == 8);

@@ -17,7 +17,7 @@ from std.memory import MutOpaquePointer
 
 
 comptime DeviceCOOMatrix = COOMatrix[
-    ImmUntrackedOrigin, ImmUntrackedOrigin, ImmUntrackedOrigin
+    ImmUnsafeUntrackedOrigin, ImmUnsafeUntrackedOrigin, ImmUnsafeUntrackedOrigin
 ]
 
 
@@ -57,7 +57,7 @@ struct COOMatrix[
 
 
 comptime DeviceCSRMatrix = CSRMatrix[
-    ImmUntrackedOrigin, ImmUntrackedOrigin, ImmUntrackedOrigin
+    ImmUnsafeUntrackedOrigin, ImmUnsafeUntrackedOrigin, ImmUnsafeUntrackedOrigin
 ]
 
 
@@ -96,7 +96,9 @@ struct CSRMatrix[
         self.value = v
 
 
-comptime DeviceELLMatrix = ELLMatrix[ImmUntrackedOrigin, ImmUntrackedOrigin]
+comptime DeviceELLMatrix = ELLMatrix[
+    ImmUnsafeUntrackedOrigin, ImmUnsafeUntrackedOrigin
+]
 
 
 struct ELLMatrix[col_idx_origin: ImmOrigin, value_origin: ImmOrigin](
@@ -130,7 +132,7 @@ struct ELLMatrix[col_idx_origin: ImmOrigin, value_origin: ImmOrigin](
 
 
 comptime DeviceCSCMatrix = CSCMatrix[
-    ImmUntrackedOrigin, ImmUntrackedOrigin, ImmUntrackedOrigin
+    ImmUnsafeUntrackedOrigin, ImmUnsafeUntrackedOrigin, ImmUnsafeUntrackedOrigin
 ]
 
 

@@ -20,7 +20,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheParams
 from max.pipelines.lib import KVCacheConfig, PipelineConfig
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from ..deepseekV3_common.model_config import DeepseekV3Config
 
@@ -49,7 +49,7 @@ class DeepseekV3NextNConfig(DeepseekV3Config):
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -74,6 +74,6 @@ class DeepseekV3NextNConfig(DeepseekV3Config):
         )
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """NextN only has a single decoder layer."""
         return 1

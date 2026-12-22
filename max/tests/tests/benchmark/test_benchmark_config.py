@@ -1139,7 +1139,9 @@ def test_at_prefixed_file_path_rejected(tmp_path: Path, field: str) -> None:
     """``@`` is part of the path, not a prefix to strip."""
     payload = tmp_path / "payload.yaml"
     payload.write_text("{}\n")
-    with pytest.raises(ValueError, match=rf"{field} .* not a readable file"):
+    with pytest.raises(
+        ValueError, match=rf"{field} .* not a readable file path"
+    ):
         ServingBenchmarkConfig.model_validate(
             {"model": "m", field: f"@{payload}"}
         )
@@ -1336,16 +1338,6 @@ def test_agentic_tool_profiles_accepts_every_spelling(tmp_path: Path) -> None:
             {"model": "m", "agentic_tool_profiles": value}
         )
         assert args.agentic_tool_profiles == profiles
-
-
-def test_agentic_tool_profiles_missing_file_is_reported() -> None:
-    """A path that does not exist names the field, not a bare parse error."""
-    with pytest.raises(
-        ValueError, match=r"agentic_tool_profiles .* not a readable file path"
-    ):
-        ServingBenchmarkConfig.model_validate(
-            {"model": "m", "agentic_tool_profiles": "/nonexistent/tools.yaml"}
-        )
 
 
 def test_agentic_absent_by_default() -> None:

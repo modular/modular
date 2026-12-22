@@ -102,19 +102,12 @@ constexpr MojoStaticValue kMoggTraceNameParameterName = "_trace_name";
 constexpr MojoStaticValue kPackageMax = "max";
 using KGEN::kPackageExtensibility;
 using KGEN::kPackageStd;
-constexpr MojoStaticValue kPackageManagedTensorSlice = "managed_tensor_slice";
 
 /// Last segments of `SymbolRefAttr` paths, for symbol-tree matching.
 using KGEN::kLeafDeviceContext;
-using KGEN::kLeafManagedTensorSlice;
-constexpr MojoStaticValue kLeafVariadicTensors = "VariadicTensors";
 constexpr MojoStaticValue kLeafVariadicPack = "VariadicPack";
 constexpr MojoStaticValue kLeafTensorTuple = "TensorTuple";
 constexpr MojoStaticValue kLeafWorkspace = "Workspace";
-constexpr MojoStaticValue kLeafFusedInputVariadicTensors =
-    "_FusedInputVariadicTensors";
-constexpr MojoStaticValue kLeafFusedOutputVariadicTensors =
-    "_FusedOutputVariadicTensors";
 constexpr MojoStaticValue kLeafSIMD = "SIMD";
 constexpr MojoStaticValue kLeafIndexList = "IndexList";
 constexpr MojoStaticValue kLeafCoord = "Coord";
@@ -191,12 +184,12 @@ constexpr MojoStaticValue kMojoInternalStringSliceTypeName = "std::Origin";
 // Mojo struct names (dotted, as emitted into Mojo source)
 //===----------------------------------------------------------------------===//
 
-constexpr MojoStaticValue kStructIO = "extensibility.IO";
 constexpr MojoStaticValue kStructIndexList = "std.utils.IndexList";
 constexpr MojoStaticValue kStructPointer = "Pointer";
-/// `UntrackedOrigin[mut=...]`, for where `mut` must stay generic (unlike
-/// `kComptimeMutUntrackedOrigin`).
-constexpr MojoStaticValue kStructUntrackedOrigin = "UntrackedOrigin";
+/// `UnsafeUntrackedOrigin[mut=...]`, for where `mut` must stay generic (unlike
+/// `kComptimeMutUnsafeUntrackedOrigin`).
+constexpr MojoStaticValue kStructUnsafeUntrackedOrigin =
+    "UnsafeUntrackedOrigin";
 constexpr MojoStaticValue kStructOptional = "Optional";
 constexpr MojoStaticValue kStructString = "String";
 constexpr MojoStaticValue kStructDeviceContext = "max.gpu.host.DeviceContext";
@@ -222,8 +215,6 @@ constexpr MojoStaticValue kStructDeviceGraphNode =
 constexpr MojoStaticValue kStructDeviceGraphCache =
     "max.gpu.host.DeviceGraphCache";
 constexpr MojoStaticValue kStructStableAddr = "max.gpu.host.StableAddr";
-constexpr MojoStaticValue kStructManagedTensorSlice =
-    "extensibility.ManagedTensorSlice";
 constexpr MojoStaticValue kStructInt = "Int";
 constexpr MojoStaticValue kStructInt64 = "Int64";
 constexpr MojoStaticValue kStructSIMDLength = "SIMDLength";
@@ -236,6 +227,10 @@ constexpr MojoStaticValue kStructSIMD = "SIMD";
 // (`import layout`), so bare names don't bind.
 constexpr MojoStaticValue kStructTileTensor = "layout.TileTensor";
 constexpr MojoStaticValue kStructParameterListOf = "ParameterList.Of";
+constexpr MojoStaticValue kComptimeLayoutPluginForTarget =
+    "layout.LayoutPluginForTarget";
+constexpr MojoStaticValue kStructDefaultLayoutPlugin =
+    "layout.DefaultLayoutPlugin";
 constexpr MojoStaticValue kStructTensorLayout = "layout.TensorLayout";
 constexpr MojoStaticValue kStructTileCopier = "layout.tile_io.TileCopier";
 constexpr MojoStaticValue kStructTileLayout = "layout.MixedLayout";
@@ -258,7 +253,7 @@ constexpr MojoStaticValue kStructScalar = "Scalar";
 constexpr MojoStaticValue kStructVariadic = "Variadic";
 constexpr MojoStaticValue kStructParameterList = "ParameterList";
 constexpr MojoStaticValue kStructStaticTensorSpec =
-    "managed_tensor_slice.StaticTensorSpec";
+    "extensibility.StaticTensorSpec";
 constexpr MojoStaticValue kStructTensorTuple = "extensibility.TensorTuple";
 constexpr MojoStaticValue kStructStaticString = "StaticString";
 constexpr MojoStaticValue kStructTrace = "max.runtime.tracing.Trace";
@@ -279,7 +274,6 @@ constexpr MojoStaticValue kFnTypeOf = "type_of";
 //===----------------------------------------------------------------------===//
 
 constexpr MojoStaticValue kEnumAddressSpaceGeneric = "generic";
-constexpr MojoStaticValue kEnumIoInput = "extensibility.IO.Input";
 constexpr MojoStaticValue kEnumTraceLevelOp =
     "max.runtime.tracing.TraceLevel.OP";
 constexpr MojoStaticValue kEnumDTypeInt8 = "int8";
@@ -295,18 +289,20 @@ constexpr MojoStaticValue kFnStackAllocation = "std.memory.stack_allocation";
 /// For special float values with no Mojo literal spelling.
 constexpr MojoStaticValue kFnNumericsNan = "std.utils.numerics.nan";
 constexpr MojoStaticValue kFnNumericsInf = "std.utils.numerics.inf";
-constexpr MojoStaticValue kFnSimdLoadFromTensorPointer =
-    "managed_tensor_slice.simd_load_from_tensor_pointer";
-constexpr MojoStaticValue kFnSimdStoreIntoTensorPointer =
-    "managed_tensor_slice.simd_store_into_tensor_pointer";
 constexpr MojoStaticValue kFnUnpackTensorSpec =
     "builtin_primitives.primitives.unpack_tensor_spec";
 constexpr MojoStaticValue kFnGetSimdWidthForDtypes =
     "builtin_primitives.primitives.get_simd_width_for_dtypes";
 constexpr MojoStaticValue kFnPow2DivisorOfDims =
     "builtin_primitives.primitives.pow2_divisor_of_dims";
+constexpr MojoStaticValue kFnMoggSliceViewAlignment =
+    "builtin_primitives.primitives.mogg_slice_view_alignment";
 constexpr MojoStaticValue kFnShapeFuncResult =
     "builtin_primitives.primitives.shape_func_result";
+constexpr MojoStaticValue kFnMoggTensorBytes =
+    "builtin_primitives.primitives.mogg_tensor_bytes";
+constexpr MojoStaticValue kFnMgpEmptyBuffer =
+    "builtin_primitives.primitives.mgp_empty_buffer";
 constexpr MojoStaticValue kFnUnpackBufferRef =
     "builtin_primitives.primitives.unpack_buffer_ref";
 constexpr MojoStaticValue kFnUnpackDeviceCtx =
@@ -329,13 +325,13 @@ constexpr MojoStaticValue kFnMoggAsyncErrorValue =
     "builtin_primitives.primitives.mogg_async_error_value";
 constexpr MojoStaticValue kFnMoggAssignAsyncValue =
     "builtin_primitives.primitives.mogg_assign_async_value";
-constexpr MojoStaticValue kFnMsSimdLoadFromTensorPointer =
-    "managed_tensor_slice.simd_load_from_tensor_pointer";
-constexpr MojoStaticValue kFnMsSimdStoreIntoTensorPointer =
-    "managed_tensor_slice.simd_store_into_tensor_pointer";
+constexpr MojoStaticValue kFnSimdLoadFromTile =
+    "extensibility.simd_load_from_tile";
+constexpr MojoStaticValue kFnSimdStoreIntoTile =
+    "extensibility.simd_store_into_tile";
 /// Returns a tile kernel's `(rows, cols)` tile shape.
 constexpr MojoStaticValue kFnGetKernelTileShape =
-    "managed_tensor_slice.get_kernel_tile_shape";
+    "extensibility.get_kernel_tile_shape";
 constexpr MojoStaticValue kStructRowwiseRow = "algorithm.rowwise.Row";
 constexpr MojoStaticValue kStructRowwiseContextParams =
     "algorithm.rowwise_types.ContextParams";
@@ -346,11 +342,7 @@ constexpr MojoStaticValue kFuncRowwiseAtAxis =
 /// Fully qualified because `std.utils` does not re-export `coord`.
 constexpr MojoStaticValue kAliasDynamicCoord = "std.utils.coord.DynamicCoord";
 /// Package-private, so qualified with `_asyncrt`.
-constexpr MojoStaticValue kFnCreateTask = "std.runtime._asyncrt.create_task";
-
-/// Affinity-aware variant (`desired_worker_id=<id>`), for GPU-device launches.
-constexpr MojoStaticValue kFnCreateTaskWithAffinity =
-    "std.runtime._asyncrt._create_task";
+constexpr MojoStaticValue kStructFork = "std.runtime._asyncrt.Fork";
 constexpr MojoStaticValue kFnTaskIdForDevice =
     "max.runtime.asyncrt.task_id_for_device";
 constexpr MojoStaticValue kFnGetSafeTaskId =
@@ -366,9 +358,9 @@ constexpr MojoStaticValue kFnPrint = "print";
 //===----------------------------------------------------------------------===//
 
 constexpr MojoStaticValue kTraitComputeOutputFusionTile =
-    "managed_tensor_slice.ComputeOutputFusionTile";
+    "extensibility.ComputeOutputFusionTile";
 constexpr MojoStaticValue kTraitOutputFusionTile =
-    "managed_tensor_slice.OutputFusionTile";
+    "extensibility.OutputFusionTile";
 constexpr MojoStaticValue kTraitTileTensorLike =
     "layout.tile_tensor._TileTensorLike";
 
@@ -385,13 +377,10 @@ constexpr MojoStaticValue kDecoratorNoInline = "@inline(.never)";
 
 constexpr MojoStaticValue kComptimeOpaquePointer =
     "std.memory.OpaquePointer[MutAnyOrigin]";
-constexpr MojoStaticValue kComptimeInputTensor = "extensibility.InputTensor";
-constexpr MojoStaticValue kComptimeOutputTensor = "extensibility.OutputTensor";
-constexpr MojoStaticValue kComptimeMutableInputTensor =
-    "managed_tensor_slice._MutableInputTensor";
 constexpr MojoStaticValue kComptimeUInt8 = "UInt8";
 constexpr MojoStaticValue kComptimeMutAnyOrigin = "MutAnyOrigin";
-constexpr MojoStaticValue kComptimeMutUntrackedOrigin = "MutUntrackedOrigin";
+constexpr MojoStaticValue kComptimeMutUnsafeUntrackedOrigin =
+    "MutUnsafeUntrackedOrigin";
 constexpr MojoStaticValue kComptimeNone = "None";
 constexpr MojoStaticValue kComptimeOptionalErrorEmpty = "Optional[Error]()";
 constexpr MojoStaticValue kComptimeMutByteBuffer =
@@ -415,7 +404,7 @@ constexpr MojoStaticValue kParameterInput = "input";
 constexpr MojoStaticValue kParameterDType = "dtype";
 constexpr MojoStaticValue kParameterRank = "rank";
 constexpr MojoStaticValue kParameterWidth = "width";
-constexpr MojoStaticValue kParameterStaticSpec = "static_spec";
+constexpr MojoStaticValue kParameterStaticLayout = "static_layout";
 constexpr MojoStaticValue kParameterSize = "size";
 constexpr MojoStaticValue kParameterLength = "length";
 constexpr MojoStaticValue kParameterSimdWidth = "simd_width";
@@ -478,7 +467,6 @@ constexpr std::pair<llvm::StringLiteral, llvm::StringLiteral>
         {"builtin_primitives.primitives", ""},
         {"builtin_kernels", "builtin_kernels"},
         {"extensibility", ""},
-        {"extensibility.managed_tensor_slice", "managed_tensor_slice"},
         {"max.gpu.host", ""},
         {"std.utils", ""},
         {"std.utils.coord", ""},
@@ -525,44 +513,12 @@ constexpr MojoStaticValue kFusedOutputTensor = "FusedOutputTensor";
 // Wrapper classes for high-traffic Mojo types
 //===----------------------------------------------------------------------===//
 //
-// Thin typed accessors over a `MojoValue` (e.g. `mts.unsafePtr()` instead of
+// Thin typed accessors over a `MojoValue` (e.g. `buffer.unsafePtr()` instead of
 // `value.get("unsafe_ptr")()`), so a Mojo rename is a one-line edit.
 //
 //===----------------------------------------------------------------------===//
 
-class ManagedTensorSliceRef {
-public:
-  explicit ManagedTensorSliceRef(MojoValue v) : value(std::move(v)) {}
-
-  static constexpr MojoStaticValue kUnsafePtr = "unsafe_ptr";
-  static constexpr MojoStaticValue kShapeCoord = "shape_coord";
-  static constexpr MojoStaticValue kStridesCoord = "strides_coord";
-  static constexpr MojoStaticValue kToTileTensor = "to_tile_tensor";
-  static constexpr MojoStaticValue kStaticSpec = "static_spec";
-  static constexpr MojoStaticValue kStaticShapeTuple = "_static_shape_tuple";
-  static constexpr MojoStaticValue kStaticStridesTuple =
-      "_static_strides_tuple";
-  static constexpr MojoStaticValue kAlignment = "alignment";
-  /// The raw storage pointer.
-  static constexpr MojoStaticValue kPtr = "_ptr";
-
-  MojoValue staticSpec() const { return value.get(kStaticSpec); }
-  MojoValue staticShapeTuple() const { return value.get(kStaticShapeTuple); }
-  MojoValue staticStridesTuple() const {
-    return value.get(kStaticStridesTuple);
-  }
-  MojoValue alignment() const { return value.get(kAlignment); }
-  MojoValue rawPtr() const { return value.get(kPtr); }
-
-  MojoValue unsafePtr() const { return value.get(kUnsafePtr)(); }
-  MojoValue shapeCoord() const { return value.get(kShapeCoord)(); }
-  MojoValue stridesCoord() const { return value.get(kStridesCoord)(); }
-  MojoValue toTileTensor() const { return value.get(kToTileTensor)(); }
-
-  MojoValue value;
-};
-
-/// What `!mgp.buffer` lowers to: a `MutByteBuffer` view plus an
+/// What `!mgp.buffer` lowers to: a byte `TileTensor` view plus an
 /// `AnyAsyncValueRef` storage handle. Unwrap `.view` before passing to a
 /// kernel stub or register-passable container.
 class OwnedByteBufferRef {
@@ -580,7 +536,7 @@ public:
   MojoValue value;
 };
 
-/// What `!mgp.tensor` lowers to: a `DynamicTensor` view plus a storage
+/// What `!mgp.tensor` lowers to: a typed `TileTensor` view plus a storage
 /// handle. Unwrap `.tensor` before passing to a kernel stub.
 class OwnedTensorRef {
 public:
@@ -713,13 +669,23 @@ public:
   MojoValue value;
 };
 
-class MojoTaskRef {
+class MojoForkRef {
 public:
-  explicit MojoTaskRef(MojoValue v) : value(std::move(v)) {}
+  explicit MojoForkRef(MojoValue v) : value(std::move(v)) {}
 
+  static constexpr MojoStaticValue kStart = "start";
   static constexpr MojoStaticValue kWait = "wait";
+  static constexpr MojoStaticValue kDesiredWorkerId = "desired_worker_id";
+
+  /// Returns the uncalled `start`.
+  MojoValue start() const { return value.get(kStart); }
 
   MojoValue wait() const { return value.get(kWait)(); }
+
+  /// `desired_worker_id = <id>`, which pins the body to a worker.
+  static MojoValue desiredWorkerIdArg(MojoValue workerId) {
+    return kDesiredWorkerId.equal(std::move(workerId));
+  }
 
   MojoValue value;
 };
@@ -737,12 +703,28 @@ public:
   MojoValue value;
 };
 
+class SIMDRef {
+public:
+  explicit SIMDRef(MojoValue v) : value(std::move(v)) {}
+
+  static constexpr MojoStaticValue kCast = "cast";
+
+  /// Returns `value.cast[dtype]()`.
+  MojoValue cast(const MojoValue &dtype) const {
+    return value.get(kCast)[dtype]();
+  }
+
+  MojoValue value;
+};
+
 class TileTensorRef {
 public:
   explicit TileTensorRef(MojoValue v) : value(std::move(v)) {}
 
   static constexpr MojoStaticValue kLayout = "layout";
   static constexpr MojoStaticValue kPtr = "ptr";
+  static constexpr MojoStaticValue kUnsafePtr = "unsafe_ptr";
+  static constexpr MojoStaticValue kLayoutType = "LayoutType";
   static constexpr MojoStaticValue kUnsafeOriginCast = "unsafe_origin_cast";
   static constexpr MojoStaticValue kDstAddressSpace = "dst_address_space";
   static constexpr MojoStaticValue kSrcAddressSpace = "src_address_space";
@@ -752,6 +734,12 @@ public:
   static constexpr MojoStaticValue kStaticProduct = "static_product";
 
   MojoValue layout() const { return value.get(kLayout); }
+
+  /// The tensor's layout type.
+  MojoValue layoutType() const { return kFnTypeOf({value}).get(kLayoutType); }
+
+  /// The raw storage pointer, with an untracked origin.
+  MojoValue unsafePtr() const { return value.get(kUnsafePtr)(); }
 
   /// A `__getattr_param__` field, not a method: do not add `()`.
   MojoValue ptr() const { return value.get(kPtr); }
@@ -802,37 +790,37 @@ public:
   }
 
   /// From a global-memory pointer, parenthesised for compound expressions:
-  ///   `TileTensor((ptr).unsafe_origin_cast[MutUntrackedOrigin](), layout)`
+  ///   `TileTensor(
+  ///       (ptr).unsafe_origin_cast[MutUnsafeUntrackedOrigin](), layout)`
   static MojoValue fromExternalPtr(const MojoValue &ptr,
                                    const MojoValue &layout) {
     MojoValue parenPtr(llvm::formatv("({})", ptr.text).str());
     MojoValue castPtr =
-        parenPtr.get(kUnsafeOriginCast)[kComptimeMutUntrackedOrigin]();
+        parenPtr.get(kUnsafeOriginCast)[kComptimeMutUnsafeUntrackedOrigin]();
     return kStructTileTensor({castPtr, layout});
   }
 
   /// Field type capturing a tensor in a tile fusion struct, with the layout
-  /// rebuilt from `specParam` (e.g. `Self.spec_0`). Matches
-  /// `ManagedTensorSlice.to_tile_tensor()`.
+  /// rebuilt from `specParam` (e.g. `Self.spec_0`).
   static MojoValue captureFieldType(llvm::StringRef dtypeText,
                                     llvm::StringRef specParam) {
     return llvm::formatv("{0}[{1}, {2}[shape_types = "
                          "{3}.static_layout._shape_types, stride_types = "
                          "{3}.static_layout._stride_types], {4}]",
                          kStructTileTensor, dtypeText, kStructTileLayout,
-                         specParam, kComptimeMutUntrackedOrigin)
+                         specParam, kComptimeMutUnsafeUntrackedOrigin)
         .str();
   }
 
   /// Like `fromExternalPtr` but with explicit dtype/LayoutType/mut:
   ///   `TileTensor[dtype=<dtype>, LayoutType=<layoutType>,
-  ///   origin=UntrackedOrigin[mut=<mut>]](ptr=<ptr>, layout=<layout>)`
+  ///   origin=UnsafeUntrackedOrigin[mut=<mut>]](ptr=<ptr>, layout=<layout>)`
   static MojoValue fromExternalPtrExplicit(const MojoValue &ptr,
                                            const MojoValue &layout,
                                            const MojoValue &dtype,
                                            const MojoValue &layoutType,
                                            const MojoValue &mut) {
-    MojoValue origin = kStructUntrackedOrigin[{kParameterMut.equal(mut)}];
+    MojoValue origin = kStructUnsafeUntrackedOrigin[{kParameterMut.equal(mut)}];
     MojoValue tileType = kStructTileTensor[{
         kParameterDType.equal(dtype), kParameterLayoutType.equal(layoutType),
         kParameterOrigin.equal(origin)}];
@@ -845,19 +833,6 @@ public:
 /// `layout.row_major(<shape>)`: the row-major layout of a shape.
 inline MojoValue rowMajorLayout(const MojoValue &shape) {
   return kFnRowMajor({shape});
-}
-
-/// `DynamicCoord[DType.int, <rank>]`.
-inline MojoValue dynamicIntCoord(const MojoValue &rank) {
-  return kAliasDynamicCoord[{kStructDType.get(kEnumDTypeInt), rank}];
-}
-
-/// `<coord>` with every element a runtime `Scalar[DType.int]`, typed as
-/// `DynamicCoord[DType.int, <rank>]`.
-inline MojoValue toDynamicIntCoord(const MojoValue &coord,
-                                   const MojoValue &rank) {
-  return coord.get(MojoValue("make_dynamic"))[kStructDType.get(kEnumDTypeInt)]()
-      .rebind(dynamicIntCoord(rank));
 }
 
 /// `Scalar[<dtype>]`.

@@ -17,11 +17,11 @@
 # TODO: lift this limitation
 
 struct MyList[T: AnyType](Movable where False):
-    var data: Pointer[Self.T, UntrackedOrigin[mut=True]]
+    var data: Pointer[Self.T, UnsafeUntrackedOrigin[mut=True]]
 
     def __init__(out self):
         self.data = Pointer[
-            Self.T, UntrackedOrigin[mut=True]].unsafe_dangling()
+            Self.T, UnsafeUntrackedOrigin[mut=True]].unsafe_dangling()
 
     def __deinit__(deinit self):
         pass

@@ -11,22 +11,16 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 """Small helpers that the legacy and the HAL `DeviceContext` share: the C error
-check, launch-dimension validation, the stream priority range and the type of a
-dump path.
+check, launch-dimension validation and the stream priority range.
 """
 
 from max.gpu.host._driver_handles import _CString
 from max.gpu.host._legacy.dim import Dim
 from std.ffi import external_call
-from std.pathlib import Path
 from std.reflection import (
     SourceLocation,
     call_location,
 )
-from std.utils import Variant
-
-
-comptime _DumpPath = Variant[Bool, Path, StaticString, def() thin -> Path]
 
 
 def _string_from_owned_charptr(c_str: _CString) -> String:

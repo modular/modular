@@ -14,7 +14,7 @@
 
 from std.math import ceildiv, exp, exp2, log
 from std.math.uutils import umod, ufloordiv, udivmod
-from std.collections import Optional, OptionalReg
+from std.collections import Optional
 
 from std.sys import is_nvidia_gpu, align_of
 from std.sys._assembly import inlined_assembly
@@ -800,7 +800,7 @@ def _softmax_gpu[
     output: TileTensor[mut=True, dtype, ...],
     axis: Int,
     ctx: DeviceContext,
-    sink_weights: OptionalReg[
+    sink_weights: Optional[
         TileTensor[sink_type, _SinkWeightsTTLayout, ImmAnyOrigin]
     ] = None,
 ) raises:
@@ -1025,10 +1025,20 @@ def _softmax_gpu[
             sink=sink,
             logsoftmax=logsoftmax,
         ]
+        # The kernel reads `sink_weights` only under `sink`, so a missing one
+        # becomes an empty view it never dereferences.
+        var sink_weights_tt = sink_weights.or_else(
+            TileTensor[sink_type, _SinkWeightsTTLayout, ImmAnyOrigin](
+                ImmPointer[Scalar[sink_type], ImmUnsafeUntrackedOrigin]
+                .unsafe_dangling()
+                .unsafe_origin_cast[ImmAnyOrigin](),
+                _SinkWeightsTTLayout(Coord(Int64(0)), Coord(ComptimeInt[1]())),
+            )
+        )
         ctx.enqueue_function[kernel](
             shape,
             output,
-            sink_weights.unsafe_value(),
+            sink_weights_tt,
             execution_config=pdl_launch_config(
                 grid_dim=num_blocks,
                 block_dim=BLOCK_SIZE,
@@ -1079,7 +1089,7 @@ def softmax_inline[
 
     # FIXME: Input closures may read output in place, but origin tracking
     # cannot express that each row is fully read before it is written.
-    var output_untracked = output.unsafe_origin_cast[MutUntrackedOrigin]()
+    var output_untracked = output.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     with Trace[TraceLevel.OP, target=context.T.target.device_kind_label()](
         "softmax",
         Trace[TraceLevel.OP]._get_detail_str(trace_information),

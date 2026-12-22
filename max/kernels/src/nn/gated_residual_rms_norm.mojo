@@ -102,8 +102,8 @@ comptime POISONS = 5
 1 swaps alpha and beta, 2 skips the branch scale, 3 drops the norm weight's
 offset, 4 normalizes the stream by the branch's sum, 5 skips the last row."""
 
-comptime In[T: DType] = Pointer[Scalar[T], ImmUntrackedOrigin]
-comptime Out[T: DType] = Pointer[Scalar[T], MutUntrackedOrigin]
+comptime In[T: DType] = Pointer[Scalar[T], ImmUnsafeUntrackedOrigin]
+comptime Out[T: DType] = Pointer[Scalar[T], MutUnsafeUntrackedOrigin]
 comptime Piece = SIMD[DType.bfloat16, VEC]
 comptime Wide = SIMD[DType.float32, VEC]
 
@@ -497,7 +497,7 @@ def _gated_residual_split[scale: Bool](a: GatedResidualArgs):
     @__address_space(.shared)
     var bars_storage = Array[SharedMemBarrier, 4](uninitialized=True)
     var bars = bars_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     @__address_space(.shared)
     var mail1_storage = Array[Float32, WIDE_WARPS](uninitialized=True)

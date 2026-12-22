@@ -228,13 +228,13 @@ kgen.generator @lifetime_union<x: !lit.origin<false>, y: !lit.origin<false>>() {
   kgen.param.declare b: origin<false> = <#lit.any.origin>
   kgen.param.declare c: origin<is_mut> = <#lit.any.origin>
 
-  // CHECK: <{(is_mut) c, mut a, imm b}>
+  // CHECK: <{(is_mut) c, imm b, mut a}>
   kgen.param.constant: origin.set = <{imm b, mut a, (is_mut) c, mut a}>
   // CHECK-NEXT: <{mut a}>
   kgen.param.constant: origin.set = <{imm (mutcast mut a)}>
-  // CHECK-NEXT: <{mut a, imm b, mut #lit.any.origin}>
+  // CHECK-NEXT: <{imm b, mut a, mut #lit.any.origin}>
   kgen.param.constant: origin.set = <{mut #lit.any.origin, mut a, imm b}>
-  // CHECK-NEXT: <{mut a, imm b}>
+  // CHECK-NEXT: <{imm b, mut a}>
   kgen.param.constant: origin.set = <{mut {(mutcast imm b), a}}>
 
   // CHECK-NEXT: <{(mutcast mut a), b}>

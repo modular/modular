@@ -3214,9 +3214,7 @@ def _split_tma_gmem_tensor[
 ):
     comptime assert shape.is_flat, "gmem_shape must be a flat Coord"
     var runtime_shape = Coord[*ret.LayoutType.shape_types]()
-    Pointer(to=runtime_shape[0]).write(
-        rebind[type_of(runtime_shape[0])](Int64(dim0))
-    )
+    runtime_shape[0] = rebind[type_of(runtime_shape[0])](Int64(dim0))
     ret = {ptr, row_major(runtime_shape)}
 
 
@@ -3240,12 +3238,8 @@ def _split_tma_gmem_tensor[
 ):
     comptime assert shape.is_flat, "gmem_shape must be a flat Coord"
     var runtime_shape = Coord[*ret.LayoutType.shape_types]()
-    Pointer(to=runtime_shape[0]).write(
-        rebind[type_of(runtime_shape[0])](Int64(dim0))
-    )
-    Pointer(to=runtime_shape[1]).write(
-        rebind[type_of(runtime_shape[1])](Int64(dim1))
-    )
+    runtime_shape[0] = rebind[type_of(runtime_shape[0])](Int64(dim0))
+    runtime_shape[1] = rebind[type_of(runtime_shape[1])](Int64(dim1))
     ret = {ptr, row_major(runtime_shape)}
 
 
@@ -3608,7 +3602,7 @@ struct TMATensorTileArray[
             to accommodate hardware requirements like WGMMA.
     """
 
-    var tensormaps_ptr: MutPointer[UInt8, MutUntrackedOrigin]
+    var tensormaps_ptr: MutPointer[UInt8, MutUnsafeUntrackedOrigin]
     """A static tuple of pointers to TMA descriptors.
 
     This field stores an array of pointers to `TMATensorTile` instances, where each pointer
@@ -3669,7 +3663,7 @@ struct TMATensorTileArray[
         """
         # TODO: this type should properly hold origins
         self.tensormaps_ptr = tensormaps_device.unsafe_ptr().unsafe_origin_cast[
-            MutUntrackedOrigin
+            MutUnsafeUntrackedOrigin
         ]()
 
     @inline(.always)
@@ -3677,7 +3671,7 @@ struct TMATensorTileArray[
         self, index: Int
     ) -> MutPointer[
         TMATensorTile[Self.dtype, Self.cta_tile_shape, Self.desc_shape],
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
     ]:
         """
         Retrieve a TMA descriptor.

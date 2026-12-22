@@ -86,7 +86,7 @@ def _stack_allocation[
     name: Optional[StaticString],
     alignment: Int,
     address_space: AddressSpace,
-]() -> Pointer[T, MutUntrackedOrigin, address_space=address_space]:
+]() -> Pointer[T, MutUnsafeUntrackedOrigin, address_space=address_space]:
     comptime assert (
         address_space == AddressSpace.shared
     ), "QAIC Backend only handles SHARED address space stack allocation"
@@ -102,7 +102,7 @@ def _stack_allocation[
             count=count.__mlir_index__(),
             memoryType=__mlir_attr.`#pop.global_alloc_addr_space<gpu_shared>`,
             _type=Pointer[
-                T, MutUntrackedOrigin, address_space=address_space
+                T, MutUnsafeUntrackedOrigin, address_space=address_space
             ]._mlir_kgen_pointer_type,
             alignment=alignment.__mlir_index__(),
         ]()
@@ -200,10 +200,6 @@ def _qaic_unary_math_fn[
 struct QAICBackendHooks[target: CompilationTarget](PluginHooks):
     comptime device_kind = TargetDeviceKind.other("qaic", True)
 
-    # TODO(DRIV-154): QAIC is 32-bit, so a pointer is half the host's width.
-    # Needs DragonflyDeviceTypeEncoder to encode for that.
-    comptime encode_device_types_with_host_layout = True
-
     comptime unary_math_fn[
         op: _UnaryMathOp, dtype: DType, width: Int
     ]: OptionalReg[_UnaryMathPluginHookFnType] = _qaic_unary_math_fn[
@@ -217,7 +213,9 @@ struct QAICBackendHooks[target: CompilationTarget](PluginHooks):
             /,
             name: Optional[StaticString],
             alignment: Int,
-        ]() thin -> Pointer[T, MutUntrackedOrigin, address_space=address_space]
+        ]() thin -> Pointer[
+            T, MutUnsafeUntrackedOrigin, address_space=address_space
+        ]
     ] = _stack_allocation[
         address_space=address_space, ...
     ] if address_space == AddressSpace.shared else None

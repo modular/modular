@@ -64,8 +64,9 @@ const LOOKUP_QUEUE: usize = 512;
 /// Asks with fewer served hashes than this are answered on the engine thread.
 /// The probe costs about 44 ns per hash, so a shorter ask stalls every row
 /// of the step by under 0.2 ms, while the worker holds its request out of
-/// admission for at least one pass.
-const INLINE_HASHES: usize = 4096;
+/// admission for at least one pass. The same bound caps an import's inline
+/// lookup ([`LeafStore::serves_imports`]).
+const INLINE_HASHES: usize = engine_kv::INLINE_LOOKUP_HASHES;
 
 /// Hashes the lookup worker probes per hold of the plane, so an engine call
 /// waits behind at most this much of a lookup. The connector's lookup is a
@@ -645,6 +646,14 @@ impl<P: TierPlane> HostTierStore<P> {
 }
 
 impl<P: TierPlane> LeafStore for HostTierStore<P> {
+    fn serves_imports(&self) -> bool {
+        // A lookup probes the in-process pool at tens of nanoseconds per hash
+        // and an import asks for at most `INLINE_HASHES` of them, so it is
+        // answered inline; a load is one copy batch. A disaggregated import
+        // asks this tier for its prefix.
+        true
+    }
+
     fn lookup_leaves(
         &self,
         replica: u32,
@@ -1208,6 +1217,16 @@ mod tests {
             *log.lock().expect("fake log poisoned"),
             vec!["shutdown", "dropped"]
         );
+    }
+
+    #[test]
+    fn the_host_tier_serves_imports() {
+        use engine_kv::LeafTier;
+        // A disaggregated import may load its prefix from this tier, through
+        // the store and through the tier built on it.
+        let s = store();
+        assert!(LeafStore::serves_imports(&s));
+        assert!(LeafTier::new(s, vec![true, false, true, false]).serves_imports());
     }
 
     #[test]

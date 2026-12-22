@@ -235,7 +235,7 @@ struct String(
     # form when '_capacity_or_data.is_inline()' is true. The inline form
     # clobbers these fields (except the top byte of the capacity field) with
     # the string data.
-    var _ptr_or_data: Pointer[UInt8, MutUntrackedOrigin]
+    var _ptr_or_data: Pointer[UInt8, MutUnsafeUntrackedOrigin]
     """The underlying storage for the string data."""
     var _len_or_data: Int
     """The number of bytes in the string data."""
@@ -266,46 +266,6 @@ struct String(
 
     comptime printable = Self.digits + Self.ascii_letters + Self.punctuation + " \t\n\r\v\f"
     """All printable ASCII characters."""
-
-    @doc_hidden
-    @deprecated(use=ascii_lowercase)
-    comptime ASCII_LOWERCASE = Self.ascii_lowercase
-    """Alias for `ascii_lowercase`."""
-
-    @doc_hidden
-    @deprecated(use=ascii_uppercase)
-    comptime ASCII_UPPERCASE = Self.ascii_uppercase
-    """Alias for `ascii_uppercase`."""
-
-    @doc_hidden
-    @deprecated(use=ascii_letters)
-    comptime ASCII_LETTERS = Self.ascii_letters
-    """Alias for `ascii_letters`."""
-
-    @doc_hidden
-    @deprecated(use=digits)
-    comptime DIGITS = Self.digits
-    """Alias for `digits`."""
-
-    @doc_hidden
-    @deprecated(use=hex_digits)
-    comptime HEX_DIGITS = Self.hex_digits
-    """Alias for `hex_digits`."""
-
-    @doc_hidden
-    @deprecated(use=oct_digits)
-    comptime OCT_DIGITS = Self.oct_digits
-    """Alias for `oct_digits`."""
-
-    @doc_hidden
-    @deprecated(use=punctuation)
-    comptime PUNCTUATION = Self.punctuation
-    """Alias for `punctuation`."""
-
-    @doc_hidden
-    @deprecated(use=printable)
-    comptime PRINTABLE = Self.printable
-    """Alias for `printable`."""
 
     # ===------------------------------------------------------------------=== #
     # String Implementation Details
@@ -344,62 +304,6 @@ struct String(
     comptime _ref_count_size = size_of[Atomic[Int]]()
     """Size of the reference count prefix for heap strings."""
 
-    @doc_hidden
-    @deprecated(
-        "`String.INLINE_CAPACITY` is an implementation detail and will be"
-        " removed."
-    )
-    comptime INLINE_CAPACITY = Self._inline_capacity
-    """Maximum bytes for inline (SSO) string storage."""
-
-    @doc_hidden
-    @deprecated(
-        "`String.FLAG_HAS_NUL_TERMINATOR` is an implementation detail and"
-        " will be removed."
-    )
-    comptime FLAG_HAS_NUL_TERMINATOR = Self._flag_has_nul_terminator
-    """Flag indicating string has accessible nul terminator."""
-
-    @doc_hidden
-    @deprecated(
-        "`String.FLAG_IS_REF_COUNTED` is an implementation detail and will be"
-        " removed."
-    )
-    comptime FLAG_IS_REF_COUNTED = Self._flag_is_ref_counted
-    """Flag indicating string uses reference-counted storage."""
-
-    @doc_hidden
-    @deprecated(
-        "`String.FLAG_IS_INLINE` is an implementation detail and will be"
-        " removed."
-    )
-    comptime FLAG_IS_INLINE = Self._flag_is_inline
-    """Flag indicating string uses inline (SSO) storage."""
-
-    @doc_hidden
-    @deprecated(
-        "`String.INLINE_LENGTH_START` is an implementation detail and will be"
-        " removed."
-    )
-    comptime INLINE_LENGTH_START = Self._inline_length_start
-    """Bit position where inline length field starts."""
-
-    @doc_hidden
-    @deprecated(
-        "`String.INLINE_LENGTH_MASK` is an implementation detail and will be"
-        " removed."
-    )
-    comptime INLINE_LENGTH_MASK = Self._inline_length_mask
-    """Bit mask for extracting inline string length."""
-
-    @doc_hidden
-    @deprecated(
-        "`String.REF_COUNT_SIZE` is an implementation detail and will be"
-        " removed."
-    )
-    comptime REF_COUNT_SIZE = Self._ref_count_size
-    """Size of the reference count prefix for heap strings."""
-
     # ===------------------------------------------------------------------=== #
     # Life cycle methods
     # ===------------------------------------------------------------------=== #
@@ -418,7 +322,7 @@ struct String(
         # `unsafe_from_address` would reject as a null address.
         var zero = 0
         self._ptr_or_data = Pointer(to=zero).unsafe_bitcast[
-            Pointer[UInt8, MutUntrackedOrigin]
+            Pointer[UInt8, MutUnsafeUntrackedOrigin]
         ]()[]
         self._len_or_data = 0
         self._capacity_or_data = Self._flag_is_inline
@@ -455,7 +359,7 @@ struct String(
         # the string.
         self._ptr_or_data = data._slice._data.unsafe_mut_cast[
             True
-        ]().unsafe_origin_cast[MutUntrackedOrigin]()
+        ]().unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         # Always use static constant representation initially, defer inlining
         # decision until mutation to avoid unnecessary unsafe_memcpy.
         self._capacity_or_data = 0
@@ -473,7 +377,7 @@ struct String(
         self._ptr_or_data = (
             data.ptr()
             .unsafe_mut_cast[True]()
-            .unsafe_origin_cast[MutUntrackedOrigin]()
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         )
         # Always use static constant representation initially, defer inlining
         # decision until mutation to avoid unnecessary unsafe_memcpy.
@@ -876,7 +780,7 @@ struct String(
                 )
 
     @staticmethod
-    def _alloc(capacity: Int) -> Pointer[Byte, MutUntrackedOrigin]:
+    def _alloc(capacity: Int) -> Pointer[Byte, MutUnsafeUntrackedOrigin]:
         """Allocates space for a new out-of-line string buffer."""
         var ptr = alloc(
             Layout[Byte](length=capacity + Self._ref_count_size)
@@ -1777,8 +1681,8 @@ struct String(
         """Returns the number of non-overlapping occurrences of substring
         `substr` in the string.
 
-        If sub is empty, returns the number of empty strings between characters
-        which is the length of the string plus one.
+        If `substr` is empty, returns the number of empty strings between
+        codepoints, which is the number of codepoints in the string plus one.
 
         Args:
           substr: The substring to count.

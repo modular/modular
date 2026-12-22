@@ -37,7 +37,7 @@ from max.dtype import DType
 from max.graph import DeviceRef, Shape
 from max.graph.weights import WeightData, Weights
 from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.architectures import hf_config_shims
 from max.pipelines.architectures.dspark_muse_spark import (
     muse_spark_dspark_draft_arch,
@@ -83,7 +83,7 @@ from max.pipelines.lib.weight_transform import CheckpointRole
 from max.pipelines.speculative import SpeculativeConfig
 from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig, PretrainedConfig
+from transformers import AutoConfig, PreTrainedConfig
 
 _SAFETENSORS_DTYPES = {
     "BF16": DType.bfloat16,
@@ -110,7 +110,7 @@ _DRAFT: _Manifest = json.loads(
 
 
 def _transform(
-    arch: SupportedArchitecture, huggingface_config: PretrainedConfig
+    arch: SupportedArchitecture, huggingface_config: PreTrainedConfig
 ) -> WeightTransform:
     """The arch's safetensors adapter, as serving builds it from the rules."""
     adapters = arch.checkpoint_adapters(
@@ -174,7 +174,7 @@ def _draft_pipeline_config() -> Mock:
 
 
 def _target_config(
-    monkeypatch: pytest.MonkeyPatch, huggingface_config: PretrainedConfig
+    monkeypatch: pytest.MonkeyPatch, huggingface_config: PreTrainedConfig
 ) -> MuseSparkConfig:
     # The tokenizer bound of the vocab tail mask needs the hub; the manifest
     # test only needs the config's geometry.
@@ -281,8 +281,8 @@ def test_the_drafter_names_its_checkpoint_through_one_entry() -> None:
         weights=Mock(),
         adapter=adapter,
         memory_plan=Mock(),
-        return_logits=ReturnLogits.LAST_TOKEN,
-        return_hidden_states=ReturnHiddenStates.NONE,
+        logit_row_kind=LogitRows.LAST,
+        taps=(),
     )
     builder = _module_builder(muse_spark_dspark_draft_arch, GraphRole.DRAFT)
     config = MuseSparkDraftConfig.from_huggingface_config(hf)
@@ -354,8 +354,8 @@ def test_the_fused_graph_names_the_drafter_checkpoint(
         footprint=0,
         planned_max_length=8192,
     )
-    model.return_logits = ReturnLogits.VARIABLE
-    model.return_hidden_states = ReturnHiddenStates.SELECTED_LAYERS
+    model.logit_row_kind = LogitRows.VERIFY
+    model.taps = (TapSpec(layers=(0,)),)
     model.devices = [CPU()]
     model.device_refs = [DeviceRef.CPU()]
     model.compiled_modules = {}
@@ -399,7 +399,7 @@ def test_the_fused_graph_names_the_drafter_checkpoint(
 
 
 def _exclude_expert_layers(
-    huggingface_config: PretrainedConfig, layers: Iterable[int]
+    huggingface_config: PreTrainedConfig, layers: Iterable[int]
 ) -> None:
     """Marks each layer's routed experts bfloat16 in both config lists."""
     quantization_config = huggingface_config.quantization_config

@@ -120,6 +120,9 @@ modular_py_test(
         "//conditions:default": [],
     }),  # FIXME: MOCO-2411
     imports = ["."],
+    per_test_tags = {
+        "test_mla_sparse_decode_graph_gpu.py": ["requires-device-graphs"],
+    },
     precompile_mefs = True,
     # Each sparse decode test compiles its own graphs (~120-220s each), so
     # split those CPU record actions to compile in parallel.
@@ -165,14 +168,14 @@ modular_py_test(
         # packed cache at 128 heads.
         "test.resources:gpu-memory": "4",
     },
-    gpu_constraints = ["//:has_gpu"] + select({
-        "//:b200_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    gpu_constraints = ["//:b200_gpu"],
     imports = ["."],
     precompile_mefs = True,
     precompile_shards = 48,
-    tags = ["gpu"],
+    tags = [
+        "gpu",
+        "requires-device-graphs",
+    ],
     deps = [
         ":mla_sparse_test_utils",
         "//max/python/max:tree",
@@ -363,7 +366,10 @@ modular_py_test(
     imports = ["."],
     # No compilation here (init + execute only), so it's fast enough (~90s for
     # all cases) to run unsharded on a single GPU worker.
-    tags = ["gpu"],
+    tags = [
+        "gpu",
+        "requires-device-graphs",
+    ],
     target_compatible_with = ["//:b200_gpu"],
     deps = [
         ":mla_sparse_graphs",
@@ -444,10 +450,11 @@ modular_py_test(
 )
 
 # GPU consumer for the indexer ops' mixed-batch split: one decode row and one
-# prefill row through both remap arms, each row compared with the same row run
+# prefill row through each arm, each row compared with the same row run
 # alone, and the own-group graph (indexer plus k-pool expand), which uses a
-# target-specific registration. The graphs compile in a CPU record action, so
-# the GPU only runs them.
+# target-specific registration. Runs on SM100 and gfx950; the NVFP4 arm is
+# SM100 only. The graphs compile in a CPU record action, so the GPU only runs
+# them.
 modular_py_test(
     name = "test_mla_indexer_mixed_split_gpu",
     size = "large",
@@ -455,7 +462,11 @@ modular_py_test(
     exec_properties = {
         "test.resources:gpu-memory": "2",
     },
-    gpu_constraints = ["//:b200_gpu"],
+    gpu_constraints = ["//:has_gpu"] + select({
+        "//:b200_gpu": [],
+        "//:mi355_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     imports = ["."],
     precompile_mefs = True,
     tags = ["gpu"],

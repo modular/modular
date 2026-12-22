@@ -101,7 +101,8 @@ struct CudaTargets(TargetAcceleratorCollection):
             " (Ampere A100), sm_86 (Ampere A10), sm_87 (Orin), sm_89 (Ada"
             " L4/RTX4090), sm_90/sm_90a (Hopper H100), sm_100/sm_100a"
             " (Blackwell B100/B200), sm_103/sm_103a (Blackwell B300),"
-            " sm_107/sm_107a (Rubin), sm_110 (Jetson Thor), sm_120/sm_120a"
+            " sm_107/sm_107a (Rubin), sm_110 (Jetson Thor),"
+            " sm_120/sm_120a"
             " (Blackwell RTX5090), sm_121 (DGX Spark)"
         )
         return String(
@@ -201,6 +202,16 @@ comptime NvidiaBlackwellFamily = AcceleratorArchitectureFamily(
     max_thread_block_size=_k,
 )
 """NVIDIA Blackwell datacenter architecture family (sm_100)."""
+
+comptime NvidiaRubinFamily = AcceleratorArchitectureFamily(
+    warp_size=32,
+    threads_per_multiprocessor=64 * 32,
+    # Default mode; _oversized_shared_memory_per_block has the oversized one.
+    shared_memory_per_multiprocessor=228 * _kb,
+    max_registers_per_block=64 * _k,
+    max_thread_block_size=_k,
+)
+"""NVIDIA Rubin architecture family (sm_107)."""
 
 comptime NvidiaBlackwellConsumerFamily = AcceleratorArchitectureFamily(
     warp_size=32,
@@ -641,18 +652,17 @@ comptime Rubin = CompilationTarget[
         `simd_bit_width = 128,`,
         `opaque_plugin = `,
         _cuda_plugins_with[
-            # Rubin is in the sm_10x family with B200 and B300 and keeps
-            # their 228 KiB default shared memory per SM.
-            # TODO(HWABS-544): Confirm the SM count and shared memory on
-            # hardware.
+            # Rubin is in the sm_10x family. NVIDIA lists 224 SMs, but
+            # shipped boards enable 204 to 216; ours have 212. Kernels that
+            # need exact residency read the SM count at run time.
             GPUInfo.from_family(
-                family=NvidiaBlackwellFamily,
+                family=NvidiaRubinFamily,
                 name="Rubin",
                 api="cuda",
                 arch_name="rubin",
                 compute=10.7,
                 version="sm_107a",
-                sm_count=224,
+                sm_count=212,
             )
         ],
         `> : !kgen.target`,
@@ -696,6 +706,66 @@ def _is_sm12x_gpu(info: GPUInfo) -> Bool:
         True if the GPU is a Blackwell consumer (sm_12x) GPU.
     """
     return info.compute >= 12.0 and info.compute < 13.0
+
+
+def _gpc_sm_counts(info: GPUInfo) -> List[Int]:
+    """Returns the SM count of each GPC on `info`, or an empty list when the
+    layout is not known.
+
+    The driver does not report the layout, so it is listed here per GPU.
+    A GPU with no entry has no cluster occupancy model, and kernels that
+    size clusters from it must use a launch that does not need one.
+
+    Args:
+        info: GPU info to look up.
+
+    Returns:
+        The SM count of each GPC, or an empty list.
+    """
+    if info == B200.gpu_info():
+        return [20, 20, 20, 18, 18, 18, 18, 10, 2, 2, 2]
+    # TODO(HWABS-543): Confirm the B300 layout with
+    # `cuOccupancyMaxActiveClusters` on a B300.
+    if info == B300.gpu_info():
+        return [20, 20, 20, 20, 20, 20, 20, 20]
+    return []
+
+
+def _gpc_layout_sm_total(info: GPUInfo) -> Int:
+    var total = 0
+    for sms in _gpc_sm_counts(info):
+        total += sms
+    return total
+
+
+def _max_resident_clusters[info: GPUInfo](cluster_size: Int) -> Optional[Int]:
+    """Returns how many clusters of `cluster_size` CTAs, one CTA per SM, can
+    be resident on `info` at once.
+
+    A cluster cannot span GPCs, so each GPC holds `gpc_sms // cluster_size`
+    clusters, which can be fewer than `sm_count // cluster_size`.
+
+    Parameters:
+        info: GPU info to look up.
+
+    Args:
+        cluster_size: The number of CTAs in each cluster.
+
+    Returns:
+        The resident cluster count, or None when the GPC layout of `info`
+        is not known.
+    """
+    comptime gpcs = _gpc_sm_counts(info)
+    comptime if not gpcs:
+        return None
+    else:
+        comptime assert (
+            _gpc_layout_sm_total(info) == info.sm_count
+        ), t"the GPC layout of {info.name} does not sum to its SM count"
+        var total = 0
+        for sms in materialize[gpcs]():
+            total += sms // cluster_size
+        return total
 
 
 # ===-----------------------------------------------------------------------===#

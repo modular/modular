@@ -23,8 +23,6 @@ M5 gates increment 3 of the prefill bring-up (DESIGN.md).
 `_run` drives the single `fa_prefill_apple` kernel (the wide-threadgroup no-SMEM
 prefill, `num_simdgroups=16`) against the fp32 reference for every shape/mask.
 """
-
-from std.collections import OptionalReg
 from max.gpu.host import DeviceContext
 from std.math import exp, isinf, isnan, sqrt
 from std.random import seed
@@ -268,7 +266,7 @@ def _run[
     for h in range(num_heads):
         sink_h[h] = Scalar[qkv_type](sink_w[h])
     ctx.enqueue_copy(sink_d, sink_h)
-    comptime SinkOpt = OptionalReg[ImmutTileTensor1D[qkv_type]]
+    comptime SinkOpt = Optional[ImmutTileTensor1D[qkv_type]]
     var sink_opt: SinkOpt
     comptime if use_sink:
         sink_opt = SinkOpt(immut_tile_tensor_1d(sink_d.unsafe_ptr(), num_heads))

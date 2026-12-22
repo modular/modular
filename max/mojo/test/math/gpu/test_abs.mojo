@@ -11,12 +11,12 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import A100, MI355X
 from max.gpu.host.compile import _compile_code
 from std.testing import assert_true, TestSuite
 
-comptime A100_TARGET = get_gpu_target["sm_80"]()
-comptime MI355X_TARGET = get_gpu_target["mi355x"]()
+comptime A100_TARGET = A100
+comptime MI355X_TARGET = MI355X
 
 
 def test_abs() raises:

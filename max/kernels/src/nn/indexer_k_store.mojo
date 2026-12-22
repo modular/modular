@@ -234,7 +234,7 @@ def index_key_layer_pages[
     record_bytes: Int
 ](
     blocks: TileTensor[.uint8, ...], page_stride: Int, layer: Int
-) raises -> Tuple[MutPointer[UInt8, MutUntrackedOrigin], Int]:
+) raises -> Tuple[MutPointer[UInt8, MutUnsafeUntrackedOrigin], Int]:
     """Locates one layer's pages in a multi-layer paged index-key leaf.
 
     The leaf is `[blocks, 1, layers, page_size, 1, record_bytes]`: each block
@@ -275,7 +275,7 @@ def index_key_layer_pages[
     var base = (
         blocks.unsafe_ptr()
         .unsafe_mut_cast[True]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         .unsafe_address_space_cast[.generic]()
     )
     return (

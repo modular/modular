@@ -451,7 +451,17 @@ fn a_gemma_geometry_import_reads_only_the_suffix_past_a_cached_prefix() {
     assert_eq!(planned, imported_tokens);
     let reused = decoder
         .kv
-        .start_import(id, &as_u32, &[], imported_tokens as u32, 0, true, &[], &[])
+        .start_import(
+            id,
+            &as_u32,
+            &[],
+            imported_tokens as u32,
+            0,
+            true,
+            &[],
+            &[],
+            None,
+        )
         .expect("started");
     assert_eq!(reused as usize, hit_pages * PAGE);
     let poll = decoder.kv.poll_transfers();

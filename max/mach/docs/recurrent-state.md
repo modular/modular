@@ -183,10 +183,11 @@ page-boundary cut.
   page size that is not a multiple of each written region's `G`, and slots
   that disagree with the regions (0 with a written region, or more than 0
   without one).
-- **Stamp.** For a prefill forward that starts on a page boundary, the branch
-  point and the prompt-end boundary strictly inside it each get a fresh page
-  per leaf, recorded as a pending in-forward rung. With more due than `C`, the
-  prompt end comes first. The pool zeroes the page of an
+- **Stamp.** For a prefill forward whose start is a multiple of the written
+  leaves' granularity (their least common multiple, which divides the page),
+  the branch point and the prompt-end boundary strictly inside it each get a
+  fresh page per leaf, recorded as a pending in-forward rung. With more due
+  than `C`, the prompt end comes first. The pool zeroes the page of an
   `empty_at_page_boundary` leaf and the graph writes the others. A rung that
   finds no free page even after eviction is skipped
   (`rungs_in_forward_skipped`); nothing is preempted.
@@ -194,9 +195,11 @@ page-boundary cut.
   boundary, so the next one starts on one too; it never cuts for a rung.
 - **Retire.** The forward's retire publishes its in-forward rungs like any
   rung. A preempt or cancel frees their pages with the request's lease.
-- **Fallback.** A prefill forward that starts inside a page, such as a
-  sub-page chunk or a resume from an exact-end tail, keeps the cut. The
-  `in_forward_cut_fallbacks` event counts such forwards with a rung due.
+- **Fallback.** A prefill forward whose start is off that granularity, such
+  as a resume from an exact-end tail under GLM-5.3-Flash's `G = 32`, keeps the
+  cut. At `G = 1` (Inkling's conv rings, Nemotron-H's Mamba-2 leaves) every
+  start qualifies. The `in_forward_cut_fallbacks` event counts such forwards
+  with a rung due.
 - **Admission pricing.** Admission prices `1 + C` pages per recurrent leaf
   (the live page and one per slot, which the successor shares). This is
   pricing, not a reservation: overlapped forwards can hold more at once,
@@ -207,8 +210,62 @@ GLM-5.3-Flash declares its KDA conv (`G = 1`) and recurrent (`G = 32`) leaves
 stage, a page that is a multiple of 32 tokens, the `"safe"` gate, a float32
 pool, and either the SM100 prefill at its head counts or, without
 speculation, the gfx950 chunk pipeline. Its indexer tail ring is always
-`empty_at_page_boundary`. Elsewhere the KDA leaves are `none` and the engine
-cuts as before.
+`empty_at_page_boundary`. Kimi K3 declares the same two leaves the same way
+(`G = 1` and `G = 32`, `C = 2`) without speculation on gfx950, with no
+pipeline stage, the `"safe"` gate, 128-wide heads, a float32 recurrent pool
+and a page that is a multiple of 32 tokens. Its plain forward runs
+`kda_decode_checkpoint`, which writes the state on each arm it routes a batch
+to (the gfx950 chunk pipeline and the token-serial kernel), and the conv
+writes its bf16 window. Under
+DSpark its prompt rows run the verify ops, which write none, so a speculative
+Kimi K3 export declares `none`. Elsewhere the KDA leaves are `none` and the
+engine cuts as before.
+
+Qwen3.5 (`qwen3_5_modulev3`) declares its gated-DeltaNet conv (`G = 1`) and
+recurrent (`G = 16`) leaves `written`, with `C = 2`, where every prompt path
+writes them: no pipeline stage, a page that is a multiple of 16 tokens, no
+per-row verify, and either the SM100 chunk path with a bf16 pool at head dims
+the bt16 chain serves (and, with speculation, that `kda_chunk_rows` serves),
+or, without speculation, any path off it. Elsewhere the leaves are `none` and
+the engine cuts as before. On SM100 a prompt row's recurrence runs the bt16
+chain of `kda_chunk` (or of `kda_chunk_rows` for a verify's prompt rows),
+which writes the state at its 16-token chunk ends; the verify conv writes
+the prompt rows' windows. Elsewhere the token-serial
+`gated_delta_recurrence_fwd` writes the state at any token. A speculative
+graph off SM100 runs its prompt rows through verify rings that write none,
+which is why it keeps the cut. The bt16 chain and
+`gated_delta_recurrence_fwd` both walk on from the stored (rounded) state,
+so a hit reproduces the forward that wrote it. The checkpoint ops, and each
+layer's read of its row of the tables, run only in steps that carry a prompt
+row, so decode and pure verify steps launch what they did before.
+
+Inkling and Inkling 2 declare every short-conv leaf `written` at `G = 1`,
+`C = 2`, with or without a drafter. Their conv state is a ring indexed by
+position, so the state after a row's first `t` tokens is just the inputs at
+the `ring_len` positions before `t`: those inside the chunk come from the
+op's input, the rest from the row's ring, read by the thread that commits
+them before it overwrites them. Every op a row runs through (`short_conv_ring`,
+Inkling's fused Q/K-norm + conv prologue and Inkling 2's fused K/V prologue)
+covers decode, prefill, mixed and verify rows in one launch, so a verify
+batch's prompt rows write their checkpoints too.
+
+Nemotron-H declares both Mamba-2 leaves `written` at `G = 1`, `C = 2`, with or
+without a drafter. Each op writes the state after token `t` of a prompt row:
+
+- **Conv**: copies the window ending at `t`.
+- **Serial SSD scan**: scans the row in segments that end at its checkpoints,
+  and stores the state at each segment end like a final state.
+- **Chunked SSD scan, `t` at a chunk end**: stores the state entering chunk
+  `t / 256`.
+- **Chunked SSD scan, `t` inside a chunk**: adds a slot for the partial chunk
+  `[t - t % 256, t)` to its chunk table (state only, no output). It starts from
+  the state entering chunk `t / 256` and advances it over those tokens, exactly
+  as a forward that stops at `t` computes its last chunk.
+- **Mixed verify batches**: the prompt rows write their checkpoints too, so
+  DSpark exports keep them. Decode and verify rows take none.
+
+The checkpoint is bit for bit the final state of a forward cut at `t` on the
+same algorithm, and no output or final state changes.
 
 ### Rung policy
 
@@ -394,7 +451,14 @@ pipeline artifact, serves the longest length it can hold.
   rows alongside paged KV. It does not carry cached rungs or speculative
   verify scratch. A pipeline import carries the live rows too when the
   stages hold them (GLM-5.3-Flash), each stage's layers of each row scattered
-  into the decoder's, and refuses a recurrent decoder otherwise.
+  into the decoder's, and refuses a recurrent decoder otherwise. With
+  `--disagg-import-reuse` an import still reuses the decoder's resident paged
+  prefix: the live rows it carries are the state after the whole imported
+  prompt, so its hit need not end on a rung and claims none, and the import
+  publishes no rung for a depth the transfer wrote (see
+  [disaggregation](internal/disaggregation.md#which-pages-move)). A host/disk
+  tier that serves the import loads only its paged pages: no rung is asked
+  for, loaded or restored, and the live rows keep the imported depth.
 - **`/reset_prefix_cache`.** Drops every prompt checkpoint hold, then every
   cached page no request references, rungs included; what a running request
   references stays published.

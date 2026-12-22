@@ -219,7 +219,7 @@ def _keep_pass[
     strict: Bool,
     by_phi: Bool,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
     keys: MutPointer[UInt64, ko, address_space=.shared],
     ctl: MutPointer[UInt32, co, address_space=.shared],
     row: Int,
@@ -301,7 +301,7 @@ def _plateau_ties[
     //,
     poison: Int,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
     sink: S,
     ctl: MutPointer[UInt32, co, address_space=.shared],
     row: Int,
@@ -351,7 +351,7 @@ def _plateau_ties[
 def _filtered_select[
     in_dtype: DType, S: TopkSink, so: MutOrigin, //, sig_bits: Int, poison: Int
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
     sink: S,
     smem: MutPointer[UInt32, so, address_space=.shared],
     N: Int,
@@ -384,7 +384,7 @@ def _filtered_select[
 
     var row = row_idx * N
     # The histogram and the keys are two regions of one buffer.
-    var hist = smem.unsafe_origin_cast[MutUntrackedOrigin]()
+    var hist = smem.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     var keys = hist.unsafe_offset(nbins).unsafe_bitcast[UInt64]()
     # [0] split bin, [1] keys strictly above it, [2] keys in it, [3] kept-key
     # cursor, [4] output cursor, [5] tie-list cursor, [6] threshold column,
@@ -611,12 +611,12 @@ def filtered_topk_block[
     sig_bits: Int = _hsel_sig_bits[in_dtype](),
     poison: Int = 0,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
+    out_idxs: MutPointer[Int32, _],
     N: Int,
     K: Int,
     row_bounds: RB,
-    fallback: MutPointer[UInt8, MutAnyOrigin],
+    fallback: MutPointer[UInt8, _],
     smem: MutPointer[UInt32, so, address_space=.shared],
     row: Int,
     tid: Int,
@@ -665,12 +665,12 @@ def filtered_topk_block[
 def _filtered_topk_kernel[
     in_dtype: DType, RB: RowBound, poison: Int
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
     row_bounds: RB,
-    fallback: MutPointer[UInt8, MutAnyOrigin],
+    fallback: MutPointer[UInt8, MutUnsafeUntrackedOrigin],
 ):
     """`filtered_topk_block` for row `block_idx.x`. The full select stays out
     of this kernel so its shared memory does not limit the rows in flight."""
@@ -694,12 +694,12 @@ def _filtered_topk_kernel[
 def _fallback_topk_kernel[
     in_dtype: DType, RB: RowBound
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
     row_bounds: RB,
-    fallback: ImmPointer[UInt8, ImmAnyOrigin],
+    fallback: ImmPointer[UInt8, ImmUnsafeUntrackedOrigin],
 ):
     """The full select over the rows the filtered launch flagged; every other
     row's block exits at once."""
@@ -720,13 +720,13 @@ def filtered_topk_launch[
     in_dtype: DType, RB: RowBound, //, poison: Int = 0
 ](
     ctx: DeviceContext,
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
+    out_idxs: MutPointer[Int32, _],
     N: Int,
     K: Int,
     rows: Int,
     row_bounds: RB,
-    fallback: MutPointer[UInt8, MutAnyOrigin],
+    fallback: MutPointer[UInt8, _],
 ) raises:
     """Runs the filtered select's two launches, with the caller's flags.
 
@@ -750,13 +750,16 @@ def filtered_topk_launch[
         row_bounds: Per-row live column counts and output sinks.
         fallback: One flag per row, written by the first launch.
     """
+    var scores_k = in_scores.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
+    var out_k = out_idxs.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+    var flags_k = fallback.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     ctx.enqueue_function[_filtered_topk_kernel[in_dtype, RB, poison]](
-        in_scores,
-        out_idxs,
+        scores_k,
+        out_k,
         Int32(N),
         Int32(K),
         row_bounds,
-        fallback,
+        flags_k,
         grid_dim=rows,
         block_dim=_PTOPK_BLOCK,
         shared_mem_bytes=FILTER_SMEM_BYTES,
@@ -766,12 +769,12 @@ def filtered_topk_launch[
         attributes=pdl_launch_attributes(PDLLevel.ON),
     )
     ctx.enqueue_function[_fallback_topk_kernel[in_dtype, RB]](
-        in_scores,
-        out_idxs,
+        scores_k,
+        out_k,
         Int32(N),
         Int32(K),
         row_bounds,
-        fallback.as_imm(),
+        fallback.as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         grid_dim=rows,
         block_dim=_PTOPK_BLOCK,
         shared_mem_bytes=FILTER_SMEM_BYTES,
@@ -786,8 +789,8 @@ def filtered_topk_block_split[
     in_dtype: DType, RB: RowBound, //
 ](
     ctx: DeviceContext,
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
+    out_idxs: MutPointer[Int32, _],
     N: Int,
     K: Int,
     rows: Int,
@@ -849,8 +852,8 @@ struct FilteredTopk(IndexerTopk):
         in_dtype: DType, RB: RowBound
     ](
         ctx: DeviceContext,
-        scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-        out_idxs: MutPointer[Int32, MutAnyOrigin],
+        scores: ImmPointer[Scalar[in_dtype], _],
+        out_idxs: MutPointer[Int32, _],
         n: Int,
         k: Int,
         rows: Int,

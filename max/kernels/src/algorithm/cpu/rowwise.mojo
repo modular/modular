@@ -760,9 +760,9 @@ def launch[
                         )
                         var ctx = Context[params_phased](
                             partials_base=phased_buf,
-                            counters_base=MutPointer[Int32, MutUntrackedOrigin](
-                                unsafe_from_address=1
-                            ),
+                            counters_base=MutPointer[
+                                Int32, MutUnsafeUntrackedOrigin
+                            ](unsafe_from_address=1),
                             blocks_per_row=Int32(num_splits),
                             block_in_row=Int32(split_idx),
                             row_idx=Int32(row_idx),

@@ -220,15 +220,19 @@ def _gather_quantized_rows_kernel[
     in_scales_layout: TensorLayout,
     order_layout: TensorLayout,
 ](
-    out_data: TileTensor[.float8_e4m3fn, out_data_layout, MutUntrackedOrigin],
+    out_data: TileTensor[
+        .float8_e4m3fn, out_data_layout, MutUnsafeUntrackedOrigin
+    ],
     out_scales: TileTensor[
-        .float8_e8m0fnu, out_scales_layout, MutUntrackedOrigin
+        .float8_e8m0fnu, out_scales_layout, MutUnsafeUntrackedOrigin
     ],
-    in_data: TileTensor[.float8_e4m3fn, in_data_layout, ImmUntrackedOrigin],
+    in_data: TileTensor[
+        .float8_e4m3fn, in_data_layout, ImmUnsafeUntrackedOrigin
+    ],
     in_scales: TileTensor[
-        .float8_e8m0fnu, in_scales_layout, ImmUntrackedOrigin
+        .float8_e8m0fnu, in_scales_layout, ImmUnsafeUntrackedOrigin
     ],
-    order: TileTensor[.uint32, order_layout, ImmUntrackedOrigin],
+    order: TileTensor[.uint32, order_layout, ImmUnsafeUntrackedOrigin],
     topk: Int32,
 ):
     var row = block_idx.x

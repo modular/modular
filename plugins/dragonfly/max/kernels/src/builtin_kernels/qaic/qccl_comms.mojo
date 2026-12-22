@@ -31,7 +31,7 @@ from std.ffi import _get_global_or_null, c_int, external_call
 from max.gpu.host import DeviceContext, DeviceContextArray
 from std.memory.alloc import Layout, alloc
 
-from std.runtime._asyncrt import TaskGroup
+from std.runtime._asyncrt import StaticForkJoin
 from max.runtime.asyncrt import task_id_for_device
 from max.runtime.tracing import _is_range_recording, _range_begin, _range_end
 
@@ -329,7 +329,7 @@ def _launch_per_device[
     var errors = Array[Optional[Error], num_devices](fill=Optional[Error]())
 
     @inline(.always)
-    __async def wrapper[index: Int]() {mut errors, imm} -> None:
+    def lane[index: Int]() {mut errors, imm}:
         var range_opened = _is_range_recording()
         if range_opened:
             _range_begin(op, 0)
@@ -340,11 +340,15 @@ def _launch_per_device[
         if range_opened:
             _range_end()
 
-    var tg = TaskGroup()
+    # Resolved first so that a raise cannot leave started lanes unwaited.
+    var worker_ids = Array[Int, num_devices](fill=-1)
     comptime for i in range(num_devices):
-        var worker_id = task_id_for_device(Int(dev_ctxs[i].device().id))
-        tg._create_task(wrapper[i](), desired_worker_id=worker_id)
-    tg.wait()
+        worker_ids[i] = task_id_for_device(Int(dev_ctxs[i].device().id))
+
+    var group = StaticForkJoin[num_devices](lane)
+    comptime for i in range(num_devices):
+        group.start[i](desired_worker_id=worker_ids[i])
+    group.wait()
 
     comptime for i in range(num_devices):
         if errors[i]:

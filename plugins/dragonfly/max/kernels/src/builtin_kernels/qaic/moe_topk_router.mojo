@@ -244,11 +244,11 @@ def topk_router_kernel[
     norm_weights: Bool,
     num_cores: Int,
 ](
-    expert_indices: MutPointer[Int32, MutUntrackedOrigin],
-    expert_weights: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    logits: ImmPointer[Scalar[dtype], ImmUntrackedOrigin],
-    expert_bias: ImmPointer[Scalar[bias_type], ImmUntrackedOrigin],
-    expert_scale: ImmPointer[Scalar[scale_type], ImmUntrackedOrigin],
+    expert_indices: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    expert_weights: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    logits: ImmPointer[Scalar[dtype], ImmUnsafeUntrackedOrigin],
+    expert_bias: ImmPointer[Scalar[bias_type], ImmUnsafeUntrackedOrigin],
+    expert_scale: ImmPointer[Scalar[scale_type], ImmUnsafeUntrackedOrigin],
     routed_scaling_factor: Float32,
     num_tokens: Int,
 ):
