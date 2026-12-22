@@ -146,7 +146,11 @@ def _heap_sort[
     while size > 1:
         size -= 1
         span.unsafe_swap_elements(0, size)
-        _heap_sort_fix_down(span, 0, cmp_fn)
+        # Sift down within the remaining heap only: the elements from `size` on
+        # are already in their final positions.
+        _heap_sort_fix_down(
+            span.unsafe_subspan(offset=0, length=size), 0, cmp_fn
+        )
 
 
 @inline(.always)
@@ -202,10 +206,20 @@ def _quicksort[
     if size == 0:
         return
 
+    # Past this many levels of partitioning the pivots are degenerate, as an
+    # adversarial input can force for any median-of-3 choice. Switching to heap
+    # sort there bounds the worst case at O(n log n), as in introsort.
+    var depth_limit: Int = 2 * (
+        (bit_width_of[DType.int]() - 1) ^ count_leading_zeros(size | 1)
+    )
+
     var stack = List[Span[T, origin]](capacity=_estimate_initial_height(size))
+    var depths = List[Int](capacity=_estimate_initial_height(size))
     stack.append(span)
+    depths.append(0)
     while len(stack) > 0:
         var interval = stack.pop()
+        var depth = depths.pop()
         var len = len(interval)
 
         comptime if do_smallsort:
@@ -215,6 +229,10 @@ def _quicksort[
 
         if len < insertion_sort_threshold:
             _insertion_sort(interval, cmp_fn)
+            continue
+
+        if depth > depth_limit:
+            _heap_sort(interval, cmp_fn)
             continue
 
         # pick median of 3 as pivot
@@ -234,6 +252,7 @@ def _quicksort[
                         offset=pivot + 1, length=len - pivot - 1
                     )
                 )
+                depths.append(depth + 1)
             continue
 
         var pivot = _quicksort_partition_right(interval, cmp_fn)
@@ -244,9 +263,11 @@ def _quicksort[
                     offset=pivot + 1, length=len - pivot - 1
                 )
             )
+            depths.append(depth + 1)
 
         if pivot > 1:
             stack.append(interval.unsafe_subspan(offset=0, length=pivot))
+            depths.append(depth + 1)
 
 
 # ===-----------------------------------------------------------------------===#
