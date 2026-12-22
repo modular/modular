@@ -42,9 +42,7 @@ A kernel takes these steps, in order. The Mojo paths are under
    hooks. The `ArgPacker` hook, here the default `DenseArgPacker`
    (`hal/kernel_args.mojo`), encodes each argument: a pointer to the bytes of
    the argument's device type, with its `size_of` on the device. A struct is
-   copied bit for bit. OpenCL inherits `_normalize_config` and `enqueue`
-   defaults that fail at compile time, so this typed launch path is not yet
-   supported by its MAX hooks.
+   copied bit for bit. The `enqueue` hook then submits the packed arguments.
 5. The grid/block submission method, `Queue.execute_grid_block()`
    (`hal/queue.mojo`), calls `M_driver_queue_execute` through
    `execute_function` (`hal/plugin.mojo`),
@@ -182,8 +180,9 @@ The std hooks are in `max/mojo/max/_plugin/opencl/std_plugin.mojo`:
 The MAX hooks (`max/mojo/max/_plugin/opencl/__init__.mojo`) set `barrier_fn`
 to `_Z7barrierj(3)`, a work-group barrier that also orders global memory,
 which lowers to `OpControlBarrier` with Workgroup scopes and semantics 784.
-The driver hooks don't implement `enqueue` or `_normalize_config` yet, so a
-typed launch doesn't compile; see step 4 of the launch path above.
+The same struct implements the launch hooks. `_normalize_config` converts a
+launch to a grid/block config, and raises for launch attributes. `enqueue`
+passes the config to `Queue.execute_grid_block()`.
 
 ## Runtime tests
 

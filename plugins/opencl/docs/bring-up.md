@@ -224,9 +224,11 @@ custom messages. See the
 
 ## Step 6: driver hooks and the first kernel
 
-Unchanged: `OpenCLMaxPluginHooks` (`max/mojo/max/_plugin/opencl/__init__.mojo`)
-overrides none of the driver hooks, because the driver takes only the grid and
-block of a launch. The first kernels (M4) run on every device:
+`OpenCLMaxPluginHooks` (`max/mojo/max/_plugin/opencl/__init__.mojo`) implements
+the three launch members that
+[execution config](../../docs/bring-up.md#execution-config) describes. The
+driver takes only the grid and block of a launch, so `_normalize_config` raises
+for launch attributes. The first kernels (M4) run on every device:
 `max/test/opencl_vector_add.mojo`, `opencl_block_reduce.mojo`,
 `opencl_kernel_args.mojo` and `opencl_struct_args.mojo`, except
 `opencl_struct_args.mojo` on the Intel CPU (see the
