@@ -212,6 +212,9 @@ This version is still a work in progress.
   `TensorTuple` for variadic operands. Use `TileTensor` for a tensor built by
   hand.
 
+- **Breaking change.** Removed the deprecated `TileTensor.ptr`. Use
+  `TileTensor.unsafe_ptr()` instead.
+
 ## Tools
 
 ## Fixes

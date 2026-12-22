@@ -1334,22 +1334,6 @@ struct TileTensor[
         ]()
         self.layout = other.layout
 
-    @doc_hidden
-    @inline(.always)
-    @deprecated(use=unsafe_ptr)
-    def __getattr_param__[
-        name: StringLiteral
-    ](
-        self,
-        out result: Pointer[
-            Scalar[Self.dtype], Self.origin, address_space=Self.address_space
-        ],
-    ):
-        comptime assert (
-            name == "ptr"
-        ), "TileTensor.__getattr_param__ only support 'ptr'"
-        result = self.unsafe_ptr()
-
     @inline(.always)
     def unsafe_ptr(
         self,
@@ -4130,7 +4114,7 @@ struct TileTensor[
 
         Works for tensors backed by either `DefaultEngine` or
         `DevicePointerEngine`. In both cases the base pointer is recovered
-        through the engine (`self.ptr`), so the resulting non-owning
+        through the engine (`unsafe_ptr()`), so the resulting non-owning
         `DeviceBuffer` covers exactly this tensor's elements, honoring any
         offset baked into the storage handle.
 
