@@ -21,7 +21,7 @@ from std.sys import (
     simd_width_of,
     size_of,
 )
-from std.sys.info import _accelerator_arch
+from std.sys.info import CompilationTarget, _accelerator_arch
 
 from std.algorithm.functional import tile_and_unswitch
 
@@ -93,6 +93,7 @@ from .amd_rdna import (
     gemm_kernel_rdna_epilogue_fn,
 )
 from .apple import enqueue_apple_matmul_8x8
+from .portable import enqueue_portable_gemm, supports_portable_gemm
 from .sm80.dispatch import create_matmul_configs_ampere
 from .sm90.dispatch import matmul_dispatch_sm90
 from .sm100_structured.default.dispatch import matmul_dispatch_sm100
@@ -1095,6 +1096,42 @@ def _matmul_gpu[
         has_epilogue_fn=False,
         has_compute_fn=True,
     ](c, a, b, no_epilogue_fn, compute_fn, ctx)
+
+
+def _portable_gemm_enabled[target: CompilationTarget]() -> Bool:
+    """Returns whether the dispatch on `target` can use the portable kernel in
+    place of the naive one.
+
+    The portable kernel is off unless the `MODULAR_ENABLE_PORTABLE_MATMUL`
+    compile define is true, for example with
+    `mojo -D MODULAR_ENABLE_PORTABLE_MATMUL=true`. It is tested only on NVIDIA,
+    AMD and Apple GPUs, so any other accelerator keeps the naive kernel.
+    """
+    return get_defined_bool["MODULAR_ENABLE_PORTABLE_MATMUL", False]() and (
+        target.is_nvidia_gpu() or target.is_amd_gpu() or target.is_apple_gpu()
+    )
+
+
+def _prefer_portable_gemm[
+    target: CompilationTarget, *, has_epilogue_fn: Bool
+](c: TileTensor, a: TileTensor, b: TileTensor) -> Bool:
+    """Returns whether the dispatch on `target` uses the portable kernel, not
+    the naive one, for these operands.
+
+    A thin output leaves most of a block's tile idle, so the kernel with one
+    thread for each element, which also takes any stride, can be faster.
+    Apple's limit is where the naive kernel stops being faster. NVIDIA and AMD
+    keep a margin over B200 and MI355, the only GPUs of theirs that were
+    measured.
+    """
+    comptime tiled_on_thin = target.is_amd_gpu() or target.is_apple_gpu()
+    comptime min_m = 1 if tiled_on_thin else 16
+    comptime min_n = 8 if tiled_on_thin else 16
+    return (
+        Int(c.dim[0]()) >= min_m
+        and Int(c.dim[1]()) >= min_n
+        and supports_portable_gemm[has_epilogue_fn=has_epilogue_fn](c, a, b)
+    )
 
 
 def _matmul_gpu_impl[
@@ -2573,6 +2610,18 @@ def _matmul_gpu_impl[
                 WARP_TILE_M=2,
                 WARP_TILE_N=2,
             ]()
+            return
+
+    comptime if _portable_gemm_enabled[ctx.target]():
+        if _prefer_portable_gemm[ctx.target, has_epilogue_fn=has_epilogue_fn](
+            c, a, b
+        ):
+            logger.info("Executing: Portable MATMUL kernel")
+            enqueue_portable_gemm[
+                transpose_b=transpose_b,
+                has_epilogue_fn=has_epilogue_fn,
+                has_compute_fn=has_compute_fn,
+            ](c, a, b, epilogue_fn, compute_fn, ctx)
             return
 
     logger.info("Executing: Naive MATMUL kernel")
