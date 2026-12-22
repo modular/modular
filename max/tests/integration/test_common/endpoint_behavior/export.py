@@ -19,10 +19,12 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from test_common.endpoint_behavior.gate import Pending
 from test_common.endpoint_behavior.plugin import CollectedTest, collect_tests
 from test_common.endpoint_behavior.profiles import (
     Profile,
     baseline_of,
+    baseline_source,
     load_profile,
     profile_files,
 )
@@ -36,20 +38,14 @@ from test_common.endpoint_behavior.suite import (
 
 def rule(profile: Profile, test: CollectedTest) -> dict[str, object]:
     """Records the decision, including what future default edits can change."""
-    # TODO(CENG-1622): Remove the pending argument and marker source once
-    # the base has export.py. For the first comparison CI copies this module
-    # into the base, where the resolver still takes the marker's deferral.
-    args = (test.pending,) if hasattr(test, "pending") else ()
-    baseline = baseline_of(profile, test.test_id, test.default, *args)
+    baseline = baseline_of(profile, test.test_id, test.default)
     row = profile.rows.get(test.test_id)
-    deadline = getattr(baseline, "deadline", None)
+    deadline = baseline.deadline if isinstance(baseline, Pending) else None
     return {
         "result_type": test.default.result_type.value,
         "default": test.default.written,
         "baseline": baseline.written,
-        "baseline_source": "profile"
-        if row
-        else ("marker" if args and args[0] else "default"),
+        "baseline_source": baseline_source(profile, test.test_id),
         "reason": row.reason if row else None,
         "deadline": deadline.isoformat() if deadline else None,
     }
