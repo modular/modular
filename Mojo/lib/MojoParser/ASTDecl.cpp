@@ -761,6 +761,16 @@ void StructASTDecl::setParamDecls(ArrayRef<ASTDecl *> decls) {
   paramDecls = shared.persistentAllocator.internElements(decls);
 }
 
+SmallVector<StructFieldASTDecl *> StructASTDecl::getFieldDecls() const {
+  SmallVector<StructFieldASTDecl *> fields;
+  for (StructFieldOp field : getOp().getFieldDecls()) {
+    auto entries = lookupInCurrentScope(field.getNameAttr());
+    assert(entries.size() == 1 && "expected a unique field declaration");
+    fields.push_back(cast<StructFieldASTDecl>(entries.front()));
+  }
+  return fields;
+}
+
 SmallVector<ASTDecl *> StructASTDecl::getUserParamDecls() const {
   SmallVector<ASTDecl *> result;
   PogListAttr parameters = getOp().getSignature().getParamListAttrs();

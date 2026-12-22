@@ -600,18 +600,15 @@ FnOp StructEmitter::synthesizeFieldwiseInit() {
   }
 
   // Emit a bunch of stores to fields indexing our 'out self' result.
-  for (auto [idx, fieldOp] : llvm::enumerate(structDeclOp.getFieldDecls())) {
+  auto fieldDecls = structDecl.getFieldDecls();
+  for (auto [idx, fieldDecl] : llvm::enumerate(fieldDecls)) {
+    StructFieldOp fieldOp = fieldDecl->getOp();
     ASTType fieldType = fieldOp.getType();
 
-    // TODO: Add a nicer accessor.
-    auto fieldEntries = structDecl.lookupInCurrentScope(fieldOp.getNameAttr());
-    assert(fieldEntries.size() == 1 && "field decls cannot be overloaded");
-    ASTDecl &fieldASTDecl = *fieldEntries[0];
-
-    if (!fieldType.isImplicitlyCopyable(fieldASTDecl.getLoc(), shared,
-                                        *funcDecl) &&
-        !fieldType.isMovable(fieldASTDecl.getLoc(), shared, *funcDecl)) {
-      auto diag = emitError(fieldASTDecl.getLoc())
+    SMLoc fieldLoc = fieldDecl->getLoc();
+    if (!fieldType.isImplicitlyCopyable(fieldLoc, shared, *funcDecl) &&
+        !fieldType.isMovable(fieldLoc, shared, *funcDecl)) {
+      auto diag = emitError(fieldLoc)
                   << "cannot synthesize fieldwise init because field '"
                   << fieldOp.getName()
                   << "' has non-copyable and non-movable type " << fieldType;
@@ -851,15 +848,12 @@ LogicalResult StructEmitter::populateMoveCopy(DefASTDecl &fnDecl, bool isMove) {
       fn.getFuncTypeGenerator().getParamListAttrs().getBodyConstraints(),
       fn.getContext());
 
-  for (StructFieldOp fieldOp : structDeclOp.getFieldDecls()) {
+  for (StructFieldASTDecl *fieldDecl : structDecl.getFieldDecls()) {
+    StructFieldOp fieldOp = fieldDecl->getOp();
     ASTType fieldType = fieldOp.getType();
 
-    // TODO: Add a nicer accessor.
-    auto fieldEntries = structDecl.lookupInCurrentScope(fieldOp.getNameAttr());
-    assert(fieldEntries.size() == 1 && "field decls cannot be overloaded");
-    ASTDecl &fieldASTDecl = *fieldEntries[0];
-    if (failed(getDeclResolver().resolveSignature(fieldASTDecl,
-                                                  fieldASTDecl.getLoc())))
+    SMLoc fieldLoc = fieldDecl->getLoc();
+    if (failed(getDeclResolver().resolveSignature(*fieldDecl, fieldLoc)))
       return failure();
 
     auto *evalCtx = &shared.getEvaluationContext();
@@ -874,13 +868,12 @@ LogicalResult StructEmitter::populateMoveCopy(DefASTDecl &fnDecl, bool isMove) {
     if (isMove) {
       // The move constructor can work with movable (preferably) or implicitly
       // copyable (as a fallback) types.
-      if (!fieldType.isMovable(fieldASTDecl.getLoc(), shared, fnDecl) &&
-          !fieldType.isImplicitlyCopyable(fieldASTDecl.getLoc(), shared,
-                                          fnDecl)) {
+      if (!fieldType.isMovable(fieldLoc, shared, fnDecl) &&
+          !fieldType.isImplicitlyCopyable(fieldLoc, shared, fnDecl)) {
         conditionalTraitOp = fieldConditionallyConformsToBuiltin(
             fieldType, "Movable", shared, structDecl, bodyAssumptions);
         if (!conditionalTraitOp)
-          return emitError(fieldASTDecl.getLoc())
+          return emitError(fieldLoc)
                  << "cannot synthesize move constructor because field '"
                  << fieldOp.getName()
                  << "' has non-movable and non-implicitly-copyable type "
@@ -894,14 +887,14 @@ LogicalResult StructEmitter::populateMoveCopy(DefASTDecl &fnDecl, bool isMove) {
       // struct T(ImplicitlyCopyable):
       //   var f: some Copyable
       // ```
-      if (!fieldType.isCopyable(fieldASTDecl.getLoc(), shared,
-                                isImplicitlyCopyableStruct, fnDecl)) {
+      if (!fieldType.isCopyable(fieldLoc, shared, isImplicitlyCopyableStruct,
+                                fnDecl)) {
         conditionalTraitOp = fieldConditionallyConformsToBuiltin(
             fieldType,
             isImplicitlyCopyableStruct ? "ImplicitlyCopyable" : "Copyable",
             shared, structDecl, bodyAssumptions);
         if (!conditionalTraitOp) {
-          return emitError(fieldASTDecl.getLoc())
+          return emitError(fieldLoc)
                  << "cannot synthesize "
                  << (isImplicitlyCopyableStruct ? "implicit " : "")
                  << "copy constructor because field '" << fieldOp.getName()
@@ -948,8 +941,7 @@ LogicalResult StructEmitter::populateMoveCopy(DefASTDecl &fnDecl, bool isMove) {
       // We only do this when not-implicitly copyable so we don't have to deal
       // with the MLIR types.
       if (!isImplicitlyCopyableStruct &&
-          !fieldType.isImplicitlyCopyable(fieldASTDecl.getLoc(), shared,
-                                          fnDecl)) {
+          !fieldType.isImplicitlyCopyable(fieldLoc, shared, fnDecl)) {
         // Invoke `T(*, copy: Self)`.
         ExprDest dest(MLValue(targetFieldOp), EC_SynthesizedMethod);
         CallOperands operands(CallSyntax::kImplicitCopyCtor, &expr,
@@ -1077,16 +1069,12 @@ TypedAttr StructEmitter::populateSpecialFnIsTrivial(SpecialFunctionKind kind) {
   ASTType boolType =
       shared.lookupBuiltinType("Bool", structDecl, structDecl.getLoc());
   PValue ret = SIMDAttr::getScalarBool(emitter.getContext(), true);
-  for (StructFieldOp fieldOp : structDeclOp.getFieldDecls()) {
-    // TODO: Add a nicer accessor.
-    auto fieldEntries = structDecl.lookupInCurrentScope(fieldOp.getNameAttr());
-    assert(fieldEntries.size() == 1 && "field decls cannot be overloaded");
-    ASTDecl &fieldASTDecl = *fieldEntries[0];
-    if (failed(getDeclResolver().resolveSignature(fieldASTDecl,
-                                                  fieldASTDecl.getLoc())))
+  for (StructFieldASTDecl *fieldDecl : structDecl.getFieldDecls()) {
+    SMLoc fieldLoc = fieldDecl->getLoc();
+    if (failed(getDeclResolver().resolveSignature(*fieldDecl, fieldLoc)))
       return nullptr;
 
-    ASTType fieldType = fieldOp.getType();
+    ASTType fieldType = fieldDecl->getOp().getType();
     // Raw MLIR fields have no lifecycle witnesses.
     if (!fieldType.getDecl(shared))
       continue;

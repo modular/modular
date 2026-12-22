@@ -31,6 +31,7 @@ namespace M::KGEN::LIT {
 class ConformanceASTDecl;
 class DocString;
 class IREmitter;
+class StructFieldASTDecl;
 class TypeScopeASTDecl;
 
 struct UnresolvedWildcardImport {
@@ -1039,6 +1040,10 @@ public:
 
   /// Compute the `Self` type represented by this struct declaration.
   Type computeSelfType() const;
+
+  /// Return the stored field declarations in layout order without resolving
+  /// them. The struct's scope must already be populated.
+  SmallVector<StructFieldASTDecl *> getFieldDecls() const;
 
   /// Return this struct's parameter declarations in signature order.
   ArrayRef<ASTDecl *> getParamDecls() const { return paramDecls; }
