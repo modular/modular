@@ -187,7 +187,7 @@ class Gemma3_MultiModalModel(
         pipeline_config: The configuration settings for the entire pipeline.
         session: The MAX inference session managing the runtime.
         huggingface_config: The configuration loaded from HuggingFace
-            (:obj:`transformers.AutoConfig`).
+            (:obj:`transformers.PreTrainedConfig`).
         devices: A list of MAX devices (:obj:`max.driver.Device`) to
             run the model on.
         kv_cache_config: Configuration settings for the Key-Value cache

@@ -1094,12 +1094,17 @@ def _hc_write_cols_phase[
         return
     var max_cols = ceildiv(hidden // _COL_GROUP, workers) * _COL_GROUP
     var plane = _vtcm(rows * hc * max_cols * 2)
-    var per_thread = (
-        2 * plane + _vtcm(rows * max_cols * 2) + _vtcm(rows * hc * 2)
+    # The thread stride is fixed at `HC_DECODE_MAX_ROWS` rows: calls on row
+    # chunks of different sizes run back to back with no barrier, so a
+    # row-dependent stride lets a fast thread overlap a slow one's buffers.
+    var stride = (
+        2 * _vtcm(HC_DECODE_MAX_ROWS * hc * max_cols * 2)
+        + _vtcm(HC_DECODE_MAX_ROWS * max_cols * 2)
+        + _vtcm(HC_DECODE_MAX_ROWS * hc * 2)
     )
     var vtcm = VTCMAllocator()
-    var mine = vtcm.alloc(NUM_COMPUTE_THREADS * per_thread).unsafe_offset(
-        tid * per_thread
+    var mine = vtcm.alloc(NUM_COMPUTE_THREADS * stride).unsafe_offset(
+        tid * stride
     )
     var hs_v = mine.unsafe_bitcast[Float16]()
     var o_v = mine.unsafe_offset(plane).unsafe_bitcast[Float16]()
@@ -2363,6 +2368,27 @@ def _hcs_ptr[slot: Int]() -> U8Ptr:
     return resident_slot[UInt8, slot]().unsafe_origin_cast[MutUnsafeAnyOrigin]()
 
 
+comptime _HCS_NHANDLES: Int = _HCS_LT * _HCS_DPIECES + _HC * _HCS_UPIECES
+"""DMA handles of one site's weight copies: `W_down` tiles, then UP streams."""
+
+
+@always_inline
+def _hcs_handles() -> U32Ptr:
+    """The DMA thread's handle store, in VTCM past the scratch (`_HCS_O_END`):
+    4 cores make the handles 144 B, too large to build or copy on that thread.
+    The last words of `NORMED_SLOT` hold `moe_layer._shared_handles`, which
+    asserts that the two ranges are disjoint.
+    """
+    comptime assert (
+        align_up(_HCS_O_END, HVX_VECTOR_SIZE) + 4 * _HCS_NHANDLES
+        <= NORMED_SLOT_BYTES
+    ), "the HC stream handles leave NORMED_SLOT"
+    return U32Ptr(
+        unsafe_from_address=_hcs_vt[NORMED_SLOT]()
+        + align_up(_HCS_O_END, HVX_VECTOR_SIZE)
+    )
+
+
 @always_inline
 def _hcs_part_bytes(rows: Int, lowrank: Int, hc: Int) -> Int:
     """Bytes of one core's gathered partial: `rows * lowrank` DOWN sums then
@@ -2600,10 +2626,9 @@ def _hcs_dma_role[
     # queued behind them.
     var site_base = _hcs_vt[site]()
     # No aggregate of 64 bytes or more is built or copied on this thread: the
-    # handles live in two small tuples and the addresses are computed per
-    # copy, so no vector memcpy or fill can be emitted on the DMA thread.
-    var h_dn = StaticTuple[UInt32, _HCS_LT * _HCS_DPIECES]()
-    var h_up = StaticTuple[UInt32, _HC * _HCS_UPIECES]()
+    # handles live in VTCM and the addresses are computed per copy, so no
+    # vector memcpy or fill can be emitted on the DMA thread.
+    var hh = _hcs_handles()
     comptime if prefetched or (dbg & HCS_DBG_NO_W) != 0:
         # The weights are in the landing area already (`hcs_prefetch_begin`,
         # waited by this thread before the read) or skipped by `dbg`.
@@ -2615,43 +2640,49 @@ def _hcs_dma_role[
         var up_tile = _HCS_UCH * MX8_CHUNK_BYTES
         comptime for i in range(_HCS_LT):
             comptime for q in range(_HCS_DPIECES):
-                h_dn[i * _HCS_DPIECES + q] = DMAOps.submit_linear_copy(
-                    t,
-                    U8Ptr(
-                        unsafe_from_address=Int(w_down)
-                        + i * down_tile
-                        + own_down
-                        + q * _HCS_PIECE
+                hh.unsafe_store(
+                    i * _HCS_DPIECES + q,
+                    DMAOps.submit_linear_copy(
+                        t,
+                        U8Ptr(
+                            unsafe_from_address=Int(w_down)
+                            + i * down_tile
+                            + own_down
+                            + q * _HCS_PIECE
+                        ),
+                        min(
+                            _HCS_PIECE,
+                            _HCS_DCH * MX8_CHUNK_BYTES - q * _HCS_PIECE,
+                        ),
+                        U8Ptr(
+                            unsafe_from_address=site_base
+                            + i * _HCS_DCH * MX8_CHUNK_BYTES
+                            + q * _HCS_PIECE
+                        ),
+                        0,
                     ),
-                    min(
-                        _HCS_PIECE,
-                        _HCS_DCH * MX8_CHUNK_BYTES - q * _HCS_PIECE,
-                    ),
-                    U8Ptr(
-                        unsafe_from_address=site_base
-                        + i * _HCS_DCH * MX8_CHUNK_BYTES
-                        + q * _HCS_PIECE
-                    ),
-                    0,
                 )
         comptime for s in range(_HC):
             var tile0 = s * (hidden // _TILE_ROWS) + core * _HCS_UT
             comptime for q in range(_HCS_UPIECES):
-                h_up[s * _HCS_UPIECES + q] = DMAOps.submit_linear_copy(
-                    t,
-                    U8Ptr(
-                        unsafe_from_address=Int(w_up)
-                        + tile0 * up_tile
-                        + q * _HCS_PIECE
+                hh.unsafe_store(
+                    _HCS_LT * _HCS_DPIECES + s * _HCS_UPIECES + q,
+                    DMAOps.submit_linear_copy(
+                        t,
+                        U8Ptr(
+                            unsafe_from_address=Int(w_up)
+                            + tile0 * up_tile
+                            + q * _HCS_PIECE
+                        ),
+                        min(_HCS_PIECE, _HCS_UT * up_tile - q * _HCS_PIECE),
+                        U8Ptr(
+                            unsafe_from_address=site_base
+                            + HCS_DOWN_BYTES
+                            + s * _HCS_UT * up_tile
+                            + q * _HCS_PIECE
+                        ),
+                        0,
                     ),
-                    min(_HCS_PIECE, _HCS_UT * up_tile - q * _HCS_PIECE),
-                    U8Ptr(
-                        unsafe_from_address=site_base
-                        + HCS_DOWN_BYTES
-                        + s * _HCS_UT * up_tile
-                        + q * _HCS_PIECE
-                    ),
-                    0,
                 )
         comptime assert (
             HCS_DOWN_BYTES + _HC * _HCS_UT * _HCS_UCH * MX8_CHUNK_BYTES
@@ -2659,11 +2690,15 @@ def _hcs_dma_role[
         ), "an HC stream copy leaves the landing area"
         comptime for i in range(_HCS_LT):
             comptime for q in range(_HCS_DPIECES):
-                _ = DMAOps.wait(h_dn[i * _HCS_DPIECES + q])
+                _ = DMAOps.wait(hh.unsafe_load(i * _HCS_DPIECES + q))
             ls_publish(ls_line(flags, _HCS_F_W + i))
         comptime for s in range(_HC):
             comptime for q in range(_HCS_UPIECES):
-                _ = DMAOps.wait(h_up[s * _HCS_UPIECES + q])
+                _ = DMAOps.wait(
+                    hh.unsafe_load(
+                        _HCS_LT * _HCS_DPIECES + s * _HCS_UPIECES + q
+                    )
+                )
             ls_publish(ls_line(flags, _HCS_F_W + _HCS_LT + s))
 
     comptime if stamp_base >= 0:
@@ -3053,22 +3088,16 @@ def hc_read_decode_stream_body[
 
 @fieldwise_init
 struct HcsPrefetch(TrivialRegisterPassable):
-    """The DMA handles of `hcs_prefetch_begin` (this core's `W_down` tiles
-    and `W_up` stream slices), and whether any was issued."""
+    """Whether `hcs_prefetch_begin` issued this core's `W_down` tiles and `W_up`
+    stream slices; their handles are in VTCM (`_hcs_handles`)."""
 
-    var dn: StaticTuple[UInt32, _HCS_LT * _HCS_DPIECES]
-    var up: StaticTuple[UInt32, _HC * _HCS_UPIECES]
     var issued: Bool
 
     @staticmethod
     @always_inline
     def none() -> Self:
         """No prefetch in flight."""
-        return Self(
-            StaticTuple[UInt32, _HCS_LT * _HCS_DPIECES](),
-            StaticTuple[UInt32, _HC * _HCS_UPIECES](),
-            False,
-        )
+        return Self(False)
 
 
 @inline(.never)
@@ -3078,56 +3107,64 @@ def hcs_prefetch_begin[
     """DMA thread: starts this core's slices of `W_down` and `W_up` into the
     landing area, for a following `hc_read_decode_stream_body[prefetched]`
     (site B, during the mixer's allreduce)."""
-    var res = HcsPrefetch.none()
     if Int(npu_thread_idx()) != dma_thread_id() or rows > HCS_MAX_ROWS:
-        return res
+        return HcsPrefetch.none()
     comptime assert site == HCS_SLOT, "not the landing area"
     var t = UInt32(dma_thread_id())
     var core = Int(npu_core_idx())
     var site_base = _hcs_vt[site]()
     var kslice = core * HCS_K_SLICE
+    var hh = _hcs_handles()
     var down_tile = (_HC * hidden // _CHUNK_K) * MX8_CHUNK_BYTES
     var own_down = (kslice // _CHUNK_K) * MX8_CHUNK_BYTES
     var up_tile = _HCS_UCH * MX8_CHUNK_BYTES
     comptime for i in range(_HCS_LT):
         comptime for q in range(_HCS_DPIECES):
-            res.dn[i * _HCS_DPIECES + q] = DMAOps.submit_linear_copy(
-                t,
-                U8Ptr(
-                    unsafe_from_address=Int(w_down)
-                    + i * down_tile
-                    + own_down
-                    + q * _HCS_PIECE
+            hh.unsafe_store(
+                i * _HCS_DPIECES + q,
+                DMAOps.submit_linear_copy(
+                    t,
+                    U8Ptr(
+                        unsafe_from_address=Int(w_down)
+                        + i * down_tile
+                        + own_down
+                        + q * _HCS_PIECE
+                    ),
+                    min(
+                        _HCS_PIECE,
+                        _HCS_DCH * MX8_CHUNK_BYTES - q * _HCS_PIECE,
+                    ),
+                    U8Ptr(
+                        unsafe_from_address=site_base
+                        + i * _HCS_DCH * MX8_CHUNK_BYTES
+                        + q * _HCS_PIECE
+                    ),
+                    0,
                 ),
-                min(_HCS_PIECE, _HCS_DCH * MX8_CHUNK_BYTES - q * _HCS_PIECE),
-                U8Ptr(
-                    unsafe_from_address=site_base
-                    + i * _HCS_DCH * MX8_CHUNK_BYTES
-                    + q * _HCS_PIECE
-                ),
-                0,
             )
     comptime for s in range(_HC):
         var tile0 = s * (hidden // _TILE_ROWS) + core * _HCS_UT
         comptime for q in range(_HCS_UPIECES):
-            res.up[s * _HCS_UPIECES + q] = DMAOps.submit_linear_copy(
-                t,
-                U8Ptr(
-                    unsafe_from_address=Int(w_up)
-                    + tile0 * up_tile
-                    + q * _HCS_PIECE
+            hh.unsafe_store(
+                _HCS_LT * _HCS_DPIECES + s * _HCS_UPIECES + q,
+                DMAOps.submit_linear_copy(
+                    t,
+                    U8Ptr(
+                        unsafe_from_address=Int(w_up)
+                        + tile0 * up_tile
+                        + q * _HCS_PIECE
+                    ),
+                    min(_HCS_PIECE, _HCS_UT * up_tile - q * _HCS_PIECE),
+                    U8Ptr(
+                        unsafe_from_address=site_base
+                        + HCS_DOWN_BYTES
+                        + s * _HCS_UT * up_tile
+                        + q * _HCS_PIECE
+                    ),
+                    0,
                 ),
-                min(_HCS_PIECE, _HCS_UT * up_tile - q * _HCS_PIECE),
-                U8Ptr(
-                    unsafe_from_address=site_base
-                    + HCS_DOWN_BYTES
-                    + s * _HCS_UT * up_tile
-                    + q * _HCS_PIECE
-                ),
-                0,
             )
-    res.issued = True
-    return res
+    return HcsPrefetch(True)
 
 
 @inline(.never)
@@ -3137,7 +3174,6 @@ def hcs_prefetch_wait(pf: HcsPrefetch):
     return at once."""
     if Int(npu_thread_idx()) != dma_thread_id() or not pf.issued:
         return
-    comptime for i in range(_HCS_LT * _HCS_DPIECES):
-        _ = DMAOps.wait(pf.dn[i])
-    comptime for s in range(_HC * _HCS_UPIECES):
-        _ = DMAOps.wait(pf.up[s])
+    var hh = _hcs_handles()
+    comptime for i in range(_HCS_NHANDLES):
+        _ = DMAOps.wait(hh.unsafe_load(i))

@@ -22,7 +22,7 @@ import numpy as np
 import numpy.typing as npt
 from max.driver import Buffer, Device
 from max.dtype import DType
-from max.engine import CompilationStopped, InferenceSession, Model
+from max.engine import InferenceSession, Model
 from max.graph import DeviceRef, Graph, TensorType, ops
 from max.nn.outputs import LogitRows
 from max.pipelines.context import LogProbabilities
@@ -63,6 +63,7 @@ it.
 def log_probabilities_ragged_graph(
     device: DeviceRef,
     *,
+    logits_dtype: DType,
     levels: int,
     static_shape: tuple[int, int] | None = None,
 ) -> Graph:
@@ -73,6 +74,8 @@ def log_probabilities_ragged_graph(
 
     Args:
         device: The type of device this graph will need to run on.
+        logits_dtype: The dtype of the logits the graph reads. The kernel
+            computes in float32 and returns float32 log probabilities.
         levels: log2(max_k+1) for the desired maximum top-k you'd like to
             support.  To support the OpenAI API maximum of 5 logprobs, use
             levels=3.  Higher levels can be used to support higher k.
@@ -87,7 +90,6 @@ def log_probabilities_ragged_graph(
     def batch_dim(name: str) -> int | str:
         return name if batch is None else batch
 
-    logit_dtype = DType.float32
     token_dtype = DType.uint32
     offset_dtype = DType.uint32
     host_device = DeviceRef.CPU()
@@ -95,7 +97,7 @@ def log_probabilities_ragged_graph(
         "ragged_logprobs",
         input_types=[
             TensorType(
-                logit_dtype, (batch_dim("bseq_or_b"), vocab), device
+                logits_dtype, (batch_dim("bseq_or_b"), vocab), device
             ),  # logits
             TensorType(token_dtype, ("batch_seq",), device),  # tokens
             TensorType(
@@ -114,7 +116,7 @@ def log_probabilities_ragged_graph(
                 list(g.inputs),
                 [
                     TensorType(  # lp_logits
-                        logit_dtype,
+                        DType.float32,
                         (batch_dim("out_batch_seq"), out_per_token),
                         device,
                     ),
@@ -190,11 +192,12 @@ def compute_log_probabilities_ragged(
         assert logits.shape[0] == tokens.shape[0]
         assert logits.shape[1] == next_token_logits.shape[1]
     vocab_size = next_token_logits.shape[1]
+    logits_dtype = model.input_metadata[0].dtype
     if logits is not None:
         assert logits.device == device
-        assert logits.dtype == DType.float32
+        assert logits.dtype == logits_dtype
     assert next_token_logits.device == device
-    assert next_token_logits.dtype == DType.float32
+    assert next_token_logits.dtype == logits_dtype
     logit_row_offsets: npt.NDArray[np.integer[Any]]
     logits_shape = model.input_metadata[0].shape
     assert logits_shape is not None
@@ -218,7 +221,7 @@ def compute_log_probabilities_ragged(
             # The pad rows hold undefined values. They are scored, but no
             # output reads them.
             kernel_logits = Buffer(
-                DType.float32, [static_rows, vocab_size], device
+                logits_dtype, [static_rows, vocab_size], device
             )
             kernel_logits[:batch_size, :].inplace_copy_from(next_token_logits)
             sampled_tokens = np.pad(
@@ -238,7 +241,6 @@ def compute_log_probabilities_ragged(
         [np.zeros(1, dtype=output_counts.dtype), np.cumsum(output_counts)]
     )
     token_row_offsets = input_row_offsets
-    assert kernel_logits.dtype == DType.float32
     model_outputs = model.execute(
         kernel_logits,
         Buffer.from_numpy(tokens.astype(np.uint32)).to(device),
@@ -334,20 +336,28 @@ class LogProbabilitiesMixin(_MixinBase):
                 " shape. Serve this model without enable_echo."
             )
         self._logprobs_device = self.devices[0]
+        self._logprobs_model = None
+
+    def load_log_probabilities(self, session: InferenceSession) -> None:
+        """Compiles the log-probability graph.
+
+        The graph reads the decoder's logits, so it compiles once the decoder
+        has: a pipeline that computes log probabilities calls this beside its
+        samplers, and :meth:`compute_log_probabilities` calls it when nothing
+        did.
+
+        Args:
+            session: The session the graph loads under.
+        """
         with CompilationTimer("log probabilities") as timer:
             graph = log_probabilities_ragged_graph(
                 DeviceRef.from_device(self._logprobs_device),
+                logits_dtype=self.logits_dtype,
                 levels=_LOGPROBS_HEAP_LEVELS,
-                static_shape=static_shape,
+                static_shape=self.logprobs_static_shape(),
             )
             timer.mark_build_complete()
-            try:
-                self._logprobs_model = session.load(graph)
-            except CompilationStopped:
-                # `pre-jit` stops the first compile, and this graph is built
-                # before the host's own: propagating would leave that
-                # uncompiled.
-                self._logprobs_model = None
+            self._logprobs_model = session.load(graph)
 
     def logprobs_static_shape(self) -> tuple[int, int] | None:
         """Returns the static batch and vocabulary sizes for log probabilities.
@@ -377,6 +387,8 @@ class LogProbabilitiesMixin(_MixinBase):
             batch_top_n: How many top log probabilities each request wants.
             batch_echo: Whether each request echoes its input tokens.
         """
+        if self._logprobs_model is None:
+            self.load_log_probabilities(session)
         assert self._logprobs_model is not None
 
         sampled_tokens = next_tokens.to_numpy()

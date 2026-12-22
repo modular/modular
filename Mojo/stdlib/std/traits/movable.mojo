@@ -92,9 +92,3 @@ Evaluates to `False` for non-`Movable` types.
 Parameters:
     T: The type to check.
 """
-
-
-@doc_hidden
-@deprecated(use=is_trivially_movable)
-comptime IsTriviallyMovable[T: AnyType] = is_trivially_movable[T]
-"""Alias for `is_trivially_movable`."""

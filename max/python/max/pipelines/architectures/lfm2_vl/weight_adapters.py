@@ -38,11 +38,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from max.pipelines.lib import Ignore, WeightRenaming, WeightRule
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
 def lfm2vl_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules mapping this checkpoint onto its modules.
 

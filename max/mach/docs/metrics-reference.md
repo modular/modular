@@ -234,7 +234,7 @@ Source: `engine-telemetry/src/metrics.rs` (`BatchMetrics`).
 ## Shared batch execution contract
 
 MAX and Mach use the same executor service interval, defined by the
-[canonical timing definition](../../../max/docs/site/serve/metrics.mdx#batch-scheduler),
+[canonical timing definition](../../../max/docs/site/docs/serve/metrics.mdx#batch-scheduler),
 including completion-observation delays under overlap. Mach records it only as
 `max.batch.execution_time` (`max_batch_execution_time_milliseconds`), retaining
 `prefill` / `decode` / `mixed` labels from the completed batch. MAX retains

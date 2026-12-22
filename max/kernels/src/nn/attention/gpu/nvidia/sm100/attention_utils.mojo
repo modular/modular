@@ -3304,7 +3304,9 @@ comptime VPipeline = StagedPipeline[_, 1]
 comptime KVPipeline = StagedPipeline
 
 
-struct TMADestination[dtype: DType, smem_elems: Int](TrivialRegisterPassable):
+struct TMADestination[dtype: DType, smem_elems: Int](
+    ImplicitlyCopyable, RegisterPassable
+):
     """Pairs a shared memory TileTensor with a barrier for TMA operations.
 
     The stored TileTensor uses a flat `row_major[smem_elems]()` layout.

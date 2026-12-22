@@ -32,7 +32,7 @@ from max.pipelines.lib.module_registration import (
     ModuleV3DecoderPipelineModel,
     finalize_config,
 )
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
 def _config() -> OlmoConfig:
@@ -74,7 +74,7 @@ def test_finalize_selects_non_parametric_layer_norm() -> None:
     config = _config()
     finalized = finalize_config(
         config,
-        PretrainedConfig(tie_word_embeddings=False),
+        PreTrainedConfig(tie_word_embeddings=False),
         {"model.lm_head.weight": _weight()},
         ModelOutputConfig(
             logit_row_kind=LogitRows.VERIFY,

@@ -21,7 +21,7 @@ import logging.handlers
 import os
 import platform
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from time import time
 
@@ -634,7 +634,7 @@ def _histogram_views(settings: Settings) -> list[View]:
 
 
 @contextmanager
-def _sdk_disable_masked() -> Iterator[None]:
+def _sdk_disable_masked() -> Generator[None]:
     """Hides ``OTEL_SDK_DISABLED`` from an SDK provider constructor.
 
     ``MeterProvider`` would otherwise return no-op instruments, emptying the

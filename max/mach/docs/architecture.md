@@ -377,8 +377,9 @@ Feature-specific docs own the detailed contracts. At this level:
   [overlap scheduling](overlap-scheduling.md).
 - Expert parallelism serves MoE models: the artifact's one-time `ep_init`
   handshake graph runs at boot. See [expert parallelism](expert-parallelism.md).
-- A decoder whose collectives read their group's memory as inputs gets it
-  from the artifact's one-time `collective_init` graph, run at boot. See
+- An artifact's one-time `collective_init` graph sets up the decoder's
+  collective group at boot, and a decoder whose collectives read the group's
+  memory as inputs gets it from that run. See
   [collective regions](collective-regions.md).
 - Multimodal serving (gemma4 vision) accepts raw encoded image bytes at the
   service boundary, decodes them on a bounded CPU pool, and runs a vision

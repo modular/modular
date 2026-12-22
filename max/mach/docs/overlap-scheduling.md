@@ -303,18 +303,22 @@ block-diffusion artifact, whose denoise loop runs inside one step, serves
 with overlap off.
 
 - **Feed.** For the rows a step shares with the step in flight, matched by
-  request id (`engine-rt/src/spec_feed.rs`), the feed scatters that step's
-  next token, and a speculative graph's drafts, over the staged ones. Each
-  token lands at its row's offset in the packed token input
+  request id (`engine-rt/src/spec_feed.rs`), the feed scatters that step's next
+  token, and a speculative graph's drafts, over the staged ones. Each token
+  lands at its row's offset in the packed token input
   (`ReadyBatch::token_offsets`), which on a decode step is the row index. The
   feed advances each row's cache lengths by the accepted count plus one, and,
-  for a decoder that takes 3-axis (M-RoPE) positions, its positions by the
-  same count. A row the step still prefills is skipped: the host stages its
-  chunk and length. The accepted counts are the fused graph's own, for
-  context and mixed steps too: it reports none for every row that verified
-  nothing, a prompt row included, so a row joining from the prompt the step
-  in flight finishes is staged one short of the prompt's end and the feed
-  lands it there. A sampled step's feed is the token feed: the host counts
+  for a decoder that takes 3-axis (M-RoPE) positions, its positions by the same
+  count. It computes the increments on device 0. When the decoder takes a
+  signal buffer on each of several devices, the feed broadcasts the increments
+  over them once, and each device slices its replica's rows for all of its
+  caches. Otherwise each other device gets one copy. A row the step still
+  prefills is skipped:
+  the host stages its chunk and length. The accepted counts are the fused
+  graph's own, for context and mixed steps too: it reports none for every row
+  that verified nothing, a prompt row included, so a row joining from the prompt
+  the step in flight finishes is staged one short of the prompt's end and the
+  feed lands it there. A sampled step's feed is the token feed: the host counts
   the decode tokens in flight, so it writes tokens only.
 - **Plain decoders.** A decoder that takes one int64 token input. One that takes
   a copy per device or replica is a startup error under overlap. A step's image
@@ -346,13 +350,15 @@ with overlap off.
   - **Feed checks.** The boot loads the feed's role and checks its input count
     against the decoder's token, draft, cache-length and (for a decoder that
     takes them) position inputs, plus the previous step's outputs, the row map,
-    the token offsets and the replica bounds. A mismatched feed, one that takes
-    a media item's position ids (computed from host lengths a step behind), or
-    one whose token, draft and cache-length inputs are not staged where the feed
-    writes them, or whose accepted counts are not int64, or next tokens and
-    drafts not int32, on device 0 (drafts one row per request) refuses the boot
-    under overlap, defaulted or named, with the reason; `--no-overlap` serves it
-    synchronously.
+    the token offsets, the replica bounds and, for a decoder with a signal
+    buffer on each of several devices, those signal buffers. A feed exported
+    without them for such a decoder is a mismatch. A mismatched feed, one that
+    takes a media item's position ids (computed from host lengths a step
+    behind), or one whose token, draft and cache-length inputs are not staged
+    where the feed writes them, or whose accepted counts are not int64, or next
+    tokens and drafts not int32, on device 0 (drafts one row per request)
+    refuses the boot under overlap, defaulted or named, with the reason;
+    `--no-overlap` serves it synchronously.
   - **Per-cache inputs.** The feed knows nothing about attention kinds, as
     MAX Serve's `RealizeFutureTokenProcessor` does not: it corrects every KV
     group's `cache_lengths` on the device alike, and every other per-cache

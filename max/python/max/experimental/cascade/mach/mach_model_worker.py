@@ -18,7 +18,7 @@ import asyncio
 import contextlib
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from pathlib import Path
 
 from huggingface_hub import snapshot_download
@@ -265,7 +265,7 @@ class MachModelWorker(ModelWorker):
         self._state: dict[str, object] | None = None
 
     @contextlib.asynccontextmanager
-    async def open(self) -> AsyncIterator[MachModelWorker]:
+    async def open(self) -> AsyncGenerator[MachModelWorker]:
         """Downloads the weights the artifact boots with."""
         self._state = await asyncio.to_thread(
             _boot_state, self._config, self._artifact, self._settings

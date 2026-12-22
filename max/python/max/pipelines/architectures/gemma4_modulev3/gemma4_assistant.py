@@ -387,12 +387,11 @@ class Gemma4AssistantModuleV3(Module[..., TailOutputs]):
 
         Mirrors the graph arch's ColumnParallelLinear tied to
         ``draft_embed_tokens.weight``: a plain matmul plus the vocab
-        allgather, cast to float32. The draft applies no softcapping (the
-        graph arch passes none either).
+        allgather. The draft applies no softcapping (the graph arch passes
+        none either), so the logits keep the matmul's dtype.
         """
         outputs = h @ self.draft_embed_tokens.weight.T
-        outputs = F.allgather(outputs, tensor_axis=-1)
-        return outputs.cast(DType.float32)
+        return F.allgather(outputs, tensor_axis=-1)
 
     def forward(
         self,

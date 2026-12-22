@@ -442,3 +442,33 @@ def main() raises:
     # CHECK-LABEL: test_deterministic_sampling
     # CHECK: 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
     test_deterministic_sampling()
+
+    def fill_sixteenths[
+        rank: Int, dtype: DType
+    ](
+        buf: TileTensor[
+            mut=True, dtype, ..., Engine=DefaultEngine[element_width=1]
+        ]
+    ):
+        # Multiples of 1/16 below 8 in magnitude, which bfloat16 holds
+        # exactly, so float32 and bfloat16 buffers read the same numbers.
+        var n = coord_to_index_list(buf.layout.shape_coord()).flattened_length()
+        var flat = buf.reshape(row_major(n))
+        for i in range(n):
+            flat[i] = (Float32((i * 37) % 211 - 105) / 16).cast[dtype]()
+
+    def test_bfloat16_sampling_matches_float32() raises:
+        print("== test_bfloat16_sampling_matches_float32")
+        # The sampler widens each logit and keeps its math in float32, so a
+        # bfloat16 row draws what its float32 copy draws.
+        test_case_sampling[2, .float32](
+            fill_sixteenths, 5, 1, IndexList[2](50, 10), temperature=0.75
+        )
+        test_case_sampling[2, .bfloat16](
+            fill_sixteenths, 5, 1, IndexList[2](50, 10), temperature=0.75
+        )
+
+    # CHECK-LABEL: test_bfloat16_sampling_matches_float32
+    # CHECK: {{^}}[[PICKS:[0-9,]+]]{{$}}
+    # CHECK-NEXT: {{^}}[[PICKS]]{{$}}
+    test_bfloat16_sampling_matches_float32()

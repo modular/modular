@@ -489,8 +489,8 @@ def MOGG_TensorInitOp : MOGG_Op<"tensor.__init__", [
 ]> {
   let summary = "Represents the construction of a tensor";
   let description = [{
-    Lowers to a ManagedTensorSlice constructor call from a data pointer and
-    dimensions.
+    Lowers to a `TileTensor` over the buffer's bytes with a row-major layout
+    of the dimensions.
   }];
 
   let arguments = (ins
@@ -1325,9 +1325,9 @@ def MOGG_TensorGetPtrOp : MOGG_Op<"tensor.get_ptr", [
   DeclareOpInterfaceMethods<EmitsMojoInterface>,
   DeclareOpInterfaceMethods<MOGG_LaunchOperandInterface>,
 ]> {
-  let summary = "Extract the raw `!mogg.pointer` backing a codegen tensor.";
+  let summary = "Extract the `!mogg.pointer` storage backing a codegen tensor.";
   let description = [{
-    Gives a `mogg.tensor.create.epilogue` the pointer of its store target (or
+    Gives a `mogg.tensor.create.epilogue` the storage of its store target (or
     of the pre-cast accumulation buffer for a mixed-precision accumulating
     kernel), so the fused output is built over real storage that an
     accumulating kernel can accumulate through.
@@ -1693,7 +1693,7 @@ def MOGG_TraitCreateOp : MOGG_Op<"trait.create", [
   let description = [{
     Inserted by `ConformCallOperands` for an operand the callee declares
     against a trait bound (`Tensor` / `TileTensorable`), which
-    a `ManagedTensorSlice` does not satisfy. Emit wraps it in
+    the codegen `TileTensor` does not satisfy. Emit wraps it in
     `_MoggDenseTensorArg` (execute) or `_MoggShapeTensorArg` (shape,
     `role = none`) per `$contract`. The result keeps the operand's
     tensor/buffer kind, so the call's emit is unchanged. Works over any
@@ -1741,8 +1741,8 @@ def MOGG_RebindOp : MOGG_Op<"rebind", [Pure,
     DeclareOpInterfaceMethods<EmitsMojoInterface>]> {
   let summary = "A cast between an unpacked async handle and a codegen handle.";
   let description = [{
-    E.g. `!mgp.buffer` -> `!mogg.pointer`, which emits Mojo extracting the raw
-    data pointer from the `OwnedByteBuffer`; `!mogg.context` / `!mogg.dim`
+    E.g. `!mgp.buffer` -> `!mogg.pointer`, which emits Mojo taking the byte
+    view of the `OwnedByteBuffer`; `!mogg.context` / `!mogg.dim`
     casts emit nothing.
 
     TODO: remove once `mogg.async.unpack` folds directly to the typed handle.

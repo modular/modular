@@ -45,7 +45,7 @@ each device's launches under :func:`~max.functional.call_on_mesh`.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 
 from max import functional as F
@@ -344,7 +344,7 @@ class Glm5NextSpecState:
         row_offsets: Tensor,
         total_tokens: Sequence[Dim],
         mixed_step_split: Tensor | None = None,
-    ) -> Iterator[None]:
+    ) -> Generator[None]:
         """Binds the target's state capture for the verify inside.
 
         Unwound on the way out, so the draft's own forward cannot append to
@@ -424,7 +424,7 @@ class Glm5NextSpecState:
     @contextmanager
     def capturing_draft(
         self, indexer: PooledIndexer, row_offsets: Tensor
-    ) -> Iterator[None]:
+    ) -> Generator[None]:
         """Binds the draft's tail capture for its first step inside.
 
         That step runs the draft's indexer over the same verified window, so

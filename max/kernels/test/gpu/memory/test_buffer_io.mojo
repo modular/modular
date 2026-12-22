@@ -15,9 +15,9 @@ from std.math import align_down
 
 from max.gpu import thread_idx
 from max.gpu.sync import barrier
-from max.gpu.host import DeviceContext, get_gpu_target
+from max.gpu.host import DeviceContext
 from max.gpu.host.compile import _compile_code
-from max.gpu.host.info import MI355X
+from max.gpu.host.info import MI300X, MI355X
 from max.gpu.intrinsics import AMDBufferResource
 from max.gpu.memory import CacheOperation
 from std.testing import assert_equal, assert_true
@@ -156,30 +156,22 @@ def _verify_cache_bits_volatile(asm: StringSpan) raises -> None:
 
 
 def test_cache_policy_assembly_always() raises:
-    var asm = _compile_code[
-        cache_policy_kernel_always, target=get_gpu_target["mi300x"]()
-    ]().asm
+    var asm = _compile_code[cache_policy_kernel_always, target=MI300X]().asm
     _verify_cache_bits_always(asm)
 
 
 def test_cache_policy_assembly_streaming() raises:
-    var asm = _compile_code[
-        cache_policy_kernel_streaming, target=get_gpu_target["mi300x"]()
-    ]().asm
+    var asm = _compile_code[cache_policy_kernel_streaming, target=MI300X]().asm
     _verify_cache_bits_streaming(asm)
 
 
 def test_cache_policy_assembly_global() raises:
-    var asm = _compile_code[
-        cache_policy_kernel_global, target=get_gpu_target["mi300x"]()
-    ]().asm
+    var asm = _compile_code[cache_policy_kernel_global, target=MI300X]().asm
     _verify_cache_bits_global(asm)
 
 
 def test_cache_policy_assembly_volatile() raises:
-    var asm = _compile_code[
-        cache_policy_kernel_volatile, target=get_gpu_target["mi300x"]()
-    ]().asm
+    var asm = _compile_code[cache_policy_kernel_volatile, target=MI300X]().asm
     _verify_cache_bits_volatile(asm)
 
 

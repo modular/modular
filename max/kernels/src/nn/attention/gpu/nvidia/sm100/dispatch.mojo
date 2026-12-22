@@ -16,8 +16,6 @@ Provides the SM100 (Blackwell) flash-attention host-side dispatch entry point
 that selects a 1Q or 2Q FA4 kernel configuration, builds the Q/K/V/O TMA
 descriptors and tile scheduler, and enqueues the kernel onto the device.
 """
-
-from std.collections import OptionalReg
 from std.math import ceildiv, clamp, nan
 from std.sys import get_defined_int
 from max.gpu.primitives.grid_controls import pdl_launch_attributes
@@ -1015,12 +1013,12 @@ def mha_sm100_dispatch[
     max_prompt_len_arg: MaxPromptLenType,
     max_cache_valid_length_arg: Int,
     scale: Float32,
-    kv_input_row_offsets: OptionalReg[
+    kv_input_row_offsets: Optional[
         ImmutTileTensor1D[.uint32, Engine=KVRowOffsetsEngine]
     ],
     batch_size_arg: Int,
     ctx: DeviceContext,
-    sink_weights: OptionalReg[ImmutTileTensor1D[q_type, Engine=SinkEngine]],
+    sink_weights: Optional[ImmutTileTensor1D[q_type, Engine=SinkEngine]],
     # Caller-supplied EXACT split-K partition count (`mha.mojo`'s
     # `num_partitions`). `0` => auto (the `ws_p_ceiling` / `_bucket_ws` ladder
     # picks `P`); non-zero is honored verbatim rather than bucketed -- pinning
@@ -1550,7 +1548,7 @@ def mha_sm100_dispatch[
                 with_sink[NonNullPointer[KVType.dtype]](
                     {
                         rebind[ImmPointer[Scalar[KVType.dtype], ImmAnyOrigin]](
-                            sink_weights.value().unsafe_ptr()
+                            sink_weights.unsafe_value().unsafe_ptr()
                         )
                     }
                 )
@@ -1834,16 +1832,24 @@ def mha_sm100_dispatch[
             # `P` still computes the right answer and no oracle can see it. A
             # `P` outside this range is the one auto-selection failure that is
             # NOT invisible -- `0` would silently demote to the single-CTA
-            # launch, and anything above `P_MAX` overruns
-            # `fa4_splitk_combine`'s per-lane LSE array. Both are bounded by
-            # construction today (`_sk_ws_partitions` floors at 1 and its top
-            # rung is `sm_count`), which is exactly why the bound wants an
-            # assertion rather than a sentence in a docstring.
+            # launch, and an off-ladder count above `P_MAX` overruns the
+            # per-lane LSE array of `fa4_splitk_combine`'s runtime-`P`
+            # fallback. Both are bounded by construction today
+            # (`_sk_ws_partitions` floors at 1 and its top rung is
+            # `sm_count`), which is exactly why the bound wants an assertion
+            # rather than a sentence in a docstring.
+            #
+            # The top rung has its own unrolled combine, so it is in range on
+            # a device with more than `P_MAX` SMs.
             debug_assert[assert_mode="safe"](
-                sk_p >= UInt32(1) and sk_p <= UInt32(P_MAX),
+                sk_p >= UInt32(1)
+                and (
+                    sk_p <= UInt32(P_MAX)
+                    or sk_p == UInt32(ctx.default_device_info.sm_count)
+                ),
                 (
                     "shared-key auto-selected a partition count outside"
-                    " [1, FA4_COMBINE_P_MAX]"
+                    " [1, FA4_COMBINE_P_MAX] that is not the top rung"
                 ),
             )
         if sk_p > UInt32(1):

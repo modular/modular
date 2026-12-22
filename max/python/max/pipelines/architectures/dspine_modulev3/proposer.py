@@ -32,7 +32,7 @@ from max.pipelines.speculative.config import SpeculativeConfig
 from max.pipelines.speculative.draft_scores import top_token_logit
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from .dspine import DSpineDraft
 from .model_config import DSpineModuleConfig
@@ -160,8 +160,8 @@ def dspine_proposer(
     *,
     speculative: SpeculativeConfig,
     takes_distributed_inputs: bool,
-    target_text_config: AutoConfig,
-    huggingface_config: AutoConfig,
+    target_text_config: PreTrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> BlockProposer[Any, Any, Any, Any, Any]:
     """Builds the proposer for a target with unscaled embedding and logits.
 

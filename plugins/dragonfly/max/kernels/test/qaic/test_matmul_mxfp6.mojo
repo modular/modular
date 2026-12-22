@@ -78,6 +78,7 @@ from layout import TileTensor, row_major
 from linalg.matmul import matmul as max_matmul
 
 from qaic_max import DeviceContext  # extend DeviceContext
+from qaic_max.target import NPU_ALL_THREADS, NPU_NUM_CORES
 
 from builtin_kernels.qaic.matmul.matmul_hmx import get_matmul_params_generic
 from builtin_kernels.qaic.matmul.adapter import matmul_universal_combined_kernel
@@ -239,7 +240,7 @@ def _matmul_mxfp6_case[
     comptime M = 128
     comptime K = 1024
     comptime N = 1024
-    comptime num_cores = 16
+    comptime num_cores = NPU_NUM_CORES
 
     comptime M_pad = ceildiv(M, HMX_M) * HMX_M
     comptime K_pad = ceildiv(K, HMX_M) * HMX_M
@@ -336,7 +337,7 @@ def _matmul_mxfp6_case[
         ctx.compile_closure[type_of(pack_kern)](),
         pack_kern,
         grid_dim=Dim(num_cores),
-        block_dim=Dim(0x1F),
+        block_dim=Dim(NPU_ALL_THREADS),
     )
     ctx.synchronize()
 
@@ -422,7 +423,7 @@ def _matmul_mxfp6_case[
         ctx.compile_closure[type_of(kern_packed)](),
         kern_packed,
         grid_dim=Dim(num_cores),
-        block_dim=Dim(0x1F),
+        block_dim=Dim(NPU_ALL_THREADS),
     )
     ctx.synchronize()
     ctx.enqueue_copy(C_packed, C_d)
@@ -521,7 +522,7 @@ def _matmul_mxfp6_case[
         ctx.compile_closure[type_of(kern_mxfp6)](),
         kern_mxfp6,
         grid_dim=Dim(num_cores),
-        block_dim=Dim(0x1F),
+        block_dim=Dim(NPU_ALL_THREADS),
     )
     ctx.synchronize()
     ctx.enqueue_copy(C_mxfp6, C2_d)
@@ -599,7 +600,7 @@ def _matmul_mxfp6_fixed_grid_case[M: Int, K: Int, N: Int]() raises:
     """
     comptime dtype = DType.float16
     comptime HMX_M: Int = 32
-    comptime num_cores = 16
+    comptime num_cores = NPU_NUM_CORES
 
     comptime assert (
         K % HMX_M == 0 and N % HMX_M == 0
@@ -663,7 +664,7 @@ def _matmul_mxfp6_fixed_grid_case[M: Int, K: Int, N: Int]() raises:
         ctx.compile_closure[type_of(pack_kern)](),
         pack_kern,
         grid_dim=Dim(num_cores),
-        block_dim=Dim(0x1F),
+        block_dim=Dim(NPU_ALL_THREADS),
     )
     ctx.synchronize()
 
@@ -820,7 +821,7 @@ def _matmul_mxfp6_epilogue_case[M: Int, K: Int, N: Int](seed: UInt32) raises:
     comptime T = ceildiv(N, _EPI_TILE_ROWS)
     comptime CPT = ceildiv(K, _EPI_CHUNK_K)
     comptime GRID_BYTES = T * CPT * _EPI_CHUNK_BYTES
-    comptime num_cores = 16
+    comptime num_cores = NPU_NUM_CORES
     comptime dtype = DType.float16
 
     var a_host = List(length=M * K, fill=Scalar[dtype](0))

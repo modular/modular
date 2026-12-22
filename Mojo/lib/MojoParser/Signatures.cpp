@@ -1363,9 +1363,6 @@ void TypeCheckedParamList::emitBodyConstraints() {
       continue;
     }
 
-    // Convert `x and y` to `x & y` so we get better canonicalization.
-    propVal = deShortCircuitCond(propVal);
-
     // Translate location without any DebugInfo scope since this metadata is
     // purely frontend use and never ends up in DWARF.
     auto bodyConstraint = ConstraintAttr::get(

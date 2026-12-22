@@ -1189,9 +1189,9 @@ kgen.generator @param_identical_float_reflexivity<f: scalar<f32>, i: scalar<inde
 // COM: kgen-elaborate/elaborate-pop-attrs.mlir.
 // CHECK-LABEL: @param_identical_index_defers
 kgen.generator @param_identical_index_defers() {
-  // CHECK-NEXT: = kgen.param.constant: scalar<bool> = <identical(:scalar<index> 4294967296, 0)>
+  // CHECK-NEXT: = kgen.param.constant: scalar<bool> = <identical(:scalar<index> 0, 4294967296)>
   kgen.param.constant: scalar<bool> = <eq(:scalar<index> 4294967296, 0)>
-  // CHECK-NEXT: = kgen.param.constant: scalar<bool> = <identical(:scalar<index> 4294967296, 0)>
+  // CHECK-NEXT: = kgen.param.constant: scalar<bool> = <identical(:scalar<index> 0, 4294967296)>
   kgen.param.constant: scalar<bool> = <identical(:scalar<index> 4294967296, 0)>
   hlcf.return
 }
@@ -1278,7 +1278,7 @@ kgen.generator @param_identical_generic_syntax<t1: type, t2: type, t3: type>() {
 kgen.generator @param_identical_nested_index() {
   // CHECK: "test.someop"
   "test.someop" () {
-    // CHECK-SAME: identical_defers = #kgen.param.identical<#kgen.param_list<4294967296> : !kgen.param_list<scalar<index>>, #kgen.param_list<0> : !kgen.param_list<scalar<index>>> : !kgen.scalar<bool>
+    // CHECK-SAME: identical_defers = #kgen.param.identical<#kgen.param_list<0> : !kgen.param_list<scalar<index>>, #kgen.param_list<4294967296> : !kgen.param_list<scalar<index>>> : !kgen.scalar<bool>
     identical_defers = #kgen.param.identical<
       #kgen.param_list<#kgen<simd 4294967296> : !kgen.scalar<index>> : !kgen.param_list<!kgen.scalar<index>>,
       #kgen.param_list<#kgen<simd 0> : !kgen.scalar<index>> : !kgen.param_list<!kgen.scalar<index>>>,

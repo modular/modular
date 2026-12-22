@@ -48,7 +48,7 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from transformers import AutoConfig, PretrainedConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from .engram_init import build_engram_static_inputs
@@ -63,7 +63,7 @@ SWA = "sliding_attention"
 _LOOKUP_SUFFIX = ".engram_layer.lookup_table"
 
 
-def _text_config(huggingface_config: AutoConfig) -> PretrainedConfig:
+def _text_config(huggingface_config: PreTrainedConfig) -> PreTrainedConfig:
     return huggingface_config.text_config
 
 
@@ -209,7 +209,7 @@ class HYV4FlashConfig(LogitRowsConfig, ArchConfigWithKVCache, DeploymentConfig):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The checkpoint's context length, bounded by the config's."""
@@ -266,7 +266,7 @@ class HYV4FlashConfig(LogitRowsConfig, ArchConfigWithKVCache, DeploymentConfig):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
         outputs: ModelOutputConfig,
     ) -> Self:
@@ -354,7 +354,7 @@ class HYV4FlashConfig(LogitRowsConfig, ArchConfigWithKVCache, DeploymentConfig):
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

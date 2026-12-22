@@ -81,7 +81,7 @@ from max.pipelines.modeling.config_enums import (
 )
 from max.pipelines.speculative.config import SpeculativeConfig
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from ..deepseekV3_2_modulev3.model_config import resolve_dcp_q_replicate
@@ -453,7 +453,7 @@ class KimiK3Config(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> Self:
@@ -497,7 +497,7 @@ class KimiK3Config(
 
     @classmethod
     def get_vision_cache_row_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> tuple[int, DType] | None:
         """Returns the BF16 text-width row supplied by the vision tower."""
         if not has_vision_tower(huggingface_config):
@@ -509,7 +509,7 @@ class KimiK3Config(
 
     @classmethod
     def estimate_vision_cache_entry_bytes(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> int:
         """Bounds an image entry by the tower's spatial position limits."""
         row = cls.get_vision_cache_row_spec(huggingface_config)
@@ -657,7 +657,9 @@ class KimiK3Config(
         return self.ep_size > 1
 
     @staticmethod
-    def _get_text_config(huggingface_config: AutoConfig) -> AutoConfig:
+    def _get_text_config(
+        huggingface_config: PreTrainedConfig,
+    ) -> PreTrainedConfig:
         """Extracts the text sub-config, or returns it unchanged if already bare.
 
         Kimi K3's top-level ``config.json`` carries only the multimodal
@@ -672,7 +674,7 @@ class KimiK3Config(
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The text config's ``max_position_embeddings``."""
@@ -683,7 +685,7 @@ class KimiK3Config(
         )
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """The text config's hidden layer count."""
         return KimiK3Config._get_text_config(
             huggingface_config
@@ -728,12 +730,12 @@ class KimiK3Config(
     _MLA_KERNEL_LATENT_DIM = 576
 
     @staticmethod
-    def _mla_latent_dim(text_config: AutoConfig) -> int:
+    def _mla_latent_dim(text_config: PreTrainedConfig) -> int:
         return text_config.kv_lora_rank + text_config.qk_rope_head_dim
 
     @staticmethod
     def supports_mla_latent_cache(
-        text_config: AutoConfig, cache_dtype: DType, num_devices: int
+        text_config: PreTrainedConfig, cache_dtype: DType, num_devices: int
     ) -> bool:
         """Whether the fused MLA kernels can serve this shape at this TP degree.
 
@@ -761,7 +763,7 @@ class KimiK3Config(
 
     @staticmethod
     def _attn_kv_params(
-        text_config: AutoConfig,
+        text_config: PreTrainedConfig,
         model: KimiK3ModelConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
@@ -837,7 +839,7 @@ class KimiK3Config(
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

@@ -14,7 +14,8 @@
 from std.sys import simd_width_of
 
 from max.algorithm.functional import elementwise
-from max.gpu.host import DeviceContext, get_gpu_target
+from max.gpu.host import DeviceContext
+from max.gpu.host.info import A100
 from layout import Idx, TileTensor, row_major
 from layout._host_device_tile_tensor import HostDeviceTileTensor
 
@@ -26,9 +27,7 @@ def test_elementwise_print[
 ](c01: TileTensor[c_type, ...], ctx: DeviceContext) raises:
     var M = Int(c01.dim[0]())
     var N = Int(c01.dim[1]()) // 2
-    comptime simd_width = simd_width_of[
-        c_type, target=get_gpu_target["sm_80"]()
-    ]()
+    comptime simd_width = simd_width_of[c_type, target=A100]()
 
     @inline(.always)
     def binary[simd_width: Int, alignment: Int = 1](idx0: Coord) {var}:

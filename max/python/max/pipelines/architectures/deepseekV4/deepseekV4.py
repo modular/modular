@@ -128,17 +128,16 @@ def _adopt_shards(
 
 
 def head_logits(head: Linear, x: TensorValue) -> TensorValue:
-    """float32 logits from a GEMM in the head's stored dtype.
+    """Logits from a GEMM in the head's stored dtype, returned in that dtype.
 
     The reference upcasts the bf16 head and runs the GEMM in float32; on the
     real checkpoint that is a 2 GiB weight read per step on each device. A
-    bf16 GEMM halves it; the logits are rounded to bf16 before the float32
-    cast, which is also what vLLM's bf16 ``ParallelLMHead`` returns. A float32
-    checkpoint keeps the float32 GEMM (both casts are no-ops).
+    bf16 GEMM halves it and rounds the logits to bf16, which is also what
+    vLLM's bf16 ``ParallelLMHead`` returns. A float32 checkpoint keeps the
+    float32 GEMM.
     """
     weight = head.weight
-    logits = ops.matmul(ops.cast(x, weight.dtype), ops.transpose(weight, 0, 1))
-    return ops.cast(logits, DType.float32)
+    return ops.matmul(ops.cast(x, weight.dtype), ops.transpose(weight, 0, 1))
 
 
 def _hyper_connection(
@@ -643,8 +642,7 @@ class DSparkBlock(DeepseekV4Block):
                 biased logits in place of the argmax.
 
         Returns:
-            ``[b, K]`` draft token ids and ``[b, K, vocab]`` float32 biased
-            logits.
+            ``[b, K]`` draft token ids and ``[b, K, vocab]`` biased logits.
         """
         k = self.block_size
         contracted = hc_head(
@@ -808,7 +806,7 @@ class DeepseekV4(Module):
         )
 
     def _lm_head(self, x: TensorValue) -> TensorValue:
-        """float32 logits off the head (:func:`head_logits`)."""
+        """Logits off the head (:func:`head_logits`)."""
         return head_logits(self.head, x)
 
     def trunk(
@@ -883,10 +881,10 @@ class DeepseekV4(Module):
             cache: The paged leaves to read and append to, or ``None``.
 
         Returns:
-            ``[batch, seq_len, vocab_size]`` float32 logits, and the
+            ``[batch, seq_len, vocab_size]`` logits in the head's stored dtype
+            (:func:`head_logits`), and the
             ``[batch, seq_len, hidden * n_targets]`` trunk state DSpark would
-            read. The logits are float32, as the reference's are
-            (:func:`head_logits`).
+            read.
         """
         batch = int(tokens.shape[0])
         rows = RaggedRows.uniform(

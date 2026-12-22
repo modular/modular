@@ -9,12 +9,7 @@ package(default_visibility = ["//visibility:private"])
         srcs = [src],
         tags = ["gpu"],
         # The packed float8 lowering is NVPTX-specific.
-        target_compatible_with = [
-            "//:has_gpu",
-        ] + select({
-            "//:nvidia_gpu": [],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }),
+        target_compatible_with = ["//:nvidia_gpu"],
         deps = [
             "//max:max_mojo",
             "@mojo//:std",

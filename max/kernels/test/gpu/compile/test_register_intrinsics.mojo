@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import A100, H100
 from max.gpu.host.compile import _compile_code
 from max.gpu.intrinsics import warpgroup_reg_alloc, warpgroup_reg_dealloc
 from std.testing import *
@@ -23,17 +23,13 @@ def register_intrinsics():
 
 
 def test_register_intrinsics_sm80() raises:
-    var asm = _compile_code[
-        register_intrinsics, target=get_gpu_target["sm_80"]()
-    ]().asm
+    var asm = _compile_code[register_intrinsics, target=A100]().asm
     assert_false("setmaxnreg.inc.sync.aligned.u32" in asm)
     assert_false("setmaxnreg.dec.sync.aligned.u32" in asm)
 
 
 def test_register_intrinsics_sm90() raises:
-    var asm = _compile_code[
-        register_intrinsics, target=get_gpu_target["sm_90a"]()
-    ]().asm
+    var asm = _compile_code[register_intrinsics, target=H100]().asm
     assert_true("setmaxnreg.inc.sync.aligned.u32" in asm)
     assert_true("setmaxnreg.dec.sync.aligned.u32" in asm)
 

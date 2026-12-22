@@ -19,7 +19,7 @@ from std.math import align_down, align_up, ceil, ceildiv, floor
 
 from max.algorithm.functional import elementwise
 from max.algorithm.reduction import _get_nd_indices_from_flat_index
-from max.gpu.host import DeviceBuffer, DeviceContext, get_gpu_target
+from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 from max.gpu.host.info import is_gpu
 from layout import (
     Coord,
@@ -344,7 +344,7 @@ def resize_nearest_neighbor[
 
             comptime width = (
                 simd_width_of[
-                    dtype, target=get_gpu_target()
+                    dtype, target=default_accelerator()
                 ]() if ctx.target.is_gpu() else simd_width_of[dtype]()
             )
 

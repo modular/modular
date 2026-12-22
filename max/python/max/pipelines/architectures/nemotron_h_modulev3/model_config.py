@@ -48,7 +48,7 @@ from max.pipelines.lib.registration_runtime import DeploymentConfig
 from max.pipelines.modeling.config_enums import SupportedEncoding
 from max.pipelines.weights import resolve_hf_quant_config
 from max.support.math import ceildiv
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 if TYPE_CHECKING:
@@ -274,7 +274,7 @@ class NemotronHConfig(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig | None = None,
     ) -> None:
@@ -463,7 +463,7 @@ class NemotronHConfig(
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -604,7 +604,7 @@ class NemotronHConfig(
     @classmethod
     def from_huggingface(
         cls,
-        hf: AutoConfig,
+        hf: PreTrainedConfig,
         *,
         kv_params: MultiKVCacheParams,
         devices: list[DeviceRef],

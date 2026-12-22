@@ -737,9 +737,7 @@ tensor's shape, rank, and dtype but not its elements. If it reads element
 values, as `keep_positive_shape()` does, use `Some[TileTensorable]` and access
 them through `to_tile_tensor()`. For variadic inputs, use a
 [`TensorTuple`](/api/mojo/extensibility/tensor_tuple/TensorTuple/) whose
-elements bind the traits they need. Shape functions reject the
-`ManagedTensorSlice` and `VariadicTensors` types and their aliases, such as
-`InputTensor` and `InputVariadicTensors`.
+elements bind the traits they need.
 
 For an op on a GPU, MAX copies each tensor input not bound to `Some[Tensor]` to
 the host before the shape function runs, and the host waits for the copy. Use

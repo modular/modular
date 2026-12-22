@@ -65,6 +65,21 @@ TEST_F(SIMDAttrTest, IndexValueUniquesAcrossBitWidths) {
   EXPECT_NE(wide, other);
 }
 
+// MOCO-5800 - caller and callee disagree on the type of a
+// parametric associated alias that tabulates conditional types.
+TEST_F(SIMDAttrTest, ParameterOrderIncludesLaneValues) {
+  auto one = SIMDAttr::getScalarIndex(&ctx, 1);
+  auto two = SIMDAttr::getScalarIndex(&ctx, 2);
+  EXPECT_TRUE(ParameterAttr::compare(one, two));
+  EXPECT_FALSE(ParameterAttr::compare(two, one));
+
+  auto narrow = DTypeValue(llvm::APInt(32, 1), KGENDType::index);
+  auto lhs = SIMDAttr::get(&ctx, {narrow, narrow});
+  auto rhs = SIMDAttr::get(&ctx, {one.getValues()[0], two.getValues()[0]});
+  EXPECT_TRUE(ParameterAttr::compare(lhs, rhs));
+  EXPECT_FALSE(ParameterAttr::compare(rhs, lhs));
+}
+
 namespace {
 class PendingConformanceContext : public SymTabEvaluationContext {
 public:

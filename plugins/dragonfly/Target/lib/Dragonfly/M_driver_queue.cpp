@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <vector>
 
 M_driver_status_t M_driver_queue_create(M_driver_context_t context,
@@ -63,9 +64,57 @@ uint64_t bufOffset(M_driver_memory_view_t view) {
   return view->memory->bufOffset + view->offset;
 }
 
+// Whether a copy between pinned host memory and `dev` runs as a copy command
+// on `queue`'s stream. Only the SoC's own plain device buffers take one.
+bool takesInBandCopy(M_driver_queue_t queue, M_driver_memory_view_t dev) {
+  const M_driver_memory *mem = dev->memory;
+  return queue->inBandHostCopies() && mem->buf != nullptr && !mem->qshmem &&
+         mem->ctx == queue->ctx;
+}
+
+// Enqueues a copy of the pinned memory at `src` into `dst`, after the
+// deferred copies that write the source or read the destination.
+M_driver_status_t copyToDeviceInBand(M_driver_queue_t queue,
+                                     M_driver_memory_view_t dst,
+                                     const void *src) {
+  QAicBuf *buf = dst->memory->buf;
+  if (M_driver_status_t status =
+          queue->flushHostCopiesTouching({buf}, src, dst->size);
+      status != M_DRIVER_STATUS_SUCCESS)
+    return status;
+  return queue->submitHostCopy(buf, bufOffset(dst), const_cast<void *>(src),
+                               dst->size, Q_DIR_TO_DEV);
+}
+
+// Enqueues a copy of `src` into the pinned memory at `dst`, after the deferred
+// copies into `dst`, so an earlier one lands before this one overwrites it.
+M_driver_status_t copyToHostInBand(M_driver_queue_t queue, void *dst,
+                                   M_driver_memory_view_t src) {
+  if (M_driver_status_t status =
+          queue->flushHostCopiesTouching({}, dst, src->size);
+      status != M_DRIVER_STATUS_SUCCESS)
+    return status;
+  return queue->submitHostCopy(src->memory->buf, bufOffset(src), dst, src->size,
+                               Q_DIR_FROM_DEV);
+}
+
+// A copy command that fails falls back to the out-of-band copy, which still
+// moves the data. The debug log is what shows a queue whose copies stopped
+// going in band.
+bool inBandCopySucceeded(M_driver_queue_t queue, M_driver_status_t status) {
+  if (status == M_DRIVER_STATUS_SUCCESS)
+    return true;
+  QAICLogHandle *log = queue->ctx->logHandle.get();
+  if (log != nullptr && log->enabled(QL_DEBUG))
+    log->write(QL_DEBUG, "in-band host copy failed with status " +
+                             std::to_string(static_cast<int>(status)) +
+                             "; using the out-of-band copy");
+  return false;
+}
+
 // A host write lands immediately. It waits for the submissions that map its
-// destination and the deferred copies that read the destination or write the
-// source.
+// destination, the deferred copies that read the destination or write the
+// source, and the in-band copies when either side is pinned.
 M_driver_status_t orderHostWrite(M_driver_queue_t queue,
                                  M_driver_memory_view_t dst,
                                  const void *src = nullptr,
@@ -74,6 +123,13 @@ M_driver_status_t orderHostWrite(M_driver_queue_t queue,
     return M_DRIVER_STATUS_BAD_QUEUE;
   if (!M_driver_queue::asyncHostCopies())
     return queue->synchronize();
+  if (queue->inBandHostCopies() &&
+      (isPinned(dst) ||
+       (src != nullptr && M_driver_memory::isPinnedHostRange(src, srcSize)))) {
+    if (M_driver_status_t status = queue->waitForInBandCopies();
+        status != M_DRIVER_STATUS_SUCCESS)
+      return status;
+  }
   if (isPinned(dst)) {
     if (M_driver_status_t status =
             queue->flushHostCopiesTouching({}, hostBytes(dst), dst->size);
@@ -92,7 +148,8 @@ M_driver_status_t orderHostWrite(M_driver_queue_t queue,
 }
 
 // The host may read pinned memory only after an event or synchronize, so a
-// copy into it is deferred. Pageable memory is read on return.
+// copy into it is a copy command on the queue's stream, or deferred where the
+// buffer takes none. Pageable memory is read on return.
 M_driver_status_t copyToHost(M_driver_queue_t queue, void *dst,
                              M_driver_memory_view_t src) {
   if (!viewInBounds(src))
@@ -101,15 +158,16 @@ M_driver_status_t copyToHost(M_driver_queue_t queue, void *dst,
     return M_DRIVER_STATUS_SUCCESS;
   if (M_driver_queue::asyncHostCopies() && !isPinned(src) &&
       src->memory->buf != nullptr &&
-      M_driver_memory::isPinnedHostRange(dst, src->size))
+      M_driver_memory::isPinnedHostRange(dst, src->size)) {
+    if (takesInBandCopy(queue, src) &&
+        inBandCopySucceeded(queue, copyToHostInBand(queue, dst, src)))
+      return M_DRIVER_STATUS_SUCCESS;
     return queue->deferCopyToHost(src->memory->buf, bufOffset(src), dst,
                                   src->size);
+  }
   if (M_driver_status_t status = drainDispatches(queue);
       status != M_DRIVER_STATUS_SUCCESS)
     return status;
-  // TODO: HWB-126
-  // Replace the synchronous copy below with an asynchronous copy.
-  // At the time of writing, the Dragonfly vendor driver did not support async.
   return src->memory->copyToHost(src->memory, src->offset, dst, src->size);
 }
 
@@ -128,12 +186,15 @@ M_driver_status_t M_driver_queue_copy_to_device(M_driver_queue_t queue,
     return M_DRIVER_STATUS_BAD_MEMORY;
   if (!viewInBounds(dst))
     return M_DRIVER_STATUS_INVALID_ARG;
+  // Pinned memory stays unchanged until an event or synchronize, so the
+  // device can read it after this returns. Pageable memory is copied now.
+  if (takesInBandCopy(queue, dst) &&
+      M_driver_memory::isPinnedHostRange(src, dst->size) &&
+      inBandCopySucceeded(queue, copyToDeviceInBand(queue, dst, src)))
+    return M_DRIVER_STATUS_SUCCESS;
   if (M_driver_status_t status = orderHostWrite(queue, dst, src, dst->size);
       status != M_DRIVER_STATUS_SUCCESS)
     return status;
-  // TODO: HWB-126
-  // Replace the synchronous copy below with an asynchronous copy.
-  // At the time of writing, the Dragonfly vendor driver did not support async.
   return dst->memory->copyFromHost(dst->memory, dst->offset, src, dst->size);
 }
 
@@ -151,7 +212,10 @@ M_driver_status_t M_driver_queue_copy_from_device(M_driver_queue_t queue,
   if (!viewInBounds(src))
     return M_DRIVER_STATUS_INVALID_ARG;
   if (isPinned(src)) {
-    // Host to host: only deferred copies into either side order it.
+    // Host to host: only host copies into either side order it.
+    if (M_driver_status_t status = queue->waitForInBandCopies();
+        status != M_DRIVER_STATUS_SUCCESS)
+      return status;
     if (M_driver_status_t status =
             queue->flushHostCopiesTouching({}, hostBytes(src), src->size);
         status != M_DRIVER_STATUS_SUCCESS)
@@ -187,6 +251,11 @@ M_driver_status_t M_driver_queue_copy_intra_device(M_driver_queue_t queue,
       return copyToHost(queue, hostBytes(dst), src);
     }
     if (isPinned(src)) {
+      if (dst->size == src->size && !isPinned(dst) &&
+          takesInBandCopy(queue, dst) &&
+          inBandCopySucceeded(queue,
+                              copyToDeviceInBand(queue, dst, hostBytes(src))))
+        return M_DRIVER_STATUS_SUCCESS;
       if (M_driver_status_t status =
               orderHostWrite(queue, dst, hostBytes(src), src->size);
           status != M_DRIVER_STATUS_SUCCESS)
@@ -344,6 +413,11 @@ M_driver_status_t M_driver_queue_property(M_driver_queue_t queue,
   if (property_name == nullptr || value == nullptr)
     return M_DRIVER_STATUS_INVALID_ARG;
 
+  if (std::strcmp(property_name,
+                  M_DRIVER_DRAGONFLY_QUEUE_PROPERTY_IN_BAND_COPIES) == 0) {
+    *static_cast<bool *>(value) = queue->inBandHostCopies();
+    return M_DRIVER_STATUS_SUCCESS;
+  }
   return M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME;
 }
 
@@ -354,9 +428,10 @@ M_driver_status_t M_driver_queue_is_stream(M_driver_queue_t queue,
   if (is_stream == nullptr)
     return M_DRIVER_STATUS_INVALID_ARG;
 
-  // The queue's dispatches go on its own stream in submission order, and its
-  // host-side copies and fills drain them first. Reporting it as a stream lets
-  // the HAL rely on that ordering instead of inserting per-op event waits.
+  // The queue's dispatches and its copies of pinned memory go on its own
+  // stream in submission order, and its other host-side copies and fills
+  // drain them first. Reporting it as a stream lets the HAL rely on that
+  // ordering instead of inserting per-op event waits.
   *is_stream = true;
   return M_DRIVER_STATUS_SUCCESS;
 }

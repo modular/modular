@@ -80,6 +80,7 @@ from ._legacy.launch_attribute import (
     LaunchAttribute,
     LaunchAttributeID,
     LaunchAttributeValue,
+    SharedMemoryMode,
 )
 from max._driver.max_license.device_context_dispatch.graph_names import (
     DeviceGraph,

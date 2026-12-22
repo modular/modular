@@ -56,19 +56,24 @@ struct ComplexSIMD[dtype: DType, length: SIMDLength](
     comptime type = Self.dtype
     """The data type of the complex components."""
 
-    comptime element_type = SIMD[Self.dtype, Self.length]
+    comptime ElementType = SIMD[Self.dtype, Self.length]
     """The SIMD type used for real and imaginary parts."""
 
-    var re: Self.element_type
+    @doc_hidden
+    @deprecated(use=ElementType)
+    comptime element_type = Self.ElementType
+    """Alias for `ElementType`."""
+
+    var re: Self.ElementType
     """The real part of the complex SIMD value."""
-    var im: Self.element_type
+    var im: Self.ElementType
     """The imaginary part of the complex SIMD value."""
 
     # ===-------------------------------------------------------------------===#
     # Initialization
     # ===-------------------------------------------------------------------===#
 
-    def __init__(out self, re: Self.element_type, im: Self.element_type = 0):
+    def __init__(out self, re: Self.ElementType, im: Self.ElementType = 0):
         """Initializes a complex SIMD value.
 
         Args:
@@ -87,7 +92,7 @@ struct ComplexSIMD[dtype: DType, length: SIMDLength](
             from_interleaved: An interleaved vector of complex values e.g.
                 `[0, 1, 1, 0]` where the pattern is `[re0, im0, re1, im1]`.
         """
-        comptime T = Tuple[Self.element_type, Self.element_type]
+        comptime T = Tuple[Self.ElementType, Self.ElementType]
         self.re, self.im = rebind[T](from_interleaved.deinterleave())
 
     def __init__(
@@ -99,7 +104,7 @@ struct ComplexSIMD[dtype: DType, length: SIMDLength](
             from_deinterleaved: A deinterleaved vector of complex values e.g.
                 `[0, 1, 1, 0]` where the pattern is `[re0, re1, im0, im1]`.
         """
-        comptime T = Self.element_type
+        comptime T = Self.ElementType
         self.re = rebind[T](from_deinterleaved.slice[Self.length]())
         self.im = rebind[T](
             from_deinterleaved.slice[Self.length, offset=Self.length]()

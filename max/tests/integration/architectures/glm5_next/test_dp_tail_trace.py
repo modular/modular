@@ -154,12 +154,13 @@ def test_the_rows_join_once_and_the_vocabulary_gathers_once(
     graph, logits, replicas = _tail(kind, tokens, offsets, marker)
     names = _names(graph)
     assert not replicas
-    assert logits.dtype == DType.float32
+    assert logits.dtype == DType.bfloat16
     assert not logits.is_distributed
     assert _dims(logits)[-1] == str(_VOCAB)
     # Row join plus vocabulary gather; the frame cut reads no collective.
     assert _gathers(names) == 2, Counter(names)
-    assert sum("cast" in n for n in names) >= 1
+    # The head keeps the projection's dtype, so nothing casts.
+    assert not [n for n in names if "cast" in n]
     # The only vocabulary-size dim is the final one, so no vocabulary row sits
     # on the replicas' joined rows twice.
     assert all("nonzero" not in n.lower().replace("_", "") for n in names)
@@ -215,7 +216,7 @@ def test_the_verify_scores_each_replica_with_the_replica_logits() -> None:
         _dims(t) for t in expected
     ]
     for tensor in out.replica_logits:
-        assert tensor.dtype == DType.float32
+        assert tensor.dtype == DType.bfloat16
         assert tensor.mesh.num_devices == 1 or not tensor.is_distributed
     assert _collectives(names[start:middle]) == _collectives(names[middle:])
     assert sum(_collectives(names[start:middle]).values()) > 0

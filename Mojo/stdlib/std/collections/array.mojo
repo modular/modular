@@ -273,7 +273,7 @@ struct Array[T: AnyType, length: Int](
     # Exposes the generic parameters so `test_utils.cabi_check` can recover
     # an array field's element type and length from a reflected field type,
     # see `_ArrayMarker` there.
-    comptime _cabi_element_type: AnyType = Self.T
+    comptime _CABIElementType: AnyType = Self.T
     comptime _cabi_length: Int = Self.length
 
     comptime __unsafe_is_trivially_deinitable: Bool = is_trivially_deinitable[

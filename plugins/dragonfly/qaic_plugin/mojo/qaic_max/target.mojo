@@ -1192,7 +1192,7 @@ def make_npu_wrapper[
 # `TileTensor` (whose first field is the data pointer). Captures can be
 # arbitrarily nested through plain structs and nested RegisterPassable
 # closures (e.g. `foreach`'s RegisterPassable wrapper captures a
-# `ManagedTensorSlice` whose `_ptr` field is the leaf pointer).
+# `TileTensor`).
 #
 # The walk has no depth cap: it stops at pointer-like leaves and bottoms out
 # on the finite acyclic by-value field tree, reaching exactly the leaves

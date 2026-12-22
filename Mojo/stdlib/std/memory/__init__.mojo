@@ -55,9 +55,6 @@ from .pointer import (
     MutOpaquePointer,
     MutPointer,
     OpaquePointer,
-    OptionalImmPointer,
-    OptionalMutPointer,
-    OptionalPointer,
     Pointer,
 )
 from .unsafe import bitcast, pack_bits

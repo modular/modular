@@ -52,7 +52,7 @@ from comm import Signal, group_start, group_end
 from comm.reducescatter import reducescatter, ReduceScatterConfig
 from comm.reducescatter_rmsnorm import reducescatter_rmsnorm, _dispatch_rs_norm
 from comm.sync import enable_p2p, init_signal_buffer, is_p2p_enabled
-from max.gpu.host import DeviceBuffer, DeviceContext, get_gpu_target
+from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 from internal_utils import CacheBustingBuffer, arg_parse
 
 from layout import Coord, TileTensor, row_major
@@ -486,7 +486,7 @@ def bench_reducescatter_rmsnorm[
     ), "reduce-scatter+RMSNorm baseline is bf16-only (quantize=False)"
 
     var length = num_rows * num_cols
-    comptime simd_size = simd_width_of[in_dtype, target=get_gpu_target()]()
+    comptime simd_size = simd_width_of[in_dtype, target=default_accelerator()]()
 
     # Ragged partition: remainder rows go to low ranks (M=1 -> rank 0 owns the
     # row, ranks 1-3 own none). Other M here are divisible by ngpus.

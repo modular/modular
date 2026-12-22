@@ -17,7 +17,7 @@ import json
 import logging
 import re
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Generator, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -409,7 +409,7 @@ def _module_at_paths(quantizers: Mapping[str, Any]) -> Module[Any, Any]:
 
 
 @contextlib.contextmanager
-def _place_host_quantizers(module: Module[..., Any]) -> Iterator[None]:
+def _place_host_quantizers(module: Module[..., Any]) -> Generator[None]:
     """Moves host-only quantizers onto a GPU for the body of the block.
 
     The block-scaled quantize kernel runs on a GPU. MiniMax keeps each

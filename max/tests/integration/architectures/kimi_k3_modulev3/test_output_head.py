@@ -54,10 +54,10 @@ def _trace(*types: TensorType) -> Iterator[list[Tensor]]:
 def _project(weight: Tensor, hidden: Tensor) -> Tensor:
     model = NonCallableMock(spec=KimiK3Model)
     model.lm_head_weight = weight
-    return KimiK3Model._float32_logits(model, hidden)
+    return KimiK3Model._logits(model, hidden)
 
 
-def test_projection_returns_float32_logits_per_row() -> None:
+def test_projection_returns_logits_per_row_in_the_weight_dtype() -> None:
     with _trace(_HIDDEN, _WEIGHT) as (hidden, weight):
         assert (
             tensor_parallel_lm_head_weight(
@@ -67,7 +67,7 @@ def test_projection_returns_float32_logits_per_row() -> None:
         )
         logits = _project(weight, hidden)
 
-    assert logits.dtype == DType.float32
+    assert logits.dtype == DType.bfloat16
     assert [str(dim) for dim in logits.shape] == ["rows", "32"]
 
 
@@ -79,5 +79,5 @@ def test_vocabulary_sharded_weight_leaves_replicated_logits() -> None:
 
     assert sharded.placements == (Sharded(0),)
     assert logits.placements == (Replicated(),)
-    assert logits.dtype == DType.float32
+    assert logits.dtype == DType.bfloat16
     assert [str(dim) for dim in logits.shape] == ["rows", "32"]

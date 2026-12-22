@@ -1,6 +1,6 @@
 # Enums and unions for Mojo
 
-**Status**: Refined proposal, but not finalized.
+**Status**: Implemented in Mojo 1.3
 
 Date: Nov 7, 2026
 

@@ -50,7 +50,7 @@ from comm.allreduce_residual_rmsnorm import (
     allreduce_rmsnorm,
 )
 from comm.sync import enable_p2p, init_signal_buffer, is_p2p_enabled
-from max.gpu.host import DeviceBuffer, DeviceContext, get_gpu_target
+from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 from internal_utils import CacheBustingBuffer, arg_parse
 
 from layout import (
@@ -786,7 +786,7 @@ def bench_allreduce_rmsnorm_fp8[
     comptime quantize = out_dtype != in_dtype
 
     # --- Shared buffer setup ---
-    comptime simd_size = simd_width_of[in_dtype, target=get_gpu_target()]()
+    comptime simd_size = simd_width_of[in_dtype, target=default_accelerator()]()
 
     # Per-GPU input CacheBustingBuffers (for allreduce).
     var cb_inputs = List[CacheBustingBuffer[in_dtype]]()

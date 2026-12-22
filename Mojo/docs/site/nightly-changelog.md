@@ -141,6 +141,10 @@ This version is still a work in progress.
 
 ## Fixed
 
+- [#7742](https://github.com/modular/modular/issues/7742) - `acos()` on
+  `Float32`, `Float16` and `BFloat16` now returns NaN for inputs outside
+  [-1, 1] and for NaN. Before, it returned 0 or pi.
+
 - Fixed `os.stat()`, `os.lstat()` and `os.listdir()` on Intel Macs. They
   misread file metadata and directory entries, so `os.path.isdir()` and
   `isfile()` returned `False`, `getsize()` returned 0, and `listdir()`

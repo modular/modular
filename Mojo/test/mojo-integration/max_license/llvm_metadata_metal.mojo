@@ -18,7 +18,7 @@ from max.gpu import thread_idx
 from max.gpu.host.compile import _compile_code
 from std.utils import IndexList
 from std.utils.static_tuple import StaticTuple
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import MetalM3
 
 
 @__llvm_metadata(`pop.air.max_work_group_size`=SIMDLength(128))
@@ -43,7 +43,7 @@ def main():
         _compile_code[
             my_kernel,
             emission_kind=.llvm,
-            target=get_gpu_target["metal:3"](),
+            target=MetalM3,
         ]()
     )
 
@@ -51,6 +51,6 @@ def main():
         _compile_code[
             my_kernel_array,
             emission_kind=.llvm,
-            target=get_gpu_target["metal:3"](),
+            target=MetalM3,
         ]()
     )

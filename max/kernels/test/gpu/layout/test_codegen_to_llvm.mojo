@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.compile import compile_info
-from max.gpu.host import get_gpu_target
+from max.gpu.host import default_accelerator
 from layout import TileTensor, row_major
 from layout.tile_tensor import stack_allocation
 
@@ -37,7 +37,7 @@ def test_no_alloca_fill():
         compile_info[
             tile_tensor_kernel[output_origin=MutUnsafeUntrackedOrigin],
             emission_kind=.llvm,
-            target=get_gpu_target(),
+            target=default_accelerator(),
         ]()
     )
 

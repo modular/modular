@@ -35,7 +35,7 @@ from max.pipelines.weights.quant import (
     apply_fused_kernel_flags,
     build_modelopt_nvfp4_config,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import override
 
 from .laguna import Laguna
@@ -142,7 +142,7 @@ class LagunaModel(AlwaysSignalBuffersMixin, LlamaModelBase):
 
     @staticmethod
     def _resolve_nvfp4_quant_config(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: LagunaConfig,
         state_dict: Mapping[str, WeightData],
     ) -> None:

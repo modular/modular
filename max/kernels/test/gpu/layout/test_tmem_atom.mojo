@@ -34,7 +34,8 @@ from max.gpu.compute.arch.tcgen05 import (
     tcgen05_dealloc,
     tcgen05_release_allocation_lock,
 )
-from max.gpu.host import DeviceContext, get_gpu_target
+from max.gpu.host import DeviceContext
+from max.gpu.host.info import B200
 from max.gpu.host.compile import _compile_code
 
 comptime NUM_LANES = 128
@@ -104,7 +105,7 @@ def tmem_atom_kernel[
 def test_codegen_issues_the_atom_shape() raises:
     var asm = _compile_code[
         tmem_atom_kernel[output_origin=MutUnsafeUntrackedOrigin],
-        target=get_gpu_target["sm_100a"](),
+        target=B200,
     ]().asm
     # Each direction is two issues of the atom's `x16` instruction, never
     # one `x32`.

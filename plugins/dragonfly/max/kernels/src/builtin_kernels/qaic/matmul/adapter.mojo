@@ -25,6 +25,7 @@ DDR scratch buffers for any path.
 from extensibility import Storable
 from std.math import ceildiv
 from std.sys import size_of
+from std.utils.coord import Coord
 from max.gpu.host import DeviceContext, Dim
 
 from qaic_max import NPUExecutionConfiguration
@@ -37,7 +38,13 @@ from qaic_max.target import (
     NPU_ALL_THREADS,
 )
 
-from .matmul_hmx import get_matmul_params_generic
+from .matmul_hmx import (
+    MatmulParams,
+    get_matmul_params_generic,
+    get_matmul_params_packed,
+    packed_kc_ok,
+    packed_nc_ok,
+)
 from .matmul_universal import (
     DragonflyMatmulUniversal,
     MATMUL_GENERIC_KIND,
@@ -571,6 +578,7 @@ def matmul_universal_combined_kernel[
     b_mxfp6: Bool = False,
     b_mxfp6_fixed_grid: Bool = False,
     b_mxfp8: Bool = False,
+    b_packed_2d_dma: Bool = False,
 ](
     A_dev: Pointer[UInt8, MutUnsafeAnyOrigin],
     B_dev: Pointer[UInt8, MutUnsafeAnyOrigin],
@@ -636,6 +644,7 @@ def matmul_universal_combined_kernel[
         b_mxfp6_fixed_grid,
         False,  # b_mxfp4: grouped-matmul-only; this entry point never sets it
         b_mxfp8,
+        b_packed_2d_dma,
     ].run(
         A_dev,
         B_dev,
@@ -684,8 +693,14 @@ def _matmul_impl_inner[
     N: Int,
     epilogue: EpiType,
     ctx: DeviceContext,
+    packed_kc: Int = 0,
+    packed_nc: Int = 0,
 ) raises:
     """Unified inner dispatch: shape routing → compile → enqueue universal kernel.
+
+    With `b_packed`, `packed_kc` and `packed_nc` give the tile size `b` was
+    packed with. They must pass `packed_kc_ok` and `packed_nc_ok` and divide
+    the padded K and N, or the call raises.
     """
     # MXFP6 decode fast path: `gemv_mxfp6_kernel` consumes the compressed grid
     # directly, skipping the crouton padding and fp16 expansion the tiled
@@ -866,9 +881,31 @@ def _matmul_impl_inner[
     # below) always set `b_mxfp6_fixed_grid=True`, so the picker must respect
     # that decode's CHUNK_K-alignment precondition (see
     # `get_matmul_params_generic`'s docstring).
-    var p = get_matmul_params_generic[
-        dtype, mxfp6_fixed_grid=b_mxfp6 or b_mxfp8
-    ](M_pad, N_pad, K_pad)
+    var p: MatmulParams
+    comptime if b_packed:
+        if (
+            not packed_kc_ok(packed_kc)
+            or not packed_nc_ok(packed_nc)
+            or K_pad % packed_kc != 0
+            or N_pad % packed_nc != 0
+        ):
+            raise Error(
+                String(
+                    (
+                        "matmul: packed B needs kc a multiple of 32 up to 2048"
+                        " and nc a multiple of 32 up to 256, each dividing the"
+                        " padded K or N, got kc="
+                    ),
+                    packed_kc,
+                    " nc=",
+                    packed_nc,
+                )
+            )
+        p = get_matmul_params_packed(M_pad, N_pad, packed_kc, packed_nc)
+    else:
+        p = get_matmul_params_generic[
+            dtype, mxfp6_fixed_grid=b_mxfp6 or b_mxfp8
+        ](M_pad, N_pad, K_pad)
     var MC_m = Int32(p.MC)
     var KC_m = Int32(p.KC)
     var NC_m = Int32(p.NC)
@@ -879,11 +916,10 @@ def _matmul_impl_inner[
     var num_k_tiles = ceildiv(K_pad, p.KC)
 
     # F2 (caller-packed B): the caller supplied B already in tile-major crouton
-    # layout (b_packed=True). MATMUL_GENERIC_KIND reads B_dev directly — no
-    # in-kernel prepack, no DDR scratch. No live adapter caller sets this today
-    # (matmul_packed threads it through for future use / API symmetry; the
-    # grouped-matmul packed path calls DragonflyMatmulUniversal directly). Handled as
-    # a comptime branch so nothing below compiles for the packed instantiation.
+    # layout (b_packed=True), with the tile size in packed_kc/packed_nc.
+    # MATMUL_GENERIC_KIND reads B_dev directly — no in-kernel prepack, no DDR
+    # scratch. Handled as a comptime branch so nothing below compiles for the
+    # packed instantiation.
     comptime if b_packed:
 
         @__allow_legacy_any_origin_fields
@@ -909,6 +945,7 @@ def _matmul_impl_inner[
                 b_transposed,
                 True,  # b_packed: caller already packed B; read B_dev directly
                 False,  # b_auto_prepack
+                b_packed_2d_dma=True,
             ](
                 a_u8,
                 b_u8,
@@ -1238,16 +1275,11 @@ def matmul_device[
     //,
     num_cores: Int,
     b_transposed: Bool,
-    static_M: Int = -1,
-    static_K: Int = -1,
-    static_N: Int = -1,
 ](
     c: Some[Storable],
     a: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     b: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
-    M: Int,
-    K: Int,
-    N: Int,
+    shape: Coord,
     workspace: Pointer[UInt8, MutUnsafeAnyOrigin],
 ):
     """Computes `C[M, N] = A[M, K] @ B` on the device, choosing the body there,
@@ -1260,9 +1292,11 @@ def matmul_device[
     backend packs B once into `workspace`, a grid that every core reads, in
     place of the grid that `matmul` allocates for each call.
 
-    When `static_M`, `static_K` and `static_N` are all known, the choice is
-    made at compile time and the kernel holds only the chosen body. Otherwise
-    it holds every body and chooses on the device.
+    Each dim of `shape` is a `ComptimeInt` (`Idx[v]`) when it is known at
+    compile time, or an `Int` when it is known only at run time. When M, K and
+    N are all known, the choice is made at compile time and the kernel holds
+    only the chosen body. Otherwise it chooses on the device, where the static
+    dims are constants, so the kernel holds only the bodies they let run.
 
     The bodies write `c` through `c.store[w](Coord(row, col), vals)`, once for
     each run of `w` columns of each output row, covering the `[M, N]` output
@@ -1274,38 +1308,34 @@ def matmul_device[
         dtype: The element type; fp16 only.
         num_cores: The number of cores the launch asks for.
         b_transposed: Whether `b` is `[N, K]` in place of `[K, N]`.
-        static_M: `M` if it is known at compile time, or -1.
-        static_K: `K` if it is known at compile time, or -1.
-        static_N: `N` if it is known at compile time, or -1.
 
     Args:
         c: The `[M, N]` output.
         a: The `[M, K]` left operand.
         b: The right operand, `[N, K]` if `b_transposed`, else `[K, N]`.
-        M: The rows of `a` and `c`.
-        K: The reduction length.
-        N: The columns of `c`.
+        shape: `(M, K, N)`: the rows of `a` and `c`, the reduction length and
+            the columns of `c`.
         workspace: At least
             `matmul_device_workspace_size[dtype, num_cores](M, K, N)` bytes,
             which the call overwrites.
     """
     comptime assert dtype == .float16, "matmul_device: fp16 only"
-    # Every launch pays for the size of the kernel's image, so with the shape
-    # static only the chosen body is compiled in. M alone is not enough: the
-    # rules also read K and N. The static values only choose the body; the
-    # bodies still take M, K and N as run-time arguments.
-    comptime static_shape = static_M >= 0 and static_K >= 0 and static_N >= 0
-    comptime if static_shape:
-        # `assert_mode="safe"` keeps this check in a normal build: the GEMVs
-        # take their row count only from `static_M`, so a wrong one writes past
-        # the output or leaves rows unwritten instead of failing.
-        debug_assert[assert_mode="safe"](
-            M == static_M and K == static_K and N == static_N,
-            "matmul_device: the shape differs from its static shape",
-        )
+    # Every launch pays for the size of the kernel's image. With the shape
+    # static only the chosen body is compiled in; with some dims static, the
+    # run-time choice reads them as constants and the compiler drops the bodies
+    # they rule out.
+    comptime assert (
+        shape.rank == 3 and shape.is_flat
+    ), "matmul_device: shape must be (M, K, N)"
+    comptime static_M = type_of(shape).Ts[0].static_value
+    comptime static_K = type_of(shape).Ts[1].static_value
+    comptime static_N = type_of(shape).Ts[2].static_value
+    var m, k, n = Int(shape[0]), Int(shape[1]), Int(shape[2])
+    # An empty dim, like a dynamic one, leaves the choice to the device.
+    comptime if static_M > 0 and static_K > 0 and static_N > 0:
         comptime if b_transposed and _gemv_applies(static_M, static_K):
             gemv_store_kernel[dtype=dtype, num_cores=num_cores, unroll=8](
-                c, a, b, K, N
+                c, a, b, k, n
             )
         elif b_transposed and _gemv_batch_band_applies(
             static_M, static_K, static_N
@@ -1315,7 +1345,7 @@ def matmul_device[
                 num_cores=num_cores,
                 M=static_M,
                 unroll=_gemv_batch_unroll(static_K),
-            ](c, a, b, K, N)
+            ](c, a, b, k, n)
         else:
             _generic_device[
                 num_cores=num_cores,
@@ -1324,46 +1354,46 @@ def matmul_device[
                     static_M, static_K, static_N
                 )
                 > 0,
-            ](c, a, b, M, K, N, workspace)
+            ](c, a, b, m, k, n, workspace)
     else:
         comptime if b_transposed:
-            if _gemv_applies(M, K):
+            if _gemv_applies(m, k):
                 gemv_store_kernel[dtype=dtype, num_cores=num_cores, unroll=8](
-                    c, a, b, K, N
+                    c, a, b, k, n
                 )
                 return
-            if _gemv_batch_band_applies(M, K, N):
+            if _gemv_batch_band_applies(m, k, n):
                 # M is a comptime parameter of the kernel, as in
                 # `_dispatch_gemv_batched`.
                 comptime for M_rows in range(2, _GEMV_BATCH_M_MAX + 1):
-                    if M == M_rows:
-                        if _gemv_batch_unroll(K) == 2:
+                    if m == M_rows:
+                        if _gemv_batch_unroll(k) == 2:
                             gemv_batched_store_kernel[
                                 dtype=dtype,
                                 num_cores=num_cores,
                                 M=M_rows,
                                 unroll=2,
-                            ](c, a, b, K, N)
+                            ](c, a, b, k, n)
                         else:
                             gemv_batched_store_kernel[
                                 dtype=dtype,
                                 num_cores=num_cores,
                                 M=M_rows,
                                 unroll=1,
-                            ](c, a, b, K, N)
+                            ](c, a, b, k, n)
                 return
-        if _generic_b_grid_elems[dtype, num_cores](M, K, N) > 0:
+        if _generic_b_grid_elems[dtype, num_cores](m, k, n) > 0:
             _generic_device[
                 num_cores=num_cores,
                 b_transposed=b_transposed,
                 b_auto_prepack=True,
-            ](c, a, b, M, K, N, workspace)
+            ](c, a, b, m, k, n, workspace)
         else:
             _generic_device[
                 num_cores=num_cores,
                 b_transposed=b_transposed,
                 b_auto_prepack=False,
-            ](c, a, b, M, K, N, workspace)
+            ](c, a, b, m, k, n, workspace)
 
 
 @inline(.always)
@@ -1575,17 +1605,21 @@ def matmul[
     k: Int32,
     n: Int32,
     ctx: DeviceContext,
+    packed_kc: Int = 0,
+    packed_nc: Int = 0,
 ) raises:
     """`C[m, n] = sum_k A[m, k] * B[k, n]` (or B^T if b_transposed=True).
 
     `tile_mode` is accepted for signature compatibility but ignored.
 
-    `b_packed=True` means `b` is already in HMX tile-major crouton layout (as
-    produced by `pre_pack_crouton_b*_npu_kernel`), so the per-call DMA+crouton
-    pack of B is skipped. All three backends (M-partition, N-partition, B-VTCM)
-    accept it. When `b_packed=False` and the shape routes to M-partition, B is
-    auto-packed once into crouton layout on device (for both B layouts) before
-    the matmul, so the thin M-partition k-loop always consumes pre-packed B.
+    `b_packed=True` means `b` is already in HMX tile-major crouton layout, in
+    tiles of `packed_kc` × `packed_nc` (see `matmul.packed`), so the per-call
+    DMA+crouton pack of B is skipped. The generic backend reads it with that
+    tile size. The tile size must pass `packed_kc_ok` and `packed_nc_ok` and
+    divide the padded K and N, or the call raises. When `b_packed=False` and
+    the shape routes to M-partition, B is auto-packed once into crouton layout
+    on device (for both B layouts) before the matmul, so the thin M-partition
+    k-loop always consumes pre-packed B.
 
     `b_mxfp6=True` means `b` is a caller-supplied tile-major grid of
     independently MXFP6-compressed (KC, NC) crouton tiles (see
@@ -1612,7 +1646,18 @@ def matmul[
         b_packed=b_packed,
         b_mxfp6=b_mxfp6,
         b_mxfp8=b_mxfp8,
-    ](c, a, b, Int(m), Int(k), Int(n), matmul_no_epilogue, ctx)
+    ](
+        c,
+        a,
+        b,
+        Int(m),
+        Int(k),
+        Int(n),
+        matmul_no_epilogue,
+        ctx,
+        packed_kc=packed_kc,
+        packed_nc=packed_nc,
+    )
 
 
 def matmul[
@@ -1636,6 +1681,8 @@ def matmul[
     n: Int32,
     epilogue: FuncType,
     ctx: DeviceContext,
+    packed_kc: Int = 0,
+    packed_nc: Int = 0,
 ) raises:
     """Overload of `matmul` that takes a fused elementwise epilogue closure.
 
@@ -1645,6 +1692,9 @@ def matmul[
 
     Closure signature:
         `def[w: SIMDLength, ot: DType](row: Int, col: Int, val: SIMD[ot, w]) -> SIMD[ot, w]`
+
+    With `b_packed`, `packed_kc` and `packed_nc` give the tile size `b` was
+    packed in, as in the overload without an epilogue.
     """
     comptime assert (
         dtype == .float16
@@ -1660,7 +1710,18 @@ def matmul[
         b_packed=b_packed,
         b_mxfp8=b_mxfp8,
         few_row_gemv=few_row_gemv,
-    ](c, a, b, Int(m), Int(k), Int(n), epilogue, ctx)
+    ](
+        c,
+        a,
+        b,
+        Int(m),
+        Int(k),
+        Int(n),
+        epilogue,
+        ctx,
+        packed_kc=packed_kc,
+        packed_nc=packed_nc,
+    )
 
 
 def rms_norm_matmul_mxfp8[

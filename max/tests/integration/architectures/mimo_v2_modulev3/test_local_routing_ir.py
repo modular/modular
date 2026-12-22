@@ -78,7 +78,7 @@ from replica_probe import (
     assert_allreduce_form,
     fused_allreduces,
 )
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 NUM_DEVICES = 4
 _BROADCAST_OP = re.compile(r"= mo\.distributed\.broadcast\([^)]+")
@@ -118,7 +118,7 @@ def _post_fusion_ir(
 ) -> tuple[str, MiMoV2Config]:
     """Stages the requested tiny four-device graph and reads post-MO IR."""
     monkeypatch.setattr(kernels, "_is_sm10x_gpu", lambda: True)
-    hf = PretrainedConfig(
+    hf = PreTrainedConfig(
         **json.loads((checkpoint / "config.json").read_text())
     )
     refs = [DeviceRef.GPU(i) for i in range(NUM_DEVICES)]
@@ -283,7 +283,7 @@ def test_route_on_every_device_gate_covers_the_device_count(
 ) -> None:
     """Both widths route locally: a two-way sum is order-independent too."""
     monkeypatch.setattr(kernels, "_is_sm10x_gpu", lambda: True)
-    hf = PretrainedConfig(
+    hf = PreTrainedConfig(
         **json.loads((checkpoint / "config.json").read_text())
     )
     refs = [DeviceRef.GPU(i) for i in range(num_devices)]

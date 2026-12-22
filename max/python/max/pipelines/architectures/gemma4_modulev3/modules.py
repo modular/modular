@@ -46,12 +46,15 @@ from .vision_model.vision_spec import (
 )
 
 
-class Gemma4Decoder(Module[[RowDecoderInputs[Tensor]], TailOutputs]):
+class Gemma4Decoder(
+    Module[[RowDecoderInputs[Tensor]], TailOutputs | tuple[Tensor, ...]]
+):
     """Runs the existing language tower with the shared semantic input tree."""
 
     graph_name = "Gemma4"
     consumes_vision = True
     supports_device_graph_synthesis = True
+    supports_pipeline_stages = True
     input_layout = (
         "tokens",
         "return_n_logits",
@@ -96,8 +99,14 @@ class Gemma4Decoder(Module[[RowDecoderInputs[Tensor]], TailOutputs]):
             ),
         )
 
-    def forward(self, inputs: RowDecoderInputs[Tensor]) -> TailOutputs:
-        """Runs text and image rows, retaining the existing KV layout."""
+    def forward(
+        self, inputs: RowDecoderInputs[Tensor]
+    ) -> TailOutputs | tuple[Tensor, ...]:
+        """Runs text and image rows, retaining the existing KV layout.
+
+        A pipeline stage before the last returns each device's hidden
+        states, which the next stage takes as its stage boundary.
+        """
         vision = inputs.vision
         return self.model(
             inputs.tokens,
@@ -106,6 +115,11 @@ class Gemma4Decoder(Module[[RowDecoderInputs[Tensor]], TailOutputs]):
             vision.embeddings if vision is not None else None,
             vision.scatter_indices if vision is not None else None,
             *tree.leaves(inputs.kv),
+            boundary=(
+                None
+                if inputs.stage_boundary is None
+                else list(inputs.stage_boundary)
+            ),
         )
 
 

@@ -33,8 +33,8 @@
 // One fused output: the functor captures the store target's tensor, and a
 // `_MoggOutputStoreFusionTensor` wraps it. The wrapper is the DPS output of
 // the execute call.
-// CHECK: def __custom__map_lower_one_fused_output({{.*}}: std.memory.OpaquePointer[MutAnyOrigin], [[OUT0:[a-z_0-9]+]]: std.memory.OpaquePointer[MutAnyOrigin], {{.*}}DeviceContext) raises:
-// CHECK: var [[CAP0:[a-z_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32]([[OUT0]].unsafe_bitcast[NoneType](), {{.*}})
+// CHECK: def __custom__map_lower_one_fused_output({{.*}}: builtin_primitives.primitives.MutByteBuffer, [[OUT0:[a-z_0-9]+]]: builtin_primitives.primitives.MutByteBuffer, {{.*}}DeviceContext) raises:
+// CHECK: var [[CAP0:[a-z_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32]([[OUT0]], {{.*}})
 // CHECK: var [[F0:.*]] = OutputStoreFunctor{{[0-9_]*}}[{{.*}}]([[CAP0]])
 // CHECK: var [[W0:.*]] = _MoggOutputStoreFusionTensor[{{.*}}]([[F0]], {{.*}})
 // CHECK: {{.*}}.MapLowerOneFusedOutput.execute[has_epilogue_fusion = False]([[W0]], {{.*}})
@@ -66,9 +66,9 @@ mo.graph @partial_fused(%a: !mo.tensor<[2, 2], f32>) -> (!mo.tensor<[2, 2], f32>
 // feeds a runtime `Scalar[DType.int]` Coord component instead of an
 // all-compile-time `layout.Idx` Coord; the fused-output functor/bind/
 // execute shape is otherwise identical to the static case above.
-// CHECK: def {{__[A-Za-z0-9_]+}}({{.*}}: std.memory.OpaquePointer[MutAnyOrigin], [[OUTD:[a-z_0-9]+]]: std.memory.OpaquePointer[MutAnyOrigin], [[DIM:.*]]: Int, {{.*}}: {{.*}}DeviceContext) raises:
+// CHECK: def {{__[A-Za-z0-9_]+}}({{.*}}: builtin_primitives.primitives.MutByteBuffer, [[OUTD:[a-z_0-9]+]]: builtin_primitives.primitives.MutByteBuffer, [[DIM:.*]]: Int, {{.*}}: {{.*}}DeviceContext) raises:
 // CHECK:   var {{.*}} = layout.Coord(Scalar[DType.int]([[DIM]]), layout.Idx[2])
-// CHECK:   var [[CAPD:[a-z_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32]([[OUTD]].unsafe_bitcast[NoneType](), {{.*}})
+// CHECK:   var [[CAPD:[a-z_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32]([[OUTD]], {{.*}})
 // CHECK:   var [[FD:.*]] = OutputStoreFunctor{{[0-9_]*}}[{{.*}}]([[CAPD]])
 // CHECK:   var [[WD:.*]] = _MoggOutputStoreFusionTensor[{{.*}}]([[FD]], {{.*}})
 // CHECK:   {{.*}}.MapLowerOneFusedOutput.execute[has_epilogue_fusion = False]([[WD]], {{.*}})
@@ -93,10 +93,10 @@ mo.graph @one_fused_dynamic(%a: !mo.tensor<[batch, 2], f32>) -> !mo.tensor<[batc
 // check below (which lands in the later struct section); its own struct-body
 // check (the fused elementwise-add specific one) is placed after that check
 // instead, further down.
-// CHECK: def {{__[A-Za-z0-9_]+}}({{.*}}: std.memory.OpaquePointer[MutAnyOrigin], {{.*}}: std.memory.OpaquePointer[MutAnyOrigin], [[BIAS:[a-z_0-9]+]]: std.memory.OpaquePointer[MutAnyOrigin], [[OUTR:[a-z_0-9]+]]: std.memory.OpaquePointer[MutAnyOrigin], [[DIM2:.*]]: Int, {{.*}}: {{.*}}DeviceContext) raises:
+// CHECK: def {{__[A-Za-z0-9_]+}}({{.*}}: builtin_primitives.primitives.MutByteBuffer, {{.*}}: builtin_primitives.primitives.MutByteBuffer, [[BIAS:[a-z_0-9]+]]: builtin_primitives.primitives.MutByteBuffer, [[OUTR:[a-z_0-9]+]]: builtin_primitives.primitives.MutByteBuffer, [[DIM2:.*]]: Int, {{.*}}: {{.*}}DeviceContext) raises:
 // CHECK:   var {{.*}} = layout.Coord(Scalar[DType.int]([[DIM2]]), layout.Idx[2])
-// CHECK-DAG: var [[CAPB:[a-z_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32]([[BIAS]].unsafe_bitcast[NoneType](), {{.*}})
-// CHECK-DAG: var [[CAPR:[a-z_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32]([[OUTR]].unsafe_bitcast[NoneType](), {{.*}})
+// CHECK-DAG: var [[CAPB:[a-z_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32]([[BIAS]], {{.*}})
+// CHECK-DAG: var [[CAPR:[a-z_0-9]+]] = builtin_primitives.primitives.mogg_tensor_init[DType.float32]([[OUTR]], {{.*}})
 // CHECK:   var [[FR:.*]] = OutputStoreFunctor{{[0-9_]*}}[{{.*}}, {{.*}}]([[CAPR]], [[CAPB]])
 // CHECK:   var [[WR:.*]] = _MoggOutputStoreFusionTensor[{{.*}}]([[FR]], {{.*}})
 // CHECK:   {{.*}}.AddFuseOutput.execute([[WR]], {{.*}})
@@ -116,7 +116,7 @@ mo.graph @real_kernel_fused_dynamic(%a: !mo.tensor<[batch, 2], f32>, %b: !mo.ten
 // `__call__` takes a `Coord` index, and `value` gets rebound to the literal
 // dtype (not the method's own still-symbolic `dtype` param) so the store
 // type-checks against a concrete type. NO `@__parameter`.
-// CHECK:      struct OutputStoreFunctor{{[0-9_]*}}[[[SPEC:[a-zA-Z0-9_]+]]: {{.*}}StaticTensorSpec[DType.float32, _, ...]](OutputStoreFusion, TrivialRegisterPassable):
+// CHECK:      struct OutputStoreFunctor{{[0-9_]*}}[[[SPEC:[a-zA-Z0-9_]+]]: {{.*}}StaticTensorSpec[DType.float32, _, ...]](OutputStoreFusion, ImplicitlyCopyable, RegisterPassable):
 // CHECK-NEXT:     var [[TILEF:[a-zA-Z0-9_]+]]: layout.TileTensor[DType.float32, {{.*}}Layout[shape_types = Self.[[SPEC]].static_layout._shape_types, {{.*}}], MutUnsafeUntrackedOrigin]
 // CHECK:          @inline(.always)
 // CHECK-NEXT:     def __call__[dtype : DType, rank : Int, simd_width : Int, element_alignment : Int = 1](self, idx: layout.Coord, value: SIMD[dtype, simd_width]):
@@ -135,8 +135,8 @@ mo.graph @real_kernel_fused_dynamic(%a: !mo.tensor<[batch, 2], f32>, %b: !mo.ten
 // The generic check above already consumed the first functor, so walk past the
 // four single-capture ones that follow it by count and anchor on the last,
 // which is the only two-spec-param store functor.
-// CHECK-COUNT-4: struct OutputStoreFunctor{{[0-9_]*}}[{{[a-zA-Z0-9_]+}}: {{.*}}StaticTensorSpec[DType.float32, _, ...]](OutputStoreFusion, TrivialRegisterPassable):
-// CHECK:      struct OutputStoreFunctor{{[0-9_]*}}[[[SPEC0:[a-zA-Z0-9_]+]]: {{.*}}StaticTensorSpec[DType.float32, _, ...], [[SPEC1:[a-zA-Z0-9_]+]]: {{.*}}StaticTensorSpec[DType.float32, _, ...]](OutputStoreFusion, TrivialRegisterPassable):
+// CHECK-COUNT-4: struct OutputStoreFunctor{{[0-9_]*}}[{{[a-zA-Z0-9_]+}}: {{.*}}StaticTensorSpec[DType.float32, _, ...]](OutputStoreFusion, ImplicitlyCopyable, RegisterPassable):
+// CHECK:      struct OutputStoreFunctor{{[0-9_]*}}[[[SPEC0:[a-zA-Z0-9_]+]]: {{.*}}StaticTensorSpec[DType.float32, _, ...], [[SPEC1:[a-zA-Z0-9_]+]]: {{.*}}StaticTensorSpec[DType.float32, _, ...]](OutputStoreFusion, ImplicitlyCopyable, RegisterPassable):
 // CHECK-NEXT:     var [[TILEF0:[a-zA-Z0-9_]+]]: layout.TileTensor[DType.float32, {{.*}}Layout[shape_types = Self.[[SPEC0]].static_layout._shape_types, {{.*}}], MutUnsafeUntrackedOrigin]
 // CHECK-NEXT:     var [[TILEF1:[a-zA-Z0-9_]+]]: layout.TileTensor[DType.float32, {{.*}}Layout[shape_types = Self.[[SPEC1]].static_layout._shape_types, {{.*}}], MutUnsafeUntrackedOrigin]
 // CHECK:          def __call__[dtype : DType, rank : Int, simd_width : Int, element_alignment : Int = 1](self, idx: layout.Coord, value: SIMD[dtype, simd_width]):
@@ -152,7 +152,7 @@ mo.graph @real_kernel_fused_dynamic(%a: !mo.tensor<[batch, 2], f32>, %b: !mo.ten
 // emitted before any struct definitions, so these three land in different
 // sections; match them order-independently.
 // COMPUTE-DAG: _MoggLegacyComputeTensor[
-// COMPUTE-DAG: struct LegacyComputeFunctor{{[0-9_]*}}[{{.*}}](LegacyComputeFusion, TrivialRegisterPassable):
+// COMPUTE-DAG: struct LegacyComputeFunctor{{[0-9_]*}}[{{.*}}](LegacyComputeFusion, ImplicitlyCopyable, RegisterPassable):
 // COMPUTE-DAG: def __call__[{{.*}}](self, idx: {{.*}}, value: SIMD[dtype, simd_width]) -> SIMD[dtype, simd_width]:
 
 mo.graph @compute_lambda(%a: !mo.tensor<[2, 2], f32>, %b: !mo.tensor<[2, 2], f32>, %bias: !mo.tensor<[2, 2], f32>) -> !mo.tensor<[2, 2], f32> {

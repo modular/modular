@@ -1593,7 +1593,8 @@ def acos[
         x: The input argument.
 
     Returns:
-        The `acos` of the input.
+        The `acos` of the input, in [0, pi]. NaN when the input is NaN or
+        outside [-1, 1].
     """
 
     comptime if size_of[dtype]() < size_of[DType.float32]():
@@ -1604,8 +1605,9 @@ def acos[
     # For F32 types, use the Remez approximation found in Sleef with range
     # splitting to improve accuracy.
 
-    # Determine which approximation method to use based on domain.
-    var x_abs = clamp(abs(x), 0.0, 1.0)
+    # Do not clamp |x|: outside [-1, 1] the large-domain sqrt below gets a
+    # negative argument, which makes the result NaN.
+    var x_abs = abs(x)
     var directed_polynomial_mask = x_abs.lt(0.5)
 
     # Compute x² for polynomial evaluation

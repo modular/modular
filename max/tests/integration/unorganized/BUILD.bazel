@@ -665,10 +665,7 @@ modular_py_test(
         "test.resources:gpu-memory": "2",
     },
     # The oracle replays the SM100 kernel's own noise.
-    gpu_constraints = select({
-        "//:b200_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    gpu_constraints = ["//:b200_gpu"],
     precompile_mefs = True,
     tags = [
         "gpu",

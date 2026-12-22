@@ -25,7 +25,7 @@ import resource
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from typing import Any, TypeVar
 
 import numpy as np
@@ -50,7 +50,7 @@ _reported_autoconfig_failures: set[str] = set()
 
 
 @contextlib.contextmanager
-def _quiet_hf_hub_retries() -> Iterator[None]:
+def _quiet_hf_hub_retries() -> Generator[None]:
     """Silence ``huggingface_hub``'s HTTP-retry warnings for a block.
 
     The best-effort Hub lookups here (revision resolution, the architecture

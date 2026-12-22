@@ -12,7 +12,7 @@ filegroup(
 )
 
 # hf_config_shims.py is shared by many models, so this catches an edit to
-# another shim, or a transformers upgrade that changes how PretrainedConfig
+# another shim, or a transformers upgrade that changes how PreTrainedConfig
 # keeps these fields.
 modular_py_test(
     name = "test_hf_config_shim",

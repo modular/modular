@@ -23,7 +23,7 @@ from std.ffi import (
     c_uint,
     CStringSpan,
 )
-from std.collections.string import StringSlice, StaticString
+from std.collections.string import StaticString
 from std.memory import ImmPointer, MaybeUninit
 from std.sys.info import CompilationTarget, bit_width_of, platform_type_map
 from std.time.time import _CTimeSpec

@@ -132,9 +132,7 @@ class RicursiveTextModel(
             if self.tie_word_embeddings
             else self.lm_head.weight
         )
-        return vocab_split_logits(h, weight, self.vocab_size).cast(
-            DType.float32
-        )
+        return vocab_split_logits(h, weight, self.vocab_size)
 
     def forward(
         self,

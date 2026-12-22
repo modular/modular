@@ -149,18 +149,19 @@ class _HeadRun(Module[..., tuple[Tensor, ...]]):
             accepted,
             self.sampler,
         )
-        recorded = getattr(self.sampler, "logits", [])
+        # Widened for NumPy, which reads no bfloat16; widening is exact.
+        recorded = [
+            Tensor.from_graph_value(each).cast(DType.float32)
+            for each in getattr(self.sampler, "logits", [])
+        ]
         if isinstance(headed, tuple):
             drafts, scores = headed
             return (
                 Tensor.from_graph_value(drafts),
                 Tensor.from_graph_value(scores),
-                *(Tensor.from_graph_value(each) for each in recorded),
+                *recorded,
             )
-        return (
-            Tensor.from_graph_value(headed),
-            *(Tensor.from_graph_value(each) for each in recorded),
-        )
+        return (Tensor.from_graph_value(headed), *recorded)
 
 
 _HEAD_TYPES = (

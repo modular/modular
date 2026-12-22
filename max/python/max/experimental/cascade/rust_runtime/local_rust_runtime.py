@@ -230,7 +230,7 @@ class RustRuntime(Runtime):
         func: str,
         args: Sequence[object],
         kwargs: Mapping[str, object],
-    ) -> AsyncIterator[str]:
+    ) -> AsyncGenerator[str]:
         """Enqueue a call on the pool and yield its ``result_id``.
 
         Input pumps run in a group scoped to this context: they are

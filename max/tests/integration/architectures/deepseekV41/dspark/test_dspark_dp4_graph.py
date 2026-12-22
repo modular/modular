@@ -299,13 +299,20 @@ def _staged_replica_head(
         return module.trace(*inputs)
 
 
-def _head_gemm_widths(staged: str) -> list[int]:
-    """The vocabulary width of every bfloat16 GEMM, the LM head's dtype."""
+def _head_gemm_widths(staged: str, hidden_size: int) -> list[int]:
+    """The vocabulary width of every LM head GEMM.
+
+    The head contracts over the hidden size; the Markov bias GEMM, also
+    bfloat16, contracts over the Markov rank.
+    """
     return [
         int(width)
-        for width in re.findall(
-            r"matmul\(.*-> !mo\.tensor<\[[^\]]*, (\d+)\], bf16", staged
+        for contraction, width in re.findall(
+            r"matmul\([^)]*\) : \(!mo\.tensor<\[[^\]]*, (\d+)\], bf16"
+            r".*-> !mo\.tensor<\[[^\]]*, (\d+)\], bf16",
+            staged,
         )
+        if int(contraction) == hidden_size
     ]
 
 
@@ -324,13 +331,16 @@ def test_dp4_replica_head_drafts_on_every_device(sampled: bool) -> None:
     """
     config = dataclasses.replace(_small_config(), vocab_size=128)
     staged = str(_staged_replica_head(config, sampled=sampled))
-    draws = staged.count("sampler.gumbel_argmax_from_probs")
+    draws = staged.count("sampler.fused_token_sampling_with_dist")
     assert draws == (_DP * config.dspark_block_size if sampled else 0)
     # The block rows and the drafted tokens cross the mesh.
     assert staged.count("mo.distributed.allgather") == 2
     assert staged.count("mo.distributed.all_to_all") == 1
     assert staged.count("mo.distributed.broadcast") == (2 if sampled else 1)
-    assert _head_gemm_widths(staged) == [config.vocab_size // _DP] * _DP
+    assert (
+        _head_gemm_widths(staged, config.hidden_size)
+        == [config.vocab_size // _DP] * _DP
+    )
 
 
 def test_dp4_replica_head_joins_head_free_scores_on_device_0() -> None:

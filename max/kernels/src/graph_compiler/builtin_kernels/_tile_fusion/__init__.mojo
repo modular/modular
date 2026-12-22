@@ -77,7 +77,10 @@ struct _TileStoreConsumer[
 
 @fieldwise_init
 struct _LegacyTileStoreConsumer[
-    OutType: _LegacyTileStorable & TrivialRegisterPassable,
+    OutType: _LegacyTileStorable
+    & Deinitable
+    & ImplicitlyCopyable
+    & RegisterPassable,
 ](TileConsumer):
     """Terminal `TileConsumer` over an output's legacy tile store fusion.
 
@@ -133,7 +136,10 @@ struct _LegacyTileStoreConsumer[
 
 @fieldwise_init
 struct _LegacyTileComputeOp[
-    OutType: _LegacyTileComputable & TrivialRegisterPassable,
+    OutType: _LegacyTileComputable
+    & Deinitable
+    & ImplicitlyCopyable
+    & RegisterPassable,
 ](TileOperation):
     """`TileOperation` over an output's legacy tile compute fusion.
 

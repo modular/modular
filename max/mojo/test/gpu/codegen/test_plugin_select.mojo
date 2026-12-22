@@ -37,12 +37,11 @@ from max._plugin import (
 )
 from max._plugin._trait import DefaultMaxPluginHooks
 from max._plugin.cuda import CudaMaxPlugin, CudaMaxPluginHooks
-from max._plugin.cuda.targets import CudaTargets
+from max._plugin.cuda.targets import A100, CudaTargets
 from max._plugin.hip import HipMaxPlugin, HipMaxPluginHooks
-from max._plugin.hip.targets import HipTargets
+from max._plugin.hip.targets import HipTargets, MI300X
 from max._plugin.metal import MetalMaxPlugin, MetalMaxPluginHooks
-from max._plugin.metal.targets import MetalTargets
-from max.gpu.host import get_gpu_target
+from max._plugin.metal.targets import MetalM4, MetalTargets
 from max.gpu.sync import barrier
 from max.gpu.sync.sync import _BarrierPluginHookFnType
 
@@ -186,9 +185,9 @@ def test_payload_default_wins_over_name_list() raises:
 
 
 def test_builtin_targets_carry_their_plugin() raises:
-    comptime nvidia = get_gpu_target["sm_80"]()
-    comptime amd = get_gpu_target["mi300x"]()
-    comptime apple = get_gpu_target["apple-m4"]()
+    comptime nvidia = A100
+    comptime amd = MI300X
+    comptime apple = MetalM4
     # The plugin comes from the payload, not from a registry entry.
     comptime assert (
         nvidia._FirstConformingPlugin[MaxPlugin, Default=DefaultMaxPlugin]

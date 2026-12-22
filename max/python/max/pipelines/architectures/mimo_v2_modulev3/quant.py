@@ -34,7 +34,7 @@ from max.nn.quant_config import (
     ScaleOrigin,
     WeightScaleSpec,
 )
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 FP8_BLOCK = 128
 MXFP4_BLOCK = MXFP4_BLOCK_SIZE
@@ -75,12 +75,12 @@ class MiMoV2QuantScheme:
     """MXFP4 routed experts: E2M1 codes with E8M0 scales per 32 elements."""
 
 
-def moe_layers(config: PretrainedConfig) -> list[int]:
+def moe_layers(config: PreTrainedConfig) -> list[int]:
     """Returns the decoder layers whose MLP is the routed-expert MoE."""
     return [i for i, is_moe in enumerate(config.moe_layer_freq) if is_moe]
 
 
-def parse_quant_scheme(config: PretrainedConfig) -> MiMoV2QuantScheme:
+def parse_quant_scheme(config: PreTrainedConfig) -> MiMoV2QuantScheme:
     """Validates the checkpoint's quantization and returns its scheme.
 
     Args:

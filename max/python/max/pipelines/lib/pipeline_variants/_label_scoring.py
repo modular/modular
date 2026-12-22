@@ -50,21 +50,21 @@ class BatchLabelScorer:
         self,
         session: InferenceSession,
         device: Device,
-        in_dtype: DType,
         vocab_size: int | None,
     ) -> None:
         """Creates a scorer; compilation is deferred to the first use.
 
+        The gather graph takes the logits in the dtype of the first batch it
+        scores.
+
         Args:
             session: The inference session that compiles the gather graph.
             device: The model device the logits live on.
-            in_dtype: The dtype of the model's next-token logits.
             vocab_size: The tokenizer's token count, or ``None`` when the
                 tokenizer cannot report it (scoring is then refused).
         """
         self._session = session
         self._device = device
-        self._in_dtype = in_dtype
         self._vocab_size = vocab_size
         self._scorer: LabelScorer | None = None
 
@@ -115,14 +115,14 @@ class BatchLabelScorer:
                 "label scoring needs one logits row per request, got "
                 f"{int(logits.shape[0])} rows for {len(flat_batch)} requests"
             )
-        scores = self._label_scorer().score(logits, label_token_ids)
+        scores = self._label_scorer(logits.dtype).score(logits, label_token_ids)
         return {
             context.request_id: row_scores
             for context, row_scores in zip(flat_batch, scores, strict=True)
             if row_scores is not None
         }
 
-    def _label_scorer(self) -> LabelScorer:
+    def _label_scorer(self, logits_dtype: DType) -> LabelScorer:
         if self._scorer is None:
             if self._vocab_size is None:
                 raise ValueError(
@@ -132,7 +132,7 @@ class BatchLabelScorer:
                 self._scorer = LabelScorer(
                     self._session,
                     self._device,
-                    self._in_dtype,
+                    logits_dtype,
                     self._vocab_size,
                 )
                 timer.mark_build_complete()

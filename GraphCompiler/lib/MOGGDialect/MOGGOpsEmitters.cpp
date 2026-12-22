@@ -481,25 +481,21 @@ LogicalResult TensorCreateOp::emitMojo(EmitMojoState &state) {
   MojoValue moggTensorInit(primitiveMojoName(tensorInitPrimDecl));
   state.setMojoValueFor(getTensor(),
                         state.file->var(moggTensorInit[{dTypeParam}](
-                            {OpaquePointerRef(state.getMojoValueFor(getPtr()))
-                                 .bitcast(kComptimeDTypeNoneType)(),
-                             layoutVar})));
+                            {state.getMojoValueFor(getPtr()), layoutVar})));
   recordTensorSpec(state, getTensor(), dTypeParam, alignmentParam);
 
   return success();
 }
 
-//   var workspace = _MoggWorkspace[type_of(layout)](ptr, layout)
+//   var workspace = _MoggWorkspace[type_of(layout)](bytes, layout)
 LogicalResult WorkspaceCreateOp::emitMojo(EmitMojoState &state) {
   state.declare(kWorkspaceDefinitions);
   MojoValue layout =
       state.file->var(rowMajorLayout(state.getMojoValueFor(getSize())));
-  MojoValue ptr = OpaquePointerRef(state.getMojoValueFor(getPtr()))
-                      .bitcast(kComptimeDTypeNoneType)();
   state.setMojoValueFor(
       getWorkspace(),
-      state.file->var(
-          MojoValue("_MoggWorkspace")[{kFnTypeOf({layout})}]({ptr, layout})));
+      state.file->var(MojoValue("_MoggWorkspace")[{kFnTypeOf({layout})}](
+          {state.getMojoValueFor(getPtr()), layout})));
   return success();
 }
 
@@ -1274,26 +1270,24 @@ collectFusedCaptureInfos(EmitMojoState &state, Operation *op,
   return infos;
 }
 
-// Builds a tensor over `ptr` with `layout` and `dtype`, via the
-// `mogg.tensor.__init__` primitive. `ptr` may be a real base pointer (so an
-// accumulating kernel can accumulate through it) or a dangling one (for a
-// kernel that only reads shape and never touches the pointer).
-static MojoValue emitBaseTensorFromPtr(EmitMojoState &state, MojoValue dtype,
-                                       MojoValue layout, MojoValue ptr) {
+// Builds a tensor over `bytes` with `layout` and `dtype`, via the
+// `mogg.tensor.__init__` primitive.
+static MojoValue emitBaseTensorFromBytes(EmitMojoState &state, MojoValue dtype,
+                                         MojoValue layout, MojoValue bytes) {
   auto tensorInitPrimDecl =
       state.registry.lookupPrimitive(TensorInitOp::getOperationName());
   ASSERT_STREAM(tensorInitPrimDecl,
                 "Primitive not found for " << TensorInitOp::getOperationName());
-  return state.file->var(
-      MojoValue(primitiveMojoName(tensorInitPrimDecl))[{dtype}](
-          {OpaquePointerRef(ptr).bitcast(kComptimeDTypeNoneType)(), layout}));
+  return state.file->var(MojoValue(primitiveMojoName(
+      tensorInitPrimDecl))[{dtype}]({std::move(bytes), layout}));
 }
 
 LogicalResult TensorGetPtrOp::emitMojo(EmitMojoState &state) {
-  // Read the raw base pointer of the input tensor. This op lives in the kernel
-  // body (outside any fusion lambda), so `state.file->` is the right scope.
-  TileTensorRef tensor(state.getMojoValueFor(getTensor()));
-  state.setMojoValueFor(getResult(), state.file->var(tensor.unsafePtr()));
+  // This op lives in the kernel body (outside any fusion lambda), so
+  // `state.file->` is the right scope.
+  state.setMojoValueFor(getResult(),
+                        state.file->var(kFnMoggTensorBytes(
+                            {state.getMojoValueFor(getTensor())})));
   return success();
 }
 
@@ -1388,7 +1382,7 @@ emitMapFusionFunctor(EmitMojoState &state, Region &region,
     auto declarations = state.file.enterDeclarations();
     state.file.declarations().structDecl(
         structNameVal, structParams,
-        {lane.traitName, "TrivialRegisterPassable"},
+        {lane.traitName, "ImplicitlyCopyable", "RegisterPassable"},
         [&](const MojoBuilder::StructBody &sb) {
           for (unsigned j = 0; j < numCaptures; ++j) {
             FusedCaptureInfo &capture = captureInfos[j];
@@ -2173,7 +2167,7 @@ static MOSH::ShapeAttr captureShape(Value tensor) {
 namespace {
 
 /// The tile epilogue fusion-struct flavors, one per trait in
-/// managed_tensor_slice.mojo.
+/// tile_fusion_traits.mojo.
 enum class TileFusionKind {
   /// `ComputeOutputFusionTile`: returns the tile for the kernel to store.
   Compute,
@@ -2246,7 +2240,7 @@ static MojoValue emitTileCopierLoad(MojoBuilder &declarations,
 }
 
 /// The trait method's signature for `lane`, which must match the trait
-/// (managed_tensor_slice.mojo).
+/// (tile_fusion_traits.mojo).
 static void
 emitTileFusionMethodSignature(TileFusionKind lane,
                               SmallVectorImpl<NamedMojoDef> &methodParameters,
@@ -2507,7 +2501,7 @@ TileCreateEpilogueOp::emitLegacyTileTraitEpilogue(EmitMojoState &state) {
   MojoValue fusionType = kFnTypeOf({fusion});
   MojoValue wrapper;
   if (isCompute) {
-    MojoValue baseTensor = emitBaseTensorFromPtr(
+    MojoValue baseTensor = emitBaseTensorFromBytes(
         state, dtypeParam, layoutVar, state.getMojoValueFor(getOutputPtr()));
     MojoValue basePtr = builder.var(TileTensorRef(baseTensor).unsafePtr());
     wrapper = MojoValue(kStructMoggLegacyTileTransformFusionTensor)[{
@@ -3188,7 +3182,7 @@ LogicalResult TensorCreateEpilogueOp::emitMojo(EmitMojoState &state) {
       return failure();
     MojoValue layoutVar =
         state.file->var(rowMajorLayout(state.getMojoValueFor(getShape())));
-    MojoValue baseTensor = emitBaseTensorFromPtr(
+    MojoValue baseTensor = emitBaseTensorFromBytes(
         state, dtypeParam, layoutVar, state.getMojoValueFor(getOutputPtr()));
     MojoValue basePtr = state.file->var(TileTensorRef(baseTensor).unsafePtr());
     MojoValue wrapper = kStructMoggLegacyComputeTensor[{
@@ -3527,16 +3521,13 @@ LogicalResult RebindOp::emitMojo(EmitMojoState &state) {
     return success();
   }
 
-  // Pointer cast: the input is the `OwnedByteBuffer` an `!mgp.buffer` unpacks
-  // to, but the MOGG-ABI stub takes a raw `OpaquePointer[MutAnyOrigin]` (it
-  // does `ptr.bitcast[NoneType]()` in `tensor.create`). Take the buffer's data
-  // pointer and bitcast it to the opaque pointer type.
+  // The input is the `OwnedByteBuffer` an `!mgp.buffer` unpacks to, and the
+  // MOGG-ABI stub takes its byte view.
   if (isa<MOGG::PointerType>(resultType)) {
-    MojoValue rawPtr =
-        OwnedByteBufferRef(state.getMojoValueFor(getInput())).unsafePtr();
-    MojoValue opaquePtr =
-        OpaquePointerRef(rawPtr).bitcast(kComptimeDTypeNoneType)();
-    state.setMojoValueFor(getResult(), state.file->var(opaquePtr));
+    state.setMojoValueFor(
+        getResult(),
+        state.file->var(
+            OwnedByteBufferRef(state.getMojoValueFor(getInput())).view()));
     return success();
   }
 
@@ -3589,11 +3580,9 @@ LogicalResult AsyncPackOp::emitMojo(EmitMojoState &state) {
 // TensorInitOp
 //===----------------------------------------------------------------------===//
 
-/// The data pointer of an `!mgp.buffer` value as an untyped Mojo pointer.
-static MojoValue bufferDataPointer(EmitMojoState &state, Value buffer) {
-  return OpaquePointerRef(
-             OwnedByteBufferRef(state.getMojoValueFor(buffer)).unsafePtr())
-      .bitcast(kComptimeDTypeNoneType)();
+/// The byte view of an `!mgp.buffer` value.
+static MojoValue bufferBytes(EmitMojoState &state, Value buffer) {
+  return OwnedByteBufferRef(state.getMojoValueFor(buffer)).view();
 }
 
 /// Emits the call to the `mogg_tensor_init`-family primitive `primitiveName`,
@@ -3620,7 +3609,7 @@ static void emitTensorInitPrimitiveCall(EmitMojoState &state, Operation *op,
 
 LogicalResult TensorInitOp::emitMojo(EmitMojoState &state) {
   emitTensorInitPrimitiveCall(state, *this, getOperationName(), getType(),
-                              getDims(), bufferDataPointer(state, getBuffer()));
+                              getDims(), bufferBytes(state, getBuffer()));
   return success();
 }
 

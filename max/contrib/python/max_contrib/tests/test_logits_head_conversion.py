@@ -10,17 +10,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Checks the contrib decoders convert their logits inside the tail's head.
+"""Checks the contrib decoders return their logits in the head's dtype.
 
 Nothing compiles or runs. Each text model's real `forward` runs over a stand-in
 with no layers and a spy for the tail, so it shows which head the model hands
-the tail and whether the model returns the tail's result untouched. Main cast
-the tail's logits after it returned; an old post-tail wrapper fails both checks.
+the tail and whether the model returns the tail's result untouched. A cast in
+the head, or of the tail's result, fails a check.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import TypeVar
@@ -49,7 +49,7 @@ _M = TypeVar("_M")
 
 
 @contextmanager
-def _trace(*types: TensorType) -> Iterator[tuple[Graph, list[Tensor]]]:
+def _trace(*types: TensorType) -> Generator[tuple[Graph, list[Tensor]]]:
     graph = Graph("logits_head_conversion", input_types=list(types))
     with (
         rc.GraphRealizationContext(graph) as context,
@@ -100,8 +100,8 @@ def _spy(
     monkeypatch.setattr(module, "unified_tail", tail)
 
 
-def _assert_head_converts(head: LogitsHead) -> None:
-    """The head's `finish` casts the first copy of complete logits, once."""
+def _assert_head_keeps_dtype(head: LogitsHead) -> None:
+    """The head's `finish` picks the first copy of complete logits, uncast."""
     mesh = DeviceMesh((CPU(), CPU()), (2,), ("tp",))
     full = TensorType(DType.bfloat16, ["rows", _VOCAB], _CPU)
     with _trace(full, full) as (graph, (a, b)):
@@ -111,12 +111,12 @@ def _assert_head_converts(head: LogitsHead) -> None:
             )
         )
         names = _ops(graph)
-        assert logits.dtype == DType.float32
+        assert logits.dtype == DType.bfloat16
         assert not logits.is_distributed
-    assert len([n for n in names if "cast" in n]) == 1, names
+    assert not [n for n in names if "cast" in n], names
 
 
-def test_gemma3_text_returns_the_tail_result_with_the_conversion_in_the_head(
+def test_gemma3_text_returns_the_tail_result_in_the_heads_dtype(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     model = _head_model()
@@ -127,10 +127,10 @@ def test_gemma3_text_returns_the_tail_result_with_the_conversion_in_the_head(
     with _trace(tokens) as (_, (t,)):
         assert forward(t, None, None, None, t) is _SENTINEL
     (head,) = heads
-    _assert_head_converts(head)
+    _assert_head_keeps_dtype(head)
 
 
-def test_gemma3_vision_returns_the_tail_result_with_the_conversion_in_the_head(
+def test_gemma3_vision_returns_the_tail_result_in_the_heads_dtype(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     model = _model_of(
@@ -158,10 +158,10 @@ def test_gemma3_vision_returns_the_tail_result_with_the_conversion_in_the_head(
     with _trace(tokens) as (_, (t,)):
         assert forward(t, None, t, t, t) is _SENTINEL
     (head,) = heads
-    _assert_head_converts(head)
+    _assert_head_keeps_dtype(head)
 
 
-def test_qwen3_returns_the_tail_result_with_the_conversion_in_the_head(
+def test_qwen3_returns_the_tail_result_in_the_heads_dtype(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     model = _model_of(
@@ -179,4 +179,4 @@ def test_qwen3_returns_the_tail_result_with_the_conversion_in_the_head(
     with _trace(tokens) as (_, (t,)):
         assert forward(t, t, None, None) is _SENTINEL
     (head,) = heads
-    _assert_head_converts(head)
+    _assert_head_keeps_dtype(head)

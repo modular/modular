@@ -443,13 +443,13 @@ fn decoder_logits_may_live_on_the_host() {
     );
 }
 
-/// The plan refuses a hidden-states leaf MAX's export does not write: an
-/// old mode name, so a legacy artifact fails its load, and a tap with no
-/// layer, a repeated key or its keys out of order.
+/// The plan refuses a hidden-states leaf MAX's export does not write: the
+/// tap row's bare name, and a tap with no layer, a repeated key or its keys
+/// out of order.
 #[test]
 fn a_hidden_states_leaf_that_is_no_declaration_is_refused() {
     for name in [
-        "all_normalized",
+        "tap",
         "tap:layers=:final_norm=0:rows=last:per_device=0",
         "tap:layers=1:final_norm=0:rows=last:per_device=0:per_device=1",
         "tap:final_norm=0:layers=1:rows=last:per_device=0",
@@ -470,18 +470,44 @@ fn a_hidden_states_leaf_that_is_no_declaration_is_refused() {
     }
 }
 
-/// A legacy export names its logits leaves `next_token_logits` and
-/// `logit_offsets`, which no field carries, so its plan is refused.
+/// A graph-API export names its logits leaves `next_token_logits`, `logits`
+/// and `logit_offsets`, and its hidden states by mode, and the engine reads
+/// each.
 #[test]
-fn a_legacy_logits_leaf_is_refused() {
-    for name in ["next_token_logits", "logit_offsets"] {
+fn a_graph_api_export_plans_its_logits_and_hidden_states() {
+    let modes = [
+        ("last", Field::LastHiddenState),
+        ("last_per_device", Field::LastHiddenStatePerDevice),
+        ("all", Field::AllHiddenStates),
+        ("all_normalized", Field::AllNormalizedHiddenStates),
+        ("selected_layers", Field::SelectedLayerHiddenStates),
+    ];
+    for (mode, field) in modes {
         let node = tree(serde_json::json!([
-            {"name": "logits", "kind": "logits", "children": [logits(name)]}
+            {"name": "logits", "kind": "logits", "children": [
+                logits("next_token_logits"),
+                logits("logits"),
+                {"name": "logit_offsets", "dtype": "uint32", "shape": ["offsets"], "device": "gpu:0"}
+            ]},
+            {"name": "hidden_states", "kind": "hidden_states", "children": [
+                {"name": mode, "children": [
+                    {"dtype": "bfloat16", "shape": ["tokens", 64], "device": "gpu:0"}
+                ]}
+            ]}
         ]));
-        let err = engine_batch::plan_outputs(&node).expect_err("a legacy leaf");
+        let slots = engine_batch::plan_outputs(&node).expect("plan outputs");
+        let paths: Vec<_> = slots.iter().map(|s| (s.path.clone(), s.field)).collect();
         assert_eq!(
-            err.reason,
-            format!("the engine cannot feed \"{name}\" of a logits group")
+            paths,
+            [
+                (
+                    "logits.next_token_logits".to_string(),
+                    Field::NextTokenLogits
+                ),
+                ("logits.logits".to_string(), Field::Logits),
+                ("logits.logit_offsets".to_string(), Field::LogitOffsets),
+                (format!("hidden_states.{mode}.0"), field),
+            ]
         );
     }
 }

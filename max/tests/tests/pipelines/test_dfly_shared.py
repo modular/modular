@@ -88,7 +88,7 @@ from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.realization_context import GraphRealizationContext
 from max.tensor.sharding import DeviceMapping, DeviceMesh, Sharded
 from max.tensor.tensor import realization_context
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 _HID = 4
 _MID = 8
@@ -341,7 +341,7 @@ def test_the_entry_factory_registers_the_dfly_shape() -> None:
         return cast(ArchConfig, _StubArchConfig())
 
     def _weight_rules(
-        hf_config: PretrainedConfig,
+        hf_config: PreTrainedConfig,
     ) -> Sequence[WeightRule]:
         return ()
 
@@ -362,7 +362,7 @@ def test_the_entry_factory_registers_the_dfly_shape() -> None:
             _configure,
         ),
         weight_rules=cast(
-            "Callable[[PretrainedConfig], Sequence[WeightRule]]", _weight_rules
+            "Callable[[PreTrainedConfig], Sequence[WeightRule]]", _weight_rules
         ),
         default_encoding="bfloat16",
         supported_encodings={"bfloat16"},

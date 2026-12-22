@@ -56,7 +56,7 @@ from max.pipelines.speculative import (
 )
 from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.sharding import DeviceMapping, DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from .arch_lookup import ARCH_LOOKUP, SupportedArchitecture
 from .graph_specs import GraphRole
@@ -112,7 +112,7 @@ class DraftProposerFactory(Protocol[_ModuleT_contra, _ConfigT_contra]):
         *,
         speculative: SpeculativeConfig,
         takes_distributed_inputs: bool,
-        target_text_config: AutoConfig,
+        target_text_config: PreTrainedConfig,
     ) -> SequentialProposer[Any, Any, Any, Any] | BlockProposer[Any, Any]:
         """Returns the proposer for ``module``, built from ``config``.
 
@@ -142,8 +142,8 @@ class ConfigAwareDraftProposerFactory(
         *,
         speculative: SpeculativeConfig,
         takes_distributed_inputs: bool,
-        target_text_config: AutoConfig,
-        huggingface_config: AutoConfig,
+        target_text_config: PreTrainedConfig,
+        huggingface_config: PreTrainedConfig,
     ) -> SequentialProposer[Any, Any, Any, Any] | BlockProposer[Any, Any]:
         """Returns what :class:`DraftProposerFactory` documents.
 
@@ -739,7 +739,7 @@ class _ConstructsKVParams(Protocol):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

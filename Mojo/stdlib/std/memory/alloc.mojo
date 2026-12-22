@@ -1087,16 +1087,6 @@ struct Layout[T: AnyType, *, alignment: Alignment = .of[T]()](
         ), "`Layout` alignment must be at least `align_of[T]()`"
         self._length = _unsafe_unchecked_length
 
-    @deprecated("use `Layout(length=...)` instead")
-    @inline(.always)
-    def __init__(out self, *, count: Int):
-        """Initializes a `Layout` describing `count` elements of type `T`.
-
-        Args:
-            count: Number of elements of type `T` to describe.
-        """
-        self = Self(length=count)
-
     @inline(.always)
     @staticmethod
     def single() -> Self:
@@ -1133,16 +1123,6 @@ struct Layout[T: AnyType, *, alignment: Alignment = .of[T]()](
 
     @inline(.always)
     def __len__(self) -> Int:
-        """Returns the number of elements described by this layout.
-
-        Returns:
-            The element count passed at construction time.
-        """
-        return self._length
-
-    @deprecated("use `len(layout)` instead")
-    @inline(.always)
-    def count(self) -> Int:
         """Returns the number of elements described by this layout.
 
         Returns:

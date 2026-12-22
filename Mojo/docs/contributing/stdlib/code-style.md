@@ -201,19 +201,26 @@ code.
 | `enum` or `union` case                      | `case not_found`                                 | `snake_case` |
 | Module or struct `comptime` value           | `comptime max_size = 64`                         | `snake_case` |
 | Module or struct `comptime` value generator | `comptime doubled[n: Int] = 2 * n`               | `snake_case` |
-| Module-level `comptime` type alias          | `comptime Int8 = Scalar[DType.int8]`             | `PascalCase` |
+| Module or struct `comptime` type alias      | `comptime Int8 = Scalar[DType.int8]`             | `PascalCase` |
 | Module or struct `comptime` type generator  | `comptime Scalar[dtype: DType] = SIMD[dtype, 1]` | `PascalCase` |
 | Local `comptime` type                       | `comptime PayloadType = types[i]`                | `PascalCase` |
 | Type parameter                              | `struct List[T: Movable]`                        | `PascalCase` |
 | Variadic type parameter pack                | `def print[*Ts: Writable]()`                     | `PascalCase` |
+| Function-type parameter                     | `def debug_assert[Cond: def() -> Bool]()`        | `PascalCase` |
 | Value parameter                             | `def repeat[count: Int]()`                       | `snake_case` |
 | Origin parameter                            | `struct CStringSpan[origin: ImmOrigin]`          | `snake_case` |
+| Thin function parameter                     | `def apply[op: def(Int) thin -> Int]()`          | `snake_case` |
 | Function or method                          | `def engage_hyperdrive()`                        | `snake_case` |
 | Field                                       | `var capacity: Int`                              | `snake_case` |
 | Argument                                    | `def engage_hyperdrive(warp_factor: Int)`        | `snake_case` |
 
 A `comptime` generator is a `comptime` declaration that takes parameters. A
 type generator produces a type, and a value generator produces a value.
+
+A function-type parameter such as `Cond: def() -> Bool` is a type, and an
+argument such as `cond: Cond` holds the function. A thin function parameter such
+as `op: def(Int) thin -> Int` is a value, so it follows the value parameter
+rule.
 
 Although these are our style conventions, not all code currently adheres to it.
 Any newly added Mojo code, however, should adhere to the style conventions.

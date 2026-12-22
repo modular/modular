@@ -282,7 +282,7 @@ def smem_pipeline_kernel(
         True,
         prefetch_init=False,
         static_num_iters=num_tiles,
-    ](c, a_iter, b_iter, a_iter, b_iter, num_tiles)
+    ](c, a_iter, b_iter.copy(), a_iter, b_iter, num_tiles)
 
     _dump(c, out_ptr)
 
@@ -365,7 +365,7 @@ def local_a_kernel(
         swizzle_a=False,
         prefetch_init=False,
         static_num_iters=BN // BK,
-    ](c, p_iter, b_iter, a_smem_iter, b_iter, BN // BK)
+    ](c, p_iter, b_iter.copy(), a_smem_iter, b_iter, BN // BK)
 
     var base = thread_idx.x * local_c_regs
     comptime for i in range(p_rows):

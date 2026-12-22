@@ -244,9 +244,3 @@ struct MojoVersion(ImplicitlyCopyable, TrivialRegisterPassable):
 
 comptime mojo_version = MojoVersion()
 """The version of the Mojo language used for the current compilation, available at compile time."""
-
-
-@doc_hidden
-@deprecated(use=mojo_version)
-comptime MOJO_VERSION = mojo_version
-"""Alias for `mojo_version`."""

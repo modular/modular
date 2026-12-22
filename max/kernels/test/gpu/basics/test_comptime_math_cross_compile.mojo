@@ -32,7 +32,7 @@ from std.math import (
 )
 from std.sys.info import CompilationTarget
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import H100, MI355X, MetalM4
 from max.gpu.host.compile import _compile_code
 
 comptime _UnaryFn = def[dtype: DType, width: SIMDLength, //](
@@ -104,6 +104,6 @@ def _compile_all[target: CompilationTarget]():
 
 
 def main():
-    _compile_all[get_gpu_target["sm_90"]()]()
-    _compile_all[get_gpu_target["mi355x"]()]()
-    _compile_all[get_gpu_target["apple-m4"]()]()
+    _compile_all[H100]()
+    _compile_all[MI355X]()
+    _compile_all[MetalM4]()

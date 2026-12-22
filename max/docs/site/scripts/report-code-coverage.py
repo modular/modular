@@ -12,8 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 """Reports how many MAX docs Python and Mojo snippets have tested sources.
 
-Scans Markdown pages under ``max/docs/site/``, extracts Python and Mojo fenced
-code blocks, and matches each block against tested files in
+Scans Markdown pages under ``max/docs/site/docs/``, extracts Python and Mojo
+fenced code blocks, and matches each block against tested files in
 ``max/docs/site/code/`` and ``# DOC:``-tagged files in ``max/examples/``.
 
 Writes a Markdown report to ``code-coverage.md`` next to this script (or
@@ -53,13 +53,13 @@ REPO_ROOT = Path(
     )
 )
 
-SITE_REL = Path("max/docs/site")
+SITE_REL = Path("max/docs/site/docs")
 CODE_REL = Path("max/docs/site/code")
 EXAMPLES_REL = Path("max/examples")
 
-# Directories under max/docs/site/ that are not published pages, plus the
-# two repo READMEs that sit beside the site content.
-PAGE_EXCLUDE_DIRS = frozenset({"code", "_includes", "releases", "scripts"})
+# Directories under max/docs/site/docs/ that are not published pages. README
+# files are repo notes, and the docs build leaves them out too.
+PAGE_EXCLUDE_DIRS = frozenset({"_includes"})
 PAGE_EXCLUDE_NAMES = frozenset({"README.md", "README.INTERNAL.md"})
 
 CODE_EXTENSIONS = frozenset({".py", ".mojo"})
@@ -285,7 +285,7 @@ def parse_doc_header(text: str) -> str | None:
     """Returns the first ``# DOC:`` page ref, or None if there isn't one.
 
     Refs that start with ``Mojo/`` belong to the Mojo docs tree and are
-    ignored. A ``max/docs/site/`` prefix is stripped so callers always see
+    ignored. A ``max/docs/site/docs/`` prefix is stripped so callers always see
     a path relative to the MAX site root.
     """
     for line in text.splitlines():
@@ -295,7 +295,7 @@ def parse_doc_header(text: str) -> str | None:
         ref = match.group(1)
         if ref.startswith("Mojo/"):
             return None
-        prefix = "max/docs/site/"
+        prefix = "max/docs/site/docs/"
         if ref.startswith(prefix):
             return ref[len(prefix) :]
         return ref

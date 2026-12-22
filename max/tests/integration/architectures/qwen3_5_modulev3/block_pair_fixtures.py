@@ -60,7 +60,7 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
 from max.pipelines.speculative import SpeculativeConfig, unified_graph_ops
 from max.tensor import default_device, default_dtype
 from max.tensor.compilation import StagedGraph
-from transformers import AutoConfig, PretrainedConfig
+from transformers import AutoConfig, PreTrainedConfig
 
 HIDDEN = 256
 VOCAB = 512
@@ -79,9 +79,9 @@ LoadContextHook = Callable[[Any, PipelineConfig], Any]
 
 def target_hf_config(
     *, hidden_size: int = HIDDEN, vocab_size: int = VOCAB
-) -> PretrainedConfig:
+) -> PreTrainedConfig:
     """The target's config, at the width the fused tests stage it."""
-    return PretrainedConfig(
+    return PreTrainedConfig(
         dtype="bfloat16",
         hidden_size=hidden_size,
         vocab_size=vocab_size,
@@ -101,9 +101,9 @@ def target_hf_config(
     )
 
 
-def tiny_dflash2_checkpoint() -> PretrainedConfig:
+def tiny_dflash2_checkpoint() -> PreTrainedConfig:
     """The DFlash2 drafter's config, at the tiny fixture's widths."""
-    return PretrainedConfig(
+    return PreTrainedConfig(
         hidden_size=HIDDEN,
         vocab_size=VOCAB,
         num_hidden_layers=1,
@@ -127,7 +127,7 @@ def tiny_dflash2_checkpoint() -> PretrainedConfig:
     )
 
 
-def tiny_draft_hf_config() -> AutoConfig:
+def tiny_draft_hf_config() -> PreTrainedConfig:
     """The published draft config at the tiny fixture's widths and two taps."""
     raw = json.loads(CONFIG_27B.read_text())
     tiny = reference_config()
@@ -164,7 +164,7 @@ def tiny_draft_hf_config() -> AutoConfig:
 
 
 def pipeline_config(
-    draft_arch: str, draft_hf: PretrainedConfig, speculative: SpeculativeConfig
+    draft_arch: str, draft_hf: PreTrainedConfig, speculative: SpeculativeConfig
 ) -> PipelineConfig:
     # Fills ARCH_LOOKUP, which the pairing resolves the target and draft from.
     register_all_models()

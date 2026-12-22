@@ -142,7 +142,7 @@ def _output_tensor_types(graph: Graph) -> list[TensorType]:
 @pytest.mark.parametrize("num_devices", [1, 2])
 def test_the_tail_returns_one_logits_tensor(num_devices: int) -> None:
     (logits,) = _output_tensor_types(_decoder_graph(num_devices))
-    assert logits.dtype == DType.float32
+    assert logits.dtype == DType.bfloat16
     assert logits.rank == 2
     assert logits.shape[-1] == _VOCAB_SIZE
     assert logits.device == DeviceRef.GPU(0)

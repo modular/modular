@@ -41,7 +41,7 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 # Use the V3 Llama3Config for the text component.
@@ -98,7 +98,7 @@ class Idefics3VisionConfig:
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         text_config_hidden_size: int,
     ) -> Idefics3VisionConfig:
         """Initialize Idefics3VisionConfig from HuggingFace config."""
@@ -189,7 +189,7 @@ class Idefics3Config(
         return self.text_config.get_kv_params()
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """Get number of layers in the language model."""
         text_config = getattr(
             huggingface_config, "text_config", huggingface_config
@@ -248,7 +248,7 @@ class Idefics3Config(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: MutableMapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> None:
@@ -271,7 +271,7 @@ class Idefics3Config(
 
 def _create_llama3_text_config(
     pipeline_config: PipelineConfig,
-    hf_text_config: AutoConfig,
+    hf_text_config: PreTrainedConfig,
     max_seq_len: int,
 ) -> Llama3Config:
     """Create a V3 Llama3Config from a text sub-config.

@@ -105,7 +105,7 @@ from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.realization_context import GraphRealizationContext
 from max.tensor.sharding import DeviceMapping, DeviceMesh, Replicated
 from max.tensor.tensor import realization_context
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 _TESTDATA = Path(__file__).parent / "testdata"
 
@@ -233,7 +233,7 @@ def _header(name: str, dtype: DType) -> WeightData:
 
 
 def _transform() -> WeightTransform:
-    return WeightTransform(deepseek_v41_dfly_weight_rules(PretrainedConfig()))
+    return WeightTransform(deepseek_v41_dfly_weight_rules(PreTrainedConfig()))
 
 
 def test_the_rules_bind_every_tensor_to_the_leaf_map() -> None:

@@ -101,7 +101,8 @@ struct CudaTargets(TargetAcceleratorCollection):
             " (Ampere A100), sm_86 (Ampere A10), sm_87 (Orin), sm_89 (Ada"
             " L4/RTX4090), sm_90/sm_90a (Hopper H100), sm_100/sm_100a"
             " (Blackwell B100/B200), sm_103/sm_103a (Blackwell B300),"
-            " sm_107/sm_107a (Rubin), sm_110 (Jetson Thor), sm_120/sm_120a"
+            " sm_107/sm_107a (Rubin), sm_110 (Jetson Thor),"
+            " sm_120/sm_120a"
             " (Blackwell RTX5090), sm_121 (DGX Spark)"
         )
         return String(
@@ -201,6 +202,16 @@ comptime NvidiaBlackwellFamily = AcceleratorArchitectureFamily(
     max_thread_block_size=_k,
 )
 """NVIDIA Blackwell datacenter architecture family (sm_100)."""
+
+comptime NvidiaRubinFamily = AcceleratorArchitectureFamily(
+    warp_size=32,
+    threads_per_multiprocessor=64 * 32,
+    # Default mode; _oversized_shared_memory_per_block has the oversized one.
+    shared_memory_per_multiprocessor=228 * _kb,
+    max_registers_per_block=64 * _k,
+    max_thread_block_size=_k,
+)
+"""NVIDIA Rubin architecture family (sm_107)."""
 
 comptime NvidiaBlackwellConsumerFamily = AcceleratorArchitectureFamily(
     warp_size=32,
@@ -641,18 +652,17 @@ comptime Rubin = CompilationTarget[
         `simd_bit_width = 128,`,
         `opaque_plugin = `,
         _cuda_plugins_with[
-            # Rubin is in the sm_10x family with B200 and B300 and keeps
-            # their 228 KiB default shared memory per SM.
-            # TODO(HWABS-544): Confirm the SM count and shared memory on
-            # hardware.
+            # Rubin is in the sm_10x family. NVIDIA lists 224 SMs, but
+            # shipped boards enable 204 to 216; ours have 212. Kernels that
+            # need exact residency read the SM count at run time.
             GPUInfo.from_family(
-                family=NvidiaBlackwellFamily,
+                family=NvidiaRubinFamily,
                 name="Rubin",
                 api="cuda",
                 arch_name="rubin",
                 compute=10.7,
                 version="sm_107a",
-                sm_count=224,
+                sm_count=212,
             )
         ],
         `> : !kgen.target`,

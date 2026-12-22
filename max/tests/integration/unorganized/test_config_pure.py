@@ -1380,7 +1380,7 @@ def test_config__validates_lora_fails_with_multiple_devices(
 
 def test_manifest_discovers_diffusion_components() -> None:
     """Test that ModelManifest discovers components for a diffusion pipeline."""
-    from transformers import PretrainedConfig
+    from transformers import PreTrainedConfig
 
     diffusion_model = "hf-internal-testing/tiny-stable-diffusion-torch"
 
@@ -1408,7 +1408,7 @@ def test_manifest_discovers_diffusion_components() -> None:
         )
         # Each component should have a valid huggingface_config.
         assert isinstance(
-            manifest[component].huggingface_config, PretrainedConfig
+            manifest[component].huggingface_config, PreTrainedConfig
         )
 
     # Metadata should contain the pipeline class name.

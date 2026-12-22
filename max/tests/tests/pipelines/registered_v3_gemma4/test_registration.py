@@ -275,8 +275,8 @@ def test_a_decoder_without_image_inputs_passes_none_for_them() -> None:
     calls: list[tuple[object, ...]] = []
     logits = NonCallableMock(spec=Tensor)
 
-    def model(*args: object) -> TailOutputs:
-        calls.append(args)
+    def model(*args: object, boundary: object) -> TailOutputs:
+        calls.append((*args, boundary))
         return TailOutputs(logits)
 
     decoder: Any = object.__new__(Gemma4Decoder)
@@ -288,9 +288,10 @@ def test_a_decoder_without_image_inputs_passes_none_for_them() -> None:
         input_row_offsets="offsets",
         vision=None,
         kv=("k", "v"),
+        stage_boundary=None,
     )
     outputs = decoder.forward(inputs)
-    assert calls == [("tokens", "rows", "offsets", None, None, "k", "v")]
+    assert calls == [("tokens", "rows", "offsets", None, None, "k", "v", None)]
     assert outputs.logits is logits
 
 

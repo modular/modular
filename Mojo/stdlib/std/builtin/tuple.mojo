@@ -651,7 +651,7 @@ struct Tuple[*Ts: AnyType](
 
     @inline(.nodebug)
     def reverse(
-        deinit self, out result: Tuple[*Self.Ts.reverse()]
+        deinit self, out result: Tuple[*Self.Ts.Reverse()]
     ) where Self.Ts.all_conforms_to[Movable]():
         """Returns a new tuple with the elements in reverse order.
 

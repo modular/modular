@@ -36,7 +36,7 @@ import pytest
 import transformers
 from max.pipelines.architectures import register_all_models
 from max.pipelines.architectures.hf_config_shims import LagunaHFConfig
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
 TESTDATA = Path(__file__).parent / "testdata"
@@ -51,9 +51,9 @@ S21_HEADS = [48, 72, 72, 72]
 S21_BF16_EXPERTS_PATTERN = r"re:^model\.layers\.4[0-7]\.mlp\.experts(\..*)?$"
 
 
-def _laguna_config_classes() -> dict[str, type[PretrainedConfig]]:
+def _laguna_config_classes() -> dict[str, type[PreTrainedConfig]]:
     register_all_models()
-    classes: dict[str, type[PretrainedConfig]] = {"shim": LagunaHFConfig}
+    classes: dict[str, type[PreTrainedConfig]] = {"shim": LagunaHFConfig}
     registered = CONFIG_MAPPING["laguna"]
     if registered is not LagunaHFConfig:
         classes["autoconfig"] = registered
@@ -67,19 +67,19 @@ _CONFIG_IDS = list(_CONFIG_CLASSES)
 @pytest.fixture(
     params=[_CONFIG_CLASSES[i] for i in _CONFIG_IDS], ids=_CONFIG_IDS
 )
-def config_cls(request: pytest.FixtureRequest) -> type[PretrainedConfig]:
+def config_cls(request: pytest.FixtureRequest) -> type[PreTrainedConfig]:
     cls = request.param
-    assert issubclass(cls, PretrainedConfig)
+    assert issubclass(cls, PreTrainedConfig)
     return cls
 
 
-def _load(config_cls: type[PretrainedConfig], name: str) -> Any:
+def _load(config_cls: type[PreTrainedConfig], name: str) -> Any:
     raw: dict[str, Any] = json.loads((TESTDATA / name).read_text())
     return config_cls(**raw)
 
 
 def test_s21_rope_table_stays_nested_per_attention_type(
-    config_cls: type[PretrainedConfig],
+    config_cls: type[PreTrainedConfig],
 ) -> None:
     rope = _load(config_cls, "s21_config.json").rope_parameters
     assert rope["full_attention"]["rope_type"] == "yarn"
@@ -95,7 +95,7 @@ def test_s21_rope_table_stays_nested_per_attention_type(
 
 
 def test_s21_layer_schedule_round_trips(
-    config_cls: type[PretrainedConfig],
+    config_cls: type[PreTrainedConfig],
 ) -> None:
     config = _load(config_cls, "s21_config.json")
     assert config.num_hidden_layers == 48
@@ -110,7 +110,7 @@ def test_s21_layer_schedule_round_trips(
 
 
 def test_s21_quantization_ignore_list_survives(
-    config_cls: type[PretrainedConfig],
+    config_cls: type[PreTrainedConfig],
 ) -> None:
     ignore = _load(config_cls, "s21_config.json").quantization_config["ignore"]
     assert S21_BF16_EXPERTS_PATTERN in ignore
@@ -118,7 +118,7 @@ def test_s21_quantization_ignore_list_survives(
     assert r"re:.*\.mlp\.shared_expert\.down_proj$" in ignore
 
 
-def test_m1_config_is_unaffected(config_cls: type[PretrainedConfig]) -> None:
+def test_m1_config_is_unaffected(config_cls: type[PreTrainedConfig]) -> None:
     config = _load(config_cls, "m1_config.json")
     assert config.num_hidden_layers == 70
     assert config.num_attention_heads == 64
@@ -154,5 +154,5 @@ def test_laguna_model_type_resolves_through_autoconfig() -> None:
     register_all_models()
     assert CONFIG_MAPPING["laguna"] in _CONFIG_CLASSES.values()
     assert isinstance(
-        transformers.AutoConfig.for_model("laguna"), PretrainedConfig
+        transformers.AutoConfig.for_model("laguna"), PreTrainedConfig
     )

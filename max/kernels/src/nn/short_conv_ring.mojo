@@ -52,7 +52,7 @@ from std.sys.info import align_of, simd_width_of
 from std.utils.numerics import get_accum_type
 
 from max.gpu import WARP_SIZE, block_dim, block_idx, grid_dim, thread_idx
-from max.gpu.host import DeviceContext, get_gpu_target
+from max.gpu.host import DeviceContext, default_accelerator
 from max.gpu.host.info import is_gpu
 from max.gpu.memory import AddressSpace
 from max.gpu.primitives.grid_controls import (
@@ -296,7 +296,7 @@ def enqueue_checkpoints_none[
 def _vector_width[dtype: DType, a: Int, b: Int]() -> Int:
     """The GPU vector width when `a` and `b` are static and divide by it,
     else 1."""
-    comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, target=default_accelerator()]()
     if a == -1 or b == -1 or a % simd_width != 0 or b % simd_width != 0:
         return 1
     return simd_width

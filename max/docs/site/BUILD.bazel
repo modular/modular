@@ -15,8 +15,9 @@ package(default_visibility = ["//visibility:private"])
 # -----------------------------------------------------------------------------
 # Targets cheat sheet
 #
-# Names mirror paths under modular-fe/docsite/ after install-docs and
-# install-releases:
+# Site pages live in docs/ and releases/, mirroring modular-fe/docsite/docsSrc/
+# and modular-fe/docsite/releases/ one-to-one. Target names mirror paths under
+# modular-fe/docsite/ after install-docs and install-releases:
 #
 #   docsite (_pkg_tar_)              -> pre-post-process inputs to :docsite_docs_archive
 #   docsite_docs_archive             -> docs.tar (post-processed docs drop); alias :docs
@@ -140,19 +141,10 @@ pkg_files(
     # repo metadata, not site pages, so they never ship in the docs.
     srcs = [
         f
-        for f in glob(
-            ["**"],
-            exclude = [
-                "*.py",
-                "code/**",
-                "nightly-changelog.md",
-                "releases/**",
-                "scripts/**",
-            ],
-        )
+        for f in glob(["docs/**"])
         if not f.split("/")[-1].split(".")[0].isupper()
     ],
-    strip_prefix = strip_prefix.from_pkg(""),
+    strip_prefix = strip_prefix.from_pkg("docs"),
     tags = ["manual"],
 )
 

@@ -27,14 +27,14 @@ reserves a small frame for the failing path's message, which is the only
 allowance made.
 """
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import MI455X
 from max.gpu.host.compile import _compile_code
 from max.gpu.tdm import TDMDescriptor, tensor_load_to_lds, tensor_store_from_lds
 from std.sys import get_defined_string
 from std.sys._build import is_debug_build
 from std.testing import assert_equal, assert_false, assert_true
 
-comptime MI455X_TARGET = get_gpu_target["mi455x"]()
+comptime MI455X_TARGET = MI455X
 
 comptime ASSERT_MODE = get_defined_string["ASSERT", "safe"]()
 """The `-D ASSERT=` level this test was compiled with; `safe` when unset."""

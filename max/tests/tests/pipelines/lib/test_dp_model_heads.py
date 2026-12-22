@@ -28,7 +28,6 @@ from typing import TypeVar
 
 import numpy as np
 import pytest
-from max import functional as F
 from max.driver import CPU, Buffer
 from max.dtype import DType
 from max.graph import DeviceRef, Graph, TensorType
@@ -152,7 +151,7 @@ def test_each_replica_projects_its_own_rows_then_the_rows_join(
     # A ROWS head projects once, over the rows of every replica joined on
     # each device, so the replicas' rows are summed before the projection.
     assert len(seen) == 1
-    assert out.logits.dtype == DType.float32
+    assert out.logits.dtype == DType.bfloat16
     assert not out.logits.is_distributed
     assert all("nonzero" not in n.lower().replace("_", "") for n in names)
     joined = [_dims(shard) for shard in seen[0].local_shards]
@@ -161,8 +160,8 @@ def test_each_replica_projects_its_own_rows_then_the_rows_join(
     total = joined[0][0]
     for frame in frames:
         assert frame[0].split(" ")[0] in total, (total, frame)
-    # The conversion follows the first-copy pick: one cast to float32.
-    assert [n for n in names if "cast" in n]
+    # The head keeps the projection's dtype, so nothing casts.
+    assert not [n for n in names if "cast" in n]
 
 
 def _model_of(cls: type[_M], **attributes: object) -> _M:
@@ -182,14 +181,6 @@ class _Traced:
 
     def names(self) -> list[str]:
         return [name for name, _ in self.ops]
-
-    def conversion(self) -> int:
-        """The index of the cast of the bf16 logits to float32."""
-        return next(
-            i
-            for i, (name, operands) in enumerate(self.ops)
-            if "cast" in name and "bf16" in operands[0]
-        )
 
     def collectives(self) -> list[tuple[str, list[str]]]:
         return [
@@ -222,27 +213,19 @@ def _vocab_trace(
 
 
 @pytest.mark.parametrize("devices", [1, 2])
-def test_the_v3_head_gathers_the_vocabulary_natively_then_casts(
-    devices: int,
-) -> None:
-    """Main gathered with `.to(devices[0])` then cast; the gather count and
-    operand dtype are main's."""
+def test_the_v3_head_gathers_the_vocabulary_natively(devices: int) -> None:
+    """Main gathered with `.to(devices[0])`; the gather count and operand
+    dtype are main's, and the logits keep the projection's dtype."""
     model = _model_of(DeepseekV3TextModel, norm=no_norm, lm_head=no_norm)
     head = model.logits_head()
     branch = _vocab_trace(devices, lambda split, _: head.finish(head(split)))
-    main = _vocab_trace(
-        devices,
-        lambda split, mesh: F.cast(split.to(mesh.devices[0]), DType.float32),
-    )
+    main = _vocab_trace(devices, lambda split, mesh: split.to(mesh.devices[0]))
     assert branch.collectives() == main.collectives()
     assert len(branch.collectives()) == (1 if devices > 1 else 0)
     for _, operands in branch.collectives():
         assert "bf16" in operands[0], operands
-    names = branch.names()
-    assert len([n for n in names if "cast" in n]) == (1)
-    cast = branch.conversion()
-    assert all(i < cast for i, n in enumerate(names) if "concat" in n)
-    assert branch.dtype == DType.float32
+    assert not [n for n in branch.names() if "cast" in n]
+    assert branch.dtype == DType.bfloat16
     assert not branch.distributed
     assert branch.dims[-1] == str(_VOCAB)
 
@@ -307,7 +290,7 @@ _KINDS = [
 
 
 @pytest.mark.parametrize("kind, extents", _KINDS)
-def test_the_v3_dp_head_adds_one_vocabulary_gather_and_one_cast(
+def test_the_v3_dp_head_adds_one_vocabulary_gather(
     kind: LogitRows, extents: tuple[str, str]
 ) -> None:
     """Main served DP LAST with one `.to(devices[0])` gather; ALL is new."""
@@ -336,15 +319,12 @@ def test_the_v3_dp_head_adds_one_vocabulary_gather_and_one_cast(
     assert [op for op in split.collectives() if "bf16" not in op[1][0]] == []
     assert split.dims[-1] == str(_VOCAB)
     assert whole.dims[-1] == str(_VOCAB // 2)
-    assert split.dtype == DType.float32
+    assert split.dtype == DType.bfloat16
     assert not split.distributed
     # The joined rows hold both replicas' own extents.
     for extent in extents:
         assert extent in split.dims[0], (extent, split.dims)
-    converted = [
-        op for op in split.ops if "cast" in op[0] and "bf16" in op[1][0]
-    ]
-    assert len(converted) == 1
+    assert not [op for op in split.ops if "cast" in op[0]]
 
 
 def _v32_head(
@@ -363,7 +343,7 @@ def _v32_head(
 
 
 @pytest.mark.parametrize("kind, extents", _KINDS)
-def test_the_v3_2_wide_replicas_gather_tp_then_join_then_convert(
+def test_the_v3_2_wide_replicas_gather_tp_then_join_then_mask(
     kind: LogitRows, extents: tuple[str, str]
 ) -> None:
     """Main took LAST (and VARIABLE) here; ALL on the registered decoder is
@@ -373,10 +353,11 @@ def test_the_v3_2_wide_replicas_gather_tp_then_join_then_convert(
     assert head.join is Join.LOGITS
     traced = _dp_trace(head, kind, ("t0", "t1"), _VOCAB // 2, 2)
     names = traced.names()
-    cast = traced.conversion()
-    assert [n for n in names[:cast] if "concat" in n] == ["rmo.concat"] * 3
-    assert "rmo.add" in names[cast:]
-    assert traced.dtype == DType.float32
+    # Two TP gathers and the replica join, then the mask's own concat and
+    # its add.
+    add = names.index("rmo.add")
+    assert [n for n in names[:add] if "concat" in n] == ["rmo.concat"] * 4
+    assert traced.dtype == DType.bfloat16
     assert not traced.distributed
     assert traced.dims[-1] == str(_VOCAB)
     for extent in extents:
@@ -396,15 +377,13 @@ def test_the_v3_2_narrow_replicas_join_rows_and_gather_the_vocabulary(
     whole = _dp_trace(whole_head, kind, ("t0", "t1"), _VOCAB)
     split = _dp_trace(split_head, kind, ("t0", "t1"), _VOCAB // 2)
     assert len(split.collectives()) == len(whole.collectives()) + 1
-    names = split.names()
-    cast = split.conversion()
+    add = split.names().index("rmo.add")
     gathers = [
         i
         for i, (n, operands) in enumerate(split.ops)
         if "concat" in n and "bf16" in operands[0]
     ]
-    assert gathers and all(i < cast for i in gathers)
-    assert "rmo.add" in names[cast:]
+    assert gathers and all(i < add for i in gathers)
     assert split.dims[-1] == str(_VOCAB)
     for extent in extents:
         assert extent in split.dims[0], (extent, split.dims)
