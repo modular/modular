@@ -17,8 +17,8 @@ for the hook and plugin APIs. Start at the
 workflow in the main plugin docs, or at [AGENTS.md](AGENTS.md) if you are an
 agent.
 
-`plugins/` is not published. Bundle packaging and `max.sys` are not available
-yet, so each piece is registered separately.
+Bundle packaging and `max.sys` are not available yet, so each piece is
+registered separately.
 
 Paths in these docs are relative to `plugins/opencl/` unless they start
 at the monorepo root.

@@ -250,7 +250,7 @@ As in the
 [hardware tests of the bring-up workflow](../../docs/bring-up.md#hardware-tests),
 with these differences:
 
-- The eight Mojo device tests (`max/test/BUILD.bazel`) are tagged `local`,
+- The Mojo device tests (`max/test/BUILD.bazel`) are tagged `local`,
   `no-remote`, `no-sandbox` and `manual`, and so are the C++ tests that reach
   a runtime.
 - The [negative control](../README.md#negative-control) must fail on every
