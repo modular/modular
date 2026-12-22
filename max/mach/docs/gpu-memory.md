@@ -672,7 +672,7 @@ cgroup memory limit, walking every cgroup v1 or v2 level above the process.
 a 64 GiB pod on a 186 GiB node offers at most about 61 GiB at the default
 0.95. With no limit set, the node's memory is the budget.
 
-### NUMA placement of static buffers
+### NUMA placement of pinned host memory
 
 An artifact's `static_buffers` are page-locked host memory that the GPUs read
 in place: DeepSeek-V4.1's Engram tables are about 189 GiB per engine. Without
@@ -700,6 +700,14 @@ with the reason, and allocates them under that policy. The placement replaces
 a launch-time `numactl` policy while the buffers are allocated and restores it
 afterwards. Page-locked pages do not migrate, so the placement holds for the
 life of the process.
+
+The pinned host regions follow the same rule: the host KV tier's staging
+region (`--host-offload-max-gb`), a pipeline stage's tier, and the HiSparse
+mirror (`--hisparse-host-gb`). Without it, the driver's touch threads put the
+pages on whichever socket they run on. On a Vera tray, the far node's share of
+an 8 GiB region changed with each engine start, from 1.5% to 99%, and a GPU
+reads the far node about 10 times slower. The logs say `host region placed on
+its GPUs' NUMA nodes` or `host region keeps the thread's existing NUMA policy`.
 
 ## Related docs
 
