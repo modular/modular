@@ -103,6 +103,26 @@ def test_nan_and_inf() raises:
     assert_true(isinf(atof("-infinity")))
 
 
+def test_partial_inf_and_nan_rejected() raises:
+    """Test that `inf` and `nan` need the whole word, with no `f` suffix."""
+    var invalid: List[String] = [
+        "in",
+        "IN",
+        "-in",
+        "+in",
+        "infinityf",
+        "nanf",
+        "-",
+        "i",
+        "f",
+    ]
+    for text in invalid:
+        with assert_raises(contains="String is not convertible to float"):
+            _ = atof(text)
+    assert_true(isinf(atof("INF")))
+    assert_true(isinf(atof("Infinity")))
+
+
 def test_leading_decimal() raises:
     """Test parsing with leading decimal point."""
     assert_equal(atof(".123"), 0.123)
