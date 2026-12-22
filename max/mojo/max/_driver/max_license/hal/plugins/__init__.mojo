@@ -37,7 +37,7 @@ from std.memory import (
     MaybeUninit,
 )
 
-from max.gpu.host import LaunchAttribute
+from max.gpu.host import Dim, LaunchAttribute
 
 from ..status import (
     STATUS_SUCCESS,
@@ -80,6 +80,16 @@ struct M_driver_dim(TrivialRegisterPassable):
     var x: UInt32
     var y: UInt32
     var z: UInt32
+
+    def __init__(out self, dim: Dim):
+        """Creates the extents of a `Dim`.
+
+        Args:
+            dim: The dimensions to convert.
+        """
+        self.x = UInt32(dim.x())
+        self.y = UInt32(dim.y())
+        self.z = UInt32(dim.z())
 
 
 @fieldwise_init

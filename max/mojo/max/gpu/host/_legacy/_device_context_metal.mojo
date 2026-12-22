@@ -31,7 +31,9 @@ from max.gpu.host._driver_handles import (
     _DeviceFunctionPtr,
 )
 
-from . import Dim, LaunchAttribute
+from max._driver.max_license.hal.plugins import (
+    M_driver_queue_execute_config_gpu,
+)
 from .._launch_args import DenseArgs
 
 
@@ -42,6 +44,7 @@ struct MetalEnqueueFunctionArgs[
     args_array_origin: MutOrigin,
     args_sizes_array_origin: ImmOrigin,
     args_is_device_ptr_array_origin: MutOrigin,
+    buffers_origin: MutOrigin,
 ]:
     """Passes through Metal specific kernel launch data through to the
     driver."""
@@ -52,7 +55,7 @@ struct MetalEnqueueFunctionArgs[
     var buffers: Optional[
         Pointer[
             Pointer[_DeviceBufferCpp, MutUnsafeUntrackedOrigin],
-            MutUnsafeUntrackedOrigin,
+            Self.buffers_origin,
         ]
     ]
     var num_buffers: Int32
@@ -97,6 +100,7 @@ struct MetalDeviceTypeEncoder[encoder_target: CompilationTarget](
 def call_with_pack_metal[
     # TODO(MOCO-5073): Remove once nested autoparameterization is supported
     dense_args_origin: ImmOrigin,
+    attr_origin: ImmOrigin,
     //,
     func: Some[TrivialRegisterPassable],
     ContextT: _FunctionEnqueuer,
@@ -107,11 +111,7 @@ def call_with_pack_metal[
     device_context: LegacyDeviceContext,
     dense_args_addrs: MutPointer[ImmOpaquePointer[dense_args_origin], _],
     dense_args_sizes: MutPointer[UInt64, _],
-    grid_dim: Dim,
-    block_dim: Dim,
-    shared_mem_bytes: Int,
-    attributes_ptr: Pointer[LaunchAttribute, MutAnyOrigin],
-    num_attributes: Int,
+    config: M_driver_queue_execute_config_gpu[attr_origin],
     location: SourceLocation,
 ) raises:
     """Wraps the arg pack in `MetalEnqueueFunctionArgs` and enqueues via `ctx`.
@@ -136,11 +136,8 @@ def call_with_pack_metal[
             the caller.
         dense_args_sizes: Pre-populated per-argument sizes in bytes, owned by
             the caller.
-        grid_dim: Grid dimensions for the kernel launch.
-        block_dim: Block dimensions for the kernel launch.
-        shared_mem_bytes: Bytes of dynamic shared memory per block.
-        attributes_ptr: Pointer to the launch attributes array.
-        num_attributes: Number of entries in `attributes_ptr`.
+        config: The grid and block dimensions, the dynamic shared memory
+            size in bytes, and the launch attributes.
         location: Source location threaded through `_checked_call` for error
             messages.
     """
@@ -159,7 +156,9 @@ def call_with_pack_metal[
         ]()
     )
 
-    var metal_args = MetalEnqueueFunctionArgs(
+    var metal_args = MetalEnqueueFunctionArgs[
+        buffers_origin=MutUnsafeUntrackedOrigin
+    ](
         dense_args_addrs,
         dense_args_sizes,
         dense_args_is_device_ptr,
@@ -175,11 +174,7 @@ def call_with_pack_metal[
     _checked_call[func](
         ctx._legacy_enqueue(
             func_handle,
-            grid_dim,
-            block_dim,
-            shared_mem_bytes,
-            attributes_ptr,
-            num_attributes,
+            config,
             metal_args_addrs,
             UInt32(num_args),
             Optional[Pointer[UInt64, MutUnsafeUntrackedOrigin]](),
@@ -192,6 +187,7 @@ def call_with_pack_metal[
 @inline(.always)
 def call_with_pack_checked_metal[
     HostArgs: TypeList[Trait=RegisterPassable, ...],
+    attr_origin: ImmOrigin,
     //,
     func: Some[TrivialRegisterPassable],
     *Ts: DevicePassable,
@@ -206,11 +202,7 @@ def call_with_pack_checked_metal[
     translated_arg_offsets: Array[Int, num_passed_args],
     extra_align: Int,
     translated_args_ptr: MutPointer[Byte, _],
-    grid_dim: Dim,
-    block_dim: Dim,
-    shared_mem_bytes: Int,
-    attributes_ptr: Pointer[LaunchAttribute, MutAnyOrigin],
-    num_attributes: Int,
+    config: M_driver_queue_execute_config_gpu[attr_origin],
     location: SourceLocation,
 ) raises:
     """Encodes Metal kernel arguments and enqueues the function via `ctx`.
@@ -233,11 +225,8 @@ def call_with_pack_checked_metal[
         extra_align: Alignment padding to add to each `translated_arg_offset`.
         translated_args_ptr: Storage for the encoded device-side argument
             bytes, owned by the caller.
-        grid_dim: Grid dimensions for the kernel launch.
-        block_dim: Block dimensions for the kernel launch.
-        shared_mem_bytes: Bytes of dynamic shared memory per block.
-        attributes_ptr: Pointer to the launch attributes array.
-        num_attributes: Number of entries in `attributes_ptr`.
+        config: The grid and block dimensions, the dynamic shared memory
+            size in bytes, and the launch attributes.
         location: Source location threaded through `_checked_call` for error
             messages.
     """
@@ -321,16 +310,7 @@ def call_with_pack_checked_metal[
         dense_args.addrs.unsafe_ptr(),
         dense_args.sizes.unsafe_ptr(),
         dense_args_is_device_ptr,
-        Optional[
-            Pointer[
-                Pointer[_DeviceBufferCpp, MutUnsafeUntrackedOrigin],
-                MutUnsafeUntrackedOrigin,
-            ]
-        ](
-            device_type_encoder._buffers.unsafe_ptr().unsafe_origin_cast[
-                MutUnsafeUntrackedOrigin
-            ]()
-        ),
+        Optional(device_type_encoder._buffers.unsafe_ptr()),
         Int32(len(device_type_encoder._buffers)),
     )
 
@@ -342,11 +322,7 @@ def call_with_pack_checked_metal[
     _checked_call[func](
         ctx._legacy_enqueue(
             func_handle,
-            grid_dim,
-            block_dim,
-            shared_mem_bytes,
-            attributes_ptr,
-            num_attributes,
+            config,
             metal_args_addrs,
             UInt32(translated_arg_idx),
             Optional[Pointer[UInt64, MutUnsafeUntrackedOrigin]](),
