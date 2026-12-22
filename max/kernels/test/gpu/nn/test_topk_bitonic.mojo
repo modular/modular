@@ -2472,6 +2472,10 @@ def _run_short_row_overrun[
         row_bounds=Optional(RowBoundsPtr(bounds_dev.unsafe_ptr())),
     )
     ctx.synchronize()
+    # `RowBoundsPtr` holds an untracked pointer, so the launch alone does not
+    # keep the buffers alive until the kernel runs.
+    _ = scores_dev
+    _ = bounds_dev
 
     var idxs_host = ctx.enqueue_create_host_buffer[.int32](total_slots)
     ctx.enqueue_copy(dst_buf=idxs_host, src_buf=idxs_dev)
