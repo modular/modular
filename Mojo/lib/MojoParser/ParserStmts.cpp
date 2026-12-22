@@ -3458,11 +3458,11 @@ LoopResult StmtParser::emitForStmt(SMLoc forLoc, ExprNode *targetExpr,
   // into:
   //   var $ITER = iterable.__iter__()
   //   while True:
-  //       ref e / var e
-  //       try:
-  //           e = $ITER.__next__()
-  //       except:
-  //           break
+  //       var/ref e =
+  //           try:
+  //               yield $ITER.__next__()
+  //           except:
+  //               break
   //       <BODY>
   //
   // or:
@@ -3517,27 +3517,25 @@ LoopResult StmtParser::emitForStmt(SMLoc forLoc, ExprNode *targetExpr,
   DebugInfo::DIBuilder::ScopeGuard scopeGuard;
   llvm::SaveAndRestore<ASTDecl *> keepDecl(curDeclScope);
   pushChildScope(scopeGuard, keepDecl);
+  CValue nextValue;
   {
     // A throwing __next__ terminates the loop through its error path.
     RaiseContext loopRaiseContext = RaiseContext::getForLoopIteratorContext();
     llvm::SaveAndRestore raiseContextSaver(curRaiseContext, &loopRaiseContext);
-    auto loopEmitter = getEmitter();
-
-    // The target for the __next call  will synthesize the VarDeclOp from the
-    // inferred result type, which will be in scope for the body that we will
-    // parse.
-    ExprDest indvarDest(targetExpr, EC_ForIterator);
-    // Lexically scope the indvarDest as a 'bind' pattern like an 'imm' arg.
-    indvarDest.setPatternDeclKind(PatternDeclKind::kBind);
-
-    if (!loopEmitter.emitNamedMethodCall(
-            "__next__", CallOperands(CallSyntax::kMethodCall, seqExpr,
-                                     std::move(indvarDest),
-                                     {{MLValue(iterVar), seqExpr}}))) {
+    nextValue = getEmitter().emitNamedMethodCall(
+        "__next__",
+        CallOperands(CallSyntax::kMethodCall, seqExpr, ExprDest(EC_ForIterator),
+                     {{MLValue(iterVar), seqExpr}}));
+    if (!nextValue)
       return LoopResult(LoopResult::ErrorKind::inLoopStmt);
-    }
-    builder = *loopEmitter.builder;
   }
+  // Bind or assign nextValue to the target expression.
+  // New bindings are in scope for the body that we will parse.
+  ExprDest indvarDest(targetExpr, EC_ForIterator);
+  // Lexically scope the indvarDest as a 'bind' pattern like an 'imm' arg.
+  indvarDest.setPatternDeclKind(PatternDeclKind::kBind);
+  if (!getEmitter().emitCResult(nextValue, targetExpr, indvarDest))
+    return LoopResult(LoopResult::ErrorKind::inLoopStmt);
 
   // We're parsing the body at this point, tell the caller not to skip it.
   skipBodyOnFailure.release();

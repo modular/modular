@@ -544,9 +544,12 @@ struct GenericIterator[T: Copyable & Deinitable](Iterator, Movable):
 
 
 # CHECK-LABEL: lit.fn @"unused_generic_for_result
-# CHECK: [[ELEMENT:%.*]] = lit.var.decl "_element"
-# CHECK-NOT: %__call_result_tmp___0 = lit.var.decl
-# CHECK: lit.call {{.*}}@"__next__{{.*}}({{.*}}, {{.*}}, [[ELEMENT]])
+# CHECK: hlcf.loop
+# CHECK: [[RESULT:%.*]] = lit.var.decl "__call_result_tmp__" synth
+# CHECK: lit.call {{.*}}@"__next__{{.*}}({{.*}}, {{.*}}, [[RESULT]])
+# CHECK: [[ELEMENT:%.*]] = lit.var.decl "_element" ref
+# CHECK: [[REF:%.*]] = lit.ref.immut [[RESULT]]
+# CHECK: lit.ref.store [[REF]], [[ELEMENT]]
 def unused_generic_for_result[T: Copyable & Deinitable](var value: T) raises:
     for _element in GenericIterator[T](value^):
         pass

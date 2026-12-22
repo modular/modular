@@ -503,13 +503,16 @@ def for_range_loop():
     for item in value_iter_list:
         # CHECK-NEXT: lit.loop {
         # CHECK-NEXT:  %__try_error__ = lit.var.decl
-        # CHECK-NEXT:  %item = lit.var.decl
         # CHECK-NEXT:  %__call_result_tmp__ = lit.var.decl
         # CHECK-NEXT:  lit.call {{.*}}__next__{{.*}}(%$ITER, %__try_error__, %__call_result_tmp__)
         # CHECK-NEXT:  hlcf.if
         # CHECK-NEXT:  lit.ownership.mark_consumed %__call_result_tmp__
         # CHECK-NEXT:  lit.loop.break.else
-        # CHECK: [[TMPR:%.*]] = kgen.rebind %item
+        # CHECK: %item = lit.var.decl "item" ref
+        # CHECK: [[REF:%.*]] = lit.ref.immut %__call_result_tmp__
+        # CHECK: lit.ref.store [[REF]], %item
+        # CHECK: [[ELTREF:%.*]] = lit.ref.load %item
+        # CHECK-NEXT: [[TMPR:%.*]] = kgen.rebind [[ELTREF]]
         # CHECK-NEXT: [[TMP:%.*]] = lit.ref.load [[TMPR]]
         # CHECK-NEXT: lit.call{{.*}}use{{.*}}([[TMP]])
         # CHECK-NEXT: lit.loop.continue
@@ -585,16 +588,16 @@ struct IterRange(Iterator, ImplicitlyCopyable):
 def induction_var_scope():
     # CHECK: lit.loop {
     for item in IterRange(0):
-        # CHECK: %item = lit.var.decl "item"
         # CHECK: __next__
+        # CHECK: %item = lit.var.decl "item" ref
         # CHECK: lit.ref.load %item
         # CHECK: lit.ref.store %{{.*}}, %g
         var g = item
 
     # CHECK: lit.loop {
     for (var item) in IterRange(0):
-        # CHECK: %item = lit.var.decl "item"
         # CHECK: __next__
+        # CHECK: %item = lit.var.decl "item"
         # CHECK: lit.ref.load %item
         var g = item
 
@@ -602,16 +605,16 @@ def induction_var_scope():
 def induction_var_scope_def() raises:
     # CHECK: lit.loop {
     for item in IterRange(0):
-        # CHECK: %item = lit.var.decl "item"
         # CHECK: __next__
+        # CHECK: %item = lit.var.decl "item" ref
         # CHECK: lit.ref.load %item
         # CHECK: lit.ref.store {{.*}}, %g
         var g = item
 
     # CHECK: lit.loop {
     for item in IterRange(0):
-        # CHECK: %item = lit.var.decl "item"
         # CHECK: __next__
+        # CHECK: %item = lit.var.decl "item" ref
         # CHECK: lit.ref.load %item
         var g = item
 

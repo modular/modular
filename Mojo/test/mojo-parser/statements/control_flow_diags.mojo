@@ -128,6 +128,11 @@ struct ListValueInt(Movable where False):
     def __iter__(self) -> ListValueInt: return ListValueInt()
     def __next__(mut self) raises StopIteration -> Int: return 0
 
+struct ListValueString(Movable where False):
+    def __init__(out self): pass
+    def __iter__(self) -> Self: return Self()
+    def __next__(mut self) raises StopIteration -> String: return String()
+
 struct ListValueStringRef(Movable where False):
     def __init__(out self): pass
     def __iter__(self) -> ListValueStringRef: return ListValueStringRef()
@@ -144,6 +149,10 @@ def loop_variable_scoped() raises:
   for i in ListValueInt():
      i = i   # expected-error {{expression must be mutable in assignment}}
   _ = i # expected-error {{use of unknown declaration 'i'}}
+
+  for elt in ListValueString():
+    # expected-error @+1 {{expression does not designate a value with an origin}}
+    _ = elt^
 
   for elt in ListValueStringRef():
     elt = "foo" # expected-error {{expression must be mutable in assignment}}
