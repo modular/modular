@@ -1173,7 +1173,18 @@ def rms_norm_gpu[
             comptime sw_wide = simd_width * 2
             comptime widen_ok = sm_version == "CDNA4"
             var enough_rows = select_rows >= 8 * sm_count
-            if widen_ok and enough_rows and cols % sw_wide == 0:
+            if (
+                sm_version == "sm_107a"
+                and enough_rows
+                and _wt_exact[simd_width, 4]()
+                and _wt_exact[simd_width, 5]()
+            ):
+                # Where both four- and five-chunk exact tilings fit (e.g.
+                # hidden 5120), five chunks put the row in four warps instead
+                # of five, reducing the block barrier's participants and
+                # allowing more resident blocks per SM.
+                _launch_warp_tiling[simd_width, 5]()
+            elif widen_ok and enough_rows and cols % sw_wide == 0:
                 _launch_warp_tiling[sw_wide, 1]()
             elif not enough_rows_to_chunk:
                 _launch_warp_tiling[simd_width, 1]()
