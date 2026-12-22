@@ -22,7 +22,6 @@ from std.builtin.device_passable import DevicePassable
 from std.collections.optional import OptionalReg
 from std.atomic import Atomic
 from std.ffi import _Global, c_size_t
-from std.iter import downcast
 from std.memory import ArcPointer, OpaquePointer, Pointer
 from std.memory.arc_pointer import WeakPointer
 from std.os import abort, getenv
@@ -3298,9 +3297,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 " closures"
             )
             self._enqueue_closure_hal(
-                rebind[
-                    downcast[FuncType, ImplicitlyCopyable & RegisterPassable]
-                ](func),
+                func,
                 grid_dim=grid_dim,
                 block_dim=block_dim,
                 cluster_dim=cluster_dim,
@@ -3416,7 +3413,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         comptime if conforms_to(FuncType, DevicePassable):
             gpu_kernel._call_with_pack_checked_hal(
                 self._impl._stream[],
-                rebind[downcast[FuncType, DevicePassable]](func),
+                func,
                 grid_dim=grid_dim,
                 block_dim=block_dim,
                 cluster_dim=cluster_dim,
@@ -3482,7 +3479,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             gpu_kernel._do_call_with_pack_checked(
                 self._impl._stream[],
                 execution_config,
-                rebind[downcast[FuncType, DevicePassable]](func),
+                func,
                 location=location.or_else(call_location()),
             )
         else:

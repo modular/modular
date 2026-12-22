@@ -628,9 +628,8 @@ struct DragonflyKernelArgs[
                     reflect[declared].name(),
                     "'",
                 )
-                ref handle = rebind[downcast[T, DeviceMemoryHandle]](arg)
                 dst.unsafe_bitcast[UInt64]()[] = view_device_address(
-                    context, handle.memory_view(context)
+                    context, arg.memory_view(context)
                 )
             elif Self._is_descriptors[i]():
                 ref descs = rebind[List[QAicBufferDescriptor]](arg)
@@ -854,14 +853,13 @@ def execute_packed[
         if slot_kinds[i] != KernelArgSlotKind.DEVICE_ADDRESS:
             continue
         comptime if conforms_to(Args, _DragonflySlots):
-            ref dragonfly_args = rebind[downcast[Args, _DragonflySlots]](args)
-            if dragonfly_args.is_descriptor_slot(i):
+            if args.is_descriptor_slot(i):
                 kinds[i] = DragonflyArgKind.DESCRIPTORS
                 continue
-            if downcast[Args, _DragonflySlots].is_dma_slot(i):
+            if args.is_dma_slot(i):
                 kinds[i] = DragonflyArgKind.DMA_BUFFER
                 continue
-            if downcast[Args, _DragonflySlots].is_read_only_slot(i):
+            if args.is_read_only_slot(i):
                 kinds[i] = DragonflyArgKind.BUFFER_READ_ONLY
                 continue
         kinds[i] = DragonflyArgKind.BUFFER
