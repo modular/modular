@@ -304,8 +304,9 @@ dragonfly_py_test(
     ],
 )
 
-# Runs in presubmit: the only check that the elementwise hook skips an empty
-# output. Compiles its graphs on a CPU executor and replays them on the device.
+# Runs in presubmit: the only compiled check that the elementwise hook skips an
+# empty output. Compiles its graphs on a CPU executor and replays them on the
+# device.
 dragonfly_py_test(
     name = "test_range",
     srcs = ["test_range.py"],
@@ -319,6 +320,27 @@ dragonfly_py_test(
         "//max/python/max/dtype",
         "//max/python/max/engine",
         "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)
+
+# Tests dynamic Module V3 arange through eager and compiled paths for fp16,
+# fp32 and int32. `test_range` covers the graph API.
+dragonfly_py_test(
+    name = "test_arange",
+    srcs = ["test_arange.py"],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    precompile_mefs = True,
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        ":_module_test_utils",
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
         requirement("numpy"),
     ],
 )

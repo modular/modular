@@ -12,12 +12,26 @@
 # ===----------------------------------------------------------------------=== #
 """Shared eager and compiled module execution for Dragonfly tests."""
 
+from collections.abc import Sequence
+
 from max import _interpreter
-from max.driver import Accelerator, Buffer
+from max.driver import Accelerator, Buffer, Device
 from max.nn import Module
 from max.tensor import Tensor
 from max.tensor import realization_context as rc
 from max.tensor.tensor import TensorType
+
+
+def _placements(
+    args: Sequence[Tensor], arg_devices: Sequence[Device] | None
+) -> list[Device]:
+    """Returns the device each argument belongs on."""
+    if arg_devices is None:
+        return [Accelerator(0)] * len(args)
+    assert len(arg_devices) == len(args), (
+        f"got {len(arg_devices)} devices for {len(args)} arguments"
+    )
+    return list(arg_devices)
 
 
 def run_compiled(module: Module[..., Tensor], *args: Tensor) -> Tensor:
@@ -41,20 +55,27 @@ def run_compiled(module: Module[..., Tensor], *args: Tensor) -> Tensor:
     return compiled(*(arg.to(dev) for arg in args))
 
 
-def run_eager(module: Module[..., Tensor], *args: Tensor) -> Tensor:
+def run_eager(
+    module: Module[..., Tensor],
+    *args: Tensor,
+    arg_devices: Sequence[Device] | None = None,
+) -> Tensor:
     """Runs a module through the interpreter on accelerator 0.
 
     Args:
         module: The module returning a single tensor.
         *args: Input tensors, transferred inside the realization context.
+        arg_devices: Device for each argument. Defaults to accelerator 0.
 
     Returns:
         The interpreter's output tensor.
     """
-    dev = Accelerator(0)
+    devices = _placements(args, arg_devices)
     ctx = rc.LazyRealizationContext()
     with ctx, rc.realization_context(ctx):
-        out = module(*(arg.to(dev) for arg in args))
+        out = module(
+            *(arg.to(dev) for arg, dev in zip(args, devices, strict=True))
+        )
         outputs, graph = ctx.finalize_graph()
 
     assert _interpreter.can_execute(graph), (
