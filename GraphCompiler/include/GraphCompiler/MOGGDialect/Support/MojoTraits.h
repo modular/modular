@@ -76,7 +76,7 @@ from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.memory import MutOpaquePointer
 
 
-trait InputLoadFusion(TrivialRegisterPassable):
+trait InputLoadFusion(Deinitable, ImplicitlyCopyable, RegisterPassable):
     def __call__[
         dtype: DType,
         rank: Int,
@@ -104,12 +104,13 @@ struct _MoggInputLoadFusionTensor[
     Copyable,
     DevicePassable where _device_passable,
     Fused,
+    ImplicitlyCopyable,
     Input,
     LoadAccess,
     Loadable,
     Movable,
+    RegisterPassable,
     Tensor,
-    TrivialRegisterPassable,
     UnsafeFusedView,
 ):
     comptime dtype = Self._dtype
@@ -132,7 +133,7 @@ struct _MoggInputLoadFusionTensor[
         True,
     ]
 
-    comptime FusedViewType: TrivialRegisterPassable = Self.device_type
+    comptime FusedViewType: Deinitable & ImplicitlyCopyable & RegisterPassable = Self.device_type
 
     @inline(.always)
     def __init__(out self, in_fusion: Self._InFusion, layout: Self.LayoutType):
@@ -206,7 +207,7 @@ from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.memory import MutOpaquePointer
 
 
-trait OutputStoreFusion(TrivialRegisterPassable):
+trait OutputStoreFusion(Deinitable, ImplicitlyCopyable, RegisterPassable):
     def __call__[
         dtype: DType,
         rank: Int,
@@ -237,12 +238,13 @@ struct _MoggOutputStoreFusionTensor[
     Copyable,
     DevicePassable where _device_passable,
     Fused,
+    ImplicitlyCopyable,
     Movable,
     Output,
-    StoreAccess,
+    RegisterPassable,
     Storable,
+    StoreAccess,
     Tensor,
-    TrivialRegisterPassable,
     UnsafeFusedView,
     _LegacyComputeOutput where _compute_output_slot,
 ):
@@ -267,7 +269,7 @@ struct _MoggOutputStoreFusionTensor[
         Self._compute_output_slot,
     ]
 
-    comptime FusedViewType: TrivialRegisterPassable = Self.device_type
+    comptime FusedViewType: Deinitable & ImplicitlyCopyable & RegisterPassable = Self.device_type
 
     @inline(.always)
     def __init__(out self, out_fusion: Self._OutFusion, layout: Self.LayoutType):
@@ -340,7 +342,7 @@ from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.memory import MutOpaquePointer
 
 
-trait LegacyComputeFusion(TrivialRegisterPassable):
+trait LegacyComputeFusion(Deinitable, ImplicitlyCopyable, RegisterPassable):
     def __call__[
         dtype: DType,
         rank: Int,
@@ -370,10 +372,11 @@ struct _MoggLegacyComputeTensor[
     Copyable,
     DevicePassable where _device_passable,
     Fused,
+    ImplicitlyCopyable,
     Movable,
     Output,
+    RegisterPassable,
     TileTensorable,
-    TrivialRegisterPassable,
     UnsafeFusedView,
     _LegacyComputable,
     _LegacyComputeOutput,
@@ -406,7 +409,7 @@ struct _MoggLegacyComputeTensor[
         True,
     ]
 
-    comptime FusedViewType: TrivialRegisterPassable = Self.device_type
+    comptime FusedViewType: Deinitable & ImplicitlyCopyable & RegisterPassable = Self.device_type
 
     @inline(.always)
     def __init__(

@@ -165,7 +165,7 @@ struct SplitKTileScheduler[
     cluster_shape: Tuple[Int, Int],
     raster_order: RasterOrder,
     reduction_mode: ReductionMode = ReductionMode.Deterministic,
-](TrivialRegisterPassable):
+](ImplicitlyCopyable, RegisterPassable):
     """Tile scheduler for split-K GPU matmul reductions on SM90.
 
     Partitions the K dimension into `splits` independent chunks, each processed

@@ -81,9 +81,9 @@ def foreach[
     stores through `Storable.store`, which runs the fused consumer epilogue.
 
     Constraints:
-        `Z` conforms to `TileTensorable`, or to `Storable` and
-        `TrivialRegisterPassable`. A fused output runs only on the CPU, because
-        its host proxy cannot store on a device.
+        `Z` conforms to `TileTensorable`, or to `Storable`, `Deinitable`,
+        `ImplicitlyCopyable` and `RegisterPassable`. A fused output runs only
+        on the CPU, because its host proxy cannot store on a device.
 
     Parameters:
         Z: The type of the output tensor argument.
@@ -116,7 +116,9 @@ def foreach[
             "foreach: a fused output that is not TileTensorable runs only on"
             " the CPU"
         )
-        comptime assert conforms_to(Z, Storable & TrivialRegisterPassable)
+        comptime assert conforms_to(
+            Z, Storable & Deinitable & ImplicitlyCopyable & RegisterPassable
+        )
 
         def fused_wrapper[
             width: Int, alignment: Int = 1

@@ -176,7 +176,11 @@ def _rms_norm_tile_sm100_kernel[
     weight_offset: Scalar[dtype],
 ):
     comptime assert conforms_to(
-        OutHost.device_type, _LegacyTileStorable & TrivialRegisterPassable
+        OutHost.device_type,
+        _LegacyTileStorable
+        & Deinitable
+        & ImplicitlyCopyable
+        & RegisterPassable,
     ), "the output's device value must be _LegacyTileStorable"
     var adapter = _NaiveRMSNormTileAdapter[tile_shape=tile_shape](
         input,

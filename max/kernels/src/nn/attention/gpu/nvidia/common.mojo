@@ -141,7 +141,7 @@ struct Pack[
     KVRowOffsetsType: OptionalPointer,
     MaxSeqLenType: OptionallyStaticInt,
     PartitionType: MHAPartitionScheme,
-](Copyable, DevicePassable, TrivialRegisterPassable):
+](Copyable, DevicePassable, ImplicitlyCopyable, RegisterPassable):
     """Bundles MHA kernel parameters into a single device-passable struct.
 
     Parameters:

@@ -28,7 +28,6 @@ from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceBuffer, DeviceContext
 from max.gpu.host.info import is_cpu, is_gpu
-from std.collections import OptionalReg
 from kv_cache.types import (
     KVCacheStaticParams,
     KVCacheT,
@@ -377,7 +376,7 @@ def generic_flash_attention_kv_cache_padded[
     scale: Float32,
     output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     context: DeviceContext,
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
 ) raises:
     @inline(.always)
     def description_fn() {imm} -> String:
@@ -437,7 +436,7 @@ def _flash_attention_dispatch[
     scale: Float32,
     output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     context: DeviceContext,
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
 ) raises:
     var k = kv_cache.get_key_cache(Int(layer_idx))
     var v = kv_cache.get_value_cache(Int(layer_idx))

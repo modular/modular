@@ -42,7 +42,7 @@ from std.testing import assert_almost_equal, assert_true
 
 @fieldwise_init
 struct TileView[dtype_: DType, LT: TensorLayout, origin: ImmOrigin](
-    Loadable, Tensor, TrivialRegisterPassable
+    ImplicitlyCopyable, Loadable, RegisterPassable, Tensor
 ):
     """Reads a device tile through `load`, as a mask reads a graph operand."""
 

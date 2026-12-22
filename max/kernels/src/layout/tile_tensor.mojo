@@ -747,7 +747,7 @@ struct TileTensor[
     DevicePassable,
     ImplicitlyCopyable,
     MutabilityKnown,
-    TrivialRegisterPassable,
+    RegisterPassable,
     Writable,
     _TileTensorLike,
 ):
@@ -1604,7 +1604,7 @@ struct TileTensor[
         else:
             var coord = Coord[*CoordLikes]()
             comptime for i in range(CoordLikes.length):
-                Pointer(to=coord[i]).write(coords[i])
+                coord[i] = coords[i]
             return self.load(coord)
 
     @inline(.nodebug)
@@ -1915,10 +1915,8 @@ struct TileTensor[
                                 end <= Int(self.layout.shape[axis]()),
                                 "subscript: compile-time slice out of range",
                             )
-                        Pointer(to=new_shape[out_axis]).write(
-                            rebind[ShapeTypes[out_axis]](
-                                ComptimeInt[end - start]()
-                            )
+                        new_shape[out_axis] = rebind[ShapeTypes[out_axis]](
+                            ComptimeInt[end - start]()
                         )
                     else:
                         # An open end on a runtime extent: only the start is
@@ -1933,10 +1931,8 @@ struct TileTensor[
                                     " of range"
                                 ),
                             )
-                        Pointer(to=new_shape[out_axis]).write(
-                            rebind[ShapeTypes[out_axis]](
-                                Scalar[Self.linear_idx_type](extent)
-                            )
+                        new_shape[out_axis] = rebind[ShapeTypes[out_axis]](
+                            Scalar[Self.linear_idx_type](extent)
                         )
                     comptime if not _IsStaticOffsetAxis[
                         arg_types, Self.LayoutType, axis
@@ -1951,13 +1947,11 @@ struct TileTensor[
                         .indices(Int(self.layout.shape[axis]()))
                     )
                     offset += Scalar[Self.linear_idx_type](bounds[0]) * stride
-                    Pointer(to=new_shape[out_axis]).write(
-                        rebind[ShapeTypes[out_axis]](
-                            Scalar[Self.linear_idx_type](bounds[1] - bounds[0])
-                        )
+                    new_shape[out_axis] = rebind[ShapeTypes[out_axis]](
+                        Scalar[Self.linear_idx_type](bounds[1] - bounds[0])
                     )
-                Pointer(to=new_stride[out_axis]).write(
-                    rebind[StrideTypes[out_axis]](self.layout.stride[axis]())
+                new_stride[out_axis] = rebind[StrideTypes[out_axis]](
+                    self.layout.stride[axis]()
                 )
             elif not _IsStaticOffsetAxis[arg_types, Self.LayoutType, axis]:
                 offset += (
@@ -2015,10 +2009,8 @@ struct TileTensor[
         var linear_tuple = DynamicCoord[Self.linear_idx_type, arg_count]()
 
         comptime for i in range(arg_count):
-            Pointer(to=linear_tuple[i]).write(
-                rebind[type_of(linear_tuple).Ts[i]](
-                    Scalar[Self.linear_idx_type](index(items[i]))
-                )
+            linear_tuple[i] = rebind[type_of(linear_tuple).Ts[i]](
+                Scalar[Self.linear_idx_type](index(items[i]))
             )
 
         # Inline store logic to avoid constraint propagation issues
@@ -3116,10 +3108,8 @@ struct TileTensor[
         var coordinates = DynamicCoord[Self.linear_idx_type, Self.rank]()
 
         comptime for i in range(Self.rank):
-            Pointer(to=coordinates[i]).write(
-                rebind[coordinates.Ts[i]](
-                    Scalar[Self.linear_idx_type](tile_coords[i])
-                )
+            coordinates[i] = rebind[coordinates.Ts[i]](
+                Scalar[Self.linear_idx_type](tile_coords[i])
             )
 
         return _tile(self, coord[*tile_sizes], coordinates)
@@ -3550,15 +3540,11 @@ struct TileTensor[
         comptime for i in range(Self.rank):
             comptime NewShapeType = NewShapeTypes[i]
             comptime if i == axis:
-                Pointer(to=new_shape[i]).write(
-                    rebind[NewShapeType](
-                        Scalar[Self.linear_idx_type](partition_dim)
-                    )
+                new_shape[i] = rebind[NewShapeType](
+                    Scalar[Self.linear_idx_type](partition_dim)
                 )
             else:
-                Pointer(to=new_shape[i]).write(
-                    rebind[NewShapeType](self.layout.shape[i]())
-                )
+                new_shape[i] = rebind[NewShapeType](self.layout.shape[i]())
 
         return Self.DynamicSplitType[axis](
             Self.Engine.offset(
@@ -3583,7 +3569,7 @@ struct TileTensor[
 
         comptime for i in range(Self.rank):
             comptime NewShapeType = NewShapeTypes[i]
-            Pointer(to=new_shape[i]).write(NewShapeType())
+            new_shape[i] = NewShapeType()
 
         return Layout(new_shape, self.layout.stride_coord())
 
@@ -4880,18 +4866,14 @@ def _distribute[
     # Populate runtime values for dimensions that aren't statically known.
     comptime for i in range(NewShapeTypes.length):
         comptime if not NewShapeTypes[i].is_static_value:
-            Pointer(to=shape[i]).write(
-                _coerce_dynamic[NewShapeTypes[i]](
-                    Int(data_layout_tensor.layout.shape_coord()[i])
-                    // thread_layout.shape_types[i].static_value
-                )
+            shape[i] = _coerce_dynamic[NewShapeTypes[i]](
+                Int(data_layout_tensor.layout.shape_coord()[i])
+                // thread_layout.shape_types[i].static_value
             )
         comptime if not NewStrideTypes[i].is_static_value:
-            Pointer(to=stride[i]).write(
-                _coerce_dynamic[NewStrideTypes[i]](
-                    Int(data_layout_tensor.layout.stride_coord()[i])
-                    * thread_layout.shape_types[i].static_value
-                )
+            stride[i] = _coerce_dynamic[NewStrideTypes[i]](
+                Int(data_layout_tensor.layout.stride_coord()[i])
+                * thread_layout.shape_types[i].static_value
             )
 
     var layout = Layout(shape, stride)
@@ -4950,8 +4932,8 @@ def _distribute_with_offset[
         comptime stride_i = thread_layout.stride_types[i].static_value
         comptime shape_i = thread_layout.shape_types[i].static_value
         var thread_coord_i = (thread_id // stride_i) % shape_i
-        Pointer(to=thread_coords[i]).write(
-            rebind[type_of(thread_coords[i])](Scalar[DType.int](thread_coord_i))
+        thread_coords[i] = rebind[type_of(thread_coords[i])](
+            Scalar[DType.int](thread_coord_i)
         )
         offset += thread_coord_i * Int(data_layout_tensor.layout.stride[i]())
 
@@ -4977,18 +4959,14 @@ def _distribute_with_offset[
     # Populate runtime values for dimensions that aren't statically known.
     comptime for i in range(NewShapeTypes.length):
         comptime if not NewShapeTypes[i].is_static_value:
-            Pointer(to=shape[i]).write(
-                _coerce_dynamic[NewShapeTypes[i]](
-                    Int(data_layout_tensor.layout.shape_coord()[i])
-                    // thread_layout.shape_types[i].static_value
-                )
+            shape[i] = _coerce_dynamic[NewShapeTypes[i]](
+                Int(data_layout_tensor.layout.shape_coord()[i])
+                // thread_layout.shape_types[i].static_value
             )
         comptime if not NewStrideTypes[i].is_static_value:
-            Pointer(to=stride[i]).write(
-                _coerce_dynamic[NewStrideTypes[i]](
-                    Int(data_layout_tensor.layout.stride_coord()[i])
-                    * thread_layout.shape_types[i].static_value
-                )
+            stride[i] = _coerce_dynamic[NewStrideTypes[i]](
+                Int(data_layout_tensor.layout.stride_coord()[i])
+                * thread_layout.shape_types[i].static_value
             )
 
     var layout = Layout(shape, stride)
@@ -5022,9 +5000,7 @@ def _copy_runtime_leaves[
         var result = Coord[*Result.ParamListType]()
         comptime for j in range(Result.ParamListType.length):
             comptime if not Result.ParamListType[j].is_static_value:
-                Pointer(to=result[j]).write(
-                    rebind[Result.ParamListType[j]](src[j])
-                )
+                result[j] = rebind[Result.ParamListType[j]](src[j])
         return rebind[Result](result)
     else:
         comptime if Result.is_static_value:
@@ -5164,21 +5140,15 @@ def _tile[
                     t"tile: size {size} doesn't split nested mode {i} on"
                     t" leaf boundaries"
                 )
-                Pointer(to=stride[i]).write(
-                    _copy_runtime_leaves[ResultStride[i]](
-                        data_layout_tensor.layout.stride_coord()[i]
-                        .tuple()
-                        .flatten()
-                    )
+                stride[i] = _copy_runtime_leaves[ResultStride[i]](
+                    data_layout_tensor.layout.stride_coord()[i]
+                    .tuple()
+                    .flatten()
                 )
             else:
-                Pointer(to=shape[i]).write(
-                    rebind[ResultShape[i]](tile_shape[i])
-                )
-                Pointer(to=stride[i]).write(
-                    rebind[ResultStride[i]](
-                        data_layout_tensor.layout.stride_coord()[i]
-                    )
+                shape[i] = rebind[ResultShape[i]](tile_shape[i])
+                stride[i] = rebind[ResultStride[i]](
+                    data_layout_tensor.layout.stride_coord()[i]
                 )
         return ResultType(
             storage, rebind[ResultType.LayoutType](Layout(shape, stride))
@@ -5221,10 +5191,8 @@ def _tile_with_offset[
     var corner_coords = DynamicCoord[.int, coord_types.length]()
 
     comptime for i in range(coord_types.length):
-        Pointer(to=corner_coords[i]).write(
-            rebind[type_of(corner_coords[i])](
-                Scalar[DType.int](Int(tile_coords[i]) * Int(tile_shape[i]))
-            )
+        corner_coords[i] = rebind[type_of(corner_coords[i])](
+            Scalar[DType.int](Int(tile_coords[i]) * Int(tile_shape[i]))
         )
         offset += (
             Int(tile_coords[i])
@@ -5340,10 +5308,8 @@ def _tile_with_offset[
     var corner_coords = DynamicCoord[.int, coord_types.length]()
 
     comptime for i in range(coord_types.length):
-        Pointer(to=corner_coords[i]).write(
-            rebind[type_of(corner_coords[i])](
-                Scalar[DType.int](Int(tile_coords[i]) * Int(tile_shape[i]))
-            )
+        corner_coords[i] = rebind[type_of(corner_coords[i])](
+            Scalar[DType.int](Int(tile_coords[i]) * Int(tile_shape[i]))
         )
         offset += (
             Int(tile_coords[i])
@@ -5435,30 +5401,22 @@ def _vectorize[
     # Populate runtime values for dimensions that aren't statically known.
     comptime for i in range(NewShapeTypes.length):
         comptime if not NewShapeTypes[i].is_static_value:
-            Pointer(to=new_shape[i]).write(
-                rebind[NewShapeTypes[i]](
-                    Scalar[NewShapeTypes[i].DTYPE](
-                        ceildiv(
-                            Scalar[NewShapeTypes[i].DTYPE](
-                                data_layout_tensor.layout.shape_coord()[
-                                    i
-                                ].value()
-                            ),
-                            Scalar[NewShapeTypes[i].DTYPE](
-                                vector_shape[i].value()
-                            ),
-                        )
+            new_shape[i] = rebind[NewShapeTypes[i]](
+                Scalar[NewShapeTypes[i].DTYPE](
+                    ceildiv(
+                        Scalar[NewShapeTypes[i].DTYPE](
+                            data_layout_tensor.layout.shape_coord()[i].value()
+                        ),
+                        Scalar[NewShapeTypes[i].DTYPE](vector_shape[i].value()),
                     )
                 )
             )
         comptime if not NewStrideTypes[i].is_static_value:
-            Pointer(to=new_stride[i]).write(
-                rebind[NewStrideTypes[i]](
-                    Scalar[NewStrideTypes[i].DTYPE](
-                        data_layout_tensor.layout.stride_coord()[i].value()
-                    )
-                    * Scalar[NewStrideTypes[i].DTYPE](vector_shape[i].value())
+            new_stride[i] = rebind[NewStrideTypes[i]](
+                Scalar[NewStrideTypes[i].DTYPE](
+                    data_layout_tensor.layout.stride_coord()[i].value()
                 )
+                * Scalar[NewStrideTypes[i].DTYPE](vector_shape[i].value())
             )
 
     var new_layout = Layout(new_shape, new_stride)

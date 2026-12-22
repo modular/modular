@@ -84,9 +84,7 @@ def _leaves_to_dynamic[
     var flat = Coord[*FlatTypes]()
 
     comptime for i in range(FlatTypes.length):
-        Pointer(to=flat[i]).write(
-            rebind[FlatTypes[i]](Scalar[dtype](leaves[i].value()))
-        )
+        flat[i] = rebind[FlatTypes[i]](Scalar[dtype](leaves[i].value()))
 
     return _unflatten[_NestedDynamicCoord[dtype, *c.Ts]](flat)
 
@@ -121,7 +119,9 @@ def _mod_by_shape[ShapeType: CoordLike](val: Int, shape_val: Int) -> Int:
         return r
 
 
-trait TensorLayout(DevicePassable, TrivialRegisterPassable):
+trait TensorLayout(
+    Deinitable, DevicePassable, ImplicitlyCopyable, RegisterPassable
+):
     """Trait defining the interface for mixed compile-time/runtime layouts.
 
     Implementors map logical multi-dimensional coordinates to linear memory
@@ -359,8 +359,8 @@ struct Layout[
     Defaultable,
     DevicePassable,
     ImplicitlyCopyable,
+    RegisterPassable,
     TensorLayout,
-    TrivialRegisterPassable,
     Writable,
 ):
     """A layout that supports mixed compile-time and runtime dimensions.
@@ -616,9 +616,7 @@ struct Layout[
             var coord_val = _mod_by_shape[Self._flat_shape_types[i]](
                 divided, Int(flat_shape[i])
             )
-            Pointer(to=flat[i]).write(
-                rebind[FlatTypes[i]](Scalar[out_dtype](coord_val))
-            )
+            flat[i] = rebind[FlatTypes[i]](Scalar[out_dtype](coord_val))
 
         return _unflatten[_NestedDynamicCoord[out_dtype, *Self.shape_types]](
             flat
@@ -991,21 +989,19 @@ def row_major(var shape: Coord) -> RowMajorLayout[*shape.Ts]:
         comptime if i == 0:
             # Rightmost dimension always has stride 1.
             comptime StrideType = RowMajorTypes[idx]
-            stride_ptr.write(rebind[StrideType](Idx[1]))
+            stride_ptr[] = rebind[StrideType](Idx[1])
         else:
             # stride[i] = shape[i+1] * stride[i+1]
             comptime StrideType = RowMajorTypes[idx]
 
             comptime if StrideType.is_static_value:
                 comptime stride_val = StrideType.static_value
-                stride_ptr.write(rebind[StrideType](Idx[stride_val]))
+                stride_ptr[] = rebind[StrideType](Idx[stride_val])
             else:
                 var stride_val = Int(shape[idx + 1]) * Int(strides[idx + 1])
-                stride_ptr.write(
-                    rebind[StrideType](
-                        Scalar[StrideType.DTYPE](
-                            Scalar[StrideType.DTYPE](stride_val)
-                        )
+                stride_ptr[] = rebind[StrideType](
+                    Scalar[StrideType.DTYPE](
+                        Scalar[StrideType.DTYPE](stride_val)
                     )
                 )
 
@@ -1045,21 +1041,19 @@ def row_major[
         comptime if i == 0:
             # Rightmost dimension always has stride 1.
             comptime StrideType = RowMajorTypes[idx]
-            stride_ptr.write(rebind[StrideType](Idx[1]))
+            stride_ptr[] = rebind[StrideType](Idx[1])
         else:
             # stride[i] = shape[i+1] * stride[i+1]
             comptime StrideType = RowMajorTypes[idx]
 
             comptime if StrideType.is_static_value:
                 comptime stride_val = StrideType.static_value
-                stride_ptr.write(rebind[StrideType](Idx[stride_val]))
+                stride_ptr[] = rebind[StrideType](Idx[stride_val])
             else:
                 var stride_val = Int(elements[idx + 1]) * Int(strides[idx + 1])
-                stride_ptr.write(
-                    rebind[StrideType](
-                        Scalar[StrideType.DTYPE](
-                            Scalar[StrideType.DTYPE](stride_val)
-                        )
+                stride_ptr[] = rebind[StrideType](
+                    Scalar[StrideType.DTYPE](
+                        Scalar[StrideType.DTYPE](stride_val)
                     )
                 )
 
@@ -1238,21 +1232,19 @@ def col_major(var shape: Coord) -> ColMajorLayout[shape.Ts]:
         comptime if i == 0:
             # Leftmost dimension always has stride 1.
             comptime StrideType = ColMajorTypes[i]
-            stride_ptr.write(rebind[StrideType](Idx[1]))
+            stride_ptr[] = rebind[StrideType](Idx[1])
         else:
             # stride[i] = shape[i-1] * stride[i-1]
             comptime StrideType = ColMajorTypes[i]
 
             comptime if StrideType.is_static_value:
                 comptime stride_val = StrideType.static_value
-                stride_ptr.write(rebind[StrideType](Idx[stride_val]))
+                stride_ptr[] = rebind[StrideType](Idx[stride_val])
             else:
                 var stride_val = Int(shape[i - 1]) * Int(strides[i - 1])
-                stride_ptr.write(
-                    rebind[StrideType](
-                        Scalar[StrideType.DTYPE](
-                            Scalar[StrideType.DTYPE](stride_val)
-                        )
+                stride_ptr[] = rebind[StrideType](
+                    Scalar[StrideType.DTYPE](
+                        Scalar[StrideType.DTYPE](stride_val)
                     )
                 )
 
@@ -1406,38 +1398,26 @@ def zipped_divide[
                 t" leaf boundaries"
             )
         else:
-            Pointer(to=inner_shape[i]).write(
-                rebind[InnerShape.ParamListType[i]](tile[i])
-            )
-            Pointer(to=inner_stride[i]).write(
-                rebind[InnerStride.ParamListType[i]](stride[i])
-            )
+            inner_shape[i] = rebind[InnerShape.ParamListType[i]](tile[i])
+            inner_stride[i] = rebind[InnerStride.ParamListType[i]](stride[i])
 
             comptime if not OuterShape.ParamListType[i].is_static_value:
-                Pointer(to=outer_shape[i]).write(
-                    rebind[OuterShape.ParamListType[i]](
-                        Scalar[OuterShape.ParamListType[i].DTYPE](
-                            Int(shape[i]) // Int(tile[i])
-                        )
+                outer_shape[i] = rebind[OuterShape.ParamListType[i]](
+                    Scalar[OuterShape.ParamListType[i].DTYPE](
+                        Int(shape[i]) // Int(tile[i])
                     )
                 )
 
             comptime if not OuterStride.ParamListType[i].is_static_value:
-                Pointer(to=outer_stride[i]).write(
-                    rebind[OuterStride.ParamListType[i]](
-                        Scalar[OuterStride.ParamListType[i].DTYPE](
-                            Int(stride[i]) * Int(tile[i])
-                        )
+                outer_stride[i] = rebind[OuterStride.ParamListType[i]](
+                    Scalar[OuterStride.ParamListType[i].DTYPE](
+                        Int(stride[i]) * Int(tile[i])
                     )
                 )
 
     comptime for i in range(tile.rank, LayoutType.rank):
-        Pointer(to=outer_shape[i]).write(
-            rebind[OuterShape.ParamListType[i]](shape[i])
-        )
-        Pointer(to=outer_stride[i]).write(
-            rebind[OuterStride.ParamListType[i]](stride[i])
-        )
+        outer_shape[i] = rebind[OuterShape.ParamListType[i]](shape[i])
+        outer_stride[i] = rebind[OuterStride.ParamListType[i]](stride[i])
 
     return Result(
         Coord(inner_shape, outer_shape), Coord(inner_stride, outer_stride)
@@ -2174,12 +2154,9 @@ def blocked_product[
 
     comptime for j in range(FlatOuterStrideTypes.length):
         comptime if not FlatOuterStrideTypes[j].is_static_value:
-            Pointer(to=flat_outer_stride[j]).write(
-                rebind[FlatOuterStrideTypes[j]](
-                    Scalar[FlatOuterStrideTypes[j].DTYPE](
-                        Int(tiler_stride[j])
-                        * Int(block.shape_coord().product())
-                    )
+            flat_outer_stride[j] = rebind[FlatOuterStrideTypes[j]](
+                Scalar[FlatOuterStrideTypes[j].DTYPE](
+                    Int(tiler_stride[j]) * Int(block.shape_coord().product())
                 )
             )
 
@@ -2191,15 +2168,11 @@ def blocked_product[
     var result_stride = Coord[*ResultType._stride_types]()
 
     comptime for i in range(inner_shape.rank):
-        Pointer(to=result_shape[i]).write(
-            rebind[ResultType._shape_types[i]](
-                Coord(inner_shape[i], outer_shape[i])
-            )
+        result_shape[i] = rebind[ResultType._shape_types[i]](
+            Coord(inner_shape[i], outer_shape[i])
         )
-        Pointer(to=result_stride[i]).write(
-            rebind[ResultType._stride_types[i]](
-                Coord(inner_stride[i], outer_stride[i])
-            )
+        result_stride[i] = rebind[ResultType._stride_types[i]](
+            Coord(inner_stride[i], outer_stride[i])
         )
 
     return Layout(result_shape, result_stride)
@@ -2450,22 +2423,18 @@ def upcast[
     comptime for i in range(FlatShapeTypes.length):
         # new_stride[i] = shape_div(stride[i], factor).
         comptime if not NewStrideTypes[i].is_static_value:
-            Pointer(to=new_stride[i]).write(
-                rebind[NewStrideTypes[i]](
-                    Scalar[NewStrideTypes[i].DTYPE](
-                        _runtime_shape_div(Int(stride[i]), factor)
-                    )
+            new_stride[i] = rebind[NewStrideTypes[i]](
+                Scalar[NewStrideTypes[i].DTYPE](
+                    _runtime_shape_div(Int(stride[i]), factor)
                 )
             )
         # new_shape[i] = shape_div(shape[i], shape_div(factor, stride[i])).
         comptime if not NewShapeTypes[i].is_static_value:
-            Pointer(to=new_shape[i]).write(
-                rebind[NewShapeTypes[i]](
-                    Scalar[NewShapeTypes[i].DTYPE](
-                        _runtime_shape_div(
-                            Int(shape[i]),
-                            _runtime_shape_div(factor, Int(stride[i])),
-                        )
+            new_shape[i] = rebind[NewShapeTypes[i]](
+                Scalar[NewShapeTypes[i].DTYPE](
+                    _runtime_shape_div(
+                        Int(shape[i]),
+                        _runtime_shape_div(factor, Int(stride[i])),
                     )
                 )
             )

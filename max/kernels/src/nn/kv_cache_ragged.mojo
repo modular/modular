@@ -296,7 +296,7 @@ def generic_fused_qkv_matmul_kv_cache_paged_ragged_scale[
     layer_idx: UInt32,
     output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
     ctx: DeviceContext,
-    bias: OptionalReg[
+    bias: Optional[
         TileTensor[
             output_dtype,
             RowMajorLayout[Int64],
@@ -547,7 +547,7 @@ def _fused_qkv_matmul_kv_cache_ragged[
     """
     var layer_idx_cast = Int(layer_idx)
     var k_cache = kv_collection.get_key_cache(layer_idx_cast)
-    var v_cache: OptionalReg[type_of(k_cache)] = None
+    var v_cache: Optional[type_of(k_cache)] = None
     comptime kv_params = collection_t.kv_params
 
     comptime if not kv_params.is_mla:
@@ -651,7 +651,7 @@ def _fused_qkv_matmul_kv_cache_ragged_scale[
     layer_idx: UInt32,
     output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
     context: DeviceContext,
-    bias: OptionalReg[
+    bias: Optional[
         TileTensor[
             output_dtype,
             RowMajorLayout[Int64],
@@ -683,7 +683,7 @@ def _fused_qkv_matmul_kv_cache_ragged_scale[
     """
     var layer_idx_cast = Int(layer_idx)
     var k_cache = kv_collection.get_key_cache(layer_idx_cast)
-    var v_cache: OptionalReg[type_of(k_cache)] = None
+    var v_cache: Optional[type_of(k_cache)] = None
     comptime kv_params = collection_t.kv_params
 
     comptime if not kv_params.is_mla:
@@ -761,7 +761,7 @@ def _fused_qkv_matmul_kv_cache_ragged_scale_float4[
     """
     var layer_idx_cast = Int(layer_idx)
     var k_cache = kv_collection.get_key_cache(layer_idx_cast)
-    var v_cache: OptionalReg[type_of(k_cache)] = None
+    var v_cache: Optional[type_of(k_cache)] = None
     comptime kv_params = collection_t.kv_params
 
     comptime if not kv_params.is_mla:
@@ -800,7 +800,7 @@ def _store_fused_qkv_element[
         mut=False, .uint32, address_space=.generic, ...
     ],
     k_cache: cache_t,
-    v_cache: OptionalReg[cache_t],
+    v_cache: Optional[cache_t],
     q_dim: Int,
     qk_offset: Int,
     idx: Coord,
@@ -844,7 +844,7 @@ def _store_fused_qkv_element[
             cache = k_cache
             h_idx, hd_idx = udivmod(col - q_dim, kv_params.head_size)
         else:
-            cache = v_cache.value()
+            cache = v_cache.unsafe_value()
             h_idx, hd_idx = udivmod(col - qk_offset, kv_params.head_size)
 
     var cache_length = cache.cache_length(batch_idx)
@@ -874,7 +874,7 @@ def _fused_qkv_matmul_kv_cache_ragged_impl[
     ],
     weight: TileTensor[mut=False, weight_dtype, address_space=.generic, ...],
     k_cache: cache_t,
-    v_cache: OptionalReg[cache_t],
+    v_cache: Optional[cache_t],
     output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     context: DeviceContext,
 ) raises:
@@ -1102,10 +1102,10 @@ def _fused_qkv_matmul_kv_cache_ragged_impl_scale[
         mut=False, scale_dtype, address_space=.generic, ...
     ],
     k_cache: cache_t,
-    v_cache: OptionalReg[cache_t],
+    v_cache: Optional[cache_t],
     output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
     context: DeviceContext,
-    bias: OptionalReg[
+    bias: Optional[
         TileTensor[
             output_dtype,
             RowMajorLayout[Int64],
@@ -1239,7 +1239,7 @@ def _fused_qkv_matmul_kv_cache_ragged_impl_scale[
                 cache = k_cache
                 h_idx, hd_idx = udivmod(col - q_dim, kv_params.head_size)
             else:
-                cache = v_cache.value()
+                cache = v_cache.unsafe_value()
                 h_idx, hd_idx = udivmod(col - qk_offset, kv_params.head_size)
 
         var cache_length = cache.cache_length(batch_idx)
@@ -1321,7 +1321,7 @@ def _fused_qkv_matmul_kv_cache_ragged_impl_scale[
                     cache = k_cache
                     h_idx, hd_idx = udivmod(col - q_dim, kv_params.head_size)
                 else:
-                    cache = v_cache.value()
+                    cache = v_cache.unsafe_value()
                     h_idx, hd_idx = udivmod(
                         col - qk_offset, kv_params.head_size
                     )
@@ -1382,7 +1382,7 @@ def _fused_qkv_matmul_kv_cache_ragged_impl_scale_float4[
     weight_scale: TileTensor[scale_dtype, sfb_layout, ImmAnyOrigin],
     tensor_sf: Float32,
     k_cache: cache_t,
-    v_cache: OptionalReg[cache_t],
+    v_cache: Optional[cache_t],
     output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
     context: DeviceContext,
 ) raises:
@@ -1477,7 +1477,7 @@ def _fused_qkv_matmul_kv_cache_ragged_impl_scale_float4[
                 cache = k_cache
                 h_idx, hd_idx = udivmod(col - q_dim, kv_params.head_size)
             else:
-                cache = v_cache.value()
+                cache = v_cache.unsafe_value()
                 h_idx, hd_idx = udivmod(col - qk_offset, kv_params.head_size)
 
         var cache_length = cache.cache_length(batch_idx)
@@ -3794,7 +3794,7 @@ def _launch_flash_attention_with_mask[
     output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
     context: DeviceContext,
     decode_dispatch_metadata: MHADecodeDispatchMetadata,
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
 ) raises:
     if q.dim[0]() == 0:
         return
@@ -3856,7 +3856,7 @@ def _flash_attention_dispatch[
     context: DeviceContext,
     decode_dispatch_metadata: MHADecodeDispatchMetadata,
     mask_operands: TensorTuple[*MaskIns],
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
 ) raises:
     var k = kv_cache.get_key_cache(Int(layer_idx))
     var v = kv_cache.get_value_cache(Int(layer_idx))
@@ -3982,7 +3982,7 @@ def generic_flash_attention_kv_cache_ragged_sink[
             context,
             decode_dispatch_metadata,
             TensorTuple(),
-            OptionalReg[ImmutTileTensor1D[dtype]](
+            Optional[ImmutTileTensor1D[dtype]](
                 immut_tile_tensor_1d(sink_weights)
             ),
         )
@@ -4034,7 +4034,7 @@ def generic_flare_mla_decode_kv_cache_ragged[
     indices_stride: Int = 0,
     topk_lengths: TopkLengthsPtrType = null_pointer[TopkLengthsPtrType](),
     attn_sink_ptr: AttnSinkPtrType = null_pointer[AttnSinkPtrType](),
-    extra_k: OptionalReg[collection_t.CacheType] = None,
+    extra_k: Optional[collection_t.CacheType] = None,
     extra_d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
     extra_indices_stride: Int = 0,
     extra_topk_lengths: TopkLengthsPtrType = unread_pointer[
@@ -4235,7 +4235,7 @@ def _flare_mla_decode_kv_cache_ragged[
     indices_stride: Int = 0,
     topk_lengths: TopkLengthsPtrType = null_pointer[TopkLengthsPtrType](),
     attn_sink_ptr: AttnSinkPtrType = null_pointer[AttnSinkPtrType](),
-    extra_k: OptionalReg[collection_t.CacheType] = None,
+    extra_k: Optional[collection_t.CacheType] = None,
     extra_d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
     extra_indices_stride: Int = 0,
     extra_topk_lengths: TopkLengthsPtrType = unread_pointer[
@@ -4849,7 +4849,7 @@ def _cross_attention_dispatch[
     scale: Float32,
     output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
     context: DeviceContext,
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
 ) raises:
     var k = kv_cache.get_key_cache(Int(layer_idx))
     var v = kv_cache.get_value_cache(Int(layer_idx))
@@ -4929,7 +4929,7 @@ def generic_cross_attention_kv_cache[
     scale: Float32,
     output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
     context: DeviceContext,
-    sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
+    sink_weights: Optional[ImmutTileTensor1D[dtype]] = None,
 ) raises:
     """Dispatches cross-attention flash attention over a ragged batch against a paged KV cache.
 

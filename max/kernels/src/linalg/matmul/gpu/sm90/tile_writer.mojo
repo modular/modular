@@ -104,7 +104,7 @@ struct ThreadInfo(TrivialRegisterPassable):
         return ThreadInfo(warp_id, lid, lane_row, lane_col)
 
 
-struct TileCoordinates(TrivialRegisterPassable):
+struct TileCoordinates(ImplicitlyCopyable, RegisterPassable):
     """Helper struct for managing tile coordinate offsets.
 
     This struct encapsulates corner and split coordinates used in epilogue
@@ -145,7 +145,7 @@ struct TileCoordinates(TrivialRegisterPassable):
         )
 
 
-trait SMemTileWriter(TrivialRegisterPassable):
+trait SMemTileWriter(Deinitable, ImplicitlyCopyable, RegisterPassable):
     """Base trait for tile writing mechanisms in matrix multiplication.
 
     This trait defines the interface for writing tiles from shared memory to global memory,
@@ -248,7 +248,7 @@ struct TileWriterThreadwise[
     simd_size: Int,
     half_tile: Bool = False,  # Handle masked x2 case,
     swapAB: Bool = False,
-](SMemTileWriter, TrivialRegisterPassable):
+](ImplicitlyCopyable, RegisterPassable, SMemTileWriter):
     """Writes shared-memory tiles to global memory using per-thread vectorized stores.
 
     Implements `SMemTileWriter` without hardware TMA: each thread reads a
@@ -399,7 +399,7 @@ struct TileWriterThreadwise[
             )
 
 
-trait RegTileWriter(TrivialRegisterPassable):
+trait RegTileWriter(Deinitable, ImplicitlyCopyable, RegisterPassable):
     """Base trait for tile writing mechanisms in matrix multiplication.
 
     This trait defines the interface for writing register tiles to memory
@@ -722,7 +722,7 @@ struct RegisterToGMemWriter[
     ]
     var dst: Self.DstType
     var num_m_mmas: Int
-    var tile_coords: OptionalReg[TileCoordinates]
+    var tile_coords: Optional[TileCoordinates]
     var max_row: OptionalReg[UInt32]
 
     @inline(.always)
@@ -731,7 +731,7 @@ struct RegisterToGMemWriter[
         dst: Self.DstType,
         warp_group_thread_idx: Int,
         num_m_mmas: Int,
-        tile_coords: OptionalReg[TileCoordinates] = None,
+        tile_coords: Optional[TileCoordinates] = None,
         max_row: OptionalReg[UInt32] = None,
     ):
         """Initialize the register-to-global-memory writer.
@@ -878,7 +878,9 @@ struct RegisterToGMemWriter[
         var warp_coords_base = Coord(
             Int(warp_tile_coords[0]), Int(warp_tile_coords[1])
         )
-        var warp_coords = self.tile_coords.value().adjust(warp_coords_base)
+        var warp_coords = self.tile_coords.unsafe_value().adjust(
+            warp_coords_base
+        )
 
         # Distribute fragments across threads
         var c_reg_frag = c_reg_tile.vectorize[1, 2]()

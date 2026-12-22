@@ -140,13 +140,13 @@ def mha_sm90_dispatch[
     max_prompt_len_arg: MaxPromptLenType,
     max_cache_valid_length_arg: Int,
     scale: Float32,
-    kv_input_row_offsets: OptionalReg[
+    kv_input_row_offsets: Optional[
         ImmutTileTensor1D[.uint32, Engine=KVRowOffsetsEngine]
     ],
     batch_size_arg: Int,
     partition: PartitionType,
     ctx: DeviceContext,
-    sink_weights: OptionalReg[ImmutTileTensor1D[q_type, Engine=SinkEngine]],
+    sink_weights: Optional[ImmutTileTensor1D[q_type, Engine=SinkEngine]],
 ) raises:
     """Dispatches the SM90 FlashAttention-3 MHA kernel for a single batch.
 
@@ -319,9 +319,7 @@ def mha_sm90_dispatch[
                 valid_length,
                 kv_input_row_offsets,
                 rebind[
-                    OptionalReg[
-                        ImmutTileTensor1D[KVType.dtype, Engine=SinkEngine]
-                    ]
+                    Optional[ImmutTileTensor1D[KVType.dtype, Engine=SinkEngine]]
                 ](sink_weights),
                 partition,
                 mask_functor,
@@ -363,9 +361,7 @@ def mha_sm90_dispatch[
                 valid_length,
                 kv_input_row_offsets,
                 rebind[
-                    OptionalReg[
-                        ImmutTileTensor1D[KVType.dtype, Engine=SinkEngine]
-                    ]
+                    Optional[ImmutTileTensor1D[KVType.dtype, Engine=SinkEngine]]
                 ](sink_weights),
                 partition,
                 mask_functor,
@@ -414,9 +410,7 @@ def mha_sm90_dispatch[
                 valid_length,
                 kv_input_row_offsets,
                 rebind[
-                    OptionalReg[
-                        ImmutTileTensor1D[KVType.dtype, Engine=SinkEngine]
-                    ]
+                    Optional[ImmutTileTensor1D[KVType.dtype, Engine=SinkEngine]]
                 ](sink_weights),
                 partition,
                 mask_functor,
@@ -469,9 +463,7 @@ def mha_sm90_dispatch[
                 valid_length,
                 kv_input_row_offsets,
                 rebind[
-                    OptionalReg[
-                        ImmutTileTensor1D[KVType.dtype, Engine=SinkEngine]
-                    ]
+                    Optional[ImmutTileTensor1D[KVType.dtype, Engine=SinkEngine]]
                 ](sink_weights),
                 partition,
                 mask_functor,
@@ -513,9 +505,7 @@ def mha_sm90_dispatch[
                 valid_length,
                 kv_input_row_offsets,
                 rebind[
-                    OptionalReg[
-                        ImmutTileTensor1D[KVType.dtype, Engine=SinkEngine]
-                    ]
+                    Optional[ImmutTileTensor1D[KVType.dtype, Engine=SinkEngine]]
                 ](sink_weights),
                 partition,
                 mask_functor,
@@ -564,9 +554,7 @@ def mha_sm90_dispatch[
                 valid_length,
                 kv_input_row_offsets,
                 rebind[
-                    OptionalReg[
-                        ImmutTileTensor1D[KVType.dtype, Engine=SinkEngine]
-                    ]
+                    Optional[ImmutTileTensor1D[KVType.dtype, Engine=SinkEngine]]
                 ](sink_weights),
                 partition,
                 mask_functor,
@@ -616,10 +604,10 @@ def _mha_sm90_sink_dispatch[
     max_seq_len: MaxSeqLenType,  # sequence length after padding.
     num_keys_arg: UInt32,
     valid_length: DeviceBuffer[.uint32],
-    kv_input_row_offsets: OptionalReg[
+    kv_input_row_offsets: Optional[
         ImmutTileTensor1D[.uint32, Engine=KVRowOffsetsEngine]
     ],
-    sink_weights: OptionalReg[
+    sink_weights: Optional[
         ImmutTileTensor1D[KVLUTType.dtype, Engine=SinkEngine]
     ],
     partition: PartitionType,
@@ -628,7 +616,7 @@ def _mha_sm90_sink_dispatch[
 ) raises:
     comptime if sink:
         comptime SinkType = NonNullPointer[KVLUTType.dtype]
-        var sink_ptr: SinkType = {sink_weights.value().unsafe_ptr()}
+        var sink_ptr: SinkType = {sink_weights.unsafe_value().unsafe_ptr()}
         _mha_sm90_kv_input_row_offset_dispatch[
             q_tile_shape,
             q_desc_shape,
@@ -747,7 +735,7 @@ def _mha_sm90_kv_input_row_offset_dispatch[
     max_seq_len: MaxSeqLenType,  # sequence length after padding.
     num_keys_arg: UInt32,
     valid_length: DeviceBuffer[.uint32],
-    kv_input_row_offsets: OptionalReg[
+    kv_input_row_offsets: Optional[
         ImmutTileTensor1D[.uint32, Engine=KVRowOffsetsEngine]
     ],
     sink_weights: SinkType,

@@ -17,7 +17,7 @@ from layout.coord import DynamicCoord
 from layout.tile_io import TileCopier
 
 
-trait ComputeOutputFusionTile(TrivialRegisterPassable):
+trait ComputeOutputFusionTile(Deinitable, ImplicitlyCopyable, RegisterPassable):
     """Trait for tile-based compute-output fusion structs that transform a
     TileTensor before storing."""
 
@@ -35,7 +35,7 @@ trait ComputeOutputFusionTile(TrivialRegisterPassable):
         ...
 
 
-trait OutputFusionTile(TrivialRegisterPassable):
+trait OutputFusionTile(Deinitable, ImplicitlyCopyable, RegisterPassable):
     """Trait for tile-based output fusion structs that provide custom store
     behavior for a `TileTensor`.
 
