@@ -549,7 +549,6 @@
               "items": [
                 "api/python/pipelines.architectures.d1",
                 "api/python/pipelines.architectures.deepseekV2",
-                "api/python/pipelines.architectures.deepseekV3_2",
                 "api/python/pipelines.architectures.deepseekV3_nextn",
                 "api/python/pipelines.architectures.deepseekV4",
                 "api/python/pipelines.architectures.deepseekV41",

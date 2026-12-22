@@ -265,8 +265,10 @@ nvidia = [
 
 # Blackwell prefill/decode benchmark baselines (run with `--//:use_bench=true`).
 # flash-attn-4 b31 needs apache-tvm-ffi>=0.1.12, which tilelang cannot import
-# under, so these live apart from `nvidia`, which keeps tilelang for the
-# deepseekV3_2 tests. flashinfer-cubin lags flashinfer-python upstream (no
+# under, so these live apart from `nvidia`, which still pins tilelang. That
+# pin's only in-tree consumer, the deepseekV3_2 tests, was deleted in this
+# PR, so it is now unused; removing it needs a lockfile regeneration and is
+# a follow-up. flashinfer-cubin lags flashinfer-python upstream (no
 # 0.7.x cubin wheel exists); it is an optional prebuilt-kernel cache, not a
 # version-checked dependency, so the two are pinned independently.
 nvidia-bench = [

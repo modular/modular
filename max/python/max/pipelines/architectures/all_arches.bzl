@@ -7,7 +7,6 @@ ALL_ARCHITECTURES = [
     "//max/python/max/pipelines/architectures/d1",
     "//max/python/max/pipelines/architectures/deepseekV2",
     "//max/python/max/pipelines/architectures/deepseekV2_modulev3",
-    "//max/python/max/pipelines/architectures/deepseekV3_2",
     "//max/python/max/pipelines/architectures/deepseekV3_2_modulev3",
     "//max/python/max/pipelines/architectures/deepseekV4",
     "//max/python/max/pipelines/architectures/deepseekV4_modulev3",

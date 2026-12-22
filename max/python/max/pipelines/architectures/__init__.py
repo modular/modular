@@ -94,9 +94,6 @@ def register_all_models() -> None:
             ".deepseekV2_modulev3",
             "deepseekV2_modulev3_arch",
         ),
-        _LazyArch(
-            "DeepseekV32ForCausalLM", ".deepseekV3_2", "deepseekV3_2_arch"
-        ),
         _LazyArch("DeepseekV4ForCausalLM", ".deepseekV4", "deepseekV4_arch"),
         _LazyArch(
             "DeepseekV4ForCausalLM_ModuleV3",

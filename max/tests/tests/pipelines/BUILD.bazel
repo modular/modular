@@ -121,7 +121,6 @@ modular_py_test(
         "//max/python/max/mlir",
         "//max/python/max/pipelines",
         "//max/python/max/pipelines/architectures",
-        "//max/python/max/pipelines/architectures/deepseekV3_2",
         "//max/python/max/pipelines/architectures/deepseekV3_common",
         "//max/python/max/pipelines/architectures/deepseekV3_modulev3",
         "//max/python/max/pipelines/architectures/deepseekV41",

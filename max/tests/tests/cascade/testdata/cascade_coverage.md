@@ -28,7 +28,6 @@ it. `--legacy` serves every model on the legacy server.
 | DSpineDraftModel_ModuleV3                      | text_generation       | python | standard server handling | DSpineDraftModel_ModuleV3 registers no decoder graph by role, which max export needs              |
 | DeepseekV2ForCausalLM                          | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | DeepseekV2ForCausalLM_ModuleV3                 | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
-| DeepseekV32ForCausalLM                         | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | DeepseekV32ForCausalLM_ModuleV3                | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | DeepseekV3ForCausalLMNextN                     | text_generation       | python | standard server handling | DeepseekV3ForCausalLMNextN registers no decoder graph by role, which max export needs             |
 | DeepseekV3ForCausalLM_ModuleV3                 | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |

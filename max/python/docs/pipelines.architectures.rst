@@ -20,7 +20,6 @@ family.
 
    pipelines.architectures.d1
    pipelines.architectures.deepseekV2
-   pipelines.architectures.deepseekV3_2
    pipelines.architectures.deepseekV3_nextn
    pipelines.architectures.deepseekV4
    pipelines.architectures.deepseekV41
@@ -74,7 +73,6 @@ Text generation
 
    ~max.pipelines.architectures.d1
    ~max.pipelines.architectures.deepseekV2
-   ~max.pipelines.architectures.deepseekV3_2
    ~max.pipelines.architectures.deepseekV3_nextn
    ~max.pipelines.architectures.deepseekV4
    ~max.pipelines.architectures.deepseekV41

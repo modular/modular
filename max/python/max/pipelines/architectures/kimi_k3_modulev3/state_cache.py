@@ -54,7 +54,7 @@ from max.nn.kv_cache import (
 )
 from max.tensor import Tensor
 
-from ..deepseekV3_2.layers.sparse_mla import sparse_selection_width
+from ..deepseekV3_2_modulev3.model_config import sparse_selection_width
 from ..qwen3_5.state_cache import (
     COMPILED_RING_LENS,
     RING_DTYPE,
