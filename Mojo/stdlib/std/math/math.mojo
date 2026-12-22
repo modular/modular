@@ -162,18 +162,24 @@ def trunc[T: Truncable, //](value: T) -> T:
 
 
 @inline(.always)
-def _sqrt_int(x: Int) -> Int:
-    if x < 0:
-        return 0
+def _sqrt_int[dtype: DType, //](x: Scalar[dtype]) -> Scalar[dtype]:
+    comptime assert dtype.is_integral(), "dtype must be integral"
+    comptime if dtype.is_signed():
+        if x < 0:
+            return 0
 
-    var r = 0
-    var r2 = 0
+    var r = Scalar[dtype](0)
+    var r2 = Scalar[dtype](0)
 
-    comptime for p in reversed(range(bit_width_of[Int]() // 2)):
-        var dr2 = (r << (p + 1)) + (1 << (p + p))
-        if r2 <= x - dr2:
-            r2 += dr2
-            r |= 1 << p
+    comptime for p in reversed(range(bit_width_of[dtype]() // 2)):
+        var dr2 = (r << Scalar[dtype](p + 1)) + (
+            Scalar[dtype](1) << Scalar[dtype](p + p)
+        )
+        # Unsigned x - dr2 would wrap when dr2 is larger than x.
+        if dr2 <= x:
+            if r2 <= x - dr2:
+                r2 += dr2
+                r |= Scalar[dtype](1) << Scalar[dtype](p)
 
     return r
 
@@ -237,7 +243,7 @@ def sqrt[
         var res = SIMD[dtype, width]()
 
         comptime for i in range(width):
-            res[i] = Scalar[dtype](_sqrt_int(Int(x[i])))
+            res[i] = _sqrt_int(x[i])
         return res
 
     if __is_run_in_comptime_interpreter:

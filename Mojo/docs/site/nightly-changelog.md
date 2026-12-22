@@ -190,6 +190,14 @@ This version is still a work in progress.
   [@MSedgeMC](https://github.com/MSedgeMC) in
   [#7980](https://github.com/modular/modular/pull/7980).
 
+- [#7755](https://github.com/modular/modular/issues/7755) - `sqrt()` of an
+  integer now computes in the integer's own type instead of converting it to
+  `Int`, so it is correct for values that don't fit in `Int`. For example,
+  `sqrt(UInt64(10**19))` now returns `3162277660` instead of `0`, and
+  `UInt128`, `Int256` and `UInt256` inputs give the right result. Contributed
+  by [@hachimitu-6221](https://github.com/hachimitu-6221) in
+  [#8095](https://github.com/modular/modular/pull/8095).
+
 - [#7787](https://github.com/modular/modular/issues/7787) - A field can now be
   moved out of a value before a nested loop when an assignment restores the
   field after the loop. Previously the compiler rejected this.
