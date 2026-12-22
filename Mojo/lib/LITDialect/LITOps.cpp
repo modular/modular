@@ -1500,14 +1500,14 @@ Type StructFieldOp::getReboundType(StructType structSelfType,
 }
 
 void StructFieldOp::build(OpBuilder &builder, OperationState &odsState,
-                          StringAttr name, Type type) {
+                          StringAttr name, Type type, TypedAttr initValue) {
   build(builder, odsState, name, type, /*docString=*/{}, /*isDocHidden=*/false,
-        /*allowLegacyAnyOrigin=*/false, /*annotations=*/{});
+        /*allowLegacyAnyOrigin=*/false, /*annotations=*/{}, initValue);
 }
 
 void StructFieldOp::build(OpBuilder &builder, OperationState &odsState,
-                          const Twine &name, Type type) {
-  build(builder, odsState, builder.getStringAttr(name), type);
+                          const Twine &name, Type type, TypedAttr initValue) {
+  build(builder, odsState, builder.getStringAttr(name), type, initValue);
 }
 
 //===----------------------------------------------------------------------===//

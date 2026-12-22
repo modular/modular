@@ -81,6 +81,16 @@ lit.struct.decl @Foo {
 // CHECK-SAME: #lit.struct<{foo = 5, bar: dtype = f32}>
 "struct.attr"() {a = #lit.struct<{foo = 5, bar: dtype = f32}> : !lit.struct<@Foo>} : () -> ()
 
+// CHECK-LABEL: lit.struct.decl @FieldDefaults<n>
+// CHECK-NEXT: lit.struct.field required : index{{$}}
+// CHECK-NEXT: lit.struct.field literal : index = 3 : index{{$}}
+// CHECK-NEXT: lit.struct.field parametric : index = #kgen.param.decl.ref<"n"> : index{{$}}
+lit.struct.decl @FieldDefaults<n> {
+  lit.struct.field required : index
+  lit.struct.field literal : index = 3 : index
+  lit.struct.field parametric : index = #kgen.param.decl.ref<"n"> : index
+}
+
 // CHECK-LABEL: "origin.attr"
 // CHECK: #lit.any.origin : !lit.origin<true>
 "origin.attr"() {a = #lit.any.origin : !lit.origin<true>} : () -> ()
