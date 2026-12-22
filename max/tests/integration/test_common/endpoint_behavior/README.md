@@ -322,8 +322,25 @@ async def test_tool_arguments_parse(client, report):
         return arguments_parse(response)
 
     tally = await attempts(ATTEMPTS, attempt)
+    assert tally.api_errors == 0, tally.summary
     report(tally.rate, tally.summary)
 ```
+
+HTTP 429 is the only nonfatal API error. It consumes one attempt and adds
+one to `tally.api_errors`. The loop continues with the next scheduled
+attempt without retrying the request or adding a replacement attempt.
+In a multi-turn attempt, a 429 on any turn ends that attempt.
+
+The test author decides how many observations are enough. The example
+above requires all ten. A test that allows a smaller sample could instead
+check `assert tally.observed >= 8, tally.summary` before reporting. With
+seven passes, one failed assertion and two rate limits, the rate is 7/8.
+The stricter check above gives the test status `error` and keeps the
+counts in the error message.
+
+To pace requests, use `await attempts(10, attempt, delay_seconds=0.5)`.
+The delay starts when an attempt ends, including after a 429. There is
+no wait before the first attempt or after the last. The default is zero.
 
 The following rules apply to an attempt:
 
@@ -334,9 +351,8 @@ The following rules apply to an attempt:
 - An `assert` that fails in a function the attempt calls counts too. That
   lets attempts share a check as a function. It also holds for an `assert`
   of a library, which the loop cannot tell from one of yours.
-- An `EndpointError` is not a failed attempt. It leaves the loop, and the
-  test gets status `error`. A fault of the endpoint that passes before the
-  test ends would otherwise be recorded as a lower pass rate of the model.
+- Every `EndpointError` except an `EndpointRefused` with status 429 stops
+  the loop immediately and gives the test status `error`.
 - Any other exception is not a failed attempt either. It leaves the loop as an
   `AttemptError`, and the test gets status `error`. Such an exception is most
   often a mistake in the test, and a pass rate of 0 from a test that observed
@@ -351,22 +367,35 @@ The following rules apply to an attempt:
 - So an attempt that can get output that it cannot read, such as arguments
   that are not JSON, turns that into `False` or a failed `assert` itself.
   Without that, one such response ends the test with status `error`.
-- `tally.summary` is the text for the message of the report: the counts,
-  and the first attempt in which an `assert` failed. An attempt that
-  returns `False` has no message, so an earlier attempt than the one in
-  the summary can have failed.
+- `tally.summary` reports how many observations passed. It includes the
+  API error count when nonzero and the first failed assertion, if any.
+  An attempt that returns `False` has no message, so it can fail before
+  the attempt named in the summary.
 - The message of an attempt is the first line of its exception, cut at 200
   characters. pytest adds the values of a failed `assert` on further lines,
   and a row is not the place for a response. The whole response is in
   `client.exchanges`.
-- `tally.outcomes` holds each attempt, with `passed` and `message`, and
-  `tally.passed` is the number of attempts that passed.
-- `attempts` raises a `ValueError` for a count below 1.
+- `tally.outcomes` holds each attempt in order. Its `passed` field is
+  `True`, `False`, or `None` for a nonfatal API error. The attempt's
+  `message` retains the specific error.
+- `tally.total` counts every attempt. `tally.observed` counts `tally.passed`
+  plus `tally.failed`, excluding `tally.api_errors`. The rate is
+  `tally.passed / tally.observed`. Reading `tally.rate` with zero
+  observations raises `ValueError`.
+- `attempts` raises `ValueError` for a count below 1 or a negative or
+  nonfinite delay.
 
-A summary looks like this:
+With no rate limits, all ten attempts count toward the pass rate.
 
 ```text
-7 of 10. First exception, attempt 3: AssertionError: no tool call in the response
+7 of 10. First failed assertion, attempt 3: AssertionError: no tool call in the response
+```
+
+If two of the ten attempts return HTTP 429, the summary counts passes
+out of eight observations and API errors out of all ten attempts.
+
+```text
+7 of 8 passed. API errors on 2 of 10 attempts. First failed assertion, attempt 3: AssertionError: no tool call in the response
 ```
 
 ### Parametrize with explicit ids

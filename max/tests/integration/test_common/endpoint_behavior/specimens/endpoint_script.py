@@ -29,6 +29,7 @@ from test_common.endpoint_client.stub_server import (
 )
 
 SERVER_ERROR = "answer with status 500"
+RATE_LIMITED = "answer with status 429"
 REJECTION = "answer with status 400"
 TOOL_CALL = "answer with a tool call"
 STREAM = "answer with a stream"
@@ -40,6 +41,7 @@ OUTAGE_NOW = "go down now"
 
 _ANSWERS: dict[str, Reply] = {
     SERVER_ERROR: JsonReply({"error": {"message": "it broke"}}, status=500),
+    RATE_LIMITED: JsonReply({"error": {"message": "slow down"}}, status=429),
     REJECTION: JsonReply({"error": {"message": "too long"}}, status=400),
     TOOL_CALL: JsonReply(
         chat_completion(

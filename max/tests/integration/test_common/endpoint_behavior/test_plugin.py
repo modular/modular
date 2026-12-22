@@ -388,6 +388,9 @@ def test_loop_counts_attempts_and_not_faults_of_the_endpoint_or_the_test(
     # failed, and the health check after the test let the run go on.
     sent = [message_text(request) for request in server.requests]
     assert sent.count("answer with status 500") == 1
+    # The loop continued after the 429 without a retry or an extra attempt.
+    assert sent.count("answer with status 429") == 1
+    assert sent.count("after limit") == 1
     # The loop of three attempts stopped at the attempt with the mistake.
     assert sent.count("hello") == 2 + 1 + 2
     # The location is the line of the attempt and not the line of the loop.
@@ -401,7 +404,7 @@ def test_loop_counts_attempts_and_not_faults_of_the_endpoint_or_the_test(
     assert run.conclusion["counts"] == {
         "match": 1,
         "observe_only": 2,
-        "error": 2,
+        "error": 3,
     }
 
 
