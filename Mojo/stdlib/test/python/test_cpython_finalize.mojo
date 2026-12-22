@@ -11,7 +11,6 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.pathlib import Path
 from std.python import Python
 from std.subprocess import run
 from std.sys import stderr
@@ -23,7 +22,7 @@ from std.testing import assert_equal, assert_true, TestSuite
 
 def test_python_stdout_pipe() raises:
     var exe = argv()[0]
-    var output = run(exe + " child_stdout")
+    var output = run('"' + exe + '" child_stdout')
     assert_true("hello from Python" in output)
     assert_true("hello from Mojo" in output)
 
@@ -32,7 +31,7 @@ def test_python_stdout_file() raises:
     var exe = argv()[0]
     with NamedTemporaryFile() as temp_file:
         var path = temp_file.name
-        _ = run(exe + " child_stdout > " + path)
+        _ = run('"' + exe + '" child_stdout > "' + path + '"')
         with open(path, "r") as f:
             var content = f.read()
             assert_true("hello from Python" in content)
@@ -43,7 +42,7 @@ def test_python_atexit_handler() raises:
     var exe = argv()[0]
     with NamedTemporaryFile() as temp_file:
         var path = temp_file.name
-        _ = run(exe + " child_atexit " + path)
+        _ = run('"' + exe + '" child_atexit "' + path + '"')
         with open(path, "r") as f:
             var content = f.read()
             assert_equal(content, "atexit_ran")
@@ -51,26 +50,26 @@ def test_python_atexit_handler() raises:
 
 def test_python_stderr_flushed() raises:
     var exe = argv()[0]
-    var output = run(exe + " child_stderr 2>&1")
+    var output = run('"' + exe + '" child_stderr 2>&1')
     assert_true("stderr from Python" in output)
     assert_true("stderr from Mojo" in output)
 
 
 def test_python_never_initialized() raises:
     var exe = argv()[0]
-    var output = run(exe + " child_no_python")
+    var output = run('"' + exe + '" child_no_python')
     assert_equal(output, "no python used")
 
 
 def test_python_no_output() raises:
     var exe = argv()[0]
-    var output = run(exe + " child_no_output")
+    var output = run('"' + exe + '" child_no_output')
     assert_equal(output, "mojo finished")
 
 
 def test_python_multiple_evaluates() raises:
     var exe = argv()[0]
-    var output = run(exe + " child_multiple_evaluates")
+    var output = run('"' + exe + '" child_multiple_evaluates')
     assert_equal(output, "first\nsecond\nthird")
 
 
@@ -78,7 +77,9 @@ def test_python_raising_main() raises:
     var exe = argv()[0]
     with NamedTemporaryFile() as temp_file:
         var path = temp_file.name
-        _ = run(exe + " child_raising " + path + " 2>/dev/null || true")
+        _ = run(
+            '"' + exe + '" child_raising "' + path + '" 2>/dev/null || true'
+        )
         with open(path, "r") as f:
             var content = f.read()
             assert_equal(content, "atexit_on_raise")

@@ -102,7 +102,8 @@ def __wrap_and_execute_raising_main[
     # enabled, which would lead to duplicate stack traces being printed.
     external_call["KGEN_CompilerRT_PrintStackTraceOnFault", NoneType]()
 
-    # Call into the user main function.
+    # Call into the user main function, tracking the exit code rather than
+    # returning early on error so globals are still destroyed on exit.
     var exit_code: Int32 = 0
     try:
         main_func()

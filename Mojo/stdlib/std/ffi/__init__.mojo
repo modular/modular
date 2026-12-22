@@ -1077,12 +1077,10 @@ struct _Global[
         opaque_ptr: Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
     ):
         # Destroy the value, then deallocate the storage.
-        if case .Some(opaque_ptr) = opaque_ptr:
+        if case .some(opaque_ptr) = opaque_ptr:
             var typed_ptr = opaque_ptr.unsafe_bitcast[Self.StorageType]()
             comptime if conforms_to(Self.StorageType, Deinitable):
                 typed_ptr.unsafe_deinit_pointee()
-        # Deinitialize and deallocate the storage.
-        if case .some(opaque_ptr) = opaque_ptr:
             dealloc(
                 ThinAllocation(unsafe_owned_ptr=typed_ptr).unsafe_with_layout(
                     {length = 1}

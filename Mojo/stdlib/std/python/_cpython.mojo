@@ -1976,8 +1976,16 @@ struct CPython(Defaultable, Movable):
         pass
 
     def destroy(mut self):
-        if not self.init_error and self.lib.check_symbol("Py_IsInitialized"):
+        if (
+            not self.init_error
+            and self.lib.check_symbol("Py_IsInitialized")
+            and self.lib.check_symbol("Py_FinalizeEx")
+        ):
             if self.lib.call["Py_IsInitialized", c_int]() != 0:
+                # Py_FinalizeEx requires the GIL; do not release afterward since
+                # finalization tears down the interpreter and GIL state.
+                if not self.PyGILState_Check():
+                    _ = self.PyGILState_Ensure()
                 _ = self.lib.call["Py_FinalizeEx", c_int]()
 
     def check_init_error(self) raises:
