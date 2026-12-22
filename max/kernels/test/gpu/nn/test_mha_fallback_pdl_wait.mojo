@@ -138,7 +138,9 @@ struct _Operand[dtype: DType](Movable):
         rand[Self.dtype](self.real_host.as_span())
         ctx.enqueue_copy(self.real, self.real_host)
 
-    def fill(self, ctx: DeviceContext, values: List[Scalar[Self.dtype]]) raises:
+    def fill(
+        mut self, ctx: DeviceContext, values: List[Scalar[Self.dtype]]
+    ) raises:
         for i in range(self.size):
             self.real_host[i] = values[i]
         ctx.enqueue_copy(self.real, self.real_host)

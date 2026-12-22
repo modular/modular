@@ -61,7 +61,7 @@ from std.utils.index import Index
 comptime _NUM_RUNS = 8
 
 
-def _fill_pseudorandom[dtype: DType](buf: HostBuffer[dtype], n: Int):
+def _fill_pseudorandom[dtype: DType](mut buf: HostBuffer[dtype], n: Int):
     """Fills with a deterministic LCG stream in [-1, 1)."""
     var state = UInt64(0x9E3779B97F4A7C15)
     for i in range(n):

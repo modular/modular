@@ -90,8 +90,8 @@ def _host_dequant_weight(
 
 
 def _fill_random_fp4_weight(
-    packed: HostBuffer[.uint8],
-    scales: HostBuffer[.float8_e4m3fn],
+    mut packed: HostBuffer[.uint8],
+    mut scales: HostBuffer[.float8_e4m3fn],
     N: Int,
     K: Int,
 ):

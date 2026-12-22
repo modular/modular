@@ -2254,12 +2254,12 @@ comptime _GEMV_SENTINEL = -12345.0
 
 def _gemv_fill_random[
     dtype: DType
-](buf: HostBuffer[dtype], count: Int, scale: Float64 = 1.0):
+](mut buf: HostBuffer[dtype], count: Int, scale: Float64 = 1.0):
     for i in range(count):
         buf[i] = Scalar[dtype]((random_float64() * 2.0 - 1.0) * scale)
 
 
-def _gemv_fill_hash[dtype: DType](buf: HostBuffer[dtype], count: Int):
+def _gemv_fill_hash[dtype: DType](mut buf: HostBuffer[dtype], count: Int):
     """Fills `buf` with values in [-1, 1) that differ from element to element.
 
     Cheaper than `_gemv_fill_random` at billions of elements, and a read from

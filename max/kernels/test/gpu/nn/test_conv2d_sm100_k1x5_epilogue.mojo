@@ -73,7 +73,7 @@ def _hash_value(i: Int, salt: Int) -> Float32:
     return Float32((h >> 9) % 5 - 2)
 
 
-def _fill(buf: HostBuffer[dt], n: Int, salt: Int):
+def _fill(mut buf: HostBuffer[dt], n: Int, salt: Int):
     for i in range(n):
         buf[i] = _hash_value(i, salt).cast[dt]()
 

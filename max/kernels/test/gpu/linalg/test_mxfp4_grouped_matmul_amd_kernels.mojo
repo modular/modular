@@ -60,12 +60,12 @@ from linalg.matmul.gpu.amd import (
 # ===----------------------------------------------------------------------=== #
 
 
-def _fill_random_bytes(buf: HostBuffer[.uint8], n: Int):
+def _fill_random_bytes(mut buf: HostBuffer[.uint8], n: Int):
     for i in range(n):
         buf[i] = UInt8(random_ui64(0, 255))
 
 
-def _fill_random_e8m0(buf: HostBuffer[.float8_e8m0fnu], n: Int):
+def _fill_random_e8m0(mut buf: HostBuffer[.float8_e8m0fnu], n: Int):
     """Scales clamped to E8M0 byte range [125..129] = magnitudes [0.25..4],
     keeping f32 accumulators in range while still exercising scale-dequant."""
     for i in range(n):
@@ -73,8 +73,8 @@ def _fill_random_e8m0(buf: HostBuffer[.float8_e8m0fnu], n: Int):
 
 
 def _build_routing(
-    a_offsets_host: HostBuffer[.uint32],
-    expert_ids_host: HostBuffer[.int32],
+    mut a_offsets_host: HostBuffer[.uint32],
+    mut expert_ids_host: HostBuffer[.int32],
     num_tokens_by_expert: List[Int],
     expert_ids_list: List[Int],
 ):

@@ -120,8 +120,8 @@ def _fill_inputs[
     n_act: Int,
     n_filt: Int,
     salt: Int,
-    act_host: HostBuffer[dt],
-    filt_host: HostBuffer[dt],
+    mut act_host: HostBuffer[dt],
+    mut filt_host: HostBuffer[dt],
 ):
     for i in range(n_act):
         act_host[i] = _hash_value(i, salt).cast[dt]()
