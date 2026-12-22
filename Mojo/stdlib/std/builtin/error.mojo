@@ -23,6 +23,7 @@ from std.memory import (
 from std.ffi import CStringSpan, c_char, external_call
 import std.format._utils as fmt
 from std.sys import is_gpu
+from std.utils._nicheable import _FieldNicheable
 
 
 # ===-----------------------------------------------------------------------===#
@@ -30,7 +31,7 @@ from std.sys import is_gpu
 # ===-----------------------------------------------------------------------===#
 
 
-struct StackTrace(ImplicitlyCopyable, Movable, Writable):
+struct StackTrace(ImplicitlyCopyable, Movable, Writable, _FieldNicheable):
     """Holds a stack trace captured at a specific location.
 
     A `StackTrace` instance always contains a valid stack trace. Use the
@@ -45,6 +46,8 @@ struct StackTrace(ImplicitlyCopyable, Movable, Writable):
     var _data: ArcPointer[OwnedPointer[UInt8]]
     """A reference-counted, owning pointer to a null-terminated C string
     containing the stack trace."""
+
+    comptime _kgen_niched_field_name = "_data".value
 
     def __init__(
         out self,
