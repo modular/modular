@@ -277,7 +277,6 @@ struct TestSuiteReport(Copyable, Writable):
         self.total_duration_ns = 0
         self.failures = 0
         self.skipped = 0
-        self.passed = 0
         self.location = location
 
         for ref report in self.reports:

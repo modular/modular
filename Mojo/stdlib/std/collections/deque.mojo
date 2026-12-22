@@ -243,7 +243,6 @@ struct Deque[ElementType: Movable](
             Layout[Self.ElementType](length=copy._capacity)
         ).unsafe_leak()
         self._head = 0
-        self._tail = 0
         self._min_capacity = copy._min_capacity
         self._maxlen = copy._maxlen
         self._shrink = copy._shrink

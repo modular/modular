@@ -216,7 +216,6 @@ struct Case[head_dim: Int, kpool: Int](Movable):
     ) raises:
         self.batch = len(seq_lens)
         self.tokens = 0
-        self.total_pools = 0
         for i in range(self.batch):
             self.tokens += seq_lens[i]
         var ring_n = self.batch * 2 * Self.kpool * Self.head_dim

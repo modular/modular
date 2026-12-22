@@ -40,8 +40,6 @@ struct PartialInitType:
         self.mem1 = other
         self.mem2 = MemType1(2)
 
-        # This copy is entirely elided since it is dead.
-        self.setTwice = other
         if cond > 2:
             raise Error("bail on init")
         self.setTwice = MemType1(98)

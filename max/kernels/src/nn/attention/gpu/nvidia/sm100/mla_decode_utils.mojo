@@ -1973,8 +1973,6 @@ struct OffsetPosition[
         self.num_keys = 0
         self.q_row_offset = 0
         self.out_row_offset = 0
-        self.split_idx = 0
-        self.batch_idx = 0
         self.kv_start_row = 0
         self.num_keys_this_split = 0
         self.q_token_idx = 0
