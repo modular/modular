@@ -102,12 +102,14 @@ def _6bit_to_byte[width: SIMDLength](input: Bytes[width]) -> Bytes[width]:
 # | 63          | /           | 12           | -16                     |
 # fmt: off
 comptime unused = 0
+comptime digit = UInt8(-4)
 comptime offsets = Bytes[16](
-    71,                                     # a ... z
-    -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, # 0 ... 9
-    -19,                                    # +
-    -16,                                    # /
-    65,                                     # A ... Z
+    71,                                # a ... z
+    digit, digit, digit, digit, digit, # 0 ... 4
+    digit, digit, digit, digit, digit, # 5 ... 9
+    UInt8(-19),                        # +
+    UInt8(-16),                        # /
+    65,                                # A ... Z
     unused, unused
 )
 comptime end_first_range = 25

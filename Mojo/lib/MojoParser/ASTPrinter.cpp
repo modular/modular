@@ -1908,6 +1908,14 @@ bool KGEN::LIT::isScalarSIMDType(StructType type) {
   return size && size.getInt() == 1;
 }
 
+bool KGEN::LIT::isUnsignedScalarSIMDType(StructType type) {
+  if (!isScalarSIMDType(type))
+    return false;
+  auto dtype =
+      getSingleElementStructAttr<DTypeConstantAttr>(type.getParamValues()[0]);
+  return dtype && dtype.getDType().isUInt();
+}
+
 void ASTType::print(raw_ostream &os, ASTTypePrinterContext ctx) const {
   SharedState *diagShared = ctx.shared;
   if (!mlirType) {

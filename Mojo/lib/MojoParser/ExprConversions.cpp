@@ -2196,6 +2196,27 @@ struct ConversionNonYesReason {
 };
 } // namespace
 
+/// Check the literal before the scalar constructor discards the sign. Explicit
+/// constructor calls can still request the wrapping conversion.
+static bool isNegativeLiteralToUnsigned(ASTType from, ASTType to,
+                                        SharedState &shared, SMLoc loc) {
+  auto src = sugarDynCast<LIT::StructType>(from);
+  if (!src || src.getName() != "IntLiteral" || src.getParamValues().size() != 1)
+    return false;
+  auto literal = sugarDynCast<POP::IntLiteralAttr>(src.getParamValues()[0]);
+  if (!literal || !literal.getValue().getAPInt().isNegative())
+    return false;
+
+  auto dst = sugarDynCast<LIT::StructType>(to);
+  if (!dst || !isUnsignedScalarSIMDType(dst) || !shared.hasBuiltinModule())
+    return false;
+  // Names alone must not give user-defined types builtin semantics.
+  return from.getDecl(shared) == shared.getCachedBuiltinTypeDecl(
+                                     {"std", "prelude"}, "IntLiteral", loc) &&
+         to.getDecl(shared) ==
+             shared.getCachedBuiltinTypeDecl({"std", "prelude"}, "SIMD", loc);
+}
+
 /// Shared body of the two public `classifyImplicitConversion` entry points:
 /// `reason` non-null means the caller asked why the answer was not `yes`.
 ///
@@ -2234,6 +2255,10 @@ static TriBool classifyImplicitConversionImpl(
   // set.  OriginSet is a singleton type, the value carries the origins.
   if (sugarIsa<OriginType>(rvType) && sugarIsa<OriginSetType>(requiredType))
     return TriBool::yes();
+
+  if (isNegativeLiteralToUnsigned(rvType, requiredType, shared,
+                                  value.expr->getLoc()))
+    return TriBool::no();
 
   // Check to see if we already cached this convertibility check. If the caller
   // asked why, we use the cached value only if the verdict was true.
@@ -2633,6 +2658,15 @@ IREmitter::emitImplicitConversionToType(ASTExprAnd<CValue> valueExpr,
               .isTrue())
         return convertGeneratorValue(value, expr, requiredGenerator, *this,
                                      dest, additionalAssumptions);
+  }
+
+  if (isNegativeLiteralToUnsigned(rvType, requiredType, shared,
+                                  expr->getLoc())) {
+    emitError(expr->getLoc(), "cannot implicitly convert a negative integer "
+                              "literal to an unsigned type")
+        << expr->getRange();
+    dest.resetForError(*this);
+    return {};
   }
 
   //  We disable implicit conversions to prevent converting T -> S -> U in

@@ -379,6 +379,9 @@ struct ASTTypePrinterContext {
 /// Returns true for `SIMD[_, 1]`.
 bool isScalarSIMDType(StructType type);
 
+/// Returns true for an unsigned integer scalar, including target-sized UInt.
+bool isUnsignedScalarSIMDType(StructType type);
+
 } // namespace KGEN::LIT
 
 } // namespace M

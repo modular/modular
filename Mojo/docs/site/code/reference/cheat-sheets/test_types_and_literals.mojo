@@ -15,6 +15,7 @@
 # Tests for the Mojo "Types & Literals" cheat-sheet card.
 #
 # Not tested (compile-error claims or no portable runtime API to assert):
+#   - a negative literal to an unsigned scalar is a compile error
 #   - "no implicit numeric conversion" is a compile error, not runtime
 #   - \u and \U reject surrogate code points (U+D800 to U+DFFF) at compile time
 #   - a float literal never becomes an integer type (compile error)
@@ -67,9 +68,9 @@ def test_contextual_dtype() raises:
     assert_true(a == b)
 
 
-def test_literals_wrap_silently() raises:
+def test_literal_wrapping() raises:
     var b: Int8 = 300
-    var u: UInt8 = -1
+    var u = UInt8(-1)
     assert_equal(b, 44)
     assert_equal(u, 255)
 
@@ -239,7 +240,7 @@ def main() raises:
     test_float_to_int_truncates()
     test_bounds()
     test_contextual_dtype()
-    test_literals_wrap_silently()
+    test_literal_wrapping()
     test_bit_width()
     test_number_literals()
     test_triple_quote_keeps_layout()

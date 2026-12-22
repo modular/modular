@@ -317,8 +317,9 @@ errors.
 
 At runtime the values are converted to finite-precision types. `IntLiteral` can
 convert to any finite-precision integer type, defaulting to `Int` if the type is
-unspecified. And `FloatLiteral` converts to any finite-precision floating-point
-type, defaulting to `Float64`.
+unspecified. To convert a negative integer literal to an unsigned scalar,
+use an explicit conversion such as `UInt8(-1)`. `FloatLiteral` converts
+to any finite-precision floating-point type, defaulting to `Float64`.
 
 ```mojo
 var float1 = 3.3  # float1 is type Float64

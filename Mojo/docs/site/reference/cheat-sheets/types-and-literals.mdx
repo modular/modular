@@ -363,8 +363,8 @@ Int width is platform-dependent: use `Int64` for a fixed width.
 
 Integer overflows wrap: `Int8(127) + 1` is `-128`.
 Shifts at or above the bit width are undefined.
-Integer literals wrap silently: `var b: Int8 = 300` is `44`, and
-`var u: UInt8 = -1` is `255`.
+`var b: Int8 = 300` wraps to `44`. `var u: UInt8 = -1` fails to
+compile. Use `UInt8(-1)` to get `255`.
 
 Float-to-integer truncates toward zero: `Int(Float64(3.9))` is `3`.
 
