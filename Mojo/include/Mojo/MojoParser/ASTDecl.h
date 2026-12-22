@@ -1226,6 +1226,11 @@ public:
   StructASTDecl &getStructDecl() const {
     return cast<StructASTDecl>(*getParentDecl());
   }
+
+  /// Whether this field has a default value. The field needs to be body
+  /// resolved to get the default value from the IR.
+  bool hasDefaultValue() const { return hasDefault; }
+
   LogicalResult resolveSignature(Lexer &lexer) override;
   LogicalResult resolveBody(Lexer &lexer) override;
   LogicalResult resolveSyntheticBody() override { return success(); }
@@ -1237,6 +1242,10 @@ private:
   StructFieldASTDecl(SharedState &shared, StructFieldOp fieldOp,
                      llvm::SMLoc loc, ASTDecl *parentDecl, LexerCursor cursor,
                      LexerCursor endCursor, ssize_t indentation);
+
+  /// Set during signature resolution for fields in source files, or read from
+  /// the IR for fields imported from bytecode.
+  bool hasDefault;
 };
 
 /// A synthesized declaration for a member inherited through trait composition.

@@ -367,3 +367,63 @@ struct Box(Copyable, Movable):
 # CHECK: lit.call {{.*}}@"copy(
 def make_box() -> Box:
     return Box(7).copy()
+
+
+# CHECK-LABEL: lit.struct.decl @FieldDefaults
+# CHECK: lit.struct.field literal : [[INT:![^ ]+]] =
+# CHECK: lit.struct.field from_param : !Int =
+# CHECK: lit.struct.field required : [[INT]]{{$}}
+struct FieldDefaults[n: Int]:
+    var literal: Int = 3
+    var from_param = Self.n + 1
+    var required: Int
+
+    # CHECK-LABEL: lit.fn @"__init__
+    # CHECK-SAME: (%value: !Int
+    # CHECK: [[LITERAL:%.*]] = lit.ref.struct.ger %self[literal]
+    # CHECK-NEXT: lit.materialize_into [[LITERAL]]
+    # CHECK-NEXT: [[PARAM:%.*]] = lit.ref.struct.ger %self[from_param]
+    # CHECK-NEXT: lit.materialize_into [[PARAM]]
+    # CHECK: lit.ref.struct.ger %self[required]
+    def __init__(out self, value: Int):
+        self.required = value
+        self.literal = value
+
+    # CHECK-LABEL: lit.fn @"__init__
+    # CHECK-SAME: (%value: !Bool
+    # CHECK: [[LITERAL:%.*]] = lit.ref.struct.ger %self[literal]
+    # CHECK-NEXT: lit.materialize_into [[LITERAL]]
+    # CHECK-NEXT: [[PARAM:%.*]] = lit.ref.struct.ger %self[from_param]
+    # CHECK-NEXT: lit.materialize_into [[PARAM]]
+    # CHECK: lit.ref.struct.ger %self[required]
+    def __init__(out self, value: Bool):
+        self.required = self.from_param
+
+
+# CHECK-LABEL: lit.struct.decl @TransferFieldDefault
+struct TransferFieldDefault(Copyable, Movable):
+    var value = 42
+
+    # CHECK-LABEL: lit.fn @"__init__(copy:
+    # CHECK-NOT: lit.materialize_into
+    # CHECK: lit.return
+    def __init__(out self, *, copy: Self):
+        self.value = copy.value
+
+    # CHECK-LABEL: lit.fn @"__init__(move:
+    # CHECK-NOT: lit.materialize_into
+    # CHECK: lit.return
+    def __init__(out self, *, deinit move: Self):
+        self.value = move.value
+
+
+# CHECK-LABEL: lit.struct.decl @RegisterFieldDefault
+# CHECK: lit.struct.field value : [[INT]] = {{.*}} = 42}> : !Int> : [[INT]]
+struct RegisterFieldDefault(TrivialRegisterPassable):
+    var value = 42
+
+    # CHECK: [[SELF:%.*]] = lit.var.decl "self" initoutarg
+    # CHECK: [[FIELD:%.*]] = lit.ref.struct.ger [[SELF]][value]
+    # CHECK-NEXT: lit.materialize_into [[FIELD]]
+    def __init__(out self):
+        pass

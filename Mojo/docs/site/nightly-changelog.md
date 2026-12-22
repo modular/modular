@@ -10,6 +10,32 @@ This version is still a work in progress.
 
 ## Language enhancements
 
+- Struct fields may now have a default value:
+
+  ```mojo
+  @fieldwise_init
+  struct Options:
+      var retries = 3
+      var verbose = False
+      var name: String
+
+      def __init__(out self):
+          self.name = "local"
+          self.verbose = True
+  ```
+
+  `Options()` calls the handwritten initializer. Both defaults are set
+  before its body runs, so it only needs to set `name` and can override
+  `verbose`.
+
+  `Options("batch", retries=5)` calls the generated fieldwise initializer.
+  It requires `name` (by position or keyword) and accepts `retries` and
+  `verbose` as optional keyword-only arguments. Here, `verbose` stays `False`.
+
+  A declaration like `var retries = 3` infers the field type (`Int`).
+  Default expressions can use the struct's compile-time parameters, but cannot
+  refer to other field values.
+
 - Extended ownership transfer in pattern matching. In an unguarded case,
   `var` bindings can now move values out of owned nested tuple, struct field,
   and union payload values. List and dictionary patterns do not yet

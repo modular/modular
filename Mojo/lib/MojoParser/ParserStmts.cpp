@@ -5648,47 +5648,8 @@ ParseResult StmtParser::parseDefFnStmt(LexerCursor startCursor,
       rejectTokenAtStartOfLine("argument list"))
     return failure();
 
-  // Create a op function with an empty signature so we have an IR construct to
-  // work with.
-
-  // Before resolution, we treat the function as having type ()->Error,
-  // because parse or other errors forming the signature won't update the
-  // representation.  This makes sure that the error case doesn't break
-  // invariants (that functions always have a single result).
-  MLIRContext *ctx = builder.getContext();
-  auto errorType = builder.getType<TypeCheckErrorType>();
-  auto valueTypes = FunctionType::get(ctx, ArrayRef<Type>(), {errorType});
-  size_t numInputs = valueTypes.getNumInputs();
-  SmallVector<PogMetadataAttr> argPogs(
-      numInputs,
-      PogMetadataAttr::get(StringAttr::get(ctx), PassingKind::PosOnly));
-  auto pogList = PogListAttr::get(ctx, argPogs);
-  auto metadata = FnOriginMetadataAttr::get(
-      ctx, /*numImplicitOriginDecls=*/0, OriginSetAttr::get(ctx, {}),
-      /*definesInteriorOrigins=*/false, NestedOriginAccess::Unrestricted);
-  auto funcSig = FuncType::get(valueTypes, metadata, pogList);
-  FnTypeGeneratorType signatureType = GeneratorType::get(
-      /*inputParamTypes=*/{}, funcSig, PogListAttr::get(ctx));
-
-  // Chain to the 'build' method below.
-  auto emptyStr = StringAttr::get(ctx, "");
-  auto fnOp = FnOp::create(builder, translateLocation(loc), emptyStr, emptyStr,
-                           signatureType);
-
-  // NOTE: We set an attribute named 'sym_namex' here instead of setting
-  // 'sym_name' because we don't /know/ the symbol name on construction and need
-  // to set it during signature resolution phase of the parser.
-  //
-  // Unfortunately, we cannot set it to null because that causes the SymbolTable
-  // logic to be extremely cranky and breaks other MLIR invariants.
-  //
-  // We also cannot completely omit the symbol, because ODS is doing some clever
-  // stuff to speed up attribute lookup.  That clever stuff requires that a slot
-  // is filled in the attr dict, so we set this thing and remove it when the
-  // real name is set.
-  fnOp->removeAttr("sym_name");
-  fnOp->setAttr("sym_namex", emptyStr /*StringArrayAttr::get(ctx, {})*/);
-  fnOp.setSourceNameAttr(baseName);
+  FnOp fnOp =
+      getDeclResolver().createUnresolvedFunction(builder, loc, baseName);
 
   // Mark this function with an attribute if it's trait method with a non-empty
   // body.
@@ -5713,12 +5674,6 @@ ParseResult StmtParser::parseDefFnStmt(LexerCursor startCursor,
   // implicit convertibility.
   if (baseName == "__init__" && !mayHaveImplicitDecorator)
     cast<DefASTDecl>(funcDecl).markExplicitInitializer();
-
-  // Add an EndFnOp to the end of the body. This makes the function able to
-  // verify clean, even if we don't body or signature resolve it.  We may end up
-  // removing this when resolving the body.
-  auto builder = OpBuilder::atBlockEnd(fnOp.getBody());
-  EndFnOp::create(builder, fnOp.getLoc(), /*unresolved=*/true);
 
   // If this is a nested function, parse its body right now so captures can be
   // resolved correctly.

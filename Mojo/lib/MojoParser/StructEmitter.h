@@ -28,6 +28,7 @@ namespace M::KGEN::LIT {
 class AliasASTDecl;
 class DefASTDecl;
 class StructASTDecl;
+class StructFieldASTDecl;
 
 /// This struct bundles up analysis of the value members of a struct.
 class ValueInfo {
@@ -98,8 +99,18 @@ public:
   /// provided fnDecl is marked erroneous. Otherwise returns success().
   LogicalResult populateDefaultedTraitFunction(DefASTDecl &fnDecl);
 
-  /// Synthesize an initializer that takes ownership of each field operand.
-  FnOp synthesizeFieldwiseInit();
+  /// Register the initializer in the struct before resolving its signature.
+  void declareFieldwiseInitializer(SMLoc loc, bool isImplicit);
+
+  /// Resolve pending defaults and create a fieldwise initializer signature
+  /// from the fields in argument order.
+  LogicalResult
+  synthesizeFieldwiseInitSignature(DefASTDecl &decl,
+                                   ArrayRef<StructFieldASTDecl *> fields);
+
+  /// Initialize fields in declaration order from the previously bound
+  /// arguments.
+  LogicalResult populateFieldwiseInit(DefASTDecl &decl);
 
   /// Create a FnOp within the scope of the given Struct. The body is not
   /// populated. `suffix` is appended to the mangled function name.

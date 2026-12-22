@@ -49,6 +49,42 @@ struct PartialInitType:
         print("destroy PartialInitType")
 
 
+struct DefaultFields[n: Int]:
+    var count = Self.n + 1
+    var label = "default"
+    var values: List[Int] = {length = Self.n, fill = 2}
+
+    def __init__(out self):
+        pass
+
+    def __init__(out self, label: String):
+        self.label = label
+
+
+@fieldwise_init
+struct FieldwiseDefaults[n: Int]:
+    var count = Self.n + 1
+    var label: String
+    var values: List[Int] = {length = Self.n, fill = 2}
+    var code: Int
+
+
+@fieldwise_init
+struct AllDefaulted(TrivialRegisterPassable):
+    var value = 42
+
+
+@fieldwise_init
+struct Node(Deinitable, Movable):
+    # Converting the list literal requires Self's Movable conformance.
+    var children: List[Self] = []
+
+
+@fieldwise_init
+struct EmptyDefaultable(Defaultable):
+    pass
+
+
 def main():
     print("start")
     # CHECK: start
@@ -67,3 +103,25 @@ def main():
         print(e)
 
     print("done")
+    # CHECK-NEXT: 5 default 4
+    # CHECK-NEXT: 8 override 7
+    var defaults = DefaultFields[4]()
+    print(defaults.count, defaults.label, len(defaults.values))
+    var overridden = DefaultFields[7]("override")
+    print(overridden.count, overridden.label, len(overridden.values))
+
+    # CHECK-NEXT: 5 required 4 17
+    # CHECK-NEXT: 9 named 7 19
+    # CHECK-NEXT: 42 21
+    var mixed = FieldwiseDefaults[4]("required", 17)
+    print(mixed.count, mixed.label, len(mixed.values), mixed.code)
+    var custom = FieldwiseDefaults[7](code=19, count=9, label="named")
+    print(custom.count, custom.label, len(custom.values), custom.code)
+    print(AllDefaulted().value, AllDefaulted(value=21).value)
+
+    # CHECK-NEXT: 0 1
+    var leaf = Node()
+    var parent = Node(children=[Node()])
+    print(len(leaf.children), len(parent.children))
+
+    _ = EmptyDefaultable()

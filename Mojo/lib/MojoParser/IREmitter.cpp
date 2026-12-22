@@ -491,15 +491,14 @@ LValue IREmitter::emitLValue(ASTExprAnd<AnyValue> value, ExprDest &dest) {
 
 /// This verifies that the specified PValue can be materialized to a runtime
 /// value, emits an error if it cannot.
-static LogicalResult emitErrorIfUnmaterializableValue(IREmitter &emitter,
-                                                      ASTExprAnd<PValue> value,
-                                                      ExprContext context) {
+LogicalResult IREmitter::checkMaterializableValue(ASTExprAnd<PValue> value,
+                                                  ExprContext context) {
   TypedAttr attr = value.ir.get();
   // We cannot emit types as values yet.
   if (LIT::isTypeExpr(attr) && !isa<ModuleAttr>(attr)) {
     const ExprNode *expr = value.expr;
-    MojoInflightDiag diag = emitter.emitError(
-        expr->getLoc(), "dynamic type values not permitted yet");
+    MojoInflightDiag diag =
+        emitError(expr->getLoc(), "dynamic type values not permitted yet");
     if (context == EC_VarInit)
       diag << "; try creating a 'comptime' instead of a 'var'";
     else if (context == EC_CallArgValue)
@@ -511,10 +510,10 @@ static LogicalResult emitErrorIfUnmaterializableValue(IREmitter &emitter,
   // We cannot emit a value that contains an origin in its type (e.g. a
   // StringSpan or Pointer) because the origin will be incorrect -
   // referring to immortal compile-time memory.
-  if (ASTType(attr.getType()).containsUnmaterializableOrigins(emitter.shared)) {
+  if (ASTType(attr.getType()).containsUnmaterializableOrigins(shared)) {
     const ExprNode *expr = value.expr;
-    auto diag = emitter.emitError(
-        expr->getLoc(), "cannot materialize compile-time value of type ");
+    auto diag = emitError(expr->getLoc(),
+                          "cannot materialize compile-time value of type ");
     diag << ASTType(attr.getType()) << " to a runtime value"
          << expr->getRange();
     diag.attachNote(expr->getLoc())
@@ -539,7 +538,7 @@ SRValue IREmitter::emitPValueToSRValue(ASTExprAnd<PValue> value,
 
   // Diagnose issues about types that cannot be comptime -> runtime
   // materialized.
-  if (failed(emitErrorIfUnmaterializableValue(*this, value, context)))
+  if (failed(checkMaterializableValue(value, context)))
     return {};
 
   Location location = expr->getLocation(*this);

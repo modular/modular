@@ -84,7 +84,8 @@ static FnOp createFunction(
     Type resultType, SpecialFunctionKind specialFnID, SMLoc loc,
     ImplicitLocOpBuilder &builder, FnEffects fnEffects, StringRef suffix,
     bool synthetic, InlineLevel inlineLevel,
-    NestedOriginAccess nestedOriginAccess = NestedOriginAccess::Unrestricted) {
+    NestedOriginAccess nestedOriginAccess = NestedOriginAccess::Unrestricted,
+    FnOp prototype = {}) {
   MLIRContext *ctx = parent.getContext();
   SharedState &shared = parent.getShared();
 
@@ -169,7 +170,18 @@ static FnOp createFunction(
   if (shared.lookupSymbolIn(&parent, mangledName))
     return nullptr;
 
-  FnOp fnOp = FnOp::create(builder, mangledName, sourceName, sigGen);
+  // A fieldwise initializer already has an unresolved FnOp so it can
+  // participate in source lookup before its signature is known. Fill in
+  // that same op and replace `sym_namex` with the mangled `sym_name`.
+  // Other synthesized methods have no stub and get a new op here.
+  FnOp fnOp = prototype;
+  if (fnOp) {
+    fnOp.setSymNameAttr(mangledName);
+    fnOp.setFuncTypeGenerator(sigGen);
+    fnOp->removeAttr("sym_namex");
+  } else {
+    fnOp = FnOp::create(builder, mangledName, sourceName, sigGen);
+  }
 
   // Set the attributes on the FnOp in bulk.
   NamedAttrList attrs = fnOp->getAttrDictionary();
@@ -535,26 +547,65 @@ std::pair<FnOp, DefASTDecl *> StructEmitter::synthesizeMethodInStruct(
                             fnEffects, suffix, synthetic, inlineLevel);
 }
 
-/// Add a attribute initializer method for this struct with a body.
-FnOp StructEmitter::synthesizeFieldwiseInit() {
+// Make the generated `__init__` visible to source lookup without resolving
+// its signature. The stub records how it participates in overload lookup
+// until field defaults can be evaluated using the struct's conformances.
+void StructEmitter::declareFieldwiseInitializer(SMLoc loc, bool isImplicit) {
+  auto &resolver = getDeclResolver();
+  auto builder = OpBuilder::atBlockEnd(&structDeclOp.getFields().front());
+  auto name = builder.getStringAttr("__init__");
+  auto fn =
+      resolver.createUnresolvedFunction(builder, structDecl.getLoc(), name);
+  fn.setSynthetic(true);
+  fn.setSpecialFnKind(uint8_t(SpecialFunctionKind::kInit));
+  if (isImplicit)
+    fn.setImplicitConversion(ImplicitConversionKind::Implicit);
+  auto &decl = cast<DefASTDecl>(
+      resolver.addDecl(fn, loc, name, &structDecl, {}, {}, /*indentation=*/-1));
+  decl.markOrdinaryInitializer();
+  if (!isImplicit)
+    decl.markExplicitInitializer();
+}
+
+// Finalize the existing stub in place. Resolve pending defaults for the
+// argument list, choose whether `Self` is returned directly or through an
+// `out self` slot, and register the mangled symbol. The body is populated
+// separately and initializes fields in declaration order, not argument order.
+LogicalResult StructEmitter::synthesizeFieldwiseInitSignature(
+    DefASTDecl &decl, ArrayRef<StructFieldASTDecl *> fields) {
   ASTType selfType = structDecl.getSelfType();
+  auto &resolver = getDeclResolver();
 
   SmallVector<Type> argTypes;
   SmallVector<ArgConvention> argConventions;
-  SmallVector<StringAttr> argNames;
-  SmallVector<PassingKind> argPassingKinds;
+  SmallVector<PogMetadataAttr> args;
 
-  // Pass fields by ownership so copies happen at the call site and can be
+  // Pass each field owned so copies happen at the call site and can be
   // avoided by passing a temporary or transferring an existing value.
-  for (auto fieldOp : structDeclOp.getFieldDecls()) {
+  for (StructFieldASTDecl *fieldDecl : fields) {
+    StructFieldOp fieldOp = fieldDecl->getOp();
+
+    // If the field has a default value, make sure to resolve it so we can know
+    // what it is.
+    if (fieldDecl->hasDefaultValue() && !fieldOp.getInitValueAttr() &&
+        failed(resolver.resolveBody(*fieldDecl, fieldDecl->getLoc())))
+      return failure();
+
     ASTType fieldType = fieldOp.getType();
     StringRef name = fieldOp.getName();
     // A field named 'self' must not share the result slot's origin.
     StringRef originName = name == "self" ? "self.field" : name;
     argTypes.push_back(fieldType.getRefForArgument(originName, /*isMut=*/true));
     argConventions.push_back(ArgConvention::OwnedMem);
-    argNames.push_back(fieldOp.getNameAttr());
-    argPassingKinds.push_back(PassingKind::PosOrKw);
+
+    // If the field has a default value (and if there is more than one field)
+    // then we pass KwOnly so they come after PosOrKw ones.
+    auto kind = PassingKind::PosOrKw;
+    TypedAttr init = fieldOp.getInitValueAttr();
+    if (init && fields.size() != 1)
+      kind = PassingKind::KwOnly;
+    args.push_back(PogMetadataAttr::get(fieldOp.getNameAttr(), kind,
+                                        VariadicKind::None, init));
   }
 
   // Add the 'out self' argument if memory-only.
@@ -565,26 +616,34 @@ FnOp StructEmitter::synthesizeFieldwiseInit() {
     litResultType = shared.getNoneType();
     argTypes.push_back(selfType.getRefForArgument("self", /*isMut=*/true));
     argConventions.push_back(ArgConvention::ByRefResult);
-    argNames.push_back(StringAttr::get(shared.getContext(), "self"));
-    argPassingKinds.push_back(PassingKind::Implicit);
+    args.push_back(PogMetadataAttr::get(StringAttr::get(getContext(), "self"),
+                                        PassingKind::Implicit));
   }
 
-  // Create the FnOp and ASTDecl for the method.
-  auto [funcOp, funcDecl] = synthesizeMethodInStruct(
-      "__init__", argTypes, argConventions,
-      PogListAttr::get(getContext(), argNames, argPassingKinds), litResultType,
-      SpecialFunctionKind::kInit);
-  assert(funcOp && "couldn't synthesize method or had a conflict?");
-  funcOp.setInlineLevelAttr(
-      getInlineLevelAttr(funcOp.getContext(), InlineLevel::AlwaysNoDebug));
+  auto builder = ImplicitLocOpBuilder::atBlockEnd(
+      structDeclOp.getLoc(), &structDeclOp.getFields().front());
+  FnOp funcOp = createFunction(
+      structDecl, "__init__", {}, PogListAttr::get(getContext()), argTypes,
+      argConventions, PogListAttr::get(getContext(), args), litResultType,
+      SpecialFunctionKind::kInit, structDecl.getLoc(), builder, FnEffects(),
+      /*suffix=*/"", /*synthetic=*/true, InlineLevel::AlwaysNoDebug,
+      NestedOriginAccess::Unrestricted, decl.getOp());
+  if (!funcOp)
+    return emitError(decl.getLoc(), "conflicting fieldwise initializer");
+  decl.createIRSignatureDecls(resolver);
+  resolver.finalizeFuncSignature(funcOp, decl);
+  return success();
+}
 
-  // Set up the body.
-  ImplicitLocOpBuilder builder =
-      ImplicitLocOpBuilder::atBlockEnd(funcOp.getLoc(), funcOp.getBody());
+LogicalResult StructEmitter::populateFieldwiseInit(DefASTDecl &decl) {
+  FnOp funcOp = decl.getOp();
+  ASTType selfType = structDecl.getSelfType();
+  bool hasRegisterResult = !funcOp.getFuncTypeGenerator().hasMemoryOnlyResult();
   Block *body = funcOp.getBody();
-  builder.setInsertionPointToStart(body);
-  builder.setLoc(funcOp->getLoc());
-  IREmitter emitter(*funcDecl, builder);
+  body->getTerminator()->erase();
+  ImplicitLocOpBuilder builder =
+      ImplicitLocOpBuilder::atBlockEnd(funcOp.getLoc(), body);
+  IREmitter emitter(decl, builder);
 
   DebugInfo::DIBuilder::ScopeGuard diScopeGuard;
   if (shared.diBuilder)
@@ -595,45 +654,50 @@ FnOp StructEmitter::synthesizeFieldwiseInit() {
     selfValue = body->getArgument(body->getNumArguments() - 1);
   } else {
     // Register result needs a temporary.
-    selfValue = emitter.emitVarDecl("self", litResultType, funcOp.getLoc(),
+    selfValue = emitter.emitVarDecl("self", selfType, funcOp.getLoc(),
                                     VarDeclKind::InitOutArg);
   }
 
-  // Emit a bunch of stores to fields indexing our 'out self' result.
-  auto fieldDecls = structDecl.getFieldDecls();
-  for (auto [idx, fieldDecl] : llvm::enumerate(fieldDecls)) {
+  // Initialize in declaration order, regardless of the signature's grouping.
+  size_t requiredArg = 0;
+  size_t defaultedArg =
+      llvm::count_if(structDeclOp.getFieldDecls(), [](StructFieldOp field) {
+        return !field.getInitValueAttr();
+      });
+  for (StructFieldASTDecl *fieldDecl : structDecl.getFieldDecls()) {
     StructFieldOp fieldOp = fieldDecl->getOp();
     ASTType fieldType = fieldOp.getType();
 
     SMLoc fieldLoc = fieldDecl->getLoc();
-    if (!fieldType.isImplicitlyCopyable(fieldLoc, shared, *funcDecl) &&
-        !fieldType.isMovable(fieldLoc, shared, *funcDecl)) {
+    if (!fieldType.isImplicitlyCopyable(fieldLoc, shared, decl) &&
+        !fieldType.isMovable(fieldLoc, shared, decl)) {
       auto diag = emitError(fieldLoc)
                   << "cannot synthesize fieldwise init because field '"
                   << fieldOp.getName()
                   << "' has non-copyable and non-movable type " << fieldType;
-      return {};
+      return failure();
     }
 
     // Project self to the right field and store the RValue.
     auto fieldRef = RefStructGEROp::create(builder, selfValue, fieldOp,
                                            &shared.getEvaluationContext());
     SyntheticNode node(structDecl.getLoc());
-    emitter.emitStoreToLValue({MRValue(body->getArgument(idx)), &node},
+    size_t arg = fieldOp.getInitValueAttr() ? defaultedArg++ : requiredArg++;
+    emitter.emitStoreToLValue({MRValue(body->getArgument(arg)), &node},
                               MLValue(fieldRef), EC_AttributeRefBase);
   }
 
   // For a register-passable result, load the result from the temporary.
   Value returnVal;
   if (hasRegisterResult) {
-    SyntheticNode exprTmp(funcDecl->getLoc());
+    SyntheticNode exprTmp(decl.getLoc());
     returnVal =
         emitter.emitSRValue({MRValue(selfValue), &exprTmp}, EC_ReturnValue);
   }
 
   // Finish off the function with a return + lit.endfunc.
   emitter.emitNormalReturn(funcOp.getLoc(), returnVal);
-  return funcOp;
+  return success();
 }
 
 static SmallVector<ConstraintAttr>
