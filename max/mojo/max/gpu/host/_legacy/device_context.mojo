@@ -2288,7 +2288,6 @@ def _enqueue_packed_checked[
     # TODO(MOCO-5073): Remove once nested autoparameterization is supported
     dense_args_origin: ImmOrigin,
     dense_args_sizes_origin: MutOrigin,
-    attr_origin: ImmOrigin,
     //,
 ](
     ctx: Some[_FunctionEnqueuer],
@@ -2299,7 +2298,7 @@ def _enqueue_packed_checked[
     dense_args_addrs: MutPointer[ImmOpaquePointer[dense_args_origin], _],
     dense_args_sizes: Optional[Pointer[UInt64, dense_args_sizes_origin]],
     num_args: Int,
-    config: M_driver_queue_execute_config_gpu[attr_origin],
+    config: M_driver_queue_execute_config_gpu[_],
     location: SourceLocation,
 ) raises:
     """Enqueues a launch from packed argument slots.
@@ -3144,11 +3143,7 @@ struct LegacyDeviceExternalFunction[
         imm self,
         ctx: Some[_FunctionEnqueuer],
         *args: *Ts,
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: Optional[Dim] = None,
-        shared_mem_bytes: OptionalReg[Int] = None,
-        var attributes: List[LaunchAttribute] = [],
+        config: M_driver_queue_execute_config_gpu[_],
         var constant_memory: List[ConstantMemoryMapping] = [],
         location: Optional[SourceLocation] = None,
     ) raises:
@@ -3160,11 +3155,8 @@ struct LegacyDeviceExternalFunction[
         Args:
             ctx: The enqueuer to launch the function on.
             args: Arguments to pass to the device function.
-            grid_dim: Grid dimensions for the kernel launch.
-            block_dim: Block dimensions for the kernel launch.
-            cluster_dim: Optional cluster dimensions for multi-GPU execution.
-            shared_mem_bytes: Optional amount of shared memory to allocate.
-            attributes: Optional list of additional launch attributes.
+            config: The grid and block dimensions, the dynamic shared memory
+                size in bytes, and the launch attributes.
             constant_memory: Optional list of constant memory mappings.
             location: Source location for the function call.
 
@@ -3189,20 +3181,9 @@ struct LegacyDeviceExternalFunction[
                 .as_unsafe_any_origin()
             )
 
-        if case .some(cluster_dim) = cluster_dim:
-            attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
-
         if constant_memory:
             for i in range(len(constant_memory)):
                 self._copy_to_constant_memory(constant_memory[i])
-
-        var config = M_driver_queue_execute_config_gpu(
-            grid=M_driver_dim(grid_dim),
-            block=M_driver_dim(block_dim),
-            shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
-            attributes=OptionalReg(attributes.unsafe_ptr().as_imm()),
-            num_attributes=UInt32(len(attributes)),
-        )
 
         # External functions carry no argument-size metadata, so no per-arg
         # sizes are passed to the enqueuer (matching the previous direct call).

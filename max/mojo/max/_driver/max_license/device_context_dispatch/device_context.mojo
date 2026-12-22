@@ -59,6 +59,10 @@ from max._driver.max_license.hal import (
     Stream,
 )
 from max._driver.max_license.hal.device import _DeviceCore
+from max._driver.max_license.hal.plugins import (
+    M_driver_dim,
+    M_driver_queue_execute_config_gpu,
+)
 from max._driver.max_license.hal.extensions.host_register import (
     HostRegistration,
     RawPluginHostRegister,
@@ -2717,14 +2721,18 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             _check_dim_in_range["DeviceContext.enqueue_function", "block_dim"](
                 block_dim, location=call_location()
             )
+            if case .some(cluster_dim) = cluster_dim:
+                attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
             f._impl._legacy_external_call_with_pack(
                 self._impl,
                 *args,
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
+                config=M_driver_queue_execute_config_gpu(
+                    grid=M_driver_dim(grid_dim),
+                    block=M_driver_dim(block_dim),
+                    shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
+                    attributes=OptionalReg(attributes.unsafe_ptr().as_imm()),
+                    num_attributes=UInt32(len(attributes)),
+                ),
                 constant_memory=constant_memory^,
                 location=location.or_else(call_location()),
             )

@@ -28,6 +28,7 @@ from .func_attribute import FuncAttribute
 from .launch_attribute import LaunchAttribute
 
 from max._driver.max_license.hal.plugins import (
+    M_driver_dim,
     M_driver_queue_execute_config_gpu,
 )
 
@@ -1744,14 +1745,18 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         # C ABI, deps and all. (`_DeviceGraphBuilderEnqueuer` is defined
         # below `DeviceGraphBuilder` because it borrows `Self`.)
         var enqueuer = _DeviceGraphBuilderEnqueuer(self, dependencies^)
+        if case .some(cluster_dim) = cluster_dim:
+            attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
         rebind[type_of(f)._Legacy](f._impl)._legacy_external_call_with_pack(
             enqueuer,
             *args,
-            grid_dim=grid_dim,
-            block_dim=block_dim,
-            cluster_dim=cluster_dim,
-            shared_mem_bytes=shared_mem_bytes,
-            attributes=attributes^,
+            config=M_driver_queue_execute_config_gpu(
+                grid=M_driver_dim(grid_dim),
+                block=M_driver_dim(block_dim),
+                shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
+                attributes=OptionalReg(attributes.unsafe_ptr().as_imm()),
+                num_attributes=UInt32(len(attributes)),
+            ),
             constant_memory=constant_memory^,
             location=location.or_else(call_location()),
         )

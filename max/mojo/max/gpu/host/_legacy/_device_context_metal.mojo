@@ -100,7 +100,6 @@ struct MetalDeviceTypeEncoder[encoder_target: CompilationTarget](
 def call_with_pack_metal[
     # TODO(MOCO-5073): Remove once nested autoparameterization is supported
     dense_args_origin: ImmOrigin,
-    attr_origin: ImmOrigin,
     //,
     func: Some[TrivialRegisterPassable],
     ContextT: _FunctionEnqueuer,
@@ -111,7 +110,7 @@ def call_with_pack_metal[
     device_context: LegacyDeviceContext,
     dense_args_addrs: MutPointer[ImmOpaquePointer[dense_args_origin], _],
     dense_args_sizes: MutPointer[UInt64, _],
-    config: M_driver_queue_execute_config_gpu[attr_origin],
+    config: M_driver_queue_execute_config_gpu[_],
     location: SourceLocation,
 ) raises:
     """Wraps the arg pack in `MetalEnqueueFunctionArgs` and enqueues via `ctx`.
@@ -187,7 +186,6 @@ def call_with_pack_metal[
 @inline(.always)
 def call_with_pack_checked_metal[
     HostArgs: TypeList[Trait=RegisterPassable, ...],
-    attr_origin: ImmOrigin,
     //,
     func: Some[TrivialRegisterPassable],
     *Ts: DevicePassable,
@@ -202,7 +200,7 @@ def call_with_pack_checked_metal[
     translated_arg_offsets: Array[Int, num_passed_args],
     extra_align: Int,
     translated_args_ptr: MutPointer[Byte, _],
-    config: M_driver_queue_execute_config_gpu[attr_origin],
+    config: M_driver_queue_execute_config_gpu[_],
     location: SourceLocation,
 ) raises:
     """Encodes Metal kernel arguments and enqueues the function via `ctx`.
