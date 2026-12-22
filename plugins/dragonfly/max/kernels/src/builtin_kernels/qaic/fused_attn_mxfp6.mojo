@@ -891,7 +891,7 @@ def fused_attn_mxfp6_decode_allreduce_kernel[
 
 
 @inline(.never)
-def fused_attn_mxfp6_batch_kernel[
+def fused_attn_mxfp6_batch_body[
     num_cores: Int,
     n_heads: Int,
     head_dim: Int,
@@ -905,13 +905,14 @@ def fused_attn_mxfp6_batch_kernel[
     win_chunks: Int = MXFP6_GEMV_WIN_CHUNKS,
     with_norm: Bool = False,
     with_pre_norm: Bool = False,
+    with_allreduce: Bool = True,
 ](
     output: Pointer[Float16, MutUnsafeAnyOrigin],
     normed: Pointer[Float16, MutUnsafeAnyOrigin],
     pre_norm_input: Pointer[Float16, MutUnsafeAnyOrigin],
     pre_norm_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
-    qkv_w: Pointer[UInt8, MutUnsafeAnyOrigin],
-    o_w: Pointer[UInt8, MutUnsafeAnyOrigin],
+    qkv_w: DMAPointer[UInt8, _],
+    o_w: DMAPointer[UInt8, _],
     freqs: Pointer[Float16, MutUnsafeAnyOrigin],
     row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
     cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
@@ -945,7 +946,11 @@ def fused_attn_mxfp6_batch_kernel[
     rows: Int,
     workspace: MutPointer[Float16, MutUnsafeAnyOrigin],
 ):
-    """Composes Crouton attention with row-major reduction and post-norm."""
+    """Composes Crouton attention with row-major reduction and post-norm.
+
+    The two weights are read only by DMA. Without `with_allreduce` the
+    output is this rank's partial sum, and the caller runs the collective.
+    """
     comptime q_dim = n_heads * head_dim
     comptime kv_dim = n_kv_heads * head_dim
     comptime combined = q_dim + kv_dim if k_eq_v else q_dim + 2 * kv_dim
@@ -1039,7 +1044,8 @@ def fused_attn_mxfp6_batch_kernel[
     global_barrier[num_cores]()
     if hvx:
         batch_crouton_unpack[num_cores](c, output, rows, e)
-    batch_rm_allreduce[num_cores,](output, rows, e, data, tcm, signals)
+    comptime if with_allreduce:
+        batch_rm_allreduce[num_cores,](output, rows, e, data, tcm, signals)
     comptime if with_norm:
         rms_norm_fused_residual_scale_norm_kernel[num_cores=num_cores](
             ffn_in,
@@ -1057,6 +1063,118 @@ def fused_attn_mxfp6_batch_kernel[
             Float16(0),
         )
         global_barrier[num_cores]()
+
+
+@inline(.never)
+def fused_attn_mxfp6_batch_kernel[
+    num_cores: Int,
+    n_heads: Int,
+    head_dim: Int,
+    n_kv_heads: Int,
+    page_size: Int,
+    local_window: Int,
+    interleaved: Bool,
+    k_eq_v: Bool,
+    cache_is_int8: Bool = False,
+    mx_block: Int = mxint8_block[head_dim](),
+    win_chunks: Int = MXFP6_GEMV_WIN_CHUNKS,
+    with_norm: Bool = False,
+    with_pre_norm: Bool = False,
+](
+    output: Pointer[Float16, MutUnsafeAnyOrigin],
+    normed: Pointer[Float16, MutUnsafeAnyOrigin],
+    pre_norm_input: Pointer[Float16, MutUnsafeAnyOrigin],
+    pre_norm_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
+    qkv_w: Pointer[UInt8, MutUnsafeAnyOrigin],
+    o_w: Pointer[UInt8, MutUnsafeAnyOrigin],
+    freqs: Pointer[Float16, MutUnsafeAnyOrigin],
+    row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
+    cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
+    kv_blocks: Pointer[Float16, MutUnsafeAnyOrigin],
+    lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
+    q_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
+    k_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
+    kv_scales: Pointer[Float16, MutUnsafeAnyOrigin],
+    qkv: Pointer[Float16, MutUnsafeAnyOrigin],
+    xq: Pointer[Float16, MutUnsafeAnyOrigin],
+    heads_out: Pointer[Float16, MutUnsafeAnyOrigin],
+    residual_out: Pointer[Float16, MutUnsafeAnyOrigin],
+    ffn_in: Pointer[Float16, MutUnsafeAnyOrigin],
+    residual_in: Pointer[Float16, MutUnsafeAnyOrigin],
+    gamma1: Pointer[Float16, MutUnsafeAnyOrigin],
+    gamma2: Pointer[Float16, MutUnsafeAnyOrigin],
+    layer_scalar: Pointer[Float16, MutUnsafeAnyOrigin],
+    e: Int,
+    batch_size: Int,
+    num_layers: Int,
+    max_pages_per_seq: Int,
+    layer_idx: Int,
+    qk_norm_eps: Float32,
+    scale: Float16,
+    epsilon1: Float32,
+    epsilon2: Float32,
+    epsilon_in: Float32,
+    data: MutPointer[UInt8, MutUnsafeAnyOrigin],
+    tcm: MutPointer[UInt8, MutUnsafeAnyOrigin],
+    signals: MutPointer[UInt32, MutUnsafeAnyOrigin],
+    rows: Int,
+    workspace: MutPointer[Float16, MutUnsafeAnyOrigin],
+):
+    """Composes Crouton attention with row-major reduction and post-norm."""
+    fused_attn_mxfp6_batch_body[
+        num_cores=num_cores,
+        n_heads=n_heads,
+        head_dim=head_dim,
+        n_kv_heads=n_kv_heads,
+        page_size=page_size,
+        local_window=local_window,
+        interleaved=interleaved,
+        k_eq_v=k_eq_v,
+        cache_is_int8=cache_is_int8,
+        mx_block=mx_block,
+        win_chunks=win_chunks,
+        with_norm=with_norm,
+        with_pre_norm=with_pre_norm,
+    ](
+        output,
+        normed,
+        pre_norm_input,
+        pre_norm_gamma,
+        qkv_w,
+        o_w,
+        freqs,
+        row_offsets,
+        cache_lengths,
+        kv_blocks,
+        lookup_table,
+        q_gamma,
+        k_gamma,
+        kv_scales,
+        qkv,
+        xq,
+        heads_out,
+        residual_out,
+        ffn_in,
+        residual_in,
+        gamma1,
+        gamma2,
+        layer_scalar,
+        e,
+        batch_size,
+        num_layers,
+        max_pages_per_seq,
+        layer_idx,
+        qk_norm_eps,
+        scale,
+        epsilon1,
+        epsilon2,
+        epsilon_in,
+        data,
+        tcm,
+        signals,
+        rows,
+        workspace,
+    )
 
 
 @inline(.never)

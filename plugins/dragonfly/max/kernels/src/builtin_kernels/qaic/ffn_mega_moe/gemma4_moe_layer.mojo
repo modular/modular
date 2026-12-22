@@ -42,11 +42,12 @@ from qaic_max.host.qaic import (
 )
 
 from qaic_max.target import (
+    is_aic100,
     npu_core_idx,
     npu_thread_idx,
     NPU_ALL_THREADS,
 )
-from qaic_max.dma import DMAPointer, DMAPointerSource
+from qaic_max.dma import DMAOps, DMAPointer, DMAPointerSource
 from qaic_max.qshim import INVALID_UDMA_HANDLE
 from std.sys import size_of
 from std.utils import StaticTuple
@@ -56,7 +57,14 @@ from ..fused_attn_mxfp6 import (
     _check_attn_operands,
     _tensor_desc,
     attn_mxfp6_decode,
+    fused_attn_mxfp6_batch_body,
     fused_attn_mxfp6_decode_body,
+)
+from ..fused_batch_mxfp6 import (
+    batch_crouton_activate,
+    batch_crouton_matmul,
+    batch_crouton_pack,
+    batch_crouton_unpack,
 )
 from ..gemv_mxfp6 import (
     MXFP6_GEMV_WIN_CHUNKS,
@@ -72,6 +80,7 @@ from ..gemma4_moe_route import (
 )
 from ..gemma4_moe_tail import (
     gemma4_moe_tail,
+    gemma4_moe_tail_kernel,
     gemma4_moe_tail_one_row,
 )
 from ..qshmem_allreduce import (
@@ -83,19 +92,27 @@ from ..qshmem_allreduce import (
     _ar_desc,
     _ar_require_pow2,
     _qshmem_allreduce_state_for_rank,
+    qshmem_allreduce_1stage_body,
     qshmem_allreduce_put_body,
 )
 from ..rms_norm import rms_norm, rms_norm_impl
+from ..tile.batch_crouton import BATCH_CROUTON_ROWS
 from ..utils import DRAGONFLY_NUM_CORES, global_barrier
 from .ffn_layer_gemv import (
     _combine_expert_partials,
     ffn_layer_gemv_applies,
     ffn_layer_gemv_dispatch,
     ffn_layer_spans_applies,
+    ffn_layer_spans_rows_fit,
     phase1_issue_first,
 )
-from .ffn_mega import FFN_NUM_CORES
+from .ffn_mega import (
+    FFN_NUM_CORES,
+    ffn_mega_combine_body,
+    ffn_mega_combine_body_fits,
+)
 from .ffn_route_layer import (
+    GEMMA4_SHARED_GEMV_MAX_ROWS,
     _route_ffn_unfused_allreduce,
     gemma4_moe_route_ffn_body,
 )
@@ -106,11 +123,65 @@ comptime _NSCALAR: Int = 22
 comptime _NARGS: Int = _NPTR + _NSCALAR + 3
 comptime _LAYER_CORES: Int = FFN_NUM_CORES
 """Cores every layer launch dispatches, the `num_cores` its kernel takes."""
+comptime _LAYER_ROWS_MAX: Int = 8
+"""The most decode rows `_layer_body[multi_row=True]` takes."""
+
+
+@inline(.always)
+def _allreduce_chunks(
+    values: Pointer[Float16, MutUnsafeAnyOrigin],
+    elements: Int,
+    data: Pointer[UInt8, MutUnsafeAnyOrigin],
+    tcm: Pointer[UInt8, MutUnsafeAnyOrigin],
+    signals: Pointer[UInt32, MutUnsafeAnyOrigin],
+):
+    """Reduces `values` in place, one collective per
+    `QSHMEM_ALLREDUCE_MAX_ELEMS` chunk, as `batch_rm_allreduce` chunks it.
+    Core 0's compute threads only.
+
+    A payload of three or more chunks takes the get-based body, which lands
+    in VTCM. With the put body for all three chunks, the 32-row
+    feed-forward collective gave wrong sums inside the group launch on
+    AI200. The same calls in a launch of their own give correct sums
+    (`test_gemma4_moe_allreduce_chunks`), so the cause is not known.
+    """
+    var ptr = values.as_unsafe_any_origin()
+    var put = elements <= 2 * QSHMEM_ALLREDUCE_MAX_ELEMS
+    for off in range(0, elements, QSHMEM_ALLREDUCE_MAX_ELEMS):
+        var count = min(QSHMEM_ALLREDUCE_MAX_ELEMS, elements - off)
+        var chunk = ptr.unsafe_offset(off)
+        var nbytes = UInt32(count * size_of[Float16]())
+        if put:
+            qshmem_allreduce_put_body[.float16](
+                chunk, chunk, data, tcm, signals, nbytes
+            )
+        else:
+            qshmem_allreduce_1stage_body[.float16](
+                chunk, chunk, data, tcm, signals, nbytes
+            )
+
+
+def check_layer_modes[
+    multi_row: Bool, mega_ffn: Bool, early_qkv: Bool, next_qkv_n: Int
+]():
+    """Fails compilation for a fused layer mode combination it can't run.
+
+    Parameters:
+        multi_row: Whether the layer takes 2 or more decode rows.
+        mega_ffn: Whether the feed-forward is the HMX expert kernel.
+        early_qkv: Whether the qkv projection's first round is issued early.
+        next_qkv_n: The width of the next layer's early qkv round, or 0.
+    """
+    comptime assert not multi_row or (
+        not early_qkv and next_qkv_n == 0
+    ), "the early transfers are one-row only"
+    comptime assert multi_row or not mega_ffn, "mega_ffn is multi-row"
 
 
 @inline(.always)
 def _layer_body[
     S: DMAPointerSource,
+    NS: DMAPointerSource,
     //,
     num_cores: Int,
     n_heads: Int,
@@ -132,9 +203,11 @@ def _layer_body[
     next_qkv_n: Int = 0,
     act_s: ffn_act_type = ffn_gelu_tanh,
     act_e: ffn_act_type = ffn_gelu_tanh,
+    multi_row: Bool = False,
+    mega_ffn: Bool = False,
 ](
     attn_out: Pointer[Float16, MutUnsafeAnyOrigin],
-    normed: DMAPointer[Float16, _],
+    normed: DMAPointer[Float16, NS],
     qkv_w: DMAPointer[UInt8, S],
     o_w: DMAPointer[UInt8, S],
     freqs: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -209,6 +282,7 @@ def _layer_body[
     tcm: Pointer[UInt8, MutUnsafeAnyOrigin],
     signals: Pointer[UInt32, MutUnsafeAnyOrigin],
     next_qkv_w: DMAPointer[UInt8, S],
+    attn_ws: Pointer[Float16, MutUnsafeAnyOrigin],
     qkv_first: UInt32 = INVALID_UDMA_HANDLE,
 ) -> UInt32:
     """One decoder layer: the attention composite, its collective, the
@@ -227,69 +301,168 @@ def _layer_body[
     layer's qkv projection in the same launch, the layer issues that round
     from `next_qkv_w` once the feed-forward ends, while core 0 runs the
     collective and the last core the tail, and returns the handle.
+
+    With `multi_row` the layer takes `2 <= num_rows <= 8` decode rows, one
+    per sequence (`_layer_rows_fusable`): the attention is the HMX batch
+    body over `attn_ws`, the route and feed-forward phases are the
+    multi-row ones with phase 2 streaming each routed slot's down tiles in
+    long runs (`_layer_phase2_spans`) and the combine after it, and the
+    tail runs on every core. None of the early transfers run, so no phase
+    relies on VTCM another one left behind. With `mega_ffn` too it takes
+    up to `BATCH_CROUTON_ROWS` rows (`_layer_rows_mega_fusable`): the route
+    stops at the gather, and the feed-forward is the HMX shared MLP over
+    `attn_ws`, then the HMX expert kernel with the combine over the
+    partials ahead of it.
     """
-    comptime if pre_norm:
-        rms_norm_impl[num_cores=num_cores, multiply_before_cast=True](
-            residual, normed, gamma_in, num_rows, hidden, eps_in, Float16(0)
+    check_layer_modes[multi_row, mega_ffn, early_qkv, next_qkv_n]()
+    # With `mega_ffn` the experts' combine partials lead the workspace and
+    # `c` holds the shared half then the routed half, each `[rows, hidden]`.
+    var ffn_ws = attn_ws
+    var attn_ws_ = attn_ws
+    comptime if mega_ffn:
+        attn_ws_ = attn_ws.unsafe_offset(num_rows * TOP_K * hidden)
+    comptime if multi_row:
+        # The HMX attention packs its input with core loads, and a launch's
+        # own input is mapped for DMA only, so the rows go through
+        # `normed_next`, which only the tail writes.
+        comptime if pre_norm:
+            rms_norm_impl[num_cores=num_cores, multiply_before_cast=True](
+                residual,
+                normed_next,
+                gamma_in,
+                num_rows,
+                hidden,
+                eps_in,
+                Float16(0),
+            )
+            global_barrier[num_cores]()
+        elif NS == DMAPointerSource.jit_ptr:
+            if Int(npu_core_idx()) == 0 and Int(npu_thread_idx()) == 0:
+                _ = DMAOps.wait(
+                    DMAOps.submit_linear_copy(
+                        UInt32(0),
+                        normed,
+                        num_rows * hidden * size_of[Float16](),
+                        DMAPointer(normed_next),
+                        0,
+                    )
+                )
+            global_barrier[num_cores]()
+        fused_attn_mxfp6_batch_body[
+            num_cores=num_cores,
+            n_heads=n_heads,
+            head_dim=head_dim,
+            n_kv_heads=n_kv_heads,
+            page_size=page_size,
+            local_window=local_window,
+            interleaved=interleaved,
+            k_eq_v=k_eq_v,
+            cache_is_int8=cache_is_int8,
+            with_allreduce=False,
+        ](
+            attn_out,
+            normed_next,
+            attn_out,
+            attn_out,
+            qkv_w,
+            o_w,
+            freqs,
+            row_offsets,
+            cache_lengths,
+            kv_blocks,
+            lookup_table,
+            q_gamma,
+            k_gamma,
+            kv_scales,
+            qkv,
+            xq,
+            heads,
+            attn_out,
+            attn_out,
+            attn_out,
+            attn_out,
+            attn_out,
+            attn_out,
+            e,
+            batch_size,
+            num_layers,
+            max_pages_per_seq,
+            layer_idx,
+            qk_norm_eps,
+            scale,
+            Float32(0),
+            Float32(0),
+            Float32(0),
+            data,
+            tcm,
+            signals,
+            num_rows,
+            attn_ws_,
         )
-        global_barrier[num_cores]()
-    fused_attn_mxfp6_decode_body[
-        num_cores=num_cores,
-        n_heads=n_heads,
-        head_dim=head_dim,
-        n_kv_heads=n_kv_heads,
-        page_size=page_size,
-        local_window=local_window,
-        interleaved=interleaved,
-        k_eq_v=k_eq_v,
-        cache_is_int8=cache_is_int8,
-        early_qkv=early_qkv,
-    ](
-        attn_out,
-        normed,
-        qkv_w,
-        o_w,
-        freqs,
-        row_offsets,
-        cache_lengths,
-        kv_blocks,
-        lookup_table,
-        q_gamma,
-        k_gamma,
-        kv_scales,
-        qkv,
-        xq,
-        heads,
-        e,
-        batch_size,
-        num_layers,
-        max_pages_per_seq,
-        layer_idx,
-        qk_norm_eps,
-        scale,
-        qkv_first,
-    )
+    else:
+        comptime if pre_norm:
+            rms_norm_impl[num_cores=num_cores, multiply_before_cast=True](
+                residual,
+                normed,
+                gamma_in,
+                num_rows,
+                hidden,
+                eps_in,
+                Float16(0),
+            )
+            global_barrier[num_cores]()
+        fused_attn_mxfp6_decode_body[
+            num_cores=num_cores,
+            n_heads=n_heads,
+            head_dim=head_dim,
+            n_kv_heads=n_kv_heads,
+            page_size=page_size,
+            local_window=local_window,
+            interleaved=interleaved,
+            k_eq_v=k_eq_v,
+            cache_is_int8=cache_is_int8,
+            early_qkv=early_qkv,
+        ](
+            attn_out,
+            normed,
+            qkv_w,
+            o_w,
+            freqs,
+            row_offsets,
+            cache_lengths,
+            kv_blocks,
+            lookup_table,
+            q_gamma,
+            k_gamma,
+            kv_scales,
+            qkv,
+            xq,
+            heads,
+            e,
+            batch_size,
+            num_layers,
+            max_pages_per_seq,
+            layer_idx,
+            qk_norm_eps,
+            scale,
+            qkv_first,
+        )
     global_barrier[num_cores]()
     # On cores 1 and up the router's weight rows and then phase 1's first
     # round stream in during the collective, the rows queued first since the
     # router reads them first; core 0 runs the collective and skips both.
     var front_w = INVALID_UDMA_HANDLE
-    if Int(npu_core_idx()) != 0:
-        front_w = route_front_issue_weights[num_cores](router_w, hidden, E)
-    var p1_first = phase1_issue_first[num_cores](W_sgu, hidden, inter)
+    var p1_first = INVALID_UDMA_HANDLE
+    comptime if not multi_row:
+        if Int(npu_core_idx()) != 0:
+            front_w = route_front_issue_weights[num_cores](router_w, hidden, E)
+        p1_first = phase1_issue_first[num_cores](W_sgu, hidden, inter)
     if n_ranks > 1:
         if (
             Int(npu_core_idx()) == 0
             and Int(npu_thread_idx()) < _AR_NUM_COMPUTE_THREADS
         ):
-            qshmem_allreduce_put_body[.float16](
-                attn_out.as_unsafe_any_origin(),
-                attn_out.as_unsafe_any_origin(),
-                data,
-                tcm,
-                signals,
-                UInt32(num_rows * e * size_of[Float16]()),
-            )
+            _allreduce_chunks(attn_out, num_rows * e, data, tcm, signals)
         global_barrier[num_cores]()
     gemma4_moe_route_ffn_body[
         num_cores=num_cores,
@@ -298,11 +471,12 @@ def _layer_body[
         gelu_scale_s=gelu_scale_s,
         gelu_scale_e=gelu_scale_e,
         split_combine=True,
-        one_row=True,
-        early_p1=True,
-        early_p2=True,
+        one_row=not multi_row,
+        early_p1=not multi_row,
+        early_p2=not multi_row,
         act_s=act_s,
         act_e=act_e,
+        route_only=mega_ffn,
     ](
         c,
         residual_out,
@@ -345,12 +519,55 @@ def _layer_body[
         front_w,
     )
     global_barrier[num_cores]()
-    _combine_expert_partials[num_cores, TOP_K](
-        c, expert_in, router_weight, num_rows, hidden
-    )
-    if n_ranks > 1:
-        # The collective reads the half every core just combined.
+    comptime if mega_ffn:
+        # The HMX projections cost the same at any row count, where the
+        # GEMV pays one weight pass per row. The Crouton tiles reuse the
+        # attention's workspace, which is dead by now.
+        var leg_s = (inter + 31) // 32 * 32
+        var a = attn_ws_
+        var gu = a.unsafe_offset(BATCH_CROUTON_ROWS * max(hidden, leg_s))
+        var cs = gu.unsafe_offset(BATCH_CROUTON_ROWS * max(2 * leg_s, hidden))
+        batch_crouton_pack[num_cores](a, mlp_in, num_rows, hidden)
         global_barrier[num_cores]()
+        batch_crouton_matmul[num_cores](gu, a, W_sgu, hidden, 2 * leg_s)
+        global_barrier[num_cores]()
+        batch_crouton_activate[num_cores, gelu_scale_s, act_s](
+            a, gu, leg_s, inter
+        )
+        global_barrier[num_cores]()
+        batch_crouton_matmul[num_cores](cs, a, W_sdn, leg_s, hidden)
+        global_barrier[num_cores]()
+        batch_crouton_unpack[num_cores](cs, c, num_rows, hidden)
+        global_barrier[num_cores]()
+        ffn_mega_combine_body[
+            TOP_K=TOP_K,
+            loss_scale_recip=Int(1.0 / gelu_scale_e + 0.5),
+            num_cores=num_cores,
+            act=act_e,
+        ](
+            expert_in,
+            W_egu,
+            W_edn,
+            c.unsafe_offset(num_rows * hidden),
+            ffn_ws,
+            expert_start_indices,
+            expert_ids,
+            restore_token_order,
+            router_weight,
+            token_expert_order,
+            E,
+            hidden,
+            moe_dim,
+            num_rows,
+        )
+        global_barrier[num_cores]()
+    comptime if not mega_ffn:
+        _combine_expert_partials[num_cores, TOP_K](
+            c, expert_in, router_weight, num_rows, hidden
+        )
+        if n_ranks > 1:
+            # The collective reads the half every core just combined.
+            global_barrier[num_cores]()
     var next_qkv_first = INVALID_UDMA_HANDLE
     comptime if next_qkv_n > 0:
         next_qkv_first = gemv_mxfp6_issue_first[num_cores](
@@ -361,41 +578,59 @@ def _layer_body[
             Int(npu_core_idx()) == 0
             and Int(npu_thread_idx()) < _AR_NUM_COMPUTE_THREADS
         ):
-            qshmem_allreduce_put_body[.float16](
-                c.as_unsafe_any_origin(),
-                c.as_unsafe_any_origin(),
-                data,
-                tcm,
-                signals,
-                UInt32(num_rows * 2 * hidden * size_of[Float16]()),
-            )
+            _allreduce_chunks(c, num_rows * 2 * hidden, data, tcm, signals)
         global_barrier[num_cores]()
     else:
         # Orders the combine's stores before the tail's transfers.
         global_barrier[num_cores]()
-    # The tail goes to the last core: core 0 runs the collectives, and the
-    # launch's next one waits on core 0 finishing.
-    gemma4_moe_tail_one_row[
-        multiply_before_cast=True,
-        next_norm=next_norm,
-        tail_core=num_cores - 1,
-    ](
-        normed_next,
-        residual_next,
-        c,
-        c.unsafe_offset(hidden),
-        residual_out,
-        gamma_mlp,
-        gamma_moe,
-        gamma_post_ffn,
-        gamma_next,
-        layer_scalar,
-        hidden,
-        eps_mlp,
-        eps_moe,
-        eps_post_ffn,
-        eps_next,
-    )
+    comptime if multi_row:
+        gemma4_moe_tail_kernel[
+            num_cores=num_cores,
+            multiply_before_cast=True,
+            next_norm=next_norm,
+        ](
+            normed_next,
+            residual_next,
+            c,
+            c.unsafe_offset(num_rows * hidden if mega_ffn else hidden),
+            residual_out,
+            gamma_mlp,
+            gamma_moe,
+            gamma_post_ffn,
+            gamma_next,
+            layer_scalar,
+            num_rows,
+            hidden,
+            hidden if mega_ffn else 2 * hidden,
+            eps_mlp,
+            eps_moe,
+            eps_post_ffn,
+            eps_next,
+        )
+    else:
+        # The tail goes to the last core: core 0 runs the collectives, and
+        # the launch's next one waits on core 0 finishing.
+        gemma4_moe_tail_one_row[
+            multiply_before_cast=True,
+            next_norm=next_norm,
+            tail_core=num_cores - 1,
+        ](
+            normed_next,
+            residual_next,
+            c,
+            c.unsafe_offset(hidden),
+            residual_out,
+            gamma_mlp,
+            gamma_moe,
+            gamma_post_ffn,
+            gamma_next,
+            layer_scalar,
+            hidden,
+            eps_mlp,
+            eps_moe,
+            eps_post_ffn,
+            eps_next,
+        )
     comptime if not last:
         global_barrier[num_cores]()
     return next_qkv_first
@@ -594,6 +829,7 @@ def gemma4_moe_layer_kernel[
         tcm,
         signals,
         qkv_w,
+        attn_out,
     )
 
 
@@ -903,6 +1139,84 @@ def _layer_fusable(
     )
 
 
+def _layer_rows_fusable(
+    num_rows: Int,
+    batch_size: Int,
+    num_experts: Int,
+    top_k: Int,
+    hidden: Int,
+    inter: Int,
+    moe_dim: Int,
+    max_pages_per_seq: Int,
+) -> Bool:
+    """Whether a decode step of 2 to 8 rows runs `_layer_body[multi_row=True]`
+    as one launch: one row per sequence, the route and feed-forward within
+    their multi-row GEMV bounds, the attention within the HMX batch body's
+    bounds, the collectives within one slot. `max_pages_per_seq` is the
+    widest page-table row of the layers the launch runs."""
+    return (
+        2 <= num_rows <= _LAYER_ROWS_MAX
+        and num_rows == batch_size
+        and num_rows <= ROUTE_GEMV_MAX_ROWS
+        and ffn_layer_gemv_applies(
+            FFN_NUM_CORES, num_experts, num_rows, top_k, hidden, inter, moe_dim
+        )
+        and ffn_layer_spans_rows_fit(
+            FFN_NUM_CORES, num_experts, num_rows, top_k, hidden, inter, moe_dim
+        )
+        and max_pages_per_seq <= 1024
+        and hidden % 64 == 0
+        and num_rows * 2 * hidden <= QSHMEM_ALLREDUCE_MAX_ELEMS
+    )
+
+
+def _layer_rows_ranks_ok(n_ranks: Int) -> Bool:
+    """Whether a multi-row launch may run at `n_ranks`. On AIC100 the first
+    put collective of a queued multi-row launch gave wrong sums in about
+    half the runs. The put body's entry round removes that there but hangs
+    the model on AIC200, so AIC100 keeps the unfused path wherever the
+    launch has collectives."""
+    return n_ranks <= 1 or not is_aic100()
+
+
+def _layer_rows_mega_min(n_ranks: Int) -> Int:
+    """The fewest rows `_layer_rows_mega_fusable` steps run as
+    `_layer_body[mega_ffn=True]` where `_layer_rows_fusable` takes them too.
+    The HMX expert kernel's cost per active expert is flat in rows, so it
+    passes the multi-row GEMV feed-forward only where each rank's experts are
+    narrow; on wider ranks the GEMV feed-forward stays ahead to its row
+    limit."""
+    return 6 if n_ranks >= 4 else _LAYER_ROWS_MAX + 1
+
+
+def _layer_rows_mega_fusable[
+    TOP_K: Int
+](
+    num_rows: Int,
+    batch_size: Int,
+    num_experts: Int,
+    hidden: Int,
+    moe_dim: Int,
+    max_pages_per_seq: Int,
+) -> Bool:
+    """Whether a decode step of 2 or more rows can run
+    `_layer_body[multi_row=True, mega_ffn=True]` as one launch: one row
+    per sequence within the HMX Crouton tile, and the experts at a tile
+    point the HMX kernel fits. Above `ROUTE_GEMV_MAX_ROWS` rows the launch
+    still scores the router with the GEMV, where the unfused graph uses the
+    HMX matmul, so a near-tie can route a row to a different expert than
+    the unfused graph does."""
+    return (
+        2 <= num_rows <= BATCH_CROUTON_ROWS
+        and num_rows == batch_size
+        and max_pages_per_seq <= 1024
+        and hidden % 64 == 0
+        and ffn_mega_combine_body_fits[TOP_K](
+            FFN_NUM_CORES, num_experts, num_rows, hidden, moe_dim
+        )
+    )
+
+
 def _layer_unfused[
     n_heads: Int,
     head_dim: Int,
@@ -1043,6 +1357,7 @@ def _layer_unfused[
         num_cores=FFN_NUM_CORES,
         act_s=act_s,
         act_e=act_e,
+        shared_gemv_max_rows=GEMMA4_SHARED_GEMV_MAX_ROWS,
     ](
         ctx,
         f16(15),

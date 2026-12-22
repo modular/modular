@@ -21,8 +21,11 @@ collectives. The layers share one set of scratch outputs, and each reads
 the `normed_next` and `residual_next` the previous layer's tail wrote.
 Bit `j` of `kinds` makes layer `j` a global layer rather than a sliding
 one, which takes that kind's cache, RoPE table and attention geometry. A
-step `_layer_fusable` rejects runs the three layers' unfused paths one
-after another.
+one-row decode step `_layer_fusable` takes runs the one-row bodies; a
+multi-row decode step runs the multi-row ones, with the HMX feed-forward
+(`_layer_rows_mega_fusable`) from `_layer_rows_mega_min` rows or where the
+GEMV one (`_layer_rows_fusable`) does not fit. Any other step runs the
+three layers' unfused paths one after another.
 """
 
 from max.gpu.host import DeviceContext
@@ -42,6 +45,7 @@ from .._device import DRAGONFLY
 from ..fused_attn_mxfp6 import _check_attn_operands
 from ..gemma4_moe_route import _VEC_W
 from ..qshmem_allreduce import _ar_require_pow2
+from ..tile.batch_crouton import BATCH_CROUTON_ROWS
 from .ffn_activation import ffn_act_type, ffn_gelu_tanh
 from .gemma4_moe_layer import (
     _LAYER_CORES,
@@ -49,6 +53,10 @@ from .gemma4_moe_layer import (
     _enqueue_layer_kernel,
     _layer_body,
     _layer_fusable,
+    _layer_rows_fusable,
+    _layer_rows_mega_fusable,
+    _layer_rows_mega_min,
+    _layer_rows_ranks_ok,
     _layer_unfused,
 )
 
@@ -92,7 +100,7 @@ comptime _LAYER_PTRS = StaticTuple[Int, 20](
 )
 """The pointer arguments each layer has its own of: weights, gammas and its
 routing output."""
-comptime _GPTR: Int = 25 + 2 * 5 + _LAYER_GROUP * 20
+comptime _GPTR: Int = 25 + 2 * 5 + _LAYER_GROUP * 20 + 1
 """Pointer arguments of `gemma4_moe_layer_group_kernel`."""
 comptime _GSCALAR: Int = 26
 """Its scalar arguments: 13 ints, 10 f32s, 3 f16s."""
@@ -126,6 +134,8 @@ def gemma4_moe_layer_group_kernel[
     pre_norm: Bool,
     act_s: ffn_act_type = ffn_gelu_tanh,
     act_e: ffn_act_type = ffn_gelu_tanh,
+    multi_row: Bool = False,
+    mega_ffn: Bool = False,
 ](
     attn_out: Pointer[Float16, MutUnsafeAnyOrigin],
     normed: DMAPointer[Float16, .jit_ptr],
@@ -222,6 +232,7 @@ def gemma4_moe_layer_group_kernel[
     gamma_post_ffn2: Pointer[Float16, MutUnsafeAnyOrigin],
     gamma_next2: Pointer[Float16, MutUnsafeAnyOrigin],
     layer_scalar2: Pointer[Float16, MutUnsafeAnyOrigin],
+    attn_ws: Pointer[Float16, MutUnsafeAnyOrigin],
     batch_size: Int,
     num_rows: Int,
     hidden: Int,
@@ -257,7 +268,10 @@ def gemma4_moe_layer_group_kernel[
     ones, the sliding (`_l`) and global (`_g`) kinds' ones, and each
     layer's own (suffix `j`). The buffers only DMA reads or writes are
     `DMAPointer`s, which the launch maps as HSV39 where the part supports
-    it."""
+    it. `multi_row` runs each layer as `_layer_body[multi_row=True]`, for 2
+    to 8 decode rows, without the cross-layer qkv prefetch; with `mega_ffn`
+    too, for up to 32 rows, the feed-forward is the HMX shared MLP and the
+    HMX expert kernel."""
     var qkv_w_ = StaticTuple[DMAPointer[UInt8, .jit_ptr], _LAYER_GROUP](
         qkv_w0, qkv_w1, qkv_w2
     )
@@ -363,12 +377,16 @@ def gemma4_moe_layer_group_kernel[
             next_norm=next_norm or j < _LAYER_GROUP - 1,
             pre_norm=pre_norm and j == 0,
             last=j == _LAYER_GROUP - 1,
-            early_qkv=j > 0,
+            early_qkv=j > 0 and not multi_row,
             next_qkv_n=(
-                (global_qkv if next_glob else local_qkv) if has_next else 0
+                (global_qkv if next_glob else local_qkv) if (
+                    has_next and not multi_row
+                ) else 0
             ),
             act_s=act_s,
             act_e=act_e,
+            multi_row=multi_row,
+            mega_ffn=mega_ffn,
         ](
             attn_out,
             layer_in,
@@ -446,6 +464,7 @@ def gemma4_moe_layer_group_kernel[
             tcm,
             signals,
             qkv_w_[j + 1 if has_next else j],
+            attn_ws,
             qkv_first,
         )
 
@@ -474,6 +493,8 @@ def _layer_group_launch[
     pre_norm: Bool,
     act_s: ffn_act_type = ffn_gelu_tanh,
     act_e: ffn_act_type = ffn_gelu_tanh,
+    multi_row: Bool = False,
+    mega_ffn: Bool = False,
 ](
     ctx: DeviceContext,
     ptrs: StaticTuple[
@@ -515,6 +536,8 @@ def _layer_group_launch[
         pre_norm=pre_norm,
         act_s=act_s,
         act_e=act_e,
+        multi_row=multi_row,
+        mega_ffn=mega_ffn,
     ]
     var l_slot = -1
     var g_slot = -1
@@ -585,9 +608,44 @@ def _layer_group_launch[
             UInt64(Int(f16_h.unsafe_ptr().unsafe_offset(i))),
             UInt32(size_of[Float16]()),
         )
-    _enqueue_layer_kernel[kernel](
-        ctx, ptr_h.unsafe_ptr(), _GPTR, scalars, _GARGS, rank, n_ranks
-    )
+    comptime if multi_row:
+        # The multi-row attention's Crouton workspace. The one-row bodies
+        # never read its slot, which keeps the shared stand-in.
+        comptime q_dim = max(
+            local_n_heads * local_head_dim, global_n_heads * global_head_dim
+        )
+        comptime combined = max(
+            local_n_heads * local_head_dim
+            + (1 if local_k_eq_v else 2) * local_n_kv_heads * local_head_dim,
+            global_n_heads * global_head_dim
+            + (1 if global_k_eq_v else 2) * global_n_kv_heads * global_head_dim,
+        )
+        var e = ints[0][0]
+        # `mega_ffn` puts the experts' combine partials, `num_rows * TOP_K`
+        # rows of `hidden`, ahead of the attention's tiles.
+        var partials = ints[0][5] * TOP_K * ints[0][6] if mega_ffn else 0
+        var tiles = 2 * max(e, q_dim) + max(e, combined)
+        comptime if mega_ffn:
+            # The shared MLP's Crouton tiles share the attention's span.
+            var hidden = ints[0][6]
+            var leg = (ints[0][7] + 31) // 32 * 32
+            tiles = max(tiles, max(hidden, leg) + max(2 * leg, hidden) + hidden)
+        var attn_ws = ctx.enqueue_create_buffer[.float16](
+            partials + BATCH_CROUTON_ROWS * tiles
+        )
+        ptr_h[_GPTR - 1] = (
+            attn_ws.unsafe_ptr()
+            .unsafe_bitcast[NoneType]()
+            .as_unsafe_any_origin()
+        )
+        _enqueue_layer_kernel[kernel](
+            ctx, ptr_h.unsafe_ptr(), _GPTR, scalars, _GARGS, rank, n_ranks
+        )
+        _ = attn_ws^
+    else:
+        _enqueue_layer_kernel[kernel](
+            ctx, ptr_h.unsafe_ptr(), _GPTR, scalars, _GARGS, rank, n_ranks
+        )
     # The launch reads these lists only through their addresses; keep them
     # alive past the launch.
     _ = ints_h^
@@ -759,9 +817,9 @@ def _layer_group_execute[
     ctx: DeviceContext,
 ) raises:
     """Shape checks, then one launch when the step is a decode step every
-    layer fuses (`_layer_fusable`), else each layer's unfused path in
-    order. `kv_dims_k` is kind `k`'s cache (num_layers, page_size,
-    n_kv_heads, head_dim)."""
+    layer fuses (`_layer_fusable` for one row, `_layer_rows_fusable` for
+    more), else each layer's unfused path in order. `kv_dims_k` is kind
+    `k`'s cache (num_layers, page_size, n_kv_heads, head_dim)."""
     comptime assert attn_out.rank == 2
     comptime assert qkv_out.rank == 2
     comptime assert xq_out.rank == 2
@@ -1873,6 +1931,89 @@ def _layer_group_execute[
             pre_norm=pre_norm,
             act_s=act_s,
             act_e=act_e,
+        ](ctx, ptrs, ints, f32s, f16s, UInt32(rank_id), UInt32(num_ranks))
+        return
+    var max_pages = 0
+    comptime for j in range(_LAYER_GROUP):
+        max_pages = max(max_pages, ints[j][3])
+    var multi_ok = (
+        local_head_dim % 64 == 0
+        and global_head_dim % 64 == 0
+        and _layer_rows_ranks_ok(num_ranks)
+    )
+    var rows_ok = multi_ok and _layer_rows_fusable(
+        num_rows,
+        batch_size,
+        num_experts,
+        top_k,
+        hidden,
+        inter,
+        moe_dim,
+        max_pages,
+    )
+    var mega_ok = multi_ok and _layer_rows_mega_fusable[top_k](
+        num_rows,
+        batch_size,
+        num_experts,
+        hidden,
+        moe_dim,
+        max_pages,
+    )
+    if mega_ok and (not rows_ok or num_rows >= _layer_rows_mega_min(num_ranks)):
+        _layer_group_launch[
+            kinds=kinds,
+            local_n_heads=local_n_heads,
+            local_head_dim=local_head_dim,
+            local_n_kv_heads=local_n_kv_heads,
+            local_window=local_window,
+            local_interleaved=local_interleaved,
+            local_k_eq_v=local_k_eq_v,
+            global_n_heads=global_n_heads,
+            global_head_dim=global_head_dim,
+            global_n_kv_heads=global_n_kv_heads,
+            global_window=global_window,
+            global_interleaved=global_interleaved,
+            global_k_eq_v=global_k_eq_v,
+            page_size=page_size,
+            cache_is_int8=cache_is_int8,
+            E=num_experts,
+            TOP_K=top_k,
+            gelu_scale_s=gelu_scale_s,
+            gelu_scale_e=gelu_scale_e,
+            next_norm=next_norm,
+            pre_norm=pre_norm,
+            act_s=act_s,
+            act_e=act_e,
+            multi_row=True,
+            mega_ffn=True,
+        ](ctx, ptrs, ints, f32s, f16s, UInt32(rank_id), UInt32(num_ranks))
+        return
+    if rows_ok:
+        _layer_group_launch[
+            kinds=kinds,
+            local_n_heads=local_n_heads,
+            local_head_dim=local_head_dim,
+            local_n_kv_heads=local_n_kv_heads,
+            local_window=local_window,
+            local_interleaved=local_interleaved,
+            local_k_eq_v=local_k_eq_v,
+            global_n_heads=global_n_heads,
+            global_head_dim=global_head_dim,
+            global_n_kv_heads=global_n_kv_heads,
+            global_window=global_window,
+            global_interleaved=global_interleaved,
+            global_k_eq_v=global_k_eq_v,
+            page_size=page_size,
+            cache_is_int8=cache_is_int8,
+            E=num_experts,
+            TOP_K=top_k,
+            gelu_scale_s=gelu_scale_s,
+            gelu_scale_e=gelu_scale_e,
+            next_norm=next_norm,
+            pre_norm=pre_norm,
+            act_s=act_s,
+            act_e=act_e,
+            multi_row=True,
         ](ctx, ptrs, ints, f32s, f16s, UInt32(rank_id), UInt32(num_ranks))
         return
     comptime for j in range(_LAYER_GROUP):

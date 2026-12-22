@@ -44,11 +44,12 @@ from builtin_kernels.qaic.fused_gemv_allreduce import _allreduce_1stage_rank
 from builtin_kernels.qaic.mxfp6 import pack_mxfp6_elements
 from builtin_kernels.qaic.qccl_comms import _launch_per_device
 from builtin_kernels.qaic.rope_split_store import mxint8_block
+from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES
 
 from qshmem_test_utils import qshmem_test_has_devices
 
 comptime NUM_DEVICES: Int = 4
-comptime NUM_CORES: Int = 16
+comptime NUM_CORES: Int = DRAGONFLY_NUM_CORES
 comptime TILE_ROWS: Int = 32
 comptime BATCH2_ONLY = get_defined_bool["BATCH2_ONLY", False]()
 # The composed fp16 projection can differ by 0.03 per rank on near-zero
@@ -201,7 +202,15 @@ def _check_case[
     n_kv_heads: Int,
     k_eq_v: Bool,
     local_window: Int,
-](name: String, rows: Int, cache_len: Int, dev_ctxs: DeviceContextArray) raises:
+](
+    name: String,
+    rows: Int,
+    cache_len: Int,
+    dev_ctxs: DeviceContextArray,
+    num_layers: Int = 1,
+    layer_idx: Int = 0,
+    spare_pages: Int = 0,
+) raises:
     comptime q_dim = n_heads * head_dim
     comptime kv_dim = n_kv_heads * head_dim
     comptime combined = q_dim + kv_dim if k_eq_v else q_dim + 2 * kv_dim
@@ -213,10 +222,10 @@ def _check_case[
     ) * CHUNK_BYTES
 
     var batch_size = rows
-    var num_layers = 1
-    var layer_idx = 0
     var pos = cache_len  # each batch row contributes one query token
-    var pages_per_seq = ceildiv(pos + 1, PAGE_SIZE)
+    var used_pages = ceildiv(pos + 1, PAGE_SIZE)
+    # Spare table columns past the used pages, as a serving table has.
+    var pages_per_seq = used_pages + spare_pages
     var num_blocks = pages_per_seq * batch_size
     var cache_elems = (
         num_blocks * 2 * num_layers * PAGE_SIZE * n_kv_heads * head_dim
@@ -255,7 +264,10 @@ def _check_case[
         roff_host[b + 1] = roff_host[b] + UInt32(1)
         clen_host[b] = UInt32(cache_len)
         for p in range(pages_per_seq):
-            lut_host[b * pages_per_seq + p] = UInt32(b * pages_per_seq + p)
+            # Reversed block order, so a request's pages are not its row.
+            lut_host[b * pages_per_seq + p] = UInt32(
+                num_blocks - 1 - (b * pages_per_seq + p)
+            )
 
     # Shared, read-only inputs (one device copy per rank).
     var normed_bufs = _f16_bufs(dev_ctxs, rows * e, normed_host.unsafe_ptr())
@@ -642,4 +654,39 @@ def main() raises:
         _check_case[5376, 8, 256, 4, False, 1024](
             "dense_sliding_tp4_batch32", 32, 1, dev_ctxs
         )
+        # Gemma4-26B-A4B (MoE) decode, per device at TP=4, at the batch sizes
+        # the layer group serves. A cache longer than one 128-key tile walks
+        # the multi-tile path.
+        for rows in [2, 16, 32]:
+            _check_case[2816, 4, 256, 2, False, 1024](
+                String("moe_sliding_tp4_batch", rows), rows, 60, dev_ctxs
+            )
+            _check_case[2816, 4, 512, 1, True, 0](
+                String("moe_global_tp4_batch", rows), rows, 60, dev_ctxs
+            )
+            _check_case[2816, 4, 256, 2, False, 1024](
+                String("moe_sliding_tp4_batch", rows, "_long"),
+                rows,
+                200,
+                dev_ctxs,
+            )
+            # A later layer of a multi-layer cache, through a wider table.
+            _check_case[2816, 4, 256, 2, False, 1024](
+                String("moe_sliding_tp4_batch", rows, "_layer3"),
+                rows,
+                60,
+                dev_ctxs,
+                num_layers=5,
+                layer_idx=3,
+                spare_pages=2,
+            )
+            _check_case[2816, 4, 512, 1, True, 0](
+                String("moe_global_tp4_batch", rows, "_layer3"),
+                rows,
+                60,
+                dev_ctxs,
+                num_layers=5,
+                layer_idx=3,
+                spare_pages=2,
+            )
     print("\nALL CASES PASS")

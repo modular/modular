@@ -710,6 +710,35 @@ def _phase2_spans_launch_bytes(
 
 
 @inline(.always)
+def ffn_layer_spans_rows_fit(
+    num_cores: Int,
+    num_total_experts: Int,
+    num_tokens: Int,
+    top_k: Int,
+    hidden: Int,
+    inter: Int,
+    moe_dim: Int,
+) -> Bool:
+    """Whether a multi-row launch's `_layer_phase2_spans`, with no early
+    transfers in flight, fits the VTCM `ffn_layer_gemv_applies` budgets."""
+    var total_tokens = num_tokens * top_k
+    var plan = _p2_plan(
+        num_cores * _NUM_COMPUTE_THREADS,
+        0,
+        total_tokens,
+        hidden,
+        inter,
+        moe_dim,
+    )
+    return (
+        _phase2_spans_launch_bytes(
+            plan, num_tokens, total_tokens, inter, moe_dim, num_total_experts
+        )
+        <= GENERIC_VTCM_TOTAL - GENERIC_VTCM_SLACK
+    )
+
+
+@inline(.always)
 def ffn_layer_spans_applies(
     num_cores: Int,
     num_total_experts: Int,
@@ -3193,6 +3222,7 @@ def ffn_layer_gemv_dispatch[
     num_cores: Int = DRAGONFLY_NUM_CORES,
     act_s: ffn_act_type = ffn_gelu_tanh,
     act_e: ffn_act_type = ffn_gelu_tanh,
+    shared_gemv_max_rows: Int = FFN_GEMV_ARM_MAX_ROWS,
 ](
     ctx: DeviceContext,
     C: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -3220,7 +3250,8 @@ def ffn_layer_gemv_dispatch[
     `[num_tokens, TOP_K]`). `gu_s` is `[num_tokens, 2 * round32(inter)]`, `gu_e`
     `[num_tokens * TOP_K, 2 * round32(moe_dim)]`, both DDR scratch the calling
     op owns as outputs. Decode runs the fused kernel; prefill runs the
-    stand-alone paths into temporaries and copies."""
+    stand-alone paths into temporaries and copies, the shared MLP on HMX above
+    `shared_gemv_max_rows` rows."""
     if num_tokens < 1:
         raise Error("ffn_layer_gemv_dispatch: num_tokens must be positive")
     comptime gelu_scale_s = 1.0 / Float64(loss_scale_recip_s)
@@ -3265,7 +3296,11 @@ def ffn_layer_gemv_dispatch[
     var lo = ctx.enqueue_create_buffer[.float16](num_tokens * hidden)
     var hi = ctx.enqueue_create_buffer[.float16](num_tokens * hidden)
     var partials = ctx.enqueue_create_buffer[.float16](total_tokens * hidden)
-    ffn_shared_gemv_dispatch[loss_scale_recip=loss_scale_recip_s, act=act_s](
+    ffn_shared_gemv_dispatch[
+        loss_scale_recip=loss_scale_recip_s,
+        act=act_s,
+        gemv_max_rows=shared_gemv_max_rows,
+    ](
         ctx,
         lo.unsafe_ptr().as_unsafe_any_origin(),
         X,

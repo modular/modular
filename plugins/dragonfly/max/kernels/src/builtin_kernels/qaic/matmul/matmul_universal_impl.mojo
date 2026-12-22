@@ -15,7 +15,7 @@ from std.memory import bitcast
 from std.sys import masked_store
 from std.sys.intrinsics import llvm_intrinsic
 from qaic_max.target import HVX_VECTOR_SIZE, num_hvx_threads
-from qaic_max.dma import DMAOps, UINT16_MAX_U32
+from qaic_max.dma import DMAOps, DMAPointer, UINT16_MAX_U32
 from qaic_max.qshim import (
     QShim2DUdmaDescAttrs,
     QShimUdmaDescCommonAttrs,
@@ -91,7 +91,7 @@ def _dma_b[
 ](
     is_hmx: Bool,
     thread_id: UInt32,
-    B_dev: ImmPointer[UInt8, _],
+    B_dev: DMAPointer[UInt8, _],
     pc: Int,
     jc: Int,
     kc: Int,
@@ -1024,8 +1024,8 @@ def _dma_b_ring_tile[
 ](
     is_hmx: Bool,
     thread_id: UInt32,
-    B_dev: ImmPointer[UInt8, _],
-    b_scratch: ImmPointer[UInt8, _],
+    B_dev: DMAPointer[UInt8, _],
+    b_scratch: DMAPointer[UInt8, _],
     vtcm: MatmulGenericVtcm,
     seq: Int,
     count: Int,
@@ -1122,7 +1122,7 @@ def run_matmul_generic_batch[
 ](
     vtcm: MatmulGenericVtcm,
     A_dev: ImmPointer[UInt8, _],
-    B_dev: ImmPointer[UInt8, _],
+    B_dev: DMAPointer[UInt8, _],
     m_idx: Int,
     n_start: Int,
     count: Int,
@@ -1137,7 +1137,7 @@ def run_matmul_generic_batch[
     N_pad: Int,
     thread_id: UInt32,
     is_hmx: Bool,
-    b_scratch: ImmPointer[UInt8, _],
+    b_scratch: DMAPointer[UInt8, _],
     num_n_tiles: Int,
     k_rot: Int = 0,
     nk_slots: Int = 1,
