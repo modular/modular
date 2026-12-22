@@ -36,7 +36,6 @@ _MODULEV2_ARCHITECTURES = frozenset(
         "deepseekV3_common",
         "deepseekV3_nextn",
         "kimik2_5",
-        "laguna",
         "llama3",
         "minimax_m2",
     }

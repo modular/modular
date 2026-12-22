@@ -44,7 +44,6 @@ family.
    pipelines.architectures.inkling
    pipelines.architectures.inkling2
    pipelines.architectures.kimik2_5
-   pipelines.architectures.laguna
    pipelines.architectures.lfm2_vl
    pipelines.architectures.lfm3
    pipelines.architectures.lfm3_audio
@@ -95,7 +94,6 @@ Text generation
    ~max.pipelines.architectures.inkling
    ~max.pipelines.architectures.inkling2
    ~max.pipelines.architectures.kimik2_5
-   ~max.pipelines.architectures.laguna
    ~max.pipelines.architectures.lfm2_vl
    ~max.pipelines.architectures.lfm3
    ~max.pipelines.architectures.lfm3_audio

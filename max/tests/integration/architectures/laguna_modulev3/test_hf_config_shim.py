@@ -13,7 +13,7 @@
 """Whatever class ``AutoConfig`` hands MAX for ``model_type: laguna`` must hand
 back every field the architecture reads, unchanged.
 
-``LagunaConfig`` (the MAX config) reads raw fields off the loaded HuggingFace
+``LagunaDecoderConfig`` reads raw fields off the loaded HuggingFace
 config, so a field that the config class drops, flattens or defaults away is one
 the architecture silently stops seeing -- a wrong model rather than an error.
 Both shipped configs are committed under ``testdata/``, so these assertions run

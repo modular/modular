@@ -10,55 +10,27 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Runs the ModuleV3 Laguna model against the graph architecture's.
-
-Both pipeline models load the same random checkpoint, run the same prefill,
-and must agree on the last-token logits. The graph architecture is the
-one verified against vLLM on the released checkpoints, so agreement here is
-what carries that verification over.
+"""A tiny random S-2.1-like Laguna checkpoint, for the module's no-GPU gates.
 
 The checkpoint is shrunk but keeps every per-layer axis Laguna varies: full
 and sliding attention, two query-head counts, a dense first layer and sparse
-MoE layers, a partial-rotary YaRN table, and each gating mode. Prompts run past
-the sliding window so the sliding mask is exercised.
+MoE layers, a partial-rotary YaRN table, and each gating mode. The CPU spec
+tests build the target from it.
 """
 
 from __future__ import annotations
 
 import json
 import math
-from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
-import numpy as np
 import torch
-from max import tree
-from max.driver import Buffer, DeviceSpec, load_devices
-from max.engine import InferenceSession
+from max.driver import Buffer
 from max.graph.weights import SafetensorWeights
-from max.nn.kv_cache import (
-    CacheLeafParamInterface,
-    KVCacheParamInterface,
-    KVCacheParams,
-    MultiKVCacheParams,
-)
-from max.nn.legacy.graph_groups import DecoderGraphInputs
 from max.pipelines.architectures.hf_config_shims import LagunaHFConfig
-from max.pipelines.architectures.laguna import model as graph_model
-from max.pipelines.architectures.laguna import weight_adapters as graph_adapters
-from max.pipelines.architectures.laguna_modulev3 import (
-    laguna_modulev3_arch,
-)
-from max.pipelines.architectures.laguna_modulev3 import (
-    weight_adapters as v3_adapters,
-)
-from max.pipelines.lib import MemoryPlan
-from max.pipelines.lib.weight_transform import WeightTransform
-from test_common.mocks import DummyPipelineConfig
-from test_common.simple_kv_cache import paged_kv_cache_inputs
 
-TESTDATA = Path(__file__).parents[1] / "laguna" / "testdata"
+TESTDATA = Path(__file__).parent / "testdata"
 
 HIDDEN_SIZE = 256
 HEAD_DIM = 64
@@ -69,7 +41,6 @@ DENSE_DIM = 512
 VOCAB_SIZE = 512
 SLIDING_WINDOW = 16
 MAX_LENGTH = 1024
-PROMPT_LENS = (40, 23)
 YARN_FACTOR = 8.0
 NVFP4_INPUT_GLOBAL_SCALE = 500.0
 
@@ -172,9 +143,6 @@ def _nvfp4_projection(
             0x30, 0x39, (out_dim, in_dim // 16), generator=gen
         ).to(torch.uint8),
         "weight_global_scale": torch.tensor(global_scale),
-        # One activation scale for every expert: the graph architecture
-        # quantizes the gate/up input with the max across experts, ModuleV3
-        # with each expert's own, and only a uniform scale makes them agree.
         "input_global_scale": torch.tensor(NVFP4_INPUT_GLOBAL_SCALE),
     }
 
@@ -231,7 +199,7 @@ def _checkpoint(
         for prefix, dim in mlps.items():
             if i in nvfp4_layers and ".experts." in prefix:
                 # Gate and up share a global scale, as the fused gate/up
-                # matmul of both architectures assumes.
+                # matmul of the decoder assumes.
                 expert_scale = 40.0 + 5.0 * int(prefix.rsplit(".", 1)[1])
                 shapes = {
                     "gate_proj": (dim, HIDDEN_SIZE, expert_scale),
@@ -262,124 +230,3 @@ def _weights(checkpoint: dict[str, torch.Tensor]) -> SafetensorWeights:
             for name, tensor in checkpoint.items()
         },
     )
-
-
-def _kv_tree(
-    kv_params: KVCacheParamInterface | CacheLeafParamInterface,
-    prompt_lens: tuple[int, ...],
-) -> object:
-    """Fresh prefill KV buffers, in the tree ``kv_params`` declares."""
-    if isinstance(kv_params, MultiKVCacheParams):
-        return OrderedDict(
-            (name, _kv_tree(child, prompt_lens))
-            for name, child in kv_params.children.items()
-        )
-    assert isinstance(kv_params, KVCacheParams)
-    return (paged_kv_cache_inputs(kv_params, prompt_lens),)
-
-
-def _kv_inputs(
-    kv_params: KVCacheParamInterface, prompt_lens: tuple[int, ...]
-) -> list[Buffer]:
-    """Fresh prefill KV buffers for every cache leaf, in graph-input order."""
-    buffers = tree.leaves(_kv_tree(kv_params, prompt_lens))
-    assert len(buffers) == len(kv_params.flattened_kv_inputs())
-    return buffers
-
-
-def _token_inputs(device: Any) -> tuple[Buffer, Buffer, Buffer]:
-    gen = np.random.default_rng(1)
-    tokens = gen.integers(0, VOCAB_SIZE, size=sum(PROMPT_LENS), dtype=np.int64)
-    offsets = np.cumsum((0, *PROMPT_LENS)).astype(np.uint32)
-    return (
-        Buffer.from_numpy(tokens).to(device),
-        Buffer.from_numpy(offsets).to(device),
-        Buffer.from_numpy(np.array([1], dtype=np.int64)),
-    )
-
-
-def _build(model_cls: type, adapter: Any, case: dict[str, Any]) -> Any:
-    hf_config = _hf_config(case)
-    device_specs = [DeviceSpec.accelerator()]
-    pipeline_config = DummyPipelineConfig(
-        model_path="poolside/Laguna-S-2.1-NVFP4",
-        quantization_encoding=(
-            "float4_e2m1fnx2" if case.get("nvfp4_layers") else "bfloat16"
-        ),
-        max_batch_size=len(PROMPT_LENS),
-        max_length=MAX_LENGTH,
-        device_specs=device_specs,
-        weight_path=[Path("fake.safetensors")],
-        huggingface_config=hf_config,
-    )
-    devices = load_devices(device_specs)
-    return model_cls(
-        pipeline_config=pipeline_config,
-        session=InferenceSession(devices=devices),
-        devices=devices,
-        kv_cache_config=pipeline_config.model.kv_cache,
-        weights=_weights(
-            _checkpoint(
-                hf_config,
-                case["bias_dtype"],
-                case.get("nvfp4_layers", frozenset()),
-            )
-        ),
-        adapter=adapter,
-        memory_plan=MemoryPlan(
-            planned_max_batch_size=len(PROMPT_LENS),
-            footprint=0,
-            planned_max_length=MAX_LENGTH,
-        ),
-    )
-
-
-def _graph_logits(model: Any) -> torch.Tensor:
-    tokens, offsets, n_logits = _token_inputs(model.devices[0])
-    (logits,) = model.model.execute(
-        tokens,
-        offsets,
-        n_logits,
-        *model.signal_buffers,
-        *_kv_inputs(model.kv_params, PROMPT_LENS),
-    )
-    return torch.from_dlpack(logits).float().cpu()
-
-
-def _v3_logits(model: Any) -> torch.Tensor:
-    tokens, offsets, _ = _token_inputs(model.devices[0])
-    outputs = model.model(
-        DecoderGraphInputs(
-            tokens=tokens,
-            input_row_offsets=offsets,
-            kv=_kv_tree(model.kv_params, PROMPT_LENS),
-        )
-    )
-    logits = outputs.logits["logits"]
-    return torch.from_dlpack(logits.driver_tensor).float().cpu()
-
-
-def assert_logits_match(case_name: str) -> None:
-    """Asserts both architectures produce the same logits for one case."""
-    case = CASES[case_name]
-    v3_model = laguna_modulev3_arch.pipeline_model
-    assert isinstance(v3_model, type)
-    graph_built = _build(
-        graph_model.LagunaModel,
-        WeightTransform(graph_adapters.laguna_weight_rules()),
-        case,
-    )
-    v3_built = _build(
-        v3_model,
-        WeightTransform(v3_adapters.laguna_weight_rules()),
-        case,
-    )
-    expected = _graph_logits(graph_built)
-    actual = _v3_logits(v3_built)
-
-    assert actual.shape == expected.shape == (len(PROMPT_LENS), VOCAB_SIZE)
-    assert torch.isfinite(actual).all()
-    cosine = torch.nn.functional.cosine_similarity(actual, expected, dim=-1)
-    assert (cosine > 0.999).all(), cosine
-    torch.testing.assert_close(actual, expected, rtol=2e-2, atol=5e-2)
-    assert torch.equal(actual.argmax(-1), expected.argmax(-1))

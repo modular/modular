@@ -13,7 +13,7 @@
 """Which Laguna layers are NVFP4 is a property of the checkpoint, not of its
 ``quantization_config``: the released checkpoints write their ``ignore`` list
 as regexes, which MAX's fnmatch-glob matcher silently mis-reads. So
-``_resolve_nvfp4_quant_config`` derives the per-layer sets from the weights,
+``resolve_nvfp4_quant_config`` derives the per-layer sets from the weights,
 and these tests pin the two shapes that exist -- S-2.1's mixed precision and
 M.1's uniform NVFP4 -- against state dicts of dtype/shape-only stubs.
 """
@@ -29,7 +29,9 @@ import pytest
 from max.dtype import DType
 from max.graph import Shape
 from max.graph.weights import WeightData
-from max.pipelines.architectures.laguna.model import LagunaModel
+from max.pipelines.architectures.laguna_modulev3.model_config import (
+    resolve_nvfp4_quant_config,
+)
 
 HIDDEN = 64
 MOE_DIM = 32
@@ -109,7 +111,7 @@ def _resolve(
         dtype=DType.uint8,
         unquantized_dtype=DType.bfloat16,
     )
-    LagunaModel._resolve_nvfp4_quant_config(
+    resolve_nvfp4_quant_config(
         SimpleNamespace(num_hidden_layers=num_layers),
         model_config,  # type: ignore[arg-type]
         state_dict,

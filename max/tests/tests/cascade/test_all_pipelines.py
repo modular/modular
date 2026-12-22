@@ -102,7 +102,9 @@ from max.pipelines.architectures.gemma4_modulev3.reasoning import (
 from max.pipelines.architectures.inkling2.reasoning import (
     InklingReasoningParser,
 )
-from max.pipelines.architectures.laguna.reasoning import LagunaReasoningParser
+from max.pipelines.architectures.laguna_modulev3.reasoning import (
+    LagunaReasoningParser,
+)
 from max.pipelines.context import (
     SamplingParams,
     SamplingParamsGenerationConfigDefaults,

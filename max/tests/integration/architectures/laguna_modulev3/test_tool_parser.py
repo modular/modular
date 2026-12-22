@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import json
 
-from max.pipelines.architectures.laguna.tool_parser import LagunaToolParser
+from max.pipelines.architectures.laguna_modulev3.tool_parser import (
+    LagunaToolParser,
+)
 
 # Exactly what Laguna's chat template renders for an assistant tool call.
 _RENDERED = (

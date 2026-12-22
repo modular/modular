@@ -10,8 +10,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""``LagunaConfig.read_layer_schedule`` is where a Laguna checkpoint's shape
-stops being raw HuggingFace fields and becomes the thing the graph builds from.
+"""``read_layer_schedule`` is where a Laguna checkpoint's shape stops being raw
+HuggingFace fields and becomes the thing the graph builds from.
 
 Two config classes can reach it, and they disagree about what is present. The
 pinned transformers ships a native ``laguna`` config that normalizes
@@ -42,7 +42,10 @@ from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheParams, MHAKVCacheParams, MultiKVCacheParams
 from max.pipelines.architectures import register_all_models
 from max.pipelines.architectures.hf_config_shims import LagunaHFConfig
-from max.pipelines.architectures.laguna.model_config import LagunaConfig
+from max.pipelines.architectures.laguna_modulev3.model_config import (
+    LagunaDecoderConfig,
+    read_layer_schedule,
+)
 from max.pipelines.lib import KVCacheConfig
 from transformers import PreTrainedConfig
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
@@ -83,9 +86,7 @@ def _load(config_cls: type[PreTrainedConfig], name: str) -> Any:
 
 
 def test_s21_schedule(config_cls: type[PreTrainedConfig]) -> None:
-    schedule = LagunaConfig.read_layer_schedule(
-        _load(config_cls, "s21_config.json")
-    )
+    schedule = read_layer_schedule(_load(config_cls, "s21_config.json"))
 
     assert schedule.layer_types == S21_LAYER_TYPES * 12
     assert schedule.layer_types.count("full_attention") == 12
@@ -110,9 +111,7 @@ def test_m1_schedule(config_cls: type[PreTrainedConfig]) -> None:
     window to. Resolving it to ``None`` here is what keeps the architecture on
     its single-KV-tree path.
     """
-    schedule = LagunaConfig.read_layer_schedule(
-        _load(config_cls, "m1_config.json")
-    )
+    schedule = read_layer_schedule(_load(config_cls, "m1_config.json"))
 
     assert schedule.layer_types == ("full_attention",) * 70
     assert schedule.num_heads_per_layer == (64,) * 70
@@ -148,7 +147,7 @@ def test_a_flat_rope_config_is_read_from_the_top_level_fields() -> None:
     M.1 is the case the flat form can express: one table, because every layer
     is full attention.
     """
-    schedule = LagunaConfig.read_layer_schedule(_flattened("m1_config.json"))
+    schedule = read_layer_schedule(_flattened("m1_config.json"))
 
     assert schedule.full_rope["rope_theta"] == 500000.0
     assert schedule.full_rope["partial_rotary_factor"] == 1.0
@@ -163,7 +162,7 @@ def test_a_flat_rope_config_is_rejected_when_layers_disagree() -> None:
     check already forbids, so the fallback surfaces that rather than hiding it.
     """
     with pytest.raises(ValueError, match="only default RoPE on sliding"):
-        LagunaConfig.read_layer_schedule(_flattened("s21_config.json"))
+        read_layer_schedule(_flattened("s21_config.json"))
 
 
 def test_layer_types_length_must_match_layer_count() -> None:
@@ -171,7 +170,7 @@ def test_layer_types_length_must_match_layer_count() -> None:
     config.layer_types = config.layer_types[:-1]
 
     with pytest.raises(ValueError, match="layer_types has 47 entries"):
-        LagunaConfig.read_layer_schedule(config)
+        read_layer_schedule(config)
 
 
 def test_query_heads_must_be_a_multiple_of_kv_heads() -> None:
@@ -179,17 +178,17 @@ def test_query_heads_must_be_a_multiple_of_kv_heads() -> None:
     config.num_attention_heads_per_layer[7] = 70
 
     with pytest.raises(ValueError, match="layer 7 has 70 query heads"):
-        LagunaConfig.read_layer_schedule(config)
+        read_layer_schedule(config)
 
 
 def test_mlp_only_layers_must_agree_with_mlp_layer_types() -> None:
     with pytest.raises(ValueError, match="mlp_only_layers"):
-        LagunaConfig.read_layer_schedule(_mutated_s21(mlp_only_layers=[0, 1]))
+        read_layer_schedule(_mutated_s21(mlp_only_layers=[0, 1]))
 
 
 def test_ungated_attention_is_rejected() -> None:
     with pytest.raises(ValueError, match="without an attention gate"):
-        LagunaConfig.read_layer_schedule(_mutated_s21(gating=False))
+        read_layer_schedule(_mutated_s21(gating=False))
 
 
 def test_mixed_gating_types_are_rejected() -> None:
@@ -197,14 +196,12 @@ def test_mixed_gating_types_are_rejected() -> None:
     gating_types = ["per_head"] * 47 + ["per_element"]
 
     with pytest.raises(ValueError, match="mixed gating is not supported"):
-        LagunaConfig.read_layer_schedule(
-            _mutated_s21(gating_types=gating_types)
-        )
+        read_layer_schedule(_mutated_s21(gating_types=gating_types))
 
 
 def test_sliding_layers_without_a_window_are_rejected() -> None:
     with pytest.raises(ValueError, match="sliding_window is 0"):
-        LagunaConfig.read_layer_schedule(_mutated_s21(sliding_window=0))
+        read_layer_schedule(_mutated_s21(sliding_window=0))
 
 
 def test_scaled_rope_on_sliding_layers_is_rejected() -> None:
@@ -213,7 +210,7 @@ def test_scaled_rope_on_sliding_layers_is_rejected() -> None:
     rope["sliding_attention"]["rope_type"] = "yarn"
 
     with pytest.raises(ValueError, match="only default RoPE on sliding"):
-        LagunaConfig.read_layer_schedule(_mutated_s21(rope_parameters=rope))
+        read_layer_schedule(_mutated_s21(rope_parameters=rope))
 
 
 def test_yarn_attention_factor_must_match_the_hardcoded_mscale() -> None:
@@ -228,7 +225,7 @@ def test_yarn_attention_factor_must_match_the_hardcoded_mscale() -> None:
     rope["full_attention"]["attention_factor"] = 1.0
 
     with pytest.raises(ValueError, match=r"attention_factor is 1\.0"):
-        LagunaConfig.read_layer_schedule(_mutated_s21(rope_parameters=rope))
+        read_layer_schedule(_mutated_s21(rope_parameters=rope))
 
 
 def _pipeline_config() -> Mock:
@@ -244,7 +241,7 @@ def _kv_params(
     name: str,
     cache_dtype: DType = DType.bfloat16,
 ) -> KVCacheParams | MultiKVCacheParams:
-    return LagunaConfig.construct_kv_params(
+    return LagunaDecoderConfig.construct_kv_params(
         huggingface_config=_load(config_cls, name),
         pipeline_config=_pipeline_config(),
         devices=[DeviceRef.CPU()],
@@ -258,10 +255,10 @@ def test_s21_builds_a_hybrid_kv_tree(
 ) -> None:
     """The two leaves are keyed and ordered by the tree's declaration order.
 
-    ``unflatten_basic_kv_tree`` returns children in that order, so the graph
-    build binds the sliding collections first. Swapping the two would run every
-    layer against the wrong cache silently, which is why the order is asserted
-    rather than assumed.
+    ``MultiKVCacheParams.from_params`` keeps children in that order, so the
+    graph build binds the sliding collections first. Swapping the two would run
+    every layer against the wrong cache silently, which is why the order is
+    asserted rather than assumed.
     """
     params = _kv_params(config_cls, "s21_config.json")
 
@@ -311,7 +308,7 @@ def test_unknown_layer_types_are_rejected() -> None:
     config.layer_types = ["linear_attention"] + list(config.layer_types[1:])
 
     with pytest.raises(ValueError, match="unsupported attention types"):
-        LagunaConfig.read_layer_schedule(config)
+        read_layer_schedule(config)
 
 
 def _model_config(max_length: int | None) -> Mock:
@@ -329,7 +326,7 @@ def test_default_max_seq_len_follows_the_config(
     huggingface_config = _load(config_cls, "m1_config.json")
     assert huggingface_config.max_position_embeddings == 262144
 
-    resolved = LagunaConfig.calculate_max_seq_len(
+    resolved = LagunaDecoderConfig.calculate_max_seq_len(
         huggingface_config, _model_config(None)
     )
 
@@ -343,13 +340,13 @@ def test_user_provided_max_seq_len_is_honored(
     huggingface_config = _load(config_cls, "s21_config.json")
 
     assert (
-        LagunaConfig.calculate_max_seq_len(
+        LagunaDecoderConfig.calculate_max_seq_len(
             huggingface_config, _model_config(524288)
         )
         == 524288
     )
     assert (
-        LagunaConfig.calculate_max_seq_len(
+        LagunaDecoderConfig.calculate_max_seq_len(
             huggingface_config, _model_config(8192)
         )
         == 8192

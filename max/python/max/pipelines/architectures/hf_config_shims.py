@@ -329,9 +329,10 @@ class LagunaHFConfig(PreTrainedConfig):
     ``auto_docstring``). Registering this minimal subclass lets
     ``AutoConfig.from_pretrained`` load the repo's ``config.json`` directly,
     without ``trust_remote_code`` and without executing the remote config code.
-    ``LagunaConfig`` (the MAX config) reads the raw fields off this object
-    (``rope_parameters``, ``mlp_layer_types``, ``num_experts``, ``gating``, ...),
-    so any field present in ``config.json`` is preserved as an attribute.
+    ``LagunaDecoderConfig`` (the MAX config) reads the raw fields off this
+    object (``rope_parameters``, ``mlp_layer_types``, ``num_experts``,
+    ``gating``, ...), so any field present in ``config.json`` is preserved as
+    an attribute.
     """
 
     model_type = "laguna"

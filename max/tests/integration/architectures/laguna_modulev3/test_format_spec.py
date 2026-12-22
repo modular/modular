@@ -18,8 +18,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from max.pipelines.architectures.laguna import arch
-from max.pipelines.architectures.laguna.arch import laguna_format_spec
+from max.pipelines.architectures.laguna_modulev3 import arch
+from max.pipelines.architectures.laguna_modulev3.arch import (
+    laguna_format_spec,
+)
 from max.pipelines.weights.hf_utils import HuggingFaceRepo
 
 LAGUNA = Path(arch.__file__).parent / "formatspec.json"

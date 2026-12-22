@@ -47,7 +47,7 @@ from max.experimental.cascade.pipelines.chat_parser import (
 from max.pipelines.architectures.kimik2_5.tool_parser import (  # noqa: F401
     KimiToolParser,
 )
-from max.pipelines.architectures.laguna.tool_parser import (  # noqa: F401
+from max.pipelines.architectures.laguna_modulev3.tool_parser import (  # noqa: F401
     LagunaToolParser,
 )
 from max.pipelines.architectures.minimax_m2.tool_parser import (  # noqa: F401

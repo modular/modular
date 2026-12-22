@@ -69,7 +69,6 @@ it. `--legacy` serves every model on the legacy server.
 | KimiK3ForConditionalGeneration_ModuleV3        | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | KimiVLForConditionalGeneration                 | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | KimiVLForConditionalGeneration_ModuleV3        | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
-| LagunaForCausalLM                              | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | LagunaForCausalLM_ModuleV3                     | text_generation       | mach   | CommonTextGenPipeline    | runs only on Mach                                                                                 |
 | Lfm2VlForConditionalGeneration                 | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | Lfm3AudioForConditionalGeneration              | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |

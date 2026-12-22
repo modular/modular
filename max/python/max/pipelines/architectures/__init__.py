@@ -347,7 +347,6 @@ def register_all_models() -> None:
             ".kimi_k3_modulev3.dspark",
             "k3_dspark_draft_arch",
         ),
-        _LazyArch("LagunaForCausalLM", ".laguna", "laguna_arch"),
         _LazyArch(
             "LagunaForCausalLM_ModuleV3",
             ".laguna_modulev3",
