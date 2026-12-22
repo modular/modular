@@ -116,7 +116,7 @@ def call_with_pack_metal[
 ) raises:
     """Wraps the arg pack in `MetalEnqueueFunctionArgs` and enqueues via `ctx`.
 
-    Used by `DeviceFunction._call_with_pack` (the unchecked path) so callers
+    Used by `LegacyDeviceFunction._legacy_call_with_pack` (the unchecked path) so callers
     that don't have `DevicePassable` arguments can still launch on Metal. The
     sizes pointer is sourced directly from `dense_args_sizes` without going
     through `MetalDeviceTypeEncoder`.

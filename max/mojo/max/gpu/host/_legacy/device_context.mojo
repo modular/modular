@@ -2317,8 +2317,8 @@ def _enqueue_packed_checked[
 ) raises:
     """Enqueues a launch from packed argument slots.
 
-    This is the kernel-independent tail of `DeviceFunction._call_with_pack`
-    and `_call_with_pack_checked`. Those wrappers are inlined into every
+    This is the kernel-independent tail of `LegacyDeviceFunction._legacy_call_with_pack`
+    and `_legacy_call_with_pack_checked`. Those wrappers are inlined into every
     launch site, so everything after argument encoding lives here and is
     emitted once per enqueuer type instead of once per kernel.
     """
@@ -2671,7 +2671,7 @@ struct LegacyDeviceFunction[
 
     # Enqueue function on a stream
     @inline(.always)
-    def _call_with_pack[
+    def _legacy_call_with_pack[
         *Ts: AnyType,
     ](
         imm self,
@@ -2745,7 +2745,7 @@ struct LegacyDeviceFunction[
         )
 
     @inline(.always)
-    def _call_with_pack_checked[
+    def _legacy_call_with_pack_checked[
         HostArgs: TypeList[Trait=RegisterPassable, ...],
         //,
         *Ts: DevicePassable,
@@ -3163,7 +3163,7 @@ struct LegacyDeviceExternalFunction[
     # ===-------------------------------------------------------------------===#
 
     @inline(.always)
-    def _call_with_pack[
+    def _legacy_external_call_with_pack[
         *Ts: AnyType,
     ](
         imm self,
@@ -3727,7 +3727,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         # attribute count as `uint32_t` (see `MojoBindings.cpp`). Cast to
         # `c_uint` so the emitted `external_call` signature matches the runtime
         # symbol exactly. This also keeps the declaration identical to the
-        # parameter-pack launch path in `_call_with_pack`; without it the two
+        # parameter-pack launch path in `_legacy_call_with_pack`; without it the two
         # paths declare `AsyncRT_DeviceContext_enqueueFunctionDirect` with
         # conflicting (i64 vs i32) signatures, which fails to legalize when a
         # graph composes both launch paths into one module.

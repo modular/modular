@@ -1663,11 +1663,11 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         dependencies = self._merge_implicit(dependencies^)
         # Build a transient enqueuer that pairs the builder handle with the
         # caller-supplied deps. It implements `_FunctionEnqueuer` so the
-        # trait machinery in `_call_with_pack_checked` routes the call into
+        # trait machinery in `_legacy_call_with_pack_checked` routes the call into
         # our C ABI, deps and all. (`_DeviceGraphBuilderEnqueuer` is defined
         # below `DeviceGraphBuilder` because it borrows `Self`.)
         var enqueuer = _DeviceGraphBuilderEnqueuer(self, dependencies^)
-        f.unwrap_legacy()._call_with_pack_checked(
+        f.unwrap_legacy()._legacy_call_with_pack_checked(
             enqueuer,
             *args,
             grid_dim=grid_dim,
@@ -1736,11 +1736,11 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         dependencies = self._merge_implicit(dependencies^)
         # Build a transient enqueuer that pairs the builder handle with the
         # caller-supplied deps. It implements `_FunctionEnqueuer` so the
-        # trait machinery in `_call_with_pack` routes the call into our
+        # trait machinery in `_legacy_external_call_with_pack` routes the call into our
         # C ABI, deps and all. (`_DeviceGraphBuilderEnqueuer` is defined
         # below `DeviceGraphBuilder` because it borrows `Self`.)
         var enqueuer = _DeviceGraphBuilderEnqueuer(self, dependencies^)
-        rebind[type_of(f)._Legacy](f._impl)._call_with_pack(
+        rebind[type_of(f)._Legacy](f._impl)._legacy_external_call_with_pack(
             enqueuer,
             *args,
             grid_dim=grid_dim,
@@ -1924,7 +1924,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         # Build a transient enqueuer that pairs the builder handle with the
         # caller-supplied deps; see the other `add_function` overloads.
         var enqueuer = _DeviceGraphBuilderEnqueuer(self, dependencies^)
-        gpu_kernel._call_with_pack_checked(
+        gpu_kernel._legacy_call_with_pack_checked(
             enqueuer,
             func,
             grid_dim=grid_dim,
@@ -2008,7 +2008,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         # Build a transient enqueuer that pairs the builder handle with the
         # caller-supplied deps; see the other `add_function` overloads.
         var enqueuer = _DeviceGraphBuilderEnqueuer(self, dependencies^)
-        gpu_kernel._call_with_pack_checked(
+        gpu_kernel._legacy_call_with_pack_checked(
             enqueuer,
             host_args=(func,),
             grid_dim=grid_dim,
@@ -2715,7 +2715,7 @@ struct _DeviceGraphBuilderEnqueuer[
     with the dependency list for a single node addition.
 
     Constructed locally inside `DeviceGraphBuilder.add_function` and passed
-    to `DeviceFunction._call_with_pack[_checked]` so the explicit
+    to `LegacyDeviceFunction._legacy_call_with_pack[_checked]` so the explicit
     dependency list can flow through the trait machinery into the C ABI
     without becoming part of the trait surface or requiring mutable state
     on `DeviceGraphBuilder` itself.

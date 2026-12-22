@@ -477,7 +477,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             _check_dim_in_range["DeviceStream.enqueue_function", "block_dim"](
                 block_dim, location=call_location()
             )
-            f._impl._call_with_pack_checked(
+            f._impl._legacy_call_with_pack_checked(
                 self._impl,
                 *args,
                 grid_dim=grid_dim,

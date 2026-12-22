@@ -345,7 +345,7 @@ struct DeviceFunction[
             If the launch fails.
         """
         comptime if use_legacy_backend():
-            self._impl._call_with_pack_checked(
+            self._impl._legacy_call_with_pack_checked(
                 ctx._impl,
                 *args,
                 host_args=host_args,
@@ -409,7 +409,7 @@ struct DeviceFunction[
             If the launch fails.
         """
         comptime if use_legacy_backend():
-            self._impl._call_with_pack_checked(
+            self._impl._legacy_call_with_pack_checked(
                 stream._impl,
                 *args,
                 host_args=host_args,
@@ -967,7 +967,7 @@ struct DeviceExternalFunction[
     # ===-------------------------------------------------------------------===#
 
     @inline(.always)
-    def _call_with_pack[
+    def _external_call_with_pack[
         *Ts: AnyType,
     ](
         self,
@@ -1021,7 +1021,7 @@ struct DeviceExternalFunction[
         )
 
     @inline(.always)
-    def _call_with_pack[
+    def _external_call_with_pack_and_config[
         ExecutionConfigType: GridBlockExecutionConfig,
         //,
         *Ts: AnyType,

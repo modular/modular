@@ -68,7 +68,7 @@ def _hal_enqueue_external[
     `enqueue`, so its dims are always checked.
     """
     _check_grid_block_dims[func_name](grid_dim, block_dim, location)
-    f._call_with_pack(
+    f._external_call_with_pack(
         stream,
         *args,
         grid_dim=grid_dim,
@@ -102,7 +102,7 @@ def _hal_enqueue_external[
         execution_config.get_block_dim(),
         location,
     )
-    f._call_with_pack(
+    f._external_call_with_pack_and_config(
         stream,
         execution_config,
         *args,

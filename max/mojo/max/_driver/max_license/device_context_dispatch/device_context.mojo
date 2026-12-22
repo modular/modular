@@ -2718,7 +2718,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             _check_dim_in_range["DeviceContext.enqueue_function", "block_dim"](
                 block_dim, location=call_location()
             )
-            f._impl._call_with_pack(
+            f._impl._legacy_external_call_with_pack(
                 self._impl,
                 *args,
                 grid_dim=grid_dim,
@@ -2817,7 +2817,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 _check_dim_in_range[
                     "DeviceContext.enqueue_function", "block_dim"
                 ](block_dim, location=call_location())
-                f._impl._call_with_pack_checked(
+                f._impl._legacy_call_with_pack_checked(
                     self._impl,
                     *args,
                     grid_dim=grid_dim,
@@ -3279,7 +3279,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             )
             gpu_kernel._dump()
 
-            gpu_kernel._call_with_pack_checked(
+            gpu_kernel._legacy_call_with_pack_checked(
                 self._impl,
                 func,
                 grid_dim=grid_dim,
@@ -3368,7 +3368,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             )
             gpu_kernel._dump()
 
-            gpu_kernel._call_with_pack_checked(
+            gpu_kernel._legacy_call_with_pack_checked(
                 self._impl,
                 host_args=(func,),
                 grid_dim=grid_dim,
