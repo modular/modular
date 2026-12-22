@@ -1094,12 +1094,17 @@ def _hc_write_cols_phase[
         return
     var max_cols = ceildiv(hidden // _COL_GROUP, workers) * _COL_GROUP
     var plane = _vtcm(rows * hc * max_cols * 2)
-    var per_thread = (
-        2 * plane + _vtcm(rows * max_cols * 2) + _vtcm(rows * hc * 2)
+    # The thread stride is fixed at `HC_DECODE_MAX_ROWS` rows: calls on row
+    # chunks of different sizes run back to back with no barrier, so a
+    # row-dependent stride lets a fast thread overlap a slow one's buffers.
+    var stride = (
+        2 * _vtcm(HC_DECODE_MAX_ROWS * hc * max_cols * 2)
+        + _vtcm(HC_DECODE_MAX_ROWS * max_cols * 2)
+        + _vtcm(HC_DECODE_MAX_ROWS * hc * 2)
     )
     var vtcm = VTCMAllocator()
-    var mine = vtcm.alloc(NUM_COMPUTE_THREADS * per_thread).unsafe_offset(
-        tid * per_thread
+    var mine = vtcm.alloc(NUM_COMPUTE_THREADS * stride).unsafe_offset(
+        tid * stride
     )
     var hs_v = mine.unsafe_bitcast[Float16]()
     var o_v = mine.unsafe_offset(plane).unsafe_bitcast[Float16]()

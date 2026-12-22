@@ -125,6 +125,12 @@ from ..mxfp6 import MXFP6_NUM_BYTES_PER_CHUNK
 from ..qshmem_allreduce import QSHMEM_ALLREDUCE_MAX_ELEMS, _ar_require_pow2
 from qaic_max.qshim import qshim_get_base_vtcm_addr, qshim_get_vtcm_size
 from .launch_slice import QWEN4_EXP_PACK_LAYERS
+from .decode_dispatch import (
+    ARM_HMX,
+    STAGE_ROUTER,
+    decode_hmx_router,
+    dense_arm,
+)
 from .vtcm_map import (
     TABLES_SLOT,
     TABLES_SLOT_BYTES,
@@ -259,6 +265,7 @@ struct MoeLayerScratch:
         shared_dim: Int,
         shared_mxfp6: Bool = False,
         moe_impl1: Bool = False,
+        wide: Bool = False,
     ):
         var total = rows * top_k
         var s = Scratch()
@@ -266,7 +273,11 @@ struct MoeLayerScratch:
         var shared_stride = align_up(
             shared_dim, _TILE_ROWS
         ) if shared_mxfp6 else shared_dim
-        self.scores = s.take(rows * E, 2)
+        # `wide` holds every row's scores for the one HMX router GEMM, plus
+        # its 32 padded store rows.
+        self.scores = s.take(
+            (max(rows, QWEN4_EXP_MOE_MAX_ROWS) + 32 if wide else rows) * E, 2
+        )
         self.sh_gate = s.take(rows * shared_stride, 2)
         self.sh_up = s.take(rows * shared_stride, 2)
         self.sh_scale = s.take(rows, 2)
@@ -1591,6 +1602,16 @@ def _gemv_phase_router_scale[
 
 
 @inline(.never)
+def _gemv_phase_scale_only[
+    num_cores: Int
+](sh_scale: F16Ptr, x: F16Ptr, w_scale: F16Ptr, rows: Int, hidden: Int):
+    """The shared gate's scale GEMV alone, for a pass whose router scores
+    the HMX arm already wrote."""
+    _route_phase_gemv[num_cores](sh_scale, x, w_scale, rows, hidden, 1)
+    _syncht()
+
+
+@inline(.never)
 def _gemv_phase_router_scale_resident[
     num_cores: Int
 ](
@@ -1785,6 +1806,7 @@ def moe_half_body[
     shared_mx8: Bool = False,
     router_prefetched: Bool = False,
     shared_resident: Bool = False,
+    router_wide: Bool = False,
 ](
     output_all: F16Ptr,
     router_idx_all: I32Ptr,
@@ -1853,6 +1875,7 @@ def moe_half_body[
         shared_dim,
         shared_mxfp6,
         moe_impl == 1,
+        router_wide,
     )
     var scores = region[Float16](arena, s.scores)
     var sh_gate = region[Float16](arena, s.sh_gate)
@@ -1870,6 +1893,17 @@ def moe_half_body[
 
     comptime if own_trace:
         glm53_stamp_open(arena.unsafe_offset(s.total))
+    # Past the router's crossover one HMX GEMM scores every row up front (its
+    # VTCM stays below `RESIDENT_BASE`); the passes then skip the router GEMV.
+    var router_hmx = False
+    comptime if moe_impl == 1 and router_wide:
+        router_hmx = (
+            not router_mxfp6 and dense_arm(STAGE_ROUTER, rows_all) == ARM_HMX
+        )
+        if router_hmx:
+            decode_hmx_router[num_cores](
+                scores, x_all, router_w, rows_all, hidden, E
+            )
     # Passes of at most `max_rows` rows reuse the scratch and VTCM; a barrier
     # keeps one pass's arena reads ahead of the next pass's writes.
     for pass_idx in range(ceildiv(rows_all, max_rows)):
@@ -1878,6 +1912,9 @@ def moe_half_body[
         var x = x_all.unsafe_offset(row0 * hidden)
         var output = output_all.unsafe_offset(row0 * hidden)
         var router_idx = router_idx_all.unsafe_offset(row0 * TOP_K)
+        var scores_p = scores
+        if router_hmx:
+            scores_p = scores.unsafe_offset(row0 * E)
         var total = rows * TOP_K
         if pass_idx > 0:
             global_barrier[num_cores]()
@@ -1911,14 +1948,26 @@ def moe_half_body[
                     <= below,
                     "qwen4_exp moe: a phase's VTCM reaches TABLES_SLOT",
                 )
-            comptime if router_prefetched:
-                _gemv_phase_router_scale_resident[num_cores](
-                    scores, sh_scale, x, w_sh_scale, rows, hidden, E
+            if router_hmx:
+                _gemv_phase_scale_only[num_cores](
+                    sh_scale, x, w_sh_scale, rows, hidden
                 )
             else:
-                _gemv_phase_router_scale[num_cores, max_rows, router_mxfp6](
-                    scores, sh_scale, x, router_w, w_sh_scale, rows, hidden, E
-                )
+                comptime if router_prefetched:
+                    _gemv_phase_router_scale_resident[num_cores](
+                        scores_p, sh_scale, x, w_sh_scale, rows, hidden, E
+                    )
+                else:
+                    _gemv_phase_router_scale[num_cores, max_rows, router_mxfp6](
+                        scores_p,
+                        sh_scale,
+                        x,
+                        router_w,
+                        w_sh_scale,
+                        rows,
+                        hidden,
+                        E,
+                    )
             glm53_stamp(ST_QE_GEMV)
             global_barrier[num_cores]()
             glm53_stamp(ST_QE_BAR_GEMV)
@@ -1930,7 +1979,7 @@ def moe_half_body[
                 restore,
                 token_order,
                 expert_in,
-                scores,
+                scores_p,
                 x,
                 rows,
                 hidden,

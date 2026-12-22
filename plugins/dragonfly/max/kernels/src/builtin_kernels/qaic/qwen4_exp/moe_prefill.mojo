@@ -88,6 +88,7 @@ from ..topk import _topk_row
 from ..utils import DRAGONFLY_NUM_CORES, fmac_sf_hf
 from qaic_max.dma import DMAOps
 from ..softmax.reduce import reduce_add
+from .decode_dispatch import gemm_fp16_nt_cores as _qwen_gemm_cores
 from .moe_layer import _softmax_top_k, _vtcm, _zero_f16
 from .hc_site import mx8_grid_bytes
 
@@ -279,44 +280,6 @@ def qwen4_exp_moe_prefill_bytes(
 # ===----------------------------------------------------------------------=== #
 # GEMMs.
 # ===----------------------------------------------------------------------=== #
-
-
-@inline(.never)
-def _qwen_gemm_cores[
-    num_cores: Int
-](C: U8Ptr, A: U8Ptr, B: U8Ptr, M: Int, K: Int, N: Int):
-    """`C[M, N] = A[M, K] @ B^T` over an fp16 row-major `B[N, K]`, the output
-    tiles split over every core (`qwen4_exp/hc_site.mojo::gemm_mxfp6_stage`'s
-    call, B unpacked). Every thread of every core calls it."""
-    comptime HMX_M: Int = 32
-    var M_pad = ceildiv(M, HMX_M) * HMX_M
-    var N_pad = ceildiv(N, HMX_M) * HMX_M
-    var K_pad = ceildiv(K, HMX_M) * HMX_M
-    var p = get_matmul_params_generic[.float16](M_pad, N_pad, K_pad)
-    var thread_id = UInt32(npu_thread_idx())
-    DragonflyMatmulUniversal[
-        .float16,
-        True,
-    ].run(
-        A,
-        B,
-        U8Ptr.unsafe_dangling(),
-        M,
-        K,
-        N,
-        M_pad,
-        K_pad,
-        N_pad,
-        p.MC,
-        p.KC,
-        p.NC,
-        min(num_cores, Int(npu_num_cores())),
-        0,
-        Int(npu_core_idx()),
-        thread_id,
-        thread_id == UInt32(hmx_thread_id()),
-        plain_store(C.unsafe_bitcast[Float16](), M, N),
-    )
 
 
 @inline(.never)
