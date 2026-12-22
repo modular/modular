@@ -77,3 +77,18 @@ modular_py_test(
         requirement("transformers"),
     ],
 )
+
+# Stages the routed-expert combine without compiling. Guards the shared
+# row-indexed MXFP8 quantize, which reads `moe_create_indices`' order to take
+# each slot's token row.
+modular_py_test(
+    name = "test_routed_combine",
+    srcs = ["test_routed_combine.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/mlir",
+        "//max/python/max/pipelines/architectures/ergo_modulev3",
+    ],
+)

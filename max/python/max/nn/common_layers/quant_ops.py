@@ -1224,6 +1224,8 @@ def grouped_matmul(
     decode_grid_m_cap: int = 0,
     expert_scales: Tensor | None = None,
     pow2_scales: bool = False,
+    indices: Tensor | None = None,
+    indices_divisor: int = 1,
 ) -> Tensor:
     """Grouped (MoE) matmul dispatching on the stacked-weight type.
 
@@ -1267,7 +1269,24 @@ def grouped_matmul(
         pow2_scales: Round the FP8 branch's activation scales up to powers
             of two when it quantizes ``x`` here. A pre-quantized FP8 ``x``
             rejects it; other branches ignore it.
+        indices: The source row of each routed row, ``int32`` or ``uint32``,
+            ``[routed_rows]``. Routed row ``i`` reads row
+            ``indices[i] // indices_divisor`` of a bf16 ``x``. The NVFP4
+            branch and the MX branches off AMD quantize through it, so the
+            routed rows never materialize in bf16; the other branches gather
+            them first. ``None`` reads ``x`` in order.
+        indices_divisor: The divisor applied to each entry of ``indices``.
+            Pass the slot order from :func:`moe_create_indices` with the
+            top-k to read each slot's token row.
+
+    Raises:
+        TypeError: If ``indices`` is given with quantized activations.
     """
+    if indices is not None and not isinstance(x, Tensor):
+        raise TypeError(
+            "grouped_matmul reads rows through indices only from bf16"
+            f" activations; got {type(x).__name__}."
+        )
     if isinstance(weight, NVFP4Tensor):
         if isinstance(x, NVFP4Activation):
             x_fp4, x_scales = x.data, x.scales
@@ -1291,6 +1310,8 @@ def grouped_matmul(
                 sf_vector_size=_NVFP4_SF_VECTOR_SIZE,
                 scales_type=DType.float8_e4m3fn,
                 out_type=DType.uint8,
+                indices=indices,
+                indices_divisor=indices_divisor,
             )
             act_scale = weight.input_scale
         if expert_scales is None:
@@ -1314,6 +1335,8 @@ def grouped_matmul(
             expert_ids,
             out_type=out_type,
             estimated_total_m=estimated_total_m,
+            indices=indices,
+            indices_divisor=indices_divisor,
         )
     if isinstance(weight, (MXFP8Tensor, MXFP4Tensor)):
         # Both MX weights read MXFP8 activations: MXFP4 runs W4A8. MX has no
@@ -1342,6 +1365,8 @@ def grouped_matmul(
                 sf_vector_size=_MX_SF_VECTOR_SIZE,
                 scales_type=DType.float8_e8m0fnu,
                 out_type=DType.float8_e4m3fn,
+                indices=indices,
+                indices_divisor=indices_divisor,
             )
         return _block_scaled_grouped_matmul(
             x_fp8,
@@ -1366,7 +1391,9 @@ def grouped_matmul(
         else:
             assert isinstance(x, Tensor)
             x_fp8, x_scales = _quantize_activation_fp8(
-                x, weight.block_size, pow2_scales
+                _gather_rows(x, indices, indices_divisor),
+                weight.block_size,
+                pow2_scales,
             )
         assert expert_usage_stats is not None
         return _grouped_fp8_matmul(
@@ -1384,8 +1411,19 @@ def grouped_matmul(
     assert scales_offset is None
     assert expert_usage_stats is not None
     return grouped_matmul_ragged(
-        x, weight, expert_start_indices, expert_ids, expert_usage_stats
+        _gather_rows(x, indices, indices_divisor),
+        weight,
+        expert_start_indices,
+        expert_ids,
+        expert_usage_stats,
     )
+
+
+def _gather_rows(x: Tensor, indices: Tensor | None, divisor: int) -> Tensor:
+    """Returns the rows of ``x`` that ``indices // divisor`` selects."""
+    if indices is None:
+        return x
+    return F.gather(x, indices.cast(DType.int32) // divisor, axis=0)
 
 
 def _grouped_matmul_mxfp4_amd(
@@ -1396,6 +1434,8 @@ def _grouped_matmul_mxfp4_amd(
     *,
     out_type: DType,
     estimated_total_m: Tensor | None,
+    indices: Tensor | None,
+    indices_divisor: int,
 ) -> Tensor:
     """W4A8 grouped matmul on AMD CDNA4: MXFP8 rows against packed MXFP4.
 
@@ -1409,6 +1449,8 @@ def _grouped_matmul_mxfp4_amd(
             f" got {type(x).__name__}. Expert-parallel MXFP8 dispatch rows"
             " are not supported on AMD at W4A8."
         )
+    # The ungrouped quantize takes no row indices.
+    x = _gather_rows(x, indices, indices_divisor)
     x_fp8, x_scales = quantize_dynamic_block_scaled(
         x,
         sf_vector_size=_MX_SF_VECTOR_SIZE,

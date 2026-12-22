@@ -32,9 +32,10 @@ from max.tensor.sharding import DeviceMapping, NamedMapping, Partial
 from max.tensor.sharding.action import PerShard
 
 from ..model_config import ErgoConfig
-from .norm import ErgoRMSNorm, float32_rms_norm
+from .norm import ErgoRMSNorm, expert_norm_combine
 
-# One float8_e8m0fnu scale per this many packed E2M1 values along K.
+# One float8_e8m0fnu scale per this many values along K, in the packed E2M1
+# weights and in their MXFP8 activations alike.
 MXFP4_BLOCK = 32
 
 
@@ -81,8 +82,10 @@ def _routed(
     """Sums each token's slots routed to the experts held on this device.
 
     Each grouped matmul quantizes its input rows to MXFP8 and runs W4A8
-    against the packed experts. Each slot's down output is RMS-normed with
-    its expert's float32 scale and rounded to bfloat16, then weighted.
+    against the packed experts; the first reads each slot's token row from
+    ``x`` through the slot order. Each slot's down output is RMS-normed with
+    its expert's float32 scale and rounded to bfloat16, then weighted by its
+    bfloat16 routing weight in ``weights``.
 
     Returns:
         Float32 ``[T, hidden]``. Slots routed to another device's experts
@@ -98,10 +101,14 @@ def _routed(
     order, starts, restore, expert_ids, _, offsets = moe_create_indices(
         local, n + 1, needs_scales_offset=True
     )
-    order = order.cast(DType.int32)
     starts, expert_ids, offsets = starts[: n + 1], expert_ids[:n], offsets[:n]
 
-    def grouped(h: Tensor, weight: Tensor, scale: Tensor) -> Tensor:
+    def grouped(
+        h: Tensor,
+        weight: Tensor,
+        scale: Tensor,
+        indices: Tensor | None = None,
+    ) -> Tensor:
         return quant_ops.grouped_matmul(
             h,
             MXFP4Tensor(weight=weight, weight_scale=scale),
@@ -109,24 +116,12 @@ def _routed(
             expert_ids,
             None,
             scales_offset=offsets,
+            indices=indices,
+            indices_divisor=topk,
         )
 
-    rows = F.gather(x, order // topk, axis=0)
-    out = grouped(relu2(grouped(rows, up, up_scale)), down, down_scale)
-    # TODO(alycm): The norm and its gathered scales run on every slot, not
-    # only this device's, so each is a float32 [T * top_k, hidden] transient
-    # on every device: 2.1 GB at T = 8192. A per-expert norm kernel over this
-    # device's own groups removes both.
-    row_expert = F.elementwise_min(F.gather(local, order, axis=0), n - 1)
-    out = (
-        float32_rms_norm(out, eps) * F.gather(norm_weight, row_expert, axis=0)
-    ).cast(DType.bfloat16)
-    out = F.gather(out, restore.cast(DType.int32), axis=0).cast(DType.float32)
-    out = out * weights.reshape([-1, 1])
-    # ``where``, not a multiply: the trailing group's rows hold whatever the
-    # matmul left there, NaN included.
-    out = F.where(is_local.reshape([-1, 1]), out, 0.0)
-    return out.reshape([x.shape[0], topk, x.shape[1]]).sum(axis=1).squeeze(1)
+    out = grouped(relu2(grouped(x, up, up_scale, order)), down, down_scale)
+    return expert_norm_combine(out, norm_weight, restore, local, weights, eps)
 
 
 class ExpertOutputNorm(Module[[], None]):
@@ -211,7 +206,7 @@ class ErgoMoE(Module[[Tensor], Tensor]):
             scores_dtype=DType.float32,
         )
         # The reference rounds the routing weights to bfloat16.
-        weights = weights.cast(DType.bfloat16).cast(DType.float32)
+        weights = weights.cast(DType.bfloat16)
 
         mesh = self.up_proj.mesh
         local = int(self.up_proj.shape[0]) // mesh.num_devices
