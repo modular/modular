@@ -109,8 +109,10 @@ apply here. This plugin adds the following:
 - A kernel pointer argument binds through `clSetKernelArgMemPointerINTEL`,
   never through `clSetKernelArg` with a `cl_mem`
   (`M_driver_queue_execute` in `Target/lib/OpenCLDriver/M_driver_queue.cpp`).
-- There is no dynamic shared memory: a launch with `shared_mem_bytes > 0`
-  returns `M_DRIVER_STATUS_UNSUPPORTED`
+- There is no dynamic shared memory: a typed launch with `shared_mem_bytes > 0`
+  raises in `_normalize_config` (`max/mojo/max/_plugin/opencl/__init__.mojo`),
+  and the driver returns `M_DRIVER_STATUS_UNSUPPORTED` for any other launch that
+  asks for it
   (`M_driver_queue_execute` in `Target/lib/OpenCLDriver/M_driver_queue.cpp`).
 - SPIR-V is an optional LLVM target: `libLLVM` and `llc` do not carry it. The
   compiler plugin links the backend and registers it when it is loaded

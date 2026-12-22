@@ -181,8 +181,8 @@ The MAX hooks (`max/mojo/max/_plugin/opencl/__init__.mojo`) set `barrier_fn`
 to `_Z7barrierj(3)`, a work-group barrier that also orders global memory,
 which lowers to `OpControlBarrier` with Workgroup scopes and semantics 784.
 The same struct implements the launch hooks. `_normalize_config` converts a
-launch to a grid/block config, and raises for launch attributes. `enqueue`
-passes the config to `Queue.execute_grid_block()`.
+launch to a grid/block config, and raises for launch attributes and dynamic
+shared memory. `enqueue` passes the config to `Queue.execute_grid_block()`.
 
 ## Runtime tests
 
@@ -252,10 +252,11 @@ on macOS:
   kernel parameters to `byval`, changes the address-space pass's rule 3
   (kernel pointer parameters become CrossWorkgroup) for the `byval` pointer,
   and makes `SpirvReflect` recognize the `ByVal` parameter.
-- There is no dynamic shared memory. A launch with `shared_mem_bytes > 0`
-  returns `M_DRIVER_STATUS_UNSUPPORTED`, because dynamic local memory is a
-  sized `__local` pointer argument in OpenCL, which this kernel ABI does not
-  have. Static shared memory works.
+- There is no dynamic shared memory. A typed launch with
+  `shared_mem_bytes > 0` raises in `_normalize_config`, and the driver returns
+  `M_DRIVER_STATUS_UNSUPPORTED` for any other launch that asks for it. Dynamic
+  local memory is a sized `__local` pointer argument in OpenCL, which this
+  kernel ABI does not have. Static shared memory works.
 - There is no device `printf`: the message is dropped, and a user `print()`
   does not compile.
 - There are no MAX warp shuffles, no atomics, and no `bf16` or `fp8`. A kernel

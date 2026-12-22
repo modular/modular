@@ -10,12 +10,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Tests that the OpenCL targets select the OpenCL MAX plugin."""
+"""Tests the OpenCL MAX plugin's target selection and launch config checks."""
 
 from std.sys.info import _accelerator_arch
-from std.testing import TestSuite, assert_equal
+from std.testing import TestSuite, assert_equal, assert_raises
 
 from std._gpu.host.info import TargetAccelerator
+from max._driver.max_license.hal.status import STATUS_UNSUPPORTED, HALError
 from max._plugin import MaxPluginForTarget
 from max._plugin._overlay import TARGETS
 from max._plugin.opencl import OpenCLMaxPluginHooks
@@ -24,6 +25,7 @@ from max._plugin.opencl.targets import (
     INTEL_CPU,
     POCL_CPU,
 )
+from max.gpu.host import Dim, GridBlockLaunchConfig, LaunchAttribute
 
 
 def test_targets_select_opencl_max_plugin() raises:
@@ -59,6 +61,28 @@ def test_warp_size_of_built_target() raises:
         assert_equal(warp_size, 16)
     else:
         raise Error(t"unexpected OpenCL arch: {arch}")
+
+
+def _is_unsupported(e: HALError) -> Bool:
+    return e.status == STATUS_UNSUPPORTED
+
+
+def test_normalize_config_rejects_unsupported_launches() raises:
+    comptime Hooks = OpenCLMaxPluginHooks[POCL_CPU]
+    var no_attributes: List[LaunchAttribute] = []
+
+    var grid_block = GridBlockLaunchConfig(grid_dim=Dim(4), block_dim=Dim(8))
+    _ = Hooks._normalize_config(grid_block, Span(no_attributes))
+
+    var attributes = [LaunchAttribute.from_cluster_dim(Dim(2, 1, 1))]
+    with assert_raises(check=_is_unsupported):
+        _ = Hooks._normalize_config(grid_block, Span(attributes))
+
+    var shared_mem = GridBlockLaunchConfig(
+        grid_dim=Dim(4), block_dim=Dim(8), shared_mem_bytes=64
+    )
+    with assert_raises(check=_is_unsupported):
+        _ = Hooks._normalize_config(shared_mem, Span(no_attributes))
 
 
 def main() raises:

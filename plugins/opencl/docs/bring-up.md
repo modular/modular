@@ -228,8 +228,8 @@ custom messages. See the
 the three launch members that
 [execution config](../../docs/bring-up.md#execution-config) describes. The
 driver takes only the grid and block of a launch, so `_normalize_config` raises
-for launch attributes. The first kernels (M4) run on every device:
-`max/test/opencl_vector_add.mojo`, `opencl_block_reduce.mojo`,
+for launch attributes and for dynamic shared memory. The first kernels (M4) run
+on every device: `max/test/opencl_vector_add.mojo`, `opencl_block_reduce.mojo`,
 `opencl_kernel_args.mojo` and `opencl_struct_args.mojo`, except
 `opencl_struct_args.mojo` on the Intel CPU (see the
 [known issues section in the SPIR-V doc](spirv.md#known-issues)). On macOS they

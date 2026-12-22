@@ -30,7 +30,7 @@ from max._driver.max_license.hal.kernel_args import (
 )
 from max._driver.max_license.hal.plugins import FunctionHandle
 from max._driver.max_license.hal.queue import Queue
-from max._driver.max_license.hal.status import HALError
+from max._driver.max_license.hal.status import STATUS_UNSUPPORTED, HALError
 from max.gpu.host import (
     ExecutionConfig,
     GridBlockExecutionConfig,
@@ -86,11 +86,23 @@ struct OpenCLMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
         config: ExecutionConfigType,
         attributes: Span[LaunchAttribute, o],
     ) raises HALError -> Self.ExecutionConfigType:
-        """Converts a grid/block config to this target's config type."""
+        """Converts a grid/block config to this target's config type.
+
+        Raises for launch attributes and for dynamic shared memory, which the
+        driver can't launch.
+        """
         comptime assert conforms_to(
             ExecutionConfigType, GridBlockExecutionConfig
         ), "this target only launches grid/block configs"
-        return _to_gpu_execution_config(config, attributes=Optional(attributes))
+        var result = _to_gpu_execution_config(
+            config, attributes=Optional(attributes)
+        )
+        if result.get_near_compute_scratchpad_usage() > 0:
+            raise HALError(
+                STATUS_UNSUPPORTED,
+                message="this target doesn't support dynamic shared memory",
+            )
+        return result^
 
     @staticmethod
     def enqueue[
