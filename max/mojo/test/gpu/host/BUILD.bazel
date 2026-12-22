@@ -23,10 +23,7 @@ mojo_test(
     name = "test_metal_device_type_encoder.mojo.test",
     srcs = ["test_metal_device_type_encoder.mojo"],
     tags = ["gpu"],
-    target_compatible_with = select({
-        "//:apple_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:apple_gpu"],
     deps = [
         "//max:max_mojo",
         "@mojo//:std",
@@ -79,10 +76,7 @@ mojo_test(
         "//conditions:default": {"MTL_CAPTURE_ENABLED": "1"},
     }),
     tags = ["gpu"],
-    target_compatible_with = select({
-        "//:apple_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:apple_gpu"],
     deps = [
         "//max:max_mojo",
         "@mojo//:std",

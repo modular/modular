@@ -99,7 +99,7 @@ from max.pipelines.weights.weight_loading import auto_cast_weights_from_env
 from max.profiler import traced
 from max.tensor import Tensor, default_dtype
 from max.tensor.compilation import CompiledCallable
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import TypeVar
 
 if TYPE_CHECKING:
@@ -785,7 +785,7 @@ class ModelLoadContext:
         return self.memory_plan.planned_max_batch_total_tokens
 
     @property
-    def huggingface_config(self) -> AutoConfig:
+    def huggingface_config(self) -> PreTrainedConfig:
         """Returns the main model's HuggingFace config."""
         config = self.pipeline_config.model.huggingface_config
         if config is None:
@@ -1018,7 +1018,7 @@ class PipelineModel(
         logger.info("Released host weight memory after model load.")
 
     @property
-    def huggingface_config(self) -> AutoConfig:
+    def huggingface_config(self) -> PreTrainedConfig:
         """Returns the HuggingFace config from pipeline config.
 
         For multimodal models (such as Pixtral, Gemma3 multimodal), this
@@ -1027,7 +1027,7 @@ class PipelineModel(
         .vision_config as needed.
 
         Returns:
-            The HuggingFace AutoConfig for this model.
+            The HuggingFace PreTrainedConfig for this model.
 
         Raises:
             ValueError: If HuggingFace config could not be loaded.
@@ -1410,6 +1410,25 @@ class PipelineModel(
             if isinstance(module, CompiledCallable)
         }
 
+    @property
+    def logits_dtype(self) -> DType:
+        """The dtype of the logits the decoder hands the sampler.
+
+        It is the dtype of the decoder graph's first output, which holds those
+        logits, so the samplers compile for what the graph returns. A model
+        that compiles its decoder without registering it overrides this.
+
+        Raises:
+            ValueError: If no decoder graph is registered.
+        """
+        decoder = self.compiled_modules.get(GraphRole.DECODER)
+        if decoder is None:
+            raise ValueError(
+                f"{type(self).__qualname__} registers no decoder graph, so it"
+                " must override logits_dtype"
+            )
+        return decoder.signature.outputs.layouts[0].dtype
+
     @traced
     def load_graphs(self, session: InferenceSession) -> dict[str, Model]:
         """Compiles and initializes the graphs :meth:`graph_specs` returns.
@@ -1532,6 +1551,27 @@ class PipelineModel(
         )
 
 
+def _deployment_config(
+    config: PipelineConfig, arch: SupportedArchitecture
+) -> object:
+    """Returns the config class that sets *arch*'s parallelism under *config*.
+
+    A pipeline model that fuses another's graphs, such as speculative
+    decoding, names the architecture that owns the parallelism through
+    :meth:`PipelineModel.deployment_architecture`. Serving and export both
+    read the expert-parallel policy from the class this returns, so they
+    agree on it.
+
+    Args:
+        config: The resolved config.
+        arch: The architecture *config* runs.
+    """
+    model = arch.pipeline_model
+    if isinstance(model, type) and issubclass(model, PipelineModel):
+        return model.deployment_architecture(config, arch).config
+    return arch.config
+
+
 class PipelineModelWithKVCache(
     PipelineModel[BaseContextType, _ModelConfigT, _CompiledModelT]
 ):
@@ -1587,7 +1627,7 @@ class PipelineModelWithKVCache(
     @classmethod
     def get_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -1621,7 +1661,7 @@ class PipelineModelWithKVCache(
             hf_config=self._hf_config_for_weights(),
         )
 
-    def _hf_config_for_weights(self) -> AutoConfig | None:
+    def _hf_config_for_weights(self) -> PreTrainedConfig | None:
         """HuggingFace config passed to the weight adapter, if any."""
         return None
 

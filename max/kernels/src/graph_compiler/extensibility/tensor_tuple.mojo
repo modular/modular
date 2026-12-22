@@ -27,7 +27,9 @@ comptime _DeviceTypeOf[T: AnyType]: AnyType = downcast[
 """The device representation of a tuple element: its `device_type` when it is
 `DevicePassable`, otherwise the element type itself."""
 
-comptime _FusedViewOf[T: AnyType]: TrivialRegisterPassable = downcast[
+comptime _FusedViewOf[
+    T: AnyType
+]: Deinitable & ImplicitlyCopyable & RegisterPassable = downcast[
     T, UnsafeFusedView
 ].FusedViewType
 """The access-enabled view of a fused tuple element, `unsafe_fused_view`'s
@@ -50,7 +52,7 @@ struct TensorTuple[*Ts: AnyType](
     A signature can take one per operand list (an output tuple and an input
     tuple) but not two on the same side: a graph op's flat operand list cannot
     carry run boundaries, so `mogg-verify-kernels` rejects a second variadic
-    per side, as it does for the legacy `VariadicTensors` lane:
+    per side:
 
     ```mojo
     def execute[

@@ -1870,10 +1870,7 @@ modular_eager_py_test(
     # MI355-only: 12 heads split across TP2 is 6 MLA heads per rank, a count
     # the NVIDIA SM100 dispatch table (compute_mla_dispatch_scalars_runtime)
     # does not bind.
-    gpu_constraints = ["//:has_gpu"] + select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    gpu_constraints = ["//:mi355_gpu"],
     tags = [
         "gpu",
         "postsubmit",

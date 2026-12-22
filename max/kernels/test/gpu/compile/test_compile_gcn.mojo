@@ -28,7 +28,7 @@ from max.gpu.sync import (
     s_waitcnt_barrier,
 )
 from max.gpu.globals import WARP_SIZE
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import MI300X, MI355X
 from max.gpu.host.compile import _compile_code
 from max.gpu.intrinsics import (
     ds_read_tr8_b64,
@@ -44,8 +44,8 @@ from max.gpu.primitives.warp import (
 )
 from std.benchmark import keep
 
-comptime MI300X_TARGET = get_gpu_target["mi300x"]()
-comptime MI355X_TARGET = get_gpu_target["mi355x"]()
+comptime MI300X_TARGET = MI300X
+comptime MI355X_TARGET = MI355X
 
 comptime FULL_MASK_AMD = 2**WARP_SIZE - 1
 

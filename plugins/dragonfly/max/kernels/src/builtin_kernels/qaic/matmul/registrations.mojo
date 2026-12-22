@@ -13,9 +13,9 @@
 """Dragonfly fp16 matmul registrations.
 
 Part of the `matmul` package, whose other modules are the combined-kernel HMX
-matmul. This module keeps the `mo.matmul` registration and points it at the
-host wrapper `adapter.matmul`, which allocates its a/b/c_packed scratch
-internally per call.
+matmul. This module keeps the registrations that run through the host wrapper
+`adapter.matmul`, which allocates its a/b/c_packed scratch internally per
+call. `mo.matmul` is registered in `declarative.mojo`.
 
 The host `matmul` is re-exported from the package `__init__` so existing
 consumers (`from .matmul import matmul`) keep working unchanged.
@@ -23,23 +23,14 @@ consumers (`from .matmul import matmul`) keep working unchanged.
 
 import extensibility
 from extensibility import (
-    Fused,
     Input,
     Output,
-    Storable,
     Tensor,
     TileTensorable,
-    UnsafeFusedView,
-    unsafe_fused_view,
-    _LegacyComputable,
-    _LegacyComputeOutput,
 )
 from std.math import ceildiv
-from std.utils.index import IndexList
 
-from max.algorithm import elementwise
 from max.gpu.host import DeviceContext
-from std.utils.coord import Coord, coord_to_index_list
 
 # Re-export the new combined-kernel host matmul. Consumers that need the
 # device-callable matmul (`matmul_impl`, `matmul_kernel`,
@@ -52,6 +43,7 @@ from .adapter import (
     matmul,
     rms_norm_matmul_mxfp8,
 )
+from .matmul_hmx import packed_kc_ok, packed_nc_ok
 from ..elemwise import gelu_gate_up_prod
 from ..gemv import gemv_gelu_gate_up
 from ..gemv_mxfp6 import gemv_mxfp6_gelu_gate_up
@@ -66,137 +58,6 @@ from ..mxfp8 import (
     MXFP8_NUM_ELEMENTS_PER_CHUNK,
 )
 from ..utils import DRAGONFLY_NUM_CORES
-
-
-@extensibility.register("mo.matmul", DRAGONFLY)
-struct Matmul:
-    """Registers the `mo.matmul` graph op for Dragonfly.
-
-    The output is a `_LegacyComputeOutput`: a compute epilogue, or the identity
-    one for an output with no epilogue, runs inside the matmul over the output
-    buffer, while a store epilogue has no buffer behind it, so the matmul writes
-    a scratch buffer that an elementwise pass stores through the output.
-    """
-
-    @staticmethod
-    def execute[
-        transpose_b: Bool,
-        packed_b: Bool,
-        _trace_name: StaticString,
-    ](
-        c: Some[Output & Fused & _LegacyComputeOutput & Tensor],
-        a: Some[Input & Tensor],
-        b: Some[Input & Tensor],
-        ctx: DeviceContext,
-    ) raises:
-        comptime assert conforms_to(type_of(a), TileTensorable)
-        comptime assert conforms_to(type_of(b), TileTensorable)
-        comptime dtype = type_of(c).dtype
-        comptime assert type_of(c).rank == 2
-        comptime assert type_of(a).dtype == dtype
-        comptime assert type_of(a).rank == 2
-        comptime assert type_of(b).dtype == dtype
-        comptime assert type_of(b).rank == 2
-        comptime assert not (packed_b and transpose_b), (
-            "transpose_b and packed_b cannot both be true because"
-            " pre-packing transposes B"
-        )
-        comptime assert (
-            not packed_b
-        ), "mo.matmul: packed_b not supported on QAIC"
-        comptime assert dtype == .float16, "mo.matmul on QAIC: fp16 only"
-        var m = Int32(a.shape()[0].value())
-        var k = Int32(a.shape()[1].value())
-        var n = Int32(c.shape()[1].value())
-        var a_ptr = (
-            a.to_tile_tensor[dtype]()
-            .as_unsafe_any_origin()
-            .unsafe_ptr()
-            .unsafe_mut_cast[True]()
-        )
-        var b_ptr = (
-            b.to_tile_tensor[dtype]()
-            .as_unsafe_any_origin()
-            .unsafe_ptr()
-            .unsafe_mut_cast[True]()
-        )
-        comptime assert conforms_to(type_of(c), UnsafeFusedView)
-        comptime if conforms_to(type_of(c), _LegacyComputable):
-            var c_view = unsafe_fused_view(c)
-            comptime assert (
-                conforms_to(type_of(c_view), Output)
-                and conforms_to(type_of(c_view), _LegacyComputable)
-                and conforms_to(type_of(c_view), TileTensorable)
-            )
-
-            def epilogue[
-                w: SIMDLength, ot: DType
-            ](row: Int, col: Int, val: SIMD[ot, w]) {var c_view} -> SIMD[ot, w]:
-                return rebind[SIMD[ot, w]](
-                    c_view.compute[width=Int(w)](
-                        Coord(row, col),
-                        rebind[SIMD[type_of(c_view).dtype, Int(w)]](val),
-                    )
-                )
-
-            matmul[
-                num_cores=DRAGONFLY_NUM_CORES,
-                tile_mode=1,
-                b_transposed=transpose_b,
-            ](
-                c_view.to_tile_tensor[dtype]()
-                .as_unsafe_any_origin()
-                .unsafe_ptr(),
-                a_ptr,
-                b_ptr,
-                m,
-                k,
-                n,
-                epilogue,
-                ctx,
-            )
-        else:
-            # Output-store fusion (no compute lambda): the matmul result must be
-            # written through the output's `store`, not a raw pointer (the
-            # fusion has no buffer behind it). Matmul into a scratch buffer,
-            # then apply the store fusion via an elementwise pass.
-            var out_c = unsafe_fused_view(c)
-            comptime assert conforms_to(type_of(out_c), Storable)
-            var mm = Int(m)
-            var nn = Int(n)
-            var scratch = ctx.enqueue_create_buffer[dtype](mm * nn)
-            matmul[
-                num_cores=DRAGONFLY_NUM_CORES,
-                tile_mode=1,
-                b_transposed=transpose_b,
-            ](
-                scratch.unsafe_ptr().as_unsafe_any_origin(),
-                a_ptr,
-                b_ptr,
-                m,
-                k,
-                n,
-                ctx,
-            )
-            var src = scratch.unsafe_ptr()
-            var ncols = nn
-
-            def store_body[
-                width: Int, alignment: Int = 1
-            ](coord: Coord) {var src, var out_c, var ncols}:
-                var idx = rebind[IndexList[2]](coord_to_index_list(coord))
-                var flat = idx[0] * ncols + idx[1]
-                var v = src.unsafe_load[width=width](flat)
-                out_c.store[width=width](
-                    coord, rebind[SIMD[type_of(out_c).dtype, width]](v)
-                )
-
-            elementwise[simd_width=1](
-                store_body,
-                Coord(mm, nn),
-                ctx,
-            )
-            _ = scratch^
 
 
 # TODO(GEX-4660): Fold this into the device entry point of `matmul.mxfp6` once
@@ -462,6 +323,124 @@ struct MatmulMxfp8:
             k,
             n,
             ctx,
+        )
+
+
+def check_packed_tile[kc: Int, nc: Int]():
+    """Fails compilation for a `matmul.packed` tile size the matmul can't
+    read.
+
+    The limits are `packed_kc_ok` and `packed_nc_ok`, which the matmul also
+    checks at run time.
+
+    Parameters:
+        kc: The K extent of one packed B tile.
+        nc: The N extent of one packed B tile.
+    """
+    comptime assert packed_kc_ok(
+        kc
+    ), "matmul.packed: kc must be a multiple of 32, at most 2048"
+    comptime assert packed_nc_ok(
+        nc
+    ), "matmul.packed: nc must be a multiple of 32, at most 256"
+
+
+@extensibility.register("matmul.packed", DRAGONFLY)
+struct MatmulPacked:
+    """`C = A @ B.T` with the `[N, K]` fp16 weight `B` packed into the HMX
+    tile grid.
+
+    `b` holds `B` as `kc` x `nc` tiles. Tile `(p, j)` covers K rows
+    `[p*kc, (p+1)*kc)` and N columns `[j*nc, (j+1)*nc)`, and starts at element
+    `(p * N/nc + j) * kc * nc`. Inside a tile, the 32 x 32 blocks are ordered
+    by N block and then by K block, and each block is in the HMX weight
+    layout: element `(k, n)` of a block is at `(k // 2) * 64 + n * 2 + k % 2`.
+    The shape of `b` is `[K/kc, N*kc]`, so axis 0 indexes K tiles and a slice
+    of axis 1 in steps of `nc*kc` selects whole N tiles.
+
+    The matmul reads the tiles as they are, and does not convert the layout
+    of `B` on each call.
+    """
+
+    @staticmethod
+    def execute[
+        kc: Int,
+        nc: Int,
+    ](
+        c: Some[Output & Tensor],
+        a: Some[Input & Tensor],
+        b: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(c), TileTensorable)
+        comptime assert conforms_to(type_of(a), TileTensorable)
+        comptime assert conforms_to(type_of(b), TileTensorable)
+        comptime assert type_of(c).rank == 2
+        comptime assert type_of(c).dtype == DType.float16
+        comptime assert type_of(a).rank == 2
+        comptime assert type_of(a).dtype == DType.float16
+        comptime assert type_of(b).rank == 2
+        comptime assert type_of(b).dtype == DType.float16
+        check_packed_tile[kc, nc]()
+        var m = Int(a.shape()[0].value())
+        var k = Int(a.shape()[1].value())
+        var n = Int(c.shape()[1].value())
+        if k % kc != 0 or n % nc != 0:
+            raise Error(
+                String(
+                    (
+                        "matmul.packed: K and N must be multiples of kc and nc,"
+                        " got K="
+                    ),
+                    k,
+                    " N=",
+                    n,
+                    " kc=",
+                    kc,
+                    " nc=",
+                    nc,
+                )
+            )
+        var b_rows = Int(b.shape()[0].value())
+        var b_cols = Int(b.shape()[1].value())
+        if b_rows != k // kc or b_cols != n * kc:
+            raise Error(
+                String(
+                    "matmul.packed: b must have shape [K/kc, N*kc] = [",
+                    k // kc,
+                    ", ",
+                    n * kc,
+                    "], got [",
+                    b_rows,
+                    ", ",
+                    b_cols,
+                    "]",
+                )
+            )
+
+        matmul[
+            num_cores=DRAGONFLY_NUM_CORES,
+            tile_mode=1,
+            b_transposed=True,
+            b_packed=True,
+        ](
+            c.to_tile_tensor[DType.float16]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr(),
+            a.to_tile_tensor[DType.float16]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            b.to_tile_tensor[DType.float16]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+            Int32(m),
+            Int32(k),
+            Int32(n),
+            ctx,
+            packed_kc=kc,
+            packed_nc=nc,
         )
 
 

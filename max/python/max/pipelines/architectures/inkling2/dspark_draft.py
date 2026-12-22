@@ -41,7 +41,7 @@ from max.pipelines.lib.interfaces.arch_config import (
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.lib.registration_draft import DraftRegistration
 from max.pipelines.lib.weight_transform import Ignore, WeightRule
-from transformers import AutoConfig, PretrainedConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 from .dspark import Inkling2DSpark, construct_dspark_kv_params
@@ -120,7 +120,7 @@ class Inkling2DSparkDraftConfig(ArchConfigWithBoundedMaxSeqLen):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -175,7 +175,7 @@ def configure_inkling2_dspark(
 
 
 def inkling2_dspark_draft_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Keeps ``mtp.safetensors``' tensors: everything outside ``model.``."""
     del huggingface_config

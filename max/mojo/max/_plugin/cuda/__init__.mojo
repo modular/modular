@@ -429,6 +429,21 @@ def _supports_cluster_launch[target: CompilationTarget]() -> Bool:
     )
 
 
+def _oversized_shared_memory_per_block[target: CompilationTarget]() -> Int:
+    """Returns the largest dynamic shared memory per block in the oversized
+    shared memory mode.
+
+    Only sm_107 (Rubin) has the mode; a launch that sets it elsewhere fails.
+
+    Parameters:
+        target: The compilation target to check.
+
+    Returns:
+        The limit in bytes, or 0 if `target` has no oversized mode.
+    """
+    return 327 * 1024 if target._is_sm_107x() else 0
+
+
 def _supports_pdl[target: CompilationTarget]() -> Bool:
     """Returns whether a target supports programmatic dependent launch (PDL).
 

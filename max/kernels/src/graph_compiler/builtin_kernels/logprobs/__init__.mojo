@@ -92,7 +92,8 @@ struct FixedHeightMinHeap[k_dtype: DType, v_dtype: DType, levels: Int]:
 
 
 comptime logit_dtype = DType.float32
-"""Element type of logit tensors used by log-probability ops."""
+"""Element type of the log probabilities, and of the math that computes them.
+The input logits may be narrower."""
 comptime token_dtype = DType.uint32
 """Element type of token id tensors used by log-probability ops."""
 comptime offset_dtype = DType.uint32
@@ -100,12 +101,12 @@ comptime offset_dtype = DType.uint32
 
 
 def compute_log_probabilities_1tok[
-    levels: Int
+    in_dtype: DType, //, levels: Int
 ](
     output_token_index: Int,
     lp_logits: TileTensor[mut=True, logit_dtype, ...],
     lp_tokens: TileTensor[mut=True, token_dtype, ...],
-    logits: TileTensor[mut=False, logit_dtype, ...],
+    logits: TileTensor[mut=False, in_dtype, ...],
     tokens: TileTensor[mut=False, token_dtype, ...],
     sampled_tokens: TileTensor[mut=False, token_dtype, ...],
     logit_row_offsets: TileTensor[mut=False, offset_dtype, ...],
@@ -115,6 +116,8 @@ def compute_log_probabilities_1tok[
     """Computes log probabilities for a single token position from its logits row.
 
     Parameters:
+        in_dtype: Element type of `logits` (inferred). Each logit is read as
+            `logit_dtype`.
         levels: Number of heap levels controlling the top-k width; the output
             stores `2**levels` entries per token. When `levels <= 0`, only
             the sampled token's log probability is emitted.
@@ -174,7 +177,9 @@ def compute_log_probabilities_1tok[
     def logit_at(
         token_value: Int,
     ) {var logits, var logit_index} -> Scalar[logit_dtype]:
-        return logits.load[width=1](Coord(logit_index, token_value))
+        return logits.load[width=1](Coord(logit_index, token_value)).cast[
+            logit_dtype
+        ]()
 
     var x_max = logit_at(0)
     for token_value in range(1, vocab_size):
@@ -291,7 +296,7 @@ struct LogProbabilitiesRagged:
 
         var lp_logits_tt = lp_logits.to_tile_tensor[logit_dtype]()
         var lp_tokens_tt = lp_tokens.to_tile_tensor[token_dtype]()
-        var logits_tt = logits.to_tile_tensor[logit_dtype]()
+        var logits_tt = logits.to_tile_tensor()
         var tokens_tt = tokens.to_tile_tensor[token_dtype]()
         var sampled_tokens_tt = sampled_tokens.to_tile_tensor[token_dtype]()
         var logit_row_offsets_tt = logit_row_offsets.to_tile_tensor[
@@ -398,9 +403,9 @@ def compute_log_probabilities_ragged_shape[
     Returns:
         The output shape `[num_output_tokens, 2**levels]`.
     """
-    comptime assert (
-        type_of(logits).dtype == logit_dtype
-    ), "logits dtype must be logit_dtype"
+    comptime assert type_of(
+        logits
+    ).dtype.is_floating_point(), "logits must be floating point"
     comptime assert type_of(logits).rank == 2, "logits must be rank 2"
     comptime assert (
         type_of(tokens).dtype == token_dtype

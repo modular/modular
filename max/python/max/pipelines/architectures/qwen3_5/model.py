@@ -72,7 +72,7 @@ from max.pipelines.lib.utils import parse_state_dict_from_weights
 from max.pipelines.lib.vision_encoder_cache import VisionEncodeResult
 from max.pipelines.modeling.types import RequestID
 from max.profiler import traced
-from transformers import AutoConfig, PretrainedConfig
+from transformers import PreTrainedConfig
 
 from .batch_processor import Qwen3_5BatchProcessor
 from .context import Qwen3_5TextAndVisionContext
@@ -256,7 +256,7 @@ def _vision_spec(model: Qwen3_5) -> GraphSpec | None:
 
 
 def qwen3_5_vision_metadata(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> VisionMetadata | None:
     """Returns the media layout a Qwen3.5 checkpoint is served with.
 
@@ -306,7 +306,7 @@ def qwen3_5_vision_metadata(
     )
 
 
-def _preprocess(vision: PretrainedConfig) -> Qwen3_5ImagePreprocess:
+def _preprocess(vision: PreTrainedConfig) -> Qwen3_5ImagePreprocess:
     """Returns the preprocessing module for a checkpoint's vision config."""
     return Qwen3_5ImagePreprocess(
         patch_size=vision.patch_size,
@@ -479,7 +479,7 @@ class Qwen3_5Model(
             config.target_layer_ids = list(context.target_layer_ids)
 
         # finalize() reads tie_word_embeddings from the text sub-config,
-        # which inherits PretrainedConfig's default of True.  The correct
+        # which inherits PreTrainedConfig's default of True.  The correct
         # value lives on the top-level config.
         config.tie_word_embeddings = getattr(
             huggingface_config, "tie_word_embeddings", False

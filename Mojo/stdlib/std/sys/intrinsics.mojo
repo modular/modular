@@ -290,22 +290,6 @@ enum PrefetchLocality(Equatable, Hashable, TrivialRegisterPassable):
     case high
     """Extremely local locality (keep in cache)."""
 
-    @deprecated(use=none)
-    comptime NONE = Self.none
-    """Deprecated: The former name of `none`."""
-
-    @deprecated(use=low)
-    comptime LOW = Self.low
-    """Deprecated: The former name of `low`."""
-
-    @deprecated(use=medium)
-    comptime MEDIUM = Self.medium
-    """Deprecated: The former name of `medium`."""
-
-    @deprecated(use=high)
-    comptime HIGH = Self.high
-    """Deprecated: The former name of `high`."""
-
     def _llvm_value(self) -> Int32:
         """Returns the `llvm.prefetch` operand for this option."""
         match self:
@@ -327,14 +311,6 @@ enum PrefetchRW(Equatable, Hashable, TrivialRegisterPassable):
     case write
     """Write prefetch."""
 
-    @deprecated(use=read)
-    comptime READ = Self.read
-    """Deprecated: The former name of `read`."""
-
-    @deprecated(use=write)
-    comptime WRITE = Self.write
-    """Deprecated: The former name of `write`."""
-
     def _llvm_value(self) -> Int32:
         """Returns the `llvm.prefetch` operand for this option."""
         match self:
@@ -352,14 +328,6 @@ enum PrefetchCache(Equatable, Hashable, TrivialRegisterPassable):
     """The instruction prefetching option."""
     case data
     """The data prefetching option."""
-
-    @deprecated(use=instruction)
-    comptime INSTRUCTION = Self.instruction
-    """Deprecated: The former name of `instruction`."""
-
-    @deprecated(use=data)
-    comptime DATA = Self.data
-    """Deprecated: The former name of `data`."""
 
     def _llvm_value(self) -> Int32:
         """Returns the `llvm.prefetch` operand for this option."""

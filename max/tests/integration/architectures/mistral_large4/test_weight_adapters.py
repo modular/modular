@@ -42,20 +42,20 @@ from max.pipelines.architectures.mistral_large4_modulev3.weight_adapters import 
     mistral_large4_weight_rules,
 )
 from max.pipelines.lib import WeightRule, WeightTransform
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 _TESTDATA = Path("max/tests/integration/architectures/mistral_large4/testdata")
 
 
 def _bound(
-    rules: Callable[[PretrainedConfig], Sequence[WeightRule]],
+    rules: Callable[[PreTrainedConfig], Sequence[WeightRule]],
 ) -> dict[str, str]:
     """Each checkpoint tensor the rules bind, mapped to its module name.
 
     Renaming reads names only, so each tensor is a one-element stand-in.
     """
     headers = json.loads((_TESTDATA / "ml4_nvfp4_headers.json").read_text())
-    named = WeightTransform(rules(PretrainedConfig())).apply_data(
+    named = WeightTransform(rules(PreTrainedConfig())).apply_data(
         {
             name: WeightData.from_numpy(np.zeros(1, dtype=np.float32), name)
             for name in headers

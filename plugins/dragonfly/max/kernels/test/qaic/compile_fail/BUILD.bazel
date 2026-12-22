@@ -1,0 +1,22 @@
+load("//bazel:api.bzl", "lit_tests")
+
+package(default_visibility = ["//visibility:private"])
+
+# Kernel configurations that must fail to compile. They live apart from
+# `test/qaic`, whose `*.mojo` glob makes every file a device test.
+lit_tests(
+    name = "compile_fail",
+    srcs = glob(["*.mojo"]),
+    env = {
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //plugins/dragonfly/Mojo:mojo-compiler-plugin)",
+    },
+    mojo_deps = [
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+        "@mojo//:std",
+    ],
+    target_compatible_with = ["//plugins/dragonfly:has_dragonfly"],
+    tools = [
+        "//Mojo/tools/mojo",
+        "//plugins/dragonfly/Mojo:mojo-compiler-plugin",
+    ],
+)

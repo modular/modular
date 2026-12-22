@@ -51,7 +51,7 @@
 // The recording stub is node-free (no result) and calls the kernel's
 // `build_graph` method with the builder as the launch argument. The builder is
 // a `mut` parameter: recording bodies mutate it.
-// CHECK: def [[STUB:__[A-Za-z0-9_]+_build_graph]]({{.*}}: {{.*}}OpaquePointer[{{.*}}], {{.*}}: {{.*}}OpaquePointer[{{.*}}], mut {{.*}}: {{.*}}DeviceGraphBuilder) raises:
+// CHECK: def [[STUB:__[A-Za-z0-9_]+_build_graph]]({{.*}}: {{.*}}MutByteBuffer, {{.*}}: {{.*}}MutByteBuffer, mut {{.*}}: {{.*}}DeviceGraphBuilder) raises:
 // CHECK: BuildGraphCapable.build_graph(
 
 // Canonicalization hoists the ops whose operands all come from outside the
@@ -114,7 +114,7 @@ mo.graph @dg(%x: !mo.tensor<[2, 3], f32, gpu:0>) -> !mo.tensor<[2, 3], f32, gpu:
 // only `execute`. The `mgp.device_graph.recording_context` op views the builder
 // as a recording device context (`builder.recording_context()`), and the stub
 // dispatches the ordinary `execute` against it instead of calling `build_graph`.
-// CHECK: def {{__[A-Za-z0-9_]+_build_graph}}({{.*}}: {{.*}}OpaquePointer[{{.*}}], {{.*}}: {{.*}}OpaquePointer[{{.*}}], mut [[BUILDER:[a-z_0-9]+]]: {{.*}}DeviceGraphBuilder) raises:
+// CHECK: def {{__[A-Za-z0-9_]+_build_graph}}({{.*}}: {{.*}}MutByteBuffer, {{.*}}: {{.*}}MutByteBuffer, mut [[BUILDER:[a-z_0-9]+]]: {{.*}}DeviceGraphBuilder) raises:
 // CHECK: [[CTX:var[_0-9]+]] = [[BUILDER]].recording_context()
 // CHECK-NOT: ExecuteOnly.build_graph(
 // CHECK: ExecuteOnly.execute({{.*}}, [[CTX]])

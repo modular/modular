@@ -52,9 +52,6 @@ config_setting(
 lit_tests(
     name = "test",
     srcs = glob(["*.mlir"]),
-    target_compatible_with = select({
-        ":fixture_active": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = [":fixture_active"],
     tools = ["//GraphCompiler/tools/mo-opt"],
 )

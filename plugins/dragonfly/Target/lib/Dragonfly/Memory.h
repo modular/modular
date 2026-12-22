@@ -52,6 +52,8 @@ struct M_driver_memory {
   void *hostPtr = nullptr;
   // Whether `destroy` frees `hostPtr`. A wrap of pinned memory only views it.
   bool ownsHost = false;
+  // Whether `buf` is qshmem memory, which takes no in-band host copy.
+  bool qshmem = false;
 
   [[nodiscard]] static DriverResult<M_driver_memory_t>
   allocSync(M_driver_context_t ctx, uint64_t size);
@@ -100,6 +102,13 @@ struct M_driver_memory {
 
   // Whether [ptr, ptr + size) lies inside one pinned allocation.
   static bool isPinnedHostRange(const void *ptr, uint64_t size);
+
+  // Frees the pinned blocks that were destroyed with in-band host copies in
+  // flight, once those copies have finished. `destroyed` is a queue about to
+  // be deleted and `drained` whether it finished its submissions; a block it
+  // didn't finish copying is never freed.
+  static void freeFinishedPinned(M_driver_queue *destroyed = nullptr,
+                                 bool drained = false);
 
   static M_driver_status_t copyFromHost(M_driver_memory_t mem, uint64_t offset,
                                         const void *hostData, uint64_t size);

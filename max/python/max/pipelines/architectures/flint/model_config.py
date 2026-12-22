@@ -38,7 +38,7 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from .layers.hybrid_kv_cache import (
@@ -113,13 +113,13 @@ class FlintConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     serves none of: it records no per-layer capture."""
 
     @staticmethod
-    def _normalized_layer_types(hf_cfg: AutoConfig) -> list[str]:
+    def _normalized_layer_types(hf_cfg: PreTrainedConfig) -> list[str]:
         return normalize_layer_types(hf_cfg, default=flint_default_layer_types)
 
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -232,7 +232,7 @@ class FlintConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
         outputs: ModelOutputConfig,
     ) -> Self:
@@ -250,7 +250,7 @@ class FlintConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         )
 
     @staticmethod
-    def get_rope_theta(huggingface_config: AutoConfig) -> float:
+    def get_rope_theta(huggingface_config: PreTrainedConfig) -> float:
         """Returns the rope theta stored in the HF config.
 
         transformers 5.x may nest the value under ``rope_parameters``, so read
@@ -273,7 +273,7 @@ class FlintConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         return float(theta) if theta is not None else 10000.0
 
     @staticmethod
-    def get_head_dim(huggingface_config: AutoConfig) -> int:
+    def get_head_dim(huggingface_config: PreTrainedConfig) -> int:
         """The checkpoint's ``head_dim``, or the hidden size per head."""
         return getattr(
             huggingface_config,
@@ -283,6 +283,6 @@ class FlintConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         )
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """The checkpoint's hidden layer count."""
         return huggingface_config.num_hidden_layers

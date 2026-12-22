@@ -35,7 +35,7 @@ from max.pipelines.lib import (
 )
 from max.pipelines.lib.memory_plan import MemoryPlan
 from max.pipelines.lora import LoRAManagerV3
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 # The mock model's sequence-length clamp; plan builders use it to populate
 # mock plans the way the estimator would.
@@ -138,7 +138,7 @@ class MockPipelineModel(PipelineModelWithKVCache):  # type: ignore[type-arg]
         )
 
     @property
-    def huggingface_config(self) -> AutoConfig:
+    def huggingface_config(self) -> PreTrainedConfig:
         """Returns the HuggingFace config from pipeline config."""
         config = self.pipeline_config.model.huggingface_config
         if config is None:
@@ -148,10 +148,15 @@ class MockPipelineModel(PipelineModelWithKVCache):  # type: ignore[type-arg]
             )
         return config
 
+    @property
+    def logits_dtype(self) -> DType:
+        """Returns the dtype of the random logits :meth:`execute` returns."""
+        return DType.float32
+
     @classmethod
     def get_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

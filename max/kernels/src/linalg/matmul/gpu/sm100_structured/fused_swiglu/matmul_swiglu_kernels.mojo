@@ -28,7 +28,6 @@ Weight layout: natural row-interleaved (gate, up) pairs in both swap modes.
 """
 
 from std.math import ceildiv, exp, recip
-from std.collections import OptionalReg
 from std.sys import size_of
 from std.math.uutils import umod, ufloordiv
 
@@ -1526,7 +1525,7 @@ def blackwell_swiglu_warp_specialized_kernel[
     c_tma_op: TMATensorTile[c_type, c_tile_shape, c_desc_shape],
     c_gmem_ptr: MutPointer[Scalar[c_type], MutUnsafeUntrackedOrigin],
     c_gmem_stride: UInt32,
-    bias_1d_tile: OptionalReg[
+    bias_1d_tile: Optional[
         SwiGLUKernelConstants[
             a_type,
             b_type,
@@ -2022,7 +2021,7 @@ def blackwell_swiglu_warp_specialized_kernel[
                         0
                     )
                     var src_ptr = (
-                        bias_1d_tile.value()
+                        bias_1d_tile.unsafe_value()
                         .unsafe_ptr()
                         .unsafe_offset(gmem_offset)
                         .unsafe_offset(lane_start)

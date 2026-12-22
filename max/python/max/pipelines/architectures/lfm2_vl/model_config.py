@@ -69,7 +69,7 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 ATTN_CACHE_KEY = "attn"
@@ -111,7 +111,7 @@ def max_images_per_request(pipeline_config: PipelineConfig) -> int:
     return cap
 
 
-def text_config_of(huggingface_config: AutoConfig) -> AutoConfig:
+def text_config_of(huggingface_config: PreTrainedConfig) -> PreTrainedConfig:
     """The decoder's sub-config of an LFM2-VL checkpoint."""
     text = getattr(huggingface_config, "text_config", None)
     if text is None:
@@ -122,7 +122,7 @@ def text_config_of(huggingface_config: AutoConfig) -> AutoConfig:
     return text
 
 
-def vision_config_of(huggingface_config: AutoConfig) -> AutoConfig:
+def vision_config_of(huggingface_config: PreTrainedConfig) -> PreTrainedConfig:
     """The vision tower's sub-config of an LFM2-VL checkpoint."""
     vision = getattr(huggingface_config, "vision_config", None)
     if vision is None:
@@ -321,7 +321,7 @@ class Lfm2VlConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The sequence-length ceiling implied by the cache budget."""
@@ -336,7 +336,7 @@ class Lfm2VlConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -391,13 +391,13 @@ class Lfm2VlConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         )
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """Cache layers for the offline tools: decoder attention only."""
         text = text_config_of(huggingface_config)
         return sum(1 for t in text.layer_types if t in ATTENTION_LAYER_TYPES)
 
     @staticmethod
-    def get_head_dim(huggingface_config: AutoConfig) -> int:
+    def get_head_dim(huggingface_config: PreTrainedConfig) -> int:
         """The decoder's per-head attention width."""
         text = text_config_of(huggingface_config)
         return getattr(text, "head_dim", None) or (
@@ -405,7 +405,7 @@ class Lfm2VlConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         )
 
     @staticmethod
-    def _rope_theta(text: AutoConfig) -> float:
+    def _rope_theta(text: PreTrainedConfig) -> float:
         # transformers 5.x normalizes rope fields into rope_parameters
         # (the shipped config: {"rope_theta": 1e6, "rope_type": "default"}).
         rp = getattr(text, "rope_parameters", None)
@@ -431,7 +431,7 @@ class Lfm2VlConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         return float(theta)
 
     @staticmethod
-    def _intermediate_size(text: AutoConfig, declared: int) -> int:
+    def _intermediate_size(text: PreTrainedConfig, declared: int) -> int:
         # LFM2's SwiGLU sizing rule, kept exactly (monorepo lfm2
         # `_resolve_intermediate_size`): inactive for the shipped
         # checkpoint (block_auto_adjust_ff_dim=false -> 10752 as declared).
@@ -541,7 +541,7 @@ class Lfm2VlConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: dict[str, Any],
         outputs: ModelOutputConfig,
     ) -> None:

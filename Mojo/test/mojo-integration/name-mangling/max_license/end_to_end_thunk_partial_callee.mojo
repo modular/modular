@@ -41,7 +41,7 @@
 # RUN: FileCheck %s --check-prefix=CHECK-PTX --input-file=%t/all_kernels.ptx
 
 from max.gpu import global_idx
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import H100
 from max.gpu.host.compile import _compile_code
 
 
@@ -64,7 +64,7 @@ def helper[
         data: Pointer[Float32, MutAnyOrigin]
     ) thin raises -> None,
 ]() raises:
-    comptime target = get_gpu_target["sm_90a"]()
+    comptime target = H100
     var info = _compile_code[op_fn[width=2], target=target]()
     # Touch the result so the call isn't optimised away.
     print(info.function_name)

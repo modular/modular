@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from max.gpu.primitives.cluster import elect_one_sync
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import H100
 from max.gpu.host.compile import _compile_code
 from max.gpu.memory import (
     CacheEviction,
@@ -55,7 +55,7 @@ def test_async_copy_asm():
                 ImmUnsafeUntrackedOrigin,
                 MutUnsafeUntrackedOrigin,
             ],
-            target=get_gpu_target["sm_90"](),
+            target=H100,
         ]()
     )
 
@@ -93,7 +93,7 @@ def test_async_store_asm():
             test_async_store_kernel[
                 ImmUnsafeUntrackedOrigin, ImmUnsafeUntrackedOrigin
             ],
-            target=get_gpu_target["sm_90"](),
+            target=H100,
         ]()
     )
 
@@ -129,7 +129,7 @@ def test_async_bulk_tensor_reduce_asm():
             test_async_bulk_tensor_reduce_asm[
                 ImmUnsafeUntrackedOrigin, ImmUnsafeUntrackedOrigin
             ],
-            target=get_gpu_target["sm_90"](),
+            target=H100,
         ]()
     )
 
@@ -149,7 +149,7 @@ def test_tma_fence_proxy():
     print(
         _compile_code[
             test_tma_fence_proxy_kernel[MutUnsafeUntrackedOrigin],
-            target=get_gpu_target["sm_90"](),
+            target=H100,
         ]()
     )
 
@@ -165,7 +165,7 @@ def test_elect_one_sync():
     print(
         _compile_code[
             test_elect_one_sync_kernel,
-            target=get_gpu_target["sm_90"](),
+            target=H100,
         ]()
     )
 

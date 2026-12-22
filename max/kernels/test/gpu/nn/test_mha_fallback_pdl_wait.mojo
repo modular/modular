@@ -39,8 +39,6 @@ PDL only permits the dependent to start early. Before the cases at each delay,
 an unwaited dependent is run behind the same producer; it must observe the
 stale operand, which shows the GPU does overlap them and the cases can fail.
 """
-
-from std.collections import OptionalReg
 from std.math import ceildiv
 from std.random import rand, seed
 from std.sys import get_defined_int
@@ -310,7 +308,7 @@ def _launch_bmm0(
     var k_op = TileTensorMHAOperand(
         TileTensor(k.unsafe_ptr(), row_major[_B, _S, _KVH, _D]()).as_imm()
     )
-    var valid_length = OptionalReg[ImmutTileTensor1D[.uint32]](
+    var valid_length = Optional[ImmutTileTensor1D[.uint32]](
         immut_tile_tensor_1d(vl.unsafe_ptr(), _B)
     )
     comptime kernel = _bmm0_bs[
@@ -403,7 +401,7 @@ def _launch_bmm1(
     var v_op = TileTensorMHAOperand(
         TileTensor(v.unsafe_ptr(), row_major[_B, _S, _KVH, _D]()).as_imm()
     )
-    var valid_length = OptionalReg[ImmutTileTensor1D[.uint32]](
+    var valid_length = Optional[ImmutTileTensor1D[.uint32]](
         immut_tile_tensor_1d(vl.unsafe_ptr(), _B)
     )
     comptime kernel = _bmm1_bs[
@@ -599,7 +597,7 @@ def _launch_bmm0_ragged(
         TileTensor[mut=False](k.unsafe_ptr(), row_major[_RK, _KVH, _D]()),
         TileTensor[mut=False](k_offsets.unsafe_ptr(), row_major[_B + 1]()),
     )
-    var valid_length = OptionalReg[ImmutTileTensor1D[.uint32]](
+    var valid_length = Optional[ImmutTileTensor1D[.uint32]](
         immut_tile_tensor_1d(q_offsets.unsafe_ptr(), _B + 1)
     )
     comptime kernel = _bmm0_bs[
@@ -646,7 +644,7 @@ def _launch_bmm1_ragged(
         TileTensor[mut=False](v.unsafe_ptr(), row_major[_RK, _KVH, _D]()),
         TileTensor[mut=False](v_offsets.unsafe_ptr(), row_major[_B + 1]()),
     )
-    var valid_length = OptionalReg[ImmutTileTensor1D[.uint32]](
+    var valid_length = Optional[ImmutTileTensor1D[.uint32]](
         immut_tile_tensor_1d(q_offsets.unsafe_ptr(), _B + 1)
     )
     comptime kernel = _bmm1_bs[
@@ -814,7 +812,7 @@ def _launch_ragged_flash[
         Float32(0.125),
         max_prompt_len == 1,
         ctx,
-        OptionalReg[ImmutTileTensor1D[.uint32]](valid_length),
+        Optional[ImmutTileTensor1D[.uint32]](valid_length),
     )
 
 
@@ -969,7 +967,7 @@ def _launch_decode_valid_length[
         Float32(0.125),
         True,
         ctx,
-        OptionalReg[ImmutTileTensor1D[.uint32]](
+        Optional[ImmutTileTensor1D[.uint32]](
             immut_tile_tensor_1d(vl.unsafe_ptr(), batch)
         ),
     )

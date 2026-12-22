@@ -362,6 +362,10 @@ def qsa_score_select_prefill_body[
         _qsa_fill_ones(ones, (QR * NW) // 32, thread_id)
     if hvx or dma:
         _sync_workers_dma(thread_id)
+    # The HMX thread is outside the DMA barrier, so it needs its own ordering
+    # after the table load before it walks the tiles.
+    if hvx or hmx:
+        _sync_workers_hmx(thread_id)
 
     var tiles_total = _qsa_count_work_tiles[QR](meta, batch_size)
     var q_flat_full = hmx_flat_dims_yd(HMX_ROWS, head_dim)
@@ -788,6 +792,9 @@ def qsa_score_select_prefill_stream_body[
         _qsa_fill_ones(ones, (QR * NW) // 32, thread_id)
     if hvx or dma:
         _sync_workers_dma(thread_id)
+    # As in `qsa_score_select_prefill_body`: the HMX thread reads the table.
+    if hvx or hmx:
+        _sync_workers_hmx(thread_id)
 
     var tiles_total = _qsa_count_work_tiles[QR](meta, batch_size)
     var h_out0 = UInt32(0)

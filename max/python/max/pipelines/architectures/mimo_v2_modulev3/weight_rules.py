@@ -29,13 +29,13 @@ from max.pipelines.lib.weight_transform import (
     WeightRenaming,
     WeightRule,
 )
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 _AUDIO = "the audio tower, which MAX does not implement"
 
 
 def mimo_v2_weight_rules(
-    huggingface_config: PretrainedConfig | None = None,
+    huggingface_config: PreTrainedConfig | None = None,
 ) -> Sequence[WeightRule]:
     """Returns the rules that map a MiMo-V2 checkpoint onto its modules.
 

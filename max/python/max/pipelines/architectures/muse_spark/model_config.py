@@ -52,7 +52,7 @@ from max.pipelines.modeling.config_enums import (
     supported_encoding_dtype,
 )
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from .mesh import bf16_dispatch, device_mesh, ep_config
@@ -83,7 +83,7 @@ def unpadded_vocab_size(pipeline_config: PipelineConfig) -> int:
     return len(tokenizer)
 
 
-def _rope_theta(hf_config: AutoConfig) -> float:
+def _rope_theta(hf_config: PreTrainedConfig) -> float:
     rope_params = hf_config.rope_parameters
     if rope_params.get("rope_type") != "default":
         raise ValueError(f"Rope parameters {rope_params} not supported")
@@ -239,7 +239,7 @@ class MuseSparkTextConfig(ArchConfigWithBoundedMaxSeqLen):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -262,7 +262,7 @@ class MuseSparkTextConfig(ArchConfigWithBoundedMaxSeqLen):
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         *,
         max_seq_len: int,
         dtype: DType,
@@ -403,7 +403,7 @@ class MuseSparkConfig(
 
     @classmethod
     def estimate_vision_cache_entry_bytes(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> int:
         """Bytes of one max-resolution image's embeddings."""
         hidden, dtype = cls.get_vision_cache_row_spec(huggingface_config)
@@ -411,14 +411,14 @@ class MuseSparkConfig(
 
     @classmethod
     def get_vision_cache_row_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> tuple[int, DType]:
         """One bfloat16 row of the text hidden size per merged image token."""
         return (huggingface_config.text_config.hidden_size, DType.bfloat16)
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -436,7 +436,7 @@ class MuseSparkConfig(
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """Bounds ``max_length`` by the text decoder's context."""
@@ -480,7 +480,7 @@ class MuseSparkConfig(
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         *,
         max_seq_len: int,
     ) -> Self:
@@ -545,7 +545,7 @@ class MuseSparkConfig(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> None:

@@ -40,7 +40,6 @@ none of the CSA machinery applies to them.
 
 from __future__ import annotations
 
-from max.dtype import DType
 from max.graph import DeviceRef, TensorValue, ops
 from max.nn.legacy.embedding import Embedding
 from max.nn.legacy.layer import Module
@@ -196,19 +195,14 @@ class DSparkMarkovHead(Module):
         )
 
     def projection(self) -> TensorValue:
-        """``markov_w2`` as the float32 ``[rank, vocab]`` matmul operand.
+        """``markov_w2`` as the ``[rank, vocab]`` matmul operand.
 
-        ParallelHead computes logits in float32 off a bf16 weight. Built once
-        per block, not once per Markov step.
+        Built once per block, not once per Markov step.
         """
-        return ops.transpose(
-            ops.cast(self.markov_w2.weight, DType.float32), 0, 1
-        )
+        return ops.transpose(self.markov_w2.weight, 0, 1)
 
     def __call__(
         self, token_ids: TensorValue, projection: TensorValue
     ) -> TensorValue:
-        """``[b]`` token ids -> ``[b, vocab]`` float32 logit bias."""
-        return ops.matmul(
-            ops.cast(self.markov_w1(token_ids), DType.float32), projection
-        )
+        """``[b]`` token ids -> ``[b, vocab]`` bias in the weights' dtype."""
+        return ops.matmul(self.markov_w1(token_ids), projection)

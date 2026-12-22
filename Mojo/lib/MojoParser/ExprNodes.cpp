@@ -1355,8 +1355,7 @@ static void checkAddressSpaceVarType(ASTType varType, TypedAttr addrSpace,
     return;
 
   TypedAttr assumptions = scope.getScopeAssumptions();
-  // Match the form `where` clause assumptions take.
-  TypedAttr proposition = getCanonicalAttr(deShortCircuitCond(isTrivial));
+  TypedAttr proposition = getCanonicalAttr(isTrivial);
   TriBool verdict = isPropositionImplied(proposition, assumptions);
   if (verdict.isTrue())
     return;

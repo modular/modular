@@ -138,7 +138,7 @@ from PIL import Image
 from pydantic import AnyUrl, ValidationError
 from sse_starlette.sse import AppStatus
 from starlette.types import Message, Scope
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 if sys.version_info >= (3, 11):
     from asyncio import TaskGroup
@@ -501,7 +501,7 @@ def text_tokenizer_app(
     tokenizer_config = MagicMock()
     tokenizer_config.tokenizer_impl = None
     tokenizer_config.draft_model = None
-    tokenizer_config.model.huggingface_config = PretrainedConfig(
+    tokenizer_config.model.huggingface_config = PreTrainedConfig(
         vocab_size=_TESTDATA_VOCAB_SIZE
     )
     serving_settings = ServingTokenGeneratorSettings(

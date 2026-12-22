@@ -509,10 +509,7 @@ modular_py_test(
     },
     # Bit-exact only on the NVIDIA chunk path; other GPUs take the serial
     # ring fallback, which rounds differently from the base forward.
-    gpu_constraints = ["//:has_gpu"] + select({
-        "//:nvidia_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    gpu_constraints = ["//:nvidia_gpu"],
     precompile_mefs = True,
     tags = ["gpu"],
     deps = [
@@ -542,10 +539,7 @@ modular_py_test(
     },
     # Bit-exact only on the NVIDIA chunk path; other GPUs take the serial
     # ring fallback, which rounds differently from the base forward.
-    gpu_constraints = ["//:has_gpu"] + select({
-        "//:nvidia_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    gpu_constraints = ["//:nvidia_gpu"],
     precompile_mefs = True,
     tags = [
         "gpu",

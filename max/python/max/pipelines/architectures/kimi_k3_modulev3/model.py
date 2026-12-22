@@ -933,7 +933,7 @@ class KimiK3Model(Module[..., TailOutputs]):
             )
         # Taps stay one fused tensor per mesh for the drafter's in-graph
         # matmul, unlike the logits: concatenated along the feature axis.
-        head = LogitsHead(norm=None, project=self._float32_logits)
+        head = LogitsHead(norm=None, project=self._logits)
         return unified_tail(
             normed,
             logit_rows,
@@ -942,11 +942,9 @@ class KimiK3Model(Module[..., TailOutputs]):
             input_row_offsets=input_row_offsets,
         )
 
-    def _float32_logits(self, rows: Tensor) -> Tensor:
-        """Returns the float32 logits of ``rows``, vocabulary gathered."""
-        return F.cast(
-            gather_vocabulary(rows @ self.lm_head_weight.T), DType.float32
-        )
+    def _logits(self, rows: Tensor) -> Tensor:
+        """Returns the logits of ``rows``, vocabulary gathered."""
+        return gather_vocabulary(rows @ self.lm_head_weight.T)
 
     def _capture_tap(
         self,

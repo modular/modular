@@ -230,14 +230,14 @@ _DRAFT_CONFIG = {
 # snapshot ships no remote code and no ``auto_map``, so the fixture's
 # does not either.
 _K3_CONFIGURATION = """
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
-class KimiLinearConfig(PretrainedConfig):
+class KimiLinearConfig(PreTrainedConfig):
     model_type = "kimi_linear"
 
 
-class KimiK3Config(PretrainedConfig):
+class KimiK3Config(PreTrainedConfig):
     model_type = "kimi_k3"
 
     def __init__(self, text_config=None, **kwargs):

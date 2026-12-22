@@ -6,7 +6,7 @@
 // and the kernel takes one input pointer rather than two -- the constant
 // buffer is never loaded from, or even passed in.
 
-// CHECK: def {{__[A-Za-z0-9_]+}}([[IN:[^:]*]]: std.memory.OpaquePointer[MutAnyOrigin], [[OUT:[^:]*]]: std.memory.OpaquePointer[MutAnyOrigin], [[CTX:.*]]: {{.*}}DeviceContext) raises:
+// CHECK: def {{__[A-Za-z0-9_]+}}([[IN:[^:]*]]: builtin_primitives.primitives.MutByteBuffer, [[OUT:[^:]*]]: builtin_primitives.primitives.MutByteBuffer, [[CTX:.*]]: {{.*}}DeviceContext) raises:
 // CHECK:   var [[TENSOR0:.*]] = {{.*}}mogg_tensor_init[DType.float32]([[IN]]{{.*}})
 // CHECK:   var [[TENSOR1:.*]] = {{.*}}mogg_tensor_init[DType.float32]([[OUT]]{{.*}})
 // The loop is flattened (`map-flatten-shapes`): each capture is read through a

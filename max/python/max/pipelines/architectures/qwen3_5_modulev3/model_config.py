@@ -56,7 +56,7 @@ from max.pipelines.modeling.config_enums import (
     supported_encoding_quantization,
 )
 from max.pipelines.weights import resolve_hf_quant_config
-from transformers.models.auto.configuration_auto import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from .data_processing import QWEN3_5_MAX_PIXELS
@@ -86,7 +86,7 @@ _DECLARED_DTYPES: dict[str, DType] = {
 }
 
 
-def _declared_dtype(text_config: AutoConfig) -> DType | None:
+def _declared_dtype(text_config: PreTrainedConfig) -> DType | None:
     """The dtype the checkpoint declares for its unquantized tensors.
 
     A quantized checkpoint still declares the dtype of everything it left
@@ -94,7 +94,7 @@ def _declared_dtype(text_config: AutoConfig) -> DType | None:
     when the field is absent or names a dtype outside the set above, leaving
     the caller on its existing fallback.
 
-    ``PretrainedConfig`` normalizes the JSON string into a ``torch.dtype``
+    ``PreTrainedConfig`` normalizes the JSON string into a ``torch.dtype``
     object, so a string match alone reads ``None`` off a config that does
     declare a dtype -- and the caller then falls back to the *storage* dtype,
     which is ``uint8`` on a packed-FP4 encoding. Take the name off either
@@ -180,7 +180,7 @@ class VisionConfig:
 
     @classmethod
     def initialize_from_config(
-        cls, hf_vision_config: AutoConfig
+        cls, hf_vision_config: PreTrainedConfig
     ) -> VisionConfig:
         """Initializes the tower's geometry from its Hugging Face config.
 
@@ -396,7 +396,7 @@ class Qwen3_5Config(
 
     @staticmethod
     def declared_state_dtype(
-        text_config: AutoConfig,
+        text_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         kv_cache_config: KVCacheConfig,
     ) -> DType:
@@ -413,7 +413,7 @@ class Qwen3_5Config(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
         outputs: ModelOutputConfig,
     ) -> Self:
@@ -451,7 +451,7 @@ class Qwen3_5Config(
 
         self.norm_dtype = norm_dtype
         self.rms_norm_eps = text_config.rms_norm_eps
-        # The text sub-config inherits PretrainedConfig's default of True;
+        # The text sub-config inherits PreTrainedConfig's default of True;
         # the checkpoint's value is on the top-level config.
         self.tie_word_embeddings = getattr(
             huggingface_config, "tie_word_embeddings", False
@@ -480,12 +480,16 @@ class Qwen3_5Config(
         return self.quant_scheme.mlp if self.quant_scheme else None
 
     @staticmethod
-    def _get_text_config(huggingface_config: AutoConfig) -> AutoConfig:
+    def _get_text_config(
+        huggingface_config: PreTrainedConfig,
+    ) -> PreTrainedConfig:
         """Extract text config, handling both multimodal and text-only models."""
         return getattr(huggingface_config, "text_config", huggingface_config)
 
     @staticmethod
-    def _get_vision_config(huggingface_config: AutoConfig) -> AutoConfig | None:
+    def _get_vision_config(
+        huggingface_config: PreTrainedConfig,
+    ) -> PreTrainedConfig | None:
         """The checkpoint's vision tower config, or None for text-only ones.
 
         Same shape check ``initialize_from_config`` uses to decide whether to
@@ -499,7 +503,7 @@ class Qwen3_5Config(
 
     @classmethod
     def estimate_vision_cache_entry_bytes(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> int:
         """Estimates per-entry bytes for the Qwen3.5 vision encoder cache.
 
@@ -527,7 +531,7 @@ class Qwen3_5Config(
 
     @classmethod
     def get_vision_cache_row_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> tuple[int, DType] | None:
         """One embedding row per merged vision token, at the LM hidden size.
 
@@ -546,7 +550,7 @@ class Qwen3_5Config(
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """Bounds against the text config's ``max_position_embeddings``."""
@@ -556,7 +560,7 @@ class Qwen3_5Config(
         )
 
     @staticmethod
-    def _get_layer_types(text_config: AutoConfig) -> list[str]:
+    def _get_layer_types(text_config: PreTrainedConfig) -> list[str]:
         """Return the per-layer attention type list for the model.
 
         Uses `layer_types` from the config when present; otherwise generates
@@ -581,7 +585,7 @@ class Qwen3_5Config(
 
     @staticmethod
     def _attn_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -631,7 +635,7 @@ class Qwen3_5Config(
         return params
 
     @staticmethod
-    def _linear_head_dims(text_config: AutoConfig) -> tuple[int, int]:
+    def _linear_head_dims(text_config: PreTrainedConfig) -> tuple[int, int]:
         """Returns the linear layers' key and value head widths.
 
         The fallbacks are the published Qwen3.5 geometry. The checkpoint gate
@@ -644,7 +648,7 @@ class Qwen3_5Config(
 
     @staticmethod
     def _state_regions(
-        text_config: AutoConfig,
+        text_config: PreTrainedConfig,
         *,
         num_linear_layers: int,
         dtype: DType,
@@ -689,7 +693,7 @@ class Qwen3_5Config(
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -755,7 +759,7 @@ class Qwen3_5Config(
 
     @staticmethod
     def calculate_attention_multiplier(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
     ) -> float:
         """Compute attention scaling factor using explicit head_dim."""
         text_config = Qwen3_5Config._get_text_config(huggingface_config)
@@ -766,7 +770,7 @@ class Qwen3_5Config(
         )
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """How many layers the text tower has."""
         text_config = Qwen3_5Config._get_text_config(huggingface_config)
         return text_config.num_hidden_layers
@@ -843,7 +847,7 @@ class Qwen3_5Config(
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig | None = None,
         *,
         max_seq_len: int,

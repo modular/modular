@@ -18,7 +18,13 @@ import importlib
 import importlib.util
 import json
 import logging
-from collections.abc import AsyncIterable, AsyncIterator, Callable, Mapping
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterable,
+    AsyncIterator,
+    Callable,
+    Mapping,
+)
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -362,7 +368,7 @@ class MAXTokenizer(TokenizerWorker):
         self._tokenizer: PreTrainedTokenizerBase | None = None
 
     @asynccontextmanager
-    async def open(self) -> AsyncIterator[MAXTokenizer]:
+    async def open(self) -> AsyncGenerator[MAXTokenizer]:
         """Load the HuggingFace tokenizer for the worker's lifetime."""
         self._tokenizer = AutoTokenizer.from_pretrained(
             self.model_path,

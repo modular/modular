@@ -39,10 +39,7 @@ mojo_test(
         "test.resources:gpu-memory": "8",
     },
     tags = ["gpu"],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:builtin_kernels",
         "//max:extensibility",

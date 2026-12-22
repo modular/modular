@@ -499,9 +499,7 @@ def _offset_of(t: TileTensor, x: UInt64) -> UInt64:
     comptime L = t.LayoutType
     var c = DynamicCoord[.int64, L.rank]()
     comptime for i in range(L.rank):
-        Pointer(to=c[i]).write(
-            rebind[type_of(c[i])](Scalar[.int64](_coord[L, i](x)))
-        )
+        c[i] = rebind[type_of(c[i])](Scalar[.int64](_coord[L, i](x)))
     return UInt64(Int(t.layout[linear_idx_type=t.linear_idx_type](c)))
 
 

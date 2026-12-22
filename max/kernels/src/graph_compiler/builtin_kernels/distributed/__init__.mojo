@@ -80,7 +80,7 @@ from comm.scatter import scatter
 from comm import MAX_GPUS, Signal
 from comm.sync import MAX_NUM_BLOCKS_UPPER_BOUND
 import comm.vendor.ccl as vendor_ccl
-from max.gpu.host import DeviceContext, DeviceContextArray, get_gpu_target
+from max.gpu.host import DeviceContext, DeviceContextArray, default_accelerator
 from max.gpu.primitives.grid_controls import PDLLevel
 from layout.tile_tensor import row_major
 from layout import Coord, TileTensor, row_major
@@ -89,18 +89,13 @@ from layout.layout import Layout
 from extensibility import (
     Fused,
     Input,
-    InputVariadicTensors,
     MutableInput,
     Output,
-    OutputVariadicTensors,
     Storable,
     StoreAccess,
     Tensor,
     TensorTuple,
     TileTensorable,
-)
-from extensibility import (
-    _MutableInputVariadicTensors as MutableInputVariadicTensors,
 )
 from std.logger import Logger
 
@@ -115,46 +110,6 @@ from builtin_kernels._checks import (
     _check_tensor_tuple,
     _partitioned_scratch_requirement,
 )
-
-
-def _check_uniform_cols[
-    dtype: DType, rank: Int, //, op: StaticString
-](inputs: InputVariadicTensors[dtype=dtype, rank=rank, ...]) raises:
-    """Rejects a world whose devices disagree on the column count.
-
-    The fused norm collectives size every group's windows and fuse gate from
-    device 0's columns, and the dynamic world-view arrays accept any shape.
-    """
-    comptime last_dim_idx = rank - 1
-    comptime static_cols = Int(inputs.static_specs[0].shape_tuple[last_dim_idx])
-    comptime for i in range(1, inputs.size):
-        comptime static_cols_i = Int(
-            inputs.static_specs[i].shape_tuple[last_dim_idx]
-        )
-        comptime assert (
-            static_cols < 0 or static_cols_i < 0 or static_cols == static_cols_i
-        ), (
-            "fused norm collectives require the same column count on every"
-            " device; device groups may differ only in rows"
-        )
-    var cols = inputs[0].dim_size(last_dim_idx)
-    comptime for i in range(1, inputs.size):
-        var cols_i = inputs[i].dim_size(last_dim_idx)
-        if cols_i != cols:
-            raise Error(
-                String(
-                    op,
-                    (
-                        " requires the same column count on every device:"
-                        " device 0 has "
-                    ),
-                    cols,
-                    " columns, device ",
-                    i,
-                    " has ",
-                    cols_i,
-                )
-            )
 
 
 def _check_uniform_cols[
@@ -1578,7 +1533,7 @@ struct DistributedAllReduceRMSNorm:
                     # row norm widens a narrower one in registers instead.
                     comptime norm_threads = 256
                     comptime norm_simd_width = simd_width_of[
-                        dtype, target=get_gpu_target()
+                        dtype, target=default_accelerator()
                     ]()
                     var cols = Int(gamma_tensor.dim[0]())
                     var rows = sum_buf.num_elements() // cols

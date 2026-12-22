@@ -31,13 +31,24 @@ def check_blackwell_constraint():
     """Compile-time constraint ensuring Blackwell hardware is targeted."""
     comptime assert current_accelerator()._has_blackwell_tcgen05(), (
         "The tcgen05 instructions are only applicable on nVidia Blackwell"
-        " (sm_100a, sm_101a) hardware."
+        " or later (sm_100a, sm_101a, sm_103a, sm_107a) hardware."
+    )
+
+
+@inline(.nodebug)
+def check_sm107_constraint():
+    """Compile-time constraint ensuring an SM107 Rubin target is selected."""
+    comptime assert current_accelerator()._is_sm_107x(), (
+        "This tcgen05 instruction requires Nvidia Rubin (sm_107/sm_107a) "
+        "hardware."
     )
 
 
 @inline(.nodebug)
 def tcgen05_alloc[
-    cta_group: Int32
+    cta_group: Int32,
+    *,
+    exclusive: Bool = False,
 ](
     ptr_tmem_addr: Pointer[mut=False, UInt32, _, address_space=.shared],
     num_cols: UInt32,
@@ -46,6 +57,9 @@ def tcgen05_alloc[
 
     Parameters:
         cta_group: The cooperative thread array (CTA) group ID.
+        exclusive: Whether to use the `tcgen05.alloc.exclusive` form, which
+            Rubin requires to allocate its full 576-column TMEM pool. The
+            allocation must be released with `tcgen05_dealloc[cta_group, True]`.
 
     Args:
         ptr_tmem_addr: Shared memory pointer to hold tensor memory address.
@@ -55,9 +69,14 @@ def tcgen05_alloc[
         This function is only available on NVIDIA Blackwell GPUs (SM 100+).
     """
     check_blackwell_constraint()
+    comptime if exclusive:
+        check_sm107_constraint()
     comptime assert cta_group == 1 or cta_group == 2, "cta_group must be 1 or 2"
+    comptime form = ".exclusive" if exclusive else ""
     inlined_assembly[
-        "tcgen05.alloc.cta_group::"
+        "tcgen05.alloc"
+        + form
+        + ".cta_group::"
         + String(cta_group)
         + ".sync.aligned.shared::cta.b32 [$0], $1;",
         NoneType,
@@ -70,7 +89,11 @@ def tcgen05_alloc[
 
 
 @inline(.always)
-def tcgen05_dealloc[cta_group: Int32](tmem_addr: UInt32, num_cols: UInt32):
+def tcgen05_dealloc[
+    cta_group: Int32,
+    *,
+    exclusive: Bool = False,
+](tmem_addr: UInt32, num_cols: UInt32):
     """Deallocates tensor memory allocated by tcgen05_alloc().
 
     This function deallocates tensor memory that was previously allocated using
@@ -79,6 +102,9 @@ def tcgen05_dealloc[cta_group: Int32](tmem_addr: UInt32, num_cols: UInt32):
 
     Parameters:
         cta_group: The cooperative thread array (CTA) group ID.
+        exclusive: Whether to use the `tcgen05.dealloc.exclusive` form,
+            matching the allocation made with
+            `tcgen05_alloc[cta_group, exclusive=True]`.
 
     Args:
         tmem_addr: Address of the tensor memory to deallocate.
@@ -87,9 +113,14 @@ def tcgen05_dealloc[cta_group: Int32](tmem_addr: UInt32, num_cols: UInt32):
         This function is only available on NVIDIA Blackwell GPUs (SM 100+).
     """
     check_blackwell_constraint()
+    comptime if exclusive:
+        check_sm107_constraint()
     comptime assert cta_group == 1 or cta_group == 2, "cta_group must be 1 or 2"
+    comptime form = ".exclusive" if exclusive else ""
     inlined_assembly[
-        "tcgen05.dealloc.cta_group::"
+        "tcgen05.dealloc"
+        + form
+        + ".cta_group::"
         + String(cta_group)
         + ".sync.aligned.b32 $0, $1;",
         NoneType,
@@ -432,6 +463,121 @@ def tcgen05_st[
                 data[120], data[121], data[122], data[123], data[124], data[125], data[126], data[127],
                 tmem_addr)
     # fmt: on
+
+
+@fieldwise_init
+struct Tcgen05Spcompress4(Copyable, Movable):
+    """Result of `tcgen05.ld.spcompress` for a single `.x4` load."""
+
+    var mdata: UInt32
+    """Index metadata for the selected elements."""
+
+    var cdata0: Float32
+    """First selected FP32 value."""
+
+    var cdata1: Float32
+    """Second selected FP32 value."""
+
+
+@fieldwise_init
+struct Tcgen05RedSpcompress4(Copyable, Movable):
+    """Result of `tcgen05.ld.red.spcompress` for a single `.x4` load."""
+
+    var mdata: UInt32
+    """Index metadata for the selected elements."""
+
+    var cdata0: Float32
+    """First selected FP32 value."""
+
+    var cdata1: Float32
+    """Second selected FP32 value."""
+
+    var redval: Float32
+    """Reduction result over the loaded values."""
+
+
+@inline(.always)
+def tcgen05_ld_spcompress_x4[
+    rowop: StaticString,
+    use_abs: Bool = False,
+](tmem_addr: UInt32,) -> Tcgen05Spcompress4:
+    """Loads four FP32 columns from TMEM and compresses them 2:4.
+
+    Parameters:
+        rowop: Selection operation, `"min"` or `"max"`.
+        use_abs: Whether to select by magnitude.
+
+    Args:
+        tmem_addr: Address of the tensor memory to load from.
+
+    Returns:
+        The metadata and two selected FP32 values.
+    """
+    check_blackwell_constraint()
+    check_sm107_constraint()
+    comptime assert (
+        rowop == "min" or rowop == "max"
+    ), "rowop must be 'min' or 'max'"
+    comptime abs_qualifier = ".abs" if use_abs else ""
+    comptime asm = String(
+        "tcgen05.ld.spcompress.sync.aligned.32x32b.x4.",
+        rowop,
+        ".sp::2:4",
+        abs_qualifier,
+        ".f32.b2 {$0}, {$1, $2}, [$3];",
+    )
+    var regs = inlined_assembly[
+        asm,
+        _RegisterPackType[UInt32, Float32, Float32],
+        constraints="=r,=f,=f,r",
+        has_side_effect=True,
+    ](tmem_addr)
+    return Tcgen05Spcompress4(mdata=regs[0], cdata0=regs[1], cdata1=regs[2])
+
+
+@inline(.always)
+def tcgen05_ld_red_spcompress_x4[
+    rowop: StaticString,
+    use_abs: Bool = False,
+    use_nan: Bool = False,
+](tmem_addr: UInt32,) -> Tcgen05RedSpcompress4:
+    """Loads and compresses four FP32 columns from TMEM with reduction.
+
+    Parameters:
+        rowop: Selection and reduction operation, `"min"` or `"max"`.
+        use_abs: Whether to select and reduce by magnitude.
+        use_nan: Whether the reduction propagates NaN.
+
+    Args:
+        tmem_addr: Address of the tensor memory to load from.
+
+    Returns:
+        The metadata, two selected FP32 values, and the reduction result.
+    """
+    check_blackwell_constraint()
+    check_sm107_constraint()
+    comptime assert (
+        rowop == "min" or rowop == "max"
+    ), "rowop must be 'min' or 'max'"
+    comptime abs_qualifier = ".abs" if use_abs else ""
+    comptime nan_qualifier = ".NaN" if use_nan else ""
+    comptime asm = String(
+        "tcgen05.ld.red.spcompress.sync.aligned.32x32b.x4.",
+        rowop,
+        ".sp::2:4",
+        abs_qualifier,
+        nan_qualifier,
+        ".f32.b2 {$0}, {$1, $2}, $3, [$4];",
+    )
+    var regs = inlined_assembly[
+        asm,
+        _RegisterPackType[UInt32, Float32, Float32, Float32],
+        constraints="=r,=f,=f,=f,r",
+        has_side_effect=True,
+    ](tmem_addr)
+    return Tcgen05RedSpcompress4(
+        mdata=regs[0], cdata0=regs[1], cdata1=regs[2], redval=regs[3]
+    )
 
 
 @inline(.always)

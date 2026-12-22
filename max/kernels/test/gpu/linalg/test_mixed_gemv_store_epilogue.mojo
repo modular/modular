@@ -113,7 +113,11 @@ def _launcher[n: Int](ctx: DeviceContext, m: Int) raises -> List[UInt32]:
     var a = TileTensor[mut=False](a_dev, row_major(m, Idx[K]))
     var b = TileTensor[mut=False](b_dev, row_major(Idx[n], Idx[K]))
     var c = TileTensor(c_dev, row_major(m, Idx[n]))
-    var out_t = TileTensor(c_dev, row_major(m, Idx[n]))
+    # The epilogue writes the buffer `c` describes. An untracked view keeps the
+    # by-value capture from counting as a second mutable borrow of `c_dev`.
+    var out_t = TileTensor(c_dev, row_major(m, Idx[n])).unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
 
     @inline(.always)
     def store[

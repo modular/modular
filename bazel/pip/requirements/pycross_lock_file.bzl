@@ -744,10 +744,7 @@ def targets():
         # aiperf's natively supported matrix: every dependency has a wheel
         # only on these platforms/Python versions (crick has no Linux
         # aarch64 wheel; pyzmq 26.4.0 has no 3.14 wheel).
-        target_compatible_with = select({
-            "@@//:use_aiperf_setting": [],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }) + select({
+        target_compatible_with = ["@@//:use_aiperf_setting"] + select({
             ":_env_python_3.11_x86_64-unknown-linux-gnu": [],
             ":_env_python_3.12_x86_64-unknown-linux-gnu": [],
             ":_env_python_3.13_x86_64-unknown-linux-gnu": [],

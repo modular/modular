@@ -75,7 +75,6 @@ from std.utils import Variant
 from std.utils._serialize import _serialize_elements
 from std.utils.static_tuple import StaticTuple
 
-from ..info import _encoder_target_for
 from max._plugin import MaxPluginForTarget
 
 from ..info import default_accelerator
@@ -802,11 +801,10 @@ struct DefaultDeviceTypeEncoder[device_target: CompilationTarget](
 
     Parameters:
         device_target: The target of the device the arguments are encoded for.
-            The encoder's layout follows it, unless the target's plugin asks
-            for the host layout.
+            The encoder's layout follows it.
     """
 
-    comptime _raw_mlir_target = _encoder_target_for[Self.device_target]()
+    comptime _raw_mlir_target = Self.device_target._mlir_value
 
     def encode_device_ptr[
         DevicePointerType: DevicePointerLike

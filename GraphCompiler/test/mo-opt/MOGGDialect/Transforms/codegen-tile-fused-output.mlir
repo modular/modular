@@ -21,7 +21,7 @@
 // `ComputeOutputFusionTile` whose `compute` stages the residual through the
 // kernel's copier and returns the summed tile. The kernel gets it wrapped in
 // `_MoggLegacyTileTransformFusionTensor`.
-// CHECK: struct FusionStruct_{{[0-9]+}}[spec_0: {{.*}}, spec_1: {{.*}}](managed_tensor_slice.ComputeOutputFusionTile):
+// CHECK: struct FusionStruct_{{[0-9]+}}[spec_0: {{.*}}, spec_1: {{.*}}](extensibility.ComputeOutputFusionTile):
 // CHECK:   var tile_0: layout.TileTensor[DType.float32, {{.*}}]
 // CHECK:   var tile_1: layout.TileTensor[DType.float32, {{.*}}]
 // CHECK:   def compute[dtype : DType, rank : Int, LayoutType : layout.TensorLayout, Copier : layout.tile_io.TileCopier](self, tile_coords: std.utils.coord.DynamicCoord[DType.int, rank], copier: Copier, val: layout.TileTensor[dtype, LayoutType, MutAnyOrigin]) -> layout.TileTensor[dtype, LayoutType, MutAnyOrigin]:
@@ -47,7 +47,7 @@ mo.graph @matmul_residual_add(%a: !mo.tensor<[256, 256], f32, gpu:0>, %b: !mo.te
 // whose `store` writes the product into its output capture with the kernel's
 // store copier. The kernel gets it wrapped in
 // `_MoggLegacyTileStoreFusionTensor`.
-// STORE: struct FusionStruct_{{[0-9]+}}[{{.*}}](managed_tensor_slice.OutputFusionTile):
+// STORE: struct FusionStruct_{{[0-9]+}}[{{.*}}](extensibility.OutputFusionTile):
 // STORE:   def store[dtype : DType, rank : Int, LayoutType : layout.TensorLayout, Copier : layout.tile_io.TileCopier, StoreCopier : layout.tile_io.TileCopier](self, tile_coords: std.utils.coord.DynamicCoord[DType.int, rank], copier: Copier, store_copier: StoreCopier, val: layout.TileTensor[dtype, LayoutType, MutAnyOrigin]):
 // STORE:     copier.copy(
 // STORE:     var [[PROD:.*]] = builtin_kernels.elementwise.Mul.elementwise(val, {{.*}})

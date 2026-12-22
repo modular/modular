@@ -822,9 +822,9 @@ fn artifact_of(test: &str, graphs: &[(&str, &[u8])]) -> PipelineArtifact {
     artifact
 }
 
-/// A decoder that reads collective regions gets them from one run of the
-/// artifact's `collective_init` graph; one that reads none runs no such
-/// graph, even when the artifact records one.
+/// The artifact's `collective_init` graph runs once whenever the artifact
+/// records it. A decoder that reads collective regions gets them from that
+/// run; one that reads none gets no regions, and nothing is wrapped.
 #[test]
 fn collective_regions_come_from_one_run_of_collective_init() {
     let with_init = artifact_of(
@@ -836,13 +836,17 @@ fn collective_regions_come_from_one_run_of_collective_init() {
         ],
     );
     let mut rt = FakeBridge::new().with_devices(2).with_execute_recording();
+    crate::artifact::test_fixtures::install_collective_init_outputs(&rt, 2);
     assert!(
         collective_regions(&mut rt, &with_init, &collective_plan(false), 2)
             .expect("no regions to read")
             .is_none()
     );
-    assert!(rt.load_mef_calls().is_empty());
+    assert_eq!(rt.load_mef_calls().len(), 1);
+    assert_eq!(rt.execute_model_with_calls().len(), 1);
+    assert!(rt.wrap_device_memory_calls().is_empty());
 
+    let mut rt = FakeBridge::new().with_devices(2).with_execute_recording();
     crate::artifact::test_fixtures::install_collective_init_outputs(&rt, 2);
     let regions = collective_regions(&mut rt, &with_init, &collective_plan(true), 2)
         .expect("the group's regions")
@@ -856,6 +860,49 @@ fn collective_regions_come_from_one_run_of_collective_init() {
     );
     assert_eq!(rt.execute_model_with_calls().len(), 1);
     assert_eq!(rt.wrap_device_memory_calls().len(), 6);
+}
+
+/// An artifact with no `collective_init` graph runs none, and boots unless
+/// its decoder reads collective regions.
+#[test]
+fn an_artifact_without_collective_init_runs_none() {
+    let without = artifact_of("collective-init-absent", &graphs());
+    let mut rt = FakeBridge::new().with_devices(2).with_execute_recording();
+    assert!(
+        collective_regions(&mut rt, &without, &collective_plan(false), 2)
+            .expect("nothing to set up")
+            .is_none()
+    );
+    assert!(rt.load_mef_calls().is_empty());
+}
+
+/// When the devices' collectives set up no group with regions, the graph
+/// reports all zeros: the boot goes on for a decoder that reads no regions,
+/// and refuses one that reads them.
+#[test]
+fn collective_init_without_a_group_refuses_only_a_decoder_that_reads_regions() {
+    let with_init = artifact_of(
+        "collective-init-no-group",
+        &[
+            ("decoder", b"decoder mef"),
+            ("collective_init", b"collective init mef"),
+        ],
+    );
+    let mut rt = FakeBridge::new().with_devices(2).with_execute_recording();
+    crate::artifact::test_fixtures::install_collective_init_without_group(&rt, 2);
+    assert!(
+        collective_regions(&mut rt, &with_init, &collective_plan(false), 2)
+            .expect("the collectives set themselves up")
+            .is_none()
+    );
+    assert_eq!(rt.execute_model_with_calls().len(), 1);
+
+    let mut rt = FakeBridge::new().with_devices(2).with_execute_recording();
+    crate::artifact::test_fixtures::install_collective_init_without_group(&rt, 2);
+    let Err(why) = collective_regions(&mut rt, &with_init, &collective_plan(true), 2) else {
+        panic!("no group holds the regions the decoder reads");
+    };
+    assert!(why.contains("set up no group with regions"), "{why}");
 }
 
 /// A decoder that reads collective regions from an artifact with no
@@ -1029,7 +1076,13 @@ fn outputs(
 /// `replicas` replicas, with one KV group whose cache lengths each device
 /// takes, its drafts emitted at `drafts`, and the replica row bounds when
 /// `splits`.
-fn data_parallel_plan(devices: usize, replicas: usize, splits: bool, drafts: &str) -> DecoderPlan {
+fn data_parallel_plan(
+    devices: usize,
+    replicas: usize,
+    splits: bool,
+    drafts: &str,
+    signals: usize,
+) -> DecoderPlan {
     let mut batch = vec![
         serde_json::json!({"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"],
             "device": "gpu:0"}),
@@ -1071,12 +1124,23 @@ fn data_parallel_plan(devices: usize, replicas: usize, splits: bool, drafts: &st
         {"name": "top_p", "dtype": "float32", "shape": ["batch_size"], "device": "gpu:0"},
         {"name": "min_top_p", "dtype": "float32", "shape": [1], "device": "cpu:0"}
     ]);
-    let tree: engine_batch::Node = serde_json::from_value(serde_json::json!([
+    let mut groups = serde_json::json!([
         {"name": "batch", "kind": "ragged_batch", "children": batch},
         {"name": "kv", "kind": "paged_kv", "children": kv},
         {"name": "spec", "kind": "spec_decode", "children": spec}
-    ]))
-    .expect("the decoder's inputs");
+    ]);
+    if signals > 0 {
+        let buffers: Vec<serde_json::Value> = (0..signals)
+            .map(|d| {
+                serde_json::json!([{"name": "signal", "dtype": "uint8", "shape": [64],
+                    "device": format!("gpu:{d}"), "buffer": true}])
+            })
+            .collect();
+        groups.as_array_mut().expect("a list of groups").push(
+            serde_json::json!({"name": "signals", "kind": "tp_signals", "children": buffers}),
+        );
+    }
+    let tree: engine_batch::Node = serde_json::from_value(groups).expect("the decoder's inputs");
     let outputs = outputs(
         "int64",
         "gpu:0",
@@ -1151,7 +1215,9 @@ fn overlap_refuses_what_it_cannot_run_instead_of_running_synchronously() {
 /// A data-parallel decoder takes the DP build of the feed, named for its
 /// replica count and KV groups, when its replicas split its devices
 /// evenly and it takes the row bounds the feed slices by; otherwise its
-/// the feed does not serve it and the boot says why.
+/// the feed does not serve it and the boot says why. A decoder with a signal
+/// buffer on each of several devices takes the build that broadcasts over
+/// them.
 #[test]
 fn a_data_parallel_decoder_takes_the_dp_feed_of_its_replica_split() {
     let config = |replicas| EngineConfig {
@@ -1180,7 +1246,7 @@ fn a_data_parallel_decoder_takes_the_dp_feed_of_its_replica_split() {
         }),
         ..engine()
     };
-    let feed = spec_feed_geometry(&config(2), &data_parallel_plan(4, 2, true, "int32"), 4)
+    let feed = spec_feed_geometry(&config(2), &data_parallel_plan(4, 2, true, "int32", 0), 4)
         .expect("an even split that takes its row bounds");
     assert_eq!(feed, SpecFeed::artifact(2 + 4, 2, false));
     assert_eq!(check_destinations(&feed, Some(2 + 4)), Ok(()));
@@ -1192,13 +1258,28 @@ fn a_data_parallel_decoder_takes_the_dp_feed_of_its_replica_split() {
         .expect_err("the helper takes the token offsets and the replica bounds");
     assert!(unbounded.contains("re-export"), "{unbounded}");
 
-    spec_feed_geometry(&config(4), &data_parallel_plan(4, 4, true, "int32"), 4)
+    spec_feed_geometry(&config(4), &data_parallel_plan(4, 4, true, "int32", 0), 4)
         .expect("the helper reads int32 drafts");
 
-    let unsplit = spec_feed_geometry(&config(2), &data_parallel_plan(4, 2, false, "int32"), 4)
+    let unsplit = spec_feed_geometry(&config(2), &data_parallel_plan(4, 2, false, "int32", 0), 4)
         .expect_err("no row bounds to slice by");
     assert!(unsplit.contains("replica row bounds"), "{unsplit}");
-    let uneven = spec_feed_geometry(&config(3), &data_parallel_plan(4, 3, true, "int32"), 4)
+
+    // A decoder with a signal buffer per device takes the feed that
+    // broadcasts over them; one with only some has none the feed can use.
+    let broadcast = spec_feed_geometry(&config(2), &data_parallel_plan(4, 2, true, "int32", 4), 4)
+        .expect("a signal buffer per device");
+    assert_eq!(
+        broadcast,
+        SpecFeed::artifact(2 + 4, 2, false).with_signals(4)
+    );
+    let partial = spec_feed_geometry(&config(2), &data_parallel_plan(4, 2, true, "int32", 2), 4)
+        .expect_err("signal buffers on two of four devices");
+    assert!(partial.contains("signal buffers"), "{partial}");
+    let single = spec_feed_geometry(&config(1), &data_parallel_plan(1, 1, true, "int32", 1), 1)
+        .expect("one device's signal buffer");
+    assert_eq!(single.signals, 0, "one device has no peer to broadcast to");
+    let uneven = spec_feed_geometry(&config(3), &data_parallel_plan(4, 3, true, "int32", 0), 4)
         .expect_err("three replicas over four devices");
     assert!(uneven.contains("evenly"), "{uneven}");
 }

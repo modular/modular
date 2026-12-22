@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 from max.pipelines.architectures import hf_config_shims
-from transformers import AutoConfig, PretrainedConfig
+from transformers import AutoConfig, PreTrainedConfig
 
 TESTDATA = Path(__file__).parent / "testdata"
 
@@ -26,7 +26,7 @@ TEXT_FULL = list(range(3, 52, 4))
 VISION_FULL = [*range(3, 48, 4), 49]
 
 
-def _stripped_config() -> PretrainedConfig:
+def _stripped_config() -> PreTrainedConfig:
     # The published config states both schedules, so drop them to make the
     # shim derive them.
     raw = json.loads((TESTDATA / "config.json").read_text())
@@ -44,7 +44,7 @@ def _stripped_config() -> PretrainedConfig:
     ],
     ids=["published", "derived"],
 )
-def test_muse_glimmer_config(config: PretrainedConfig) -> None:
+def test_muse_glimmer_config(config: PreTrainedConfig) -> None:
     assert config.model_type == "muse_glimmer"
 
     text = config.text_config

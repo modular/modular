@@ -33,7 +33,7 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from transformers import AutoConfig, PretrainedConfig
+from transformers import PreTrainedConfig
 
 # Maps from Safetensor to MAX weight names for Qwen3-MoE.
 # Individual expert weights pass through with name mapping only; no stacking.
@@ -47,7 +47,7 @@ QWEN3_MOE_SAFETENSOR_MAPPING = {
 
 
 def qwen3_moe_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules a pipeline artifact loads a Qwen3-MoE checkpoint by.
 
@@ -75,7 +75,7 @@ def qwen3_moe_weight_rules(
 
 def convert_qwen3_moe_state_dict(
     state_dict: dict[str, Weights],
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     pipeline_config: PipelineConfig,
     **unused_kwargs,
 ) -> dict[str, WeightData]:
@@ -117,7 +117,7 @@ QWEN3_SAFETENSOR_MAPPING = {
 
 def _convert_safetensor_with_model_config(
     state_dict: dict[str, Weights],
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     model_config: MAXModelConfig,
 ) -> dict[str, WeightData]:
     """Helper function to convert safetensor state dict using a specific model config.
@@ -193,7 +193,7 @@ def _convert_safetensor_with_model_config(
 
 def convert_safetensor_state_dict(
     state_dict: dict[str, Weights],
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     pipeline_config: PipelineConfig,
     model_config: MAXModelConfig | None = None,
     **unused_kwargs,

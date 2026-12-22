@@ -294,6 +294,10 @@ impl OverlapForward for SpecForward<'_> {
         self.forward.feed_destinations()
     }
 
+    fn feed_signals(&self) -> Vec<&TensorHandle> {
+        self.forward.feed_signals()
+    }
+
     fn launch(
         &mut self,
         rt: &mut dyn RuntimeBridge,

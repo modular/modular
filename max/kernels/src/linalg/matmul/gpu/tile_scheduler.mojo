@@ -206,7 +206,7 @@ struct TileScheduler[
     cluster: Tuple[Int, Int, Int] = (1, 1, 1),
     raster_dim: UInt32 = 1,
     schedule: MatmulSchedule = MatmulSchedule.TILE2D,
-](TrivialRegisterPassable):
+](ImplicitlyCopyable, RegisterPassable):
     """Persistent tile scheduler for GPU matmul output tiles.
 
     Maps thread blocks to (m, n) output tile coordinates using 1D, 2D-wave,

@@ -57,7 +57,7 @@ from max.pipelines.modeling.config_enums import (
     supported_encoding_dtype,
 )
 from max.pipelines.weights.quant import parse_quant_config
-from transformers import AutoConfig, PretrainedConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from .hybrid_kv_params import hybrid_swa_full_kv_params
@@ -170,11 +170,11 @@ class Gemma3Config(
     """The resolved quantization encoding the model runs with."""
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """Retrieves the number of hidden layers from the HuggingFace configuration.
 
         Args:
-            huggingface_config: The HuggingFace model configuration object (:obj:`transformers.AutoConfig`).
+            huggingface_config: The HuggingFace model configuration object (:obj:`transformers.PreTrainedConfig`).
 
         Returns:
             The number of hidden layers specified in the configuration's text config.
@@ -184,7 +184,7 @@ class Gemma3Config(
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -243,7 +243,7 @@ class Gemma3Config(
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         *,
         max_seq_len: int,
     ) -> Self:
@@ -357,7 +357,7 @@ class Gemma3Config(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
         outputs: ModelOutputConfig,
         quant_config: QuantConfig | None = None,
@@ -402,7 +402,7 @@ _HIDDEN_ACTIVATION_MAP = {
 }
 
 
-def _resolve_num_global_kv_heads(text_config: PretrainedConfig) -> int:
+def _resolve_num_global_kv_heads(text_config: PreTrainedConfig) -> int:
     """Returns the number of KV heads used by full-attention layers.
 
     The Gemma 4 E*B checkpoints ship ``"num_global_key_value_heads": null``;
@@ -420,7 +420,7 @@ def _resolve_num_global_kv_heads(text_config: PretrainedConfig) -> int:
     return num_global_kv_heads
 
 
-def _resolve_head_dims(huggingface_config: PretrainedConfig) -> tuple[int, int]:
+def _resolve_head_dims(huggingface_config: PreTrainedConfig) -> tuple[int, int]:
     """Resolves the (sliding, full-attention) head widths of a Gemma 4 config.
 
     transformers >= 5.20 makes ``head_dim`` a per-layer attribute: the global
@@ -458,7 +458,7 @@ def _resolve_head_dims(huggingface_config: PretrainedConfig) -> tuple[int, int]:
     return local, widths.get("full", local)
 
 
-def video_token_id(huggingface_config: AutoConfig) -> int:
+def video_token_id(huggingface_config: PreTrainedConfig) -> int:
     """Returns the video placeholder id a Gemma 4 config states.
 
     Returns 262144 for a config that predates the field.
@@ -572,7 +572,7 @@ class Gemma4TextConfig(Gemma3Config):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The checkpoint's ``max_position_embeddings``."""
@@ -586,7 +586,7 @@ class Gemma4TextConfig(Gemma3Config):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -635,7 +635,7 @@ class Gemma4TextConfig(Gemma3Config):
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         *,
         max_seq_len: int,
     ) -> Self:
@@ -817,7 +817,7 @@ class Gemma4VisionConfig:
 
     @classmethod
     def initialize_from_config(
-        cls, hf_vision_config: AutoConfig
+        cls, hf_vision_config: PreTrainedConfig
     ) -> Gemma4VisionConfig:
         """Initialize Gemma4VisionConfig from a HuggingFace vision config.
 
@@ -944,7 +944,7 @@ class Gemma4ForConditionalGenerationConfig(
 
     @classmethod
     def construct_partition_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> PartitionSpec:
         """Returns where the decoder, nested under ``text_config``, may be cut.
 
@@ -958,7 +958,7 @@ class Gemma4ForConditionalGenerationConfig(
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -987,7 +987,7 @@ class Gemma4ForConditionalGenerationConfig(
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """Calculates the maximum sequence length for the Gemma 4 model."""
@@ -1031,7 +1031,7 @@ class Gemma4ForConditionalGenerationConfig(
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         *,
         max_seq_len: int,
     ) -> Self:
@@ -1129,7 +1129,7 @@ class Gemma4ForConditionalGenerationConfig(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: dict[str, WeightData],
         outputs: ModelOutputConfig,
     ) -> None:
@@ -1175,7 +1175,7 @@ class Gemma4ForConditionalGenerationConfig(
     @classmethod
     def estimate_vision_cache_entry_bytes(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
     ) -> int:
         """Estimates per-entry bytes for the Gemma4 vision encoder cache.
 
@@ -1217,7 +1217,7 @@ class Gemma4ForConditionalGenerationConfig(
     @classmethod
     def get_vision_cache_row_spec(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
     ) -> tuple[int, DType] | None:
         """One embedding row per merged vision token: text hidden, bfloat16.
 
@@ -1318,7 +1318,7 @@ class DiffusionGemmaForBlockDiffusionConfig(
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         *,
         max_seq_len: int,
     ) -> Self:
@@ -1334,7 +1334,7 @@ class DiffusionGemmaForBlockDiffusionConfig(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: dict[str, WeightData],
         outputs: ModelOutputConfig,
     ) -> None:

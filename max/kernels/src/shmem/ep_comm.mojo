@@ -80,7 +80,7 @@ from max.gpu.primitives.grid_controls import (
     wait_on_dependent_grids,
 )
 from max.gpu.sync import barrier, named_barrier, s_waitcnt
-from max.gpu.host import get_gpu_target, DeviceBuffer, DeviceContext
+from max.gpu.host import default_accelerator, DeviceBuffer, DeviceContext
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu.memory import (
     external_memory,
@@ -1137,7 +1137,7 @@ def get_device_alignment() -> Int:
     Returns:
         The alignment in bytes of the native SIMD byte vector for the target GPU.
     """
-    comptime gpu_target = get_gpu_target()
+    comptime gpu_target = default_accelerator()
     comptime gpu_simd_width = simd_width_of[DType.uint8, target=gpu_target]()
     comptime gpu_alignment = align_of[
         SIMD[.uint8, gpu_simd_width], target=gpu_target
@@ -1484,7 +1484,7 @@ struct BF16TokenFormat[
     _hid_dim: Int,
     _top_k: Int,
     _alignment: Int = 0,
-](TokenFormat, TrivialRegisterPassable):
+](ImplicitlyCopyable, RegisterPassable, TokenFormat):
     """Token format that transmits the full hidden state in BFloat16.
 
     Packs `hid_dim` BF16 elements directly into the wire buffer without
@@ -1652,7 +1652,7 @@ struct BlockwiseFP8TokenFormat[
     _hid_dim: Int,
     _top_k: Int,
     _alignment: Int = 0,
-](TokenFormat, TrivialRegisterPassable):
+](ImplicitlyCopyable, RegisterPassable, TokenFormat):
     """Token format that quantizes the hidden state to FP8 with block-wise scales.
 
     Each token is packed as FP8 quantized values followed by per-group scale
@@ -3207,7 +3207,7 @@ struct MXTokenFormat[
     _alignment: Int = 0,
     *,
     mx_format: MXFormat = MXFormat.from_dtype[quant_dtype](),
-](TokenFormat, TrivialRegisterPassable):
+](ImplicitlyCopyable, RegisterPassable, TokenFormat):
     """Token format for MX (microscaling) FP4 quantization.
 
     Packs each token as FP4 values with block-wise MX scale factors (one

@@ -42,7 +42,7 @@ from max.pipelines.modeling.config_enums import (
     supported_encoding_dtype,
 )
 from max.pipelines.weights import parse_quant_config
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from .data_processing import QWEN3VL_MAX_PIXELS
@@ -89,7 +89,7 @@ class VisionConfig:
 
     @classmethod
     def initialize_from_config(
-        cls, hf_vision_config: AutoConfig
+        cls, hf_vision_config: PreTrainedConfig
     ) -> VisionConfig:
         """Initializes the tower's geometry from its Hugging Face config."""
         return cls(
@@ -118,10 +118,10 @@ class VisionConfig:
         return self.out_hidden_size * (1 + len(self.deepstack_visual_indexes))
 
 
-def _declared_dtype(text_config: AutoConfig) -> DType:
+def _declared_dtype(text_config: PreTrainedConfig) -> DType:
     """The dtype the checkpoint declares for its unquantized tensors.
 
-    ``PretrainedConfig`` turns the JSON string into a ``torch.dtype``, so
+    ``PreTrainedConfig`` turns the JSON string into a ``torch.dtype``, so
     this reads the name off either form.
     """
     for attr in ("dtype", "torch_dtype"):
@@ -235,11 +235,11 @@ class Qwen3VLConfig(
         )
 
     @staticmethod
-    def _text_config(huggingface_config: AutoConfig) -> AutoConfig:
+    def _text_config(huggingface_config: PreTrainedConfig) -> PreTrainedConfig:
         return getattr(huggingface_config, "text_config", huggingface_config)
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """The language model's hidden layer count."""
         return int(
             Qwen3VLConfig._text_config(huggingface_config).num_hidden_layers
@@ -248,7 +248,7 @@ class Qwen3VLConfig(
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -269,7 +269,7 @@ class Qwen3VLConfig(
     @override
     @classmethod
     def calculate_max_seq_len(
-        cls, huggingface_config: AutoConfig, model_config: MAXModelConfig
+        cls, huggingface_config: PreTrainedConfig, model_config: MAXModelConfig
     ) -> int:
         """Bounds against the text config's ``max_position_embeddings``."""
         return super().calculate_max_seq_len(
@@ -278,7 +278,7 @@ class Qwen3VLConfig(
 
     @classmethod
     def estimate_vision_cache_entry_bytes(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> int:
         """Bounds one cached image by the image processor's pixel ceiling.
 
@@ -297,7 +297,7 @@ class Qwen3VLConfig(
 
     @classmethod
     def get_vision_cache_row_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> tuple[int, DType] | None:
         """One row per merged vision token, with its deepstack embeddings."""
         vision = VisionConfig.initialize_from_config(
@@ -375,7 +375,7 @@ class Qwen3VLConfig(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
         outputs: ModelOutputConfig,
     ) -> Self:

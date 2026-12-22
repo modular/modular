@@ -52,7 +52,8 @@ from linalg.grouped_matmul import _sm100_warp_scan, grouped_matmul
 from linalg.grouped_matmul_tile_scheduler import TileScheduler
 from linalg.matmul.gpu import _matmul_gpu
 from max.gpu import block_dim, block_idx, grid_dim, thread_idx
-from max.gpu.host import DeviceBuffer, DeviceContext, get_gpu_target
+from max.gpu.host import DeviceBuffer, DeviceContext
+from max.gpu.host.info import B200
 from max.gpu.host.compile import _compile_code
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
@@ -520,7 +521,7 @@ def _offsets_ptx[
     return _compile_code[
         _offsets_after_wait[invariant_offsets, warp_scan],
         emission_kind=.asm,
-        target=get_gpu_target["sm_100a"](),
+        target=B200,
     ]().asm
 
 

@@ -44,7 +44,7 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 
@@ -162,7 +162,7 @@ class Olmo3Config(
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -346,7 +346,7 @@ class Olmo3Config(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
         outputs: ModelOutputConfig,
     ) -> Self:
@@ -371,11 +371,11 @@ class Olmo3Config(
         )
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """Retrieves the number of hidden layers from the HuggingFace configuration.
 
         Args:
-            huggingface_config: The HuggingFace model configuration object (:obj:`transformers.AutoConfig`).
+            huggingface_config: The HuggingFace model configuration object (:obj:`transformers.PreTrainedConfig`).
 
         Returns:
             The number of hidden layers specified in the configuration.

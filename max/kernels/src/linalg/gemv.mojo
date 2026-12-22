@@ -51,7 +51,7 @@ from max.gpu import (
 from max.gpu.sync import barrier, schedule_barrier
 from max.gpu.host import (
     DeviceContext,
-    get_gpu_target,
+    default_accelerator,
 )
 from max.gpu.memory import async_copy, external_memory
 from max.gpu.primitives.grid_controls import (
@@ -3020,7 +3020,8 @@ def _is_amd_small_m_gemv[
     ), "GEMV exceeds AMD/HIP grid.y limit"
     return (
         a_type == b_type
-        and static_K % simd_width_of[a_type, target=get_gpu_target()]() == 0
+        and static_K % simd_width_of[a_type, target=default_accelerator()]()
+        == 0
         and (
             (
                 a_type == .float32
@@ -3057,7 +3058,7 @@ def _amd_small_m_static_k_threads[
     `_gemv_gpu_dispatch_impl` still decides per M and N whether the stage
     runs at all.
     """
-    comptime simd_width = simd_width_of[a_type, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[a_type, target=default_accelerator()]()
     comptime default_num_threads = 256
     comptime gfx950_bf16_num_threads = 128
     comptime if static_K > 0 and static_K % (
@@ -4726,7 +4727,9 @@ struct _MmaCpAsyncGmemLoaderA[
     """Producer warp pair (warps 0-1) for activation tiles."""
 
     comptime LOAD_THREADS = 64
-    comptime VEC_ELEMS = simd_width_of[Self.a_type, target=get_gpu_target()]()
+    comptime VEC_ELEMS = simd_width_of[
+        Self.a_type, target=default_accelerator()
+    ]()
     comptime VEC_BYTES = Self.VEC_ELEMS * size_of[Self.a_type]()
     comptime vec_per_iter = (Self.tile_m * Self.tile_k) // (
         Self.VEC_ELEMS * Self.LOAD_THREADS
@@ -4868,7 +4871,9 @@ struct _MmaCpAsyncGmemLoaderB[
     """Producer warp pair (warps 2-3) for weight tiles."""
 
     comptime LOAD_THREADS = 64
-    comptime VEC_ELEMS = simd_width_of[Self.b_type, target=get_gpu_target()]()
+    comptime VEC_ELEMS = simd_width_of[
+        Self.b_type, target=default_accelerator()
+    ]()
     comptime VEC_BYTES = Self.VEC_ELEMS * size_of[Self.b_type]()
     comptime vec_per_iter = (Self.tile_n * Self.tile_k) // (
         Self.VEC_ELEMS * Self.LOAD_THREADS
@@ -5514,7 +5519,7 @@ def _gemm_mma_cpasync_kernel_impl[
 
     comptime LOAD_THREADS = 64
     comptime COMPUTE_THREADS = 128
-    comptime VEC_ELEMS = simd_width_of[a_type, target=get_gpu_target()]()
+    comptime VEC_ELEMS = simd_width_of[a_type, target=default_accelerator()]()
     comptime VEC_BYTES = VEC_ELEMS * size_of[a_type]()
 
     var tid = thread_idx.x

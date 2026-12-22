@@ -46,11 +46,11 @@ equivalent guard there would assert different things.
 """
 
 from max.gpu.host.compile import _compile_code
-from max.gpu.host.info import get_gpu_target
+from max.gpu.host.info import MI355X
 from nn.topk import _topk_stage1, _topk_stage2, _topk_warp
 from std.testing import assert_equal, assert_true
 
-comptime GFX950 = get_gpu_target["mi355x"]()
+comptime GFX950 = MI355X
 
 # One `_warp_reduce_topk` over a 64-lane wavefront: 6 butterfly steps, each
 # shuffling the value and the index. A block reduction would be twice this.

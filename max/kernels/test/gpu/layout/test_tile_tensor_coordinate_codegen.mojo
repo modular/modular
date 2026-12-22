@@ -17,7 +17,7 @@ and explicit coordinate APIs, including explicitly aligned loads.
 """
 
 from std.compile import compile_info
-from max.gpu.host import get_gpu_target
+from max.gpu.host import default_accelerator
 from layout import Coord, TileTensor, row_major
 from std.testing import assert_true
 
@@ -42,14 +42,14 @@ def test_store_codegen_equivalence() raises:
         compile_info[
             subscript_kernel[output_origin=MutUnsafeUntrackedOrigin],
             emission_kind=.asm,
-            target=get_gpu_target(),
+            target=default_accelerator(),
         ]()
     )
     var coordinate_asm = String(
         compile_info[
             coordinate_kernel[output_origin=MutUnsafeUntrackedOrigin],
             emission_kind=.asm,
-            target=get_gpu_target(),
+            target=default_accelerator(),
         ]()
     )
 
@@ -99,7 +99,7 @@ def test_load_codegen_equivalence() raises:
                 output_origin=MutUnsafeUntrackedOrigin,
             ],
             emission_kind=.asm,
-            target=get_gpu_target(),
+            target=default_accelerator(),
         ]()
     )
     var coordinate_asm = String(
@@ -109,7 +109,7 @@ def test_load_codegen_equivalence() raises:
                 output_origin=MutUnsafeUntrackedOrigin,
             ],
             emission_kind=.asm,
-            target=get_gpu_target(),
+            target=default_accelerator(),
         ]()
     )
 
@@ -157,7 +157,7 @@ def test_aligned_load_codegen_equivalence() raises:
                 output_origin=MutUnsafeUntrackedOrigin,
             ],
             emission_kind=.asm,
-            target=get_gpu_target(),
+            target=default_accelerator(),
         ]()
     )
     var coordinate_asm = String(
@@ -167,7 +167,7 @@ def test_aligned_load_codegen_equivalence() raises:
                 output_origin=MutUnsafeUntrackedOrigin,
             ],
             emission_kind=.asm,
-            target=get_gpu_target(),
+            target=default_accelerator(),
         ]()
     )
 

@@ -37,7 +37,7 @@ from comm.reducescatter import reducescatter, ReduceScatterConfig
 from comm.reducescatter_quant import reducescatter_quant, rs_quant_scratch_bytes
 from layout import TileTensor, row_major
 from comm import Signal
-from max.gpu.host import DeviceBuffer, DeviceContext, get_gpu_target
+from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 from internal_utils import (
     CacheBustingBuffer,
     arg_parse,
@@ -97,7 +97,7 @@ def bench_reducescatter_2d[
     comptime assert quant_bits == 0 or (
         axis == 0 and not use_multimem
     ), "the quantized reduce-scatter scatters rows of per-GPU inputs"
-    comptime simd_size = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_size = simd_width_of[dtype, target=default_accelerator()]()
 
     var multimem_tag = "-multimem" if use_multimem else ""
     var cache_tag = "-cachebust" if cache_busting else ""
@@ -575,7 +575,9 @@ def main() raises:
         var num_bytes = arg_parse("num_bytes", 16 * 1024)
         comptime rank = get_defined_int["rank", 1]()
         comptime ragged = get_defined_bool["ragged", False]()
-        comptime simd_size = simd_width_of[dtype, target=get_gpu_target()]()
+        comptime simd_size = simd_width_of[
+            dtype, target=default_accelerator()
+        ]()
 
         comptime if ragged:
             num_bytes += (num_gpus // 2) * simd_size * size_of[dtype]()

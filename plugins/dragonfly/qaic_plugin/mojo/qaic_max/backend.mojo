@@ -200,10 +200,6 @@ def _qaic_unary_math_fn[
 struct QAICBackendHooks[target: CompilationTarget](PluginHooks):
     comptime device_kind = TargetDeviceKind.other("qaic", True)
 
-    # TODO(DRIV-154): QAIC is 32-bit, so a pointer is half the host's width.
-    # Needs DragonflyDeviceTypeEncoder to encode for that.
-    comptime encode_device_types_with_host_layout = True
-
     comptime unary_math_fn[
         op: _UnaryMathOp, dtype: DType, width: Int
     ]: OptionalReg[_UnaryMathPluginHookFnType] = _qaic_unary_math_fn[

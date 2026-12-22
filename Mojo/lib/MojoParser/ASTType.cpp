@@ -828,7 +828,7 @@ TriBool ASTType::isSpecialFunctionTrivial(llvm::SMLoc loc,
       fieldIsTrivial, StringAttr::get(ctx, "_mlir_value"),
       SIMDAttr::getScalarBool(ctx, true).getType());
 
-  TypedAttr proposition = getCanonicalAttr(deShortCircuitCond(isTrivialValue));
+  TypedAttr proposition = getCanonicalAttr(isTrivialValue);
   return isPropositionImplied(proposition, assumptions);
 }
 

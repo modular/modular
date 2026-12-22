@@ -89,7 +89,7 @@ trait Fused:
     pass
 
 
-trait UnsafeFusedView(Fused, TrivialRegisterPassable):
+trait UnsafeFusedView(Deinitable, Fused, ImplicitlyCopyable, RegisterPassable):
     """Flags a fused trait argument whose host and device views share a
     byte-identical layout.
 
@@ -115,7 +115,7 @@ trait UnsafeFusedView(Fused, TrivialRegisterPassable):
     and the free function routes through it.
     """
 
-    comptime FusedViewType: TrivialRegisterPassable
+    comptime FusedViewType: Deinitable & ImplicitlyCopyable & RegisterPassable
 
 
 @inline(.always)
@@ -281,9 +281,6 @@ trait _LegacyComputeOutput:
     single callable refinement. The argument arrives as either
     `_LegacyComputable` or `Storable`, depending on the fused epilogue, and the
     kernel must handle both.
-
-    It is the trait-lane counterpart of the legacy `_FusedComputeOutputTensor`
-    and follows the same rules.
 
     This trait and `_LegacyComputable` are slated for deprecation and will be
     removed once more principled epilogue forms are available. They couple the

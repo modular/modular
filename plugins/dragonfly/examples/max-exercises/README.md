@@ -84,7 +84,7 @@ under a `solution_` prefix:
 
 - `oss/max-llm-book/`: the public LLM book, which builds SmolLM2 from
   tensors with `max.nn` and continues into serving.
-- `max/docs/site/develop/`: `graph.mdx`, `custom-ops.mdx`, and
+- `max/docs/site/docs/develop/`: `graph.mdx`, `custom-ops.mdx`, and
   `build-custom-ops.mdx`.
 - `plugins/dragonfly/README.md`: building the plugins and running Mojo
   kernels directly, without MAX.

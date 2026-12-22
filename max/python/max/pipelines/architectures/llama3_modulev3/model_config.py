@@ -45,7 +45,7 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from .layers.rotary_embedding import LongRoPERotaryEmbedding
@@ -96,7 +96,7 @@ class Llama3Config(
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -129,13 +129,13 @@ class Llama3Config(
         return config.kv_params.head_dim
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """The checkpoint's hidden layer count."""
         return huggingface_config.num_hidden_layers
 
     @staticmethod
     def calculate_attention_multiplier(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
     ) -> float:
         """The attention scale, from the checkpoint or the head width."""
         return getattr(
@@ -265,7 +265,7 @@ class Llama3Config(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: dict[str, WeightData],
         outputs: ModelOutputConfig,
         norm_method: Literal["rms_norm", "layer_norm"] = "rms_norm",
@@ -330,7 +330,7 @@ class Llama3DecoderConfig(Llama3Config):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: dict[str, WeightData],
         outputs: ModelOutputConfig,
         norm_method: Literal["rms_norm", "layer_norm"] = "rms_norm",

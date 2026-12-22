@@ -22,13 +22,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from max.pipelines.lib import Ignore, WeightRenaming, WeightRule
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 from .quant import quantization_config
 
 
 def hy_v4_flash_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules that map a Hy4-flash checkpoint onto the decoder.
 
@@ -82,7 +82,7 @@ def hy_v4_flash_weight_rules(
 
 
 def hy_v4_flash_dfly_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules that map ``model.dfly_layers.*`` onto the drafter.
 

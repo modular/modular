@@ -37,7 +37,7 @@ from layout.atoms.mbarrier import MBarrierParity
 from layout.owned_tensor import OwnedGPUTensor
 from layout.tma_async import SharedMemBarrier
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import B200
 from max.gpu.host.compile import _compile_code
 
 
@@ -172,9 +172,7 @@ def test_barrier_phase_counts_past_two() raises:
 
 
 def test_cp_async_ptx() raises:
-    var asm = _compile_code[
-        cp_async_kernel, target=get_gpu_target["sm_100a"]()
-    ]().asm
+    var asm = _compile_code[cp_async_kernel, target=B200]().asm
     assert_true("cp.async.cg.shared.global" in asm)
     assert_true("cp.async.commit_group;" in asm)
     assert_true("cp.async.wait_group \t1;" in asm)
@@ -182,9 +180,7 @@ def test_cp_async_ptx() raises:
 
 
 def test_cp_async_sealed_ptx() raises:
-    var asm = _compile_code[
-        cp_async_sealed_kernel, target=get_gpu_target["sm_100a"]()
-    ]().asm
+    var asm = _compile_code[cp_async_sealed_kernel, target=B200]().asm
     # The seal is itself an arrival, so it must not add a pending one.
     assert_true("cp.async.mbarrier.arrive.noinc" in asm)
     assert_true("mbarrier.try_wait.parity" in asm)
@@ -192,9 +188,7 @@ def test_cp_async_sealed_ptx() raises:
 
 
 def test_cp_async_bulk_ptx() raises:
-    var asm = _compile_code[
-        cp_async_bulk_kernel, target=get_gpu_target["sm_100a"]()
-    ]().asm
+    var asm = _compile_code[cp_async_bulk_kernel, target=B200]().asm
     assert_true(
         "cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes" in asm
     )

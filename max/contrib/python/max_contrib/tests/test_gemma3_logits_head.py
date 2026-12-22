@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Traces Gemma 3's real logits head: vocabulary gather and one cast.
+"""Traces Gemma 3's real logits head: vocabulary gather, no cast.
 
 Nothing compiles or runs. The model's own `_compute_logits` and `logits_head`
 run over a stand-in for the model, so the ops are the production ones.
@@ -18,7 +18,7 @@ run over a stand-in for the model, so the ops are the production ones.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -36,7 +36,7 @@ _VOCAB = 8
 
 
 @contextmanager
-def _trace(*types: TensorType) -> Iterator[tuple[Graph, list[Tensor]]]:
+def _trace(*types: TensorType) -> Generator[tuple[Graph, list[Tensor]]]:
     graph = Graph("gemma3_head", input_types=list(types))
     with (
         rc.GraphRealizationContext(graph) as context,
@@ -99,7 +99,7 @@ def test_untied_head_on_several_devices_gathers_the_vocabulary_once() -> None:
     assert names.count("rmo.concat") == 1, names
 
 
-def test_the_head_converts_the_gathered_logits_once() -> None:
+def test_the_head_keeps_the_gathered_logits_dtype() -> None:
     mesh, types = _tp_logits()
     with _trace(*types) as (graph, (a, b)):
         split = Tensor.from_shard_values(
@@ -110,12 +110,9 @@ def test_the_head_converts_the_gathered_logits_once() -> None:
         logits = head.finish(head(split))
         names = _ops(graph)
         assert not logits.is_distributed
-        assert logits.dtype == DType.float32
+        assert logits.dtype == DType.bfloat16
     assert names.count("rmo.concat") == 1, names
-    casts = [n for n in names if "cast" in n]
-    assert len(casts) == 1, names
-    # The cast converts the selected copy, after the gather.
-    assert names.index("rmo.concat") < names.index(casts[0])
+    assert not [n for n in names if "cast" in n], names
 
 
 def test_untied_head_on_one_device_adds_no_collective() -> None:

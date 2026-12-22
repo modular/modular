@@ -89,39 +89,6 @@ void LIT::emitConstraintInconclusive(DeclResolver &resolver,
   });
 }
 
-static TriBool proveConstraint(TypedAttr proposition, TypedAttr assumptions) {
-  TriBool result = isPropositionImplied(proposition, assumptions);
-  if (result.isDefinite())
-    return result;
-
-  // A symbolic condition may be known from a where clause or comptime assert
-  // even when KGEN cannot constant-fold it. Prove only the selected arm.
-  if (auto cond = getBooleanConditional(proposition)) {
-    TriBool condition = proveConstraint(cond->condition, assumptions);
-    if (condition.isDefinite())
-      return proveConstraint(
-          condition.isTrue() ? cond->thenValue : cond->elseValue, assumptions);
-    return TriBool::unknown();
-  }
-
-  // Short-circuit conjunctions and disjunctions can already be in their
-  // proposition form, with a conditional remaining in one of their operands.
-  if (auto op = sugarDynCast<ParamOperatorAttr>(proposition);
-      op && (op.getOpcode() == POC::And || op.getOpcode() == POC::Or)) {
-    bool isAnd = op.getOpcode() == POC::And;
-    bool allDecided = true;
-    for (TypedAttr operand : op.getOperands()) {
-      TriBool proof = proveConstraint(operand, assumptions);
-      if (isAnd ? proof.isFalse() : proof.isTrue())
-        return proof;
-      allDecided &= proof.isDefinite();
-    }
-    if (allDecided)
-      return isAnd ? TriBool::yes() : TriBool::no();
-  }
-  return TriBool::unknown();
-}
-
 TriBool LIT::canDischargeConstraintsInScope(
     ASTDecl &declScope, PogListAttr paramListAttr,
     ArrayRef<ConstraintAttr> constraints,
@@ -149,7 +116,7 @@ TriBool LIT::canDischargeConstraintsInScope(
 
     // If assumptions imply the constraint, skip it; if they contradict it,
     // treat it as violated.
-    TriBool result = proveConstraint(canonProp, overallAssumption);
+    TriBool result = isPropositionImplied(canonProp, overallAssumption);
     if (result.isTrue()) {
       if (provenConstraints)
         provenConstraints->set(idx);

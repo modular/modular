@@ -63,7 +63,7 @@ from max.pipelines.speculative import SpeculativeConfig, SpeculativeMethod
 from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
 from mimo_v3_runner import kv_params, pipeline_config
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 N_DEVICES = 2
 
@@ -77,7 +77,7 @@ def checkpoint(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 def _config(checkpoint: Path) -> MiMoV2Config:
-    hf = PretrainedConfig(
+    hf = PreTrainedConfig(
         **json.loads((checkpoint / "config.json").read_text())
     )
     refs = [DeviceRef.CPU() for _ in range(N_DEVICES)]
@@ -158,7 +158,7 @@ def test_a_verify_wider_than_the_split_decode_route_is_refused(
     verify step keeps the split cache's metadata partition count up to 32
     tokens: an MTP step verifies its drafts plus the bonus token, a DFlash
     step its block."""
-    hf = PretrainedConfig(
+    hf = PreTrainedConfig(
         **json.loads((checkpoint / "config.json").read_text())
     )
     refs = [DeviceRef.CPU() for _ in range(N_DEVICES)]
@@ -193,7 +193,7 @@ def test_compile_inputs_follow_the_modulev3_ragged_abi(
     ``(tokens, return_n_logits, row_offsets)`` on the first device, then the
     KV leaves, not the graph-API order, which puts the offsets first. The
     registered path stages the head's rows in the count's slot instead."""
-    hf = PretrainedConfig(
+    hf = PreTrainedConfig(
         **json.loads((checkpoint / "config.json").read_text())
     )
     refs = [DeviceRef.CPU() for _ in range(N_DEVICES)]

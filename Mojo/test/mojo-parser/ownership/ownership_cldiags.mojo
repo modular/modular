@@ -750,6 +750,19 @@ struct LinearType(
         pass
 
 
+def test_materialized_linear():
+    var tok: LinearType
+    # expected-error @+2 {{abandoned without being explicitly destroyed}}
+    # expected-warning @+1 {{assignment to 'tok' was never used}}
+    __mlir_op.`lit.materialize_into`[value=LinearType()](
+        __get_mvalue_as_litref(tok)
+    )
+    __mlir_op.`lit.materialize_into`[value=LinearType()](
+        __get_mvalue_as_litref(tok)
+    )
+    tok^.consume()
+
+
 def do_something() raises:
     pass
 

@@ -63,7 +63,7 @@ from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh, Sharded, TensorLayout
 from max.tensor.sharding.rules import rms_norm_rule
 from mimo_v3_runner import kv_params
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 FUSED_QKV = "kv_cache.chunked_qkv_rope_store.ragged.paged"
 SLIDING_LAYERS = sum(sliding for sliding, _ in tiny_fixture.LAYERS)
@@ -85,7 +85,7 @@ def _staged(
     set_virtual_device_count(n_devices)
 
     tiny_fixture.write(tmp_path, tiny_fixture.tensors())
-    hf = PretrainedConfig(**json.loads((tmp_path / "config.json").read_text()))
+    hf = PreTrainedConfig(**json.loads((tmp_path / "config.json").read_text()))
     devices = [Accelerator(i) for i in range(n_devices)]
     refs = [DeviceRef.GPU(i) for i in range(n_devices)]
     config = MiMoV2Config.from_huggingface_config(

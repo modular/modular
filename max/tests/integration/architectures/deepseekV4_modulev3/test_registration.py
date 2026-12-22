@@ -64,11 +64,11 @@ from max.pipelines.lib.module_registration import decoder_input_types
 from max.pipelines.lib.output_tail import LogitRowsArg, TailOutputs
 from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.tensor import Tensor
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
-def _hf_config() -> PretrainedConfig:
-    return PretrainedConfig(
+def _hf_config() -> PreTrainedConfig:
+    return PreTrainedConfig(
         vocab_size=128,
         hidden_size=64,
         num_hidden_layers=2,
@@ -285,7 +285,7 @@ def test_the_arch_serves_the_artifact_through_the_weight_rules() -> None:
     # The rules rename the decoder's checkpoint scale sibling and drop
     # the draft stage's tensors.
     transform = WeightTransform(
-        arch.weight_rules(PretrainedConfig(quantization_config={}))
+        arch.weight_rules(PreTrainedConfig(quantization_config={}))
     )
     adapted = transform.apply_data(
         {

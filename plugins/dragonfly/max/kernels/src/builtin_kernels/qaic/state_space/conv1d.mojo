@@ -69,7 +69,7 @@ from layout import Coord, coord_to_index_list
 from qaic_max import NPUExecutionConfiguration
 
 from qaic_max.sync import sync_threads
-from qaic_max.target import npu_core_idx, npu_thread_idx
+from qaic_max.target import npu_core_idx, npu_num_cores, npu_thread_idx
 from qaic_max.vtcm import VTCMAllocator
 from std.utils.index import IndexList
 
@@ -436,6 +436,10 @@ def _gated_delta_conv1d_kernel[
     var thread_id = UInt32(npu_thread_idx())
     var is_dma = thread_id == DMA_THREAD
     var is_compute = Int(thread_id) < COMPUTE_THREADS
+    debug_assert(
+        num_cores == Int(npu_num_cores()),
+        "conv1d splits rows over every core of the comptime count",
+    )
 
     var vtcm = VTCMAllocator()
     var roff = vtcm.alloc[UInt32](batch_size + 1)

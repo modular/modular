@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from max.gpu.host.compile import _compile_code
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import B200
 from std.sys._assembly import inlined_assembly
 
 # RUN: %mojo -debug-level full %s
@@ -34,7 +34,7 @@ def main() raises:
     print(
         _compile_code[
             alloc[1],
-            target=get_gpu_target["sm_100a"](),
+            target=B200,
         ]()
     )
 
@@ -42,6 +42,6 @@ def main() raises:
     print(
         _compile_code[
             test_fn,
-            target=get_gpu_target["sm_100a"](),
+            target=B200,
         ]()
     )

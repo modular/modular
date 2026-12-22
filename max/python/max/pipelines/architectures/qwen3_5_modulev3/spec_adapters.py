@@ -34,7 +34,7 @@ the MTP head run on ``Tensor`` values.
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -220,7 +220,7 @@ class Qwen3_5RecurrentState:
         n_devs: int,
         num_draft_tokens: Dim,
         prompt_chunk: TensorValue | None = None,
-    ) -> Iterator[None]:
+    ) -> Generator[None]:
         """Binds the linear layers' verify for the forward inside.
 
         Unbound on the way out, so the draft's own forward can't append to

@@ -24,7 +24,7 @@ from max.pipelines.context import TextContext
 from max.pipelines.modeling.config_enums import SupportedEncoding
 from max.pipelines.modeling.types import PipelineTask, PipelineTokenizer
 from max.pipelines.speculative import SpeculativeConfig
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 from .arch_lookup import SupportedArchitecture
 from .graph_specs import GraphRole
@@ -65,7 +65,7 @@ def dfly_draft_arch(
     target_hidden_states: Callable[
         [SpeculativeConfig, Any], TargetHiddenStates
     ] = _target_hidden_states,
-    weight_rules: Callable[[PretrainedConfig], Sequence[WeightRule]],
+    weight_rules: Callable[[PreTrainedConfig], Sequence[WeightRule]],
     default_encoding: SupportedEncoding,
     supported_encodings: set[SupportedEncoding],
     example_repo_ids: Sequence[str],

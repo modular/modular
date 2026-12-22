@@ -35,7 +35,7 @@ from std.utils.numerics import neg_inf
 from max.algorithm import elementwise, sync_parallelize, unsafe_parallel_memcpy
 from std.algorithm.functional import tile, vectorize
 from std.atomic import Atomic, Ordering
-from max.gpu.host import DeviceBuffer, DeviceContext, get_gpu_target
+from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 
 from layout.coord import CoordLike, DynamicCoord
 from std.memory import unsafe_memcpy
@@ -396,7 +396,7 @@ def gather_sum[
         # embedding axis, including the uneven tail, so no hand-rolled
         # kernel is needed for either GPU family.
         comptime target_simd_width = (
-            simd_width_of[dtype, target=get_gpu_target()]()
+            simd_width_of[dtype, target=default_accelerator()]()
         )
 
         @inline(.always)
@@ -1475,7 +1475,7 @@ def scatter_nd_generator[
             # the row strides, and the base pointers are all multiples of the
             # vector width, so these accesses stay aligned.
             comptime access_alignment = align_of[
-                SIMD[output_type, simd_width], target=get_gpu_target()
+                SIMD[output_type, simd_width], target=default_accelerator()
             ]()
             var update_vec = updates_flat.load[
                 width=simd_width, alignment=access_alignment

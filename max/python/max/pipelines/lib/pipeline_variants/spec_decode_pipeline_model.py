@@ -113,7 +113,7 @@ from max.tensor import Tensor
 from max.tensor.compilation import CompiledCallable
 from max.tensor.realization_context import current_realization_context
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from ..arch_lookup import ARCH_LOOKUP, SupportedArchitecture
 from ..graph_specs import (
@@ -1194,7 +1194,7 @@ class SpecDecodeArchConfig:
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -1249,7 +1249,7 @@ class _SpecDecodeVisionArchConfig(SpecDecodeArchConfig):
 
     @classmethod
     def estimate_vision_cache_entry_bytes(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> int:
         """Returns the target's vision cache entry size, or ``0`` if none."""
         target = _target_config_cls(huggingface_config)
@@ -1259,7 +1259,7 @@ class _SpecDecodeVisionArchConfig(SpecDecodeArchConfig):
 
     @classmethod
     def get_vision_cache_row_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> tuple[int, DType] | None:
         """Returns the target's vision cache row, or ``None`` if none."""
         target = _target_config_cls(huggingface_config)
@@ -2789,7 +2789,7 @@ def _proposer(
     draft: Any,
     draft_config: Any,
     speculative: SpeculativeConfig,
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Any:
     """Returns what drives the draft, one token a step or a block at a time.
 

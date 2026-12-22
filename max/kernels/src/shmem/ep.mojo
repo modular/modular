@@ -25,7 +25,7 @@ from max.gpu.host import (
     DeviceContext,
     FuncAttribute,
     GridBlockLaunchConfig,
-    get_gpu_target,
+    default_accelerator,
 )
 from max.gpu.host.info import is_gpu
 from std.math import ceildiv
@@ -1951,7 +1951,7 @@ def ep_combine_wait_kernel_api[
         # simd_width_of resolves for the host CPU (32 bf16 lanes on AVX-512 vs
         # 8 on the GPU).
         comptime dst_simd_width = simd_width_of[
-            combine_dtype, target=get_gpu_target()
+            combine_dtype, target=default_accelerator()
         ]()
         comptime n_chunks_per_tok = hidden_size // (
             hw_info.warp_size * dst_simd_width
@@ -2582,7 +2582,7 @@ def _ep_fused_combine_protocol[
         # simd_width_of resolves for the host CPU (32 bf16 lanes on AVX-512 vs
         # 8 on the GPU).
         comptime dst_simd_width = simd_width_of[
-            combine_dtype, target=get_gpu_target()
+            combine_dtype, target=default_accelerator()
         ]()
         comptime n_chunks_per_tok = hidden_size // (
             hw_info.warp_size * dst_simd_width

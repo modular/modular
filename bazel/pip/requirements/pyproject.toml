@@ -179,7 +179,7 @@ common = [
   #   - a v5.3.0 LlamaTokenizer regression that overwrote the ByteLevel
   #     decoder from tokenizer.json with Metaspace, breaking decode for
   #     Llama/DeepSeek (huggingface/transformers#44462, #45488), and
-  #   - a PydanticUserError at >=5.5.0 where PretrainedConfig gained a
+  #   - a PydanticUserError at >=5.5.0 where PreTrainedConfig gained a
   #     `dtype: Union[str, "torch.dtype"]` field pydantic resolved before
   #     torch was imported (SDLC-3497).
   # Compatibility with 5.12 is validated on our side via logit verification

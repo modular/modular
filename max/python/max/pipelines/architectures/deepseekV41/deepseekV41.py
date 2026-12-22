@@ -76,7 +76,7 @@ from .layers.csa2 import (
 )
 
 if TYPE_CHECKING:
-    from transformers import AutoConfig
+    from transformers import PreTrainedConfig
 
 from .history import distributed_history, history_mask, read_history
 from .interface import V41Config, extra_input_names
@@ -437,7 +437,7 @@ class DeepseekV41(Module[..., TailOutputs]):
         kv_params: MultiKVCacheParams,
         mesh: DeviceMesh,
         *,
-        text_config: AutoConfig,
+        text_config: PreTrainedConfig,
         token_map: np.ndarray,
         data_parallel_degree: int = 1,
         ep_config: EPConfig | None = None,
@@ -1337,11 +1337,11 @@ class DeepseekV41(Module[..., TailOutputs]):
         return self.norm(mhc_final_collapse(stream, pre))
 
     def logits_all_rows(self, hidden: Tensor) -> Tensor:
-        """The float32 LM head over whole hidden rows, on the first device."""
+        """The LM head over whole hidden rows, on the first device."""
         logits = self.vocab_logits(hidden)
         if logits.is_distributed:
             logits = logits.local_shards[0]
-        return logits.cast(DType.float32)
+        return logits
 
     def forward(
         self,

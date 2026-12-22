@@ -24,7 +24,7 @@ from collections.abc import Sequence
 
 from max.dtype import DType
 from max.pipelines.lib import Bitcast, Ignore, WeightRenaming, WeightRule
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 from .vision_config import has_vision_tower
 
@@ -58,7 +58,7 @@ _VISION_RENAMES = (
 
 
 def kimi_k3_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules that map a Kimi K3 checkpoint onto the text and vision modules.
 

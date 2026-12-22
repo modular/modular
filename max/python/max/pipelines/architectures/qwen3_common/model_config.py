@@ -23,7 +23,7 @@ from max.nn.ep_config import EPConfig
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import MAXModelConfig, PipelineConfig
 from max.pipelines.modeling.config_enums import SupportedEncoding
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from ..llama3.decoder import Llama3DecoderConfig
@@ -64,7 +64,9 @@ class Qwen3Config(Llama3DecoderConfig):
     """Expert parallelism configuration. None means no EP."""
 
     @staticmethod
-    def calculate_attention_multiplier(huggingface_config: AutoConfig) -> float:
+    def calculate_attention_multiplier(
+        huggingface_config: PreTrainedConfig,
+    ) -> float:
         """The attention multiplier for Qwen3 models.
 
         Uses the explicit head_dim from the config instead of calculating it.
@@ -118,7 +120,7 @@ class Qwen3Config(Llama3DecoderConfig):
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig | None = None,
         *,
         max_seq_len: int,

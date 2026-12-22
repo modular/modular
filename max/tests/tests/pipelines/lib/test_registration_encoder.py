@@ -52,7 +52,7 @@ from max.pipelines.lib.registration_encoder import (
 )
 from max.pipelines.modeling.types import PipelineTask
 from max.tensor import Tensor
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 CPU_REF = DeviceRef.CPU()
@@ -75,13 +75,13 @@ class ToyConfig:
 
     @classmethod
     def calculate_max_seq_len(
-        cls, huggingface_config: AutoConfig, model_config: Any
+        cls, huggingface_config: PreTrainedConfig, model_config: Any
     ) -> int:
         return 16
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> None:

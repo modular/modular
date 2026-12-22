@@ -15,7 +15,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
@@ -231,7 +231,7 @@ _SHARD_VOCAB = 4
 
 
 @contextmanager
-def _graph_tensors(*types: TensorType) -> Iterator[list[Tensor]]:
+def _graph_tensors(*types: TensorType) -> Generator[list[Tensor]]:
     graph = Graph("gemma3_untied_head", input_types=list(types))
     with (
         rc.GraphRealizationContext(graph) as context,

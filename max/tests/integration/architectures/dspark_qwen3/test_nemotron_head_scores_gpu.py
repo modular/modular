@@ -12,11 +12,11 @@
 # ===----------------------------------------------------------------------=== #
 """The DSpark Nemotron drafter's fused-arm scores, on the GPU.
 
-The fused arm's ``argmax_with_bias(..., with_score=True)`` and the
-sampler arm's ``top_token_logit`` score the same float32 sum of the bf16
-logits and the Markov bias, so their ids match exactly and their scores
-match within the kernel test's tolerance: the two arms sum the excluded
-mass in different orders.
+The fused arm's ``argmax_with_bias(..., with_score=True)`` scores the
+float32 sum of the bf16 logits and the Markov bias, which it forms in
+registers. The sampler arm's ``top_token_logit`` scores the same sum stored
+in bf16, the dtype the sampler draws from. Their ids match, and their
+scores match within that sum's bf16 rounding.
 """
 
 from __future__ import annotations
@@ -84,11 +84,15 @@ def _models_and_weights() -> tuple[NemotronH, DSparkQwen3, dict[str, Buffer]]:
 
 
 class _GreedySampler(DraftSampler):
-    """Argmaxes through ``sample_next``, outside the fused arm's class.
+    """Argmaxes through ``sample_next``, outside the fused arm's class, and
+    records the corrected logits it reads.
 
     The fused arm keys on the sampler's exact class, so this sampler runs
     the sampler arm on the GPU.
     """
+
+    def __init__(self) -> None:
+        self.logits: list[TensorValue] = []
 
     def sample_all(self, logits: TensorValue) -> TensorValue:
         # DraftSampler is a Protocol, so its abstract methods stay; the
@@ -102,6 +106,7 @@ class _GreedySampler(DraftSampler):
         token_ids: TensorValue | None = None,
     ) -> TensorValue:
         del position, token_ids
+        self.logits.append(logits)
         return ArgmaxDraftSampler().sample_next(logits, 0)
 
 
@@ -144,9 +149,15 @@ class _HeadRun(Module[..., tuple[Tensor, ...]]):
         if not isinstance(headed, tuple):
             return (Tensor.from_graph_value(headed),)
         drafts, scores = headed
+        # Widened for NumPy, which reads no bfloat16; widening is exact.
+        recorded = [
+            Tensor.from_graph_value(each).cast(DType.float32)
+            for each in getattr(self.sampler, "logits", [])
+        ]
         return (
             Tensor.from_graph_value(drafts),
             Tensor.from_graph_value(scores),
+            *recorded,
         )
 
 
@@ -207,7 +218,7 @@ def test_dspark_head_scores_gpu() -> None:
     ).to(device)
 
     fused_drafts, fused_scores = fused(hs, anchors)
-    sampled_drafts, sampled_scores = sampled(hs, anchors)
+    sampled_drafts, sampled_scores, *sampled_logits = sampled(hs, anchors)
     to_host = lambda t: np.from_dlpack(t.to(CPU()))
     fused_host = to_host(fused_scores)
     sampled_host = to_host(sampled_scores)
@@ -216,13 +227,14 @@ def test_dspark_head_scores_gpu() -> None:
     np.testing.assert_array_equal(
         to_host(fused_drafts), to_host(sampled_drafts)
     )
-    # The arms sum the excluded mass in different orders, so the scores
-    # match within the kernel test's tolerance, not bit for bit.
+    # The sampler arm scores the corrected logits rounded to bf16, the fused
+    # arm their float32 sum. Rounding moves each logit by at most 2**-8 of
+    # the largest; the top logit and the log-sum-exp of the rest each move by
+    # at most that much, so the scores agree within 2**-7 of it.
+    assert sampled_logits
+    largest = max(float(np.abs(to_host(each)).max()) for each in sampled_logits)
     np.testing.assert_allclose(
-        np.reciprocal(np.exp(fused_host)),
-        np.reciprocal(np.exp(sampled_host)),
-        rtol=1e-3,
-        atol=0,
+        fused_host, sampled_host, rtol=0, atol=2**-7 * largest
     )
 
     # The flag-off fused arm returns the drafts alone. Staged, not

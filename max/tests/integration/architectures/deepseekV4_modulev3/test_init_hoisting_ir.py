@@ -69,7 +69,7 @@ from max.pipelines.lib.module_registration import (
 from max.tensor import default_device
 from max.tensor.sharding import DeviceMesh
 from test_common.mef_callables import mef_callable_bodies
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 NUM_DEVICES = 2
 # Two layers keep every rules-path op kind live: the attention and expert
@@ -90,9 +90,9 @@ _QUANT_CONFIG = QuantConfig.blockscaled_fp8(
 )
 
 
-def _hf_config() -> PretrainedConfig:
+def _hf_config() -> PreTrainedConfig:
     """The fixture's shape: 2 layers, 64 experts, full widths."""
-    return PretrainedConfig(
+    return PreTrainedConfig(
         vocab_size=129280,
         hidden_size=_HIDDEN,
         num_hidden_layers=_LAYERS,
@@ -133,7 +133,7 @@ def _hf_config() -> PretrainedConfig:
     )
 
 
-def _config(hf: PretrainedConfig, devices: list[DeviceRef]) -> DeepseekV4Config:
+def _config(hf: PreTrainedConfig, devices: list[DeviceRef]) -> DeepseekV4Config:
     kv_params = DeepseekV4Config.construct_kv_params(
         hf,
         _pipeline_config(),

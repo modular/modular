@@ -33,7 +33,7 @@ from std.math import rsqrt
 from std.sys.info import simd_width_of
 
 from max.gpu import WARP_SIZE, block_idx, thread_idx
-from max.gpu.host import DeviceContext, get_gpu_target
+from max.gpu.host import DeviceContext, default_accelerator
 import max.gpu.primitives.warp as warp
 
 from internal_utils.fp8_utils import cast_saturating
@@ -107,8 +107,8 @@ def dsv4_qkv_prep_ragged_paged[
     # widest natural width of the dtypes involved, which the per-thread
     # budget never caps for a single float32 accumulator.
     comptime width = max(
-        simd_width_of[DType.float32, target=get_gpu_target()](),
-        simd_width_of[act_type, target=get_gpu_target()](),
+        simd_width_of[DType.float32, target=default_accelerator()](),
+        simd_width_of[act_type, target=default_accelerator()](),
     )
     comptime assert head_dim % (WARP_SIZE * width) == 0
     # The rows fit the warp tier (at most 8 chunks a lane), whose summation

@@ -26,7 +26,7 @@ import numpy as np
 from max.dtype import DType
 from max.graph.weights import WeightData, Weights
 from max.pipelines.lib import PipelineConfig
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 _EXPERT_WEIGHT_RE = re.compile(
     r"(model\.layers\.\d+\.block_sparse_moe\.experts\.\d+\.w\d+)\.weight$"
@@ -70,7 +70,7 @@ MINIMAX_M2_SAFETENSOR_MAP: dict[str, str] = {
 
 def convert_safetensor_state_dict(
     state_dict: dict[str, Weights],
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     pipeline_config: PipelineConfig,
     **unused_kwargs,
 ) -> dict[str, WeightData]:

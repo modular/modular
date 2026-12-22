@@ -28,7 +28,8 @@ from std.compile import compile_info
 from std.os import getenv
 from std.pathlib import Path
 
-from max.gpu.host import DeviceContext, get_gpu_target
+from max.gpu.host import DeviceContext
+from max.gpu.host.info import MI355X
 from max.gpu.host.compile import _compile_code
 from layout import TileTensor, row_major
 from std.testing import assert_true
@@ -57,7 +58,7 @@ def directive(asm: String, name: String) -> Int:
 def check[N: Int, K: Int]() raises -> Bool:
     var asm = _compile_code[
         blockwise_scaled_fp8_matmul_amd_large_kernel[N, K],
-        target=get_gpu_target["gfx950"](),
+        target=MI355X,
     ]().asm
     var mfma = 0
     var pk_fma = 0
