@@ -132,6 +132,11 @@ This version is still a work in progress.
   explicitly unsafe, since the compiler cannot properly track lifetimes of
   values or enforce exclusivity checking through this origin.
 
+- `Never` now conforms to `Comparable`, `Equatable`, `Hashable`, and
+  `Writable`, so it can fill a type parameter that requires one of them. For
+  example, a function that doesn't raise can now be passed to generic code
+  that requires a `Writable` error type.
+
 ## GPU programming
 
 ## Tooling changes

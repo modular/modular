@@ -68,5 +68,12 @@ def test_never_is_trivially_register_passable() raises:
     comptime assert conforms_to(Never, TrivialRegisterPassable)
 
 
+def test_never_is_comparable_hashable_and_writable() raises:
+    comptime assert conforms_to(Never, Comparable)
+    comptime assert conforms_to(Never, Equatable)
+    comptime assert conforms_to(Never, Hashable)
+    comptime assert conforms_to(Never, Writable)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
