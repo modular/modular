@@ -96,6 +96,17 @@ comptime _DeviceGraphMemoryPoolPtr[
 ] = Optional[Pointer[_DeviceGraphMemoryPoolCpp, origin]]
 
 
+struct _SMPartitionCpp:
+    pass
+
+
+comptime _SMPartitionPtr[
+    mut: Bool,
+    //,
+    origin: Origin[mut=mut] = UnsafeUntrackedOrigin[mut=mut],
+] = Optional[Pointer[_SMPartitionCpp, origin]]
+
+
 @fieldwise_init
 struct LegacyDeviceGraphNode[arena_origin: ImmOrigin](
     TrivialRegisterPassable, Writable
@@ -234,6 +245,69 @@ struct LegacyDeviceGraphMemoryPool(Equatable, ImplicitlyCopyable, Writable):
         writer.write(
             "DeviceGraphCache(", self._handle, ", ", self._ctx.api(), ")"
         )
+
+
+struct LegacySMPartition(ImplicitlyCopyable):
+    """Owning handle to SMs that device graph nodes can be confined to.
+
+    One thread at a time may use it. Not re-exported from `max.gpu.host`, like
+    `LegacyDeviceGraphMemoryPool`.
+    """
+
+    var _handle: _SMPartitionPtr[mut=True]
+
+    @doc_hidden
+    def __init__(out self, *, owned_handle: _SMPartitionPtr[mut=True]):
+        self._handle = owned_handle
+
+    def __init__(out self, *, copy: Self):
+        """Copies the handle and retains the partition.
+
+        Args:
+            copy: The handle to copy.
+        """
+        # void AsyncRT_SMPartition_retain(SMPartition *partition)
+        external_call[
+            "AsyncRT_SMPartition_retain",
+            NoneType,
+            _SMPartitionPtr[mut=True],
+        ](copy._handle)
+        self._handle = copy._handle
+
+    def __deinit__(deinit self):
+        """Releases this reference to the partition."""
+        # void AsyncRT_SMPartition_release(SMPartition *partition)
+        external_call[
+            "AsyncRT_SMPartition_release",
+            NoneType,
+            _SMPartitionPtr[mut=True],
+        ](self._handle)
+
+    def sm_count(self) -> Int:
+        """Returns the partition's SM count, after the driver's rounding.
+
+        Returns:
+            The SM count.
+        """
+        # uint32_t AsyncRT_SMPartition_smCount(SMPartition *partition)
+        return Int(
+            external_call[
+                "AsyncRT_SMPartition_smCount",
+                UInt32,
+                _SMPartitionPtr[mut=True],
+            ](self._handle)
+        )
+
+
+@fieldwise_init
+struct LegacySMPartitionSplit(Copyable, Movable):
+    """The result of `DeviceGraphBuilder.split_sms()`."""
+
+    var partition: LegacySMPartition
+    """The requested SMs."""
+
+    var remainder: Optional[LegacySMPartition]
+    """The other SMs, if any. They have weaker co-scheduling guarantees."""
 
 
 @fieldwise_init
@@ -1376,6 +1450,85 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         )
         return DeviceContext[](
             _impl=rebind_var[DeviceContext[]._Impl](self._recording_ctx)
+        )
+
+    def supports_sm_partitions(self) -> Bool:
+        """Returns whether the backend and driver provide SM partitions.
+
+        Returns:
+            True when SM partitions are supported.
+        """
+        # bool AsyncRT_DeviceGraphBuilder_supportsSMPartitions(
+        #     DeviceGraphBuilder *builder)
+        return external_call[
+            "AsyncRT_DeviceGraphBuilder_supportsSMPartitions",
+            Bool,
+            _DeviceGraphBuilderPtr[mut=True],
+        ](self._handle)
+
+    def split_sms(self, sm_count: Int) raises -> LegacySMPartitionSplit:
+        """Splits off at least `sm_count` SMs from the device.
+
+        Each call creates new partitions, so split once and share them.
+
+        Args:
+            sm_count: The minimum number of SMs in the partition.
+
+        Returns:
+            The partition and the remainder.
+
+        Raises:
+            If the device has no SM partitions or fewer than `sm_count` SMs.
+        """
+        var partition: _SMPartitionPtr[mut=True] = {}
+        var remainder: _SMPartitionPtr[mut=True] = {}
+        # const char *AsyncRT_DeviceGraphBuilder_splitSMs(
+        #     SMPartition **partition, SMPartition **remainder,
+        #     DeviceGraphBuilder *builder, uint32_t smCount)
+        _checked(
+            external_call[
+                "AsyncRT_DeviceGraphBuilder_splitSMs",
+                _CString[],
+                Pointer[_SMPartitionPtr[mut=True], origin_of(partition)],
+                Pointer[_SMPartitionPtr[mut=True], origin_of(remainder)],
+                _DeviceGraphBuilderPtr[mut=True],
+                UInt32,
+            ](
+                Pointer(to=partition),
+                Pointer(to=remainder),
+                self._handle,
+                UInt32(sm_count),
+            )
+        )
+        var rest: Optional[LegacySMPartition] = None
+        if remainder:
+            rest = LegacySMPartition(owned_handle=remainder)
+        return LegacySMPartitionSplit(
+            partition=LegacySMPartition(owned_handle=partition), remainder=rest
+        )
+
+    def set_partition(self, partition: Optional[LegacySMPartition]) raises:
+        """Sets the partition for the nodes added after this call.
+
+        Args:
+            partition: The partition, or `None` for the whole device.
+
+        Raises:
+            If the partition belongs to another device, or the current
+            partition's recording stream holds work not yet added to the graph.
+        """
+        var handle: _SMPartitionPtr[mut=True] = None
+        if case .some(p) = partition:
+            handle = p._handle
+        # const char *AsyncRT_DeviceGraphBuilder_setPartition(
+        #     DeviceGraphBuilder *builder, SMPartition *partition)
+        _checked(
+            external_call[
+                "AsyncRT_DeviceGraphBuilder_setPartition",
+                _CString[],
+                _DeviceGraphBuilderPtr[mut=True],
+                _SMPartitionPtr[mut=True],
+            ](self._handle, handle)
         )
 
     @doc_hidden
