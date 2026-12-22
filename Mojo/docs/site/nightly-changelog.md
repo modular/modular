@@ -201,6 +201,13 @@ This version is still a work in progress.
   this type does, and a literal below `2**-127` rounds to `2**-127`, because
   the type has no zero.
 
+- [#8083](https://github.com/modular/modular/issues/8083) - `isfinite()` now
+  works on `Float8_e4m3fn`, `Float8_e4m3fnuz`, `Float8_e5m2`,
+  `Float8_e5m2fnuz` and `Float8_e8m0fnu` values. It used to fail to compile
+  for these types. Contributed by
+  [@haruno-haru](https://github.com/haruno-haru) in
+  [#8084](https://github.com/modular/modular/pull/8084).
+
 - A float literal too large for its type now gives an infinity, or the largest
   finite value in a type that has no infinity. Before, `Float32(5.1e38)` and
   `Float16(100000.0)` gave a NaN, and `Float8_e4m3fn(1000.0)` gave `256`
