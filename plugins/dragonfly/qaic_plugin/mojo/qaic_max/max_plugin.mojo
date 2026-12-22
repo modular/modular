@@ -25,7 +25,6 @@ from qaic_max.target import (
     npu_thread_idx,
     num_hvx_threads,
 )
-from std.builtin.device_passable import DevicePassable
 from std.collections.optional import OptionalReg
 from std.math import ceildiv
 from std.reflection import SourceLocation
@@ -33,7 +32,6 @@ from std.sys.info import CompilationTarget
 from std.utils.coord import Coord
 
 from max.gpu.host import (
-    ConstantMemoryMapping,
     DeviceContext,
     DeviceFunction,
     Dim,
@@ -242,29 +240,6 @@ struct QAICMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
         )
 
     comptime _handles_elementwise: Bool = True
-
-    @staticmethod
-    def enqueue_function_fn[
-        ctx_target: CompilationTarget,
-        //,
-        *Ts: DevicePassable,
-    ](
-        ctx: DeviceContext[ctx_target],
-        f: DeviceFunction[target=ctx_target, ...],
-        *args: *Ts,
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: Optional[Dim],
-        shared_mem_bytes: OptionalReg[Int],
-        var attributes: List[LaunchAttribute],
-        var constant_memory: List[ConstantMemoryMapping],
-        location: SourceLocation,
-    ) raises:
-        comptime assert (
-            False
-        ), "dragonfly function launches are not supported on the legacy backend"
-
-    comptime _handles_enqueue_function: Bool = True
 
     # NPU launches take arguments packed by `DragonflyArgPacker`, which needs a
     # `DeviceFunction`.
