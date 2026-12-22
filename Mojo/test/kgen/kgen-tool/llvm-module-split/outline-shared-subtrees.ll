@@ -2,16 +2,19 @@
 ; RUN: llvm-module-split -outline-shared-subtrees %s | FileCheck %s --check-prefix=OUTLINE
 
 ; Two anchors reach @shared_root, so by default its whole subtree is cloned
-; into both partitions and optimized in each.
+; into both partitions and optimized in each. The clones are linkonce_odr
+; with likely_module_local rather than internal, so LLVM does not infer
+; caller-derived attributes from one partition's callers onto a clone that
+; the link will expose to both partitions' callers.
 
 ; CLONE-LABEL: [LLVM Module Split: submodule 0]
-; CLONE-DAG: define internal void @shared_root
-; CLONE-DAG: define internal void @leaf1
-; CLONE-DAG: define internal void @leaf2
+; CLONE-DAG: define linkonce_odr dso_local void @shared_root
+; CLONE-DAG: define linkonce_odr dso_local void @leaf1
+; CLONE-DAG: define linkonce_odr dso_local void @leaf2
 ; CLONE-LABEL: [LLVM Module Split: submodule 1]
-; CLONE-DAG: define internal void @shared_root
-; CLONE-DAG: define internal void @leaf1
-; CLONE-DAG: define internal void @leaf2
+; CLONE-DAG: define linkonce_odr dso_local void @shared_root
+; CLONE-DAG: define linkonce_odr dso_local void @leaf1
+; CLONE-DAG: define linkonce_odr dso_local void @leaf2
 
 ; With outlining it is emitted once, promoted to weak ODR, and the partitions
 ; that referenced it are left with a declaration.
@@ -47,8 +50,8 @@ define internal void @shared_root() {
 ; a declaration would have an inline the AlwaysInliner cannot satisfy. It stays
 ; cloned under both prefixes.
 
-; CLONE-DAG: define internal void @always
-; OUTLINE-DAG: define internal void @always
+; CLONE-DAG: define linkonce_odr dso_local void @always
+; OUTLINE-DAG: define linkonce_odr dso_local void @always
 define internal void @always() alwaysinline {
   ret void
 }

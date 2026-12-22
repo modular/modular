@@ -402,6 +402,36 @@ void KGEN::splitPerExported(
     fn->setLinkage(llvm::GlobalValue::WeakODRLinkage);
   }
 
+  // A function that several slices hold is cloned into each of them, and the
+  // clone that is code-generated serves every slice's callers. Each clone is
+  // optimized with only its own slice's callers visible, but LLVM infers
+  // attributes from a function's callers, such as nofpclass from the floats
+  // they pass, only while the function's linkage promises that no caller can
+  // appear at link time. Cloning breaks that promise, so give the clones
+  // linkonce_odr: not internal, so no caller-derived inference, but the
+  // inliner still treats a clone with `likely_module_local` as local for its
+  // sole-call bonus, and `MCLinker` restores the recorded linkage in the
+  // definition it emits.
+  {
+    std::vector<unsigned> numSlicesHolding(graph.values.size(), 0);
+    for (const std::vector<unsigned> &slice : plan.slices)
+      for (unsigned member : slice)
+        ++numSlicesHolding[member];
+
+    for (unsigned idx = 0, e = graph.values.size(); idx != e; ++idx) {
+      if (!graph.symbols[idx].isFunction || graph.symbols[idx].isDeclaration ||
+          numSlicesHolding[idx] < 2)
+        continue;
+      auto *fn =
+          const_cast<llvm::Function *>(cast<llvm::Function>(graph.values[idx]));
+      if (!fn->hasLocalLinkage())
+        continue;
+      symbolLinkageTypes.insert({fn->getName().str(), fn->getLinkage()});
+      fn->setLinkage(llvm::GlobalValue::LinkOnceODRLinkage);
+      fn->addFnAttr(llvm::Attribute::LikelyModuleLocal);
+    }
+  }
+
   if (recordSharedFunctions) {
     // A function goes into `shared` once a second slice defines it.
     constexpr unsigned kNoSlice = ~0u;
@@ -545,6 +575,22 @@ void KGEN::splitPerFunction(
     if (!fn.isDeclaration() &&
         (fn.hasInternalLinkage() || fn.hasPrivateLinkage())) {
       symbolLinkageTypes.insert({fn.getName().str(), fn.getLinkage()});
+      fn.setLinkage(llvm::Function::LinkageTypes::WeakAnyLinkage);
+      continue;
+    }
+    // A function that several slices clone reaches per-slice optimization as
+    // linkonce_odr with likely_module_local (see the module splitters), so
+    // LLVM does not infer caller-derived attributes onto it from one slice's
+    // callers. The linker skips a linkonce definition that the destination
+    // does not already hold, so become weak like the internal functions
+    // above, which links and which `MCLinker` restores from the linkage the
+    // splitter recorded.
+    if (!fn.isDeclaration() && fn.hasLinkOnceODRLinkage() &&
+        fn.hasFnAttribute(llvm::Attribute::LikelyModuleLocal)) {
+      fn.removeFnAttr(llvm::Attribute::LikelyModuleLocal);
+      if (!symbolLinkageTypes.contains(fn.getName().str()))
+        symbolLinkageTypes.insert({fn.getName().str(),
+                                   llvm::GlobalValue::InternalLinkage});
       fn.setLinkage(llvm::Function::LinkageTypes::WeakAnyLinkage);
     }
   }
