@@ -1979,6 +1979,33 @@ def DebugTensorPrintOp : MGP_Op<"debug.tensor.print", [
 }
 
 //===----------------------------------------------------------------------===//
+// DeviceEnablePeerAccessOp
+//===----------------------------------------------------------------------===//
+
+def MGP_DeviceEnablePeerAccessOp : MGP_Op<"device.enable_peer_access", [
+  DeclareOpInterfaceMethods<EmitsMojoInterface>,
+]> {
+  let summary = "Enables peer-to-peer memory access between all GPU pairs";
+  let description = [{
+    Lets every GPU read and write every other GPU's memory directly, which the
+    collective kernels need to reach each other's signal buffers. It's
+    idempotent, so every graph with collectives can run it in `init`.
+
+    If peer access isn't available it logs a warning instead of failing: the
+    collective kernels check it at run time and fall back to slower paths.
+
+    Example:
+    ```mlir
+      %ch1 = mgp.device.enable_peer_access %ch0
+    ```
+  }];
+
+  let arguments = (ins ChainType:$inChain);
+  let results = (outs ChainType:$outChain);
+  let assemblyFormat = "$inChain attr-dict";
+}
+
+//===----------------------------------------------------------------------===//
 // SyncOp
 //===----------------------------------------------------------------------===//
 

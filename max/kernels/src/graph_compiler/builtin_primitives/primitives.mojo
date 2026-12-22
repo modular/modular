@@ -1223,6 +1223,23 @@ def mgp_tensor_spec_get_dim[
 # ===-----------------------------------------------------------------------===#
 
 
+@register_internal("mgp.device.enable_peer_access")
+@inline(.never)
+def mgp_device_enable_peer_access():
+    # A host without peer access still runs collectives: the kernels check
+    # it at run time and fall back to slower paths.
+    try:
+        DeviceContext.enable_all_peer_access()
+    except e:
+        logger.warning(
+            (
+                "Failed to enable peer-to-peer GPU access. Collective"
+                " operations will fall back to slower paths:"
+            ),
+            e,
+        )
+
+
 @register_internal("mgp.sync")
 @inline(.never)
 def mgp_sync(ctx: StateContext, dev_ctx: DeviceContext) raises:
