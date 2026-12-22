@@ -151,7 +151,7 @@ def test_perm() raises:
     assert_equal(perm(5, 1), 5)
     assert_equal(perm(5, 2), 20)
     assert_equal(perm(5, 5), 120)
-    # perm(n) with default k=-1 delegates to factorial(n)
+    assert_equal(perm(5, k=2), 20)
     assert_equal(perm(5), factorial(5))
     assert_equal(perm(0), 1)
     assert_equal(perm(10, 3), 720)

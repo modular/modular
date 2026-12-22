@@ -244,5 +244,11 @@ This version is still a work in progress.
   `size_of[SIMD[DType.bool, 8]]()` and its `align_of` are 1 byte rather than 8
   bytes. A scalar `Bool` still takes 1 byte.
 
+- [#7869](https://github.com/modular/modular/issues/7869) - `perm(n, -1)` now
+  aborts like any other negative `k`. It used to return `n!`, the result of
+  `perm(n)`. `perm` is now two overloads, `perm(n)` and `perm(n, k)`, so
+  `var f = perm` no longer compiles; wrap the overload you need in a function
+  instead. Calls such as `perm(n, k=2)` work as before.
+
 - `reduce_max` and `reduce_min` now correctly work for `SIMD[DType.bool, N]`
   vectors on non-x86 targets.
