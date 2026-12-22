@@ -113,8 +113,10 @@ struct M_driver_queue_execute_config_gpu[attr_origin: ImmOrigin](
         *,
         grid: Tuple[UInt32, UInt32, UInt32],
         block: Tuple[UInt32, UInt32, UInt32],
-        shared_mem_bytes: UInt32,
-        attributes: Optional[ImmSpan[LaunchAttribute, Self.attr_origin]],
+        shared_mem_bytes: UInt32 = 0,
+        attributes: Optional[
+            ImmSpan[LaunchAttribute, Self.attr_origin]
+        ] = Optional[ImmSpan[LaunchAttribute, ImmUnsafeUntrackedOrigin]](),
     ):
         """Creates a config from grid and block extents and a span of attributes.
 

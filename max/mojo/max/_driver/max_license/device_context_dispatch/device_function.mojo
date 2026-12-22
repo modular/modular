@@ -55,6 +55,9 @@ from max._driver.max_license.hal.execution_config.gpu_execution_config import (
     _to_gpu_execution_config,
 )
 from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
+from max._driver.max_license.hal.plugins import (
+    M_driver_queue_execute_config_gpu,
+)
 from max._driver.max_license.device_context_dispatch.device_context import (
     DeviceContext,
 )
@@ -931,23 +934,25 @@ struct DeviceExternalFunction[
         # dropping it faults the launch.
         stream.execute_raw_grid_block(
             self._impl._inner[]._func_handle,
-            grid=(
-                UInt32(grid_dim.x()),
-                UInt32(grid_dim.y()),
-                UInt32(grid_dim.z()),
-            ),
-            block=(
-                UInt32(block_dim.x()),
-                UInt32(block_dim.y()),
-                UInt32(block_dim.z()),
+            config=M_driver_queue_execute_config_gpu(
+                grid=(
+                    UInt32(grid_dim.x()),
+                    UInt32(grid_dim.y()),
+                    UInt32(grid_dim.z()),
+                ),
+                block=(
+                    UInt32(block_dim.x()),
+                    UInt32(block_dim.y()),
+                    UInt32(block_dim.z()),
+                ),
+                shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
+                attributes=Optional(Span(attributes).as_imm()),
             ),
             args=UntypedKernelArgsSpan(
                 dense_args.addrs.unsafe_ptr(),
                 dense_args.sizes.unsafe_ptr(),
                 UInt32(Ts.length),
             ),
-            shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
-            attributes=Optional(Span(attributes).as_imm()),
         )
 
     @inline(.always)
