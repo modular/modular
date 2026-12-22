@@ -27,7 +27,6 @@ from std.builtin.device_passable import DevicePassable
 from std.collections.optional import OptionalReg
 from std.compile.compile import CompiledFunctionInfo
 from std.memory import ArcPointer, Pointer
-from std.builtin.rebind import downcast
 from std.reflection import SourceLocation, reflect
 from std.sys import get_defined_bool, size_of
 from std.sys.info import CompilationTarget
@@ -576,75 +575,6 @@ struct DeviceFunction[
                             ),
                         )
                     return
-
-    @inline(.always)
-    def _call_closure_checked[
-        FuncType: ImplicitlyCopyable & RegisterPassable & def() -> None,
-    ](
-        self,
-        mut stream: Stream[Self.target],
-        closure: FuncType,
-        *,
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: Optional[Dim],
-        shared_mem_bytes: OptionalReg[Int],
-        var attributes: List[LaunchAttribute],
-        var constant_memory: List[ConstantMemoryMapping],
-        location: Optional[SourceLocation],
-    ) raises where not use_legacy_backend():
-        # Encoding makes a captured `DevicePointer` a device address.
-        comptime if conforms_to(FuncType, DevicePassable):
-            self._call_with_pack_checked_hal(
-                stream,
-                rebind[downcast[FuncType, DevicePassable]](closure),
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
-                constant_memory=constant_memory^,
-                location=location,
-            )
-        else:
-            self._call_with_pack_checked_hal(
-                stream,
-                host_args=(closure,),
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
-                constant_memory=constant_memory^,
-                location=location,
-            )
-
-    @inline(.always)
-    def _do_call_closure_checked[
-        ExecutionConfigType: ExecutionConfig,
-        FuncType: ImplicitlyCopyable & RegisterPassable & def() -> None,
-    ](
-        self,
-        mut stream: Stream[Self.target],
-        execution_config: ExecutionConfigType,
-        closure: FuncType,
-        location: Optional[SourceLocation],
-    ) raises where not use_legacy_backend():
-        # Encoding makes a captured `DevicePointer` a device address.
-        comptime if conforms_to(FuncType, DevicePassable):
-            self._do_call_with_pack_checked(
-                stream,
-                execution_config,
-                rebind[downcast[FuncType, DevicePassable]](closure),
-                location=location,
-            )
-        else:
-            self._do_call_with_pack_checked(
-                stream,
-                execution_config,
-                host_args=(closure,),
-                location=location,
-            )
 
     @inline(.always)
     def _do_call_with_pack_checked[

@@ -3412,17 +3412,31 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             self, func_attribute=func_attribute
         )
         gpu_kernel._dump()
-        gpu_kernel._call_closure_checked(
-            self._impl._stream[],
-            func,
-            grid_dim=grid_dim,
-            block_dim=block_dim,
-            cluster_dim=cluster_dim,
-            shared_mem_bytes=shared_mem_bytes,
-            attributes=attributes^,
-            constant_memory=constant_memory^,
-            location=location.or_else(call_location()),
-        )
+        # Encoding makes a captured `DevicePointer` a device address.
+        comptime if conforms_to(FuncType, DevicePassable):
+            gpu_kernel._call_with_pack_checked_hal(
+                self._impl._stream[],
+                rebind[downcast[FuncType, DevicePassable]](func),
+                grid_dim=grid_dim,
+                block_dim=block_dim,
+                cluster_dim=cluster_dim,
+                shared_mem_bytes=shared_mem_bytes,
+                attributes=attributes^,
+                constant_memory=constant_memory^,
+                location=location.or_else(call_location()),
+            )
+        else:
+            gpu_kernel._call_with_pack_checked_hal(
+                self._impl._stream[],
+                host_args=(func,),
+                grid_dim=grid_dim,
+                block_dim=block_dim,
+                cluster_dim=cluster_dim,
+                shared_mem_bytes=shared_mem_bytes,
+                attributes=attributes^,
+                constant_memory=constant_memory^,
+                location=location.or_else(call_location()),
+            )
 
     @inline(.always)
     def enqueue_closure[
@@ -3463,12 +3477,21 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         )
         gpu_kernel._dump()
 
-        gpu_kernel._do_call_closure_checked(
-            self._impl._stream[],
-            execution_config,
-            func,
-            location=location.or_else(call_location()),
-        )
+        # Encoding makes a captured `DevicePointer` a device address.
+        comptime if conforms_to(FuncType, DevicePassable):
+            gpu_kernel._do_call_with_pack_checked(
+                self._impl._stream[],
+                execution_config,
+                rebind[downcast[FuncType, DevicePassable]](func),
+                location=location.or_else(call_location()),
+            )
+        else:
+            gpu_kernel._do_call_with_pack_checked(
+                self._impl._stream[],
+                execution_config,
+                host_args=(func,),
+                location=location.or_else(call_location()),
+            )
 
     def execution_time[
         FuncType: def(Self) raises -> None,
