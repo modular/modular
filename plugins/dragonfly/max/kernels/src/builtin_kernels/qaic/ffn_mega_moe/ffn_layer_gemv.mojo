@@ -375,8 +375,8 @@ def _w_submit_window[
 
 
 comptime _SPAN_TILES: Int = 16
-"""Most down tiles in one expert span of `_layer_phase2_spans`; bounds a
-worker's span buffers."""
+"""Maximum down tiles in an ungrouped expert span. Grouped spans may be larger
+and are admitted only when the launch fits the VTCM budget."""
 
 
 @inline(.always)
@@ -432,16 +432,27 @@ def _phase2_vtcm_bytes(
 
 @inline(.always)
 def _span_geometry(
-    workers: Int, total_tokens: Int, row_tiles: Int
-) -> Tuple[Int, Int]:
-    """`(n_spans, span_len)`: each routed slot's down tiles in `n_spans`
-    contiguous runs of at most `span_len`, enough runs to give every worker
-    one and none longer than `_SPAN_TILES`."""
+    workers: Int,
+    total_tokens: Int,
+    row_tiles: Int,
+    group_experts: Bool = False,
+) -> Tuple[Int, Int, Bool]:
+    """Returns `(n_spans, span_len, grouped)` for routed down tiles.
+
+    `grouped` aligns complete routed slots to NSPs when the core and slot
+    counts divide evenly. The launch budget checks the resulting span buffers.
+    """
+    var num_cores = workers // _NUM_COMPUTE_THREADS
+    if group_experts and num_cores > 0 and total_tokens > 0:
+        var nsp_per_expert = max(num_cores // total_tokens, 1)
+        var grouped_spans = _NUM_COMPUTE_THREADS * nsp_per_expert
+        if num_cores % total_tokens == 0 or total_tokens % num_cores == 0:
+            return (grouped_spans, ceildiv(row_tiles, grouped_spans), True)
     var n_spans = max(
         max(1, workers // max(total_tokens, 1)),
         ceildiv(row_tiles, _SPAN_TILES),
     )
-    return (n_spans, ceildiv(row_tiles, n_spans))
+    return (n_spans, ceildiv(row_tiles, n_spans), False)
 
 
 @fieldwise_init
@@ -454,6 +465,7 @@ struct _P2Plan(TrivialRegisterPassable):
     var e_tile_bytes: Int
     var n_spans: Int
     var span_len: Int
+    var grouped: Bool
     var sh_per: Int
     var sh_first: Int
     var sh_count: Int
@@ -467,9 +479,12 @@ def _p2_plan(
     hidden: Int,
     inter: Int,
     moe_dim: Int,
+    group_experts: Bool = False,
 ) -> _P2Plan:
     var row_tiles = ceildiv(hidden, _TILE_ROWS)
-    var geometry = _span_geometry(workers, total_tokens, row_tiles)
+    var geometry = _span_geometry(
+        workers, total_tokens, row_tiles, group_experts
+    )
     var sh_per = ceildiv(row_tiles, workers)
     var sh_first = min(worker * sh_per, row_tiles)
     return _P2Plan(
@@ -478,10 +493,38 @@ def _p2_plan(
         ceildiv(moe_dim, _CHUNK_K) * _CHUNK_BYTES,
         geometry[0],
         geometry[1],
+        geometry[2],
         sh_per,
         sh_first,
         min(sh_per, row_tiles - sh_first),
     )
+
+
+@always_inline
+def _p2_group_experts(num_tokens: Int) -> Bool:
+    """Returns whether a launch of `num_tokens` rows groups its routed slots
+    onto NSPs. `_phase2_issue_early`, `_layer_phase2_spans` and
+    `ffn_layer_spans_applies` must all plan with it, or the early transfers
+    and phase 2 disagree on which span a worker owns."""
+    return num_tokens == 1
+
+
+@inline(.always)
+def _p2_expert_worker(
+    nsp_id: Int,
+    thread_id: Int,
+    num_cores: Int,
+    grouped: Bool,
+) -> Int:
+    """Returns the worker index for routed spans.
+
+    Core-major numbering keeps every thread of an NSP on the same routed slot
+    when the plan groups experts; the ordinary worker order preserves the
+    fallback span distribution.
+    """
+    if grouped:
+        return nsp_id * _NUM_COMPUTE_THREADS + thread_id
+    return nsp_id + num_cores * thread_id
 
 
 @always_inline
@@ -517,21 +560,34 @@ def _phase2_issue_early[
     hidden: Int,
     inter: Int,
     moe_dim: Int,
+    num_tokens: Int,
     total_tokens: Int,
 ) -> Tuple[UInt32, UInt32]:
     """Issues this worker's phase 2 transfers into its `_p2_early_region`
     ahead of phase 2: its run of shared down tiles and its first span,
-    whose slot's expert `slot_experts` (the router indices) already
-    fixes. Returns their handles, `INVALID_UDMA_HANDLE` for one the worker
-    does not have, for `_layer_phase2_spans` with `early`. A core that
+    whose slot follows the same `plan.grouped` worker mapping as phase 2,
+    which `num_tokens` decides through `_p2_group_experts`.
+    Returns their handles, `INVALID_UDMA_HANDLE` for one the worker does not
+    have, for `_layer_phase2_spans` with `early`. A core that
     finishes phase 1 ahead of the others then streams phase 2's weights
     instead of idling at the barrier. HVX threads only."""
     var thread_id = Int(npu_thread_idx())
     var nsp_id = Int(npu_core_idx())
     var effective_num_cores = min(Int(num_cores), Int(npu_num_cores()))
     var workers = effective_num_cores * _NUM_COMPUTE_THREADS
-    var worker = nsp_id + effective_num_cores * thread_id
-    var plan = _p2_plan(workers, worker, total_tokens, hidden, inter, moe_dim)
+    var shared_worker = nsp_id + effective_num_cores * thread_id
+    var plan = _p2_plan(
+        workers,
+        shared_worker,
+        total_tokens,
+        hidden,
+        inter,
+        moe_dim,
+        group_experts=_p2_group_experts(num_tokens),
+    )
+    var expert_worker = _p2_expert_worker(
+        nsp_id, thread_id, effective_num_cores, plan.grouped
+    )
     var region = _p2_early_region(thread_id, plan)
     var h_sh = INVALID_UDMA_HANDLE
     if plan.sh_count > 0:
@@ -543,10 +599,10 @@ def _phase2_issue_early[
             0,
         )
     var h_span = INVALID_UDMA_HANDLE
-    var t0 = (worker % plan.n_spans) * plan.span_len
+    var t0 = (expert_worker % plan.n_spans) * plan.span_len
     var count = min(plan.span_len, plan.row_tiles - t0)
-    if worker < total_tokens * plan.n_spans and count > 0:
-        var expert = Int(slot_experts[worker // plan.n_spans])
+    if expert_worker < total_tokens * plan.n_spans and count > 0:
+        var expert = Int(slot_experts[expert_worker // plan.n_spans])
         var wid = max(Int(eid_vtcm[expert]), 0)
         h_span = DMAOps.submit_linear_copy(
             UInt32(thread_id),
@@ -678,6 +734,7 @@ def ffn_layer_spans_applies(
         hidden,
         inter,
         moe_dim,
+        group_experts=_p2_group_experts(num_tokens),
     )
     var floor = DRAGONFLY_VTCM_BYTES - _NUM_COMPUTE_THREADS * (
         _WIN_BYTES + _p2_early_thread_bytes(plan)
@@ -817,9 +874,8 @@ def _phase1_tiles[
     `_p1_early_slot` with `first_in_slot`. A positive `num_active` says
     every active expert holds one routed row and `active_wid` lists their
     weight indices in expert order, so units resolve without scanning the
-    routing in `esi_vtcm`. With `one_routed_row` every
-    routed slot is the same row, staged once after the token rows, and
-    expert units read that one row.
+    routing in `esi_vtcm`. With `one_routed_row` every routed slot is the same
+    row, staged once after the token rows, and expert units read that one row.
 
     Units go to workers cores-first, a round of one unit per worker at a
     time. With `core0_skips_first_round` the first round goes to cores 1 and
@@ -1515,11 +1571,12 @@ def _layer_phase1_routed[
     phase behind a barrier, mostly on one thread, and phase 1 then reloads
     their tables. With one row every core instead routes the row itself
     from the router scores, with the same arithmetic, while its other
-    threads stage the token row and `expert_x`, the row every routed slot
-    reads, once; core 0 also writes the routing outputs and, with
-    `write_expert_in`, the routed rows as `expert_in`. With `early` the
-    units are dealt as `phase1_issue_first` assumed, and a valid
-    `early_first` is this worker's first window, already issued by it.
+    threads stage the complete token row and `expert_x`, the complete row
+    every routed slot reads, once per NSP; neither input is tiled. Core 0
+    also writes the routing outputs and, with `write_expert_in`, the routed
+    rows as `expert_in`. With `early` the units are dealt as
+    `phase1_issue_first` assumed, and a valid `early_first` is this worker's
+    first window, already issued by it.
     With `early_p2` each worker issues its phase 2 transfers once its tiles
     are done (`_phase2_issue_early`) and returns their handles; otherwise
     both are `INVALID_UDMA_HANDLE`. HVX threads only.
@@ -1686,6 +1743,7 @@ def _layer_phase1_routed[
             hidden,
             inter,
             moe_dim,
+            1,
             TOP_K,
         )
     return (INVALID_UDMA_HANDLE, INVALID_UDMA_HANDLE)
@@ -2059,12 +2117,13 @@ def _layer_phase2_spans[
     `_layer_phase2` reads each (token, tile) unit's `TOP_K` expert tiles
     one transfer at a time, and a transfer costs about as much to submit and
     wait for as a small tile takes to arrive. Here a worker instead streams
-    one contiguous run of one routed slot's down tiles and writes that
-    slot's unweighted fp16 rows to `P` (`[total_tokens, hidden]`), so it
-    moves a few large transfers. The shared down tiles still go straight to
-    `C`'s first half, a contiguous run per worker. With `early` the shared
-    run and the first span are already on their way into the worker's
-    `_p2_early_region`, `early_sh`/`early_span` their handles from
+    one contiguous run of one routed slot's down-projection weight/output-row
+    tiles and writes that slot's unweighted fp16 rows to `P`
+    (`[total_tokens, hidden]`), so it moves a few large transfers. A span
+    never partitions an input activation. The shared down tiles still go
+    straight to `C`'s first half, a contiguous run per worker. With `early`
+    the shared run and the first span are already on their way into the
+    worker's `_p2_early_region`, `early_sh`/`early_span` their handles from
     `_phase2_issue_early`. HVX threads only.
     """
     comptime assert (
@@ -2076,15 +2135,22 @@ def _layer_phase2_spans[
     var nsp_id = Int(npu_core_idx())
     var effective_num_cores = min(Int(num_cores), Int(npu_num_cores()))
     var workers = effective_num_cores * _NUM_COMPUTE_THREADS
-    var worker = nsp_id + effective_num_cores * thread_id
-
+    var shared_worker = nsp_id + effective_num_cores * thread_id
     var leg_s = _round_up(inter, _TILE_ROWS)
     var leg_e = _round_up(moe_dim, _TILE_ROWS)
     var s_chunks = ceildiv(inter, _CHUNK_K)
     var e_chunks = ceildiv(moe_dim, _CHUNK_K)
     var s_k_padded = s_chunks * _CHUNK_K
     var e_k_padded = e_chunks * _CHUNK_K
-    var plan = _p2_plan(workers, worker, total_tokens, hidden, inter, moe_dim)
+    var plan = _p2_plan(
+        workers,
+        shared_worker,
+        total_tokens,
+        hidden,
+        inter,
+        moe_dim,
+        group_experts=_p2_group_experts(num_tokens),
+    )
     var s_tile_bytes = plan.s_tile_bytes
     var e_tile_bytes = plan.e_tile_bytes
     var row_tiles = plan.row_tiles
@@ -2096,6 +2162,18 @@ def _layer_phase2_spans[
     var sh_per = plan.sh_per
     var sh_first = plan.sh_first
     var sh_count = plan.sh_count
+    var expert_worker = _p2_expert_worker(
+        nsp_id, thread_id, effective_num_cores, plan.grouped
+    )
+    var expert_rounds = total_tokens * n_spans // workers if plan.grouped else 0
+
+    @always_inline
+    def local_slot(
+        expert_round: Int,
+    ) {imm nsp_id, imm workers, imm n_spans} -> Int:
+        return (
+            nsp_id * _NUM_COMPUTE_THREADS + expert_round * workers
+        ) // n_spans
 
     var vtcm = VTCMAllocator()
     var sh_buf = vtcm.alloc(_NUM_COMPUTE_THREADS * sh_per * s_tile_bytes)
@@ -2176,7 +2254,7 @@ def _layer_phase2_spans[
                 gu_s.unsafe_offset(m * 2 * leg_s),
                 2 * leg_s,
             )
-    else:
+    elif not plan.grouped:
         for r in range(thread_id - 2, total_tokens, _NUM_COMPUTE_THREADS - 2):
             _copy_vtcm_row(
                 ge_f16.unsafe_offset(r * (gu_e_row // 2)),
@@ -2185,10 +2263,17 @@ def _layer_phase2_spans[
             )
     sync_hvx_threads(UInt32(thread_id))
     if thread_id == 0:
-        for slot in range(total_tokens):
-            slot_wid[slot] = Int32(
-                max(Int(eid_vtcm[Int(slot_expert[slot])]), 0)
-            )
+        if plan.grouped:
+            for expert_round in range(expert_rounds):
+                var slot = local_slot(expert_round)
+                slot_wid[slot] = Int32(
+                    max(Int(eid_vtcm[Int(slot_expert[slot])]), 0)
+                )
+        else:
+            for slot in range(total_tokens):
+                slot_wid[slot] = Int32(
+                    max(Int(eid_vtcm[Int(slot_expert[slot])]), 0)
+                )
     elif thread_id == 1:
         for m in range(num_tokens):
             _gemv_arm_act_row[gelu_scale_s, act_s](
@@ -2197,6 +2282,24 @@ def _layer_phase2_spans[
                 inter,
                 leg_s,
                 s_k_padded,
+            )
+    elif plan.grouped:
+        for expert_round in range(
+            thread_id - 2, expert_rounds, _NUM_COMPUTE_THREADS - 2
+        ):
+            var slot = local_slot(expert_round)
+            var r = Int(restore_vtcm[slot])
+            _copy_vtcm_row(
+                ge_f16.unsafe_offset(r * (gu_e_row // 2)),
+                gu_e.unsafe_offset(r * 2 * leg_e),
+                2 * leg_e,
+            )
+            _gemv_arm_act_row[gelu_scale_e, act_e](
+                ae_f16.unsafe_offset(r * (act_e_row // 2)),
+                ge_f16.unsafe_offset(r * (gu_e_row // 2)),
+                moe_dim,
+                leg_e,
+                e_k_padded,
             )
     else:
         for r in range(thread_id - 2, total_tokens, _NUM_COMPUTE_THREADS - 2):
@@ -2215,19 +2318,22 @@ def _layer_phase2_spans[
 
     # Expert units: unit `u` is span `u % n_spans` of slot `u // n_spans`.
     var n_units = total_tokens * n_spans
-    var my_units = ceildiv(n_units - worker, workers) if worker < n_units else 0
+    var my_units = (
+        ceildiv(n_units - expert_worker, workers) if expert_worker
+        < n_units else 0
+    )
 
     def span_of(
         i: Int,
     ) {
-        imm worker,
+        imm expert_worker,
         imm workers,
         imm n_spans,
         imm span_len,
         imm row_tiles,
     } -> Tuple[Int, Int, Int]:
         """`(slot, first tile, tile count)` of this worker's `i`th unit."""
-        var u = worker + i * workers
+        var u = expert_worker + i * workers
         var t0 = (u % n_spans) * span_len
         return (u // n_spans, t0, max(min(span_len, row_tiles - t0), 0))
 
@@ -2340,11 +2446,11 @@ def _combine_expert_partials[
 ):
     """`C[t, hidden:] = sum_k w[t, k] * P[t * TOP_K + k]` for
     `_layer_phase2_spans`'s partial rows. Every core's HVX threads take a
-    share of the 32-column groups and read their slots' partials straight
-    from DDR: a few loads per thread cost less than staging all the rows on
-    one core. The caller orders the stores with a barrier. The sum runs in
-    slot order in fp32 over the fp16-rounded partials, the arithmetic
-    `_layer_phase2` folds into its step loop, so `C` matches it to the bit.
+    contiguous share of the output groups and read their slots' partials
+    straight from DDR. Adjacent full groups use one HVX load and store. The
+    caller orders the stores with a barrier. The sum runs in slot order in
+    fp32 over the fp16-rounded partials, the arithmetic `_layer_phase2` folds
+    into its step loop, so `C` matches it to the bit.
     """
     var thread_id = Int(npu_thread_idx())
     if thread_id >= _NUM_COMPUTE_THREADS:
@@ -2353,32 +2459,99 @@ def _combine_expert_partials[
     var workers = effective_num_cores * _NUM_COMPUTE_THREADS
     var worker = Int(npu_core_idx()) + effective_num_cores * thread_id
     var groups = ceildiv(hidden, _HALF_LANES)
-    for tok in range(num_tokens):
-        for g in range(worker, groups, workers):
-            var col0 = g * _HALF_LANES
-            var n = min(_HALF_LANES, hidden - col0)
-            var out_acc = SIMD[.float32, _HALF_LANES](0)
-            for k in range(TOP_K):
-                var slot = tok * TOP_K + k
-                var p_row = P.unsafe_offset(slot * hidden + col0)
-                var partial = SIMD[.float32, _HALF_LANES](0)
-                if n == _HALF_LANES:
-                    partial = p_row.unsafe_load[width=_HALF_LANES](0).cast[
-                        .float32
-                    ]()
-                else:
-                    for r in range(n):
-                        partial[r] = p_row[r].cast[.float32]()
-                var w = Float32(router_weight[slot])
-                out_acc = out_acc + SIMD[.float32, _HALF_LANES](w) * partial
-            var c_row = C.unsafe_offset(tok * 2 * hidden + hidden + col0)
+    var groups_per_worker = groups // workers
+    var extra = groups % workers
+    var first_group = worker * groups_per_worker + min(worker, extra)
+    var my_groups = groups_per_worker + (1 if worker < extra else 0)
+
+    @always_inline
+    def combine_one(
+        C: Pointer[Float16, MutUnsafeAnyOrigin],
+        P: Pointer[Float16, MutUnsafeAnyOrigin],
+        router_weight: Pointer[Float16, MutUnsafeAnyOrigin],
+        hidden: Int,
+        tok: Int,
+        g: Int,
+    ):
+        var col0 = g * _HALF_LANES
+        var n = min(_HALF_LANES, hidden - col0)
+        var out_acc = SIMD[.float32, _HALF_LANES](0)
+        for k in range(TOP_K):
+            var slot = tok * TOP_K + k
+            var p_row = P.unsafe_offset(slot * hidden + col0)
+            var partial = SIMD[.float32, _HALF_LANES](0)
             if n == _HALF_LANES:
-                c_row.unsafe_store[width=_HALF_LANES](
-                    0, out_acc.cast[.float16]()
-                )
+                partial = p_row.unsafe_load[width=_HALF_LANES](0).cast[
+                    .float32
+                ]()
             else:
                 for r in range(n):
-                    c_row[r] = out_acc[r].cast[.float16]()
+                    partial[r] = p_row[r].cast[.float32]()
+            var w = Float32(router_weight[slot])
+            out_acc = out_acc + SIMD[.float32, _HALF_LANES](w) * partial
+        var c_row = C.unsafe_offset(tok * 2 * hidden + hidden + col0)
+        if n == _HALF_LANES:
+            c_row.unsafe_store[width=_HALF_LANES](0, out_acc.cast[.float16]())
+        else:
+            for r in range(n):
+                c_row[r] = out_acc[r].cast[.float16]()
+
+    @always_inline
+    def combine_pair(
+        C: Pointer[Float16, MutUnsafeAnyOrigin],
+        P: Pointer[Float16, MutUnsafeAnyOrigin],
+        router_weight: Pointer[Float16, MutUnsafeAnyOrigin],
+        hidden: Int,
+        tok: Int,
+        g: Int,
+    ):
+        var col0 = g * _HALF_LANES
+        var out_lo = SIMD[.float32, _HALF_LANES](0)
+        var out_hi = SIMD[.float32, _HALF_LANES](0)
+        for k in range(TOP_K):
+            var slot = tok * TOP_K + k
+            # SAFETY: the caller takes this path only with HVX-aligned `C` and
+            # `P` bases (QAICDeviceContext's DDR buffers are 128-byte aligned,
+            # and LoweringState requests QAIC's 256-byte preferred alignment
+            # for graph outputs). Paired groups start on an even group, and
+            # the guarded hidden stride keeps every row and pair offset
+            # HVX-aligned.
+            var partial = P.unsafe_offset(slot * hidden + col0).unsafe_load[
+                width=_LANES, alignment=HVX_VECTOR_SIZE
+            ](0)
+            var halves = partial.split()
+            var w = SIMD[.float32, _HALF_LANES](Float32(router_weight[slot]))
+            out_lo = out_lo + w * halves[0].cast[.float32]()
+            out_hi = out_hi + w * halves[1].cast[.float32]()
+        C.unsafe_offset(tok * 2 * hidden + hidden + col0).unsafe_store[
+            width=_LANES, alignment=HVX_VECTOR_SIZE
+        ](0, out_lo.cast[.float16]().join(out_hi.cast[.float16]()))
+
+    # `combine_pair`'s aligned HVX access needs 128-byte aligned bases; an
+    # unaligned `vmem` does not fault, it reads the wrong data. Every caller
+    # passes whole buffers, so the assert holds; a misaligned base still
+    # takes `combine_one` in builds without asserts.
+    var bases_aligned = (
+        Int(C) % HVX_VECTOR_SIZE == 0 and Int(P) % HVX_VECTOR_SIZE == 0
+    )
+    debug_assert(
+        bases_aligned,
+        "_combine_expert_partials: C and P must be HVX_VECTOR_SIZE-aligned",
+    )
+    var pairs = hidden % _LANES == 0 and bases_aligned
+    for tok in range(num_tokens):
+        var g = first_group
+        var end_group = first_group + my_groups
+        if pairs and g % 2 != 0 and g < end_group:
+            combine_one(C, P, router_weight, hidden, tok, g)
+            g += 1
+        if pairs:
+            while g + 1 < end_group:
+                combine_pair(C, P, router_weight, hidden, tok, g)
+                g += 2
+        while g < end_group:
+            combine_one(C, P, router_weight, hidden, tok, g)
+            g += 1
 
 
 @always_inline
