@@ -1006,6 +1006,9 @@ def test_gcd() raises:
     assert_equal(gcd(0, 9), 9)
     assert_equal(gcd(4, 4), 4)
     assert_equal(gcd(8), 8)
+    assert_equal(gcd(-8), 8)
+    var negative_single = [-8]
+    assert_equal(gcd(Span(negative_single)), 8)
     assert_equal(gcd(), 0)
     assert_equal(gcd(List[Int]()), 0)
     # `Int.min` has no positive `Int` representation, so the magnitudes must
