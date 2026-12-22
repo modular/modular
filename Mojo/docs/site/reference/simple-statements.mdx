@@ -8,7 +8,10 @@ description: >
 ---
 
 {/* Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3)
-     Last updated: 2026-12-15 (DOCS-3193: 1.3 accuracy pass)
+     Last updated: 2026-12-22 (DOCS-3218: add the assert statement section,
+     verified on Mojo 1.4.0.dev2026122109 (a3f19d97) against
+     Mojo/lib/MojoParser/ParserStmts.cpp parseAssertStmt and
+     Mojo/stdlib/std/builtin/debug_assert.mojo _assert_enabled)
      VERIFIED: Mojo/lib/MojoParser/ParserStmts.cpp (statement parsing,
      import placement), Mojo/lib/MojoParser/ExprNodes.cpp (in-place
      operators), and compiler probes of each claim;
@@ -333,6 +336,36 @@ raise Error("oops")   # Error: cannot raise error in this context
 
 raise                 # Error: no contextual error to reraise
                       # (bare raise requires an active except block)
+```
+
+## The assert statement
+
+`assert` checks a condition at runtime. An optional message follows a comma:
+
+```mojo
+def read_header(packet: List[UInt8]) -> UInt8:
+    assert len(packet) >= 4
+    assert packet[0] == 0x7E, t"bad frame marker: {packet[0]}"
+    return packet[1]
+```
+
+The condition must be a `Bool`. The message can be any `Writable` value,
+including a t-string. `assert` is shorthand for a
+[`debug_assert()`](/docs/std/builtin/debug_assert/debug_assert/) call with no
+`assert_mode`, so the `-D ASSERT` level decides whether it runs.
+
+A failed `assert` aborts at `-D ASSERT=all`, and prints a message and
+continues at `-D ASSERT=warn`. At the default level, `safe`, it aborts in
+debug builds (`-D DEBUG` or `-D BUILD_TYPE=debug`) and doesn't run in other
+builds. At `-D ASSERT=none`, it doesn't run.
+
+Mojo evaluates the condition at every level, even when the `assert` doesn't
+run. Keep side effects out of the condition.
+
+`assert` is only valid inside a function:
+
+```mojo
+assert True   # Error: assert must be inside a function body
 ```
 
 ## Control flow with break and continue statements
