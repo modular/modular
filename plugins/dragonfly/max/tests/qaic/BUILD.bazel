@@ -500,6 +500,25 @@ dragonfly_py_test(
     ],
 )
 
+# Indexing ops use shared reshape lowering; check both that path and the
+# interpreter.
+dragonfly_py_test(
+    name = "test_indexing_ops",
+    srcs = ["test_indexing_ops.py"],
+    env = {"QAIC_DEVICE_COUNT": "1"},
+    precompile_mefs = True,
+    tags = [
+        "no-mypy",  # FIXME (SDLC-4326)
+    ],
+    deps = [
+        ":_module_test_utils",
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/nn",
+        requirement("numpy"),
+    ],
+)
+
 # Two allreduce groups of one size in one graph, as pipeline stages of TP
 # groups run. Needs 16 devices.
 dragonfly_py_test(
