@@ -38,7 +38,7 @@ from layout.tma_async import SharedMemBarrier
 from layout.tmem_engine import TMEM_NUM_LANES, TMemEngine, TMemStorage
 
 from max.gpu import thread_idx
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import B200
 from max.gpu.host.compile import _compile_code
 
 comptime AccumLayout = TileLayout(
@@ -294,26 +294,20 @@ def cp_async_bulk_waited_kernel(
 
 
 def test_pointer_tileops_are_sync_free() raises:
-    var asm = _compile_code[
-        pointer_tileops_kernel, target=get_gpu_target["sm_100a"]()
-    ]().asm
+    var asm = _compile_code[pointer_tileops_kernel, target=B200]().asm
     assert_true("ld.global.v" in asm)
     assert_true("st.global.v" in asm)
     _assert_sync_free(asm, "tiled_load and tiled_store over pointer atoms")
 
 
 def test_cp_async_atom_is_sync_free() raises:
-    var asm = _compile_code[
-        cp_async_atom_kernel, target=get_gpu_target["sm_100a"]()
-    ]().asm
+    var asm = _compile_code[cp_async_atom_kernel, target=B200]().asm
     assert_true("cp.async.cg.shared.global" in asm)
     _assert_sync_free(asm, "CpAsync")
 
 
 def test_cp_async_bulk_atom_is_sync_free() raises:
-    var asm = _compile_code[
-        cp_async_bulk_atom_kernel, target=get_gpu_target["sm_100a"]()
-    ]().asm
+    var asm = _compile_code[cp_async_bulk_atom_kernel, target=B200]().asm
     # The copy signals its barrier as part of its one instruction; arming
     # and waiting on the barrier are the building block's.
     assert_true(
@@ -323,9 +317,7 @@ def test_cp_async_bulk_atom_is_sync_free() raises:
 
 
 def test_tmem_tileops_are_sync_free() raises:
-    var asm = _compile_code[
-        tmem_tileops_kernel, target=get_gpu_target["sm_100a"]()
-    ]().asm
+    var asm = _compile_code[tmem_tileops_kernel, target=B200]().asm
     assert_true("tcgen05.ld.sync.aligned.32x32b.x16.b32" in asm)
     assert_true("tcgen05.st.sync.aligned.32x32b.x16.b32" in asm)
     _assert_sync_free(asm, "tiled_load and tiled_store over TMEM atoms")
@@ -334,9 +326,7 @@ def test_tmem_tileops_are_sync_free() raises:
 def _assert_caught[
     kernel: def(UInt32) thin -> None
 ](expected: SyncInstruction) raises:
-    var found = _sync_issued(
-        _compile_code[kernel, target=get_gpu_target["sm_100a"]()]().asm
-    )
+    var found = _sync_issued(_compile_code[kernel, target=B200]().asm)
     assert_equal(len(found), 1)
     assert_equal(found[0], expected)
 
@@ -346,9 +336,7 @@ def _assert_caught_copy[
         Pointer[Float32, ImmUnsafeUntrackedOrigin, address_space=.global]
     ) thin -> None
 ](expected: SyncInstruction) raises:
-    var found = _sync_issued(
-        _compile_code[kernel, target=get_gpu_target["sm_100a"]()]().asm
-    )
+    var found = _sync_issued(_compile_code[kernel, target=B200]().asm)
     assert_equal(len(found), 1)
     assert_equal(found[0], expected)
 

@@ -118,6 +118,7 @@ from ..interfaces import (
     PipelineModel,
     PipelineModelWithKVCache,
 )
+from ..log_probabilities import LogProbabilitiesMixin
 from ..memory_plan import MemoryPlan
 from ..utils import CompilationTimer
 from ..vision_encoder_cache import VideoEncoderMetrics, VisionEncoderMetrics
@@ -131,6 +132,7 @@ def load_sampler_graphs(
     pipeline_config: PipelineConfig,
     device: DeviceRef,
     vocab_size: int | None,
+    logits_dtype: DType,
     custom_extensions: Sequence[Path] = (),
 ) -> dict[str, CompiledCallable[..., Any]]:
     """Compiles the sampler, and the bitmask sampler if constraints may fire.
@@ -149,6 +151,8 @@ def load_sampler_graphs(
         device: The device the samplers run on.
         vocab_size: The tokenizer's token count, which bounds the ids the
             samplers produce, or ``None`` for no bound.
+        logits_dtype: The dtype of the logits the decoder returns, which
+            the samplers read (:attr:`PipelineModel.logits_dtype`).
         custom_extensions: Paths to custom kernel libraries the samplers use.
 
     Returns:
@@ -162,7 +166,7 @@ def load_sampler_graphs(
         return {}
     with CompilationTimer("sampler") as sampler_timer:
         specs = sampler_specs(
-            pipeline_config, device, vocab_size, custom_extensions
+            pipeline_config, device, vocab_size, logits_dtype, custom_extensions
         )
         sampler_timer.mark_build_complete()
         return compile_and_init_graphs(session, specs)
@@ -214,6 +218,7 @@ def sampler_specs(
     pipeline_config: PipelineConfig,
     device: DeviceRef,
     vocab_size: int | None,
+    logits_dtype: DType,
     custom_extensions: Sequence[Path] = (),
 ) -> dict[str, GraphSpec]:
     """Builds the sampler specs, grouped when nothing would be reused.
@@ -227,6 +232,7 @@ def sampler_specs(
         device: The device the samplers run on.
         vocab_size: The tokenizer's token count, which bounds the ids the
             samplers produce, or ``None`` for no bound.
+        logits_dtype: The dtype of the logits the samplers read.
         custom_extensions: Paths to custom kernel libraries the samplers use.
 
     Returns:
@@ -244,9 +250,7 @@ def sampler_specs(
             raise ValueError(
                 "a label-scoring sampler needs the tokenizer's token count"
             )
-        scorer = LabelScoringGraph(
-            device, pipeline_config.sampling.in_dtype, vocab_size
-        )
+        scorer = LabelScoringGraph(device, logits_dtype, vocab_size)
         return {
             GraphRole.SAMPLER: GraphSpec(
                 scorer,
@@ -275,6 +279,7 @@ def sampler_specs(
         sampler = TopKSampler(
             pipeline_config.sampling,
             device=device,
+            logits_dtype=logits_dtype,
             needs_bitmask_input=needs_bitmask,
             unpadded_vocab_size=vocab_size,
             deterministic=pipeline_config.model.deterministic,
@@ -433,10 +438,7 @@ class TextGenerationPipeline(
         )
         self.session = session
         self._label_scorer = BatchLabelScorer(
-            session,
-            self._devices[0],
-            pipeline_config.sampling.in_dtype,
-            self.vocab_size,
+            session, self._devices[0], self.vocab_size
         )
 
         # Configure session with pipeline settings.
@@ -545,6 +547,7 @@ class TextGenerationPipeline(
             pipeline_config,
             sampler_device_ref,
             self.vocab_size,
+            self._pipeline_model.logits_dtype,
             custom_extensions=sampler_extensions,
         )
         bitmask_sampler = samplers.get(GraphRole.SAMPLER_BITMASK)
@@ -555,6 +558,9 @@ class TextGenerationPipeline(
         self._sampler_without_bitmask: Model | None = (
             sampler.engine_model if sampler else None
         )
+        # Log probabilities read the logits the samplers read.
+        if samplers and isinstance(self._pipeline_model, LogProbabilitiesMixin):
+            self._pipeline_model.load_log_probabilities(session)
         self.compiled_modules = {
             **self._pipeline_model.compiled_graphs,
             **samplers,

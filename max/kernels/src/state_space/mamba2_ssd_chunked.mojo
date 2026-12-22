@@ -1385,6 +1385,7 @@ def mamba2_ssd_chunked_fwd_inplace_gpu[
             and (
                 ctx.target.is_nvidia_gpu["sm_100"]()
                 or ctx.target.is_nvidia_gpu["sm_100a"]()
+                or ctx.target.is_nvidia_gpu["sm_107a"]()
             )
         ):
             uses_entry = _use_sm100(
@@ -1611,6 +1612,7 @@ def mamba2_ssd_chunked_fwd_inplace_gpu[
             and (
                 ctx.target.is_nvidia_gpu["sm_100"]()
                 or ctx.target.is_nvidia_gpu["sm_100a"]()
+                or ctx.target.is_nvidia_gpu["sm_107a"]()
             )
         ):
             if uses_entry:
@@ -1784,6 +1786,7 @@ def mamba2_ssd_chunked_fwd_inplace_gpu[
                 and (
                     ctx.target.is_nvidia_gpu["sm_100"]()
                     or ctx.target.is_nvidia_gpu["sm_100a"]()
+                    or ctx.target.is_nvidia_gpu["sm_107a"]()
                 )
             ):
                 if (

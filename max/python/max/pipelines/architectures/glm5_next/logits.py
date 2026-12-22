@@ -36,7 +36,7 @@ def glm_logits_head(
     *,
     replica: Callable[[Tensor], list[Tensor]] | None = None,
 ) -> LogitsHead:
-    """Returns the head that norms rows and projects them to float32 logits.
+    """Returns the head that norms rows and projects them to logits.
 
     Vocabulary rows at or past ``unpadded_vocab_size`` are masked to negative
     infinity.
@@ -64,7 +64,7 @@ def project_to_logits(
     vocab_size: int,
     unpadded_vocab_size: int | None,
 ) -> Tensor:
-    """Returns the float32 logits of ``h`` on the first device.
+    """Returns the logits of ``h`` on the first device.
 
     Vocabulary rows at or past ``unpadded_vocab_size`` are masked to negative
     infinity.

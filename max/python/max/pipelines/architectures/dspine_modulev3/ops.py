@@ -23,7 +23,7 @@ def _topk_row_ids(logits: TensorValue, k: int) -> TensorValue:
     """Selects each row's top-k columns over the whole vocabulary.
 
     Args:
-        logits: Score rows, ``[rows, n]`` float32.
+        logits: Score rows, ``[rows, n]`` float32 or bfloat16.
         k: Picks per row.
 
     Returns:

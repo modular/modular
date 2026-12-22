@@ -73,6 +73,10 @@ pub trait OverlapForward: CaptureTarget {
     /// `None` when this forward cannot be fed.
     fn feed_destinations(&self) -> Option<Vec<&TensorHandle>>;
 
+    /// The forward's signal buffers, one per device in device order, which
+    /// a broadcasting feed takes last; empty when the forward takes none.
+    fn feed_signals(&self) -> Vec<&TensorHandle>;
+
     /// Launches the forward over the staged set, behind `fed`, the feed's
     /// submission when one writes the set: the forward reads what the feed
     /// writes in place, and no runtime edge orders it behind those writes
@@ -1201,7 +1205,8 @@ impl StepChain {
     /// order, then `prev`'s accepted counts and next tokens, then a fused
     /// graph's drafts and draft scores, then the row map pairing `prev`'s
     /// rows with `rows`, then the token offset each of `prev`'s rows lands
-    /// at, then `batch`'s replica row bounds on the host. The accepted counts,
+    /// at, then `batch`'s replica row bounds on the host, then the forward's
+    /// signal buffers when the helper broadcasts over them. The accepted counts,
     /// what each row's cache lengths advance by less one, are `prev`'s
     /// graph's, which reports none for a row that verified nothing, a prompt
     /// row too: the scheduler stages a row whose prompt `prev` finishes one
@@ -1268,6 +1273,7 @@ impl StepChain {
         let FeedLayout::Packed {
             replicas,
             draft_scores: with_scores,
+            signals,
         } = feed.layout()
         else {
             let mut map = rt.create_input_map(3);
@@ -1304,6 +1310,19 @@ impl StepChain {
             (false, _) => None,
             (true, None) => return refuse("the step in flight scored no drafts to feed"),
         };
+        // A feed that broadcasts nothing takes no signal buffers, whatever
+        // the forward holds: a one-device decoder can hold one.
+        let signal_buffers = if signals == 0 {
+            Vec::new()
+        } else {
+            forward.feed_signals()
+        };
+        if signal_buffers.len() != signals {
+            return refuse(&format!(
+                "the feed broadcasts over {signals} signal buffers, and the forward takes {}",
+                signal_buffers.len()
+            ));
+        }
         // The row map and the token offsets share one arena: one allocation
         // and one copy per step.
         let staged = stage_fresh(
@@ -1316,7 +1335,7 @@ impl StepChain {
         );
         let n = dests.len();
         let prev_inputs = 3 + usize::from(with_scores);
-        let mut map = rt.create_input_map(n + prev_inputs + 3);
+        let mut map = rt.create_input_map(n + prev_inputs + 3 + signals);
         let flat_scores = wire_feed_destinations(rt, &mut map, &dests, with_scores, batch);
         rt.wire_slot(&mut map, n, &fused.num_accepted.0);
         rt.wire_slot(&mut map, n + 1, tokens);
@@ -1342,6 +1361,9 @@ impl StepChain {
                 &[edges],
                 Dtype::Int64,
             );
+        }
+        for (at, signal) in (slot + 3..).zip(signal_buffers) {
+            rt.wire_slot(&mut map, at, signal);
         }
         let submission = rt.execute_model_async_with(feed.model(), &mut map);
         Ok(Some(Fed {

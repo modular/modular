@@ -51,7 +51,7 @@ from max.pipelines.modeling.types import (
     RequestID,
     TextGenerationRequest,
 )
-from transformers import AutoConfig
+from transformers import AutoConfig, PreTrainedConfig
 
 
 class EmbeddingModel:
@@ -62,7 +62,7 @@ class EmbeddingModel:
         pipeline_config: PipelineConfig,
         tokenizer: PipelineTokenizer,  # type: ignore
         pipeline: EmbeddingsPipelineType,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
     ) -> None:
         self.pipeline_config = pipeline_config
         self.tokenizer = tokenizer

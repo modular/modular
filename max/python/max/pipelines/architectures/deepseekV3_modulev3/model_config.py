@@ -45,7 +45,7 @@ from max.pipelines.modeling.config_enums import (
 )
 from max.pipelines.weights.quant import parse_quant_config
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from ..deepseekV3_common.model_config import mla_kv_cache_quant_config
@@ -172,7 +172,7 @@ class DeepseekV3Config(
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The longest sequence that fits the KV cache."""
@@ -183,7 +183,7 @@ class DeepseekV3Config(
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -222,7 +222,7 @@ class DeepseekV3Config(
         )
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """The number of hidden layers in the checkpoint."""
         return huggingface_config.num_hidden_layers
 
@@ -312,7 +312,7 @@ class DeepseekV3Config(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> Self:

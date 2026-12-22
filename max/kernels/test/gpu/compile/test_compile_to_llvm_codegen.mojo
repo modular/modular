@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from max.gpu import thread_idx
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import A100, MI355X
 from max.gpu.host.compile import _compile_code
 from max.gpu.memory import external_memory
 
@@ -53,7 +53,7 @@ def test_case_thread_id_nvidia():
         _compile_code[
             kernel[MutUnsafeUntrackedOrigin],
             emission_kind=.llvm,
-            target=get_gpu_target["sm_80"](),
+            target=A100,
         ]()
     )
 
@@ -72,7 +72,7 @@ def test_case_thread_id_mi355x():
         _compile_code[
             kernel[MutUnsafeUntrackedOrigin],
             emission_kind=.llvm,
-            target=get_gpu_target["mi355x"](),
+            target=MI355X,
         ]()
     )
 

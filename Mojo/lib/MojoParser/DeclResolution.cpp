@@ -3343,11 +3343,13 @@ static LogicalResult resolvePropagatedConstraints(
     }
 
     // Single path or all paths carry the same constraint: auto-propagate.
-    // Canonicalization already normalizes operand order for commutative ops
-    // like AND/OR, so structural equality suffices here.
+    // Compare the logical forms so reordered chains agree, but propagate
+    // the original order for short-circuit evaluation.
     TypedAttr firstProp = getCanonicalAttr(paths.front().getProposition());
-    bool allSame = llvm::all_of(paths, [&](ConstraintAttr c) {
-      return getCanonicalAttr(c.getProposition()) == firstProp;
+    TypedAttr firstForm = PropositionChainAttr::getLogicalForm(firstProp);
+    bool allSame = llvm::all_of(llvm::drop_begin(paths), [&](ConstraintAttr c) {
+      return PropositionChainAttr::getLogicalForm(c.getProposition()) ==
+             firstForm;
     });
 
     if (allSame) {
@@ -3452,9 +3454,9 @@ static LogicalResult buildTraitConstraintsMap(
           diag.attachNote(optOutLoc) << "opted out here";
         }
         hasErrors = true;
-      } else if (!inserted &&
-                 getCanonicalAttr(prior.constraint.getProposition()) !=
-                     getCanonicalAttr(prop)) {
+      } else if (!inserted && PropositionChainAttr::getLogicalForm(
+                                  prior.constraint.getProposition()) !=
+                                  PropositionChainAttr::getLogicalForm(prop)) {
         // Catches when a trait is listed twice under different conditions.
         StringRef traitName = pc.traitSymbol.getSymbol().getLeafReference();
         shared.emitError(pc.constraint.getLoc())
@@ -3705,9 +3707,8 @@ static ParseResult resolveConformanceList(
         constraintEmitter.emitErrorForDynamicValueInParameter(conformance.loc);
         return failure();
       }
-      TypedAttr simplifiedProp = LIT::deShortCircuitCond(propVal);
       constraint = ConstraintAttr::get(
-          simplifiedProp, shared.diags.translateLocation(conformance.loc),
+          propVal, shared.diags.translateLocation(conformance.loc),
           conformance.constraint->message);
     }
 

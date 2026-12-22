@@ -33,7 +33,8 @@ def apply_logits_processors(
 
     Args:
         context_batch: The batch of contexts containing the inputs to the model.
-        batch_logits: The model logits, a float32 tensor with shape `(N_batch, vocab_size)`.
+        batch_logits: The model logits, a tensor with shape
+            `(N_batch, vocab_size)` in the dtype the model returns.
         logits_processors: List of logits processors to apply to the logits for
             each context in the batch. The length of this list must match the
             number of contexts in the batch.

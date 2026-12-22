@@ -151,13 +151,15 @@ Tensor = {"name"?, "dtype", "shape", "device"}
   its kind to the list. A cache group's name (`sliding_attention`) ties it
   to the matching `kv_cache` group. Nesting with no `kind`, such as the
   `kv` container, only organises.
-- **Outputs are named the same way.** A graph's `forward` returns a named
-  tree, such as a `logits` group and a `hidden_states` group with one entry
-  per declared tap, keyed by the tap's declaration (for example
-  `tap:layers=31:final_norm=1:rows=last:per_device=1`), and its leaves are
-  the graph's outputs in order. A pipeline stage before the last returns
-  `hidden_states.stage_boundary`, and a later stage takes those tensors as
-  the leaves of its `stage_boundary` input group.
+- **Outputs are named the same way.** A graph's `forward` returns a named tree,
+  such as a `logits` group and a `hidden_states` group with one entry per
+  declared tap, keyed by the tap's declaration (for example
+  `tap:layers=31:final_norm=1:rows=last:per_device=1`), and its leaves are the
+  graph's outputs in order. A graph-API decoder keeps its older names:
+  `next_token_logits`, which the sampler reads in place of `logits`,
+  `logit_offsets`, and hidden states keyed by mode, such as `last`. A pipeline
+  stage before the last returns `hidden_states.stage_boundary`, and a later
+  stage takes those tensors as the leaves of its `stage_boundary` input group.
 - **Every kind is known.** The group kinds MAX declares are listed in
   [graph_group_kinds.json][group-kinds], and `plan_test` fails until the kind
   table names a kind or lists it as unserved. Mach CI runs on a change to that

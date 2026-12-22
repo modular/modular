@@ -77,7 +77,7 @@ from max.pipelines.modeling.config_enums import (
 )
 from max.pipelines.speculative.config import SpeculativeMethod
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from .checkpoint import LocalCheckpoint, params_json_candidates
@@ -853,7 +853,7 @@ class MistralLarge4Config(
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The longest sequence that fits the KV cache.
@@ -897,7 +897,7 @@ class MistralLarge4Config(
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

@@ -88,6 +88,7 @@ from ..topk import _topk_row
 from ..utils import DRAGONFLY_NUM_CORES, fmac_sf_hf
 from qaic_max.dma import DMAOps
 from ..softmax.reduce import reduce_add
+from .decode_dispatch import gemm_fp16_nt_cores as _qwen_gemm_cores
 from .moe_layer import _softmax_top_k, _vtcm, _zero_f16
 from .hc_site import mx8_grid_bytes
 
@@ -279,44 +280,6 @@ def qwen4_exp_moe_prefill_bytes(
 # ===----------------------------------------------------------------------=== #
 # GEMMs.
 # ===----------------------------------------------------------------------=== #
-
-
-@inline(.never)
-def _qwen_gemm_cores[
-    num_cores: Int
-](C: U8Ptr, A: U8Ptr, B: U8Ptr, M: Int, K: Int, N: Int):
-    """`C[M, N] = A[M, K] @ B^T` over an fp16 row-major `B[N, K]`, the output
-    tiles split over every core (`qwen4_exp/hc_site.mojo::gemm_mxfp6_stage`'s
-    call, B unpacked). Every thread of every core calls it."""
-    comptime HMX_M: Int = 32
-    var M_pad = ceildiv(M, HMX_M) * HMX_M
-    var N_pad = ceildiv(N, HMX_M) * HMX_M
-    var K_pad = ceildiv(K, HMX_M) * HMX_M
-    var p = get_matmul_params_generic[.float16](M_pad, N_pad, K_pad)
-    var thread_id = UInt32(npu_thread_idx())
-    DragonflyMatmulUniversal[
-        .float16,
-        True,
-    ].run(
-        A,
-        B,
-        U8Ptr.unsafe_dangling(),
-        M,
-        K,
-        N,
-        M_pad,
-        K_pad,
-        N_pad,
-        p.MC,
-        p.KC,
-        p.NC,
-        min(num_cores, Int(npu_num_cores())),
-        0,
-        Int(npu_core_idx()),
-        thread_id,
-        thread_id == UInt32(hmx_thread_id()),
-        plain_store(C.unsafe_bitcast[Float16](), M, N),
-    )
 
 
 @inline(.never)
@@ -883,6 +846,92 @@ def _scatter_rows(
     return handle
 
 
+# The vector loops of `_qwen_routed_pipelined` live in non-inlined helpers:
+# inlined, the compiler hoists their vector constants above the role branch,
+# where the HMX and DMA threads also run them and can deadlock the core.
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def _fold_k_tile(acc: U8Ptr, cc: U8Ptr, total_chunks: Int, first: Bool):
+    """`acc = cc` on the first K tile, else `acc += cc`. HVX threads only."""
+    var tid = Int(npu_thread_idx())
+    var c16 = cc.unsafe_bitcast[Float16]()
+    var o16 = acc.unsafe_bitcast[Float16]()
+    if first:
+        for chunk in range(tid, total_chunks, NUM_HVX):
+            var off = chunk * _VEC_W
+            o16.unsafe_offset(off).unsafe_store(
+                c16.unsafe_offset(off).unsafe_load[width=_VEC_W]()
+            )
+    else:
+        for chunk in range(tid, total_chunks, NUM_HVX):
+            var off = chunk * _VEC_W
+            o16.unsafe_offset(off).unsafe_store(
+                o16.unsafe_offset(off).unsafe_load[width=_VEC_W]()
+                + c16.unsafe_offset(off).unsafe_load[width=_VEC_W]()
+            )
+
+
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def _copy_gate_rows(
+    rm: U8Ptr, gate_rm: U8Ptr, mc: Int, n: Int, ld_a: Int, col0: Int
+):
+    """Keeps a gate tile's `mc` rows of `n` columns. HVX threads only."""
+    var tid = Int(npu_thread_idx())
+    var r16 = rm.unsafe_bitcast[Float16]()
+    var g16 = gate_rm.unsafe_bitcast[Float16]()
+    for r in range(tid, mc, NUM_HVX):
+        var src = r16.unsafe_offset(r * n)
+        var dst = g16.unsafe_offset(r * ld_a + col0)
+        for c in range(0, n, _SUM_LANES):
+            dst.unsafe_offset(c).unsafe_store[width=_SUM_LANES](
+                src.unsafe_offset(c).unsafe_load[width=_SUM_LANES]()
+            )
+
+
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def _swiglu_rows(
+    rm: U8Ptr,
+    gate_rm: U8Ptr,
+    act_v: U8Ptr,
+    mc: Int,
+    n: Int,
+    ld_a: Int,
+    col0: Int,
+    mid: Int,
+):
+    """`silu(gate) * up` over a tile's real columns, zeros after. HVX only."""
+    var tid = Int(npu_thread_idx())
+    var r16 = rm.unsafe_bitcast[Float16]()
+    var g16 = gate_rm.unsafe_bitcast[Float16]()
+    var a16 = act_v.unsafe_bitcast[Float16]()
+    var n_real = min(mid - col0, n)
+    var n_wide = n_real - n_real % _VEC_W
+    for r in range(tid, mc, NUM_HVX):
+        var up = r16.unsafe_offset(r * n)
+        var gate = g16.unsafe_offset(r * ld_a + col0)
+        var out = a16.unsafe_offset(r * ld_a + col0)
+        for c in range(0, n_wide, _VEC_W):
+            out.unsafe_offset(c).unsafe_store[width=_VEC_W](
+                ffn_silu[_VEC_W](
+                    gate.unsafe_offset(c).unsafe_load[width=_VEC_W](),
+                    up.unsafe_offset(c).unsafe_load[width=_VEC_W](),
+                    SIMD[.float16, _VEC_W](1.0),
+                )
+            )
+        for c in range(n_wide, n_real):
+            out.unsafe_offset(c).unsafe_store[width=1](
+                ffn_silu[1](
+                    gate.unsafe_offset(c).unsafe_load[width=1](),
+                    up.unsafe_offset(c).unsafe_load[width=1](),
+                    SIMD[.float16, 1](1.0),
+                )
+            )
+        for c in range(max(n_real, 0), n):
+            out.unsafe_offset(c).unsafe_store[width=1](SIMD[.float16, 1](0))
+
+
 @inline(.never)
 def _qwen_routed_pipelined[
     mxfp4: Bool = False
@@ -1151,22 +1200,7 @@ def _qwen_routed_pipelined[
                     st.nc_curr,
                 )
             elif is_hvx:
-                var total_chunks = (mc * st.nc_curr) // _VEC_W
-                var c16 = cc.unsafe_bitcast[Float16]()
-                var o16 = acc.unsafe_bitcast[Float16]()
-                if st.pc == 0:
-                    for chunk in range(Int(tid), total_chunks, NUM_HVX):
-                        var off = chunk * _VEC_W
-                        o16.unsafe_offset(off).unsafe_store(
-                            c16.unsafe_offset(off).unsafe_load[width=_VEC_W]()
-                        )
-                else:
-                    for chunk in range(Int(tid), total_chunks, NUM_HVX):
-                        var off = chunk * _VEC_W
-                        o16.unsafe_offset(off).unsafe_store(
-                            o16.unsafe_offset(off).unsafe_load[width=_VEC_W]()
-                            + c16.unsafe_offset(off).unsafe_load[width=_VEC_W]()
-                        )
+                _fold_k_tile(acc, cc, (mc * st.nc_curr) // _VEC_W, st.pc == 0)
             if is_hmx:
                 var nx2 = _ahead(w, wn, has_n, steps, s, 2, hidden, mid)
                 if nx2.valid:
@@ -1190,58 +1224,21 @@ def _qwen_routed_pipelined[
                 _to_row_major(rm, acc, mc, st.nc_curr)
                 sync_threads(tid)
                 if is_hvx:
-                    var n = st.nc_curr
-                    var col0 = st.jc * st.nc
-                    var r16 = rm.unsafe_bitcast[Float16]()
-                    var g16 = gate_rm.unsafe_bitcast[Float16]()
-                    var a16 = act_v.unsafe_bitcast[Float16]()
                     if st.kind == 0:
-                        for r in range(Int(tid), mc, NUM_HVX):
-                            var src = r16.unsafe_offset(r * n)
-                            var dst = g16.unsafe_offset(r * ld_a + col0)
-                            for c in range(0, n, _SUM_LANES):
-                                dst.unsafe_offset(c).unsafe_store[
-                                    width=_SUM_LANES
-                                ](
-                                    src.unsafe_offset(c).unsafe_load[
-                                        width=_SUM_LANES
-                                    ]()
-                                )
+                        _copy_gate_rows(
+                            rm, gate_rm, mc, st.nc_curr, ld_a, st.jc * st.nc
+                        )
                     else:
-                        var n_real = min(mid - col0, n)
-                        var n_wide = n_real - n_real % _VEC_W
-                        for r in range(Int(tid), mc, NUM_HVX):
-                            var up = r16.unsafe_offset(r * n)
-                            var gate = g16.unsafe_offset(r * ld_a + col0)
-                            var out = a16.unsafe_offset(r * ld_a + col0)
-                            for c in range(0, n_wide, _VEC_W):
-                                out.unsafe_offset(c).unsafe_store[width=_VEC_W](
-                                    ffn_silu[_VEC_W](
-                                        gate.unsafe_offset(c).unsafe_load[
-                                            width=_VEC_W
-                                        ](),
-                                        up.unsafe_offset(c).unsafe_load[
-                                            width=_VEC_W
-                                        ](),
-                                        SIMD[.float16, _VEC_W](1.0),
-                                    )
-                                )
-                            for c in range(n_wide, n_real):
-                                out.unsafe_offset(c).unsafe_store[width=1](
-                                    ffn_silu[1](
-                                        gate.unsafe_offset(c).unsafe_load[
-                                            width=1
-                                        ](),
-                                        up.unsafe_offset(c).unsafe_load[
-                                            width=1
-                                        ](),
-                                        SIMD[.float16, 1](1.0),
-                                    )
-                                )
-                            for c in range(max(n_real, 0), n):
-                                out.unsafe_offset(c).unsafe_store[width=1](
-                                    SIMD[.float16, 1](0)
-                                )
+                        _swiglu_rows(
+                            rm,
+                            gate_rm,
+                            act_v,
+                            mc,
+                            st.nc_curr,
+                            ld_a,
+                            st.jc * st.nc,
+                            mid,
+                        )
                 sync_threads(tid)
                 if st.kind == 1 and st.jc == gu.num_n - 1:
                     _croutonize_a(ad_cr, act_v, dg.MC, dg.KC)

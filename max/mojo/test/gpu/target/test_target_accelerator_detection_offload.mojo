@@ -31,7 +31,7 @@ from std.sys import get_defined_string
 from std.sys.info import current_accelerator
 
 from max.gpu.host import default_accelerator
-from max.gpu.host.info import get_gpu_target
+from max.gpu.host.info import H100, MI355X
 
 
 def main() raises:
@@ -57,7 +57,7 @@ def main() raises:
         _ = compile_info[
             lambda () -> Bool: default_accelerator().is_nvidia_gpu(),
             emission_kind=.llvm,
-            target=get_gpu_target["sm_90"](),
+            target=H100,
         ]()
     elif expect == "error_default_accelerator_in_offload_mismatch":
         # CHECK-MISMATCH: default_accelerator() called while compiling for accelerator target '
@@ -69,7 +69,7 @@ def main() raises:
         _ = compile_info[
             lambda () -> Bool: default_accelerator().is_nvidia_gpu(),
             emission_kind=.llvm,
-            target=get_gpu_target["gfx950"](),
+            target=MI355X,
         ]()
     else:
         comptime assert False, "unknown EXPECT value"

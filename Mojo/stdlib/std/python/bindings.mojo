@@ -64,12 +64,6 @@ comptime MojoPythonTypeObjects = _Global[
 that Mojo type to this CPython interpreter instance."""
 
 
-@doc_hidden
-@deprecated(use=MojoPythonTypeObjects)
-comptime MOJO_PYTHON_TYPE_OBJECTS = MojoPythonTypeObjects
-"""Alias for `MojoPythonTypeObjects`."""
-
-
 def _register_py_type_object(
     type_id: StaticString, var type_obj: PythonObject
 ) raises:

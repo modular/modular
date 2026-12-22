@@ -13,11 +13,11 @@
 
 from std.sys.intrinsics import prefetch
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import B200
 from max.gpu.host.compile import _compile_code
 from std.testing import assert_false, assert_true
 
-comptime _SM100A = get_gpu_target["sm_100a"]()
+comptime _SM100A = B200
 
 
 def do_prefetch[

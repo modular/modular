@@ -18,9 +18,10 @@
 from std.math import mulhi, mulwide
 from std.testing import assert_equal, assert_true
 
-from max.gpu.host.compile import _compile_code, get_gpu_target
+from max.gpu.host.compile import _compile_code
+from max.gpu.host.info import A100
 
-comptime _SM80 = get_gpu_target["sm_80"]()
+comptime _SM80 = A100
 
 
 def mulhi_u32[

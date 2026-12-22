@@ -35,7 +35,6 @@ from max.gpu.host import DeviceContext
 from std.sys import inlined_assembly, size_of
 from std.sys.intrinsics import llvm_intrinsic
 from std.utils.numerics import FPUtils
-from extensibility import InputTensor
 from layout import Coord, TileTensor
 
 # `page_stride` sentinel meaning the paged KV pool is contiguous. Mirrors
@@ -46,7 +45,7 @@ comptime PACKED_PAGE_STRIDE: Int = -1
 
 
 def require_packed_pages(
-    page_stride: InputTensor[dtype=DType.int64, rank=1, ...],
+    page_stride: TileTensor[DType.int64, address_space=.generic, ...],
     op: StaticString,
 ) raises:
     """Raises unless the paged KV pool this op was handed is contiguous.
@@ -58,27 +57,6 @@ def require_packed_pages(
     (`generic_get_paged_cache`, `nn/kv_cache.mojo`), so the operand has to be
     accepted either way to keep the overlay's arity; this turns "QAIC only
     ever sees packed pages" from an accident into a checked precondition.
-    """
-    var stride = Int(page_stride.unsafe_ptr().unsafe_offset(0)[])
-    if stride != PACKED_PAGE_STRIDE:
-        raise Error(
-            op,
-            " on QAIC: paged KV pool must be contiguous (page_stride ",
-            PACKED_PAGE_STRIDE,
-            "), got ",
-            stride,
-            ". The QAIC paged kernels have no strided-page addressing.",
-        )
-
-
-def require_packed_pages(
-    page_stride: TileTensor[DType.int64, address_space=.generic, ...],
-    op: StaticString,
-) raises:
-    """Raises unless the paged KV pool this op was handed is contiguous.
-
-    Reads the distance from a projected tile; see the overload above for why
-    the QAIC paged kernels require packed pages.
 
     Args:
         page_stride: Page-to-page distance of the pool, in elements, `[1]`.

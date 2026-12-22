@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, cast
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.kv_cache import KVCacheInputsPerDevice
 from max.nn.outputs import LogitRows, TapSpec
+from max.pipelines.lib.output_tail import TailOutputs
 from max.pipelines.speculative._tensor_compat import as_graph_values, as_tensors
 from max.pipelines.speculative.block_driver import BlockBatch
 from max.pipelines.speculative.config import SpeculativeConfig
@@ -39,6 +40,7 @@ from max.pipelines.speculative.draft_prefix import (
 )
 from max.pipelines.speculative.driver import SequentialBatch
 from max.pipelines.speculative.spec_adapters.target_adapter import (
+    STAGE_BOUNDARY,
     TargetAdapter,
     always_takes_prefill_rows,
 )
@@ -173,7 +175,11 @@ def _verify(
             if batch.vision_scatter_indices
             else None
         ),
+        # A later pipeline stage starts from the previous stage's hidden
+        # states over the merged window instead of embedding its tokens.
+        boundary=batch.extra.get(STAGE_BOUNDARY),
     )
+    assert isinstance(outputs, TailOutputs)
     assert outputs.logits is not None
     assert outputs.hidden_states
     if isinstance(batch, BlockBatch):
@@ -237,6 +243,9 @@ _BASE = TargetAdapter(
     check=_check,
     takes_vision_inputs=_takes_vision_inputs,
     served_spec_methods=_METHODS,
+    # The assistant reads the final hidden states, the embedding, and the last
+    # sliding and full layers' caches, all of which the last stage holds.
+    speculates_on_last_stage=True,
 )
 
 ADAPTER = replace(

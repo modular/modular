@@ -30,7 +30,7 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Literal, cast
+from typing import Any, ClassVar, Literal, cast
 from unittest.mock import MagicMock, Mock, NonCallableMock, PropertyMock, patch
 
 import huggingface_hub
@@ -66,6 +66,7 @@ from max._artifact.export import (
     captured_host_inputs,
     checkpoint_tokenizer,
     engine_step_limits,
+    exchanges_experts,
     model_artifact,
     pipeline_engine_config,
     pipeline_kv_cache,
@@ -155,7 +156,7 @@ from max.pipelines.lib import (
 )
 from max.pipelines.lib.arch_lookup import checkpoint_format_spec
 from max.pipelines.lib.graph_specs import compile_roles_separately
-from max.pipelines.lib.interfaces import BatchProcessorRuntime
+from max.pipelines.lib.interfaces import BatchProcessorRuntime, PipelineModel
 from max.pipelines.lib.model_manifest import ModelManifest
 from max.pipelines.lib.module_registration import (
     DecoderBatchProcessor,
@@ -180,6 +181,7 @@ from max.pipelines.lib.pipeline_variants.text_generation import (
     scores_labels,
 )
 from max.pipelines.lib.registration_graph_api import _graph_outputs
+from max.pipelines.lib.registration_runtime import DeploymentConfig
 from max.pipelines.lib.shape_dispatch import StepLimits
 from max.pipelines.lib.weight_transform import (
     CheckpointRole,
@@ -1268,6 +1270,7 @@ def _pipeline_config(
     speculative: SpeculativeConfig | None = None,
     reasoning_parser: str | None = None,
     ep_size: int = 2,
+    max_batch_input_tokens: int = 2048,
     **model_fields: Any,
 ) -> PipelineConfig:
     model = MAXModelConfig.model_construct(
@@ -1282,7 +1285,7 @@ def _pipeline_config(
     runtime: dict[str, Any] = {
         # The configuration's, which the plan's values replace.
         "max_batch_size": None,
-        "max_batch_input_tokens": 2048,
+        "max_batch_input_tokens": max_batch_input_tokens,
         "ep_size": ep_size,
         "reasoning_parser": reasoning_parser,
     }
@@ -1476,6 +1479,9 @@ def test_a_speculative_expert_parallel_export_leaves_room_for_verify_rows() -> (
         ep_size=1,
     )
     assert pipeline_engine_config(unsharded, _PLAN).prefill_token_budget is None
+    # Expert parallelism without an exchange dispatches nothing at capacity.
+    local = pipeline_engine_config(config, _PLAN, expert_exchange=False)
+    assert local.prefill_token_budget is None
     with pytest.raises(ArtifactError, match="does not hold 8 verify rows"):
         verify_step_prefill_budget(64, 8, 7)
 
@@ -1609,6 +1615,138 @@ def test_any_paged_stage_rounds_the_prefill_chunk(
             prefill_capture_tokens=0,
         )
     assert recorded.value.args == (paged_stage is not None,)
+
+
+class _LocalExperts(DeploymentConfig):
+    """Holds whole experts on every device and exchanges no tokens."""
+
+    expert_parallel_communication: ClassVar[bool] = False
+
+
+class _ExchangedExperts(DeploymentConfig):
+    """Exchanges tokens between devices at run time."""
+
+
+def _arch(config: object, pipeline_model: object = None) -> Any:
+    return SimpleNamespace(
+        config=config,
+        pipeline_model=pipeline_model,
+        prefill_chunks_start_on_pages=False,
+    )
+
+
+def _speculative_wrapper(target: Any) -> type[PipelineModel[Any, Any, Any]]:
+    """Returns a fused pipeline model whose parallelism *target* sets."""
+
+    class _Wrapper(PipelineModel[Any, Any, Any]):
+        @classmethod
+        def deployment_architecture(
+            cls, config: PipelineConfig, arch: Any
+        ) -> Any:
+            return target
+
+    return _Wrapper
+
+
+@pytest.mark.parametrize(
+    ("arch", "exchanges"),
+    [
+        (_arch(_LocalExperts), False),
+        (_arch(_ExchangedExperts), True),
+        # A config that is not a DeploymentConfig keeps the exchange.
+        (_arch(object), True),
+        (None, True),
+        # A speculative pairing runs its target's expert parallelism, not
+        # the wrapper's.
+        (
+            _arch(
+                _ExchangedExperts,
+                _speculative_wrapper(_arch(_LocalExperts)),
+            ),
+            False,
+        ),
+        (
+            _arch(
+                _LocalExperts, _speculative_wrapper(_arch(_ExchangedExperts))
+            ),
+            True,
+        ),
+    ],
+)
+def test_exchanges_experts_reads_the_deployment_config(
+    arch: Any, exchanges: bool
+) -> None:
+    config = _pipeline_config(sampling=SamplingConfig.model_construct())
+    assert exchanges_experts(config, arch) is exchanges
+
+
+@pytest.mark.parametrize(
+    ("target_config", "budget"),
+    [(_LocalExperts, None), (_ExchangedExperts, 116)],
+)
+def test_assembly_budgets_verify_rows_only_for_an_exchanging_target(
+    target_config: type[DeploymentConfig],
+    budget: int | None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Trainium Gemma 4 + MTP at EP=4: a capacity of 128 beside 4 rows of an
+    # anchor and 2 drafts each leaves 128 - 4 * 3 = 116 prefill tokens when
+    # the target exchanges experts.
+    speculative = SpeculativeConfig.model_construct(
+        speculative_method="mtp",
+        verify_widths=2,
+        num_speculative_tokens_per_batch_size=None,
+        adaptive_speculative_min_batch_size=1,
+        num_speculative_tokens_mixed_batch=None,
+    )
+    config = _pipeline_config(
+        sampling=SamplingConfig.model_construct(),
+        speculative=speculative,
+        max_batch_input_tokens=128,
+    )
+    plan = MemoryPlan(
+        planned_max_batch_size=4,
+        footprint=0,
+        planned_max_length=4096,
+        device_specs=_DEVICES,
+        planned_max_batch_total_tokens=4096,
+    )
+    wrapper = _speculative_wrapper(_arch(target_config))
+    build: Any = SimpleNamespace(
+        config=config,
+        arch=_arch(_ExchangedExperts, wrapper),
+        checkpoint_arch=None,
+        memory_plan=plan,
+        verify_facts=None,
+        graphs=SimpleNamespace(roles={}),
+        kv_cache=None,
+        dims=None,
+        naming={},
+        pipeline_model=None,
+        label_scores=False,
+        tokenizer=None,
+    )
+    captured: dict[str, Any] = {}
+
+    def capture(*args: Any, **kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return None
+
+    # The artifact's tokenizer and format spec read the checkpoint's repo,
+    # which this config doesn't name.
+    monkeypatch.setattr(
+        type(config.model), "huggingface_model_repo", property(lambda _: None)
+    )
+    monkeypatch.setattr(export_module, "model_artifact", capture)
+    monkeypatch.setattr(export_module, "checkpoint_tokenizer", Mock())
+    monkeypatch.setattr(export_module, "pipeline_sampling_defaults", Mock())
+    export_module._assemble(
+        [build],
+        Path("spec"),
+        prefill_token_budget=None,
+        prefill_capture_tokens=0,
+    )
+    assert captured["engine_config"].prefill_token_budget == budget
 
 
 def _plan(n_devices: int) -> MemoryPlan:

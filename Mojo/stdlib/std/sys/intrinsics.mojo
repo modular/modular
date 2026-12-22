@@ -292,22 +292,6 @@ struct PrefetchLocality(TrivialRegisterPassable):
     comptime high = PrefetchLocality(3)
     """Extremely local locality (keep in cache)."""
 
-    @deprecated(use=none)
-    comptime NONE = Self.none
-    """Deprecated: The former name of `none`."""
-
-    @deprecated(use=low)
-    comptime LOW = Self.low
-    """Deprecated: The former name of `low`."""
-
-    @deprecated(use=medium)
-    comptime MEDIUM = Self.medium
-    """Deprecated: The former name of `medium`."""
-
-    @deprecated(use=high)
-    comptime HIGH = Self.high
-    """Deprecated: The former name of `high`."""
-
     @inline(.nodebug)
     def __init__(out self, value: Int):
         """Constructs a prefetch locality option.
@@ -328,14 +312,6 @@ struct PrefetchRW(TrivialRegisterPassable):
     """Read prefetch."""
     comptime write = PrefetchRW(1)
     """Write prefetch."""
-
-    @deprecated(use=read)
-    comptime READ = Self.read
-    """Deprecated: The former name of `read`."""
-
-    @deprecated(use=write)
-    comptime WRITE = Self.write
-    """Deprecated: The former name of `write`."""
 
     @inline(.nodebug)
     def __init__(out self, value: Int):
@@ -370,14 +346,6 @@ struct PrefetchCache(TrivialRegisterPassable):
     """The instruction prefetching option."""
     comptime data = PrefetchCache(1)
     """The data prefetching option."""
-
-    @deprecated(use=instruction)
-    comptime INSTRUCTION = Self.instruction
-    """Deprecated: The former name of `instruction`."""
-
-    @deprecated(use=data)
-    comptime DATA = Self.data
-    """Deprecated: The former name of `data`."""
 
     @inline(.nodebug)
     def __init__(out self, value: Int):

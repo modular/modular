@@ -26,7 +26,7 @@ registration.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Generic, Protocol
@@ -818,7 +818,7 @@ _SinkT = TypeVar("_SinkT", bound=_CaptureSink)
 @contextmanager
 def capturing_taps(
     layers: Sequence[_SinkT],
-) -> Iterator[dict[_SinkT, list[Tensor]]]:
+) -> Generator[dict[_SinkT, list[Tensor]]]:
     """Captures what each of ``layers`` publishes on its capture sink.
 
     The recorded values are whatever the layer's ``selection_capture``

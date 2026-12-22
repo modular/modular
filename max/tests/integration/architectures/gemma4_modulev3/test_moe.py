@@ -51,7 +51,7 @@ from max.pipelines.lib.registration_runtime import ModuleRuntime
 from max.pipelines.weights.quant import parse_quant_config
 from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.sharding import DeviceMesh, Replicated
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 # ``_MOE_DIM`` splits over TP2 into whole 16-wide NVFP4 scale blocks.
 _HIDDEN = 64
@@ -154,13 +154,14 @@ def _model_config(
         vision_config=None,
         image_token_index=0,
         tie_word_embeddings=True,
+        layer_ids=range(text_config.num_hidden_layers),
     )
 
 
 def _nvfp4_quant_config() -> QuantConfig:
     """The parsed modelopt config of ``nvidia/Gemma-4-26B-A4B-NVFP4``."""
     prefix = "model.language_model.layers"
-    hf_config = PretrainedConfig.from_dict(
+    hf_config = PreTrainedConfig.from_dict(
         {
             "quantization_config": {
                 "quant_method": "modelopt",
@@ -191,7 +192,7 @@ def _nvfp4_quant_config() -> QuantConfig:
             }
         }
     )
-    hf_config.text_config = PretrainedConfig.from_dict(
+    hf_config.text_config = PreTrainedConfig.from_dict(
         {"num_hidden_layers": _N_LAYERS}
     )
     quant_config = parse_quant_config(
@@ -217,7 +218,7 @@ def _model_on_devices(config: Gemma4Config, n: int) -> Gemma4TextModel:
 
 
 def _moe(model: Gemma4TextModel, layer: int) -> Gemma4MoE:
-    block = model.layers[layer]
+    block = model.layers[str(layer)]
     assert isinstance(block, Gemma4TransformerBlock)
     assert isinstance(block.moe_block, Gemma4MoE)
     return block.moe_block

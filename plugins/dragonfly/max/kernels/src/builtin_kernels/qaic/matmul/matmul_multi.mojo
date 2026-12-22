@@ -750,7 +750,7 @@ def _multi_batch(
 
 @inline(.never)
 def matmul_hmx_multi_stage[
-    num_cores: Int
+    num_cores: Int, spread: Bool = False
 ](
     segs_in: MultiSegs,
     a_dev: Pointer[UInt8, MutUnsafeAnyOrigin],
@@ -758,14 +758,14 @@ def matmul_hmx_multi_stage[
     k_real: Int,
 ):
     """`C_s[M, N_s] = A[M, K] @ B_s^T` for every segment `s` of `segs_in`, as
-    one tile sweep over the cores."""
+    one tile sweep over the cores; `spread` narrows tiles to use idle cores."""
     var cores = min(num_cores, Int(npu_num_cores()))
     var nsp_id = Int(npu_core_idx())
     var thread_id = UInt32(npu_thread_idx())
     var is_hmx = thread_id == UInt32(hmx_thread_id())
 
     var g = matmul_hmx_geometry[.float16, True](
-        m_real, k_real, segs_in.total_n_pad()
+        m_real, k_real, segs_in.total_n_pad(), cores if spread else 1
     )
     var m_pad = Int(g.M_pad)
     var mc = Int(g.MC)

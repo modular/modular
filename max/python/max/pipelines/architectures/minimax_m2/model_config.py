@@ -25,7 +25,7 @@ from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
 from max.pipelines.modeling.config_enums import SupportedEncoding
-from transformers.models.auto.configuration_auto import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from ..llama3.model_config import Llama3Config
@@ -77,7 +77,9 @@ class MiniMaxM2Config(Llama3Config):
     For MiniMax-M2: rotary_dim/head_dim = 64/128 = 0.5."""
 
     @staticmethod
-    def calculate_attention_multiplier(huggingface_config: AutoConfig) -> float:
+    def calculate_attention_multiplier(
+        huggingface_config: PreTrainedConfig,
+    ) -> float:
         """The attention multiplier for MiniMax-M2 models.
 
         Uses the explicit head_dim from the config.
@@ -131,7 +133,7 @@ class MiniMaxM2Config(Llama3Config):
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig | None = None,
         *,
         max_seq_len: int,

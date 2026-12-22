@@ -24,7 +24,6 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, cast
 
 from max import functional as F
-from max.dtype import DType
 from max.graph import TensorValue
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.common_layers.lm_head import mask_padded_tail
@@ -228,7 +227,7 @@ class DFlashLagunaProposer(TensorAdapter):
         drafted = h.reshape((-1, block, hidden_size))[:, 1:, :].reshape(
             (-1, hidden_size)
         )
-        logits = self.lm_head(drafted).cast(DType.float32)
+        logits = self.lm_head(drafted)
         vocab = int(logits.shape[-1])
         # A padding id could never be accepted, so it would waste a slot.
         logits = mask_padded_tail(logits, vocab, self.sampleable_vocab_size)

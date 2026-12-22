@@ -164,8 +164,8 @@ def _bound(r: Int, N: Int, k: Int, salt: UInt64) -> Int:
 
 def _ranked(
     ctx: DeviceContext,
-    scores: ImmPointer[BFloat16, ImmAnyOrigin],
-    dst: MutPointer[Int32, MutAnyOrigin],
+    scores: ImmPointer[BFloat16, _],
+    dst: MutPointer[Int32, _],
     N: Int,
     k: Int,
     rows: Int,
@@ -183,8 +183,8 @@ def _ranked(
             in_dtype=.bfloat16,
         ]
     ](
-        scores,
-        dst,
+        scores.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        dst.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         Int32(N),
         Int32(k),
         bounds,
@@ -240,7 +240,15 @@ struct _Case:
                             .bfloat16
                         ]()
         var ref_buf = ctx.enqueue_create_buffer[.int32](rows * k)
-        _ranked(ctx, self.ptr(), _mut_ptr(ref_buf), N, k, rows, self.rb())
+        _ranked(
+            ctx,
+            self.scores.unsafe_ptr(),
+            ref_buf.unsafe_ptr(),
+            N,
+            k,
+            rows,
+            self.rb(),
+        )
         with ref_buf.map_to_host() as h:
             for i in range(rows * k):
                 self.expect.append(h[i])
@@ -253,17 +261,8 @@ struct _Case:
             for q in range(k):
                 self.expect_col.append(live[q] if q < len(live) else Int32(-1))
 
-    def ptr(self) -> ImmPointer[BFloat16, ImmAnyOrigin]:
-        return rebind[ImmPointer[BFloat16, ImmAnyOrigin]](
-            self.scores.unsafe_ptr()
-        )
-
     def rb(self) -> RowBoundsPtr:
-        return RowBoundsPtr(
-            rebind[ImmPointer[Int32, ImmAnyOrigin]](
-                self.bounds_buf.unsafe_ptr()
-            )
-        )
+        return RowBoundsPtr(self.bounds_buf.unsafe_ptr())
 
     def differing(self, by_column: Bool = False) raises -> Int:
         """Slots of `self.out` that differ from the oracle's."""
@@ -276,11 +275,9 @@ struct _Case:
         return n
 
 
-def _mut_ptr(buf: DeviceBuffer[DType.int32]) -> MutPointer[Int32, MutAnyOrigin]:
-    return rebind[MutPointer[Int32, MutAnyOrigin]](buf.unsafe_ptr())
-
-
-def _check_all_sizes(ctx: DeviceContext, tc: _Case, dist: String) raises -> Int:
+def _check_all_sizes(
+    ctx: DeviceContext, mut tc: _Case, dist: String
+) raises -> Int:
     """Runs every cluster size on `tc` against its oracle; returns the slots
     compared."""
     for cs in [16, 8, 4, 2, 1]:
@@ -289,12 +286,8 @@ def _check_all_sizes(ctx: DeviceContext, tc: _Case, dist: String) raises -> Int:
                 tc.out.enqueue_fill(Int32(-7))
                 topk_cluster_det(
                     ctx,
-                    rebind[ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin]](
-                        tc.ptr()
-                    ),
-                    rebind[MutPointer[Int32, MutUnsafeUntrackedOrigin]](
-                        _mut_ptr(tc.out)
-                    ),
+                    tc.scores.unsafe_ptr(),
+                    tc.out.unsafe_ptr(),
                     tc.N,
                     tc.k,
                     tc.rows,
@@ -365,12 +358,8 @@ def test_reproducible(ctx: DeviceContext) raises:
             tc.out.enqueue_fill(Int32(-7))
             topk_cluster_det(
                 ctx,
-                rebind[ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin]](
-                    tc.ptr()
-                ),
-                rebind[MutPointer[Int32, MutUnsafeUntrackedOrigin]](
-                    _mut_ptr(tc.out)
-                ),
+                tc.scores.unsafe_ptr(),
+                tc.out.unsafe_ptr(),
                 FROZEN_N,
                 K,
                 rows,
@@ -419,8 +408,8 @@ def test_dispatch(ctx: DeviceContext) raises:
         tc.out.enqueue_fill(Int32(-7))
         persistent_topk_block_split[deterministic=True](
             ctx,
-            tc.ptr(),
-            _mut_ptr(tc.out),
+            tc.scores.unsafe_ptr(),
+            tc.out.unsafe_ptr(),
             FROZEN_N,
             K,
             rows,
@@ -503,8 +492,8 @@ def test_column_order_all_routes(ctx: DeviceContext) raises:
             tc.out.enqueue_fill(Int32(-7))
             persistent_topk_block_split[deterministic=True](
                 ctx,
-                tc.ptr(),
-                _mut_ptr(tc.out),
+                tc.scores.unsafe_ptr(),
+                tc.out.unsafe_ptr(),
                 N,
                 k,
                 rows,

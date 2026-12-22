@@ -63,7 +63,7 @@ from nn.sampling import topk_topp_sampling_from_prob
 from nn.sampling.spec_glue import rejection_residual
 from max.runtime.tracing import Trace, TraceLevel, trace_arg
 
-from std.utils.numerics import max_or_inf, min_or_neg_inf
+from std.utils.numerics import get_accum_type, max_or_inf, min_or_neg_inf
 from max.gpu.primitives.grid_controls import PDLLevel
 
 from .normalization import (
@@ -845,23 +845,26 @@ def _top_k_sampling[
         if k_val > avail_k:
             k_val = avail_k
 
-        # Calculate softmax normalization
-        var max_val = reshaped_out_vals[batch, 0][0]
-        var sum_exp = Scalar[dtype](0)
-        var exp_vals = alloc(AllocLayout[Scalar[dtype]](length=k_val))
+        # Calculate softmax normalization, at float32 or wider so a narrow
+        # logit dtype doesn't round the probabilities.
+        comptime accum_type = get_accum_type[dtype]()
+        comptime assert accum_type.is_floating_point()
+        var max_val = reshaped_out_vals[batch, 0][0].cast[accum_type]()
+        var sum_exp = Scalar[accum_type](0)
+        var exp_vals = alloc(AllocLayout[Scalar[accum_type]](length=k_val))
         var exp_vals_ptr = exp_vals.unsafe_ptr()
-        var temp_val = temperature_val.cast[dtype]()
+        var temp_val = temperature_val.cast[accum_type]()
         for i in range(k_val):
-            var val = reshaped_out_vals[batch, i][0]
+            var val = reshaped_out_vals[batch, i][0].cast[accum_type]()
             var exp_val = exp((val - max_val) / max(temp_val, 1e-6))
             exp_vals_ptr[i] = exp_val
             sum_exp += exp_val
 
         # Handle top_p parameter - extract scalar value from buffer
-        var top_p_val = Scalar[dtype](1.0)
+        var top_p_val = Scalar[accum_type](1.0)
         if case .some(top_p) = top_p:
-            top_p_val = top_p[batch][0].cast[dtype]()
-        var _top_p = _adjust_top_p[dtype](
+            top_p_val = top_p[batch][0].cast[accum_type]()
+        var _top_p = _adjust_top_p[accum_type](
             top_p_val, exp_vals_ptr, k_val, sum_exp
         )
 
@@ -875,7 +878,7 @@ def _top_k_sampling[
         var rng = rng_state.step_uniform()
 
         # Sample using the normalized probabilities
-        var r = sum_exp * _top_p * rng[0].cast[dtype]()
+        var r = sum_exp * _top_p * rng[0].cast[accum_type]()
         for i in range(k_val):
             r -= exp_vals_ptr[i]
             if r <= 0 or i == k_val - 1:

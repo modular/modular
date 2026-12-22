@@ -13,6 +13,7 @@
 """Checks that `view_copy_impl` copies a strided view into a dense tensor."""
 
 from builtin_primitives.primitives import (
+    _dynamic_tile,
     mogg_tensor_create_transpose,
     mogg_tensor_init,
     view_copy_impl,
@@ -20,6 +21,7 @@ from builtin_primitives.primitives import (
 from layout import Coord, Idx, row_major
 from max.gpu.host import DeviceContext
 from std.testing import TestSuite, assert_equal
+from std.utils import IndexList
 
 
 def test_copies_transposed_view() raises:
@@ -28,11 +30,15 @@ def test_copies_transposed_view() raises:
     )
     var dst = List[Float32](length=12, fill=-1)
     var input = mogg_tensor_init[DType.float32](
-        src.unsafe_ptr().unsafe_bitcast[NoneType](),
+        _dynamic_tile(
+            src.unsafe_ptr().unsafe_bitcast[Int8](), IndexList[1](48)
+        ),
         row_major(Coord(Idx[3], Idx[4])),
     )
     var output = mogg_tensor_init[DType.float32](
-        dst.unsafe_ptr().unsafe_bitcast[NoneType](),
+        _dynamic_tile(
+            dst.unsafe_ptr().unsafe_bitcast[Int8](), IndexList[1](48)
+        ),
         row_major(Coord(Idx[4], Idx[3])),
     )
     comptime output_shape = Coord(Idx[4], Idx[3])

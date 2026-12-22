@@ -117,6 +117,11 @@ pub struct SpecFeed {
     /// the drafts one, one more previous-step input right after the
     /// previous drafts ([`Self::with_draft_scores`]).
     pub draft_scores: bool,
+    /// The decoder's signal buffers, one per device, which the helper takes
+    /// last and broadcasts the cache-length bump over; 0 for a decoder that
+    /// takes none, whose helper copies each device the bump
+    /// ([`Self::with_signals`]).
+    pub signals: usize,
 }
 
 impl SpecFeed {
@@ -138,6 +143,7 @@ impl SpecFeed {
             token_offsets: true,
             drafts: true,
             draft_scores: false,
+            signals: 0,
         }
         .with_draft_scores(per_row)
     }
@@ -155,6 +161,7 @@ impl SpecFeed {
             token_offsets: true,
             drafts: false,
             draft_scores: false,
+            signals: 0,
         }
     }
 
@@ -176,15 +183,27 @@ impl SpecFeed {
         }
     }
 
+    /// The feed, once checked as the build that takes the decoder's
+    /// `signals` signal buffers after the replica bounds.
+    #[must_use]
+    pub fn with_signals(self, signals: usize) -> Self {
+        Self {
+            expected_inputs: self.expected_inputs - self.signals + signals,
+            signals,
+            ..self
+        }
+    }
+
     /// How many staged inputs the helper writes: every input it declares
     /// but the previous step's outputs and draft scores, the row map, any
-    /// token offsets and the replica bounds.
+    /// token offsets, the replica bounds and the signal buffers.
     #[must_use]
     pub fn destinations(&self) -> usize {
         (self.expected_inputs).saturating_sub(
             self.prev_inputs()
                 + usize::from(self.token_offsets)
-                + usize::from(self.replica_bounds.is_some()),
+                + usize::from(self.replica_bounds.is_some())
+                + self.signals,
         )
     }
 
@@ -243,9 +262,14 @@ impl SpecFeed {
 pub enum FeedLayout {
     /// A speculative artifact's packed feed ([`SpecFeed::artifact`]): the
     /// previous step's accepted counts, tokens and drafts, its draft scores
-    /// when the build feeds them, the row map, the token offsets, and
-    /// `replicas`' row bounds on the host.
-    Packed { replicas: usize, draft_scores: bool },
+    /// when the build feeds them, the row map, the token offsets,
+    /// `replicas`' row bounds on the host, and the decoder's `signals`
+    /// signal buffers.
+    Packed {
+        replicas: usize,
+        draft_scores: bool,
+        signals: usize,
+    },
     /// A sampled decoder's token feed: the previous step's sampled tokens
     /// and their offsets, written into the staged token input and nothing
     /// else. The host stages each row's cache length counting its token in
@@ -261,6 +285,7 @@ impl From<&SpecFeed> for FeedLayout {
         Self::Packed {
             replicas: feed.replica_bounds.unwrap_or(1),
             draft_scores: feed.draft_scores,
+            signals: feed.signals,
         }
     }
 }
@@ -372,7 +397,8 @@ mod tests {
             FeedLayout::from(&spec),
             FeedLayout::Packed {
                 replicas: 2,
-                draft_scores: false
+                draft_scores: false,
+                signals: 0,
             }
         );
         let plain = SpecFeed::artifact_plain();
@@ -403,5 +429,24 @@ mod tests {
         );
         assert_eq!(plain.clone().with_draft_scores(false), plain);
         assert!(!plain.draft_scores);
+    }
+
+    /// A broadcasting feed takes the decoder's signal buffers last: they
+    /// add to its inputs but not to its destinations.
+    #[test]
+    fn the_signal_buffers_follow_the_bounds() {
+        let plain = SpecFeed::artifact(6, 2, false);
+        let feed = plain.clone().with_signals(8);
+        assert_eq!(feed.expected_inputs, plain.expected_inputs + 8);
+        assert_eq!(feed.destinations(), plain.destinations());
+        assert_eq!(
+            FeedLayout::from(&feed),
+            FeedLayout::Packed {
+                replicas: 2,
+                draft_scores: false,
+                signals: 8,
+            }
+        );
+        assert_eq!(feed.with_signals(0), plain);
     }
 }

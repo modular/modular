@@ -26,8 +26,6 @@ manager reserves — still stores, as does an ordinary page. The scale arm runs
 the same check against the scale pool, whose bound `store_scale` computes from
 its own page count.
 """
-
-from std.collections import OptionalReg
 from std.math import ceildiv
 from std.utils.numerics import isnan, nan
 
@@ -320,7 +318,7 @@ def run_scale_guard_test[
     ]
     # The scale view covers every page but the canary, so the store through the
     # out-of-pool cell would land on it.
-    var scales_view = OptionalReg[Collection.scales_tt_type](
+    var scales_view = Optional[Collection.scales_tt_type](
         rebind[Collection.scales_tt_type](
             scales.device_tensor()
             .tile(

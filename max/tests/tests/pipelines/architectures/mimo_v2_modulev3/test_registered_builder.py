@@ -58,7 +58,7 @@ from max.pipelines.kv_cache import KVCacheConfig
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.lib.module_registration import RegisteredDecoderBuilder
 from max.pipelines.speculative.spec_adapters import VerifyFn
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 N_DEVICES = 2
 """The tiny fixture's device count: divides both KV groups' heads and the
@@ -92,9 +92,9 @@ def checkpoint(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(scope="module")
-def hf(checkpoint: Path) -> PretrainedConfig:
+def hf(checkpoint: Path) -> PreTrainedConfig:
     """The checkpoint's HuggingFace config."""
-    return PretrainedConfig(
+    return PreTrainedConfig(
         **json.loads((checkpoint / "config.json").read_text())
     )
 
@@ -104,7 +104,7 @@ def _refs(n_devices: int = N_DEVICES) -> list[DeviceRef]:
 
 
 def _kv_params(
-    hf: PretrainedConfig,
+    hf: PreTrainedConfig,
     *,
     speculative: bool = False,
     n_devices: int = N_DEVICES,
@@ -174,7 +174,7 @@ def _pipeline_config(
 
 
 def _load_context(
-    hf: PretrainedConfig,
+    hf: PreTrainedConfig,
     checkpoint: Path,
     *,
     data_parallel_degree: int = 1,
@@ -236,7 +236,7 @@ def _builder() -> RegisteredDecoderBuilder:
 
 
 def test_the_registered_builder_builds_the_plain_decoder(
-    hf: PretrainedConfig,
+    hf: PreTrainedConfig,
     checkpoint: Path,
 ) -> None:
     """The non-speculative build: a ``MiMoV2Decoder`` whose config took.
@@ -258,7 +258,7 @@ def test_the_registered_builder_builds_the_plain_decoder(
 
 
 def test_the_registered_builder_builds_the_speculative_decoder(
-    hf: PretrainedConfig,
+    hf: PreTrainedConfig,
     checkpoint: Path,
 ) -> None:
     """The selected-layer build: the decoder initialized the speculative
@@ -289,7 +289,7 @@ def test_the_registered_builder_builds_the_speculative_decoder(
 
 
 def test_the_registered_builder_refuses_a_dp_tp_mesh(
-    hf: PretrainedConfig,
+    hf: PreTrainedConfig,
     checkpoint: Path,
 ) -> None:
     """A dp x tp mesh -- 2 replicas over 4 devices -- is refused by the
@@ -319,7 +319,7 @@ def test_the_registered_builder_refuses_a_dp_tp_mesh(
 
 
 def test_the_registered_builder_refuses_dp_without_ep(
-    hf: PretrainedConfig,
+    hf: PreTrainedConfig,
     checkpoint: Path,
 ) -> None:
     """DP attention without expert parallelism over every device is
@@ -336,7 +336,7 @@ def test_the_registered_builder_refuses_dp_without_ep(
 
 
 def test_the_registered_builder_refuses_tp_spec_ep(
-    hf: PretrainedConfig,
+    hf: PreTrainedConfig,
     checkpoint: Path,
 ) -> None:
     """A TP speculative build with expert parallelism is refused: the
@@ -360,7 +360,7 @@ def test_the_registered_builder_refuses_tp_spec_ep(
 
 
 def test_the_built_decoder_verifies_through_the_dflash_adapter(
-    hf: PretrainedConfig,
+    hf: PreTrainedConfig,
     checkpoint: Path,
 ) -> None:
     """The selected-layer build wires into the DFlash adapter's verify.

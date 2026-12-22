@@ -320,7 +320,9 @@ class Lfm3AudioLanguage(Lfm3VlLanguage):
         mask = np.zeros(self.vocab_size, dtype=np.float32)
         mask[self.suppressed_token_ids] = -np.inf
         logits = super()._logits(h)
-        return logits + F.constant(mask, device=logits.device)
+        return logits + F.constant(mask, device=logits.device).cast(
+            logits.dtype
+        )
 
 
 class Lfm3SpeechLanguage(Lfm3AudioLanguage):

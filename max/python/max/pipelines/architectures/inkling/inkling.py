@@ -656,7 +656,7 @@ class Inkling(Module[..., TailOutputs]):
         return gather_vocabulary(self.unembed(h))
 
     def _convert_logits(self, logits: Tensor) -> Tensor:
-        """Masks the untrained vocabulary tail, then casts to float32."""
+        """Masks the untrained vocabulary tail."""
         if self._padded_tail_mask is not None:
             # Sends the untrained tail of the vocabulary to negative
             # infinity. Materialized row: concatenated stride-zero broadcasts
@@ -664,7 +664,7 @@ class Inkling(Module[..., TailOutputs]):
             logits = logits + F.constant(
                 self._padded_tail_mask, DType.float32, device=logits.device
             ).cast(logits.dtype)
-        return logits.cast(DType.float32)
+        return logits
 
     def _logits(
         self, h: Tensor, logit_rows: LogitRowsArg, input_row_offsets: Tensor

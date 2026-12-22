@@ -18,7 +18,7 @@ from max.gpu import thread_idx
 from max.gpu.host.compile import _compile_code
 from std.utils import IndexList
 from std.utils.static_tuple import StaticTuple
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import MI355X
 
 
 @__llvm_metadata(`rocdl.waves_per_eu`=SIMDLength(3))
@@ -47,13 +47,13 @@ def main():
         _compile_code[
             my_kernel,
             emission_kind=.llvm,
-            target=get_gpu_target["mi355x"](),
+            target=MI355X,
         ]()
     )
     print(
         _compile_code[
             duplicated_metadata,
             emission_kind=.llvm,
-            target=get_gpu_target["mi355x"](),
+            target=MI355X,
         ]()
     )

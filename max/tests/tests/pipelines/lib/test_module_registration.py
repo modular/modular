@@ -168,7 +168,7 @@ from max.pipelines.lora import LoRAManagerV3, LoRATargetModule
 from max.pipelines.modeling.types import PipelineTask
 from max.tensor import Tensor, defaults
 from max.tensor.sharding import DeviceMesh, TensorLayout
-from transformers import AutoConfig
+from transformers import AutoConfig, PreTrainedConfig
 from typing_extensions import Self
 
 X = TensorType(DType.float32, [2], device=DeviceRef.CPU())
@@ -195,13 +195,13 @@ class ToyConfig:
 
     @classmethod
     def calculate_max_seq_len(
-        cls, huggingface_config: AutoConfig, model_config: Any
+        cls, huggingface_config: PreTrainedConfig, model_config: Any
     ) -> int:
         return 16
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> ToyConfig:
@@ -2069,13 +2069,13 @@ def test_finalize_config_finalizes_an_in_place_config_on_a_copy() -> None:
 
         @classmethod
         def calculate_max_seq_len(
-            cls, huggingface_config: AutoConfig, model_config: Any
+            cls, huggingface_config: PreTrainedConfig, model_config: Any
         ) -> int:
             return 16
 
         def finalize(
             self,
-            huggingface_config: AutoConfig,
+            huggingface_config: PreTrainedConfig,
             state_dict: Mapping[str, Any],
             outputs: ModelOutputConfig,
         ) -> None:
@@ -2093,7 +2093,7 @@ def test_finalize_config_rejects_another_config_type() -> None:
     class Wrong(ToyConfig):
         def finalize(
             self,
-            huggingface_config: AutoConfig,
+            huggingface_config: PreTrainedConfig,
             state_dict: Mapping[str, Any],
             outputs: ModelOutputConfig,
         ) -> Any:
@@ -2259,7 +2259,7 @@ class TargetConfig(ToyConfig, ExpertParallelDeploymentConfig):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> TargetConfig:

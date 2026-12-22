@@ -63,7 +63,7 @@ import copy
 import gc
 import logging
 import time
-from collections.abc import Callable, Container, Iterator, Sequence
+from collections.abc import Callable, Container, Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import (
@@ -2104,10 +2104,7 @@ class OverlapTextGenerationPipeline(
         )
         self.session = session
         self._label_scorer = BatchLabelScorer(
-            session,
-            self._devices[0],
-            pipeline_config.sampling.in_dtype,
-            self.vocab_size,
+            session, self._devices[0], self.vocab_size
         )
 
         # Configure session with pipeline settings.
@@ -2279,6 +2276,7 @@ class OverlapTextGenerationPipeline(
                 pipeline_config,
                 sampler_device_ref,
                 self.vocab_size,
+                self._pipeline_model.logits_dtype,
                 custom_extensions=sampler_extensions,
             )
             bitmask_sampler = samplers.get(GraphRole.SAMPLER_BITMASK)
@@ -2625,7 +2623,7 @@ class OverlapTextGenerationPipeline(
         self,
         batch_size: int,
         batch_characteristics: BatchCharacteristics,
-    ) -> Iterator[ModelInputs]:
+    ) -> Generator[ModelInputs]:
         dp_size = self._pipeline_config.model.data_parallel_degree
         replica_batches: list[list[TextContext]] = []
 

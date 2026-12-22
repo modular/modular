@@ -15,7 +15,7 @@ from std.memory import bitcast
 from std.sys import masked_store
 from std.sys.intrinsics import llvm_intrinsic
 from qaic_max.target import HVX_VECTOR_SIZE, num_hvx_threads
-from qaic_max.dma import DMAOps
+from qaic_max.dma import DMAOps, UINT16_MAX_U32
 from qaic_max.qshim import (
     QShim2DUdmaDescAttrs,
     QShimUdmaDescCommonAttrs,
@@ -87,6 +87,7 @@ def _dma_b[
     b_mxfp6_fixed_grid: Bool = False,
     b_mxfp4: Bool = False,
     b_mxfp8: Bool = False,
+    b_packed_2d_dma: Bool = False,
 ](
     is_hmx: Bool,
     thread_id: UInt32,
@@ -106,7 +107,10 @@ def _dma_b[
     K×N, or N×K when b_transposed) — the caller later croutonizes dst.
     b_packed=True: B_dev is a tile-major crouton grid (fixed KC×NC tiles ordered
     (p, j)); linear-copy the (pc, jc) crouton tile straight into dst, ready for
-    HMX. `num_n_tiles` is the total N-tile count (grid stride).
+    HMX. `num_n_tiles` is the total N-tile count (grid stride). With
+    `b_packed_2d_dma`, the tile is read as equal rows that fit one native 2-D
+    descriptor, not as one row that `submit_2d` splits into a linear
+    descriptor per 64 KiB.
     b_mxfp6=True, b_mxfp6_fixed_grid=False (per-tile mini-tensor scheme,
     `test_matmul_mxfp6.mojo`'s own fixture format): B_dev is a tile-major grid
     of the SAME (p, j) tiles, each one independently MXFP6-compressed (per
@@ -269,16 +273,29 @@ def _dma_b[
             0,
         )
     elif b_packed:
-        var tile_bytes = UInt32(kc * nc * 2)
-        var off = (pc * num_n_tiles + jc) * kc * nc * 2
+        var tile_bytes = kc * nc * 2
+        var off = (pc * num_n_tiles + jc) * tile_bytes
+        var rows = 1
+        var row_bytes = tile_bytes
+        comptime if b_packed_2d_dma:
+            # The tile is contiguous but wider than a descriptor's 16-bit width
+            # field. Read as equal rows, it takes one native 2-D descriptor; as
+            # one row, `submit_2d` splits it into a linear descriptor per
+            # 64 KiB, and each submit holds up the HMX thread.
+            while (
+                row_bytes > Int(UINT16_MAX_U32)
+                and row_bytes % (2 * HVX_VECTOR_SIZE) == 0
+            ):
+                row_bytes //= 2
+                rows *= 2
         return DMAOps.submit_2d(
             thread_id,
             B_dev.unsafe_offset(off),
             dst,
-            UInt32(1),
-            tile_bytes,
-            tile_bytes,
-            tile_bytes,
+            UInt32(rows),
+            UInt32(row_bytes),
+            UInt32(row_bytes),
+            UInt32(row_bytes),
             0,
         )
     elif b_transposed:
@@ -1003,6 +1020,7 @@ def _dma_b_ring_tile[
     b_mxfp6_fixed_grid: Bool,
     b_mxfp4: Bool,
     b_mxfp8: Bool,
+    b_packed_2d_dma: Bool = False,
 ](
     is_hmx: Bool,
     thread_id: UInt32,
@@ -1037,7 +1055,7 @@ def _dma_b_ring_tile[
         seq % _B_RING_DEPTH,
     )
     comptime if b_packed:
-        return _dma_b[b_transposed, True](
+        return _dma_b[b_transposed, True, b_packed_2d_dma=b_packed_2d_dma](
             is_hmx,
             thread_id,
             b_scratch,
@@ -1100,6 +1118,7 @@ def run_matmul_generic_batch[
     b_mxfp4: Bool = False,
     b_mxfp8: Bool = False,
     a_crouton: Bool = False,
+    b_packed_2d_dma: Bool = False,
 ](
     vtcm: MatmulGenericVtcm,
     A_dev: ImmPointer[UInt8, _],
@@ -1265,6 +1284,7 @@ def run_matmul_generic_batch[
             b_mxfp6_fixed_grid,
             b_mxfp4,
             b_mxfp8,
+            b_packed_2d_dma,
         ](
             is_hmx,
             thread_id,
@@ -1378,6 +1398,7 @@ def run_matmul_generic_batch[
                         b_mxfp6_fixed_grid,
                         b_mxfp4,
                         b_mxfp8,
+                        b_packed_2d_dma,
                     ](
                         is_hmx,
                         thread_id,

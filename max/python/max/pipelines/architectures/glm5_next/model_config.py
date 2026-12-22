@@ -62,7 +62,7 @@ from max.pipelines.modeling.config_enums import (
 )
 from max.pipelines.weights import resolve_hf_quant_config
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from . import hybrid_layout
@@ -91,7 +91,7 @@ _DECLARED_DTYPES = {
 }
 
 
-def _declared_dtype(text_config: AutoConfig) -> DType | None:
+def _declared_dtype(text_config: PreTrainedConfig) -> DType | None:
     """The dtype the checkpoint declares for its unquantized tensors."""
     for attr in ("dtype", "torch_dtype"):
         declared = getattr(text_config, attr, None)
@@ -140,7 +140,7 @@ class Glm5NextDFlyConfig:
             )
 
     @classmethod
-    def from_hf(cls, huggingface_config: AutoConfig) -> Self:
+    def from_hf(cls, huggingface_config: PreTrainedConfig) -> Self:
         """Reads each field from the checkpoint's ``dflash_config``."""
         block = getattr(huggingface_config, "dflash_config", None) or {}
         correction = block.get("hidden_correction", {})
@@ -377,7 +377,7 @@ class Glm5NextConfig(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> Self:
@@ -483,7 +483,7 @@ class Glm5NextConfig(
 
     @classmethod
     def construct_partition_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> PartitionSpec:
         """Returns where the decoder may be cut into pipeline stages.
 
@@ -512,7 +512,7 @@ class Glm5NextConfig(
     @override
     @classmethod
     def calculate_max_seq_len(
-        cls, huggingface_config: AutoConfig, model_config: MAXModelConfig
+        cls, huggingface_config: PreTrainedConfig, model_config: MAXModelConfig
     ) -> int:
         """Bounds against the *text* config's ``max_position_embeddings``."""
         return upper_bounded_default(
@@ -629,7 +629,7 @@ class Glm5NextConfig(
 
     @classmethod
     def estimate_vision_cache_entry_bytes(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> int:
         """Bytes one largest-budget image occupies in the vision cache."""
         spec = cls.get_vision_cache_row_spec(huggingface_config)
@@ -641,7 +641,7 @@ class Glm5NextConfig(
 
     @classmethod
     def get_vision_cache_row_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> tuple[int, DType] | None:
         """One decoder-width bfloat16 row per merged vision token.
 
@@ -655,13 +655,13 @@ class Glm5NextConfig(
         return text_config.hidden_size, DType.bfloat16
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """How many layers the text tower has."""
         return hybrid_layout.get_num_layers(huggingface_config)
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

@@ -2711,7 +2711,7 @@ def mla_decode_sm100_dispatch[
     topk_lengths: TopkLengthsPtrType = null_pointer[TopkLengthsPtrType](),
     attn_sink_ptr: AttnSinkPtrType = null_pointer[AttnSinkPtrType](),
     # Extra KV parameters (forwarded to mla_decode_sm100_sink_split_k).
-    extra_k: OptionalReg[k_t] = None,
+    extra_k: Optional[k_t] = None,
     extra_d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
     extra_indices_stride: Int = 0,
     extra_topk_lengths: TopkLengthsPtrType = unread_pointer[
@@ -3034,7 +3034,7 @@ def _mla_decode_sm100_dispatch_impl[
     topk_lengths: TopkLengthsPtrType = null_pointer[TopkLengthsPtrType](),
     attn_sink_ptr: AttnSinkPtrType = null_pointer[AttnSinkPtrType](),
     # Extra KV parameters (forwarded to mla_decode_sm100_sink_split_k).
-    extra_k: OptionalReg[k_t] = None,
+    extra_k: Optional[k_t] = None,
     extra_d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
     extra_indices_stride: Int = 0,
     extra_topk_lengths: TopkLengthsPtrType = unread_pointer[
@@ -3506,7 +3506,7 @@ def mla_decode_sm100_sink_split_k[
     # Extra KV: separate always-attend cache. When extra_k is provided
     # (non-default), the sparse kernel appends extra_topk tokens after
     # the original topk tokens in a unified loop.
-    extra_k: OptionalReg[k_t] = None,
+    extra_k: Optional[k_t] = None,
     extra_d_indices: OptionalReg[Pointer[Int32, MutAnyOrigin]] = None,
     extra_indices_stride: Int = 0,
     extra_topk_lengths: TopkLengthsPtrType = unread_pointer[

@@ -24,9 +24,8 @@ conventions:
 Inactive expert slots carry expert_id = -1 and a zero-length span in
 expert_start_indices. The scheduler skips them without emitting tiles.
 
-Epilogue fusion mirrors `mo.matmul`'s exact mechanism (see
-`matmul/registrations.mojo`): `c` is declared as a fused
-`_LegacyComputeOutput` rather than a plain `Output & Tensor`, and
+Epilogue fusion uses the legacy compute-output mechanism: `c` is declared as a
+fused `_LegacyComputeOutput` rather than a plain `Output & Tensor`, and
 `has_epilogue_fusion` is a graph-compiler-supplied comptime parameter.
 Whenever the compiler fuses an elementwise consumer onto this op's output,
 `execute` detects it from whether `c` arrives `_LegacyComputable` (compute
@@ -112,7 +111,8 @@ def _identity_epilogue[
 struct GroupedMatmulRagged:
     """Registers the `matmul.grouped.ragged` graph op for Dragonfly.
 
-    The output is a `_LegacyComputeOutput`, handled as in `mo.matmul`.
+    The output is a `_LegacyComputeOutput`, handled as the module docstring
+    describes.
     """
 
     @inline(.always)

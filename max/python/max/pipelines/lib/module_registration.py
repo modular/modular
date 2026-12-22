@@ -173,7 +173,7 @@ from max.tensor.sharding import (
     Replicated,
     TensorLayout,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from .decoder_scratch import DecoderScratch, build_decoder_scratch
 from .graph_specs import GraphRole, GraphSpec, _EagerCallable
@@ -1500,7 +1500,7 @@ def _returned_types(spec: GraphSpec) -> tree.Tree[Type[Any]]:
 
 def finalize_config(
     config: ArchConfig,
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     state_dict: MutableMapping[str, Any],
     outputs: ModelOutputConfig,
 ) -> ArchConfig:

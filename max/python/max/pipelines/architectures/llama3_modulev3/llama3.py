@@ -183,9 +183,9 @@ class Llama3TextModel(
     def _compute_logits(self, h: Tensor) -> Tensor:
         """Compute logits from hidden states, handling weight tying."""
         if self.tie_word_embeddings:
-            return F.cast(h @ self.embed_tokens.weight.T, DType.float32)
+            return h @ self.embed_tokens.weight.T
         assert self.lm_head is not None
-        return F.cast(self.lm_head(h), DType.float32)
+        return self.lm_head(h)
 
     def embed(self, tokens: Tensor) -> Tensor:
         """Embeds tokens with the checkpoint's input scale."""
@@ -195,10 +195,13 @@ class Llama3TextModel(
         return h
 
     def project_logits(self, h: Tensor) -> Tensor:
-        """Projects normalized rows to scaled float32 logits."""
+        """Projects normalized rows to logits.
+
+        A logits scale, when the checkpoint sets one, divides in float32.
+        """
         logits = self._compute_logits(h)
         if self.logits_scaling != 1.0:
-            logits = logits / self.logits_scaling
+            logits = logits.cast(DType.float32) / self.logits_scaling
         return logits
 
     def _head(self) -> LogitsHead:

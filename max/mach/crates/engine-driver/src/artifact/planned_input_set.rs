@@ -153,7 +153,7 @@ struct Input {
 enum Store {
     /// Wired once at load. `Some` when this set owns the buffer (a signal
     /// buffer); the EP counters belong to the EP handshake.
-    Fixed(#[allow(dead_code)] Option<TensorHandle>),
+    Fixed(Option<TensorHandle>),
     /// A view of the unified KV arena, wired at load and again when the
     /// arena moves ([`PlannedInputSet::rewire_kv`]).
     Kv(KvView),
@@ -1077,6 +1077,18 @@ impl PlannedInputSet {
         wired.clear();
     }
 
+    /// The decoder's signal buffers in slot order, which is device order:
+    /// the ones a broadcasting overlap feed takes after its replica bounds.
+    pub(crate) fn feed_signals(&self) -> Vec<&TensorHandle> {
+        (self.inputs.iter())
+            .filter(|input| input.field == Field::Signal)
+            .filter_map(|input| match &input.store {
+                Store::Fixed(tensor) => tensor.as_ref(),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The staged buffers the overlap feed writes through: the token input
     /// and a fused graph's draft input on device 0, then the draft scores a
     /// per-row verify's plan declares, then each cache-length input
@@ -1654,6 +1666,10 @@ impl ShapeTarget for PlannedForward<'_> {
 impl OverlapForward for PlannedForward<'_> {
     fn feed_destinations(&self) -> Option<Vec<&TensorHandle>> {
         self.inputs.feed_destinations()
+    }
+
+    fn feed_signals(&self) -> Vec<&TensorHandle> {
+        self.inputs.feed_signals()
     }
 
     fn launch(
@@ -2561,7 +2577,14 @@ fn stage<'a>(
                 .expect("summed context length fits in u32");
             one(le(&[total]), 1)
         }
-        Field::Logits
+        Field::NextTokenLogits
+        | Field::Logits
+        | Field::LogitOffsets
+        | Field::LastHiddenState
+        | Field::LastHiddenStatePerDevice
+        | Field::AllHiddenStates
+        | Field::AllNormalizedHiddenStates
+        | Field::SelectedLayerHiddenStates
         | Field::HiddenStateTap
         | Field::StageBoundaryOutputs
         | Field::ConvStates
@@ -4927,6 +4950,9 @@ mod tests {
         let mut rt = rt.with_execute_recording();
         crate::artifact::test_fixtures::install_collective_init_outputs(&rt, 2);
         let regions = engine_rt::collective_init::run_collective_init(&mut rt, "init.mef", 2)
+            .expect("the group's setup")
+            .expect("a group with regions")
+            .wrap_regions(&mut rt)
             .expect("the group's regions");
         // Wrapped device-major: data, signal, tcm on device 0, then device 1.
         let wrapped: Vec<u32> = (rt.wrap_device_memory_calls().iter())
@@ -4959,6 +4985,9 @@ mod tests {
         let mut rt = rt.with_execute_recording();
         crate::artifact::test_fixtures::install_collective_init_outputs(&rt, 1);
         let regions = engine_rt::collective_init::run_collective_init(&mut rt, "init.mef", 1)
+            .expect("the group's setup")
+            .expect("a group with regions")
+            .wrap_regions(&mut rt)
             .expect("the group's regions");
         let set = PlannedInputSet::new(8, 0, &plan, &mut rt, &kv, None, false).expect("set");
         let Err(why) = set.with_collective_regions(&mut rt, &plan, regions) else {

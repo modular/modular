@@ -19,7 +19,7 @@ https://huggingface.co/SGLang/DeepSeek-V3-NextN as a reference.
 from __future__ import annotations
 
 from max.graph.weights import WeightData, Weights
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 DEEPSEEK_NEXTN_SAFETENSOR_MAP = {
     "model.": "",  # Removes the "model" prefix
@@ -37,7 +37,7 @@ DEEPSEEK_NEXTN_SAFETENSOR_MAP = {
 
 def convert_safetensor_state_dict(
     state_dict: dict[str, Weights],
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
     **unused_kwargs,
 ) -> dict[str, WeightData]:
     """Convert safetensor weights to MAX format for NextN model.

@@ -41,7 +41,7 @@ from max.pipelines.lib.weight_transform import (
 )
 from max.pipelines.speculative import sampleable_vocab_size
 from max.tensor import default_device, default_dtype
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 from ..laguna_modulev3.dflash import DFlashLaguna
@@ -87,7 +87,7 @@ class DFlashLagunaDraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

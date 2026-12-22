@@ -67,7 +67,7 @@ from max.pipelines.lib.registry import PIPELINE_REGISTRY
 from max.pipelines.lib.weight_transform import WeightTransform
 from max.pipelines.speculative import SpeculativeConfig
 from max.tensor import default_device
-from transformers import AutoConfig, PretrainedConfig
+from transformers import AutoConfig, PreTrainedConfig
 
 TESTDATA = Path(__file__).parent / "testdata"
 PUBLISHED_CONFIG = Path(__file__).parents[1] / "testdata" / "config.json"
@@ -85,7 +85,7 @@ _TRAINED_DRAFTS = 5
 """The published checkpoint's ``speculative_config.num_speculative_tokens``."""
 
 
-def _published() -> PretrainedConfig:
+def _published() -> PreTrainedConfig:
     return AutoConfig.from_pretrained(str(PUBLISHED_CONFIG))
 
 
@@ -141,7 +141,7 @@ def _speculative(num_draft_tokens: int | None) -> SpeculativeConfig:
 
 
 def _load_context(
-    huggingface_config: PretrainedConfig, num_draft_tokens: int
+    huggingface_config: PreTrainedConfig, num_draft_tokens: int
 ) -> ModelLoadContext:
     """A load context whose pipeline config holds only the fields
     ``configure_dfly_draft`` reads."""

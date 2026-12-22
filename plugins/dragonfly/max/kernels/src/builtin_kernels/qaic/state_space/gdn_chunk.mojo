@@ -490,6 +490,24 @@ def _issue_block_in(
     )
 
 
+# Out of line: inlined, LLVM hoists the vector constants above the role
+# branches, so the HMX thread (T8 on AI200) would run them too.
+@inline(.never)
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def _cast_out_rows(
+    dst: Pointer[Float16, MutUnsafeUntrackedOrigin],
+    rows: Pointer[Float32, MutUnsafeUntrackedOrigin],
+    n: Int,
+    tid: Int,
+):
+    """`dst[r] = fp16(rows[r])` for `n` rows, dealt over the HVX workers."""
+    for r in range(tid, n, HVX_WORKERS):
+        dst.unsafe_store[alignment=128](
+            r * ITEM_COLS,
+            _ld[ITEM_COLS](rows, r * ITEM_COLS).cast[DType.float16](),
+        )
+
+
 @inline(.never)
 def gdn_chunk_body[
     num_cores: Int, stamp: Bool = False
@@ -571,7 +589,15 @@ def gdn_chunk_body[
     var out_row_bytes = nv * HEAD_DIM * _F16_BYTES
     if is_hmx:
         _ = hmx_matmul_bias_init_16b()
+    var h_out = UInt32(0)
+    var out_pending = False
+    var h_state_out = UInt32(0)
+    var state_out_pending = False
 
+    debug_assert(
+        num_cores == Int(npu_num_cores()),
+        "gdn_chunk deals items over every core of the comptime count",
+    )
     for item in range(core, num_items, num_cores):
         var head = item // (HEAD_DIM // ITEM_COLS)
         var col0 = (item % (HEAD_DIM // ITEM_COLS)) * ITEM_COLS
@@ -599,7 +625,7 @@ def gdn_chunk_body[
                     UInt32(_ITEM_BYTES),
                     UInt32(_ITEM_BYTES),
                     UInt32(_ROW_BYTES),
-                    0,
+                    1,
                 )
                 # The first block's copies fly under the state wait.
                 blk_h = _issue_block_in(
@@ -622,6 +648,11 @@ def gdn_chunk_body[
                     rows_cap,
                 )
                 _ = DMAOps.wait(h_state)
+                # The load is ordered after the previous state store, so this
+                # wait is free; it retires the store's handle before reuse.
+                if state_out_pending:
+                    _ = DMAOps.wait(h_state_out)
+                    state_out_pending = False
             sync_threads[THREAD_MASK](tid)
             if is_walker:
                 _state_layout(buf, Int(tid), True)
@@ -721,36 +752,34 @@ def gdn_chunk_body[
                         0,
                     )
                 _mark[stamp](acc, _ST_FINAL)
+                # The cast below rewrites `st.out`, which the previous block's
+                # store still reads until `h_out` retires.
+                if is_hmx and out_pending:
+                    _ = DMAOps.wait(h_out)
+                    out_pending = False
                 sync_threads[THREAD_MASK](tid)
                 _mark[stamp](acc, _ST_FINAL_WAIT)
                 if is_hvx:
-                    for r in range(Int(tid), n, HVX_WORKERS):
-                        st.out.unsafe_store[alignment=128](
-                            r * ITEM_COLS,
-                            _ld[ITEM_COLS](buf.out_rows, r * ITEM_COLS).cast[
-                                DType.float16
-                            ](),
-                        )
+                    _cast_out_rows(st.out, buf.out_rows, n, Int(tid))
                 _mark[stamp](acc, _ST_CAST)
                 sync_threads[THREAD_MASK](tid)
                 _mark[stamp](acc, _ST_CAST_WAIT)
                 if is_hmx:
-                    _ = DMAOps.wait(
-                        DMAOps.submit_2d(
-                            tid,
-                            _bytes(st.out),
-                            _bytes(
-                                recurrence_output.unsafe_offset(
-                                    t0 * nv * HEAD_DIM + head * HEAD_DIM + col0
-                                )
-                            ),
-                            UInt32(n),
-                            UInt32(ITEM_COLS * _F16_BYTES),
-                            UInt32(out_row_bytes),
-                            UInt32(ITEM_COLS * _F16_BYTES),
-                            0,
-                        )
+                    h_out = DMAOps.submit_2d(
+                        tid,
+                        _bytes(st.out),
+                        _bytes(
+                            recurrence_output.unsafe_offset(
+                                t0 * nv * HEAD_DIM + head * HEAD_DIM + col0
+                            )
+                        ),
+                        UInt32(n),
+                        UInt32(ITEM_COLS * _F16_BYTES),
+                        UInt32(out_row_bytes),
+                        UInt32(ITEM_COLS * _F16_BYTES),
+                        0,
                     )
+                    out_pending = True
                 _mark[stamp](acc, _ST_OUT_DMA)
                 t0 += n
 
@@ -758,20 +787,24 @@ def gdn_chunk_body[
                 _state_layout(buf, Int(tid), False)
             sync_threads[THREAD_MASK](tid)
             if is_hmx:
-                _ = DMAOps.wait(
-                    DMAOps.submit_2d(
-                        tid,
-                        _bytes(buf.state_rm),
-                        _bytes(state_ddr),
-                        UInt32(HEAD_DIM),
-                        UInt32(_ITEM_BYTES),
-                        UInt32(_ROW_BYTES),
-                        UInt32(_ITEM_BYTES),
-                        0,
-                    )
+                h_state_out = DMAOps.submit_2d(
+                    tid,
+                    _bytes(buf.state_rm),
+                    _bytes(state_ddr),
+                    UInt32(HEAD_DIM),
+                    UInt32(_ITEM_BYTES),
+                    UInt32(_ROW_BYTES),
+                    UInt32(_ITEM_BYTES),
+                    0,
                 )
+                state_out_pending = True
             sync_threads[THREAD_MASK](tid)
             _mark[stamp](acc, _ST_STATE_OUT)
+    if is_hmx:
+        if out_pending:
+            _ = DMAOps.wait(h_out)
+        if state_out_pending:
+            _ = DMAOps.wait(h_state_out)
     _stage_end[stamp](acc, stage_out)
 
 

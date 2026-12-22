@@ -17,13 +17,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from max.pipelines.lib import Ignore, WeightRenaming, WeightRule
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 __all__ = ["muse_spark_dspark_weight_rules"]
 
 
 def muse_spark_dspark_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules that map the drafter's checkpoint onto its module.
 

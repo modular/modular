@@ -106,8 +106,9 @@ comptime _no_epilogue = _as_epilogue_fn(_no_epilogue_body)
 def preferred_simd_width[dtype: DType]() -> Int:
     """SIMD scalar count for fused GPU concat vectorization.
 
-    Uses 32-byte global loads on ``sm_100a``; otherwise the target's native
-    ``simd_width_of`` for ``dtype`` on the active GPU compilation target.
+    Uses 32-byte global loads on `sm_100a` and `sm_107a`; otherwise the
+    target's native `simd_width_of` for `dtype` on the active GPU compilation
+    target.
 
     Parameters:
         dtype: Element type used to compute the SIMD scalar width.
@@ -115,9 +116,9 @@ def preferred_simd_width[dtype: DType]() -> Int:
     comptime target = default_accelerator()
     return (
         32
-        // size_of[dtype]() if target._is_arch["sm_100a"]() else simd_width_of[
-            dtype, target=target
-        ]()
+        // size_of[dtype]() if (
+            target._is_arch["sm_100a"]() or target._is_arch["sm_107a"]()
+        ) else simd_width_of[dtype, target=target]()
     )
 
 

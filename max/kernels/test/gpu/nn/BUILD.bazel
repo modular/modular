@@ -27,15 +27,9 @@ _REQUIRES_DEVICE_GRAPHS = [
 
 _EXTRA_CONSTRAINTS = {
     # The fused add, norm and FP8 quantize is built for SM100 only.
-    "test_add_rms_norm_quantize_fp8_block.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_add_rms_norm_quantize_fp8_block.mojo": ["//:sm10x_gpu"],
     # The fused norm and MXFP8 quantize is built for SM100 only.
-    "test_rms_norm_quantize_mxfp8.mojo": select({
-        "//:b200_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_rms_norm_quantize_mxfp8.mojo": ["//:b200_gpu"],
     # The default kernel runs on `grouped_matmul`'s GPUs.
     "test_moe_expert_ffn.mojo": select({
         "//:h100_gpu": [],
@@ -50,23 +44,11 @@ _EXTRA_CONSTRAINTS = {
         "//:mi355_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    "test_mla_sparse_sentinel_mask.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_sparse_scale_overrides.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_nvfp4_routing.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_mla_sparse_sentinel_mask.mojo": ["//:sm10x_gpu"],
+    "test_mla_sparse_scale_overrides.mojo": ["//:sm10x_gpu"],
+    "test_mla_nvfp4_routing.mojo": ["//:sm10x_gpu"],
     # The MXFP4 indexer's windowed kept-block score hooks; SM100 scorer only.
-    "test_mla_index_windowed_keep.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_mla_index_windowed_keep.mojo": ["//:sm10x_gpu"],
     # The key tail's LayerNorm tree asserts a 32-lane warp.
     "test_indexer_k_quantize_store.mojo": ["//:nvidia_gpu"],
     # The query tail is warp-generic (one warp per head, `WARP_SIZE` wide);
@@ -79,10 +61,7 @@ _EXTRA_CONSTRAINTS = {
     "test_indexer_q_rope_weights_quantize.mojo": ["//:nvidia_gpu"],
     "test_indexer_qk_quantize_store.mojo": ["//:nvidia_gpu"],
     # MXFP4 packing uses SM100 conversion instructions.
-    "test_indexer_k_store.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_indexer_k_store.mojo": ["//:sm10x_gpu"],
     # PDL grid controls are a no-op below SM90, where the test would pass under
     # plain stream ordering without exercising PDL.
     "test_fused_qk_rms_norm_rope_pdl_race.mojo": select({
@@ -97,10 +76,7 @@ _EXTRA_CONSTRAINTS = {
     # m16n8k16 bfloat16 MMA fragments on 32-lane warps.
     "test_ihc.mojo": ["//:nvidia_gpu"],
     # Clusters, `st.async` and PDL need SM90+; the tile is sized for B200.
-    "test_ihc_fused.mojo": select({
-        "//:b200_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_ihc_fused.mojo": ["//:b200_gpu"],
     # The packed-indices kernel uses 32-lane warp masks (`match_any`).
     "test_moe_routing_packed.mojo": ["//:nvidia_gpu"],
     # PDL needs SM90+; below that the launches serialize and the test cannot fail.
@@ -128,10 +104,7 @@ _EXTRA_CONSTRAINTS = {
     "test_mha_decode_pipelined_register_owners.mojo": ["//:nvidia_gpu"],
     "test_mla_decode_fa2_register_owners.mojo": ["//:nvidia_gpu"],
     "test_mla_prefill_fa2_register_owners.mojo": ["//:nvidia_gpu"],
-    "test_mla_decode_qkv_fp8.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_mla_decode_qkv_fp8.mojo": ["//:sm10x_gpu"],
     "test_conv2d_im2col_apple.mojo": ["//:apple_gpu"],  # Apple M5 im2col conv2d — Metal only
     "test_topk_gpu_fi.mojo": select({
         "//:apple_gpu": ["@platforms//:incompatible"],
@@ -176,32 +149,17 @@ _EXTRA_CONSTRAINTS = {
     # Bounded masked DRAM->SRAM copy proof; the masked `cp.async` zero-fill
     # is NVIDIA-specific and verified on B200 only.
     "scout_tt_bounded_copy.mojo": ["//:nvidia_gpu"],
-    "test_mma_ws_ts.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mma_ws_ts_pv_m32.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_ws_intracta_combine.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_mma_ws_ts.mojo": ["//:sm10x_gpu"],
+    "test_mma_ws_ts_pv_m32.mojo": ["//:sm10x_gpu"],
+    "test_ws_intracta_combine.mojo": ["//:sm10x_gpu"],
     # NVFP4 quantization uses the SM100 or CDNA4 e2m1 convert.
     "test_fused_dual_qk_rms_norm_rope_nvfp4.mojo": select({
         "//:sm10x_gpu": [],
         "//:mi355_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    "test_fused_dual_qk_rms_norm_rope_nvfp4_launch.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_fused_rope_rmsnorm_nvfp4.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_fused_dual_qk_rms_norm_rope_nvfp4_launch.mojo": ["//:sm10x_gpu"],
+    "test_mla_fused_rope_rmsnorm_nvfp4.mojo": ["//:sm10x_gpu"],
     # Covers the NVFP4 latent cache too, whose e2m1 convert exists on SM100 and
     # CDNA4; every case runs on B200 and MI355.
     "test_mla_fused_rope_rmsnorm_cp.mojo": select({
@@ -256,91 +214,28 @@ _EXTRA_CONSTRAINTS = {
     # `mhc_pre` projects on the gfx950-only bf16 16x16x32 MFMA.
     "test_mhc_pre.mojo": ["//:mi355_gpu"],
     "test_mhc_post_pre.mojo": ["//:mi355_gpu"],
-    "test_conv2d_sm100.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_conv2d_sm100_narrow_out.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_conv2d_sm100_fp32_small_c.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_conv2d_sm100_column.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_conv2d_sm100_patch.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_conv2d_sm100_f96.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_conv2d_sm100_f96_epilogue.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_conv2d_sm100_k1x5.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_conv2d_sm100_k1x5_epilogue.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_conv2d_sm100_f192.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_conv2d_sm100_f192_epilogue.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_conv2d_sm100_epilogue_pdl_race.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_conv3d_sm100_epilogue_pdl_race.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_conv2d_sm100_pair_route.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_conv_sm100_flux.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_conv3d_qslice_sm100.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_conv3d_qslice_sm100_graph_replay.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_conv3d_sm100_col_umma.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_conv3d_sm100_tap_umma.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_conv3d_sm100_route.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_conv2d_sm100.mojo": ["//:sm10x_gpu"],
+    "test_conv2d_sm100_narrow_out.mojo": ["//:sm10x_gpu"],
+    "test_conv2d_sm100_fp32_small_c.mojo": ["//:sm10x_gpu"],
+    "test_conv2d_sm100_column.mojo": ["//:sm10x_gpu"],
+    "test_conv2d_sm100_patch.mojo": ["//:sm10x_gpu"],
+    "test_conv2d_sm100_f96.mojo": ["//:sm10x_gpu"],
+    "test_conv2d_sm100_f96_epilogue.mojo": ["//:sm10x_gpu"],
+    "test_conv2d_sm100_k1x5.mojo": ["//:sm10x_gpu"],
+    "test_conv2d_sm100_k1x5_epilogue.mojo": ["//:sm10x_gpu"],
+    "test_conv2d_sm100_f192.mojo": ["//:sm10x_gpu"],
+    "test_conv2d_sm100_f192_epilogue.mojo": ["//:sm10x_gpu"],
+    "test_conv2d_sm100_epilogue_pdl_race.mojo": ["//:sm10x_gpu"],
+    "test_conv3d_sm100_epilogue_pdl_race.mojo": ["//:sm10x_gpu"],
+    "test_conv2d_sm100_pair_route.mojo": ["//:sm10x_gpu"],
+    "test_conv_sm100_flux.mojo": ["//:sm10x_gpu"],
+    "test_conv3d_qslice_sm100.mojo": ["//:sm10x_gpu"],
+    "test_conv3d_qslice_sm100_graph_replay.mojo": ["//:sm10x_gpu"],
+    "test_conv3d_sm100_col_umma.mojo": ["//:sm10x_gpu"],
+    "test_conv3d_sm100_tap_umma.mojo": ["//:sm10x_gpu"],
+    "test_conv3d_sm100_route.mojo": ["//:sm10x_gpu"],
     "test_conv_transposed_cudnn.mojo": ["//:nvidia_gpu"],
-    "test_conv_dgrad_fp32.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_conv_dgrad_fp32.mojo": ["//:sm10x_gpu"],
     "test_irfft.mojo": ["//:nvidia_gpu"],
     "test_flash_attention_amd.mojo": ["//:amd_gpu"],
     # Apple M5+ (cc>=5) FA2-prefill: the kernel uses the 16x16 simdgroup MMA
@@ -358,27 +253,15 @@ _EXTRA_CONSTRAINTS = {
         "//:sm10x_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    "test_mla_decode_blockwise_fp8.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_mla_decode_blockwise_fp8.mojo": ["//:sm10x_gpu"],
     # The test body is SM100-only.
-    "test_mla_decode_kv_fp8.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_mla_decode_kv_fp8.mojo": ["//:sm10x_gpu"],
     # Drives the SM100 MLA FP8-KV decode kernel (MLA_SM100_Decode_KV_FP8).
     # SM100-only.
-    "test_mla_decode_kv_fp8_magnitude_stress.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_mla_decode_kv_fp8_magnitude_stress.mojo": ["//:sm10x_gpu"],
     # Native FP8 MLA decode MTP-fold cross-row leak canary: drives
     # `flare_mla_decoding`'s SM100 Layout-G/Layout-E fold kernels. SM100-only.
-    "test_mla_decode_fold_garbage_row_canary.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_mla_decode_fold_garbage_row_canary.mojo": ["//:sm10x_gpu"],
     # Scalar index kernel; arch-neutral fallbacks are valid on CDNA4.
     "test_index_fp8.mojo": select({
         "//:h100_gpu": [],
@@ -387,118 +270,40 @@ _EXTRA_CONSTRAINTS = {
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     # cp.async.bulk rows and Muse Spark's 8192 channels: sm_10x only
-    "test_gated_residual_rms_norm.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_gated_residual_rms_norm.mojo": ["//:sm10x_gpu"],
     # The SM100 K-streaming scorer only (tcgen05, TMA).
-    "test_index_fp8_sm100_kscale_war.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_index_fp8_sm100_kscale_war.mojo": ["//:sm10x_gpu"],
     # cp.async.bulk rows into an mbarrier ring: sm_10x only
-    "test_routed_rows_finalize.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_routed_rows_finalize.mojo": ["//:sm10x_gpu"],
     # tcgen05, TMA and a 148-CTA persistent grid: B200 only.
-    "test_moe_routed_experts_tp.mojo": select({
-        "//:b200_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_prefill_blockwise_fp8.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_moe_routed_experts_tp.mojo": ["//:b200_gpu"],
+    "test_mla_prefill_blockwise_fp8.mojo": ["//:sm10x_gpu"],
     # The test body is AMD-only.
-    "test_mla_decode_sparse_kv_fp8_gather.mojo": select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_decode_sparse_rows_inplace_amd.mojo": select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_mla_decode_sparse_kv_fp8_gather.mojo": ["//:mi355_gpu"],
+    "test_mla_decode_sparse_rows_inplace_amd.mojo": ["//:mi355_gpu"],
     # Kimi-K3.1's no-RoPE 512-wide sparse MLA shapes: gfx950 only.
-    "test_mla_k31_sparse_shapes_amd.mojo": select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_mla_k31_sparse_shapes_amd.mojo": ["//:mi355_gpu"],
     # The folded sparse FP8 Q store exists only on gfx950's sparse arm.
-    "test_mla_decode_sparse_q_fold_amd.mojo": select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_prefill_sparse_fp8_amd_determinism.mojo": select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_decode_sparse_rows_bf16_amd.mojo": select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_decode_lse_amd.mojo": select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_decode_sparse_bf16_key_amd.mojo": select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_mla_decode_sparse_q_fold_amd.mojo": ["//:mi355_gpu"],
+    "test_mla_prefill_sparse_fp8_amd_determinism.mojo": ["//:mi355_gpu"],
+    "test_mla_decode_sparse_rows_bf16_amd.mojo": ["//:mi355_gpu"],
+    "test_mla_decode_lse_amd.mojo": ["//:mi355_gpu"],
+    "test_mla_decode_sparse_bf16_key_amd.mojo": ["//:mi355_gpu"],
     # The test body is AMD-only.
-    "test_mla_prefill_sparse_kv_fp8_gather.mojo": select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_prefill_per_token_scale_fp8.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_decode_qkv_fp8_per_token_scale_rope_aware.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_decode_qkv_fp8_sliding_window.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_prefill_sparse.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_prefill_sparse_window.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_prefill_sparse_garbage_head_canary.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_prefill_sparse_qkv_fp8.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_sparse_nope512_graph.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_sparse_verify_rows_graph.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_prefill_sparse_qkv_nvfp4.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_prefill_sparse_nvfp4_convert_once.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_mla_prefill_sparse_kv_fp8_gather.mojo": ["//:mi355_gpu"],
+    "test_mla_prefill_per_token_scale_fp8.mojo": ["//:sm10x_gpu"],
+    "test_mla_decode_qkv_fp8_per_token_scale_rope_aware.mojo": ["//:sm10x_gpu"],
+    "test_mla_decode_qkv_fp8_sliding_window.mojo": ["//:sm10x_gpu"],
+    "test_mla_prefill_sparse.mojo": ["//:sm10x_gpu"],
+    "test_mla_prefill_sparse_window.mojo": ["//:sm10x_gpu"],
+    "test_mla_prefill_sparse_garbage_head_canary.mojo": ["//:sm10x_gpu"],
+    "test_mla_prefill_sparse_qkv_fp8.mojo": ["//:sm10x_gpu"],
+    "test_mla_sparse_nope512_graph.mojo": ["//:sm10x_gpu"],
+    "test_mla_sparse_verify_rows_graph.mojo": ["//:sm10x_gpu"],
+    "test_mla_prefill_sparse_qkv_nvfp4.mojo": ["//:sm10x_gpu"],
+    "test_mla_prefill_sparse_nvfp4_convert_once.mojo": ["//:sm10x_gpu"],
     # The fused absorb kernel stages Q in FP8 for the SM100 native sparse decode.
-    "test_mla_decode_absorb_q.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_mla_decode_absorb_q.mojo": ["//:sm10x_gpu"],
     # The merge cases run the backend's own sparse decode: SM10x through the
     # `.cp` op's kernels, gfx950 through the graph's AMD sparse arm, whose
     # in-place and gather sub-arms write `lse_out` per S=1 row.
@@ -507,76 +312,25 @@ _EXTRA_CONSTRAINTS = {
         "//:mi355_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
-    "test_mla_decode_sparse_qkv_fp8.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_decode_sparse_qkv_nvfp4.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_decode_sparse_qkv_fp8_smoke.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_decode_sparse_skip_masked_tiles.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_decode_sparse_kpool_tail.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_decode_qkv_fp8_tail_stress.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_decode_fp8_q_graph_amd.mojo": select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_decode_fp8_q_graph_sm100.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_decode_split_policy.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_decode_combine_pdl.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_decode_config_stages.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_decode_sparse_kv_fp8.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_decode_sparse_kv_fp8_blockwise.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_decode_sparse_kv_bf16.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "test_mla_decode_fp8_q_graph_nope.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_mla_decode_sparse_qkv_fp8.mojo": ["//:sm10x_gpu"],
+    "test_mla_decode_sparse_qkv_nvfp4.mojo": ["//:sm10x_gpu"],
+    "test_mla_decode_sparse_qkv_fp8_smoke.mojo": ["//:sm10x_gpu"],
+    "test_mla_decode_sparse_skip_masked_tiles.mojo": ["//:sm10x_gpu"],
+    "test_mla_decode_sparse_kpool_tail.mojo": ["//:sm10x_gpu"],
+    "test_mla_decode_qkv_fp8_tail_stress.mojo": ["//:sm10x_gpu"],
+    "test_mla_decode_fp8_q_graph_amd.mojo": ["//:mi355_gpu"],
+    "test_mla_decode_fp8_q_graph_sm100.mojo": ["//:sm10x_gpu"],
+    "test_mla_decode_split_policy.mojo": ["//:sm10x_gpu"],
+    "test_mla_decode_combine_pdl.mojo": ["//:sm10x_gpu"],
+    "test_mla_decode_config_stages.mojo": ["//:sm10x_gpu"],
+    "test_mla_decode_sparse_kv_fp8.mojo": ["//:sm10x_gpu"],
+    "test_mla_decode_sparse_kv_fp8_blockwise.mojo": ["//:sm10x_gpu"],
+    "test_mla_decode_sparse_kv_bf16.mojo": ["//:sm10x_gpu"],
+    "test_mla_decode_fp8_q_graph_nope.mojo": ["//:sm10x_gpu"],
     # Thread-block clusters, sized for B200's GPC layout.
-    "test_topk_cluster_det.mojo": select({
-        "//:b200_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_topk_cluster_det.mojo": ["//:b200_gpu"],
     # The indexer's SM100 scorer and the SM100 sparse MLA decode it feeds.
-    "test_mla_index_fp8_deterministic.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_mla_index_fp8_deterministic.mojo": ["//:sm10x_gpu"],
     # Scalar MLA index kernel; arch-neutral fallbacks are valid on CDNA4.
     "test_mla_index_fp8.mojo": select({
         "//:h100_gpu": [],
@@ -591,15 +345,9 @@ _EXTRA_CONSTRAINTS = {
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     # Hy4-flash's own-group selection, on the SM100 scorer it runs on.
-    "test_mla_index_kpool_own_group.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_mla_index_kpool_own_group.mojo": ["//:sm10x_gpu"],
     # Hy4-flash's pool-and-store, run on the SM100 FP8 format it targets.
-    "test_mla_index_kpool_pool_store.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_mla_index_kpool_pool_store.mojo": ["//:sm10x_gpu"],
     # The fused k-pool append quantizes to FP8 and stores through the paged
     # cache; built for the SM100 and MI355 FP8 formats only.
     "test_mla_index_kpool_append.mojo": select({
@@ -657,10 +405,7 @@ _EXTRA_CONSTRAINTS = {
     }),  # FIXME: GEX-2562
     # Programmatic dependent launch is an SM90+ feature; elsewhere the test
     # would only repeat the unfused comparison.
-    "test_moe_routing_pdl.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_moe_routing_pdl.mojo": ["//:sm10x_gpu"],
     # TODO(GEX-3342): the router's warp bitonic top-k is wrong on Metal.
     "test_moe_routing_softmax.mojo": select({
         "//:apple_gpu": ["@platforms//:incompatible"],
@@ -706,109 +451,49 @@ _EXTRA_CONSTRAINTS = {
     }),  # FIXME: KERN-3390
     # SM100 FA4 1Q attention-sink double-count regression. SM100-only
     # (exercises the FA4 `fa4_softmax` 1Q warp-specialized path).
-    "attention/test_mha_sm100_1q_sink.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "attention/test_mha_sm100_1q_sink.mojo": ["//:sm10x_gpu"],
     # SM100 FA4 cross-stage P (2Q, non-WS) is an sm_10x kernel.
-    "attention/test_mha_sm100_crossp_last_block.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "attention/test_mha_sm100_crossp_last_block.mojo": ["//:sm10x_gpu"],
     # SM100 FA4 tile configs for a 192-wide key with a 128-wide value.
-    "attention/test_mha_sm100_split_kv_config.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "attention/test_mha_sm100_split_kv_config.mojo": ["//:sm10x_gpu"],
     # SM100 FA4 workspace split-K combine under PDL. sm_10x only.
-    "attention/test_fa4_splitk_combine_pdl.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "attention/test_fa4_splitk_combine_pdl.mojo": ["//:sm10x_gpu"],
     # SM100 ragged attention with the two-sided sliding-window band mask
     # against a host reference. B200-only.
-    "attention/test_mha_sm100_band_mask.mojo": select({
-        "//:b200_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "attention/test_mha_sm100_band_mask.mojo": ["//:b200_gpu"],
     # The SM100 attention kernel must wait for its PDL predecessor before it
     # reads the ragged row offsets. sm_10x only.
-    "attention/test_mha_sm100_pdl_row_offsets.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "attention/test_mha_sm100_pdl_row_offsets.mojo": ["//:sm10x_gpu"],
     # SM100 FA4 warp-specialized BM=32 (MMA_M=32) end-to-end: first live
     # elaboration of the packed-TMEM KV-ring + two-level combine datapath, driven
     # by the short-prompt (max_prompt_len<=32) WS dispatch route. B200-only.
-    "attention/test_mha_sm100_ws_bm32.mojo": select({
-        "//:b200_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "attention/test_mha_sm100_ws_bm32.mojo": ["//:b200_gpu"],
     # DSMEM (distributed shared memory) transport spike for the 1Q split-K
     # in-cluster combine (M3/M4): clusters + `mapa.shared::cluster` are a B200
     # feature.
-    "attention/test_dsmem_cluster_smoke.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "attention/test_dsmem_cluster_smoke.mojo": ["//:sm10x_gpu"],
     # DYNAMIC-cluster-dim DSMEM spike (§6): one kernel, NO static
     # `nvvm.cluster_dim` metadata, runtime `cluster_dim=` launch. Clusters +
     # DSMEM are an sm_10x feature.
-    "attention/test_dsmem_dyncluster_smoke.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "attention/test_dsmem_dyncluster_smoke.mojo": ["//:sm10x_gpu"],
     # Partial-warp cluster-mbarrier publish spike for the 1Q split-K combine
     # (M4): cluster-scoped mbarriers (`mbarrier.arrive.shared::cluster`) are an
     # sm_10x feature.
-    "attention/test_cluster_publish_smoke.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "attention/test_mha_sm100_qkv_fp8_d256_prefill.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "attention/test_mha_sm100_qkv_fp8_d256_paged.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "attention/test_mha_sm100_d256_pack_gqa.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "attention/test_mha_sm100_qkv_fp8_d512_prefill.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "attention/test_mha_sm100_d512_fuse_gqa_crossrow_canary.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "attention/test_cluster_publish_smoke.mojo": ["//:sm10x_gpu"],
+    "attention/test_mha_sm100_qkv_fp8_d256_prefill.mojo": ["//:sm10x_gpu"],
+    "attention/test_mha_sm100_qkv_fp8_d256_paged.mojo": ["//:sm10x_gpu"],
+    "attention/test_mha_sm100_d256_pack_gqa.mojo": ["//:sm10x_gpu"],
+    "attention/test_mha_sm100_qkv_fp8_d512_prefill.mojo": ["//:sm10x_gpu"],
+    "attention/test_mha_sm100_d512_fuse_gqa_crossrow_canary.mojo": ["//:sm10x_gpu"],
     # SM100 depth512 pair-CTA and FA4 attention-sink routes.
-    "attention/test_mha_sm100_depth512_sink.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "attention/test_mha_sm100_depth512_sink.mojo": ["//:sm10x_gpu"],
     # TEMPORARY (sub_rows gate): restored from a3b3414cd32^.
-    "attention/test_mha_sm100_qkv_bf16_fp16_d256_d512_decode.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "attention/test_mha_sm100_qkv_fp8_d64_prefill.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    "attention/test_mha_sm100_qkv_fp8_d128_prefill.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "attention/test_mha_sm100_qkv_bf16_fp16_d256_d512_decode.mojo": ["//:sm10x_gpu"],
+    "attention/test_mha_sm100_qkv_fp8_d64_prefill.mojo": ["//:sm10x_gpu"],
+    "attention/test_mha_sm100_qkv_fp8_d128_prefill.mojo": ["//:sm10x_gpu"],
     # Tail-stress regression guard for the FA4 256x P-scale (engineered
     # peaked softmax with an informative e4m3-underflow tail). SM100-only.
-    "attention/test_mha_sm100_qkv_fp8_d128_tail_stress.mojo": select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "attention/test_mha_sm100_qkv_fp8_d128_tail_stress.mojo": ["//:sm10x_gpu"],
     # TODO(KERN-2410): Investigate and enable on macOS
     "test_bicubic.mojo": select({
         "@platforms//os:macos": ["@platforms//:incompatible"],
@@ -1190,10 +875,7 @@ mojo_test(
         "test.resources:gpu-memory": "3",
     },
     tags = ["gpu"],
-    target_compatible_with = ["//:has_gpu"] + select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:sm10x_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:kv_cache",
@@ -1213,10 +895,7 @@ mojo_test(
         "test.resources:gpu-memory": "2",
     },
     tags = ["gpu"],
-    target_compatible_with = ["//:has_gpu"] + select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:sm10x_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:kv_cache",
@@ -1248,10 +927,7 @@ mojo_test(
         "test.resources:gpu-memory": "2",
     },
     tags = ["gpu"],
-    target_compatible_with = ["//:has_gpu"] + select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:sm10x_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:kv_cache",
@@ -1279,10 +955,7 @@ mojo_test(
         },
         main = "attention/test_mha_sm100_d512_pair_cta_k_tail.mojo",
         tags = ["gpu"],
-        target_compatible_with = ["//:has_gpu"] + select({
-            "//:sm10x_gpu": [],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }),
+        target_compatible_with = ["//:sm10x_gpu"],
         deps = [
             "//max:internal_utils",
             "//max:kv_cache",
@@ -1318,10 +991,7 @@ mojo_test(
         "test.resources:gpu-memory": "2",
     },
     tags = ["gpu"],
-    target_compatible_with = ["//:has_gpu"] + select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:sm10x_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:kv_cache",
@@ -1348,10 +1018,7 @@ mojo_test(
         "test.resources:gpu-memory": "3",
     },
     tags = ["gpu"],
-    target_compatible_with = ["//:has_gpu"] + select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:sm10x_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:kv_cache",
@@ -1378,10 +1045,7 @@ mojo_test(
         "test.resources:gpu-memory": "3",
     },
     tags = ["gpu"],
-    target_compatible_with = ["//:has_gpu"] + select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:sm10x_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:kv_cache",
@@ -1421,10 +1085,7 @@ mojo_test(
             "gpu",
             "manual",
         ],
-        target_compatible_with = ["//:has_gpu"] + select({
-            "//:sm10x_gpu": [],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }),
+        target_compatible_with = ["//:sm10x_gpu"],
         deps = [
             "//max:internal_utils",
             "//max:linalg",
@@ -1476,10 +1137,7 @@ mojo_test(
             "gpu",
             "manual",
         ],
-        target_compatible_with = ["//:has_gpu"] + select({
-            "//:sm10x_gpu": [],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }),
+        target_compatible_with = ["//:sm10x_gpu"],
         deps = [
             "//max:internal_utils",
             "//max:linalg",
@@ -1644,10 +1302,7 @@ mojo_test(
             "gpu",
             "manual",
         ],
-        target_compatible_with = ["//:has_gpu"] + select({
-            "//:sm10x_gpu": [],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }),
+        target_compatible_with = ["//:sm10x_gpu"],
         deps = [
             "//max:internal_utils",
             "//max:linalg",
@@ -1792,10 +1447,7 @@ mojo_test(
             "gpu",
             "manual",
         ],
-        target_compatible_with = ["//:has_gpu"] + select({
-            "//:sm10x_gpu": [],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }),
+        target_compatible_with = ["//:sm10x_gpu"],
         deps = [
             "//max:internal_utils",
             "//max:linalg",
@@ -2072,10 +1724,7 @@ mojo_test(
             "test.resources:gpu-memory": "2",
         },
         tags = ["gpu"],
-        target_compatible_with = ["//:has_gpu"] + select({
-            "//:sm10x_gpu": [],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }),
+        target_compatible_with = ["//:sm10x_gpu"],
         deps = [
             "//max:internal_utils",
             "//max:linalg",
@@ -2137,10 +1786,7 @@ mojo_test(
             "test.resources:gpu-memory": "3",
         },
         tags = ["gpu"],
-        target_compatible_with = ["//:has_gpu"] + select({
-            "//:sm10x_gpu": [],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }),
+        target_compatible_with = ["//:sm10x_gpu"],
         deps = [
             "//max:internal_utils",
             "//max:kv_cache",
@@ -2235,10 +1881,7 @@ mojo_test(
             "test.resources:gpu-memory": "3",
         },
         tags = ["gpu"],
-        target_compatible_with = ["//:has_gpu"] + select({
-            "//:sm10x_gpu": [],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }),
+        target_compatible_with = ["//:sm10x_gpu"],
         deps = [
             "//max:internal_utils",
             "//max:kv_cache",
@@ -2302,10 +1945,7 @@ mojo_test(
             "test.resources:gpu-memory": "3",
         },
         tags = ["gpu"],
-        target_compatible_with = ["//:has_gpu"] + select({
-            "//:sm10x_gpu": [],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }),
+        target_compatible_with = ["//:sm10x_gpu"],
         deps = [
             "//max:internal_utils",
             "//max:kv_cache",
@@ -2370,10 +2010,7 @@ mojo_test(
         "test.resources:gpu-memory": "3",
     },
     tags = ["gpu"],
-    target_compatible_with = ["//:has_gpu"] + select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:sm10x_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:kv_cache",
@@ -2408,10 +2045,7 @@ mojo_test(
             "test.resources:gpu-memory": "3",
         },
         tags = ["gpu"],
-        target_compatible_with = ["//:has_gpu"] + select({
-            "//:sm10x_gpu": [],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }),
+        target_compatible_with = ["//:sm10x_gpu"],
         deps = [
             "//max:internal_utils",
             "//max:kv_cache",
@@ -2434,10 +2068,7 @@ mojo_test(
     srcs = ["attention/test_naive_fa_decode_apple.mojo"],
     copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:apple_gpu",
-    ],
+    target_compatible_with = ["//:apple_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:kv_cache",
@@ -2455,10 +2086,7 @@ mojo_test(
     srcs = ["attention/test_naive_fa_decode_apple_sink.mojo"],
     copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:apple_gpu",
-    ],
+    target_compatible_with = ["//:apple_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:kv_cache",
@@ -2479,10 +2107,7 @@ mojo_test(
     srcs = ["test_apple_fa_prefill_paged.mojo"],
     copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:apple_gpu",
-    ],
+    target_compatible_with = ["//:apple_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:kv_cache",
@@ -2512,10 +2137,7 @@ mojo_test(
             "test.resources:gpu-memory": "2",
         },
         tags = ["gpu"],
-        target_compatible_with = [
-            "//:has_gpu",
-            "//:mi355_gpu",
-        ],
+        target_compatible_with = ["//:mi355_gpu"],
         deps = [
             "//max:internal_utils",
             "//max:linalg",
@@ -2700,10 +2322,7 @@ _MLA_DECODE_PAGED_CONFIGS = [
         },
         main = "test_mla_decode_paged_variable_{}.mojo".format(vendor),
         tags = ["gpu"],
-        target_compatible_with = ["//:has_gpu"] + select({
-            gpu: [],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }),
+        target_compatible_with = [gpu],
         deps = [
             "//max:internal_utils",
             "//max:kv_cache",
@@ -2741,10 +2360,7 @@ mojo_test(
         "gpu",
         "manual",
     ],
-    target_compatible_with = ["//:has_gpu"] + select({
-        "//:sm10x_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:sm10x_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:kv_cache",
@@ -2775,10 +2391,7 @@ mojo_test(
     },
     main = "test_mla_decode_paged_variable_amd.mojo",
     tags = ["gpu"],
-    target_compatible_with = ["//:has_gpu"] + select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:mi355_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:kv_cache",
@@ -2934,10 +2547,7 @@ _MLA_PREFILL_PAGED_VARIANTS = [
         },
         main = src,
         tags = ["gpu"],
-        target_compatible_with = ["//:has_gpu"] + select({
-            "//:sm10x_gpu": [],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }),
+        target_compatible_with = ["//:sm10x_gpu"],
         deps = [
             "//max:internal_utils",
             "//max:kv_cache",
@@ -2977,10 +2587,7 @@ _MLA_PREFILL_PAGED_AMD_PAGE_SIZES = [
         },
         main = "test_mla_prefill_amd_cached_prefix.mojo",
         tags = ["gpu"],
-        target_compatible_with = ["//:has_gpu"] + select({
-            "//:mi355_gpu": [],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }),
+        target_compatible_with = ["//:mi355_gpu"],
         deps = [
             "//max:internal_utils",
             "//max:kv_cache",
@@ -3009,10 +2616,7 @@ mojo_test(
     },
     main = "test_mla_prefill_amd_plan_gather.mojo",
     tags = ["gpu"],
-    target_compatible_with = ["//:has_gpu"] + select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:mi355_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:kv_cache",
@@ -3071,10 +2675,7 @@ mojo_test(
     },
     main = "test_mla_prefill_amd_gather_sentinel_guard.mojo",
     tags = ["gpu"],
-    target_compatible_with = ["//:has_gpu"] + select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:mi355_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:kv_cache",
@@ -3121,10 +2722,7 @@ mojo_test(
         },
         main = "test_mla_index_mxfp4.mojo",
         tags = ["gpu"],
-        target_compatible_with = ["//:has_gpu"] + select({
-            "//:sm10x_gpu": [],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }),
+        target_compatible_with = ["//:sm10x_gpu"],
         deps = [
             "//max:internal_utils",
             "//max:kv_cache",
@@ -3183,10 +2781,7 @@ mojo_test(
         "gpu",
         "requires-device-graphs",
     ],
-    target_compatible_with = ["//:has_gpu"] + select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//:mi355_gpu"],
     deps = [
         "//max:internal_utils",
         "//max:linalg",
@@ -3213,10 +2808,7 @@ mojo_test(
         },
         main = "test_mla_decode_lse_amd.mojo",
         tags = ["gpu"],
-        target_compatible_with = ["//:has_gpu"] + select({
-            "//:mi355_gpu": [],
-            "//conditions:default": ["@platforms//:incompatible"],
-        }),
+        target_compatible_with = ["//:mi355_gpu"],
         deps = [
             "//max:algorithm",
             "//max:internal_utils",
@@ -3484,10 +3076,7 @@ mojo_test(
     for vendor, compatible in [
         (
             "amd",
-            select({
-                "//:amd_gpu": [],
-                "//conditions:default": ["@platforms//:incompatible"],
-            }),
+            ["//:amd_gpu"],
         ),
         (
             "legacy",
@@ -3499,10 +3088,7 @@ mojo_test(
         ),
         (
             "sm100",
-            select({
-                "//:sm10x_gpu": [],
-                "//conditions:default": ["@platforms//:incompatible"],
-            }),
+            ["//:sm10x_gpu"],
         ),
     ]
 ]
@@ -3531,17 +3117,11 @@ mojo_test(
     for vendor, compatible in [
         (
             "amd",
-            select({
-                "//:amd_gpu": [],
-                "//conditions:default": ["@platforms//:incompatible"],
-            }),
+            ["//:amd_gpu"],
         ),
         (
             "sm100",
-            select({
-                "//:sm10x_gpu": [],
-                "//conditions:default": ["@platforms//:incompatible"],
-            }),
+            ["//:sm10x_gpu"],
         ),
     ]
 ]

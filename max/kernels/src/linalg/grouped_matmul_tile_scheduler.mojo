@@ -99,7 +99,7 @@ struct TileScheduler[
     swapAB: Bool = True,
     invariant_offsets: Bool = True,
     warp_scan: Bool = False,
-](TrivialRegisterPassable):
+](ImplicitlyCopyable, RegisterPassable):
     """Schedules output tiles across CTAs for a persistent grouped matmul kernel.
 
     With `warp_scan` enabled, `fetch_next_work` is warp-collective. Every

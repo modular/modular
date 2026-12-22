@@ -1079,6 +1079,22 @@ TypedAttr LIT::StructExtractAttr::get(MLIRContext *context,
     }
   }
 
+  // Extract the field from each arm so `Bool` and scalar booleans use the same
+  // short-circuit folding rules.
+  if (auto cond = sugarDynCastIfPresent<ParamOperatorAttr>(structValue);
+      cond && cond.getOpcode() == POC::Cond &&
+      isScalarOf<KGENDType::kBool>(resultType)) {
+    TypedAttr result = ParamOperatorAttr::get(
+        POC::Cond, {cond.getOperand(0),
+                    get(context, cond.getOperand(1), field, resultType),
+                    get(context, cond.getOperand(2), field, resultType)});
+    if (auto sugarWrapper = dyn_cast<SugarAttr>(structValue))
+      result = SugarAttr::getPreserved(
+          Base::get(context, sugarWrapper.getSugared(), field, resultType),
+          result);
+    return result;
+  }
+
   // Fold valueless struct operands for convenience.
   if (::isa<UnknownAttr>(structValue))
     return UnknownAttr::get(resultType);

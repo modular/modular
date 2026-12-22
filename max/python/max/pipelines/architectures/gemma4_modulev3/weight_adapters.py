@@ -27,7 +27,7 @@ from max.pipelines.lib import (
     WeightRule,
     WeightTransform,
 )
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 GEMMA4_VISION_PREFIXES = ("model.vision_tower.", "model.embed_vision.")
 
@@ -65,7 +65,7 @@ GEMMA4_WEIGHT_RULES: tuple[WeightRule, ...] = (
 
 
 def gemma4_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns :data:`GEMMA4_WEIGHT_RULES`, which no config changes."""
     del huggingface_config

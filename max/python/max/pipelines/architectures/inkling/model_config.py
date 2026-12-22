@@ -26,7 +26,7 @@ from max.pipelines.lib.interfaces.arch_config import (
     TapLayers,
 )
 from max.pipelines.lib.registration_runtime import DeploymentConfig
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 from .arch_config import InklingArchConfig
@@ -72,7 +72,7 @@ class InklingConfig(InklingArchConfig, DeploymentConfig):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig | None = None,
     ) -> None:

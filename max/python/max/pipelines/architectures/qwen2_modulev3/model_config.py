@@ -42,11 +42,11 @@ from max.pipelines.modeling.config_enums import (
     supported_encoding_dtype,
 )
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 
-def _rope_type(huggingface_config: AutoConfig) -> str:
+def _rope_type(huggingface_config: PreTrainedConfig) -> str:
     # transformers >= 5 reports unscaled RoPE as rope_type "default" in
     # rope_parameters; 4.x leaves rope_scaling unset.
     scaling = getattr(huggingface_config, "rope_scaling", None) or {}
@@ -153,7 +153,7 @@ class Qwen2Config(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
         outputs: ModelOutputConfig,
     ) -> Self:

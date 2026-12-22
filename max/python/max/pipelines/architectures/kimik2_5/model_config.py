@@ -34,14 +34,14 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from ..deepseekV3_common.model_config import DeepseekV3Config
 
 
 def _extract_eagle_aux_layer_ids(
-    hf_config: AutoConfig,
+    hf_config: PreTrainedConfig,
 ) -> list[int] | None:
     """Extract ``eagle_aux_hidden_state_layer_ids`` from a HuggingFace config.
 
@@ -69,7 +69,7 @@ class _KimiK2_5VisionCacheConfig:
     @classmethod
     def estimate_vision_cache_entry_bytes(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
     ) -> int:
         """Estimates per-entry bytes for the Kimi K2.5 vision encoder cache.
 
@@ -125,7 +125,7 @@ class _KimiK2_5VisionCacheConfig:
     @classmethod
     def get_vision_cache_row_spec(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
     ) -> tuple[int, DType] | None:
         """One embedding row per merged vision token: text hidden, bfloat16."""
         text_config = getattr(huggingface_config, "text_config", None)
@@ -261,7 +261,7 @@ class KimiK2_5TextConfig(
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The checkpoint's ``max_position_embeddings``."""
@@ -349,8 +349,8 @@ class VisionConfig:
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        hf_vision_config: AutoConfig,
-        huggingface_config: AutoConfig | None = None,
+        hf_vision_config: PreTrainedConfig,
+        huggingface_config: PreTrainedConfig | None = None,
     ) -> VisionConfig:
         """Initialize VisionConfig from HuggingFace vision config.
 
@@ -483,7 +483,7 @@ class KimiK2_5Config(
         return self.llm_config.get_kv_params()
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """The language model's hidden layer count."""
         # Delegate to KimiK2_5TextConfig for language model parameters.
         llm_config = getattr(
@@ -527,7 +527,7 @@ class KimiK2_5Config(
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         llm_config: KimiK2_5TextConfig | None = None,
         *,
         max_seq_len: int,

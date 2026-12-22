@@ -25,6 +25,9 @@
 #include <new>
 #include <shared_mutex>
 #include <tuple>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -57,11 +60,47 @@ void writePattern(uint8_t *out, uint64_t size, uint64_t pattern,
 struct PinnedRegistry {
   std::shared_mutex mu;
   std::map<uint64_t, uint64_t> pinned;
+
+  // A destroyed pinned block that in-band host copies may still read or
+  // write, with the submission count each such queue has to reach first.
+  struct DeferredFree {
+    void *ptr;
+    std::vector<std::pair<M_driver_queue *, uint64_t>> waits;
+  };
+  // Guarded by `mu`.
+  std::vector<DeferredFree> deferredFrees;
 };
 
 PinnedRegistry &pinnedRegistry() {
   static PinnedRegistry r;
   return r;
+}
+
+// Caller holds `pins.mu` exclusively.
+void freeFinishedLocked(PinnedRegistry &pins,
+                        M_driver_queue *destroyed = nullptr,
+                        bool drained = false) {
+  // One read of a queue's counter serves every block that waits for it.
+  std::unordered_map<M_driver_queue *, uint64_t> completed;
+  std::erase_if(pins.deferredFrees, [&](PinnedRegistry::DeferredFree &block) {
+    bool unfinished = false;
+    std::erase_if(block.waits, [&](const auto &wait) {
+      if (wait.first == destroyed) {
+        unfinished |= !drained;
+        return true;
+      }
+      auto [it, inserted] = completed.try_emplace(wait.first, 0);
+      if (inserted)
+        it->second = wait.first->completedCount();
+      return it->second >= wait.second;
+    });
+    if (unfinished)
+      return true;
+    if (!block.waits.empty())
+      return false;
+    std::free(block.ptr);
+    return true;
+  });
 }
 
 DeviceAddressRegistry &registry(M_driver_context_t ctx) {
@@ -209,6 +248,7 @@ M_driver_memory::adoptQshmem(M_driver_dragonfly_qshmem_comm *comm,
   auto *mem = new (std::nothrow) M_driver_memory(ctx, buf, size);
   if (!mem)
     return tl::unexpected(M_DRIVER_STATUS_OUT_OF_MEMORY);
+  mem->qshmem = true;
   Allocation allocation{buf, size, mem, /*bufOffset=*/0, /*rootBase=*/0};
   allocation.qshmem = comm;
   DriverResult<uint64_t> address;
@@ -265,6 +305,7 @@ M_driver_memory::allocPinned(M_driver_context_t ctx, uint64_t size) {
   PinnedRegistry &pins = pinnedRegistry();
   std::lock_guard<std::shared_mutex> lock(pins.mu);
   pins.pinned[reinterpret_cast<uint64_t>(ptr)] = size;
+  freeFinishedLocked(pins);
   return mem;
 }
 
@@ -298,12 +339,17 @@ M_driver_status_t M_driver_memory::destroy(M_driver_context_t ctx,
     M_driver_queue::flushOrDropHostCopiesInto(mem->hostPtr, mem->byteSize);
 
   if (mem->ownsHost) {
-    {
-      PinnedRegistry &pins = pinnedRegistry();
-      std::lock_guard<std::shared_mutex> lock(pins.mu);
-      pins.pinned.erase(reinterpret_cast<uint64_t>(mem->hostPtr));
-    }
-    std::free(mem->hostPtr);
+    PinnedRegistry &pins = pinnedRegistry();
+    std::lock_guard<std::shared_mutex> lock(pins.mu);
+    pins.pinned.erase(reinterpret_cast<uint64_t>(mem->hostPtr));
+    // An in-band host copy still in flight reads or writes the block, so it's
+    // freed once every queue with such copies has finished them.
+    auto waits = M_driver_queue::unfinishedInBandCopies();
+    if (waits.empty())
+      std::free(mem->hostPtr);
+    else
+      pins.deferredFrees.push_back({mem->hostPtr, std::move(waits)});
+    freeFinishedLocked(pins);
   }
 
   QAicBuf *owned = nullptr;
@@ -403,6 +449,9 @@ DriverResult<M_driver_memory_t> M_driver_memory::wrap(M_driver_context_t ctx,
     return tl::unexpected(M_DRIVER_STATUS_OUT_OF_MEMORY);
   mem->address = address;
   mem->bufOffset = bufOffset;
+  auto root =
+      allocation.rootBase != 0 ? reg.allocations.find(allocation.rootBase) : it;
+  mem->qshmem = root != reg.allocations.end() && root->second.qshmem != nullptr;
   // A launch maps an argument from its address to the end of the range that
   // holds it. A view that stops short of that end gets its own address range,
   // so a launch maps only the view's bytes.
@@ -466,6 +515,13 @@ M_driver_memory::resolve(M_driver_context_t ctx, uint64_t address) {
   return Resolved{allocation.buf, allocation.bufOffset + offset,
                   allocation.byteSize - offset,
                   allocation.rootBase != 0 ? allocation.rootBase : it->first};
+}
+
+void M_driver_memory::freeFinishedPinned(M_driver_queue *destroyed,
+                                         bool drained) {
+  PinnedRegistry &pins = pinnedRegistry();
+  std::lock_guard<std::shared_mutex> lock(pins.mu);
+  freeFinishedLocked(pins, destroyed, drained);
 }
 
 bool M_driver_memory::isPinnedHostRange(const void *ptr, uint64_t size) {

@@ -34,13 +34,13 @@ int32 bit lanes, the format's own element dtype, and 4-bit data packed into
 
 from max.gpu.compute.arch.mma_amd import wmma_cdna, wmma_scale_cdna
 from max.gpu.compute.mma import mma
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import MI455X
 from max.gpu.host.compile import _compile_code
 from std.sys import align_of, get_defined_string
 from std.sys._build import is_debug_build
 from std.testing import assert_equal, assert_true
 
-comptime MI455X_TARGET = get_gpu_target["mi455x"]()
+comptime MI455X_TARGET = MI455X
 
 comptime ASSERT_MODE = get_defined_string["ASSERT", "safe"]()
 """The `-D ASSERT=` level this test was compiled with; `safe` when unset."""

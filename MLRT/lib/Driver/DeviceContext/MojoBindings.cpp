@@ -1225,6 +1225,53 @@ MODULAR_EXPORT const char *AsyncRT_DeviceGraphBuilder_addSetMemory(
   return nullptr;
 }
 
+// The caller releases both with AsyncRT_SMPartition_release. May return a
+// null remainder.
+MODULAR_EXPORT const char *AsyncRT_DeviceGraphBuilder_splitSMs(
+    SMPartition **partition, SMPartition **remainder,
+    DeviceGraphBuilder *builder, uint32_t smCount) {
+  M_PROFILE_SPAN("AsyncRT_DeviceGraphBuilder_splitSMs", M_PROFILE_COLOR_GRAY);
+  *partition = nullptr;
+  *remainder = nullptr;
+  ErrorOr<SMPartitionSplit> split = builder->splitSMs(smCount);
+  if (split.isError())
+    return raiseError(split.getError());
+  SMPartitionSplit value = split.takeValue();
+  *partition = value.partition.release();
+  if (value.remainder)
+    *remainder = value.remainder.release();
+  return nullptr;
+}
+
+// `partition` is borrowed; null restores the whole device.
+MODULAR_EXPORT const char *
+AsyncRT_DeviceGraphBuilder_setPartition(DeviceGraphBuilder *builder,
+                                        SMPartition *partition) {
+  M_PROFILE_SPAN("AsyncRT_DeviceGraphBuilder_setPartition",
+                 M_PROFILE_COLOR_GRAY);
+  return checkSuccess(builder->setPartition(
+      partition ? SMPartitionRef::copy(partition) : SMPartitionRef()));
+}
+
+MODULAR_EXPORT bool
+AsyncRT_DeviceGraphBuilder_supportsSMPartitions(DeviceGraphBuilder *builder) {
+  return builder->supportsSMPartitions();
+}
+
+MODULAR_EXPORT uint32_t AsyncRT_SMPartition_smCount(SMPartition *partition) {
+  return partition->smCount();
+}
+
+MODULAR_EXPORT void AsyncRT_SMPartition_retain(SMPartition *partition) {
+  M_PROFILE_TRACY_ZONE("AsyncRT_SMPartition_retain", M_PROFILE_COLOR_GRAY);
+  SMPartitionRef::lowLevelAddRef(partition);
+}
+
+MODULAR_EXPORT void AsyncRT_SMPartition_release(SMPartition *partition) {
+  M_PROFILE_TRACY_ZONE("AsyncRT_SMPartition_release", M_PROFILE_COLOR_GRAY);
+  SMPartitionRef::lowLevelDropRef(partition);
+}
+
 MODULAR_EXPORT const char *
 AsyncRT_DeviceGraphBuilder_addEmpty(DeviceGraphBuilder *builder,
                                     const int32_t *depIds, int64_t numDeps) {

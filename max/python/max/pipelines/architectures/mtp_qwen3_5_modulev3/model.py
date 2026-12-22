@@ -35,7 +35,7 @@ from max.pipelines.lib import KVCacheConfig, PipelineConfig
 from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.lib.registration_draft import DraftRegistration
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from .mtp import Qwen3_5MTP
 
@@ -58,7 +58,7 @@ class MTPQwen3_5DraftArchConfig(Qwen3_5Config):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

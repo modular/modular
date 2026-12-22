@@ -174,20 +174,20 @@ struct IndexList[size: Int, *, element_type: DType = .int64](
     comptime device_type = Self
     """Indicate the type being used on accelerator devices."""
 
-    comptime _int_type = Scalar[Self.element_type]
+    comptime _IntType = Scalar[Self.element_type]
     """The underlying storage of the integer element value."""
 
-    var data: StaticTuple[Self._int_type, Self.size]
+    var data: StaticTuple[Self._IntType, Self.size]
     """The underlying storage of the tuple value."""
 
     @inline(.always)
     def __init__(out self):
         """Constructs a static int tuple of the given size."""
-        self.data = StaticTuple[_, Self.size](fill=Self._int_type(0))
+        self.data = StaticTuple[_, Self.size](fill=Self._IntType(0))
 
     @inline(.always)
     @implicit
-    def __init__(out self, data: StaticTuple[Self._int_type, Self.size]):
+    def __init__(out self, data: StaticTuple[Self._IntType, Self.size]):
         """Constructs a static int tuple of the given size.
 
         Args:
@@ -260,7 +260,7 @@ struct IndexList[size: Int, *, element_type: DType = .int64](
         comptime assert (
             Self.element_type.is_integral()
         ), "Element type must be of integral type."
-        self.data = StaticTuple[_, Self.size](fill=Self._int_type(fill))
+        self.data = StaticTuple[_, Self.size](fill=Self._IntType(fill))
 
     @inline(.nodebug)
     def __len__(self) -> Int:

@@ -63,7 +63,9 @@ from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.memory import MutOpaquePointer
 
 
-trait MHAOperand(DevicePassable, TrivialRegisterPassable):
+trait MHAOperand(
+    Deinitable, DevicePassable, ImplicitlyCopyable, RegisterPassable
+):
     """This serves as the trait to support arguments to our MHA kernel."""
 
     comptime dtype: DType
@@ -607,7 +609,7 @@ struct SparseRowsMHAOperand[
     //,
     row_width: Int,
     predicated: Bool = False,
-](MHAOperand, TrivialRegisterPassable):
+](ImplicitlyCopyable, MHAOperand, RegisterPassable):
     """A K operand whose key rows are a top-k selection from a paged cache.
 
     Key `j` of batch entry `b` is the cache row named by the selection's
@@ -1062,7 +1064,7 @@ struct SparseRowsMHAOperand[
 
 struct KVCacheMHAOperand[
     cache_t: KVCacheT,
-](MHAOperand, TrivialRegisterPassable):
+](ImplicitlyCopyable, MHAOperand, RegisterPassable):
     """An `MHAOperand` backed by a `KVCacheT` argument to an MHA kernel.
 
     We can eventually remove this trait and just add it as a sub-trait in the
@@ -1510,7 +1512,7 @@ struct KVCacheMHAOperand[
 
 struct KVCacheScalesMHAOperand[
     cache_t: KVCacheT,
-](MHAOperand, TrivialRegisterPassable):
+](ImplicitlyCopyable, MHAOperand, RegisterPassable):
     """An MHAOperand that accesses the scales field of a KVCache.
 
     This is useful for MLA attention where k_s (per-token scales) are stored
@@ -1855,7 +1857,7 @@ struct TileTensorMHAOperand[
     ],
     buffer_engine: TensorEngine = DefaultEngine[element_width=1],
     scale_buffer_engine: TensorEngine = DefaultEngine[element_width=1],
-](MHAOperand, TrivialRegisterPassable):
+](ImplicitlyCopyable, MHAOperand, RegisterPassable):
     """An implementation for contiguous tensor arguments to MHA kernels.
 
     Parameters:
@@ -2320,7 +2322,7 @@ struct RaggedMHAOperand[
     scale_buffer_engine: TensorEngine,
     scale_dtype_: DType = dtype_,
     scale_layout: TensorLayout = RowMajorLayout[*Coord[Int64, Int64].Ts],
-](MHAOperand, TrivialRegisterPassable) where (
+](ImplicitlyCopyable, MHAOperand, RegisterPassable) where (
     buffer_engine.element_size == 1
     and scale_buffer_engine.element_size == 1
     and cache_row_offsets_engine.element_size == 1

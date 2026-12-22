@@ -18,7 +18,8 @@ rust_library(
     # max-driver's, and Bazel builds one library target for every consumer.
     crate_features = ["stand-in"],
     edition = "2024",
-    target_compatible_with = GPU_PLATFORM,
+    # No platform constraint: //rust_kv/kv-tier-connector links it, and the
+    # macOS packages ship that crate. The loader supports Linux and macOS.
     deps = [
         "@crates//:thiserror",
     ],

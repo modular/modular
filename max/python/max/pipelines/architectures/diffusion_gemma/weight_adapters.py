@@ -34,11 +34,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from max.pipelines.lib import Ignore, WeightRenaming, WeightRule
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
 def diffusion_gemma_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules that map a DiffusionGemma checkpoint onto its modules.
 

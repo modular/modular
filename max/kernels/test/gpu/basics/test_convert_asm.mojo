@@ -11,8 +11,8 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from max.gpu.host import get_gpu_target
 from max.gpu.host.compile import _compile_code
+from max.gpu.host.info import A100, MI355X
 from std.testing import *
 
 
@@ -27,7 +27,7 @@ def test_convert_asm() raises:
         in _compile_code[
             my_cast[.float32, .float16, MutUnsafeUntrackedOrigin],
             emission_kind=.asm,
-            target=get_gpu_target["sm_80"](),
+            target=A100,
         ]()
     )
 
@@ -36,7 +36,7 @@ def test_convert_asm() raises:
         in _compile_code[
             my_cast[.float32, .float16, MutUnsafeUntrackedOrigin],
             emission_kind=.asm,
-            target=get_gpu_target["mi355x"](),
+            target=MI355X,
         ]()
     )
 
@@ -45,7 +45,7 @@ def test_convert_asm() raises:
         in _compile_code[
             my_cast[.float16, .float32, MutUnsafeUntrackedOrigin],
             emission_kind=.asm,
-            target=get_gpu_target["sm_80"](),
+            target=A100,
         ]()
     )
 
@@ -54,7 +54,7 @@ def test_convert_asm() raises:
         in _compile_code[
             my_cast[.float16, .float32, MutUnsafeUntrackedOrigin],
             emission_kind=.asm,
-            target=get_gpu_target["mi355x"](),
+            target=MI355X,
         ]()
     )
 

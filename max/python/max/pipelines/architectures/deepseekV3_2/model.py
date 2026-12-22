@@ -30,7 +30,7 @@ from max.nn.legacy.outputs import (
 )
 from max.pipelines.lib import GraphRole, GraphSpec, PipelineConfig
 from max.pipelines.weights.quant import parse_quant_config
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import override
 
 from ..deepseekV3_common.ep_dispatch import (
@@ -50,7 +50,7 @@ class DeepseekV3_2Model(DeepseekV3Model):
     model_config_cls: ClassVar[type[Any]] = DeepseekV3_2Config
 
     @classmethod
-    def _first_mla_layer(cls, huggingface_config: AutoConfig) -> int:
+    def _first_mla_layer(cls, huggingface_config: PreTrainedConfig) -> int:
         """Index of the first layer that actually has multi-latent attention.
 
         Zero for an all-MLA decoder, which is every model on this path today.

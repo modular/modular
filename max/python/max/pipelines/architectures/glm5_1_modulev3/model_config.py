@@ -67,7 +67,7 @@ from max.pipelines.weights.quant import parse_quant_config
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMesh
 from max.tree import dataclass as tree_dataclass
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 logger = logging.getLogger("max.pipelines")
@@ -108,7 +108,7 @@ def sparse_selection_width(kv_params: KVCacheParams, index_topk: int) -> int:
 
 
 def resolve_indexer_types(
-    huggingface_config: AutoConfig, num_hidden_layers: int
+    huggingface_config: PreTrainedConfig, num_hidden_layers: int
 ) -> list[str]:
     """Resolve the per-layer indexer schedule for DeepSeek Sparse Attention.
 
@@ -428,7 +428,7 @@ def hisparse_params_for(
     *,
     pipeline_config: PipelineConfig,
     model_config: MAXModelConfig,
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> HiSparseParams | None:
     """The Hybrid HiSparse sizes a ``--hisparse-offload`` export compiles in.
 
@@ -490,7 +490,9 @@ def glm_unpadded_vocab_size(
     return len(tokenizer)
 
 
-def glm_rope_scaling(huggingface_config: AutoConfig) -> dict[str, Any] | None:
+def glm_rope_scaling(
+    huggingface_config: PreTrainedConfig,
+) -> dict[str, Any] | None:
     """Return YaRN rope_scaling for MAX, or None for standard RoPE.
 
     GLM-5.x repos declare ``rope_parameters`` with ``rope_type: "default"``
@@ -514,7 +516,7 @@ def glm_rope_scaling(huggingface_config: AutoConfig) -> dict[str, Any] | None:
 
 
 def latent_kv_params(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     pipeline_config: PipelineConfig,
     devices: list[DeviceRef],
     kv_cache_config: KVCacheConfig,
@@ -845,7 +847,7 @@ class Glm5_1Config(
 
     @classmethod
     def construct_partition_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> PartitionSpec:
         """Returns where the decoder may be cut into pipeline stages.
 
@@ -936,7 +938,7 @@ class Glm5_1Config(
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The longest sequence that fits the KV cache."""
@@ -946,7 +948,7 @@ class Glm5_1Config(
         )
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """The number of hidden layers in the checkpoint."""
         return huggingface_config.num_hidden_layers
 
@@ -960,7 +962,7 @@ class Glm5_1Config(
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -1178,7 +1180,7 @@ class Glm5_1Config(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> Self:

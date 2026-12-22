@@ -41,7 +41,7 @@ from max.pipelines.modeling.types import (
 )
 from transformers import (
     AutoTokenizer,
-    PretrainedConfig,
+    PreTrainedConfig,
     PreTrainedTokenizer,
     PreTrainedTokenizerFast,
 )
@@ -623,7 +623,7 @@ class PipelineRegistry:
     def get_active_huggingface_config(
         self,
         huggingface_repo: HuggingFaceRepo,
-    ) -> PretrainedConfig:
+    ) -> PreTrainedConfig:
         """Retrieves or creates a cached Hugging Face config for the given model.
 
         Maintains a cache of Hugging Face configurations to avoid
@@ -631,7 +631,7 @@ class PipelineRegistry:
         If a config for the given model hasn't been loaded before, it will
         first try ``AutoConfig.from_pretrained()`` (for transformers models),
         then fall back to loading the raw ``config.json`` and creating a
-        ``PretrainedConfig`` via ``from_dict()`` (for diffusers components
+        ``PreTrainedConfig`` via ``from_dict()`` (for diffusers components
         and other non-transformers models).
 
         Note: The cache key is the HuggingFaceRepo itself, whose hash includes

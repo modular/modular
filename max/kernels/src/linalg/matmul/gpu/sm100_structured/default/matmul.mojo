@@ -45,7 +45,6 @@ from structured_kernels.tile_types import create_tma_tile
 from structured_kernels.kernel_common import _to_batched_3d
 
 from std.utils.coord import Coord, DynamicCoord
-from std.collections import OptionalReg
 from std.utils.static_tuple import StaticTuple
 
 from linalg.utils import (
@@ -88,7 +87,7 @@ def _blackwell_matmul_tma_umma_warp_specialized[
     a_device: TileTensor,
     b_device: TileTensor,
     ctx: DeviceContext,
-    epilogue_tensor: OptionalReg[
+    epilogue_tensor: Optional[
         TileTensor[
             config.c_type,
             EpilogueLayoutType,
@@ -157,7 +156,7 @@ def _blackwell_matmul_tma_umma_warp_specialized_impl[
     ctx: DeviceContext,
     epilogue_fn: EpilogueFnType,
     compute_fn: ComputeFnType,
-    epilogue_tensor: OptionalReg[
+    epilogue_tensor: Optional[
         TileTensor[
             config.c_type,
             EpilogueLayoutType,
@@ -382,7 +381,7 @@ def _blackwell_matmul_tma_umma_warp_specialized_impl[
     var epi_load_tma_rows: Int
     var epi_load_tma_cols: Int
     comptime if config.use_tma_epilogue_load and not epilogue_is_1d:
-        var epi_tt = epilogue_tensor.value()
+        var epi_tt = epilogue_tensor.unsafe_value()
         epi_load_tma_ptr = rebind[MutPtr](epi_tt.unsafe_ptr())
         epi_load_tma_rows = Int(epi_tt.dim(0))
         epi_load_tma_cols = Int(epi_tt.dim(1))
@@ -407,7 +406,9 @@ def _blackwell_matmul_tma_umma_warp_specialized_impl[
     comptime ImmutPtr = ImmPointer[Scalar[c_type], ImmUnsafeUntrackedOrigin]
     var bias_1d_ptr: ImmutPtr
     comptime if epilogue_is_1d:
-        bias_1d_ptr = rebind[ImmutPtr](epilogue_tensor.value().unsafe_ptr())
+        bias_1d_ptr = rebind[ImmutPtr](
+            epilogue_tensor.unsafe_value().unsafe_ptr()
+        )
     else:
         bias_1d_ptr = rebind[ImmutPtr](c_device.unsafe_ptr())
     var bias_1d_tile = KernelType.Bias1DTile(
@@ -551,7 +552,7 @@ def blackwell_matmul_tma_umma_warp_specialized[
     a_device: TileTensor,
     b_device: TileTensor,
     ctx: DeviceContext,
-    epilogue_tensor: OptionalReg[
+    epilogue_tensor: Optional[
         TileTensor[
             config.c_type,
             EpilogueLayoutType,
@@ -652,7 +653,7 @@ def blackwell_matmul_tma_umma_warp_specialized[
     b_device: TileTensor,
     compute_fn: ComputeFnType,
     ctx: DeviceContext,
-    epilogue_tensor: OptionalReg[
+    epilogue_tensor: Optional[
         TileTensor[
             config.c_type,
             EpilogueLayoutType,
@@ -731,7 +732,7 @@ def blackwell_matmul_tma_umma_warp_specialized[
 
         comptime if config.AB_swapped:
             comptime new_config = config.swap_AB_type()
-            comptime SwappedEpilogue = OptionalReg[
+            comptime SwappedEpilogue = Optional[
                 TileTensor[
                     new_config.c_type,
                     EpilogueLayoutType,
@@ -1515,7 +1516,7 @@ def blackwell_batched_matmul_tma_umma_warp_specialized[
     a_device: TileTensor,
     b_device: TileTensor,
     ctx: DeviceContext,
-    epilogue_tensor: OptionalReg[
+    epilogue_tensor: Optional[
         TileTensor[
             config.c_type,
             EpilogueLayoutType,
@@ -1556,7 +1557,7 @@ def blackwell_batched_matmul_tma_umma_warp_specialized[
     comptime if type_of(c_device).rank == 2:
         comptime if config.AB_swapped:
             comptime new_config = config.swap_AB_type()
-            comptime SwappedEpilogue = OptionalReg[
+            comptime SwappedEpilogue = Optional[
                 TileTensor[
                     new_config.c_type,
                     EpilogueLayoutType,
@@ -1592,7 +1593,7 @@ def blackwell_batched_matmul_tma_umma_warp_specialized[
     else:
         comptime if config.AB_swapped:
             comptime new_config = config.swap_AB_type()
-            comptime SwappedEpilogue = OptionalReg[
+            comptime SwappedEpilogue = Optional[
                 TileTensor[
                     new_config.c_type,
                     EpilogueLayoutType,

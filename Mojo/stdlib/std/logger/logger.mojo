@@ -55,11 +55,6 @@ comptime default_level = Level._from_str(
 """The default logging level, determined by the LOGGING_LEVEL environment variable."""
 
 
-@doc_hidden
-@deprecated(use=default_level)
-comptime DEFAULT_LEVEL = default_level
-"""Alias for `default_level`."""
-
 # ===-----------------------------------------------------------------------===#
 # Level
 # ===-----------------------------------------------------------------------===#
@@ -98,34 +93,6 @@ enum Level(
 
     case critical
     """A serious error indicating that the program itself may be unable to continue running."""
-
-    @deprecated(use=notset)
-    comptime NOTSET = Self.notset
-    """Deprecated."""
-
-    @deprecated(use=trace)
-    comptime TRACE = Self.trace
-    """Deprecated."""
-
-    @deprecated(use=debug)
-    comptime DEBUG = Self.debug
-    """Deprecated."""
-
-    @deprecated(use=info)
-    comptime INFO = Self.info
-    """Deprecated."""
-
-    @deprecated(use=warning)
-    comptime WARNING = Self.warning
-    """Deprecated."""
-
-    @deprecated(use=error)
-    comptime ERROR = Self.error
-    """Deprecated."""
-
-    @deprecated(use=critical)
-    comptime CRITICAL = Self.critical
-    """Deprecated."""
 
     def __lt__(self, other: Self) -> Bool:
         """Returns True if this level is less than the other level.

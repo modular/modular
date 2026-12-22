@@ -193,7 +193,6 @@ from max.runtime.tracing import trace_arg
 from extensibility import (
     Fused,
     Input,
-    InputVariadicTensors,
     LoadAccess,
     Loadable,
     MutableInput,
@@ -205,12 +204,7 @@ from extensibility import (
     TileTensorable,
     UnsafeFusedView,
     get_kernel_simd_width,
-    simd_load_from_managed_tensor_slice,
-    simd_store_into_managed_tensor_slice,
     unsafe_fused_view,
-)
-from extensibility import (
-    _MutableInputVariadicTensors as MutableInputVariadicTensors,
 )
 from std.memory import OpaquePointer, unsafe_memcpy
 from std.time import sleep
@@ -224,15 +218,6 @@ from nn.spatial_merge import spatial_merge
 from nn.tpool_patch_merger import (
     tpool_patch_merger as nn_tpool_patch_merger,
 )
-
-
-# TODO(MOCO-1413): remove this need to keep imported exported funcs alive.
-@export
-def export() abi(.mojo):
-    """Keeps the managed-tensor-slice load/store entry points alive for export when this package is linked.
-    """
-    comptime _simd_load_from_managed_tensor_slice = simd_load_from_managed_tensor_slice
-    comptime _simd_store_into_managed_tensor_slice = simd_store_into_managed_tensor_slice
 
 
 # ===-----------------------------------------------------------------------===#
@@ -9075,7 +9060,7 @@ struct TopkRowIds:
 
     Tensor Shapes:
         - indices : [rows, k] int64                       (OUT)
-        - logits  : [rows, n] float32
+        - logits  : [rows, n] float32 or bfloat16
     """
 
     @staticmethod
@@ -9093,9 +9078,11 @@ struct TopkRowIds:
         comptime assert (
             type_of(indices).dtype == DType.int64
         ), "reduction.top_k.row_ids indices must be int64"
+        comptime dtype = type_of(logits).dtype
+        # The select widens bfloat16 keys exactly; it rejects float16.
         comptime assert (
-            type_of(logits).dtype == DType.float32
-        ), "reduction.top_k.row_ids logits must be float32"
+            dtype == .float32 or dtype == .bfloat16
+        ), "reduction.top_k.row_ids logits must be float32 or bfloat16"
         comptime assert (
             ctx.target.is_gpu()
         ), "reduction.top_k.row_ids is GPU only"
@@ -9103,7 +9090,7 @@ struct TopkRowIds:
         var n = Int(logits.shape()[1].value())
         topk_row_ids_gpu(
             ctx,
-            logits.to_tile_tensor[DType.float32]()
+            logits.to_tile_tensor[dtype]()
             .as_unsafe_any_origin()
             .unsafe_ptr()
             .as_imm(),

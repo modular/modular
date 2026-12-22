@@ -290,8 +290,8 @@ class DFlash2Qwen3_5(Module[[], None]):
         """Returns each slot's top-k candidate ids and their logits.
 
         Args:
-            logits: ``[batch, steps, vocab]`` float32 logits of the borrowed
-                head at each mask slot.
+            logits: ``[batch, steps, vocab]`` logits of the borrowed head at
+                each mask slot.
 
         Returns:
             ``(candidate_ids, unary_logits)``, both

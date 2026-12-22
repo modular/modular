@@ -139,14 +139,13 @@ def _assert_sampled_sender_edges(graph: FusedGraph) -> None:
         draw = _producer_value(token.operands[1])
         draw_op = _defining_op(draw)
         assert mlir.StringAttr(draw_op.attributes["symbol"]).value == (
-            "sampler.gumbel_argmax_from_probs"
+            "sampler.fused_token_sampling_with_dist"
         )
-        mass = _producer_value(scatter.operands[1])
-        assert mass == _producer_value(draw_op.operands[1])
+        # The proposal is the distribution the draw returns with its token.
+        assert _producer_value(scatter.operands[1]) == draw_op.results[1]
         if previous_draw is not None:
-            softmax = _defining_op(mass)
-            tempered = _defining_op(_producer_value(softmax.operands[0]))
-            row = _defining_op(_producer_value(tempered.operands[0]))
+            # The draw's logits are the head's row for the previous sender.
+            row = _defining_op(_producer_value(draw_op.operands[5]))
             assert row.name == "mo.gather_nd"
             assert _producer_value(row.operands[1]) == previous_draw
         previous_draw = draw
@@ -238,11 +237,12 @@ class _SampledHead(Module[..., tuple[Tensor, Tensor]]):
         proposer = driver._proposer
         assert isinstance(proposer, DSpineProposer)
         draft = proposer.drafter
-        # The driver passes top-k and top-p through, but draft draws use neither.
+        # Draft draws apply the request's top-k and top-p; -1 and 1 keep every
+        # candidate, so each draw is the head's full tempered softmax.
         sampler = SampledDraftSampler(
             seed=TensorValue(seeds),
             temperature=TensorValue(temperatures),
-            top_k=TensorValue(F.ones_like(anchors)),
+            top_k=TensorValue(F.full_like(anchors, -1)),
             top_p=TensorValue(F.ones_like(temperatures)),
             vocab_size=draft.config.vocab_size,
             rows=anchors.shape[0],

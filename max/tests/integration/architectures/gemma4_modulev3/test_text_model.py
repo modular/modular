@@ -214,6 +214,7 @@ def _make_model_config(
         vision_config=_make_vision_config(),
         image_token_index=258880,
         tie_word_embeddings=TEXT_TIE_WORD_EMBEDDINGS,
+        layer_ids=range(text_config.num_hidden_layers),
     )
 
 
@@ -330,7 +331,7 @@ def test_four_norms_per_layer(small_model: Gemma4TextModel) -> None:
 def _ffn_scaling(model: Gemma4TextModel) -> set[tuple[float, float]]:
     """The (MLP up scale, post-FFN norm eps) pairs across layers."""
     pairs: set[tuple[float, float]] = set()
-    for layer in model.layers:
+    for layer in model.layers.values():
         assert isinstance(layer, Gemma4TransformerBlock)
         assert isinstance(layer.mlp, MLP)
         assert layer.pre_feedforward_layernorm.eps == TEXT_RMS_NORM_EPS
@@ -389,7 +390,7 @@ def test_layer_kv_key_length(full_model: Gemma4TextModel) -> None:
 
 
 def _attention(model: Gemma4TextModel, layer_idx: int) -> Gemma4Attention:
-    layer = model.layers[layer_idx]
+    layer = model.layers[str(layer_idx)]
     assert isinstance(layer, Gemma4TransformerBlock)
     attn = layer.self_attn
     assert isinstance(attn, Gemma4Attention)
@@ -700,6 +701,7 @@ def _make_small_model_config(
         vision_config=_make_vision_config(),
         image_token_index=0,
         tie_word_embeddings=TEXT_TIE_WORD_EMBEDDINGS,
+        layer_ids=range(text_config.num_hidden_layers),
     )
 
 
@@ -723,7 +725,7 @@ class _IdentityAttention(Module[..., Tensor]):
 
 def _stub_attention(model: Gemma4TextModel) -> None:
     """Replace every decoder layer's attention with an identity module."""
-    for layer in model.layers:
+    for layer in model.layers.values():
         assert isinstance(layer, Gemma4TransformerBlock)
         layer.self_attn = _IdentityAttention()
 
@@ -936,7 +938,7 @@ def test_text_model_per_layer_hidden_states_match_torch() -> None:
 
     h = max_model.embed_tokens(tokens_mesh)
     max_taps: dict[int, torch.Tensor] = {}
-    for idx, layer in enumerate(max_model.layers):
+    for idx, layer in enumerate(max_model.layers.values()):
         h = layer(h, None, input_row_offsets=row_offsets_mesh)
         if idx in target_layer_ids:
             max_taps[idx] = _to_torch(h).float()

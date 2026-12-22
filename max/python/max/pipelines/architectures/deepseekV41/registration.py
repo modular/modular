@@ -93,7 +93,7 @@ from max.pipelines.modeling.types import RequestID
 from max.tensor import Tensor, default_dtype
 from max.tensor.compilation import CompiledCallable
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 from .batch_processor import DeepseekV41BatchProcessor
@@ -202,7 +202,7 @@ class RegisteredDeepseekV41Config(
     tap_layers: ClassVar[TapLayers] = TapLayers.FINAL
 
     pipeline_config: PipelineConfig | None = field(default=None, repr=False)
-    text_config: AutoConfig | None = field(default=None, repr=False)
+    text_config: PreTrainedConfig | None = field(default=None, repr=False)
     token_map: np.ndarray | None = field(default=None, repr=False)
     ep: EPConfig | None = field(default=None, repr=False)
     static_constants: ConstantInputs | None = field(default=None, repr=False)
@@ -239,7 +239,7 @@ class RegisteredDeepseekV41Config(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> Self:
@@ -777,7 +777,7 @@ class RegisteredDeepseekV41Decoder(DeepseekV41):
 
 
 def deepseek_v41_vision_metadata(
-    huggingface_config: AutoConfig, max_images: int | None = None
+    huggingface_config: PreTrainedConfig, max_images: int | None = None
 ) -> VisionMetadata | None:
     """Returns the image layout a serving engine lays out V4.1 images by.
 

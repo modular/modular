@@ -1353,10 +1353,8 @@ def bench_bitonic_topk(
         def launch(dctx: DeviceContext[]) raises {mut idxs_buf, imm}:
             persistent_topk_block(
                 dctx,
-                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
-                    scores_tt.unsafe_ptr()
-                ),
-                rebind[MutPointer[Int32, MutAnyOrigin]](idxs_buf.unsafe_ptr()),
+                scores_tt.unsafe_ptr(),
+                idxs_buf.unsafe_ptr(),
                 N,
                 K,
                 batch_size,

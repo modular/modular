@@ -62,7 +62,7 @@ from linalg.grouped_matmul_sm100 import (
     blackwell_tma_umma_warp_specialized_kernel,
 )
 from max.gpu import block_dim, block_idx, thread_idx
-from max.gpu.host import get_gpu_target
+from max.gpu.host import default_accelerator, get_gpu_target
 from max.gpu.host.compile import _compile_code
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu.primitives.grid_controls import PDLLevel, wait_on_dependent_grids
@@ -195,7 +195,7 @@ comptime grouped_matmul_kernel = blackwell_tma_umma_warp_specialized_kernel[
 # than causal, pair-CTA, the depth-512 kernel and the MLA kernels.
 comptime MHA_DEPTH = 128
 comptime MHA_PAGE_SIZE = 128
-comptime HOST_HAS_SM100 = get_gpu_target()._is_sm_100x_or_newer()
+comptime HOST_HAS_SM100 = default_accelerator()._is_sm_100x_or_newer()
 
 
 def mha_config[

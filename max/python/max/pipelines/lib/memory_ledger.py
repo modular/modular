@@ -50,7 +50,7 @@ import gc
 import logging
 import os
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -107,7 +107,7 @@ def measuring_disabled() -> bool:
 
 
 @contextlib.contextmanager
-def measuring_off() -> Iterator[None]:
+def measuring_off() -> Generator[None]:
     """Turns measuring off for a block.
 
     A tool that builds a pipeline only to record its graphs sizes the cache

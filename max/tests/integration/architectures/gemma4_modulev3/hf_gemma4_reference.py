@@ -38,7 +38,7 @@ from transformers import (
     AutoConfig,
     AutoImageProcessor,
     AutoProcessor,
-    PretrainedConfig,
+    PreTrainedConfig,
 )
 from transformers.image_processing_utils import (
     BaseImageProcessor,
@@ -79,14 +79,14 @@ logger = logging.get_logger(__name__)
 # ---------------------------------------------------------------------------
 
 
-class _Gemma4HFConfig(PretrainedConfig):
+class _Gemma4HFConfig(PreTrainedConfig):
     model_type = "gemma4"
 
     def __init__(self, vision_config=None, text_config=None, **kwargs):
         vision_config = vision_config or {}
         text_config = text_config or {}
-        self.vision_config = PretrainedConfig(**vision_config)
-        self.text_config = PretrainedConfig(**text_config)
+        self.vision_config = PreTrainedConfig(**vision_config)
+        self.text_config = PreTrainedConfig(**text_config)
         super().__init__(**kwargs)
 
 

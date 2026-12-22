@@ -322,13 +322,12 @@ class NemotronH(Module[[RowDecoderInputs[Tensor]], TailOutputs]):
         self.lm_head = quantized_linear(config, "lm_head")
 
     def logits_head(self) -> LogitsHead:
-        """Returns the final norm and the float32 projection of its rows."""
+        """Returns the final norm and the projection of its rows."""
 
         def project(x: Tensor) -> Tensor:
             # Gather the vocabulary before the tail selects the sampler's
             # device.
-            logits = F.allgather(self.lm_head(x), tensor_axis=-1)
-            return logits.cast(DType.float32)
+            return F.allgather(self.lm_head(x), tensor_axis=-1)
 
         return LogitsHead(norm=self.backbone.norm_f, project=project)
 

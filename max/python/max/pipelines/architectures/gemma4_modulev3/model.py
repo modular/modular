@@ -56,7 +56,7 @@ from max.pipelines.lib.vision_encoder_cache import VisionEncodeResult
 from max.tensor import default_device, default_dtype
 from max.tensor.compilation import CompiledCallable
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from .batch_processor import Gemma4ModuleV3BatchProcessor
 from .batch_vision_inputs import VisionRawInputs
@@ -140,11 +140,11 @@ class Gemma4Model(
             )
 
     @classmethod
-    def get_num_layers(cls, huggingface_config: AutoConfig) -> int:
+    def get_num_layers(cls, huggingface_config: PreTrainedConfig) -> int:
         """The language model's hidden layer count."""
         return huggingface_config.text_config.num_hidden_layers
 
-    def _hf_config_for_weights(self) -> AutoConfig | None:
+    def _hf_config_for_weights(self) -> PreTrainedConfig | None:
         return self.huggingface_config.text_config
 
     @classmethod
@@ -249,7 +249,7 @@ class Gemma4Model(
     def _finalized_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: dict[str, Any],
         *,
         max_seq_len: int,

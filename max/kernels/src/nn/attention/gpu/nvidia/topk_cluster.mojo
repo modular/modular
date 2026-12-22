@@ -733,7 +733,7 @@ def _ctopk_staged_phi[
 def _ctopk_load[
     in_dtype: DType, //, scan_items: Int
 ](
-    src: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
+    src: ImmPointer[Scalar[in_dtype], _, address_space=.global],
     base: UInt32,
     my_len: UInt32,
     aligned: Bool,
@@ -878,7 +878,7 @@ def _ctopk_tma_stream[
     sel_origin: MutOrigin,
     S: TopkSink,
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
     row_base: Int,
     my_len: UInt32,
     col0: Int32,
@@ -1007,7 +1007,7 @@ def _ctopk_scan[
     h_origin: MutOrigin,
     st_origin: MutOrigin,
 ](
-    src: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
+    src: ImmPointer[Scalar[in_dtype], _, address_space=.global],
     my_len: UInt32,
     aligned: Bool,
     hist: Pointer[UInt32, h_origin, address_space=.shared],
@@ -1218,7 +1218,7 @@ def _ctopk_scatter[
     sel_origin: MutOrigin,
     S: TopkSink,
 ](
-    src: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
+    src: ImmPointer[Scalar[in_dtype], _, address_space=.global],
     col0: Int32,
     my_len: UInt32,
     aligned: Bool,
@@ -1424,7 +1424,7 @@ def _ctopk_solo_col[in_dtype: DType](tid: UInt32, b: UInt32) -> UInt32:
 def _ctopk_solo_phi[
     in_dtype: DType
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
+    in_scores: ImmPointer[Scalar[in_dtype], _, address_space=.global],
     row_base: Int,
     c: UInt32,
 ) -> UInt32:
@@ -1438,7 +1438,7 @@ def _ctopk_solo_phi[
 def _ctopk_solo_load[
     in_dtype: DType
 ](
-    src: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
+    src: ImmPointer[Scalar[in_dtype], _, address_space=.global],
     c0: UInt32,
     count: UInt32,
     aligned: Bool,
@@ -1470,7 +1470,7 @@ def _ctopk_solo_load[
 def _ctopk_solo_select[
     in_dtype: DType, //, W: Int, S: TopkSink
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin, address_space=.global],
+    in_scores: ImmPointer[Scalar[in_dtype], _, address_space=.global],
     sink: S,
     row_base: Int,
     out_base: Int,
@@ -1750,7 +1750,7 @@ def _ctopk_solo_select[
 def _ctopk_solo_entry[
     in_dtype: DType, //, loads: Int, S: TopkSink
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
     sink: S,
     row_base: Int,
     out_base: Int,
@@ -1792,7 +1792,7 @@ def _ctopk_solo_entry[
 def _topk_cluster_impl[
     in_dtype: DType, CS: Int, TMA: Bool, S: TopkSink
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
     sink: S,
     N: Int,
     K: Int,
@@ -2518,8 +2518,8 @@ def _topk_cluster_impl[
 def _topk_cluster_kernel[
     in_dtype: DType, CS: Int, TMA: Bool
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: Pointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
 ):
@@ -2538,8 +2538,8 @@ def _topk_cluster_kernel[
 def _topk_cluster_bounded_kernel[
     in_dtype: DType, CS: Int, TMA: Bool, RB: RowBound
 ](
-    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: Pointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
     row_bounds: RB,
@@ -2657,8 +2657,8 @@ def topk_cluster_split[
     in_dtype: DType, //, RB: RowBound = RowBoundsPtr
 ](
     ctx: DeviceContext,
-    in_scores: Pointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: Pointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
+    out_idxs: MutPointer[Int32, _],
     N: Int,
     K: Int,
     total_seq_len: Int,
@@ -2737,9 +2737,10 @@ def topk_cluster_split[
     # off (the plain arm measures faster); tests pin it to cover the
     # pipeline.
     var want_tma = use_tma and N % _elems_per_16b[in_dtype]() == 0
+    var scores_k = in_scores.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
+    var out_k = out_idxs.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
     @inline(.always)
-    @__allow_legacy_any_origin_fields
     def launch[CS: Int, TMA: Bool]() raises {imm}:
         # A stride rank 0 selects alone sends every row down the mid-length
         # path (`count <= N`), whose idle ranks only exit: launched without
@@ -2757,8 +2758,8 @@ def topk_cluster_split[
             ctx.enqueue_function[
                 _topk_cluster_bounded_kernel[in_dtype, CS, TMA, RB]
             ](
-                in_scores,
-                out_idxs,
+                scores_k,
+                out_k,
                 Int32(N),
                 Int32(K),
                 rb,
@@ -2773,8 +2774,8 @@ def topk_cluster_split[
             )
         else:
             ctx.enqueue_function[_topk_cluster_kernel[in_dtype, CS, TMA]](
-                in_scores,
-                out_idxs,
+                scores_k,
+                out_k,
                 Int32(N),
                 Int32(K),
                 grid_dim=(total_seq_len, ranks, 1),

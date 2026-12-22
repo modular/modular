@@ -56,7 +56,7 @@ from max_contrib.architectures.qwen3.layers.rotary_embedding import (
     LongRoPERotaryEmbedding,
     build_rotary_embedding,
 )
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
 def test_dense_qwen3_registers_its_decoder() -> None:
@@ -161,7 +161,7 @@ def _checkpoint_config(
 ) -> Qwen3Config:
     """Builds a Qwen3 config from a checkpoint's rope_scaling, no weights."""
     huggingface_config = cast(
-        PretrainedConfig,
+        PreTrainedConfig,
         SimpleNamespace(
             hidden_size=16,
             num_attention_heads=2,
@@ -271,7 +271,7 @@ def test_a_hidden_state_request_becomes_a_tap() -> None:
     assert config.logit_row_kind is LogitRows.LAST
     assert config.taps == ()
     config.finalize(
-        PretrainedConfig.from_dict(
+        PreTrainedConfig.from_dict(
             {"rms_norm_eps": 1e-6, "tie_word_embeddings": False}
         ),
         {},

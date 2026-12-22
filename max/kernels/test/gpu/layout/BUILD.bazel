@@ -229,10 +229,7 @@ mojo_test(
     srcs = ["test_tmem_atom.mojo"],
     copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:layout",
         "//max:max_mojo",
@@ -248,10 +245,7 @@ mojo_test(
     srcs = ["test_cp_async_seal.mojo"],
     copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:layout",
         "//max:max_mojo",
@@ -266,10 +260,7 @@ mojo_test(
     srcs = ["test_tmem_engine.mojo"],
     copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:layout",
         "//max:max_mojo",
@@ -346,10 +337,7 @@ mojo_test(
     srcs = ["test_local_to_shared_numeric_conversion.mojo"],
     copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:b200_gpu",
-    ],
+    target_compatible_with = ["//:b200_gpu"],
     deps = [
         "//max:layout",
         "//max:max_mojo",

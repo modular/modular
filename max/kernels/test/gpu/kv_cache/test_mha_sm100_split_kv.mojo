@@ -462,7 +462,7 @@ def _run_case[
     for h in range(num_q_heads):
         sinks_host[h] = (4 * _uniform(4, h)).cast[dtype]()
     sinks.to_device()
-    var sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None
+    var sink_weights: Optional[ImmutTileTensor1D[dtype]] = None
     comptime if swa:
         sink_weights = sinks.device_tensor().as_imm().as_unsafe_any_origin()
 

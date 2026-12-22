@@ -32,7 +32,11 @@ from max.gpu import (
     thread_idx,
 )
 from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
-from max.gpu.host import DeviceContext, GridBlockLaunchConfig, get_gpu_target
+from max.gpu.host import (
+    DeviceContext,
+    GridBlockLaunchConfig,
+    default_accelerator,
+)
 from max.gpu.memory import Consistency, ReduceOp, multimem_ld_reduce
 from std.utils import StaticTuple
 from std.utils.numerics import get_accum_type
@@ -218,7 +222,7 @@ comptime reducescatter_relay_residual_tuning_table = Table(
 struct ReduceScatterConfig[
     dtype: DType,
     ngpus: Int,
-    simd_width: Int = simd_width_of[dtype, target=get_gpu_target()](),
+    simd_width: Int = simd_width_of[dtype, target=default_accelerator()](),
     alignment: Int = align_of[SIMD[dtype, simd_width]](),
     accum_type: DType = get_accum_type[dtype](),
 ](TrivialRegisterPassable):
@@ -312,7 +316,7 @@ def _reduce_scatter_impl[
     //,
     ngpus: Int,
     *,
-    simd_width: Int = simd_width_of[dtype, target=get_gpu_target()](),
+    simd_width: Int = simd_width_of[dtype, target=default_accelerator()](),
     alignment: Int = align_of[SIMD[dtype, simd_width]](),
     accum_type: DType = get_accum_type[dtype](),
     use_multimem: Bool = False,
@@ -389,7 +393,7 @@ def _reducescatter_kernel[
     for coalesced access, reduces, and writes to its output.
     When use_multimem is True, uses hardware-accelerated multimem reduction.
     """
-    comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, target=default_accelerator()]()
     comptime num_buffers = 1 if use_multimem else ngpus
 
     var _my_rank = Int(my_rank)
@@ -462,8 +466,8 @@ def _reducescatter_kernel[
                 )
                 comptime SlicedRevTile = SlicedTile.ViewType[
                     Layout[
-                        SlicedTile.LayoutType._shape_types.reverse(),
-                        SlicedTile.LayoutType._stride_types.reverse(),
+                        SlicedTile.LayoutType._shape_types.Reverse(),
+                        SlicedTile.LayoutType._stride_types.Reverse(),
                     ]
                 ]
 
@@ -489,8 +493,8 @@ def _reducescatter_kernel[
                 )
                 comptime SlicedRevTile = SlicedTile.ViewType[
                     Layout[
-                        SlicedTile.LayoutType._shape_types.reverse(),
-                        SlicedTile.LayoutType._stride_types.reverse(),
+                        SlicedTile.LayoutType._shape_types.Reverse(),
+                        SlicedTile.LayoutType._stride_types.Reverse(),
                     ]
                 ]
 
@@ -559,7 +563,7 @@ def _reducescatter_relay_kernel[
     over the same inter-group link it already reads that group's inputs on.
     """
     comptime world_size = 2 * ngpus
-    comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, target=default_accelerator()]()
     comptime alignment = align_of[SIMD[dtype, simd_width]]()
     comptime accum_type = get_accum_type[dtype]()
 

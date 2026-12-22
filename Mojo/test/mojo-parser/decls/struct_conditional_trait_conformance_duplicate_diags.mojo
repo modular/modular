@@ -88,3 +88,25 @@ struct CompositionConflictsWithStandalone[T: Movable](
 
     def __init__(out self, var data: Self.T):
         self.data = data^
+
+
+# ===========================================================================
+# Duplicate trait: reordered but logically identical constraints
+# ===========================================================================
+# Operand order only affects short-circuit evaluation, so the two constraints
+# agree. This must compile without a diagnostic.
+
+
+trait DupTraitC:
+    pass
+
+
+struct DupReorderedConstraints[T: Movable & Deinitable](
+    DupTraitC where conforms_to(T, Copyable) and conforms_to(T, Intable),
+    DupTraitC where conforms_to(T, Intable) and conforms_to(T, Copyable),
+    Movable,
+):
+    var data: Self.T
+
+    def __init__(out self, var data: Self.T):
+        self.data = data^

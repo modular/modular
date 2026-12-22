@@ -197,7 +197,7 @@ def test_a_foreign_block_size_is_refused_at_parse() -> None:
 
 def test_parses_the_production_huggingface_config_path() -> None:
     # Production loads the draft checkpoint through transformers' AutoConfig
-    # (a PretrainedConfig), so the parser sees to_dict()'s view of the
+    # (a PreTrainedConfig), so the parser sees to_dict()'s view of the
     # config, not the raw config.json; pin that the round trip keeps every
     # field the drafter reads.
     raw = dict(DRAFT_CONFIG)
@@ -516,7 +516,7 @@ def test_an_unknown_key_is_refused_by_name() -> None:
     [
         {},
         # The production path reads the config through transformers, whose
-        # PretrainedConfig adds its own bookkeeping on the way out.
+        # PreTrainedConfig adds its own bookkeeping on the way out.
         {
             "_name_or_path": "",
             "chunk_size_feed_forward": 0,

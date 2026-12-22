@@ -26,7 +26,7 @@ from max.pipelines.lib.output_tail import LogitRowsArg, TailOutputs
 from max.pipelines.lib.role_contracts import RowDecoderInputs
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 from .deepseekV4 import DeepseekV4
@@ -71,7 +71,7 @@ class RegisteredDeepseekV4Config(DeepseekV4Config):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
         outputs: ModelOutputConfig,
     ) -> Self:

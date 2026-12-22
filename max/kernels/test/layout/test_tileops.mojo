@@ -72,7 +72,7 @@ from layout.tma_async import SharedMemBarrier
 from layout.tmem_engine import TMEM_NUM_LANES, TMemEngine, TMemStorage
 
 from max.gpu import thread_idx
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import B200
 from max.gpu.host.compile import _compile_code
 
 comptime RowMajor = type_of(row_major[4, 8]())
@@ -733,9 +733,7 @@ def bulk_rows_kernel(
 
 def test_copy_rows_ptx() raises:
     # Four rows of 2048 bf16, one 4096-byte bulk copy each.
-    var asm = _compile_code[
-        bulk_rows_kernel, target=get_gpu_target["sm_100a"]()
-    ]().asm
+    var asm = _compile_code[bulk_rows_kernel, target=B200]().asm
     assert_true(
         "cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes" in asm
     )
@@ -797,17 +795,13 @@ def tmem_tileop_issue_kernel(addr: UInt32):
 
 
 def test_tmem_tileops_do_not_wait() raises:
-    var asm = _compile_code[
-        tmem_tileop_issue_kernel, target=get_gpu_target["sm_100a"]()
-    ]().asm
+    var asm = _compile_code[tmem_tileop_issue_kernel, target=B200]().asm
     assert_true("tcgen05.ld.sync.aligned.32x32b.x16.b32" in asm)
     assert_false("tcgen05.wait" in asm)
 
 
 def test_tmem_tileops_ptx() raises:
-    var asm = _compile_code[
-        tmem_tileop_kernel, target=get_gpu_target["sm_100a"]()
-    ]().asm
+    var asm = _compile_code[tmem_tileop_kernel, target=B200]().asm
     assert_true("tcgen05.ld.sync.aligned.32x32b.x16.b32" in asm)
     assert_true("tcgen05.st.sync.aligned.32x32b.x16.b32" in asm)
     assert_false("32x32b.x32" in asm)

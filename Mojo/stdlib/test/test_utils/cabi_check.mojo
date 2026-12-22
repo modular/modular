@@ -134,7 +134,7 @@ __extension SIMD(_SIMDMarker):
 trait _ArrayMarker:
     """Marks `Array[T, length]`, exposing its generic parameters."""
 
-    comptime _cabi_element_type: AnyType
+    comptime _CABIElementType: AnyType
     comptime _cabi_length: Int
 
 
@@ -188,7 +188,7 @@ def _c_field_decl[T: AnyType]() raises -> Optional[String]:
         return String(t"{scalar_name} *ptr")
 
     comptime if conforms_to(T, _ArrayMarker):
-        comptime ElementType = T._cabi_element_type
+        comptime ElementType = T._CABIElementType
         # TODO(https://github.com/modular/modular/issues/7262)
         # Enable field-type checks for 8-bit types
         comptime if ElementType == UInt8 or ElementType == Int8:

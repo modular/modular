@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import H100
 from std.compile import EmissionKind
 from max.gpu.host.compile import _compile_code
 from layout import ComptimeInt, RowMajorLayout, TileTensor
@@ -29,7 +29,7 @@ def test_layout_kernel[emission_kind: EmissionKind]() raises -> String:
     return _compile_code[
         layout_kernel,
         emission_kind=emission_kind,
-        target=get_gpu_target["sm_90a"](),
+        target=H100,
     ]().asm
 
 

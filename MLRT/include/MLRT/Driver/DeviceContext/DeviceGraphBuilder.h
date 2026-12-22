@@ -60,6 +60,26 @@ struct DeviceFunctionLaunchParams {
 
 using DeviceGraphBuilderRef = RCRef<DeviceGraphBuilder>;
 
+class SMPartition;
+using SMPartitionRef = RCRef<SMPartition>;
+
+/// SMs that graph nodes can be confined to. One thread at a time may use it.
+class MODULAR_CXX_EXPORT SMPartition : public ReferenceCounted<SMPartition> {
+public:
+  virtual ~SMPartition();
+
+  virtual const Device &device() const = 0;
+
+  /// The partition's SM count, after the driver's rounding.
+  virtual uint32_t smCount() const = 0;
+};
+
+struct SMPartitionSplit {
+  SMPartitionRef partition;
+  /// The other SMs, or null if none. Weaker co-scheduling than `partition`.
+  SMPartitionRef remainder;
+};
+
 /// Opaque integer identifier for a node in an under-construction device graph.
 using DeviceGraphNodeId = int32_t;
 
@@ -195,6 +215,18 @@ public:
   virtual ErrorOr<DeviceGraphNode>
   addEmpty(llvm::ArrayRef<DeviceGraphNode> dependencies) = 0;
 
+  /// Whether the backend and driver provide SM partitions. When false,
+  /// `splitSMs` returns an error.
+  virtual bool supportsSMPartitions() const;
+
+  /// Splits off at least \p smCount SMs. Split once: each call makes new ones.
+  virtual ErrorOr<SMPartitionSplit> splitSMs(uint32_t smCount);
+
+  /// For nodes and `recordingStream` work added next; null is the whole device.
+  /// Errors while the current partition's recording stream holds unfinalized
+  /// work.
+  virtual ErrorOrSuccess setPartition(SMPartitionRef partition);
+
   /// Instantiate the currently constructed device graph into its executable
   /// format. Can be subsequently replayed multiple times.
   virtual ErrorOr<DeviceGraphRef> instantiate() = 0;
@@ -206,15 +238,16 @@ public:
   /// The stream is in record mode for the builder's entire lifetime: it is
   /// created armed, `finalizeRecordingStream` harvests-and-re-arms it, and it
   /// is torn down only with the builder. Handed-out stream objects therefore
-  /// never observe a non-recording stream; repeated calls return the same
-  /// stream.
+  /// never observe a non-recording stream. Each SM partition has its own
+  /// stream; repeated calls under one partition return the same stream.
   ///
   /// Backends without capture support return an error; callers are expected
   /// to fall back (vendor BLAS call sites fall back to Mojo kernels).
   virtual ErrorOr<DeviceStreamRef> recordingStream();
 
-  /// Harvests the work captured on the recording stream since the last
-  /// harvest: materializes it as a single child-graph node ordered after
+  /// Harvests the work captured on the current partition's recording stream
+  /// since the last harvest: materializes it as a single child-graph node
+  /// ordered after
   /// \p dependencies, immediately re-arms the stream, and returns the node's
   /// handle. Returns nullopt — with the stream left armed — when no recording
   /// stream exists or nothing has been captured yet (a caller may still be

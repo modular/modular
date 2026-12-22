@@ -229,11 +229,11 @@ class Olmo3TextModel(
         )
 
     def _logits(self, h: Tensor) -> Tensor:
-        """Returns the float32 logits of normalized hidden-state rows."""
+        """Returns the logits of normalized hidden-state rows."""
         if self.tie_word_embeddings:
-            return F.cast(h @ self.embed_tokens.weight.T, DType.float32)
+            return h @ self.embed_tokens.weight.T
         assert self.lm_head is not None
-        return F.cast(self.lm_head(h), DType.float32)
+        return self.lm_head(h)
 
 
 class Olmo3(Module[[RowDecoderInputs], TailOutputs]):
