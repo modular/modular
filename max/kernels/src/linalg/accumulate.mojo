@@ -108,9 +108,7 @@ struct _Accumulator[
         self._storage.unsafe_store(self._storage_index(m, n), value)
 
     @inline(.always)
-    def _partial_set[
-        partial_width: SIMDLength
-    ](mut self, offset: Int, value: SIMD[Self.dtype, partial_width]):
+    def _partial_set(mut self, offset: Int, value: SIMD[Self.dtype, _]):
         self._storage.unsafe_store(offset, value)
 
     @inline(.always)

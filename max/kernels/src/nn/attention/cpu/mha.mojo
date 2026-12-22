@@ -390,10 +390,10 @@ struct _Matmul[dtype: DType, simd_width: Int]:
 
             @inline(.always)
             def do_reduce_accum[
-                target_width: Int, _simd_width: SIMDLength
-            ](accum: Array[SIMD[Self.dtype, _simd_width], tile_n]) {
-                imm
-            } -> Array[SIMD[Self.dtype, target_width], tile_n]:
+                target_width: Int
+            ](accum: Array[SIMD[Self.dtype, _], tile_n]) {imm} -> Array[
+                SIMD[Self.dtype, target_width], tile_n
+            ]:
                 var accum_reduce = Array[
                     SIMD[Self.dtype, target_width], tile_n
                 ](fill=0)

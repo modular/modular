@@ -278,8 +278,8 @@ def crouton_unpack4[
 
 @always_inline
 def _segment[
-    dtype: DType, width: SIMDLength, //, index: Int
-](row: SIMD[dtype, width]) -> SIMD[dtype, CROUTON_DEPTH]:
+    dtype: DType, //, index: Int
+](row: SIMD[dtype, _]) -> SIMD[dtype, CROUTON_DEPTH]:
     """Returns one 32-channel segment of a row vector."""
     return row.slice[CROUTON_DEPTH, offset=index * CROUTON_DEPTH]()
 

@@ -21,7 +21,7 @@ from test_utils import MoveCopyCounter, DelCounter
 # ===----------------------------------------------------------------------=== #
 
 
-def indirect_rebind_reg[X: SIMDLength](a: SIMD[.int32, X]) -> String:
+def indirect_rebind_reg(a: SIMD[.int32, _]) -> String:
     return String(rebind[SIMD[.int32, 4]](a))
 
 
