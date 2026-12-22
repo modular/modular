@@ -29,3 +29,7 @@ M_driver_status_t M_driver_dragonfly_queue_execute(
 uint64_t M_driver_dragonfly_kernel_launch_count(void) {
   return M_driver_queue::kernelLaunchCount();
 }
+
+uint64_t M_driver_dragonfly_in_band_copy_count(void) {
+  return M_driver_queue::inBandCopyCount();
+}

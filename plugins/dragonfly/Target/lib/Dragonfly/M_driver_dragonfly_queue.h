@@ -89,6 +89,18 @@ M_driver_status_t M_driver_dragonfly_queue_execute(
 M_DRIVER_API_EXPORT
 uint64_t M_driver_dragonfly_kernel_launch_count(void);
 
+/// A queue property, read into a `bool`: whether the queue runs copies
+/// between pinned host memory and device buffers as copy commands on its
+/// stream. False with QAIC_ASYNC_D2H=0.
+#define M_DRIVER_DRAGONFLY_QUEUE_PROPERTY_IN_BAND_COPIES                       \
+  "dragonfly_in_band_host_copies"
+
+/// Returns the copies between pinned host memory and device buffers that this
+/// plugin has submitted as copy commands on a queue's stream, on any device
+/// in the process so far. They aren't in the kernel launch count.
+M_DRIVER_API_EXPORT
+uint64_t M_driver_dragonfly_in_band_copy_count(void);
+
 #ifdef __cplusplus
 }
 #endif
