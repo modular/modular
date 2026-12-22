@@ -479,8 +479,9 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
 
     // Match the expected error type to Never, but allow this to fail: it may
     // already be some concrete type like Error and that is ok.
-    if (failed(matchPartialType(NeverType::get(expectedFnTp.getContext()),
-                                expectedFnTp.getUserThrownType()))) {
+    ASTType neverType = shared.lookupBuiltinType(
+        "Never", state.getDeclScope(), expr ? expr->getLoc() : llvm::SMLoc());
+    if (failed(matchPartialType(neverType, expectedFnTp.getUserThrownType()))) {
       invertibleScope.revert();
     }
     actualEffects.setThrows(true);
@@ -497,12 +498,10 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
     } else if (state.hasReferences(expectedFnTp.getUserThrownType())) {
       // However, if the raising type it self is not concrete, we infer it from
       // `Error` when the lambda raise, or `Never` if the lambda does not.
-      ASTType errType = NeverType::get(expectedFnTp.getContext());
-      if (actualEffects.isThrows()) {
-        errType = shared.lookupBuiltinType("Error", state.getDeclScope(),
-                                           expr->getLoc());
-        assert(errType);
-      }
+      ASTType errType =
+          shared.lookupBuiltinType(actualEffects.isThrows() ? "Error" : "Never",
+                                   state.getDeclScope(), expr->getLoc());
+      assert(errType);
       PROP(matchTypes(errType, expectedFnTp.getUserThrownType()));
     }
   }

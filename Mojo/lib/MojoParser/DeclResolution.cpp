@@ -4887,9 +4887,13 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
   if (isErroneous())
     return success();
 
-  // An enum stores only its discriminant, so lowering replaces the enum with
-  // the discriminant. The conditions are those of `@__transparent_wrapper`.
-  if (structOp.isEnum() && structOp.isRegisterPassable() &&
+  // An enum stores only its discriminant, and an enum or union without cases
+  // stores only an empty untagged union, so lowering replaces it with that
+  // storage. The conditions are those of `@__transparent_wrapper`.
+  bool storesOnlyItsStorage =
+      structOp.isEnum() ||
+      (structOp.isUnion() && structOp.getFields().getOps<EnumCaseOp>().empty());
+  if (storesOnlyItsStorage && structOp.isRegisterPassable() &&
       !structOp.getMinAlignmentAttr())
     structOp.setTransparentWrapper(true);
 

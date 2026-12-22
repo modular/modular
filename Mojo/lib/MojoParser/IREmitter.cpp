@@ -60,9 +60,10 @@ void IREmitter::emitCallControlFlow(Operation &call, FuncType signature,
 
   // If the call is not throwing or returning, then we don't need to emit any
   // special control flow.
-  bool neverReturns = sugarIsa<NeverType>(signature.getUserResultType());
+  bool neverReturns =
+      ASTType(signature.getUserResultType()).isUninhabited(shared);
   if (!signature.isThrows() ||
-      sugarIsa<NeverType>(signature.getUserThrownType())) {
+      ASTType(signature.getUserThrownType()).isUninhabited(shared)) {
     if (!neverReturns)
       return;
 

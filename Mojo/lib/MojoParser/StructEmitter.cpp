@@ -1402,7 +1402,12 @@ LogicalResult StructEmitter::synthesizeEnumOrUnionCaseListsAndStorage(
     ParamListAttr caseNames, ParamListAttr caseTypes) {
   SMLoc loc = structDecl.getLoc();
   ASTType storageType;
-  if (structDeclOp.isEnum()) {
+  if (caseNames.getValues().empty()) {
+    // An enum or union without cases has no values, so it stores no
+    // discriminant and no payload: an untagged union of no members.
+    storageType =
+        KGEN::UntaggedUnionType::get(structDeclOp.getContext(), caseTypes);
+  } else if (structDeclOp.isEnum()) {
     // An enum stores only its discriminant, of type `__EnumTag[<case count>]`.
     ASTType tagType = shared.getBuiltinEnumType(loc, "__EnumTag");
     if (!tagType)

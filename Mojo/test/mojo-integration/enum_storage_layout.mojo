@@ -23,6 +23,10 @@ enum Empty(Copyable):
     pass
 
 
+union EmptyUnion:
+    pass
+
+
 enum Flags(Movable):
     case a
     case b
@@ -81,12 +85,14 @@ def report[T: __Union](name: String):
 
 
 def main():
-    comptime assert reflect[Empty].field_types()[0] == UInt8
     comptime assert reflect[Flags].field_types()[0] == UInt8
     comptime assert conforms_to(Empty, TrivialRegisterPassable)
     comptime assert conforms_to(Phantom[List[Int]], TrivialRegisterPassable)
-    # CHECK: Empty 1 1 0
+    # An enum without cases has no values, so it stores nothing.
+    # CHECK: Empty 0 1 0
     print("Empty", size_of[Empty](), align_of[Empty](), 0)
+    # CHECK-NEXT: EmptyUnion 0 1 0
+    print("EmptyUnion", size_of[EmptyUnion](), align_of[EmptyUnion](), 0)
     # CHECK-NEXT: Flags 1 1 0
     print("Flags", size_of[Flags](), align_of[Flags](), 0)
     # CHECK-NEXT: Byte 2 1 1

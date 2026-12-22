@@ -100,7 +100,7 @@ def make_string() raises Int -> String:
 # `Error`, and a lambda without `raises` throws `Never`.
 # CHECK: lit.call @"inflated$def(::SIMD[DType.int, 1]) raises thin -> ::SIMD[DType.int, 1]|{{.*}}"::@"__init__()"
 # CHECK: lit.call @lambda_infer::@"take_raising_lambda[
-# CHECK: lit.call @"inflated$def(::SIMD[DType.int, 1]) raises Never thin -> ::SIMD[DType.int, 1]|{{.*}}"::@"__init__()"
+# CHECK: lit.call @"inflated$def(::SIMD[DType.int, 1]) raises ::Never thin -> ::SIMD[DType.int, 1]|{{.*}}"::@"__init__()"
 # CHECK: lit.call @lambda_infer::@"take_raising_lambda[
 
 # `T` is unresolved, so the contextual type cannot give the lambda its result
@@ -110,7 +110,7 @@ def make_string() raises Int -> String:
 # The body also gives the lambda its error type, which infers `E`: a call to
 # `make_string` throws `Int`, and a body that does not raise throws `Never`.
 # CHECK: lit.call @lambda_infer::@"infer_raising_result[{{.*}}]<:!AnyType !String, :!AnyType !Int,
-# CHECK: lit.call @lambda_infer::@"infer_raising_result[{{.*}}]<:!AnyType !Int, :!AnyType [{{.*}}, !kgen.never],
+# CHECK: lit.call @lambda_infer::@"infer_raising_result[{{.*}}]<:!AnyType !Int, :!AnyType !Never,
 
 # The lambda passed as a thin function parameter captures nothing, so it folds
 # to a plain function.

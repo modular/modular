@@ -52,7 +52,12 @@ comptime ImmStaticOrigin = Origin[
 ]()
 
 comptime OriginSet = __mlir_type.`!lit.origin.set`
-comptime Never = __mlir_type.`!kgen.never`
+
+
+union Never(TrivialRegisterPassable):
+    pass
+
+
 comptime EllipsisType = __mlir_type.`!lit.ellipsis`
 
 comptime _LitOriginTypeOfMut[mut: Bool] = __mlir_type[

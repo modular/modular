@@ -1173,7 +1173,7 @@ Value CallEmitter::emitPreemittedArgumentAsDynamicValue(
     // If the error type is Never, just emit a temporary and use it
     // unconditionally.
     auto errorType = ASTType(cast<RefType>(declaredArgType).getElementType());
-    if (sugarIsa<NeverType>(errorType)) {
+    if (errorType.isUninhabited(emitter.shared)) {
       auto loc = argValAndExpr.expr->getLocation(emitter);
       auto tmp = emitter.emitVarDecl("__never_error__", errorType, loc,
                                      VarDeclKind::Synthesized);
