@@ -542,14 +542,13 @@ def isnan[
         True if val is NaN and False otherwise.
     """
 
-    comptime if not dtype.is_floating_point() or dtype in (
-        DType.float8_e4m3fnuz,
-        DType.float8_e5m2fnuz,
+    comptime if not dtype.is_floating_point() or dtype == .float4_e2m1fn:
         # The OCP MX FP4 (E2M1) format has no NaN encoding; every bit pattern
         # is a finite value.
-        DType.float4_e2m1fn,
-    ):
         return SIMD[.bool, width](fill=False)
+    elif dtype in (DType.float8_e4m3fnuz, DType.float8_e5m2fnuz):
+        # FNUZ formats have no negative zero; 0x80 is the sole NaN encoding.
+        return val.to_bits().eq(0x80)
     elif dtype == .float8_e4m3fn:
         return (val.to_bits() & 0x7F).eq(0x7F)
     elif dtype == .float8_e8m0fnu:

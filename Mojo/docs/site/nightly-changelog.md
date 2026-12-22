@@ -224,6 +224,12 @@ This version is still a work in progress.
   as `Float8_e4m3fnuz(-1e-10)`, is now `0.0` instead of NaN. These formats have
   no negative zero, and the sign bit alone is their NaN.
 
+- [#8080](https://github.com/modular/modular/issues/8080) - `isnan()` now
+  returns `True` for the NaN of `Float8_e4m3fnuz` and `Float8_e5m2fnuz`, the
+  bit pattern `0x80`. It used to return `False` for every value of these types.
+  Contributed by [@haruno-haru](https://github.com/haruno-haru) in
+  [#8081](https://github.com/modular/modular/pull/8081).
+
 - [#8010](https://github.com/modular/modular/issues/8010) - A `List` of
   `SIMD[DType.bool, N]` vectors now returns the correct elements from index 1
   on. A bool vector packs one bit per element in memory, so

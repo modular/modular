@@ -155,6 +155,32 @@ def test_isnan_float8_e4m3fn() raises:
     assert_false(isnan(Float8_e4m3fn(from_bits=UInt8(0x80))))
 
 
+def test_isnan_float8_e4m3fnuz() raises:
+    # E4M3FNUZ: no negative zero; 0x80 is the sole NaN encoding.
+    assert_true(isnan(nan[.float8_e4m3fnuz]()))
+    assert_true(isnan(Float8_e4m3fnuz(from_bits=UInt8(0x80))))
+    assert_false(isnan(Float8_e4m3fnuz(from_bits=UInt8(0x00))))
+    assert_false(isnan(Float8_e4m3fnuz(from_bits=UInt8(0x7F))))
+    assert_false(isnan(Float8_e4m3fnuz(from_bits=UInt8(0xFF))))
+    var v = SIMD[.float8_e4m3fnuz, 4](
+        from_bits=SIMD[.uint8, 4](0x00, 0x7F, 0x80, 0xFF)
+    )
+    assert_equal(isnan(v), SIMD[.bool, 4](False, False, True, False))
+
+
+def test_isnan_float8_e5m2fnuz() raises:
+    # E5M2FNUZ: no negative zero; 0x80 is the sole NaN encoding.
+    assert_true(isnan(nan[.float8_e5m2fnuz]()))
+    assert_true(isnan(Float8_e5m2fnuz(from_bits=UInt8(0x80))))
+    assert_false(isnan(Float8_e5m2fnuz(from_bits=UInt8(0x00))))
+    assert_false(isnan(Float8_e5m2fnuz(from_bits=UInt8(0x7F))))
+    assert_false(isnan(Float8_e5m2fnuz(from_bits=UInt8(0xFF))))
+    var v = SIMD[.float8_e5m2fnuz, 4](
+        from_bits=SIMD[.uint8, 4](0x00, 0x7F, 0x80, 0xFF)
+    )
+    assert_equal(isnan(v), SIMD[.bool, 4](False, False, True, False))
+
+
 def test_isnan_float8_e5m2() raises:
     # E5M2: NaN at exp=11111 + mantissa nonzero, i.e. 0x7D / 0x7E / 0x7F
     # and their negative counterparts; 0x7C / 0xFC are +/-Inf.
