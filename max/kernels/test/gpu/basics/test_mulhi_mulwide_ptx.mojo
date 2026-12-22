@@ -21,8 +21,6 @@ from std.testing import assert_equal, assert_true
 from max.gpu.host.compile import _compile_code
 from max.gpu.host.info import A100
 
-comptime _SM80 = A100
-
 
 def mulhi_u32[
     out_origin: MutOrigin
@@ -70,30 +68,26 @@ def _assert_single_multiply(asm: String, instruction: StaticString) raises:
 
 def main() raises:
     _assert_single_multiply(
-        _compile_code[mulhi_u32[MutUnsafeUntrackedOrigin], target=_SM80]().asm,
+        _compile_code[mulhi_u32[MutUnsafeUntrackedOrigin], target=A100]().asm,
         "mul.hi.u32",
     )
     _assert_single_multiply(
-        _compile_code[mulhi_s32[MutUnsafeUntrackedOrigin], target=_SM80]().asm,
+        _compile_code[mulhi_s32[MutUnsafeUntrackedOrigin], target=A100]().asm,
         "mul.hi.s32",
     )
     _assert_single_multiply(
-        _compile_code[mulhi_u64[MutUnsafeUntrackedOrigin], target=_SM80]().asm,
+        _compile_code[mulhi_u64[MutUnsafeUntrackedOrigin], target=A100]().asm,
         "mul.hi.u64",
     )
     _assert_single_multiply(
-        _compile_code[mulhi_s64[MutUnsafeUntrackedOrigin], target=_SM80]().asm,
+        _compile_code[mulhi_s64[MutUnsafeUntrackedOrigin], target=A100]().asm,
         "mul.hi.s64",
     )
     _assert_single_multiply(
-        _compile_code[
-            mulwide_u32[MutUnsafeUntrackedOrigin], target=_SM80
-        ]().asm,
+        _compile_code[mulwide_u32[MutUnsafeUntrackedOrigin], target=A100]().asm,
         "mul.wide.u32",
     )
     _assert_single_multiply(
-        _compile_code[
-            mulwide_s32[MutUnsafeUntrackedOrigin], target=_SM80
-        ]().asm,
+        _compile_code[mulwide_s32[MutUnsafeUntrackedOrigin], target=A100]().asm,
         "mul.wide.s32",
     )

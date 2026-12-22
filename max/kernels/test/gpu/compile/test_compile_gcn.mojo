@@ -44,8 +44,6 @@ from max.gpu.primitives.warp import (
 )
 from std.benchmark import keep
 
-comptime MI300X_TARGET = MI300X
-comptime MI355X_TARGET = MI355X
 
 comptime FULL_MASK_AMD = 2**WARP_SIZE - 1
 
@@ -134,7 +132,7 @@ def test_shuffle_compile() raises:
     print(
         _compile_code[
             kernel_shuffle_down[MutUnsafeUntrackedOrigin],
-            target=MI300X_TARGET,
+            target=MI300X,
             emission_kind=.llvm_opt,
         ]()
     )
@@ -150,7 +148,7 @@ def test_shuffle_compile() raises:
     print(
         _compile_code[
             kernel_shuffle_up[MutUnsafeUntrackedOrigin],
-            target=MI300X_TARGET,
+            target=MI300X,
             emission_kind=.llvm_opt,
         ]()
     )
@@ -166,7 +164,7 @@ def test_shuffle_compile() raises:
     print(
         _compile_code[
             kernel_shuffle_xor[MutUnsafeUntrackedOrigin],
-            target=MI300X_TARGET,
+            target=MI300X,
             emission_kind=.llvm_opt,
         ]()
     )
@@ -177,7 +175,7 @@ def test_shuffle_compile() raises:
     print(
         _compile_code[
             kernel_shuffle_idx[MutUnsafeUntrackedOrigin],
-            target=MI300X_TARGET,
+            target=MI300X,
             emission_kind=.llvm_opt,
         ]()
     )
@@ -199,7 +197,7 @@ def test_cast_fp32_bf16_compile() raises:
                 ImmUnsafeUntrackedOrigin,
                 MutUnsafeUntrackedOrigin,
             ],
-            target=MI300X_TARGET,
+            target=MI300X,
             emission_kind=.llvm_opt,
         ]()
     )
@@ -213,7 +211,7 @@ def test_exp_f32_compile() raises:
     print(
         _compile_code[
             kernel_exp[.float32, MutUnsafeUntrackedOrigin],
-            target=MI300X_TARGET,
+            target=MI300X,
             emission_kind=.llvm_opt,
         ]()
     )
@@ -227,7 +225,7 @@ def test_exp_f16_compile() raises:
     print(
         _compile_code[
             kernel_exp[.float16, MutUnsafeUntrackedOrigin],
-            target=MI300X_TARGET,
+            target=MI300X,
             emission_kind=.llvm_opt,
         ]()
     )
@@ -242,7 +240,7 @@ def test_laneid_compile() raises:
     print(
         _compile_code[
             kernel_laneid[MutUnsafeUntrackedOrigin],
-            target=MI300X_TARGET,
+            target=MI300X,
             emission_kind=.llvm_opt,
         ]()
     )
@@ -255,9 +253,7 @@ def test_barrier_compile() raises:
     # CHECK: fence syncscope("workgroup") release
     # CHECK: tail call void @llvm.amdgcn.s.barrier()
     # CHECK: syncscope("workgroup") acquire
-    print(
-        _compile_code[barrier, target=MI300X_TARGET, emission_kind=.llvm_opt]()
-    )
+    print(_compile_code[barrier, target=MI300X, emission_kind=.llvm_opt]())
 
 
 # CHECK-LABEL: test_threadid_compile
@@ -266,9 +262,7 @@ def test_threadid_compile() raises:
 
     # CHECK: .amdgcn_target "amdgpu9.42-amd-amdhsa-unknown-gfx942"
     # CHECK: s_waitcnt lgkmcnt
-    print(
-        _compile_code[kernel[MutUnsafeUntrackedOrigin], target=MI300X_TARGET]()
-    )
+    print(_compile_code[kernel[MutUnsafeUntrackedOrigin], target=MI300X]())
     # CHECK: .amdgcn_target "amdgpu9.42-amd-amdhsa-unknown-gfx942"
     # CHECK: s_waitcnt lgkmcnt
     print(
@@ -276,7 +270,7 @@ def test_threadid_compile() raises:
             parametric[
                 MutUnsafeUntrackedOrigin, kernel[MutUnsafeUntrackedOrigin]
             ],
-            target=MI300X_TARGET,
+            target=MI300X,
         ]()
     )
     # CHECK: ; ModuleID =
@@ -286,7 +280,7 @@ def test_threadid_compile() raises:
             parametric[
                 MutUnsafeUntrackedOrigin, kernel[MutUnsafeUntrackedOrigin]
             ],
-            target=MI300X_TARGET,
+            target=MI300X,
             emission_kind=.llvm,
         ]()
     )
@@ -298,14 +292,14 @@ def test_threadid_compile() raises:
     print(
         _compile_code[
             load_store[ImmUnsafeUntrackedOrigin, MutUnsafeUntrackedOrigin],
-            target=MI300X_TARGET,
+            target=MI300X,
             emission_kind=.llvm_opt,
         ]()
     )
 
     _ = _compile_code[
         load_store[ImmUnsafeUntrackedOrigin, MutUnsafeUntrackedOrigin],
-        target=MI300X_TARGET,
+        target=MI300X,
     ]()
 
 
@@ -340,9 +334,7 @@ def test_schedule_barrier_compile() raises:
     # CHECK: tail call void @llvm.amdgcn.sched.barrier(i32 512)
     # CHECK: tail call void @llvm.amdgcn.sched.barrier(i32 1024)
     print(
-        _compile_code[
-            schedule_kernel, target=MI300X_TARGET, emission_kind=.llvm_opt
-        ]()
+        _compile_code[schedule_kernel, target=MI300X, emission_kind=.llvm_opt]()
     )
 
 
@@ -361,9 +353,7 @@ def test_schedule_group_barrier_compile() raises:
     # CHECK: tail call void @llvm.amdgcn.sched.group.barrier(i32 8, i32 11, i32 10)
     # CHECK: tail call void @llvm.amdgcn.sched.group.barrier(i32 1024, i32 11, i32 10)
     print(
-        _compile_code[
-            schedule_kernel, target=MI300X_TARGET, emission_kind=.llvm_opt
-        ]()
+        _compile_code[schedule_kernel, target=MI300X, emission_kind=.llvm_opt]()
     )
 
 
@@ -383,28 +373,28 @@ def test_ds_read_tr16_b64_compile() raises:
     print(
         _compile_code[
             test_kernel[.float16],
-            target=MI355X_TARGET,
+            target=MI355X,
         ]()
     )
     # CHECK: ds_read_b64_tr_b16 v[0:1], v2
     print(
         _compile_code[
             test_kernel[.bfloat16],
-            target=MI355X_TARGET,
+            target=MI355X,
         ]()
     )
     # CHECK: ds_read_b64_tr_b16 v[0:1], v2
     print(
         _compile_code[
             test_kernel[.int16],
-            target=MI355X_TARGET,
+            target=MI355X,
         ]()
     )
     # CHECK: ds_read_b64_tr_b16 v[0:1], v2
     print(
         _compile_code[
             test_kernel[.uint16],
-            target=MI355X_TARGET,
+            target=MI355X,
         ]()
     )
 
@@ -425,14 +415,14 @@ def test_ds_read_tr8_b64_compile() raises:
     print(
         _compile_code[
             test_kernel[.uint8],
-            target=MI355X_TARGET,
+            target=MI355X,
         ]()
     )
     # CHECK: ds_read_b64_tr_b8 v[0:1], v2
     print(
         _compile_code[
             test_kernel[.int8],
-            target=MI355X_TARGET,
+            target=MI355X,
         ]()
     )
 
@@ -459,7 +449,7 @@ def test_permlane_compile() raises:
     print(
         _compile_code[
             test_kernel[.float32],
-            target=MI355X_TARGET,
+            target=MI355X,
         ]()
     )
 
@@ -486,7 +476,7 @@ def test_waitcnt_compile() raises:
     print(
         _compile_code[
             test_kernel_1,
-            target=MI355X_TARGET,
+            target=MI355X,
         ]()
     )
 
@@ -496,7 +486,7 @@ def test_waitcnt_compile() raises:
     print(
         _compile_code[
             test_kernel_2,
-            target=MI355X_TARGET,
+            target=MI355X,
         ]()
     )
 
@@ -506,7 +496,7 @@ def test_waitcnt_compile() raises:
     print(
         _compile_code[
             test_kernel_3,
-            target=MI355X_TARGET,
+            target=MI355X,
         ]()
     )
 
@@ -517,7 +507,7 @@ def test_waitcnt_compile() raises:
     print(
         _compile_code[
             test_kernel_4,
-            target=MI355X_TARGET,
+            target=MI355X,
         ]()
     )
 
@@ -532,9 +522,7 @@ def test_nt_load_compile() raises:
         keep(val)
 
     # CHECK: global_load_dwordx4 {{.*}} nt
-    print(
-        _compile_code[kernel[ImmUnsafeUntrackedOrigin], target=MI355X_TARGET]()
-    )
+    print(_compile_code[kernel[ImmUnsafeUntrackedOrigin], target=MI355X]())
 
 
 # CHECK-LABEL: test_nt_store_compile
@@ -553,7 +541,7 @@ def test_nt_store_compile() raises:
     print(
         _compile_code[
             kernel[ImmUnsafeUntrackedOrigin, MutUnsafeUntrackedOrigin],
-            target=MI355X_TARGET,
+            target=MI355X,
         ]()
     )
 
