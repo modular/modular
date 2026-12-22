@@ -271,6 +271,12 @@ _EXTRA_CONSTRAINTS = {
     }),
     # cp.async.bulk rows and Muse Spark's 8192 channels: sm_10x only
     "test_gated_residual_rms_norm.mojo": ["//:sm10x_gpu"],
+    # Bit identity with `rms_norm_residual_add` is verified on these GPUs only.
+    "test_post_norm_gated_residual_rms_norm.mojo": select({
+        "//:b200_gpu": [],
+        "//:mi355_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     # The SM100 K-streaming scorer only (tcgen05, TMA).
     "test_index_fp8_sm100_kscale_war.mojo": ["//:sm10x_gpu"],
     # cp.async.bulk rows into an mbarrier ring: sm_10x only
@@ -601,6 +607,7 @@ _EXTRA_DEPS = {
         "//max:builtin_kernels",
         "//max:kv_cache",
     ],
+    "test_post_norm_gated_residual_rms_norm.mojo": ["//max:builtin_kernels"],
     "test_indexer_k_quantize_store.mojo": ["//max:kv_cache"],
     "test_short_conv_ring_checkpoints.mojo": ["//max:kv_cache"],
     "test_indexer_qk_quantize_store.mojo": ["//max:kv_cache"],

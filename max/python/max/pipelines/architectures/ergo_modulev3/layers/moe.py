@@ -19,6 +19,8 @@ dense MLP and the shared expert are column- then row-parallel.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from max import functional as F
 from max.dtype import DType
 from max.nn import Module
@@ -132,7 +134,23 @@ class ExpertOutputNorm(Module[[], None]):
         self.weight = Tensor.ones([n_experts, hidden_size], dtype=DType.float32)
 
 
-class ErgoMoE(Module[[Tensor], Tensor]):
+@dataclass
+class MoEBranch:
+    """The MoE's output before the shared expert's norm joins the routed sum.
+
+    The residual join takes both, so that one kernel runs the shared
+    expert's norm and the branch's post-norm.
+    """
+
+    routed: Tensor
+    """The routed experts' replicated float32 sum."""
+    shared: Tensor
+    """The shared expert's replicated bfloat16 output."""
+    shared_weight: Tensor
+    """The float32 weight of the shared expert's output norm."""
+
+
+class ErgoMoE(Module[[Tensor], MoEBranch]):
     """Sigmoid top-k routed experts plus one shared expert.
 
     The routed experts are MXFP4, ``[E, N, K / 2]`` packed E2M1 with
@@ -188,13 +206,13 @@ class ErgoMoE(Module[[Tensor], Tensor]):
         )
         self.shared_expert_output_norm = ErgoRMSNorm(hidden, self.eps)
 
-    def forward(self, x: Tensor) -> Tensor:
+    def forward(self, x: Tensor) -> MoEBranch:
         """Applies the MoE to ``[T, hidden]`` bfloat16 tokens.
 
         Returns:
-            The output whole on every device, not a partial sum as
-            :class:`ErgoMLP` returns: the shared expert's norm needs the
-            reduced sum.
+            The routed sum and the shared expert's output, each whole on
+            every device, not a partial sum as :class:`ErgoMLP` returns: the
+            shared expert's norm needs the reduced sum.
         """
         ids, weights = moe_sigmoid_gemv_router(
             x,
@@ -224,9 +242,9 @@ class ErgoMoE(Module[[Tensor], Tensor]):
             PerShard(range(0, int(self.up_proj.shape[0]), local)),
             self.eps,
         )
-        routed = replicated(routed).cast(x.dtype)
-
         shared = replicated(
             relu2(x @ self.shared_up_proj) @ self.shared_down_proj
         )
-        return routed + self.shared_expert_output_norm(shared)
+        return MoEBranch(
+            replicated(routed), shared, self.shared_expert_output_norm.weight
+        )

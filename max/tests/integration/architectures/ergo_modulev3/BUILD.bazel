@@ -92,3 +92,17 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/ergo_modulev3",
     ],
 )
+
+# Stages the residual join without compiling. The join picks one of four ops
+# and orders its operands, and a wrong operand of the right shape would run.
+modular_py_test(
+    name = "test_residual_join",
+    srcs = ["test_residual_join.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/mlir",
+        "//max/python/max/pipelines/architectures/ergo_modulev3",
+    ],
+)

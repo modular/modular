@@ -10,9 +10,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Ergo's float32 RMSNorm, and the routed experts' normed combine."""
+"""Ergo's float32 RMSNorm, residual-join norms and routed-expert combine."""
 
 from __future__ import annotations
+
+from typing import overload
 
 from max import functional as F
 from max.dtype import DType
@@ -20,6 +22,9 @@ from max.graph import DeviceRef, TensorType, TensorValue, ops
 from max.nn import Module
 from max.nn.norm.rms_norm import rms_norm
 from max.tensor import Tensor
+
+# The only row width the residual-join kernels take.
+JOIN_HIDDEN = 8192
 
 
 def _expert_norm_combine(
@@ -94,3 +99,143 @@ class ErgoRMSNorm(Module[[Tensor], Tensor]):
         return rms_norm(x.cast(DType.float32), self.weight, self.eps).cast(
             x.dtype
         )
+
+
+def _post_norm_gated_residual(
+    branch: TensorValue,
+    residual: TensorValue,
+    post_weight: TensorValue,
+    gate: TensorValue,
+    next_weight: TensorValue | None,
+    shared: TensorValue | None,
+    shared_weight: TensorValue | None,
+    eps: float,
+) -> list[TensorValue]:
+    name = "norm."
+    if shared is not None:
+        name += "shared_"
+    name += "post_norm_gated_residual"
+    stream = TensorType(DType.float32, residual.shape, device=residual.device)
+    out_types = [stream]
+    if next_weight is not None:
+        name += "_rms_norm"
+        out_types.append(
+            TensorType(DType.bfloat16, residual.shape, device=residual.device)
+        )
+    values = [
+        branch,
+        *([] if shared is None else [shared]),
+        residual,
+        *([] if shared_weight is None else [shared_weight]),
+        post_weight,
+        gate,
+        *([] if next_weight is None else [next_weight]),
+        ops.constant(eps, DType.float32, device=DeviceRef.CPU()),
+    ]
+    return [
+        out.tensor
+        for out in ops.custom(
+            name, device=residual.device, values=values, out_types=out_types
+        )
+    ]
+
+
+_post_norm_gated_residual_op = F.functional(_post_norm_gated_residual)
+
+
+@overload
+def post_norm_gated_residual_rms_norm(
+    branch: Tensor,
+    residual: Tensor,
+    post_weight: Tensor,
+    gate: Tensor,
+    next_weight: Tensor,
+    eps: float,
+    *,
+    shared: Tensor | None = None,
+    shared_weight: Tensor | None = None,
+) -> tuple[Tensor, Tensor]: ...
+
+
+@overload
+def post_norm_gated_residual_rms_norm(
+    branch: Tensor,
+    residual: Tensor,
+    post_weight: Tensor,
+    gate: Tensor,
+    next_weight: None,
+    eps: float,
+    *,
+    shared: Tensor | None = None,
+    shared_weight: Tensor | None = None,
+) -> tuple[Tensor, None]: ...
+
+
+def post_norm_gated_residual_rms_norm(
+    branch: Tensor,
+    residual: Tensor,
+    post_weight: Tensor,
+    gate: Tensor,
+    next_weight: Tensor | None,
+    eps: float,
+    *,
+    shared: Tensor | None = None,
+    shared_weight: Tensor | None = None,
+) -> tuple[Tensor, Tensor | None]:
+    """Joins a post-normed branch to the gated stream, then norms the stream.
+
+    One kernel runs the branch's post-norm, the residual gate and the norm
+    the next branch reads, with the roundings of the unfused ops. It reads
+    ``gate`` before it waits for the kernel launched before it, so that
+    kernel must not write ``gate``.
+
+    Args:
+        branch: The bfloat16 branch output, ``[rows, 8192]``. With
+            ``shared``, the MoE's float32 routed sum, which rounds to
+            bfloat16 before the shared expert's normed output joins it.
+        residual: The float32 residual stream, ``[rows, 8192]``.
+        post_weight: The float32 weight of the branch's post-norm.
+        gate: The float32 logits of the residual gate.
+        next_weight: The float32 weight of the next norm, or ``None`` to
+            skip it.
+        eps: The epsilon of every norm the kernel applies.
+        shared: The MoE's bfloat16 shared-expert output.
+        shared_weight: The float32 weight of the shared expert's norm.
+
+    Returns:
+        The new float32 residual stream and, given ``next_weight``, the
+        stream after the next norm in bfloat16.
+
+    Raises:
+        ValueError: If only one of ``shared`` and ``shared_weight`` is
+            given.
+        ValueError: If the rows are not 8192 wide.
+        ValueError: If ``branch`` or ``shared`` is not the dtype given above.
+    """
+    if (shared is None) != (shared_weight is None):
+        raise ValueError("shared and shared_weight go together")
+    if int(residual.shape[-1]) != JOIN_HIDDEN:
+        raise ValueError(
+            f"the residual-join kernels take {JOIN_HIDDEN} channels, but the"
+            f" hidden size is {residual.shape[-1]}"
+        )
+    branch_dtype = DType.bfloat16 if shared is None else DType.float32
+    if branch.dtype != branch_dtype:
+        raise ValueError(f"branch must be {branch_dtype}, not {branch.dtype}")
+    if shared is not None and shared.dtype != DType.bfloat16:
+        raise ValueError(f"shared must be {DType.bfloat16}, not {shared.dtype}")
+    outs = _post_norm_gated_residual_op(
+        branch,
+        residual,
+        post_weight,
+        gate,
+        next_weight,
+        shared,
+        shared_weight,
+        eps,
+    )
+    mapping = residual.mapping
+    stream = outs[0].rebind_mapping(mapping)
+    if next_weight is None:
+        return stream, None
+    return stream, outs[1].rebind_mapping(mapping)
