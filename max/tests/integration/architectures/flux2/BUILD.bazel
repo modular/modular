@@ -45,6 +45,27 @@ modular_py_test(
     ],
 )
 
+# Checks how the FLUX.2 ModuleV3 transformer places its weights and exchanges
+# its block outputs on a device mesh. Traced on virtual B200s: no compile, no
+# GPU.
+modular_py_test(
+    name = "test_modulev3_tensor_parallel",
+    srcs = ["test_modulev3_tensor_parallel.py"],
+    target_compatible_with = select({
+        # No NVPTX target for the staged sm_100a virtual devices.
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/pipelines/architectures/flux2_modulev3",
+    ],
+)
+
 modular_py_test(
     name = "test_repeat_per_image_gpu",
     srcs = ["test_repeat_per_image_gpu.py"],

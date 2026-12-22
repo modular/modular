@@ -43,9 +43,11 @@ class Denoiser(Module[..., Tensor]):
     enclosing :class:`FLUXModule` drives the per-step ``timestep`` / ``dt``
     gather and ``ops.while_loop`` carry.
 
-    Single-device only; multi-device (``Allreduce`` / ``Signals``) is a
-    follow-up (HWB-967).  The NVFP4 quantization-aware Linear path is
-    wired through ``Flux2BlockQuant.resolve`` in the transformer.
+    With more than one device in ``device_specs``, the transformer is
+    tensor parallel over them, and the first holds the inputs, the
+    output and the Euler step. The NVFP4 quantization-aware Linear path
+    is wired through ``Flux2BlockQuant.resolve`` in the transformer and
+    runs on one device only.
     """
 
     def __init__(
@@ -67,8 +69,8 @@ class Denoiser(Module[..., Tensor]):
             )
 
         self._dtype: DType = flux2_config.dtype
+        # The transformer places its own weights.
         self.transformer = Flux2Transformer2DModel(flux2_config)
-        self.to(devices[0])
 
     def forward(
         self,
