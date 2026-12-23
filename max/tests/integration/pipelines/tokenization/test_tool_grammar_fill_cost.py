@@ -66,7 +66,9 @@ from max.pipelines.architectures.minimax_m2.tool_parser import (
 from max.pipelines.architectures.muse_glimmer.tool_parser import (
     MuseGlimmerToolParser,
 )
-from max.pipelines.architectures.qwen3_5.tool_parser import Qwen3_5ToolParser
+from max.pipelines.architectures.qwen3_5_modulev3.tool_parser import (
+    Qwen3_5ToolParser,
+)
 from max.pipelines.lib.pipeline_variants.structured_output_backend import (
     XgrammarMatcher,
     make_grammar_backend,

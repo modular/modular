@@ -82,7 +82,7 @@ _UNREGISTERED_CONFIG_JSON = (
 ).read_text()
 _SIBLING_CONFIG_JSON = (
     Path(__file__).parents[1]
-    / "dflash2_qwen3_5/testdata/zlab_dflash2_config.json"
+    / "dflash2_qwen3_5_modulev3/testdata/zlab_dflash2_config.json"
 ).read_text()
 _CONFIG = AutoConfig.for_model(**json.loads(_CONFIG_JSON))
 _DRAFT = _CONFIG.architectures[0]

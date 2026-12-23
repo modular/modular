@@ -22,7 +22,9 @@ from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
-from max.pipelines.architectures.qwen3_5.tokenizer import Qwen3_5Tokenizer
+from max.pipelines.architectures.qwen3_5_modulev3.tokenizer import (
+    Qwen3_5Tokenizer,
+)
 from max.pipelines.context import TextAndVisionContext
 from max.pipelines.context.exceptions import InputError
 from max.pipelines.lib import PipelineRuntimeConfig

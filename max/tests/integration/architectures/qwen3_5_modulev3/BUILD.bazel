@@ -77,6 +77,7 @@ modular_py_test(
     size = "large",
     srcs = ["test_mtp_per_row.py"],
     deps = [
+        ":mtp_fixtures",
         "//max/python/max:tensor",
         "//max/python/max/driver",
         "//max/python/max/dtype",
@@ -87,10 +88,52 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/mtp_qwen3_5_modulev3",
         "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
         "//max/python/max/pipelines/speculative",
-        "//max/tests/integration/architectures/qwen3_5:mtp_fixtures",
         requirement("ml-dtypes"),
         requirement("numpy"),
         requirement("torch"),
+    ],
+)
+
+modular_py_library(
+    name = "mtp_fixtures",
+    testonly = True,
+    srcs = ["mtp_fixtures.py"],
+    imports = ["."],
+    visibility = [
+        "//:__pkg__",
+        "//max/tests:__subpackages__",
+        "//max_private/legacy_architectures:__subpackages__",
+        "//oss/modular/max/tests:__subpackages__",
+    ],
+    deps = [requirement("numpy")],
+)
+
+modular_py_test(
+    name = "test_quantization_block_fp8",
+    srcs = ["test_quantization_block_fp8.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn:core",
+        "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
+        requirement("numpy"),
+    ],
+)
+
+modular_py_test(
+    name = "test_state_rollback",
+    size = "medium",
+    srcs = ["test_state_rollback.py"],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/speculative",
+        requirement("numpy"),
     ],
 )
 

@@ -238,7 +238,7 @@ class TestGetToolRegionTags:
 
     def test_qwen3_5_parser_is_enforced_in_auto_mode(self) -> None:
         # Importing the module registers the parser.
-        import max.pipelines.architectures.qwen3_5.tool_parser  # noqa: F401
+        import max.pipelines.architectures.qwen3_5_modulev3.tool_parser  # noqa: F401
 
         tags = StructuredOutputHelper._get_tool_region_tags("qwen3_5")
         assert tags == ("<tool_call>", None)
