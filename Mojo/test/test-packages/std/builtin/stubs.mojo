@@ -146,9 +146,34 @@ trait Iterable:
         ...
 
 
+enum NestedOriginAccess(TrivialRegisterPassable):
+    # Case indices match the access modes in function origin metadata.
+    case unrestricted
+    case read_only
+    case read_none
+
+    @always_inline("builtin")
+    def _mlir_access_mode(self) -> __mlir_type.i32:
+        # A direct tag projection also works for symbolic enum values.
+        return __mlir_op.`pop.cast_to_builtin`[_type=__mlir_type.i32](
+            __mlir_op.`pop.cast`[
+                _type=Int32._mlir_type,
+                fastmathFlags=__mlir_attr.`#pop.fmf<fast>`,
+            ](self.__enum_storage._mlir_value)
+        )
+
+
 trait Sized:
-    def __len__(self) -> Int:
+    comptime len_nested_access: NestedOriginAccess = .unrestricted
+
+    def __len__(self) -> Int __accesses(nested_origins=Self.len_nested_access):
         ...
+
+
+def len[
+    T: Sized
+](value: T) -> Int __accesses(nested_origins=T.len_nested_access):
+    return value.__len__()
 
 
 # Implement the 'Some' and 'SomeTypeList' helper.
@@ -461,7 +486,9 @@ struct Span[
     //,
     T: AnyType,
     origin: Origin[mut=mut],
-](TrivialRegisterPassable):
+](Sized, TrivialRegisterPassable):
+    comptime len_nested_access: NestedOriginAccess = .read_none
+
     # Field
     var _data: Pointer[Self.T, Self.origin]
     var _len: Int
@@ -496,6 +523,9 @@ struct Span[
         self,
     ) -> Pointer[Self.T, Self.origin]:
         return self._data
+
+    def __len__(self) -> Int __accesses(nested_origins=Self.len_nested_access):
+        return self._len
 
     @always_inline
     def __getitem__(self, idx: Int) -> ref[Self.origin] Self.T:

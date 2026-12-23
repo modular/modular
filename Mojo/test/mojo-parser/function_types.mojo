@@ -285,6 +285,22 @@ def explicit_nested_origins_read_none(x: Int)
     pass
 
 
+# CHECK-LABEL: lit.fn @"span_length
+# CHECK-SAME: no_nested_origin_access
+def span_length[origin: MutOrigin](
+    span: Span[Int, origin],
+) -> Int __accesses(nested_origins=Span[Int, origin].len_nested_access):
+    return len(span)
+
+
+# CHECK-LABEL: lit.fn @"sized_length
+# CHECK-SAME: nested_origin_access({{.*}}len_nested_access
+def sized_length[T: Sized](
+    value: T,
+) -> Int __accesses(nested_origins=T.len_nested_access):
+    return len(value)
+
+
 # CHECK-LABEL: lit.fn @"refined_origin_accesses
 # CHECK-SAME: accesses[mut *[0,0]: [muttoimm *[0,0]], mut *[0,1]: []]
 def refined_origin_accesses(mut x: Int, mut y: Int) __accesses(imm x, none y):
@@ -936,8 +952,6 @@ struct Struct1[x: Int](Trait1, TrivialRegisterPassable):
     ](ref[O] self) -> Self.RetType:
         pass
 
-# // -----
-
 trait MyIndexable:
     def __getitem__(ref self, idx: Int) -> ref[origin_of(self).subtree] Int:
         ...
@@ -973,3 +987,24 @@ def form_thunk():
 # CHECK-NEXT: %1 = lit.call
 # CHECK-NEXT: %2 = lit.ref.upcast %1 : <!String, imm *"0_unnamed`"> -> <!String, imm #lit.origin.subtree<#kgen.param.decl.ref<"0_unnamed`">
 # CHECK-NEXT: lit.return %2
+
+struct NestedAccessMemType:
+    pass
+
+
+def read_nested_access_mem(x: NestedAccessMemType) __accesses(
+    nested_origins=.read_none,
+):
+    pass
+
+
+def form_nested_access_thunk[mode: NestedOriginAccess]():
+    # The ref convention forces a thunk, and only the target type mentions mode.
+    comptime converted: def(mut NestedAccessMemType) thin __accesses(
+        nested_origins=mode,
+    ) = read_nested_access_mem
+
+
+# CHECK-LABEL: lit.fn @"def[::NestedOriginAccess](mut function_types::NestedAccessMemType)
+# CHECK-SAME: thunkKey = {{.*}}nested_origin_access({{.*}}!NestedOriginAccess *(0,0)
+# CHECK: lit.call tail[{{.*}}callee][muttoimm

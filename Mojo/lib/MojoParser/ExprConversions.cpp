@@ -695,17 +695,18 @@ static CValue convertFunctionGeneratorValue(CValue value, const ExprNode *expr,
   // See TAPCPTTT for more.
 
   SmallVector<Type> thunkParamTypes;
-  // `mentionedParamRefs` contains all of `actual`'s mentions of parameters from
-  // the containing scope, like the `Z` in the above `read_ship[Z]`.
-  // This *only* refers to parameters declared in/by `foo`.
+  // Both signatures can refer to parameters from the enclosing scope. For
+  // example, a nested-origin access mode can appear only in the target type.
   llvm::SmallSetVector<ParamDeclRefAttr, 4> mentionedParamRefs;
   // NOTE: The walk here to determine the parameter mentions only works if the
   // walk visits types in the same order as lexical parsing. This is because the
   // mentioned parameters can depend on each other, so the list has to have them
   // in an order that keeps the dependencies valid.
-  // I *think* we don't need to walk `expected` too... I could be wrong though.
-  getCanonicalType(actual).walk(
-      [&](ParamDeclRefAttr ref) { mentionedParamRefs.insert(ref); });
+  auto recordParamRef = [&](ParamDeclRefAttr ref) {
+    mentionedParamRefs.insert(ref);
+  };
+  getCanonicalType(actual).walk(recordParamRef);
+  getCanonicalType(expected).walk(recordParamRef);
   // This replacer will help us figure out the thunk's param types, so the thunk
   // signature has a correct:
   //     mut s: Ship[ship_func_thunk's Z]
@@ -740,12 +741,9 @@ static CValue convertFunctionGeneratorValue(CValue value, const ExprNode *expr,
   // The thunk metadata and function type will mostly look like `expected`,
   // except for the thunk param types (which also includes clarifying
   // parameters, see TAPCPTTT).
-  auto thunkMetadata = FnOriginMetadataAttr::get(
-      ctx, reducedExpected.getNumImplicitOriginDecls(),
-      reducedExpected.getCaptureOrigins(),
-      reducedExpected.getDefinesInteriorOrigins(),
-      reducedExpected.getFnOriginMetadata().getNestedOriginAccessExpr(),
-      reducedExpected.getFnOriginMetadata().getAccessSets());
+  auto thunkMetadata =
+      cast<FnOriginMetadataAttr>(paramRefsReplacer.getReboundAttribute(
+          reducedExpected.getFnOriginMetadata()));
   auto thunkFuncType = sugarCast<FunctionType>(
       paramRefsReplacer.getReboundType(reducedExpected.getValues()));
   SmallVector<ConstraintAttr> thunkBodyConstraints;

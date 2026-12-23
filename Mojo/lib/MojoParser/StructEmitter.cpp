@@ -1664,6 +1664,40 @@ LogicalResult StructEmitter::populateEnumCaseConstructor(DefASTDecl &fnDecl) {
   return success();
 }
 
+/// Builds the scalar enum's tag directly so signatures can inspect it without
+/// executing a constructor call. Union cases still require that call.
+static TypedAttr buildEnumCaseConstant(StructDeclOp enumOp, ASTType enumType,
+                                       size_t caseIndex, SMLoc loc,
+                                       SharedState &shared) {
+  StructFieldOp storage = *enumOp.getFieldDecls().begin();
+  ASTType storageType = storage.getType();
+  ASTDecl *scalarDecl = storageType.getDecl(shared);
+  if (!scalarDecl)
+    return {};
+  LookupResult lookup = shared.lookupAndResolveDecl(
+      "_mlir_value", loc, *scalarDecl, /*searchParentScopes=*/false);
+  auto fields = lookup.getIfSuccess();
+  if (fields.size() != 1)
+    return {};
+  auto *field = dyn_cast_if_present<StructFieldASTDecl>(fields.front());
+  if (!field)
+    return {};
+
+  StructFieldOp raw = field->getOp();
+  auto scalar = sugarCast<LIT::StructType>(storageType.mlirType);
+  ParameterEvaluator evaluator(raw.getParentOp().getInputParams(),
+                               scalar.getParamValues());
+  Type rawType = evaluator.getReboundType(raw.getType());
+  auto simd = sugarDynCastIfPresent<SIMDType>(rawType);
+  if (!simd)
+    return {};
+  TypedAttr tag =
+      ParamOperatorAttr::getRebind(SIMDAttr::get(caseIndex, simd), rawType);
+  auto boxed = LITStructAttr::get({{raw.getNameAttr(), tag}}, scalar);
+  return LITStructAttr::get({{storage.getNameAttr(), boxed}},
+                            sugarCast<LIT::StructType>(enumType.mlirType));
+}
+
 LogicalResult StructEmitter::resolveEnumCaseAlias(AliasASTDecl &aliasDecl) {
   AliasDeclOp aliasOp = aliasDecl.getOp();
   StringRef name = aliasOp.getDeclName();
@@ -1680,9 +1714,17 @@ LogicalResult StructEmitter::resolveEnumCaseAlias(AliasASTDecl &aliasDecl) {
     return success();
   }
 
-  // The value is `Self.__enum_init[case]()`, evaluated at compile
-  // time.
   ASTType selfType = structDecl.getSelfType();
+  if (structDeclOp.isEnum())
+    if (auto value =
+            buildEnumCaseConstant(structDeclOp, selfType, enumCase->first,
+                                  aliasDecl.getLoc(), shared)) {
+      aliasOp.setParamDeclAttr(ParamDeclAttr::get(name, selfType.mlirType));
+      aliasOp.setValueAttr(value);
+      return success();
+    }
+
+  // Evaluate Self.__enum_init[case]() at compile time.
   IREmitter emitter(structDecl, EC_AliasValue);
   SyntheticNode node(aliasDecl.getLoc());
   CallOperands operands(CallSyntax::kMethodCallSynthetic, &node,

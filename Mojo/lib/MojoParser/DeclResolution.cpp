@@ -1437,6 +1437,11 @@ void FnSigDecorators::applyUnsafeNestedOriginAccess(NestedOriginAccess access,
                            ? "__unsafe_nested_origins_read_only"
                            : "__unsafe_nested_origins_read_none";
   applyArgumentless(spelling, callNode, [&]() {
+    if (tcSignature.nestedOriginAccessExpr) {
+      shared.emitError(decorator->getLoc(),
+                       "nested-origin access mode was already specified");
+      return;
+    }
     if (static_cast<unsigned>(access) >
         static_cast<unsigned>(tcSignature.nestedOriginAccess))
       tcSignature.nestedOriginAccess = access;

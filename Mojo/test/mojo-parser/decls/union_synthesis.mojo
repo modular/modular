@@ -137,7 +137,7 @@ union Handwritten(Copyable):
 
 
 # CHECK-LABEL: lit.struct.decl @EnumValue(
-# CHECK: lit.alias.decl empty: !EnumValue = <apply_result_slot(
+# CHECK: lit.alias.decl empty: !EnumValue = <{__enum_storage: !Scalar_ui8 = {:scalar<ui8> 0}}>
 # CHECK-NOT: lit.fn @"empty()"
 # CHECK-NOT: kgen.conformance @std::@builtin::@_enum::@__Union
 # CHECK: } <{{.*}}transparentWrapper, isEnum>
