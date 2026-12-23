@@ -88,12 +88,12 @@ struct TupleBox(ImplicitlyCopyable, TrivialRegisterPassable):
 
 
 # A register-passable aggregate holding a `DevicePassable` member (`ScaledInt`,
-# which doubles on encode) next to a `Coord` field. `Coord`'s storage is the
-# reflection-opaque `_RegTuple` (`!kgen.struct<...>`), which
-# `_contains_device_passable_field` must not try to field-walk. `Coord` carries
-# only plain integer data, so it is bit-copied unchanged.
+# which doubles on encode) next to a `Coord` field. `Coord` stores its elements
+# in a `Tuple` and carries only plain integer data, so
+# `_contains_device_passable_field` finds nothing to encode in it and it is
+# bit-copied unchanged.
 @fieldwise_init
-struct ScaledIntCoordBox(ImplicitlyCopyable, TrivialRegisterPassable):
+struct ScaledIntCoordBox(ImplicitlyCopyable, RegisterPassable):
     var scaled: ScaledInt
     var dims: Coord[Int, Int]
 
@@ -113,7 +113,7 @@ struct ScaledIntBoolBox(ImplicitlyCopyable, TrivialRegisterPassable):
 # field and a plain `Coord` layout field would encode itself.
 @fieldwise_init
 struct DevicePassableCoordBox(
-    DevicePassable, ImplicitlyCopyable, TrivialRegisterPassable
+    DevicePassable, ImplicitlyCopyable, RegisterPassable
 ):
     comptime device_type: AnyType = Self
     var scaled: ScaledInt
@@ -317,14 +317,11 @@ def test_encode_fields_bit_copies_coord_field() raises:
     var allocation = alloc[ScaledIntCoordBox]({length = 1}).into_managed()
     var buf = allocation.unsafe_ptr()
     var encoder = DefaultDeviceTypeEncoder[_test_target]()
-    # Without the `_RegTuple` guard in `_contains_device_passable_field`,
-    # elaborating this call is a compile error (`struct_field_types requires a
-    # struct type`) from walking `Coord`'s opaque `_RegTuple` storage.
+    # Elaborating this call walks `Coord`'s `Tuple` storage.
     encoder.encode_fields(box, buf.unsafe_bitcast[NoneType]())
     # `scaled` is `DevicePassable`, so `ScaledInt._to_device_type` doubles `raw`.
     assert_equal(buf[].scaled.raw, 14)
-    # `dims` is a `Coord` (opaque `_RegTuple` storage); it is bit-copied, so its
-    # values are preserved.
+    # `dims` is a `Coord`; it is bit-copied, so its values are preserved.
     assert_equal(Int(buf[].dims[0]), 3)
     assert_equal(Int(buf[].dims[1]), 4)
 

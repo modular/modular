@@ -148,10 +148,6 @@ def _contains_device_passable_field[T: AnyType]() -> Bool:
     comptime if not reflect[T].is_struct():
         return False
     comptime r = reflect[T]
-    # TODO: Remove this workaround once _RegTuple has been removed. Field
-    # reflection is not functional for _RegTuple, assume it is bit copyable.
-    comptime if r.base_name() == "_RegTuple":
-        return False
     # `Bool` stores a `!kgen.scalar<bool>`, which `is_struct()` reports as a
     # struct but `field_types()` rejects, so recursing into it fails to
     # elaborate. It holds nothing `DevicePassable` either way.

@@ -26,7 +26,7 @@ from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES
 
 @fieldwise_init
 struct _RowMajor[elem_dtype: DType, buf_rank: Int](
-    Loadable, Storable, Tensor, TrivialRegisterPassable
+    ImplicitlyCopyable, Loadable, RegisterPassable, Storable, Tensor
 ):
     """A row-major device buffer that `gather_slices` loads from and stores to
     as it does a fused operand."""
