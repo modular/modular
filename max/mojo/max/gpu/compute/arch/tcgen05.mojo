@@ -581,6 +581,104 @@ def tcgen05_ld_red_spcompress_x4[
 
 
 @inline(.always)
+def _tcgen05_ld_red_regs[
+    asm: StaticString, width: Int, Pack: TrivialRegisterPassable
+](tmem_addr: UInt32) -> Tuple[SIMD[DType.float32, width], Float32]:
+    var regs = inlined_assembly[
+        asm,
+        Pack,
+        constraints="=f," * (width + 1) + "r",
+        has_side_effect=True,
+    ](tmem_addr)
+    var p = Pointer(to=regs).unsafe_bitcast[Float32]()
+    return (p.unsafe_load[width=width](), p.unsafe_offset(width)[])
+
+
+@inline(.always)
+def tcgen05_ld_red[
+    width: Int,
+    rowop: StaticString,
+    *,
+    use_abs: Bool = False,
+    use_nan: Bool = False,
+](tmem_addr: UInt32) -> Tuple[SIMD[DType.float32, width], Float32]:
+    """Loads FP32 columns from TMEM (shape 32x32b) and reduces each lane's
+    columns.
+
+    Every lane of the warp must issue it: a warp with exited lanes loads
+    nothing.
+
+    Parameters:
+        width: The columns each lane loads: 2, 4, 8, 16 or 32.
+        rowop: The reduction, `"min"` or `"max"`.
+        use_abs: Whether to reduce the magnitudes.
+        use_nan: Whether a NaN input makes the reduction NaN. Without it,
+            the reduction skips NaN inputs.
+
+    Args:
+        tmem_addr: Address of the warp's lane quarter and first column.
+
+    Returns:
+        The loaded columns and this lane's reduction over them. Both are
+        readable only after `tcgen05_load_wait()`.
+    """
+    check_blackwell_constraint()
+    check_sm107_constraint()
+    comptime assert (
+        rowop == "min" or rowop == "max"
+    ), "rowop must be 'min' or 'max'"
+    comptime asm = String(
+        "tcgen05.ld.red.sync.aligned.32x32b.x",
+        width,
+        ".",
+        rowop,
+        ".abs" if use_abs else "",
+        ".NaN" if use_nan else "",
+        ".f32 {",
+        _str_iota[width, prefix="$", sep=","](),
+        "}, $",
+        width,
+        ", [$",
+        width + 1,
+        "];",
+    )
+    comptime F = Float32
+    # fmt: off
+    comptime match width:
+        case 2:
+            return _tcgen05_ld_red_regs[
+                asm, width, _RegisterPackType[F, F, F]
+            ](tmem_addr)
+        case 4:
+            return _tcgen05_ld_red_regs[
+                asm, width, _RegisterPackType[F, F, F, F, F]
+            ](tmem_addr)
+        case 8:
+            return _tcgen05_ld_red_regs[
+                asm, width, _RegisterPackType[F, F, F, F, F, F, F, F, F]
+            ](tmem_addr)
+        case 16:
+            return _tcgen05_ld_red_regs[
+                asm,
+                width,
+                _RegisterPackType[F, F, F, F, F, F, F, F,
+                                  F, F, F, F, F, F, F, F, F],
+            ](tmem_addr)
+        case 32:
+            return _tcgen05_ld_red_regs[
+                asm,
+                width,
+                _RegisterPackType[F, F, F, F, F, F, F, F,
+                                  F, F, F, F, F, F, F, F,
+                                  F, F, F, F, F, F, F, F,
+                                  F, F, F, F, F, F, F, F, F],
+            ](tmem_addr)
+        case _:
+            comptime assert False, "width must be 2, 4, 8, 16 or 32"
+    # fmt: on
+
+
+@inline(.always)
 def tcgen05_release_allocation_lock[cta_group: Int32]():
     """Releases the allocation lock for the current CTA group.
 

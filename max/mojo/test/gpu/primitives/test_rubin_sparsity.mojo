@@ -33,12 +33,21 @@ from max.gpu.compute.arch.sparsity import (
 from max.gpu.compute.arch.tcgen05 import (
     tcgen05_alloc,
     tcgen05_dealloc,
+    tcgen05_ld_red,
     tcgen05_ld_red_spcompress_x4,
     tcgen05_ld_spcompress_x4,
+    tcgen05_load_wait,
+    tcgen05_release_allocation_lock,
+    tcgen05_st,
+    tcgen05_store_wait,
 )
 from max._plugin.cuda._toolkit import _to_sass
+from max.gpu import thread_idx
 from max.gpu.host import DeviceContext, get_gpu_target
 from max.gpu.host.compile import _compile_code
+from max.gpu.sync import barrier
+from std.math import isnan, nan
+from std.memory import unsafe_stack_allocation
 from std.testing import TestSuite, assert_equal, assert_true
 
 
@@ -314,6 +323,99 @@ def test_tcgen05_mma_b_reuse_codegen() raises:
     )
     var pair_sass = _to_sass[target](pair_asm)
     assert_true("EXIT" in pair_sass, pair_sass)
+
+
+def _ld_red_kernel[
+    width: Int, rowop: StaticString, use_abs: Bool, use_nan: Bool
+](
+    src: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    data_out: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    red_out: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+):
+    var ptr_tmem_addr = unsafe_stack_allocation[
+        1, UInt32, address_space=.shared, alignment=16
+    ]()
+    tcgen05_alloc[1](ptr_tmem_addr, UInt32(32))
+    barrier()
+    var tmem_addr = ptr_tmem_addr[]
+    var lane = Int(thread_idx.x)
+    var row = src.unsafe_offset(lane * width)
+    var st = Array[Float32, width](fill={})
+    comptime for n in range(width):
+        st[n] = row.unsafe_offset(n)[]
+    tcgen05_st[datapaths=32, bits=32, repeat=width, pack=False](tmem_addr, st)
+    tcgen05_store_wait()
+    var r = tcgen05_ld_red[width, rowop, use_abs=use_abs, use_nan=use_nan](
+        tmem_addr
+    )
+    tcgen05_load_wait()
+    comptime for n in range(width):
+        data_out.unsafe_offset(lane * width + n)[] = r[0][n]
+    red_out.unsafe_offset(lane)[] = r[1]
+    tcgen05_release_allocation_lock[1]()
+    tcgen05_dealloc[1](tmem_addr, UInt32(32))
+
+
+def _check_ld_red[
+    width: Int, rowop: StaticString, use_abs: Bool, use_nan: Bool
+](ctx: DeviceContext) raises:
+    comptime lanes = 32
+    comptime n = lanes * width
+    # Lane 5 holds a NaN in its second column.
+    comptime nan_lane = 5
+    var src = ctx.enqueue_create_buffer[DType.float32](n)
+    var data = ctx.enqueue_create_buffer[DType.float32](n)
+    var red = ctx.enqueue_create_buffer[DType.float32](lanes)
+    var vals = List[Float32]()
+    for i in range(n):
+        # Negative and positive values, so the magnitude order differs from
+        # the signed order.
+        vals.append(Float32((i * 37) % 101 - 50) * 0.25)
+    vals[nan_lane * width + 1] = nan[DType.float32]()
+    with src.map_to_host() as h:
+        for i in range(n):
+            h[i] = vals[i]
+    comptime kernel = _ld_red_kernel[width, rowop, use_abs, use_nan]
+    ctx.enqueue_function[kernel](src, data, red, grid_dim=1, block_dim=lanes)
+    ctx.synchronize()
+    with data.map_to_host() as h:
+        for i in range(n):
+            if isnan(vals[i]):
+                assert_true(isnan(h[i]))
+            else:
+                assert_equal(h[i], vals[i])
+    with red.map_to_host() as h:
+        for lane in range(lanes):
+            var has_nan = False
+            var want = Float32(0)
+            var first = True
+            for c in range(width):
+                var v = vals[lane * width + c]
+                if isnan(v):
+                    has_nan = True
+                    continue
+                if use_abs:
+                    v = abs(v)
+                if first:
+                    want = v
+                    first = False
+                elif rowop == "max":
+                    want = max(want, v)
+                else:
+                    want = min(want, v)
+            if has_nan and use_nan:
+                assert_true(isnan(h[lane]), String("lane ", lane))
+            else:
+                assert_equal(h[lane], want, String("lane ", lane))
+
+
+def test_tcgen05_ld_red() raises:
+    with DeviceContext() as ctx:
+        _check_ld_red[2, "min", False, False](ctx)
+        _check_ld_red[4, "min", True, True](ctx)
+        _check_ld_red[8, "max", True, False](ctx)
+        _check_ld_red[16, "max", False, False](ctx)
+        _check_ld_red[32, "max", False, True](ctx)
 
 
 def main() raises:
