@@ -131,12 +131,10 @@ MODEL_RECIPES = CaseInsensitiveDict({
     "XiaomiMiMo/MiMo-V2.6-Flash-RL__dflash": "max/pipelines/architectures/mimo_v2_modulev3/recipes/mimo_v2_6_flash_dflash_b200.yaml",
     "XiaomiMiMo/MiMo-V2.6-Pro-MOPD__dflash": "max/pipelines/architectures/mimo_v2_modulev3/recipes/mimo_v2_6_pro_dflash_b200.yaml",
     "thinkingmachines/Inkling-Small-NVFP4__mtp": "max/pipelines/architectures/inkling/recipes/inkling_small_nvfp4_mtp.yaml",
-    "RadixArk/Qwen3.8-27B-NVFP4__dflash2": "max/pipelines/architectures/qwen3_5/recipes/qwen38_27b_nvfp4_dflash2.yaml",
     "RadixArk/Qwen3.8-27B-NVFP4__modulev3_mtp": "max/pipelines/architectures/qwen3_5_modulev3/recipes/qwen38_27b_nvfp4_mtp.yaml",
     "RadixArk/Qwen3.8-27B-NVFP4__modulev3_dflash2": "max/pipelines/architectures/qwen3_5_modulev3/recipes/qwen38_27b_nvfp4_dflash2.yaml",
     "Qwen/Qwen3.8-27B__modulev3": "max/pipelines/architectures/qwen3_5_modulev3/recipes/qwen38_27b.yaml",
     "reflection/Beam-1.0-501B-A23B-NVFP4": "max/pipelines/architectures/beam_modulev3/recipes/beam_1_0_nvfp4_tp4_ep4_4x_b200.yaml",
-    "Qwen/Qwen3.8-27B__rust_tiered_kvconnector": "max/pipelines/architectures/qwen3_5/recipes/qwen38_27b_rust_tiered_kvconnector.yaml",
 })
 # fmt: on
 
@@ -261,7 +259,6 @@ def is_vision_model(model: str) -> bool:
             "muse-glimmer",
             "muse-spark",
             "qwen3-vl",
-            "qwen3.5",
             "vision",
         )
     )

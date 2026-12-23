@@ -4,7 +4,10 @@ package(default_visibility = ["//max:consumers"])
 
 filegroup(
     name = "recipe_configs",
-    srcs = glob(["**/recipes/**/*.yaml"]),
+    srcs = glob(
+        ["**/recipes/**/*.yaml"],
+        allow_empty = True,
+    ),
 )
 
 modular_py_library(
