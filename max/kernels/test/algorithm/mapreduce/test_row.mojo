@@ -34,7 +34,7 @@ from std.math import exp, iota, log, rsqrt
 from std.memory import Layout, alloc, dealloc
 from std.testing import TestSuite, assert_almost_equal, assert_equal
 
-comptime Buffer = MutPointer[Float32, MutUntrackedOrigin]
+comptime Buffer = MutPointer[Float32, MutUnsafeUntrackedOrigin]
 
 comptime ROWS = 3
 comptime CAPACITY = 32
@@ -52,7 +52,7 @@ struct HostTier(Tier):
     var harness: Buffer
     var outputs: Buffer
     var scratch: Buffer
-    var next_slot: MutPointer[Int, MutUntrackedOrigin]
+    var next_slot: MutPointer[Int, MutUnsafeUntrackedOrigin]
 
     def __init__(
         out self,
@@ -62,7 +62,7 @@ struct HostTier(Tier):
         harness: Buffer,
         outputs: Buffer,
         scratch: Buffer,
-        next_slot: MutPointer[Int, MutUntrackedOrigin],
+        next_slot: MutPointer[Int, MutUnsafeUntrackedOrigin],
     ):
         self.row = row
         self.inputs = inputs
@@ -374,13 +374,21 @@ struct Run:
         # gamma (input 1) is one row for every row: its stride is 0.
         return HostTier(
             row,
-            self.inputs.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+            self.inputs.unsafe_ptr().unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ](),
             SIMD[DType.int, 4](CAPACITY, 0, CAPACITY, 0),
-            self.harness.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-            self.outputs.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-            self.scratch.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+            self.harness.unsafe_ptr().unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ](),
+            self.outputs.unsafe_ptr().unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ](),
+            self.scratch.unsafe_ptr().unsafe_origin_cast[
+                MutUnsafeUntrackedOrigin
+            ](),
             self.next_slot.unsafe_ptr().unsafe_origin_cast[
-                MutUntrackedOrigin
+                MutUnsafeUntrackedOrigin
             ](),
         )
 
