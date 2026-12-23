@@ -90,7 +90,6 @@ from .._dump import _dump_launch
 from ._device_context_metal import (
     MetalEnqueueFunctionArgs,
     call_with_pack_checked_metal,
-    call_with_pack_metal,
 )
 
 from .. import _launch_args
@@ -2303,10 +2302,11 @@ def _enqueue_packed_checked[
 ) raises:
     """Enqueues a launch from packed argument slots.
 
-    This is the kernel-independent tail of `LegacyDeviceFunction._legacy_call_with_pack`
-    and `_legacy_call_with_pack_checked`. Those wrappers are inlined into every
-    launch site, so everything after argument encoding lives here and is
-    emitted once per enqueuer type instead of once per kernel.
+    This is the kernel-independent tail of
+    `LegacyDeviceFunction._legacy_call_with_pack_checked`. That wrapper is
+    inlined into every launch site, so everything after argument encoding
+    lives here and is emitted once per enqueuer type instead of once per
+    kernel.
     """
     var err = ctx._legacy_enqueue(
         func_handle,
@@ -2650,64 +2650,6 @@ struct LegacyDeviceFunction[
                                 " read of predecessor output"
                             ),
                         )
-
-    # Enqueue function on a stream
-    @inline(.always)
-    def _legacy_call_with_pack[
-        *Ts: AnyType,
-    ](
-        imm self,
-        ctx: Some[_FunctionEnqueuer],
-        *args: *Ts,
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: Optional[Dim] = None,
-        shared_mem_bytes: OptionalReg[Int] = None,
-        var attributes: List[LaunchAttribute] = [],
-        var constant_memory: List[ConstantMemoryMapping] = [],
-        location: Optional[SourceLocation] = None,
-    ) raises:
-        self._check_pdl_wait(attributes)
-        comptime num_args = Ts.length
-        var dense_args = DenseArgs(*args)
-
-        if case .some(cluster_dim) = cluster_dim:
-            attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
-
-        for i in range(len(constant_memory)):
-            self._copy_to_constant_memory(constant_memory[i])
-
-        var config = M_driver_queue_execute_config_gpu(
-            grid=M_driver_dim(unchecked=grid_dim),
-            block=M_driver_dim(unchecked=block_dim),
-            shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
-            attributes=OptionalReg(attributes.unsafe_ptr().as_imm()),
-            num_attributes=UInt32(len(attributes)),
-        )
-
-        comptime if Self.target.is_apple_gpu():
-            call_with_pack_metal[Self.func, num_args=num_args](
-                ctx,
-                func_handle=self._handle,
-                device_context=self._context.assert_default_target(),
-                dense_args_addrs=dense_args.addrs.unsafe_ptr(),
-                dense_args_sizes=dense_args.sizes.unsafe_ptr(),
-                config=config,
-                location=location.or_else(call_location()),
-            )
-        else:
-            comptime func_name = reflect_fn[Self.func].display_name()
-            _enqueue_packed_checked(
-                ctx,
-                func_handle=self._handle,
-                device_context=self._context,
-                func_name=func_name,
-                dense_args_addrs=dense_args.addrs.unsafe_ptr(),
-                dense_args_sizes=Optional(dense_args.sizes.unsafe_ptr()),
-                num_args=num_args,
-                config=config,
-                location=location.or_else(call_location()),
-            )
 
     @inline(.always)
     @staticmethod

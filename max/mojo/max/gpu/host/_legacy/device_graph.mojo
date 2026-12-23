@@ -2724,7 +2724,8 @@ struct _DeviceGraphBuilderEnqueuer[
     with the dependency list for a single node addition.
 
     Constructed locally inside `DeviceGraphBuilder.add_function` and passed
-    to `LegacyDeviceFunction._legacy_call_with_pack[_checked]` so the explicit
+    to `LegacyDeviceFunction._legacy_call_with_pack_checked` or
+    `LegacyDeviceExternalFunction._legacy_external_call_with_pack` so the explicit
     dependency list can flow through the trait machinery into the C ABI
     without becoming part of the trait surface or requiring mutable state
     on `DeviceGraphBuilder` itself.
