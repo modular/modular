@@ -3866,6 +3866,7 @@ def qshmem_allgather_concat_kernel[
     output: MutPointer[Scalar[dtype], MutUnsafeAnyOrigin],
     data: MutPointer[UInt8, MutUnsafeAnyOrigin],
     signal_slot: MutPointer[UInt32, MutUnsafeAnyOrigin],
+    rows: Int,
     cols: Int,
     in_stride: Int,
     place: Int,
@@ -3876,14 +3877,15 @@ def qshmem_allgather_concat_kernel[
     The same protocol as `qshmem_allgather_kernel`, which this replaces for
     `mo.distributed.allgather.concat`. The launcher points `input` and
     `output` at the first element of this call's block; the block is
-    `rows x cols` elements, with `rows` taken from the header's byte count,
-    whose rows are `in_stride` elements apart in `input`. Rank `r`'s rows land
-    `r * place` elements into each output row, the output rows being
-    `out_stride` apart. A flat gather has `in_stride == place` and
-    `out_stride == n_pes * place`, so a gather along axis 0 is the one-row
-    case and a gather along an inner axis interleaves the pieces row by row.
-    The levels of a two-level gather widen the block to a whole group's
-    pieces, which is why the three strides are separate.
+    `rows x cols` elements (`rows` is a launch argument, so a size change
+    needs no host header write and no drain), whose rows are `in_stride`
+    elements apart in `input`. Rank `r`'s rows land `r * place` elements into
+    each output row, the output rows being `out_stride` apart. A flat gather
+    has `in_stride == place` and `out_stride == n_pes * place`, so a gather
+    along axis 0 is the one-row case and a gather along an inner axis
+    interleaves the pieces row by row. The levels of a two-level gather widen
+    the block to a whole group's pieces, which is why the three strides are
+    separate.
     """
     var signals = signal_slot.unsafe_offset(level * _AR_SIGNAL_LEVEL_WORDS)
     var pe = Int(qshmem_my_pe())
@@ -3894,9 +3896,6 @@ def qshmem_allgather_concat_kernel[
 
     var seq = header[0] + 1
     header[0] = seq
-    var nbytes = UInt32(header[1])
-    var nelems = Int(nbytes) // size_of[dtype]()
-    var rows = nelems // cols
 
     header[_AR_PROGRESS_WORD] = _AR_PROGRESS_ENTER
 
@@ -3940,7 +3939,7 @@ def qshmem_allgather_concat_kernel[
             seq,
         )
 
-    var nwords = UInt32(ceildiv(nelems * size_of[dtype](), 4))
+    var nwords = UInt32(ceildiv(rows * cols * size_of[dtype](), 4))
     for p in range(n_pes):
         if p == pe:
             continue
@@ -4261,7 +4260,6 @@ struct _QshmemAllReduceSet(Movable):
     var unique_id: QAicQshmemUniqueId
     var comms: Array[QAicQshmemComm, _QSHMEM_AR_MAX_RANKS]
     var header_nbytes: Array[UInt32, _QSHMEM_AR_MAX_RANKS]
-    var header_ag_nbytes: Array[UInt32, _QSHMEM_AR_MAX_RANKS]
     var data_bufs: Array[QAicBuf, _QSHMEM_AR_MAX_RANKS]
     var tcm_bufs: Array[QAicBuf, _QSHMEM_AR_MAX_RANKS]
     var signal_bufs: Array[QAicBuf, _QSHMEM_AR_MAX_RANKS]
@@ -4307,7 +4305,6 @@ struct _QshmemAllReduceSet(Movable):
             uninitialized=True
         )
         self.header_nbytes = Array[UInt32, _QSHMEM_AR_MAX_RANKS](fill=0)
-        self.header_ag_nbytes = Array[UInt32, _QSHMEM_AR_MAX_RANKS](fill=0)
         self.data_bufs = Array[QAicBuf, _QSHMEM_AR_MAX_RANKS](
             uninitialized=True
         )
@@ -5747,17 +5744,6 @@ def _qshmem_allgather_concat_call[
         )
         var data_buf = set[].ag_data_bufs[index]
 
-        _ar_sync_header_nbytes(
-            ctx,
-            data_buf,
-            Pointer(to=set[].header_ag_nbytes[index]),
-            UInt32(rows * cols * elem_bytes),
-            already_drained=False,
-            site="ag_concat_size",
-            rank=index,
-            drains=Pointer(to=set[].drains[index]),
-        )
-
         var in_buf, in_off, _ = qaic_get_jit_buffer(ctx, in_ptrs[index])
         var out_buf, out_off, _ = qaic_get_jit_buffer(ctx, out_ptrs[index])
         var in_start = in_elem_off + (index * place if in_at_place else 0)
@@ -5767,8 +5753,8 @@ def _qshmem_allgather_concat_call[
         )
 
         # Argument order matches the kernel: input, output, data, signals,
-        # then the four scalars, whose descriptor slots are zero-length.
-        comptime _NARGS = 8
+        # then the five scalars, whose descriptor slots are zero-length.
+        comptime _NARGS = 9
         var descs = List(
             length=_NARGS,
             fill=_ar_desc(
@@ -5799,9 +5785,9 @@ def _qshmem_allgather_concat_call[
             _AR_SIGNAL_BUF_BYTES,
             QAIC_DEV_BUF_RESIDENT_CMD_BUF,
         )
-        var ints: List[Int] = [cols, in_stride, place, out_stride]
+        var ints: List[Int] = [rows, cols, in_stride, place, out_stride]
         var scalars = List(length=_NARGS, fill=QAicJitScalarArg(0, 0))
-        for i in range(4):
+        for i in range(5):
             scalars[4 + i] = QAicJitScalarArg(
                 UInt64(Int(ints.unsafe_ptr().unsafe_offset(i))),
                 UInt32(size_of[Int]()),
