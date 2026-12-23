@@ -12,6 +12,11 @@
 # ===----------------------------------------------------------------------=== #
 """Reductions and maps over rows, written once for every target.
 
+A body is the reduction of one row, written once: it walks its `Row` with
+`reduce`, `cache` and `apply`, and reads and writes operands at a `Tile`
+through handles (`Input`, `Output`, `HarnessInput`). A `Tier` decides how
+the rows are walked on a target.
+
 A reduction is a monoid (`ReduceOp`): an identity, a fold of one tile, and a
 `join` of two states. The building blocks walk a row's tiles (`walk`), move
 a state's lanes through reflection (`fields`), fold its lanes into one
