@@ -223,7 +223,7 @@ def run_case[
     comptime if not cache_is_int8:
         var def_mismatches = 0
         for i in range(q_elems):
-            if def_bits[unsafe_offset=i] != prod_bits[unsafe_offset=i]:
+            if def_bits.unsafe_offset(i)[] != prod_bits.unsafe_offset(i)[]:
                 def_mismatches += 1
         var def_passed = def_mismatches == 0
         print(

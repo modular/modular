@@ -44,7 +44,7 @@ def copy_through_map_kernel(
     var span = buf.map(UInt64(0), _ELEMS)
     var p = span.unsafe_ptr()
     for i in range(_ELEMS):
-        dst[unsafe_offset=i] = p[unsafe_offset=i]
+        dst.unsafe_offset(i)[] = p.unsafe_offset(i)[]
 
 
 def map_at_odd_offset_kernel(
@@ -56,7 +56,7 @@ def map_at_odd_offset_kernel(
     var span = buf.map(UInt64(_MAP_SKEW_ELEMS), _ELEMS - _MAP_SKEW_ELEMS)
     var p = span.unsafe_ptr()
     for i in range(_ELEMS - _MAP_SKEW_ELEMS):
-        dst[unsafe_offset=i] = p[unsafe_offset=i]
+        dst.unsafe_offset(i)[] = p.unsafe_offset(i)[]
 
 
 def test_map_at_odd_offset() raises:
@@ -64,7 +64,7 @@ def test_map_at_odd_offset() raises:
     var buf = ctx.enqueue_create_buffer[DType.uint32](_ELEMS)
     var host = unsafe_alloc[UInt32](_ELEMS)
     for i in range(_ELEMS):
-        host[unsafe_offset=i] = UInt32(i) ^ UInt32(0x3C3C0000)
+        host.unsafe_offset(i)[] = UInt32(i) ^ UInt32(0x3C3C0000)
     ctx.enqueue_copy(buf, host)
     ctx.synchronize()
 
@@ -84,7 +84,7 @@ def test_map_at_odd_offset() raises:
     ctx.synchronize()
     var mismatches = 0
     for i in range(_ELEMS - _MAP_SKEW_ELEMS):
-        if out[unsafe_offset=i] != host[unsafe_offset=_MAP_SKEW_ELEMS + i]:
+        if out.unsafe_offset(i)[] != host.unsafe_offset(_MAP_SKEW_ELEMS + i)[]:
             mismatches += 1
     out.unsafe_free()
     host.unsafe_free()
@@ -96,7 +96,7 @@ def test_map_read() raises:
     var buf = ctx.enqueue_create_buffer[DType.uint32](_ELEMS)
     var host = unsafe_alloc[UInt32](_ELEMS)
     for i in range(_ELEMS):
-        host[unsafe_offset=i] = UInt32(i) ^ UInt32(0x5A5A0000)
+        host.unsafe_offset(i)[] = UInt32(i) ^ UInt32(0x5A5A0000)
     ctx.enqueue_copy(buf, host)
     ctx.synchronize()
 
@@ -116,7 +116,7 @@ def test_map_read() raises:
     ctx.synchronize()
     var mismatches = 0
     for i in range(_ELEMS):
-        if out[unsafe_offset=i] != host[unsafe_offset=i]:
+        if out.unsafe_offset(i)[] != host.unsafe_offset(i)[]:
             mismatches += 1
     out.unsafe_free()
     host.unsafe_free()
@@ -127,7 +127,7 @@ def fill_through_map_kernel(buf: DeferredBuffer[DType.uint32]):
     var span = buf.map(UInt64(0), _ELEMS)
     var p = span.unsafe_ptr()
     for i in range(_ELEMS):
-        p[unsafe_offset=i] = UInt32(i) ^ UInt32(0x3C3C0000)
+        p.unsafe_offset(i)[] = UInt32(i) ^ UInt32(0x3C3C0000)
 
 
 def test_map_write() raises:
@@ -147,7 +147,7 @@ def test_map_write() raises:
     ctx.synchronize()
     var mismatches = 0
     for i in range(_ELEMS):
-        if host[unsafe_offset=i] != UInt32(i) ^ UInt32(0x3C3C0000):
+        if host.unsafe_offset(i)[] != UInt32(i) ^ UInt32(0x3C3C0000):
             mismatches += 1
     host.unsafe_free()
     assert_equal(mismatches, 0)
@@ -166,7 +166,7 @@ def sub_buffer_map_kernel(
     var span = buf.map(UInt64(0), _VIEW_ELEMS)
     var p = span.unsafe_ptr()
     for i in range(_VIEW_ELEMS):
-        dst[unsafe_offset=i] = p[unsafe_offset=i]
+        dst.unsafe_offset(i)[] = p.unsafe_offset(i)[]
 
 
 def test_map_sub_buffer() raises:
@@ -174,7 +174,7 @@ def test_map_sub_buffer() raises:
     var buf = ctx.enqueue_create_buffer[DType.uint32](_ELEMS)
     var host = unsafe_alloc[UInt32](_ELEMS)
     for i in range(_ELEMS):
-        host[unsafe_offset=i] = UInt32(i)
+        host.unsafe_offset(i)[] = UInt32(i)
     ctx.enqueue_copy(buf, host)
     ctx.synchronize()
 
@@ -195,7 +195,7 @@ def test_map_sub_buffer() raises:
     ctx.synchronize()
     var mismatches = 0
     for i in range(_VIEW_ELEMS):
-        if out[unsafe_offset=i] != UInt32(_VIEW_START + i):
+        if out.unsafe_offset(i)[] != UInt32(_VIEW_START + i):
             mismatches += 1
     out.unsafe_free()
     host.unsafe_free()
@@ -208,7 +208,7 @@ def core_map_fill_kernel(buf: DeferredBuffer[DType.uint32]):
         var p = s.unsafe_ptr()
         var first = t * _QUARTER_ELEMS
         for i in range(first, first + _QUARTER_ELEMS):
-            p[unsafe_offset=i] = UInt32(i) ^ UInt32(0x6B6B0000)
+            p.unsafe_offset(i)[] = UInt32(i) ^ UInt32(0x6B6B0000)
 
 
 def map_same_region_repeatedly_kernel(
@@ -220,7 +220,7 @@ def map_same_region_repeatedly_kernel(
     for _ in range(2000):
         var span = buf.map(UInt64(0), _ELEMS)
         var p = span.unsafe_ptr()
-        dst[unsafe_offset=0] = p[unsafe_offset=0]
+        dst.unsafe_offset(0)[] = p.unsafe_offset(0)[]
 
 
 def test_map_same_region_repeatedly() raises:
@@ -228,7 +228,7 @@ def test_map_same_region_repeatedly() raises:
     var buf = ctx.enqueue_create_buffer[DType.uint32](_ELEMS)
     var host = unsafe_alloc[UInt32](_ELEMS)
     for i in range(_ELEMS):
-        host[unsafe_offset=i] = UInt32(i) ^ UInt32(0x7A7A0000)
+        host.unsafe_offset(i)[] = UInt32(i) ^ UInt32(0x7A7A0000)
     ctx.enqueue_copy(buf, host)
     ctx.synchronize()
 
@@ -262,7 +262,7 @@ def test_core_map_small() raises:
     ctx.synchronize()
     var mismatches = 0
     for i in range(_ELEMS):
-        if host[unsafe_offset=i] != UInt32(i) ^ UInt32(0x6B6B0000):
+        if host.unsafe_offset(i)[] != UInt32(i) ^ UInt32(0x6B6B0000):
             mismatches += 1
     host.unsafe_free()
     assert_equal(mismatches, 0)
@@ -277,13 +277,13 @@ def unsafe_map_two_regions_kernel(
     var lo = buf.unsafe_map(UInt64(0), _QUARTER_ELEMS)
     var hi = buf.unsafe_map(UInt64(_ELEMS - _QUARTER_ELEMS), _QUARTER_ELEMS)
     for i in range(_QUARTER_ELEMS):
-        dst[unsafe_offset=i] = lo[unsafe_offset=i] ^ hi[unsafe_offset=i]
+        dst.unsafe_offset(i)[] = lo.unsafe_offset(i)[] ^ hi.unsafe_offset(i)[]
     unsafe_unmap(hi)
     unsafe_unmap(lo)
     # The window must take a fresh mapping once both are released.
     var again = buf.unsafe_map(UInt64(0), _ELEMS)
     for i in range(_QUARTER_ELEMS):
-        dst[unsafe_offset=i] ^= again[unsafe_offset=i]
+        dst.unsafe_offset(i)[] ^= again.unsafe_offset(i)[]
     unsafe_unmap(again)
 
 
@@ -292,7 +292,7 @@ def test_unsafe_map_unmap() raises:
     var buf = ctx.enqueue_create_buffer[DType.uint32](_ELEMS)
     var host = unsafe_alloc[UInt32](_ELEMS)
     for i in range(_ELEMS):
-        host[unsafe_offset=i] = UInt32(i) ^ UInt32(0x7A7A0000)
+        host.unsafe_offset(i)[] = UInt32(i) ^ UInt32(0x7A7A0000)
     ctx.enqueue_copy(buf, host)
     ctx.synchronize()
 
@@ -314,7 +314,7 @@ def test_unsafe_map_unmap() raises:
     for i in range(_QUARTER_ELEMS):
         # (lo ^ hi) ^ lo, with the second mapping re-reading lo.
         var hi = UInt32(_ELEMS - _QUARTER_ELEMS + i) ^ UInt32(0x7A7A0000)
-        if out[unsafe_offset=i] != hi:
+        if out.unsafe_offset(i)[] != hi:
             mismatches += 1
     out.unsafe_free()
     host.unsafe_free()

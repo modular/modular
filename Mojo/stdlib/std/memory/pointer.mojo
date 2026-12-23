@@ -654,6 +654,10 @@ struct Pointer[
         return __get_litref_as_mvalue(self._mlir_value)
 
     @inline(.nodebug)
+    @deprecated(
+        "`ptr[unsafe_offset=i]` is deprecated, use `ptr.unsafe_offset(i)[]`"
+        " instead"
+    )
     def __getitem__(
         self, *, unsafe_offset: Int
     ) -> ref[Self.origin, Self.address_space] Self.T __accesses(
@@ -678,6 +682,10 @@ struct Pointer[
         return self.unsafe_offset(unsafe_offset)[]
 
     @inline(.nodebug)
+    @deprecated(
+        "`ptr[unsafe_offset=i]` is deprecated, use `ptr.unsafe_offset(i)[]`"
+        " instead"
+    )
     def __getitem__[
         I: Indexer
     ](self, *, unsafe_offset: I) -> ref[
@@ -707,7 +715,12 @@ struct Pointer[
     @doc_hidden
     @inline(.nodebug)
     @deprecated(
-        "positional `__getitem__` is deprecated, use `unsafe_offset=` instead"
+        "indexing a `Pointer` like `ptr[i]` is deprecated. A pointer refers to"
+        " one value, not an array, and does not know how many values follow"
+        " it, so it cannot check `i` against any bounds. Use"
+        " `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and"
+        " dereference the result, or use a `Span` over the memory, which knows"
+        " its length and can check indices against it."
     )
     def __getitem__[
         I: Indexer, //

@@ -124,7 +124,7 @@ def _fill(
     offset: Float64 = 0.0,
 ):
     for i in range(n):
-        p[unsafe_offset=i] = Float16(
+        p.unsafe_offset(i)[] = Float16(
             (Float64(Int(_next_rand(rng) & 0xFFFF)) / 65536.0 - 0.5) * scale
             + offset
         )
@@ -143,7 +143,7 @@ def _build_grid(mut rng: UInt32, grid: MutPointer[UInt8, _], N: Int, K: Int):
         for ci in range(CPT):
             var base = t * tile_bytes + ci * CHUNK_BYTES
             for s in range(CHUNK_SCALES):
-                grid[unsafe_offset=base + s] = UInt8(
+                grid.unsafe_offset(base + s)[] = UInt8(
                     SCALE_LO
                     + Int(_next_rand(rng) % UInt32(SCALE_HI - SCALE_LO + 1))
                 )
@@ -161,8 +161,8 @@ def _diff_f16(
 ) -> Int:
     var bad = 0
     for i in range(n):
-        if bitcast[.uint16, 1](got[unsafe_offset=i]) != bitcast[.uint16, 1](
-            want[unsafe_offset=i]
+        if bitcast[.uint16, 1](got.unsafe_offset(i)[]) != bitcast[.uint16, 1](
+            want.unsafe_offset(i)[]
         ):
             bad += 1
     return bad
@@ -173,7 +173,7 @@ def _diff_u8(
 ) -> Int:
     var bad = 0
     for i in range(n):
-        if got[unsafe_offset=i] != want[unsafe_offset=i]:
+        if got.unsafe_offset(i)[] != want.unsafe_offset(i)[]:
             bad += 1
     return bad
 
@@ -183,7 +183,7 @@ def _diff_i32(
 ) -> Int:
     var bad = 0
     for i in range(n):
-        if got[unsafe_offset=i] != want[unsafe_offset=i]:
+        if got.unsafe_offset(i)[] != want.unsafe_offset(i)[]:
             bad += 1
     return bad
 

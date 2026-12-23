@@ -108,6 +108,10 @@ This version is still a work in progress.
 - `Span.as_ref()` is deprecated. Use `Span.unsafe_ptr()`, which returns the
   same pointer.
 
+- The `ptr[unsafe_offset=i]` subscript on `Pointer` is deprecated. Use
+  `ptr.unsafe_offset(i)[]`, which makes it clear that the offset produces a
+  new pointer that is then dereferenced.
+
 - `compile_info()` now takes its `emission_kind` parameter as the new
   `EmissionKind` enum from `std.compile`, with cases `asm`, `llvm`,
   `llvm_bitcode`, `llvm_opt`, `llvm_opt_bitcode`, and `object`, so you can

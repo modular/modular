@@ -67,7 +67,7 @@ def windowed_fill_kernel(buf: DeferredBuffer[DType.uint32]):
         var span = buf.map(UInt64(core * _SLICE_ELEMS + first), _WINDOW_ELEMS)
         var p = span.unsafe_ptr()
         for i in range(_WINDOW_ELEMS):
-            p[unsafe_offset=i] = _pattern(core, first + i)
+            p.unsafe_offset(i)[] = _pattern(core, first + i)
 
 
 def test_windowed_fill() raises:
@@ -88,7 +88,7 @@ def test_windowed_fill() raises:
     var mismatches = 0
     for c in range(_NUM_CORES):
         for i in range(_SLICE_ELEMS):
-            if host[unsafe_offset=c * _SLICE_ELEMS + i] != _pattern(c, i):
+            if host.unsafe_offset(c * _SLICE_ELEMS + i)[] != _pattern(c, i):
                 mismatches += 1
     host.unsafe_free()
     assert_equal(mismatches, 0)
@@ -107,8 +107,8 @@ def windowed_reduce_kernel(
         var p = span.unsafe_ptr()
         var sum = UInt32(0)
         for i in range(_WINDOW_ELEMS):
-            sum += p[unsafe_offset=i]
-        dst[unsafe_offset=core * _WINDOWS_PER_SLICE + w] = sum
+            sum += p.unsafe_offset(i)[]
+        dst.unsafe_offset(core * _WINDOWS_PER_SLICE + w)[] = sum
 
 
 def test_windowed_reduce() raises:
@@ -116,7 +116,7 @@ def test_windowed_reduce() raises:
     var buf = ctx.enqueue_create_buffer[DType.uint32](_TOTAL_ELEMS)
     var host = unsafe_alloc[UInt32](_TOTAL_ELEMS)
     for i in range(_TOTAL_ELEMS):
-        host[unsafe_offset=i] = UInt32(i)
+        host.unsafe_offset(i)[] = UInt32(i)
     ctx.enqueue_copy(buf, host)
     ctx.synchronize()
 
@@ -145,7 +145,7 @@ def test_windowed_reduce() raises:
             var count = UInt64(_WINDOW_ELEMS)
             var expected = UInt32(first * count + count * (count - 1) // 2)
             assert_equal(
-                sums[unsafe_offset=c * _WINDOWS_PER_SLICE + w], expected
+                sums.unsafe_offset(c * _WINDOWS_PER_SLICE + w)[], expected
             )
     sums.unsafe_free()
     host.unsafe_free()
@@ -164,7 +164,7 @@ def va_reclaim_kernel(buf: DeferredBuffer[DType.uint32]):
         var span = buf.map(
             UInt64(w) * _RECLAIM_WINDOW_ELEMS, _RECLAIM_WINDOW_ELEMS
         )
-        span.unsafe_ptr()[unsafe_offset=core] = UInt32(w + 1)
+        span.unsafe_ptr().unsafe_offset(core)[] = UInt32(w + 1)
 
 
 def test_va_reclaim_single_dispatch() raises:
@@ -191,7 +191,7 @@ def test_va_reclaim_single_dispatch() raises:
         )
         ctx.synchronize()
         for c in range(_NUM_CORES):
-            assert_equal(host[unsafe_offset=c], UInt32(w + 1))
+            assert_equal(host.unsafe_offset(c)[], UInt32(w + 1))
     host.unsafe_free()
 
 
@@ -207,7 +207,7 @@ def core_map_fill_kernel(buf: DeferredBuffer[DType.uint32]):
         var p = s.unsafe_ptr()
         var first = t * _QUARTER_ELEMS
         for i in range(first, first + _QUARTER_ELEMS):
-            p[unsafe_offset=i] = _pattern(core, i)
+            p.unsafe_offset(i)[] = _pattern(core, i)
 
 
 def test_core_map_shared() raises:
@@ -228,7 +228,7 @@ def test_core_map_shared() raises:
     var mismatches = 0
     for c in range(_NUM_CORES):
         for i in range(_SLICE_ELEMS):
-            if host[unsafe_offset=c * _SLICE_ELEMS + i] != _pattern(c, i):
+            if host.unsafe_offset(c * _SLICE_ELEMS + i)[] != _pattern(c, i):
                 mismatches += 1
     host.unsafe_free()
     assert_equal(mismatches, 0)
@@ -254,7 +254,7 @@ def unsafe_map_past_4gib_kernel(
     )
     var p = buf.unsafe_map(off, _U8_PAST_ELEMS)
     for i in range(_U8_PAST_ELEMS):
-        dst[unsafe_offset=i] = p[unsafe_offset=i]
+        dst.unsafe_offset(i)[] = p.unsafe_offset(i)[]
     unsafe_unmap(p)
 
 
@@ -270,7 +270,7 @@ def map_past_4gib_kernel(
     var span = buf.map(off, _U8_PAST_ELEMS)
     var p = span.unsafe_ptr()
     for i in range(_U8_PAST_ELEMS):
-        dst[unsafe_offset=i] = p[unsafe_offset=i]
+        dst.unsafe_offset(i)[] = p.unsafe_offset(i)[]
 
 
 def test_map_past_4gib() raises:
@@ -278,7 +278,7 @@ def test_map_past_4gib() raises:
     var buf = ctx.enqueue_create_buffer[DType.uint8](_U8_TOTAL_ELEMS)
     var host = unsafe_alloc[UInt8](_U8_PAST_ELEMS)
     for i in range(_U8_PAST_ELEMS):
-        host[unsafe_offset=i] = UInt8(i ^ 0xA5)
+        host.unsafe_offset(i)[] = UInt8(i ^ 0xA5)
     ctx.enqueue_copy(
         buf.create_sub_buffer[DType.uint8](_U8_OFF, _U8_PAST_ELEMS), host
     )
@@ -300,7 +300,7 @@ def test_map_past_4gib() raises:
     ctx.synchronize()
     var mismatches = 0
     for i in range(_U8_PAST_ELEMS):
-        if got[unsafe_offset=i] != host[unsafe_offset=i]:
+        if got.unsafe_offset(i)[] != host.unsafe_offset(i)[]:
             mismatches += 1
     got.unsafe_free()
     host.unsafe_free()
@@ -312,7 +312,7 @@ def test_unsafe_map_past_4gib() raises:
     var buf = ctx.enqueue_create_buffer[DType.uint8](_U8_TOTAL_ELEMS)
     var host = unsafe_alloc[UInt8](_U8_PAST_ELEMS)
     for i in range(_U8_PAST_ELEMS):
-        host[unsafe_offset=i] = UInt8(i ^ 0x5A)
+        host.unsafe_offset(i)[] = UInt8(i ^ 0x5A)
     ctx.enqueue_copy(
         buf.create_sub_buffer[DType.uint8](_U8_OFF, _U8_PAST_ELEMS), host
     )
@@ -334,7 +334,7 @@ def test_unsafe_map_past_4gib() raises:
     ctx.synchronize()
     var mismatches = 0
     for i in range(_U8_PAST_ELEMS):
-        if got[unsafe_offset=i] != host[unsafe_offset=i]:
+        if got.unsafe_offset(i)[] != host.unsafe_offset(i)[]:
             mismatches += 1
     got.unsafe_free()
     host.unsafe_free()

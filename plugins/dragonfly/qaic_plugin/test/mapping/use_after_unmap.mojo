@@ -29,7 +29,7 @@ def use_after_unmap():
     var p = span.unsafe_ptr()
     span^.unmap()
     # CHECK: use_after_unmap.mojo:[[@LINE+1]]:{{[0-9]+}}: error: use of uninitialized value 'span'
-    p[unsafe_offset=0] = 1
+    p.unsafe_offset(0)[] = 1
 
 
 def main():

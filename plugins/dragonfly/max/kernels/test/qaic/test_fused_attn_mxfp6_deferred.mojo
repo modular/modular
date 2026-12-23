@@ -102,7 +102,7 @@ def _fill_grid(
         for ci in range(cpt):
             var base = t * tile_bytes + ci * CHUNK_BYTES
             for s in range(CHUNK_SCALES):
-                grid[unsafe_offset=base + s] = UInt8(
+                grid.unsafe_offset(base + s)[] = UInt8(
                     SCALE_LO
                     + Int(_next_rand(rng) % UInt32(SCALE_HI - SCALE_LO + 1))
                 )
@@ -1285,7 +1285,7 @@ def _fill_live_slice(
     the same bytes without sharing host state between the two builders."""
     var rng = base + UInt32(0x9E3779B9) * UInt32(2 * j + kv)
     for k in range(elems):
-        dst[unsafe_offset=k] = _small_f16(rng)
+        dst.unsafe_offset(k)[] = _small_f16(rng)
 
 
 def run_tp4_batch_large_case[
@@ -1864,7 +1864,7 @@ def _bitdiff16(
     var pb = b.unsafe_bitcast[UInt16]()
     var bad = 0
     for i in range(n):
-        if pa[unsafe_offset=i] != pb[unsafe_offset=i]:
+        if pa.unsafe_offset(i)[] != pb.unsafe_offset(i)[]:
             bad += 1
     return bad
 

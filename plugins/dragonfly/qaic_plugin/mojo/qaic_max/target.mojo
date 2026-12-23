@@ -1188,8 +1188,8 @@ def make_npu_wrapper[
                     count=size_of[ArgType](),
                 )
                 var words = copy.unsafe_bitcast[UInt32]()
-                words[unsafe_offset=0] = UInt32(handle)
-                words[unsafe_offset=1] = 0
+                words.unsafe_offset(0)[] = UInt32(handle)
+                words.unsafe_offset(1)[] = 0
                 result = rebind[ArgPtrType](
                     Pointer[NoneType, MutAnyOrigin](
                         unsafe_from_address=Int(copy)

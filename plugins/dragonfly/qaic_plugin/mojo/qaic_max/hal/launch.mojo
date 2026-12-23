@@ -717,7 +717,7 @@ struct DragonflyKernelArgs[
                         " bytes on the device",
                     )
                     for b in range(size):
-                        dst[unsafe_offset=8 + b] = src[unsafe_offset=b]
+                        dst.unsafe_offset(8 + b)[] = src.unsafe_offset(b)[]
                 case .scalar:
                     # The slot holds the value in its device layout, which
                     # the kernel reads as `declared`.
