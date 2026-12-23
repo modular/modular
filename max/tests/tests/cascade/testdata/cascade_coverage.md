@@ -30,7 +30,6 @@ it. `--legacy` serves every model on the legacy server.
 | DeepseekV32ForCausalLM_ModuleV3                | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | DeepseekV3ForCausalLM_ModuleV3                 | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | DeepseekV41ForCausalLM                         | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
-| DeepseekV4ForCausalLM                          | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | DeepseekV4ForCausalLM_ModuleV3                 | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | DiffusionGemmaForBlockDiffusion                | text_generation       | python | standard server handling | the Mach worker does not serve block diffusion yet                                                |
 | Eagle3DraftModel_ModuleV3                      | text_generation       | python | standard server handling | Eagle3DraftModel_ModuleV3 registers no decoder graph by role, which max export needs              |

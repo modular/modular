@@ -497,9 +497,8 @@ filegroup(
     tags = ["maybe-unused"],
 )
 
-# DeepSeek-V4-Flash-0731's official encoding vectors, byte-identical to
-# //max/tests/integration/architectures/deepseekV4/testdata at revision
-# 7872f01b, which both DeepSeek-V4 suites read.
+# DeepSeek-V4-Flash-0731's official encoding vectors, from the checkpoint at
+# revision 7872f01b1d1fe23eabc4c98b48bffcef5a386062.
 filegroup(
     name = "deepseek_v4_vectors",
     testonly = True,

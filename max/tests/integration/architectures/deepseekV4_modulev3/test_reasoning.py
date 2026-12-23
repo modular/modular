@@ -16,7 +16,7 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from max.pipelines.architectures.deepseekV4.reasoning import (
+from max.pipelines.architectures.deepseekV4_modulev3.reasoning import (
     DeepseekV4ReasoningParser,
 )
 

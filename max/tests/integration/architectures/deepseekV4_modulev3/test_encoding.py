@@ -25,13 +25,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from max.pipelines.architectures.deepseekV4.encoding_dsv4 import (
+from max.pipelines.architectures.deepseekV4_modulev3.encoding_dsv4 import (
     REASONING_EFFORT_PROMPTS,
     bos_token,
     encode_messages,
     parse_message_from_completion_text,
 )
-from max.pipelines.architectures.deepseekV4.tokenizer import render_prompt
+from max.pipelines.architectures.deepseekV4_modulev3.tokenizer import (
+    render_prompt,
+)
 from max.pipelines.modeling.types import TextGenerationRequestMessage
 
 _TESTDATA = Path(os.environ["PIPELINES_TESTDATA"])

@@ -15,6 +15,6 @@ filegroup(
         "*.txt",
     ]),
     visibility = [
-        "//max/tests/integration/architectures/deepseekV4:__pkg__",
+        "//max/tests/integration/architectures/deepseekV4_modulev3:__pkg__",
     ],
 )

@@ -27,14 +27,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from max.pipelines.architectures.deepseekV4 import deepseekV4_arch
-from max.pipelines.architectures.deepseekV4.encoding_dsv4 import (
+from max.pipelines.architectures.deepseekV4_modulev3 import (
+    deepseekV4_modulev3_arch,
+)
+from max.pipelines.architectures.deepseekV4_modulev3.encoding_dsv4 import (
     encode_messages,
     eos_token,
     parse_message_from_completion_text,
     thinking_end_token,
 )
-from max.pipelines.architectures.deepseekV4.tool_parser import (
+from max.pipelines.architectures.deepseekV4_modulev3.tool_parser import (
     DeepseekV4ToolParser,
 )
 from max.pipelines.lib.tool_parsing import create
@@ -125,8 +127,8 @@ _TOOL_COMPLETIONS = [
 
 
 def test_registered_as_architecture_default() -> None:
-    assert deepseekV4_arch.tool_parser == "deepseekv4"
-    assert isinstance(create("deepseekv4"), DeepseekV4ToolParser)
+    assert deepseekV4_modulev3_arch.tool_parser == "deepseekv4_modulev3"
+    assert isinstance(create("deepseekv4_modulev3"), DeepseekV4ToolParser)
 
 
 @pytest.mark.parametrize("completion", _TOOL_COMPLETIONS)

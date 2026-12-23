@@ -16,7 +16,7 @@ from max.pipelines.architectures.deepseekV3_common.tool_parser import (
     DeepseekV3_1ToolParser,
     DeepseekV3ToolParser,
 )
-from max.pipelines.architectures.deepseekV4.tool_parser import (
+from max.pipelines.architectures.deepseekV4_modulev3.tool_parser import (
     DeepseekV4ToolParser,
 )
 from max.pipelines.architectures.gemma4.tool_parser import Gemma4ToolParser

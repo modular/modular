@@ -11,8 +11,8 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //! Port of DeepSeek-V4-Flash-0731's `encoding/encoding_dsv4.py`, behind MAX
-//! Serve's `deepseekV4/tokenizer.py` `render_prompt`, which picks the thinking
-//! mode and effort and attaches the request's tools.
+//! Serve's `deepseekV4_modulev3/tokenizer.py` `render_prompt`, which picks the
+//! thinking mode and effort and attaches the request's tools.
 
 use std::borrow::Cow;
 

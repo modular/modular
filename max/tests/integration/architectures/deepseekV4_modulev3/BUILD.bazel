@@ -20,6 +20,42 @@ modular_py_test(
 )
 
 modular_py_test(
+    name = "test_encoding",
+    srcs = ["test_encoding.py"],
+    data = ["//max/tests/integration/architectures/deepseekV4_modulev3/testdata"],
+    env = {
+        "PIPELINES_TESTDATA": "max/tests/integration/architectures/deepseekV4_modulev3/testdata",
+    },
+    deps = [
+        "//max/python/max/pipelines/architectures/deepseekV4_modulev3",
+        "//max/python/max/pipelines/modeling",
+    ],
+)
+
+modular_py_test(
+    name = "test_reasoning",
+    srcs = ["test_reasoning.py"],
+    deps = [
+        "//max/python/max/pipelines/architectures/deepseekV4_modulev3",
+        requirement("numpy"),
+        requirement("pytest-asyncio"),
+    ],
+)
+
+modular_py_test(
+    name = "test_tool_parser",
+    srcs = ["test_tool_parser.py"],
+    data = ["//max/tests/integration/architectures/deepseekV4_modulev3/testdata"],
+    env = {
+        "PIPELINES_TESTDATA": "max/tests/integration/architectures/deepseekV4_modulev3/testdata",
+    },
+    deps = [
+        "//max/python/max/pipelines/architectures/deepseekV4_modulev3",
+        "//max/python/max/pipelines/lib",
+    ],
+)
+
+modular_py_test(
     name = "test_weight_rules",
     srcs = ["test_weight_rules.py"],
     deps = [
