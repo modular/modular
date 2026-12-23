@@ -535,6 +535,21 @@ def register_all_models() -> None:
     except ModuleNotFoundError:
         pass
 
+    # Optional: the private graph-API (legacy Module) architectures, selected
+    # only with `--no-prefer-module-v3`. Registered lazily like the entries
+    # above.
+    try:
+        from legacy_architectures import (  # type: ignore[import-not-found]
+            LAZY_ARCHITECTURES as legacy_lazy_architectures,
+        )
+
+        for name, module, symbol in legacy_lazy_architectures:
+            PIPELINE_REGISTRY._register_builtin_lazy(
+                name, module, symbol, package="legacy_architectures"
+            )
+    except ModuleNotFoundError:
+        pass
+
     _MODELS_ALREADY_REGISTERED = True
 
 
