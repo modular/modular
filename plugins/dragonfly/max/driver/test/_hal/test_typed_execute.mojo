@@ -380,9 +380,8 @@ def test_no_args(ctx: DeviceContext) raises where not use_legacy_backend():
 def test_refuses_what_a_launch_cant_change(
     ctx: DeviceContext,
 ) raises where not use_legacy_backend():
-    """Scratchpad and the vector and matrix units are fixed when the kernel
-    is compiled, so a launch that asks for anything else is refused rather
-    than run without it."""
+    """Scratchpad is fixed when the kernel is compiled, so a launch that asks
+    for any is refused rather than run without it."""
     var marks = ctx.unwrap_hal()._context[].alloc_sync(BYTES)
     ref queue = ctx._hal_stream()[]._queue
 
@@ -391,20 +390,6 @@ def test_refuses_what_a_launch_cant_change(
     with assert_raises(contains="scratchpad"):
         queue.compile_and_execute[mark_threads](
             marks, execution_config=scratchpad
-        )
-
-    var no_vector = Config(num_cores=1)
-    no_vector.set_vector_unit_usage(False)
-    with assert_raises(contains="vector units"):
-        queue.compile_and_execute[mark_threads](
-            marks, execution_config=no_vector
-        )
-
-    var no_matrix = Config(num_cores=1)
-    no_matrix.set_matrix_unit_usage(False)
-    with assert_raises(contains="matrix units"):
-        queue.compile_and_execute[mark_threads](
-            marks, execution_config=no_matrix
         )
 
     with assert_raises(contains="shared memory"):

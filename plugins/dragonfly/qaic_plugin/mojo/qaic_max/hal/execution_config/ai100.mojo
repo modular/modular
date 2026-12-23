@@ -22,13 +22,11 @@ from max._driver.max_license.hal.execution_config import (
     ThreadsPerCoreExecutionConfig,
     ThreadCountExecutionConfig,
     ThreadMaskExecutionConfig,
-    OptionalMatrixUnitExecutionConfig,
 )
 
 from max._driver.max_license.hal.status import (
     HALError,
 )
-from . import OptionalVectorUnitExecutionConfig
 
 
 comptime AI100ExecutionConfiguration = DragonflyExecutionConfiguration[
@@ -52,8 +50,6 @@ struct DragonflyExecutionConfiguration[
     ExecutionConfig,
     Movable,
     NearComputeGeneralPurposeScratchpadExecutionConfig,
-    OptionalMatrixUnitExecutionConfig,
-    OptionalVectorUnitExecutionConfig,
     ParticularCoresExecutionConfig,
     ThreadCountExecutionConfig,
     ThreadMaskExecutionConfig,
@@ -83,8 +79,6 @@ struct DragonflyExecutionConfiguration[
 
     var thread_mask: BitSet[Self.MAX_THREAD_COUNT]
     var scratchpad_usage: Int
-    var enable_vector_unit: Bool
-    var enable_matrix_unit: Bool
 
     def __init__[
         bit_mask_size: Int, //
@@ -93,8 +87,6 @@ struct DragonflyExecutionConfiguration[
         var thread_mask: BitSet[bit_mask_size],
         *,
         var scratchpad_usage: Int = 0,
-        var enable_vector_unit: Bool = True,
-        var enable_matrix_unit: Bool = True,
     ):
         """The 'all members' constructor with reasonable defaults set.
 
@@ -107,15 +99,11 @@ struct DragonflyExecutionConfiguration[
         Args:
             thread_mask: The mask of threads to enable for the kernel launch.
             scratchpad_usage: The near-compute scratchpad usage in bytes.
-            enable_vector_unit: Whether to use the vector units.
-            enable_matrix_unit: Whether to use the matrix units.
         """
         self.thread_mask = BitSet[Self.MAX_THREAD_COUNT](
             resized_from=thread_mask
         )
         self.scratchpad_usage = scratchpad_usage
-        self.enable_vector_unit = enable_vector_unit
-        self.enable_matrix_unit = enable_matrix_unit
 
     def __init__(out self, *, thread_mask: BitSet[Self.MAX_THREAD_COUNT]):
         """Initializes the execution config with the given thread mask.
@@ -394,35 +382,3 @@ struct DragonflyExecutionConfiguration[
     def request_all_threads(mut self):
         """Requests all threads to be used for the kernel launch."""
         self.thread_mask.set_all()
-
-    def get_vector_unit_usage(self) -> Bool:
-        """Gets the vector unit usage configuration.
-
-        Returns:
-            Whether to use vector units.
-        """
-        return self.enable_vector_unit
-
-    def set_vector_unit_usage(mut self, var usage: Bool):
-        """Sets the vector unit usage configuration.
-
-        Args:
-            usage: Whether to use vector units.
-        """
-        self.enable_vector_unit = usage
-
-    def get_matrix_unit_usage(self) -> Bool:
-        """Gets the matrix unit usage configuration.
-
-        Returns:
-            Whether to use matrix units.
-        """
-        return self.enable_matrix_unit
-
-    def set_matrix_unit_usage(mut self, var usage: Bool):
-        """Sets the matrix unit usage configuration.
-
-        Args:
-            usage: Whether to use matrix units.
-        """
-        self.enable_matrix_unit = usage

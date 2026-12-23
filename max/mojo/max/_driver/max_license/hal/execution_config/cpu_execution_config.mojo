@@ -22,7 +22,6 @@ from . import (
     ThreadsPerCoreExecutionConfig,
     ThreadCountExecutionConfig,
     ThreadMaskExecutionConfig,
-    OptionalMatrixUnitExecutionConfig,
 )
 from std.sys.defines import get_defined_int
 
@@ -44,7 +43,6 @@ struct CPUExecutionConfiguration(
     ExecutionConfig,
     Movable,
     NearComputeGeneralPurposeScratchpadExecutionConfig,
-    OptionalMatrixUnitExecutionConfig,
     ParticularCoresExecutionConfig,
     ThreadCountExecutionConfig,
     ThreadMaskExecutionConfig,
@@ -73,8 +71,6 @@ struct CPUExecutionConfiguration(
 
     var thread_mask: BitSet[Self.MAX_THREAD_COUNT]
     var scratchpad_usage: Int
-    var enable_matrix_unit: Bool
-    """Intended for use with Intel AMX or ACE."""
 
     def __init__[
         bit_mask_size: Int, //
@@ -83,7 +79,6 @@ struct CPUExecutionConfiguration(
         var thread_mask: BitSet[bit_mask_size],
         *,
         var scratchpad_usage: Int = 0,
-        var enable_matrix_unit: Bool = True,
     ):
         """The 'all members' constructor with reasonable defaults set.
 
@@ -96,13 +91,11 @@ struct CPUExecutionConfiguration(
         Args:
             thread_mask: The mask of threads to enable for the kernel launch.
             scratchpad_usage: The near-compute scratchpad usage in bytes.
-            enable_matrix_unit: Whether to use the matrix units.
         """
         self.thread_mask = BitSet[Self.MAX_THREAD_COUNT](
             resized_from=thread_mask
         )
         self.scratchpad_usage = scratchpad_usage
-        self.enable_matrix_unit = enable_matrix_unit
 
     def __init__(out self, *, thread_mask: BitSet[Self.MAX_THREAD_COUNT]):
         """Initializes the execution config with the given thread mask.
@@ -320,19 +313,3 @@ struct CPUExecutionConfiguration(
     def request_all_threads(mut self):
         """Requests all threads to be used for the kernel launch."""
         self.thread_mask.set_all()
-
-    def get_matrix_unit_usage(self) -> Bool:
-        """Gets the matrix unit usage configuration.
-
-        Returns:
-            Whether to use matrix units.
-        """
-        return self.enable_matrix_unit
-
-    def set_matrix_unit_usage(mut self, var usage: Bool):
-        """Sets the matrix unit usage configuration.
-
-        Args:
-            usage: Whether to use matrix units.
-        """
-        self.enable_matrix_unit = usage
