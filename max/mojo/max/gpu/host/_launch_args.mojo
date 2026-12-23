@@ -236,7 +236,9 @@ def _walkable_pair[Declared: AnyType, Actual: AnyType]() -> Bool:
             return False
         # Reflected as structs but not walkable; see
         # `_contains_device_passable_field`.
-        elif d.base_name() == "Bool" or a.base_name() == "Bool":
+        elif d.base_name() == "_RegTuple" or d.base_name() == "Bool":
+            return False
+        elif a.base_name() == "_RegTuple" or a.base_name() == "Bool":
             return False
         else:
             return d.field_count() == a.field_count() and d.field_count() != 0

@@ -38,7 +38,7 @@ comptime _TAG = 0x5A5A_1234
 # `encode_fields` exactly as `TileTensor` does for its `Layout` (whose
 # `_shape`/`_stride` are `Coord`s).
 @fieldwise_init
-struct CoordBox(DevicePassable, ImplicitlyCopyable, RegisterPassable):
+struct CoordBox(DevicePassable, ImplicitlyCopyable, TrivialRegisterPassable):
     var dims: Coord[Int64, Int64]
     var tag: Int64
 

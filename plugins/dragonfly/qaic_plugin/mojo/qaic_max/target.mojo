@@ -661,14 +661,14 @@ def npu_arg_kind[T: AnyType]() -> NpuArgKind:
 # ===-----------------------------------------------------------------------===#
 
 
-def _serialize_npu_tuple_payload[
+def _serialize_npu_reg_tuple_payload[
     elem_types: TypeList[Trait=AnyType, ...],
     target: CompilationTarget,
 ](src: ImmPointer[UInt8, _], dest: MutPointer[UInt8, _]) raises:
-    """Walks a `Tuple`'s underlying mlir-struct payload by iterating
+    """Walks a `_RegTuple`'s underlying mlir-struct payload by iterating
     the wrapped element types directly.
 
-    `Tuple<*element_types>` stores its values in a single
+    `_RegTuple<*element_types>` stores its values in a single
     `_mlir_value: !kgen.struct<element_types>` field whose
     interior `reflect.is_struct()` rejects. This helper sidesteps that
     by taking the element type list as a `TypeList` (obtained via
@@ -682,12 +682,12 @@ def _serialize_npu_tuple_payload[
 
     Parameters:
         elem_types: The mlir struct's field types (one entry per
-            `Tuple` element).
+            `_RegTuple` element).
         target: The target to serialize the tuple for.
 
     Args:
         src: Pointer to the host bytes at the start of the
-            `Tuple`'s mlir-struct payload.
+            `_RegTuple`'s mlir-struct payload.
         dest: Pointer to the device-target buffer at the corresponding
             position.
     """
@@ -726,7 +726,7 @@ def _serialize_npu_tuple_payload[
         else:
             comptime assert (
                 False
-            ), "unsupported `Tuple` element type for NPU serialization"
+            ), "unsupported `_RegTuple` element type for NPU serialization"
 
         host_off += host_sz
         dev_off += dev_sz
@@ -741,7 +741,7 @@ def _serialize_npu_struct[
     - Same host/device size: copied verbatim.
     - Pointer: left zeroed; device wrapper patches via FAM.
     - Int: truncated to Int32 with a runtime range check.
-    - `Tuple<...>`: dispatched to `_serialize_npu_tuple_payload`,
+    - `_RegTuple<...>`: dispatched to `_serialize_npu_reg_tuple_payload`,
       which walks the wrapped mlir-struct elements directly. (Generic
       recursion through `reflect.is_struct()` rejects mlir struct types.)
     - Struct: each field recursively, at its target offset.
@@ -763,13 +763,13 @@ def _serialize_npu_struct[
         if host_int != Int(Int32(host_int)):
             raise "`Int` value passed to an NPU kernel does not fit in `Int32`."
         dest.unsafe_bitcast[Int32]()[] = Int32(host_int)
-    elif reflect[T].base_name() == "Tuple":
-        # `Tuple`'s `_mlir_value` is an opaque `!kgen.struct<>`
+    elif reflect[T].base_name() == "_RegTuple":
+        # `_RegTuple`'s `_mlir_value` is an opaque `!kgen.struct<>`
         # that `reflect.is_struct()` rejects. The mlir struct sits at
-        # offset 0 inside `Tuple`, and its element types are the
-        # `Tuple`'s variadic parameters laid out sequentially —
+        # offset 0 inside `_RegTuple`, and its element types are the
+        # `_RegTuple`'s variadic parameters laid out sequentially —
         # extract them via `_field_types_of` and walk the bytes.
-        _serialize_npu_tuple_payload[
+        _serialize_npu_reg_tuple_payload[
             _field_types_of[reflect[T].field_types()[0]](), target
         ](src, dest)
     elif reflect[T].base_name() == "_PointerNicheStorage":
@@ -1273,19 +1273,6 @@ trait NpuCaptureLeafVisitor(Copyable, Movable):
         ...
 
 
-def _npu_walk_skips[T: AnyType]() -> Bool:
-    """Returns whether the capture walk skips `T` without looking inside.
-
-    A `Tuple` keeps its elements in one opaque `!kgen.struct` field that has
-    no field offsets, so the walk can't reach a pointer inside it. `Coord`
-    is checked by name too, because it reaches the walk as a kernel argument
-    of its own, and its `Tuple` holds only integer indices.
-    `_PointerNicheStorage` does not reflect either.
-    """
-    comptime name = reflect[T].base_name()
-    return name == "Tuple" or name == "Coord" or name == "_PointerNicheStorage"
-
-
 def _walk_npu_capture_leaves[
     T: AnyType,
     V: NpuCaptureLeafVisitor,
@@ -1308,7 +1295,7 @@ def _walk_npu_capture_leaves[
         base_off: Byte offset of `T` within the enclosing buffer/value.
     """
     comptime r = reflect[T]
-    comptime if not r.is_struct() or _npu_walk_skips[T]():
+    comptime if not r.is_struct():
         return
     comptime for i in range(r.field_count()):
         comptime FieldType = r.field_types()[i]
@@ -1321,7 +1308,10 @@ def _walk_npu_capture_leaves[
 
         comptime if _is_npu_capture_leaf[FieldType]():
             visitor.visit_leaf(field_off)
-        elif _npu_walk_skips[FieldType]():
+        elif reflect[FieldType].base_name() == "_RegTuple" or reflect[
+            FieldType
+        ].base_name() == "_PointerNicheStorage":
+            # Skip fields with reflection issues, these don't contain leaves.
             pass
         elif reflect[FieldType].is_struct():
             # Struct, could be a regular struct or a closure.

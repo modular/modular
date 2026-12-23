@@ -30,57 +30,6 @@ from std.utils.coord import (
 )
 
 
-struct _CountedIdx(CoordLike):
-    """A `CoordLike` with a non-trivial copy and destructor, which add to and
-    subtract from a live count it points at."""
-
-    comptime ParamListType = Coord[Self].Ts
-    comptime _ParamListType = Self.ParamListType.values
-    comptime static_value: Int = -1
-
-    var _value: Int
-    var _live_addr: Int
-
-    def __init__(out self):
-        self._value = 0
-        self._live_addr = 0
-
-    def __init__(out self, value: Int, live_addr: Int):
-        self._value = value
-        self._live_addr = live_addr
-        self._add_live(1)
-
-    def __init__(out self, *, copy: Self):
-        self._value = copy._value
-        self._live_addr = copy._live_addr
-        self._add_live(1)
-
-    def __deinit__(deinit self):
-        self._add_live(-1)
-
-    def _add_live(self, delta: Int):
-        if self._live_addr != 0:
-            Pointer[Int, MutUnsafeUntrackedOrigin](
-                unsafe_from_address=self._live_addr
-            )[] += delta
-
-    @staticmethod
-    def __len__() -> Int:
-        return 1
-
-    def write_to(self, mut writer: Some[Writer]):
-        writer.write(self._value)
-
-    def value(self) -> Scalar[Self.DTYPE]:
-        return Scalar[Self.DTYPE](self._value)
-
-    def product(self) -> Scalar[Self.DTYPE]:
-        return self.value()
-
-    def tuple(var self) -> Coord[*Self.ParamListType]:
-        comptime assert False, "_CountedIdx is not a tuple type"
-
-
 def test_nested_layouts() raises:
     # Create nested layouts
     var inner = Coord(Idx[2], Int(3))
@@ -991,30 +940,6 @@ def test_replace_dynamic_rank_one() raises:
     c.replace_dynamic[0](Int64(11))
 
     assert_equal(Int(c[0]), 11)
-
-
-def _use_counted_coords(live_addr: Int) raises:
-    var c = Coord(_CountedIdx(1, live_addr), _CountedIdx(2, live_addr))
-    var copied = c
-    var reversed = copied.reverse()
-    assert_equal(Int(reversed[0].value()), 2)
-    assert_equal(Int(reversed[1].value()), 1)
-    var joined = c.concat(reversed)
-    assert_equal(len(joined), 4)
-    var defaulted = Coord[_CountedIdx, _CountedIdx]()
-    assert_equal(Int(defaulted[1].value()), 0)
-
-
-def test_non_trivial_element_lifetimes() raises:
-    var live = 0
-    _use_counted_coords(Int(Pointer(to=live)))
-    assert_equal(live, 0)
-
-
-def test_coord_of_int_conformances() raises:
-    comptime assert conforms_to(Coord[Int, Int], RegisterPassable)
-    comptime assert conforms_to(Coord[Int, Int], ImplicitlyCopyable)
-    comptime assert conforms_to(Coord[Int, Int], DevicePassable)
 
 
 def main() raises:
