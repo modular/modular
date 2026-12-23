@@ -68,14 +68,10 @@ from qaic_max.target import (
 )
 
 from ._device import DRAGONFLY
-from .attention._mha_per_tile import FA_NUM_CORES
+from .attention._mha_per_tile import FA_NUM_CORES, check_fa_paged_table
 from .attention.mha_ragged_no_cache import (
     flash_attention_ragged_device,
     ragged_no_cache_workspace_bytes,
-)
-from .attention.mha_ragged_paged import (
-    _FA_PAGED_MAX_BATCH,
-    _FA_PAGED_MAX_LUT_PAGES_PER_SEQ,
 )
 from .attention.mha_ragged_paged_device import mha_ragged_paged_device
 from .elemwise import (
@@ -1378,23 +1374,13 @@ def _mha_ragged_paged_launch_config[
     own threads, as `QaicMhaRaggedPaged`'s dispatcher launches it.
 
     Raises:
-        If the batch or the pages per sequence exceed the caps the bodies size
-        their per-sequence metadata for.
+        If the batch or the page table exceed the caps the bodies size their
+        per-sequence metadata for: the batch cap alone, and the batch * table
+        width product against the VTCM table copy's total.
     """
     var batch_size = _dim[0](input_row_offsets) - 1
-    if batch_size > _FA_PAGED_MAX_BATCH:
-        raise Error(
-            op_name, ": batch ", batch_size, " exceeds ", _FA_PAGED_MAX_BATCH
-        )
     var pages_per_seq = _dim[1](kv_lookup_table)
-    if pages_per_seq > _FA_PAGED_MAX_LUT_PAGES_PER_SEQ:
-        raise Error(
-            op_name,
-            ": ",
-            pages_per_seq,
-            " pages per sequence exceed ",
-            _FA_PAGED_MAX_LUT_PAGES_PER_SEQ,
-        )
+    check_fa_paged_table(op_name, batch_size, pages_per_seq)
     return LaunchConfig(num_cores=FA_NUM_CORES)
 
 
@@ -1574,8 +1560,8 @@ struct MhaRaggedPagedDeclarativeOp:
         `QaicMhaRaggedPaged`'s dispatcher launches it.
 
         Raises:
-            If the batch or the pages per sequence exceed the caps the bodies
-            size their per-sequence metadata for.
+            ValueError: If the batch or the pages per sequence exceed the
+                caps the bodies size their per-sequence metadata for.
         """
         return _mha_ragged_paged_launch_config[
             "attention.mha.ragged.paged.declarative"
@@ -1879,9 +1865,10 @@ struct MhaRaggedPagedMxint8Op:
         `MhaRaggedPagedDeclarativeOp` does.
 
         Raises:
-            If `kv_scales` isn't `kv_blocks`'s shape with one scale per MXINT8
-            block of the head dim, or the batch or the pages per sequence
-            exceed the caps the bodies size their per-sequence metadata for.
+            ValueError: If `kv_scales` isn't `kv_blocks`'s shape with one
+                scale per MXINT8 block of the head dim, or the batch or the
+                pages per sequence exceed the caps the bodies size their
+                per-sequence metadata for.
         """
         # The bodies address the scales through the values' page lookup table,
         # so a mismatched scales pool is read out of bounds.

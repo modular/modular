@@ -283,6 +283,10 @@ def run_paged_shape[
     selected_block_count: Int = 0,
     selection: Int = SELECT_ALL,
     hmx_dec_unit_cores: Int = 0,
+    # Fill `o` with a sentinel instead of zero, for the cases whose
+    # reference is near zero: a zero-filled buffer cannot tell a row the
+    # kernel wrote from one it skipped.
+    o_fill_sentinel: Bool = False,
 ](
     ctx: DeviceContext,
     q_lens: List[Int],
@@ -375,7 +379,9 @@ def run_paged_shape[
     # A sentinel, not zero, for the sparse cases: an empty row's reference
     # is 0, so a zero-filled buffer cannot tell a row the kernel wrote from
     # one it skipped.
-    var fill = Float16(-7.0) if selected_block_count > 0 else Float16(0.0)
+    var fill = Float16(
+        -7.0
+    ) if selected_block_count > 0 or o_fill_sentinel else Float16(0.0)
     comptime if FA_DEBUG_QK_ONLY:
         fill = Float16(-7.0)
     var o_host = List(
@@ -1325,6 +1331,30 @@ def main() raises:
             cl_d512_p,
             UInt32(0xBA66ED1B),
             String("paged D=512 partl"),
+        )
+
+        # --- one sequence past 1024 pages per row ---
+        # 1100 pages x 128 tokens: the VTCM table copy holds 32 x 1024
+        # entries in total, so a single sequence this deep fits only under
+        # the total bound. Few query rows against the long cache, one KV
+        # head, Gemma 4's global head dim.
+        var ql_deep = List[Int]()
+        ql_deep.append(4)
+        var cl_deep = List[Int]()
+        cl_deep.append(140796)
+        var t_deep = run_paged_shape[
+            num_cores=num_cores,
+            n_heads=1,
+            n_kv_heads=1,
+            head_dim=512,
+            page_size=128,
+            o_fill_sentinel=True,
+        ](
+            ctx,
+            ql_deep,
+            cl_deep,
+            UInt32(0xBA66ED50),
+            String("paged deep 1100pg"),
         )
 
         print()
@@ -2339,6 +2369,7 @@ def main() raises:
         print("  paged ps=256     : ", "PASS" if t_ps256 else "FAIL")
         print("  paged D=512 tile : ", "PASS" if t_d512 else "FAIL")
         print("  paged D=512 partl: ", "PASS" if t_d512_p else "FAIL")
+        print("  paged deep 1100pg: ", "PASS" if t_deep else "FAIL")
         print("  row0 q_len inv   : ", "PASS" if t_r0 else "FAIL")
         print("  hmx kvsplit version   : ", "PASS" if t_hmx else "FAIL")
         print("  hmx kvsplit bn=128    : ", "PASS" if t_hmx_bn128 else "FAIL")
@@ -2357,6 +2388,7 @@ def main() raises:
             and t_ps256
             and t_d512
             and t_d512_p
+            and t_deep
             and t_r0
             and t_hmx
             and t_hmx_bn128

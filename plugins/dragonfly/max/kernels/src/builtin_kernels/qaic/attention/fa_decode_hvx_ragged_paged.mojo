@@ -76,12 +76,14 @@ from ..utils import fmac_sf_hf, read_cycle_counter, splat_word_hf
 from qaic_max.dma import DMAOps
 
 from ._mha_per_tile import (
+    _FA_PAGED_MAX_LUT_ENTRIES,
     PagedTileMeta,
     SPARSE_MAX_QUERY_ROWS,
+    fa_paged_table_fits,
     _kv_dma_src_offset_bytes,
     _kv_tile_start,
     _sparse_ids_in_sequence,
-    _sparse_launch_fatal,
+    _launch_fatal,
     _sparse_live_block_count,
     _sparse_meta_stride,
     _sparse_submit_row_lists,
@@ -131,6 +133,9 @@ comptime PACKED_KEYS_DEC: Int = 32
 comptime P_STAGES_DEC_PAGED: Int = 4
 comptime _FA_PAGED_DEC_MAX_BATCH: Int = BATCH_CROUTON_ROWS
 comptime _FA_PAGED_DEC_MAX_LUT_PAGES_PER_SEQ: Int = 1024
+comptime _FA_PAGED_DEC_MAX_LUT_ENTRIES: Int = (
+    _FA_PAGED_DEC_MAX_BATCH * _FA_PAGED_DEC_MAX_LUT_PAGES_PER_SEQ
+)
 
 # Multicast syncpoints the target exposes (MCSP_0 .. MCSP_15). The pairwise
 # kv split needs two per pair (the partial broadcast plus its ack), so it can
@@ -297,7 +302,9 @@ def _dec_meta_dma[
     )
     comptime if not sparse:
         _ = qshim_udma_wait(hcl)
-    var hlut = DMAOps.submit_2d_unsafe(
+    # The region form splits the copy when the row width overflows a native
+    # 2-D descriptor's 16-bit width field.
+    var hlut = DMAOps.submit_2d_region(
         thread_id,
         kv_lookup_table.unsafe_bitcast[UInt8](),
         lut_raw,
@@ -306,6 +313,7 @@ def _dec_meta_dma[
         UInt32(max_pages_per_seq * 4),
         UInt32(max_pages_per_seq * 4),
         True,
+        False,
         0,
     )
     comptime if sparse:
@@ -2247,21 +2255,26 @@ def fa_decode_hvx_ragged_paged[
             or batch_size <= 0
             or max_pages_per_seq > max_lut_pages_per_seq
         ):
-            _sparse_launch_fatal[
+            _launch_fatal[
                 "sparse decode: batch size or page table beyond the kernel"
                 " limits\n"
             ]()
             return
         if total_rows > SPARSE_MAX_QUERY_ROWS:
-            _sparse_launch_fatal[
+            _launch_fatal[
                 "sparse decode: query rows beyond SPARSE_MAX_QUERY_ROWS\n"
             ]()
             return
-    if batch_size > max_batch:
-        return
     if batch_size <= 0:
         return
-    if max_pages_per_seq > max_lut_pages_per_seq:
+    # A launch past these caps aborts: an unwritten output would pass for a
+    # result.
+    if not fa_paged_table_fits(
+        batch_size, max_pages_per_seq, max_batch, max_lut_pages_per_seq
+    ):
+        _launch_fatal[
+            "fa decode: batch size or page table beyond the kernel limits\n"
+        ]()
         return
 
     # ---- Multicast-KV LOAD-DEDUP gate (GLOBAL fp16 decode only). ----
@@ -2588,7 +2601,7 @@ def fa_decode_hvx_ragged_paged[
         if Int(q_offs[batch_size]) != (
             total_rows if total_rows > 0 else batch_size
         ):
-            _sparse_launch_fatal[
+            _launch_fatal[
                 "sparse decode: total_rows differs from q_offsets[batch_size]\n"
             ]()
             return
@@ -2784,7 +2797,7 @@ def fa_decode_hvx_ragged_paged[
                         BN,
                     ),
                 ):
-                    _sparse_launch_fatal[
+                    _launch_fatal[
                         "sparse decode: a selected block id is past the"
                         " sequence (HVX fp16)\n"
                     ]()

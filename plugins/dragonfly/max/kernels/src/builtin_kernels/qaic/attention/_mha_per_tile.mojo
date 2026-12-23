@@ -379,19 +379,76 @@ comptime SPARSE_BLOCK_TOKENS: Int = 128
 
 # Query rows (one record per KV head and row) the sparse decode kernels keep in
 # VTCM: room for 32 requests of 5 draft tokens plus margin. A launch with more
-# rows aborts (`_sparse_launch_fatal`) instead of dropping work.
+# rows aborts (`_launch_fatal`) instead of dropping work.
 comptime SPARSE_MAX_QUERY_ROWS: Int = 256
 
 
 @inline(.always)
-def _sparse_launch_fatal[message: StaticString]():
+def _launch_fatal[message: StaticString]():
     """Aborts the launch with `message`.
 
     A device kernel cannot raise, and a silent early return leaves the output
-    unwritten, so an unsupported sparse launch ends the command buffer with a
-    FATAL log the host reports as a failed launch.
+    unwritten, so a launch the body cannot run -- an unsupported sparse walk,
+    or a batch or page table past the VTCM caps -- ends the command buffer
+    with a FATAL log the host reports as a failed launch.
     """
     qshim_log(LOG_MASK_FATAL, message.unsafe_ptr())
+
+
+# Host-side comptime caps on the paged bodies' VTCM scratch: the q_offsets and
+# cache_lengths copies hold max_batch entries and the lookup-table copy holds
+# the product, 32 x 1024 x 4 bytes = 128 KiB.
+comptime _FA_PAGED_MAX_BATCH: Int = 32
+comptime _FA_PAGED_MAX_LUT_PAGES_PER_SEQ: Int = 1024
+comptime _FA_PAGED_MAX_LUT_ENTRIES: Int = (
+    _FA_PAGED_MAX_BATCH * _FA_PAGED_MAX_LUT_PAGES_PER_SEQ
+)
+
+
+@inline(.always)
+def fa_paged_table_fits(
+    batch_size: Int,
+    max_pages_per_seq: Int,
+    max_batch: Int = _FA_PAGED_MAX_BATCH,
+    max_lut_pages_per_seq: Int = _FA_PAGED_MAX_LUT_PAGES_PER_SEQ,
+) -> Bool:
+    """Returns whether a paged body's VTCM copies hold a launch.
+
+    The batch must stay under the batch cap and the batch x table width
+    product under the lookup-table copy's total. A width of 0 checks the
+    batch cap alone, for a walk that reads no page table.
+    """
+    return (
+        batch_size <= max_batch
+        and batch_size * max_pages_per_seq <= max_batch * max_lut_pages_per_seq
+    )
+
+
+@inline(.always)
+def check_fa_paged_table(
+    op: StaticString, batch_size: Int, max_pages_per_seq: Int
+) raises:
+    """Raises unless the paged bodies can run `op`'s launch.
+
+    Covers both caps `fa_paged_table_fits` checks: the batch alone, and the
+    batch x table width product against the VTCM table copy's total. Every
+    host dispatcher of a paged attention op calls this, so an oversized
+    launch fails before it reaches a device body.
+    """
+    if batch_size > _FA_PAGED_MAX_BATCH:
+        raise Error(
+            op, ": batch ", batch_size, " exceeds ", _FA_PAGED_MAX_BATCH
+        )
+    if batch_size * max_pages_per_seq > _FA_PAGED_MAX_LUT_ENTRIES:
+        raise Error(
+            op,
+            ": batch ",
+            batch_size,
+            " x ",
+            max_pages_per_seq,
+            " pages per sequence exceeds ",
+            _FA_PAGED_MAX_LUT_ENTRIES,
+        )
 
 
 # Start position given to the tile of an unselected (-1) list slot: beyond any
@@ -421,7 +478,7 @@ def _sparse_ids_in_sequence[
 
     `sequence_blocks` is the request's whole length in blocks. A block past it
     has no page, so an indexer that names one is wrong and the launch aborts
-    (`_sparse_launch_fatal`). Ids are compared unsigned, as in
+    (`_launch_fatal`). Ids are compared unsigned, as in
     `_sparse_live_block_count`. A block that is inside the request but past a
     draft token's own position is not an error: it is masked by key position.
     Duplicate ids are not checked: msa_1q defines only -1 (its indexer emits

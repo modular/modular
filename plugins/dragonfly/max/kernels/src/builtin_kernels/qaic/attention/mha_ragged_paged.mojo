@@ -88,6 +88,10 @@ from .online_softmax import FA_O_ACC_DTYPE, FA_STATE_DTYPE, head_sink
 from ._mha_per_tile import (
     BM,
     BN,
+    _FA_PAGED_MAX_BATCH,
+    _FA_PAGED_MAX_LUT_PAGES_PER_SEQ,
+    check_fa_paged_table,
+    fa_paged_table_fits,
     FA_NUM_CORES,
     FA_THREAD_MASK,
     FAPerQContext,
@@ -101,7 +105,7 @@ from ._mha_per_tile import (
     _fa_per_tile_body,
     _make_q1_ctx,
     _sparse_ids_in_sequence,
-    _sparse_launch_fatal,
+    _launch_fatal,
     _sparse_submit_row_lists,
     _sparse_live_block_count,
     _sparse_meta_stride,
@@ -124,12 +128,6 @@ from .fa_decode_hvx_ragged_paged import (
     fa_decode_hvx_ragged_paged,
 )
 from .fa_decode_hvx_ragged_paged_quantised import fa_decode_hvx_ragged_paged_fp8
-
-
-# Host-side comptime cap on lookup_table size; sizes the VTCM scratch. 1024
-# pages/seq × max_batch=32 × 4 bytes = 128 KiB.
-comptime _FA_PAGED_MAX_BATCH: Int = 32
-comptime _FA_PAGED_MAX_LUT_PAGES_PER_SEQ: Int = 1024
 
 
 def _validate_paged_mask[mask_str: StaticString, local_window_size: Int]():
@@ -981,21 +979,26 @@ def flash_attention_ragged_paged[
             or batch_size <= 0
             or max_pages_per_seq > max_lut_pages_per_seq
         ):
-            _sparse_launch_fatal[
+            _launch_fatal[
                 "sparse decode: batch size or page table beyond the kernel"
                 " limits\n"
             ]()
             return
-    if batch_size > max_batch:
-        return
     if batch_size <= 0:
         return
-    # Physical rows read no page table, so no page count overflows it. A bound
-    # rather than a comptime branch keeps the other kernels' code as it was.
-    comptime lut_page_cap = (
-        Int.max if selected_tokens_physical else max_lut_pages_per_seq
-    )
-    if max_pages_per_seq > lut_page_cap:
+    # A launch past these caps aborts: an unwritten output would pass for a
+    # result. Physical rows read no page table, so a width of 0 checks the
+    # batch cap alone.
+    var table_width = 0
+    comptime if not selected_tokens_physical:
+        table_width = max_pages_per_seq
+    if not fa_paged_table_fits(
+        batch_size, table_width, max_batch, max_lut_pages_per_seq
+    ):
+        _launch_fatal[
+            "mha ragged paged: batch size or page table beyond the kernel"
+            " limits\n"
+        ]()
         return
 
     var hmx_tid = UInt32(hmx_thread_id())
@@ -1407,9 +1410,11 @@ def flash_attention_ragged_paged[
         # kv_lookup_table is row-major [B, max_pages_per_seq] uint32. DMA `B`
         # rows of `max_pages_per_seq * 4` bytes each. Dst stride matches src
         # stride so indexing in VTCM is `b * max_pages_per_seq + page_idx`.
+        # The region form splits the copy when the row width overflows a
+        # native 2-D descriptor's 16-bit width field.
         var hlut = UInt32(0)
         comptime if not selected_tokens_physical:
-            hlut = DMAOps.submit_2d_unsafe(
+            hlut = DMAOps.submit_2d_region(
                 thread_id,
                 kv_lookup_table.unsafe_bitcast[UInt8](),
                 lut_raw,
@@ -1418,13 +1423,14 @@ def flash_attention_ragged_paged[
                 UInt32(max_pages_per_seq * 4),
                 UInt32(max_pages_per_seq * 4),
                 True,
+                False,
                 0,
             )
         comptime if selected_block_count > 0:
             _ = qshim_udma_wait(hq)
             # Before the fetch writes one record per (KV head, row).
             if Int(q_offs[batch_size]) > SPARSE_MAX_QUERY_ROWS:
-                _sparse_launch_fatal[
+                _launch_fatal[
                     "sparse decode: query rows beyond SPARSE_MAX_QUERY_ROWS\n"
                 ]()
                 return
@@ -1442,7 +1448,7 @@ def flash_attention_ragged_paged[
             comptime if not selected_tokens_physical:
                 _ = qshim_udma_wait(hlut)
         comptime if scales_lut:
-            var hslut = DMAOps.submit_2d_unsafe(
+            var hslut = DMAOps.submit_2d_region(
                 thread_id,
                 selected_blocks.unsafe_bitcast[UInt8](),
                 scale_lut_vtcm.unsafe_bitcast[UInt8](),
@@ -1451,6 +1457,7 @@ def flash_attention_ragged_paged[
                 UInt32(max_pages_per_seq * 4),
                 UInt32(max_pages_per_seq * 4),
                 True,
+                False,
                 0,
             )
             _ = qshim_udma_wait(hslut)
@@ -1629,7 +1636,7 @@ def flash_attention_ragged_paged[
         # has no generic rings, so a non-decode launch is unsupported here.
         comptime if selected_block_count > 0:
             if not hmx_dec_all_decode:
-                _sparse_launch_fatal[
+                _launch_fatal[
                     "sparse decode: a request has more query rows than"
                     " draft_len\n"
                 ]()
@@ -1989,7 +1996,7 @@ def flash_attention_ragged_paged[
                                 128,
                             ),
                         ):
-                            _sparse_launch_fatal[
+                            _launch_fatal[
                                 "sparse decode: a selected block id is past"
                                 " the sequence (HMX)\n"
                             ]()
@@ -2115,7 +2122,7 @@ def flash_attention_ragged_paged[
                             kv_resident_on = token_count[1] != 0
                         kv_len_b = Int(token_count[0])
                         if unit_live and kv_len_b == 0:
-                            _sparse_launch_fatal[
+                            _launch_fatal[
                                 "token-sparse attention: a query row selects"
                                 " no key it can see\n"
                             ]()
@@ -4516,20 +4523,9 @@ def flash_attention_ragged_paged_dispatch[
     var num_layers = Int(kv_blocks.dim[2]())
     var max_pages_per_seq = Int(kv_lookup_table.dim[1]())
 
-    if B > _FA_PAGED_MAX_BATCH:
-        raise Error(
-            "qaic attention.mha.ragged.paged: batch_size=",
-            B,
-            " exceeds compile-time cap _FA_PAGED_MAX_BATCH=",
-            _FA_PAGED_MAX_BATCH,
-        )
-    if max_pages_per_seq > _FA_PAGED_MAX_LUT_PAGES_PER_SEQ:
-        raise Error(
-            "qaic attention.mha.ragged.paged: max_pages_per_seq=",
-            max_pages_per_seq,
-            " exceeds compile-time cap _FA_PAGED_MAX_LUT_PAGES_PER_SEQ=",
-            _FA_PAGED_MAX_LUT_PAGES_PER_SEQ,
-        )
+    check_fa_paged_table(
+        "qaic attention.mha.ragged.paged", B, max_pages_per_seq
+    )
 
     # Decode fast-path: every batch has q_len=1, D is a multiple of the
     # HVX width (64), and the kv-tile (BN_DEC_PAGED) fits inside one

@@ -664,3 +664,23 @@ def test_fused_attn_rejects_wrong_head_count() -> None:
     args = [Buffer.from_numpy(a).to(accel) for a in case.numpy_args()]
     with pytest.raises(Exception, match=r"MXFP6 grid|does not match"):
         model.execute(*args)
+
+
+def test_fused_attn_rejects_page_table_past_cap() -> None:
+    """A page table the paged bodies cannot hold must fail loudly.
+
+    The check lives in the op body, so it fires on execute rather than at
+    graph load; without it an oversized table returns an output the kernels
+    never wrote.
+    """
+    case = _Case(256, _TOY, seq_len=1, cache_len=_PAGE, int8_kv=False)
+    # Widen the table past the bodies' batch x width cap; the cache itself
+    # stays small because the op raises before any launch reads it.
+    case.lut = np.zeros((case.batch, 33 * 1024 + 1), dtype=np.uint32)
+    accel = Accelerator(0)
+    dev = DeviceRef.from_device(accel)
+    session = InferenceSession(devices=[accel])
+    model = session.init(session.compile(_fused_graph(case, dev, n_heads=None)))
+    args = [Buffer.from_numpy(a).to(accel) for a in case.numpy_args()]
+    with pytest.raises(Exception, match=r"page-table cap|pages per sequence"):
+        model.execute(*args)

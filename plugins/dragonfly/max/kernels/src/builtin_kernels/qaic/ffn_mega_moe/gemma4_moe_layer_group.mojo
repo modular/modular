@@ -42,6 +42,7 @@ from std.sys import size_of
 from std.utils import StaticTuple
 
 from .._device import DRAGONFLY
+from ..attention._mha_per_tile import check_fa_paged_table
 from ..fused_attn_mxfp6 import _check_attn_operands
 from ..gemma4_moe_route import _VEC_W
 from ..qshmem_allreduce import _ar_require_pow2
@@ -1125,6 +1126,8 @@ def _layer_group_execute[
         _ar_require_pow2["gemma4_moe_layer_group"](num_ranks)
 
     var batch_size = Int(input_row_offsets.dim[0]()) - 1
+    check_fa_paged_table(op, batch_size, Int(kv_lookup_table_l.dim[1]()))
+    check_fa_paged_table(op, batch_size, Int(kv_lookup_table_g.dim[1]()))
     var qk_norm_eps = Float32(1) / Float32(eps_recip)
     var normed_p = (
         normed.as_unsafe_any_origin().unsafe_ptr().unsafe_mut_cast[True]()

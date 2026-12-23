@@ -53,6 +53,7 @@ from std.sys import size_of
 from std.utils import StaticTuple
 
 from .._device import DRAGONFLY
+from ..attention._mha_per_tile import check_fa_paged_table
 from ..fused_attn_mxfp6 import (
     _check_attn_operands,
     _tensor_desc,
@@ -1654,6 +1655,7 @@ def _layer_execute[
 
     var batch_size = Int(input_row_offsets.dim[0]()) - 1
     var max_pages_per_seq = Int(kv_lookup_table.dim[1]())
+    check_fa_paged_table(op, batch_size, max_pages_per_seq)
     var qk_norm_eps = Float32(1) / Float32(eps_recip)
     var scale_h = scale.cast[.float16]()
 

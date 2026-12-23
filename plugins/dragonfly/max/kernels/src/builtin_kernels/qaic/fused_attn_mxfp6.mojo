@@ -114,6 +114,10 @@ from .attention.fa_decode_hvx_ragged_paged import (
 from .attention.fa_decode_hvx_ragged_paged_quantised import (
     fa_decode_hvx_ragged_paged_fp8,
 )
+from .attention._mha_per_tile import (
+    check_fa_paged_table,
+    fa_paged_table_fits,
+)
 from .attention.mha_ragged_paged import (
     fa_ragged_paged_thread_mask,
     flash_attention_ragged_paged,
@@ -2133,7 +2137,7 @@ def attn_mxfp6_decode[
             and batch_size > 1
             and batch_size <= BATCH_CROUTON_ROWS
             and batch_size == total_seq_len
-            and max_pages_per_seq <= 1024
+            and fa_paged_table_fits(batch_size, max_pages_per_seq)
             and e % 64 == 0
             and head_dim % 64 == 0
         ):
@@ -2367,7 +2371,7 @@ def attn_mxfp6_decode_norm[
         and batch_size > 1
         and batch_size <= BATCH_CROUTON_ROWS
         and batch_size == total_seq_len
-        and max_pages_per_seq <= 1024
+        and fa_paged_table_fits(batch_size, max_pages_per_seq)
         and e % 64 == 0
         and head_dim % 64 == 0
     ):
@@ -2691,6 +2695,11 @@ struct AttnMxfp6Decode:
             * Int(Int(o_w.shape()[1].value()))
             * 2,
         )
+        check_fa_paged_table(
+            "attn_mxfp6_decode",
+            Int(Int(input_row_offsets.shape()[0].value())) - 1,
+            Int(Int(kv_lookup_table.shape()[1].value())),
+        )
         attn_mxfp6_decode[
             num_cores=DRAGONFLY_NUM_CORES,
             n_heads=n_heads,
@@ -2886,6 +2895,11 @@ struct AttnMxfp6DecodeMxint8:
             Int(Int(o_w.shape()[0].value()))
             * Int(Int(o_w.shape()[1].value()))
             * 2,
+        )
+        check_fa_paged_table(
+            "attn_mxfp6_decode.mxint8",
+            Int(Int(input_row_offsets.shape()[0].value())) - 1,
+            Int(Int(kv_lookup_table.shape()[1].value())),
         )
         attn_mxfp6_decode[
             num_cores=DRAGONFLY_NUM_CORES,
@@ -3084,6 +3098,11 @@ struct AttnMxfp6DecodeNorm:
             * 2,
         )
 
+        check_fa_paged_table(
+            "attn_mxfp6_decode_norm",
+            Int(Int(input_row_offsets.shape()[0].value())) - 1,
+            Int(Int(kv_lookup_table.shape()[1].value())),
+        )
         attn_mxfp6_decode_norm[
             num_cores=DRAGONFLY_NUM_CORES,
             n_heads=n_heads,
@@ -3305,6 +3324,11 @@ struct AttnMxfp6DecodeNormMxint8:
             * 2,
         )
 
+        check_fa_paged_table(
+            "attn_mxfp6_decode_norm.mxint8",
+            Int(Int(input_row_offsets.shape()[0].value())) - 1,
+            Int(Int(kv_lookup_table.shape()[1].value())),
+        )
         attn_mxfp6_decode_norm[
             num_cores=DRAGONFLY_NUM_CORES,
             n_heads=n_heads,
