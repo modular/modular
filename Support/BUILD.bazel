@@ -721,7 +721,6 @@ modular_cc_library(
     ],
     hdrs = [
         "max_license/Profiling/ProfileRange.h",
-        "max_license/Tracy/Tracy.h",
         "max_license/Tracy/TracyCuda.h",
         "max_license/Tracy/TracyRocm.h",
         "max_license/Tracy/TracyZone.h",
