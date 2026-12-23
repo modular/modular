@@ -23,7 +23,7 @@ callers. No behavior change vs the split-barrier instantiation of
 `_mha_per_tile._fa_per_tile_body` (NFC).
 
 Shared work-distribution types / helpers / ring-stage constants
-(`FAPerQContext`, `PagedTileMeta`, `_kv_dma_src_offset_bytes`, `BM`, ...) are
+(`FAPerQContext`, `PagedTileMeta`, `_kv_dma_src`, `BM`, ...) are
 imported from `_mha_per_tile` so the two files stay type-compatible across the
 `mha_ragged_paged` call boundary.
 """
@@ -85,6 +85,7 @@ from ..sparse_gather import GatherSource, gather_rows
 from ..utils import read_cycle_counter
 from qaic_max.dma import DMAOps
 
+from ..kv_cache.deferred import NoPageMap, PageMap
 from ._mha_per_tile import (
     BM,
     BN,
@@ -95,7 +96,7 @@ from ._mha_per_tile import (
     PV_STAGES,
     PagedTileMeta,
     SP_STAGES,
-    _kv_dma_src_offset_bytes,
+    _kv_dma_src,
     _kv_tile_start,
     _submit_kv_tile_sparse,
 )
@@ -1306,14 +1307,16 @@ def _submit_kv_scale_tile[
     comptime _SB_L = head_dim // mx_block
     comptime _SB_KC = (head_dim - k_rope_dim) // mx_block
     comptime _SB_V = v_dim // mx_block
-    var s_off = _kv_dma_src_offset_bytes[paged, elem_bytes=2](
+    var s_off = _kv_dma_src[paged, elem_bytes=2](
+        scale_k_base.unsafe_bitcast[UInt8](),
+        0,
         tile_start,
         scale_paged_meta.row_stride_elems,
         scale_paged_meta,
     )
     Ksc_handles[slot] = DMAOps.submit_2d_unsafe(
         thread_id,
-        scale_k_base.unsafe_bitcast[UInt8]().unsafe_offset(s_off),
+        s_off,
         Pointer[UInt8, MutUnsafeAnyOrigin](unsafe_from_address=Ksc_addr[slot]),
         UInt32(rows),
         UInt32(_SB_KC * 2),
@@ -1323,9 +1326,16 @@ def _submit_kv_scale_tile[
         0,
     )
     comptime if not kv_shared:
+        var v_s_off = _kv_dma_src[paged, elem_bytes=2](
+            scale_v_base.unsafe_bitcast[UInt8](),
+            0,
+            tile_start,
+            scale_paged_meta.row_stride_elems,
+            scale_paged_meta,
+        )
         Vsc_handles[slot] = DMAOps.submit_2d_unsafe(
             thread_id,
-            scale_v_base.unsafe_bitcast[UInt8]().unsafe_offset(s_off),
+            v_s_off,
             Pointer[UInt8, MutUnsafeAnyOrigin](
                 unsafe_from_address=Vsc_addr[slot]
             ),
@@ -1369,13 +1379,17 @@ def _submit_k_rope_tile[
     """
     comptime E = 1 if kv_is_int8 else size_of[Scalar[dtype]]()
     comptime DK = head_dim - k_rope_dim
-    var r_off = _kv_dma_src_offset_bytes[True, elem_bytes=E](
-        tile_start, rope_row_stride_elems, rope_paged_meta
+    var r_off = _kv_dma_src[True, elem_bytes=E](
+        k_rope_ddr.unsafe_bitcast[UInt8](),
+        0,
+        tile_start,
+        rope_row_stride_elems,
+        rope_paged_meta,
     )
     var dst = K_rm_i8_addr[slot] if kv_is_int8 else K_rm_addr[slot]
     Kr_handles[slot] = DMAOps.submit_2d_unsafe(
         thread_id,
-        k_rope_ddr.unsafe_bitcast[UInt8]().unsafe_offset(r_off),
+        r_off,
         Pointer[UInt8, MutUnsafeAnyOrigin](unsafe_from_address=dst + DK * E),
         UInt32(rows),
         UInt32(k_rope_dim * E),
@@ -1386,12 +1400,16 @@ def _submit_k_rope_tile[
     )
     comptime if kv_is_int8:
         comptime SB = head_dim // mx_block
-        var s_off = _kv_dma_src_offset_bytes[True, elem_bytes=2](
-            tile_start, rope_sc_paged_meta.row_stride_elems, rope_sc_paged_meta
+        var s_off = _kv_dma_src[True, elem_bytes=2](
+            k_rope_sc_ddr.unsafe_bitcast[UInt8](),
+            0,
+            tile_start,
+            rope_sc_paged_meta.row_stride_elems,
+            rope_sc_paged_meta,
         )
         Krsc_handles[slot] = DMAOps.submit_2d_unsafe(
             thread_id,
-            k_rope_sc_ddr.unsafe_bitcast[UInt8]().unsafe_offset(s_off),
+            s_off,
             Pointer[UInt8, MutUnsafeAnyOrigin](
                 unsafe_from_address=Ksc_addr[slot] + (DK // mx_block) * 2
             ),
@@ -1419,13 +1437,16 @@ def _submit_k_tile[
     thread_id: UInt32,
     kv_ddr: ImmPointer[Scalar[dtype], _],
     dst: MutPointer[UInt8, _],
-    src_off_bytes: Int,
+    src: Pointer[UInt8, MutUnsafeAnyOrigin],
     tile_start: Int,
     tile_rows: Int,
     kv_row_stride_elems: Int,
     paged_meta: PagedTileMeta,
 ) -> UInt32:
     """Submits one fp16 K tile's leading `k_cols` columns into `dst`.
+
+    `src` is the tile's first byte, as `_kv_dma_src` computes it; the sparse
+    walk ignores it and gathers from `kv_ddr` through the page table.
 
     Dense: one 2-D DMA of the contiguous key range at `src_off_bytes`. Sparse:
     key slot `tile_start + r` lands in row `r`, read from logical row
@@ -1476,7 +1497,7 @@ def _submit_k_tile[
     else:
         return DMAOps.submit_2d_unsafe(
             thread_id,
-            kv_ddr.unsafe_bitcast[UInt8]().unsafe_offset(src_off_bytes),
+            src,
             dst,
             UInt32(tile_rows),
             UInt32(k_cols * DT_BYTES),
@@ -1540,6 +1561,10 @@ def _load[
     # `sparse_kv` with the K tiles copied from VTCM by the convert threads
     # when `kv_resident_on`: no K descriptor to issue or wait on.
     sparse_resident: Bool = False,
+    # Deferred-KV mode: `paged_meta`'s map supplies each block's mapped VA
+    # (see `_kv_dma_src`). Pointer mode (`MapT` = `NoPageMap`) compiles none
+    # of the deferred path.
+    MapT: PageMap = NoPageMap,
 ](
     K_rm_addr: Array[Int, kv_ring],
     V_rm_addr: Array[Int, kv_ring],
@@ -1561,7 +1586,7 @@ def _load[
     kv_len: Int,
     num_kv_tiles: Int,
     thread_id: UInt32,
-    paged_meta: PagedTileMeta,
+    paged_meta: PagedTileMeta[MapT],
     kv_rm_producer: QaicPipelineProducer[kv_prefetch, num_consumers=FA_NUM_HVX],
     # int8-KV DMA rings (1 byte/elem). Only read on the `kv_is_int8` path; the
     # hoisted next-tile DMA fills these instead of the fp16 K_rm/V_rm rings.
@@ -1619,7 +1644,7 @@ def _load[
     comptime DV = v_dim
     comptime DK = D - k_rope_dim
     comptime DT_BYTES = size_of[Scalar[dtype]]()
-    # KV cache element size, the unit `_kv_dma_src_offset_bytes` needs:
+    # KV cache element size, the unit `_kv_dma_src` needs:
     # one byte on the int8 path, `DT_BYTES` on fp16.
     comptime _KV_ELEM_BYTES = 1 if kv_is_int8 else DT_BYTES
     comptime if debug_qk_only:
@@ -1694,22 +1719,20 @@ def _load[
         if hoist_next_start + hoist_next_rows > kv_len:
             hoist_next_rows = kv_len - hoist_next_start
         if hoist_next_rows > 0:
-            var h_off = _kv_dma_src_offset_bytes[
-                paged, elem_bytes=_KV_ELEM_BYTES
-            ](
+            var h_src = _kv_dma_src[paged, elem_bytes=_KV_ELEM_BYTES](
+                k_head_ddr.unsafe_bitcast[UInt8](),
+                paged_meta.k_base_off_bytes,
                 hoist_next_start,
                 kv_row_stride_elems,
                 paged_meta,
             )
-            var hv_off = h_off
-            comptime if v_row_stride_elems != kv_row_stride_elems:
-                hv_off = _kv_dma_src_offset_bytes[
-                    paged, elem_bytes=_KV_ELEM_BYTES
-                ](
-                    hoist_next_start,
-                    v_row_stride_elems,
-                    paged_meta,
-                )
+            var hv_src = _kv_dma_src[paged, elem_bytes=_KV_ELEM_BYTES](
+                v_head_ddr.unsafe_bitcast[UInt8](),
+                paged_meta.v_base_off_bytes,
+                hoist_next_start,
+                v_row_stride_elems,
+                paged_meta,
+            )
             comptime if selected_block_count > 0:
                 var hk_dst: Pointer[UInt8, MutUnsafeAnyOrigin]
                 var hv_dst: Pointer[UInt8, MutUnsafeAnyOrigin]
@@ -1737,9 +1760,9 @@ def _load[
                     kv_shared,
                 ](
                     thread_id,
-                    k_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(h_off),
+                    h_src,
                     hk_dst,
-                    v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(hv_off),
+                    hv_src,
                     hv_dst,
                     hoist_next_rows,
                 )
@@ -1755,7 +1778,7 @@ def _load[
                 )
                 K_handles[hoist_next_stage] = DMAOps.submit_2d_unsafe(
                     thread_id,
-                    k_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(h_off),
+                    h_src,
                     hk_dst,
                     UInt32(hoist_next_rows),
                     UInt32(DK * 1),
@@ -1767,9 +1790,7 @@ def _load[
                 comptime if not kv_shared:
                     V_handles[hoist_next_stage] = DMAOps.submit_2d_unsafe(
                         thread_id,
-                        v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(
-                            hv_off
-                        ),
+                        hv_src,
                         hv_dst,
                         UInt32(hoist_next_rows),
                         UInt32(DV * 1),
@@ -1801,7 +1822,7 @@ def _load[
                         thread_id,
                         k_head_ddr,
                         hk_dst,
-                        h_off,
+                        h_src,
                         hoist_next_start,
                         hoist_next_rows,
                         kv_row_stride_elems,
@@ -1810,9 +1831,7 @@ def _load[
                 comptime if not kv_shared:
                     V_handles[hoist_next_stage] = DMAOps.submit_2d_unsafe(
                         thread_id,
-                        v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(
-                            hv_off
-                        ),
+                        hv_src,
                         hv_dst,
                         UInt32(hoist_next_rows),
                         UInt32(DV * DT_BYTES),
@@ -3074,6 +3093,10 @@ def _fa_per_tile_body[
     # convert threads copy a tile's listed rows from there when
     # `kv_resident_on`, and the load thread issues no K descriptor for it.
     sparse_resident: Bool = False,
+    # Deferred-KV mode: `paged_meta`'s map supplies each block's mapped VA
+    # (see `_kv_dma_src`). Pointer mode (`MapT` = `NoPageMap`) compiles none
+    # of the deferred path.
+    MapT: PageMap = NoPageMap,
 ](
     # Per-Q state bundled into FAPerQContext slots. N_Q=1 is the single-Q
     # path; N_Q>1 wraps the per-Q operations in `comptime for q in
@@ -3109,7 +3132,7 @@ def _fa_per_tile_body[
     is_sfm: Bool,
     team_tid: UInt32,
     scale: Scalar[dtype],
-    paged_meta: PagedTileMeta = PagedTileMeta(),
+    paged_meta: PagedTileMeta[MapT] = PagedTileMeta[MapT](),
     K_cr_bulk_addr: Int = 0,
     V_cr_bulk_addr: Int = 0,
     tile_ts_buf: Pointer[UInt64, MutUnsafeAnyOrigin] = Pointer[
@@ -3446,7 +3469,7 @@ def _fa_per_tile_body[
     comptime DV = v_dim
     comptime DK = D - k_rope_dim
     comptime DT_BYTES = size_of[Scalar[dtype]]()
-    # KV cache element size, the unit `_kv_dma_src_offset_bytes` needs:
+    # KV cache element size, the unit `_kv_dma_src` needs:
     # one byte on the int8 path, `DT_BYTES` on fp16.
     comptime _KV_ELEM_BYTES = 1 if kv_is_int8 else DT_BYTES
     comptime assert not sparse_kv or (
@@ -3678,14 +3701,20 @@ def _fa_per_tile_body[
                 pi_rows = kv_len - pi_start
             if pi_rows <= 0:
                 continue
-            var pi_off = _kv_dma_src_offset_bytes[
-                paged, elem_bytes=_KV_ELEM_BYTES
-            ](pi_start, kv_row_stride_elems, paged_meta)
-            var pv_off = pi_off
-            comptime if v_row_stride_elems != kv_row_stride_elems:
-                pv_off = _kv_dma_src_offset_bytes[
-                    paged, elem_bytes=_KV_ELEM_BYTES
-                ](pi_start, v_row_stride_elems, paged_meta)
+            var k_src = _kv_dma_src[paged, elem_bytes=_KV_ELEM_BYTES](
+                k_head_ddr.unsafe_bitcast[UInt8](),
+                paged_meta.k_base_off_bytes,
+                pi_start,
+                kv_row_stride_elems,
+                paged_meta,
+            )
+            var v_src = _kv_dma_src[paged, elem_bytes=_KV_ELEM_BYTES](
+                v_head_ddr.unsafe_bitcast[UInt8](),
+                paged_meta.v_base_off_bytes,
+                pi_start,
+                v_row_stride_elems,
+                paged_meta,
+            )
             comptime if selected_block_count > 0:
                 var k_dst_s: Pointer[UInt8, MutUnsafeAnyOrigin]
                 var v_dst_s: Pointer[UInt8, MutUnsafeAnyOrigin]
@@ -3713,9 +3742,9 @@ def _fa_per_tile_body[
                     kv_shared,
                 ](
                     thread_id,
-                    k_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(pi_off),
+                    k_src,
                     k_dst_s,
-                    v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(pv_off),
+                    v_src,
                     v_dst_s,
                     pi_rows,
                 )
@@ -3731,7 +3760,7 @@ def _fa_per_tile_body[
                 )
                 K_handles[pi] = DMAOps.submit_2d_unsafe(
                     thread_id,
-                    k_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(pi_off),
+                    k_src,
                     k_dst_b,
                     UInt32(pi_rows),
                     UInt32(DK * 1),
@@ -3743,9 +3772,7 @@ def _fa_per_tile_body[
                 comptime if not kv_shared:
                     V_handles[pi] = DMAOps.submit_2d_unsafe(
                         thread_id,
-                        v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(
-                            pv_off
-                        ),
+                        v_src,
                         v_dst_b,
                         UInt32(pi_rows),
                         UInt32(DV * 1),
@@ -3777,7 +3804,7 @@ def _fa_per_tile_body[
                         thread_id,
                         k_head_ddr,
                         k_dst_b,
-                        pi_off,
+                        k_src,
                         pi_start,
                         pi_rows,
                         kv_row_stride_elems,
@@ -3786,9 +3813,7 @@ def _fa_per_tile_body[
                 comptime if not kv_shared:
                     V_handles[pi] = DMAOps.submit_2d_unsafe(
                         thread_id,
-                        v_head_ddr.unsafe_bitcast[UInt8]().unsafe_offset(
-                            pv_off
-                        ),
+                        v_src,
                         v_dst_b,
                         UInt32(pi_rows),
                         UInt32(DV * DT_BYTES),
@@ -3966,6 +3991,7 @@ def _fa_per_tile_body[
                     sparse_physical=sparse_physical,
                     sparse_two_bases=sparse_two_bases,
                     sparse_resident=sparse_resident,
+                    MapT=MapT,
                 ](
                     K_rm_addr,
                     V_rm_addr,

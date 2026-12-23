@@ -45,10 +45,10 @@ from qaic_max.dma import DMAOps
 from ..tile.batch_crouton import BATCH_CROUTON_ROWS
 
 from ._mha_per_tile import (
+    fa_paged_table_fits,
     PagedTileMeta,
     SPARSE_MAX_QUERY_ROWS,
-    fa_paged_table_fits,
-    _kv_dma_src_offset_bytes,
+    _kv_dma_src,
     _kv_tile_start,
     _sparse_ids_in_sequence,
     _launch_fatal,
@@ -592,8 +592,19 @@ def _dec_scale_prime[
             pi_rows = kv_len_b - pi_start
         if pi_rows <= 0:
             continue
-        var s_off = _kv_dma_src_offset_bytes[paged=True, elem_bytes=2](
-            pi_start, scale_row_stride, scale_paged_meta
+        var k_s_src = _kv_dma_src[paged=True, elem_bytes=2](
+            scale_k_base.unsafe_bitcast[UInt8](),
+            0,
+            pi_start,
+            scale_row_stride,
+            scale_paged_meta,
+        )
+        var v_s_src = _kv_dma_src[paged=True, elem_bytes=2](
+            scale_v_base.unsafe_bitcast[UInt8](),
+            0,
+            pi_start,
+            scale_row_stride,
+            scale_paged_meta,
         )
         var k_dst = Pointer[UInt8, MutUnsafeAnyOrigin](
             unsafe_from_address=MXS_K_addr[pi]
@@ -603,7 +614,7 @@ def _dec_scale_prime[
         )
         MXS_K_handles[pi] = DMAOps.submit_2d_unsafe(
             thread_id,
-            scale_k_base.unsafe_bitcast[UInt8]().unsafe_offset(s_off),
+            k_s_src,
             k_dst,
             UInt32(pi_rows),
             UInt32(SB * 2),
@@ -614,7 +625,7 @@ def _dec_scale_prime[
         )
         MXS_V_handles[pi] = DMAOps.submit_2d_unsafe(
             thread_id,
-            scale_v_base.unsafe_bitcast[UInt8]().unsafe_offset(s_off),
+            v_s_src,
             v_dst,
             UInt32(pi_rows),
             UInt32(SB * 2),
@@ -669,8 +680,19 @@ def _dec_scale_prefetch_next[
         if next_start + next_rows > kv_len_b:
             next_rows = kv_len_b - next_start
         if next_rows > 0:
-            var s_off = _kv_dma_src_offset_bytes[paged=True, elem_bytes=2](
-                next_start, scale_row_stride, scale_paged_meta
+            var k_s_src = _kv_dma_src[paged=True, elem_bytes=2](
+                scale_k_base.unsafe_bitcast[UInt8](),
+                0,
+                next_start,
+                scale_row_stride,
+                scale_paged_meta,
+            )
+            var v_s_src = _kv_dma_src[paged=True, elem_bytes=2](
+                scale_v_base.unsafe_bitcast[UInt8](),
+                0,
+                next_start,
+                scale_row_stride,
+                scale_paged_meta,
             )
             var k_dst = Pointer[UInt8, MutUnsafeAnyOrigin](
                 unsafe_from_address=MXS_K_addr[slot]
@@ -680,7 +702,7 @@ def _dec_scale_prefetch_next[
             )
             MXS_K_handles[slot] = DMAOps.submit_2d_unsafe(
                 thread_id,
-                scale_k_base.unsafe_bitcast[UInt8]().unsafe_offset(s_off),
+                k_s_src,
                 k_dst,
                 UInt32(next_rows),
                 UInt32(SB * 2),
@@ -691,7 +713,7 @@ def _dec_scale_prefetch_next[
             )
             MXS_V_handles[slot] = DMAOps.submit_2d_unsafe(
                 thread_id,
-                scale_v_base.unsafe_bitcast[UInt8]().unsafe_offset(s_off),
+                v_s_src,
                 v_dst,
                 UInt32(next_rows),
                 UInt32(SB * 2),

@@ -87,10 +87,14 @@ inline constexpr uint64_t kMaxMappableAllocBytes =
 // and a later graph's first executable cannot be mmap'd. Reserve enough for the
 // whole cross-graph resident set.
 //
-// The KV cache is one slab per device, and every attention launch maps all of
-// it, so the slab has to leave the rest of that launch this much room.
-// TODO(dpanickal): map only the KV pages a launch touches, and give this
-// headroom back.
+// The KV cache is one slab per device. A pointer-mode launch maps the whole
+// slab, so the slab has to leave the rest of that launch this much room; a
+// deferred-KV cache maps only the pages a launch touches, so its slab takes
+// none of it. The reserve itself stays either way: every launch maps its
+// activation working set, co-mapped weights and resident executables against
+// it.
+// TODO(dpanickal): size the reserve for the working set alone once every
+// served cache maps its pages on demand.
 inline constexpr uint64_t kPerCommandBufferWorkingSetReserveBytes =
     2560ull * 1024 * 1024; // 2.5 GiB
 

@@ -42,6 +42,7 @@ differ only in the comptime arguments they pass -- `kv_dtype`, `pv_fmac`,
 `use_out_scale` -- so the two cache layouts cannot drift apart in the helpers.
 """
 from qaic_max.hmx import HMX_ALIGNMENT
+from qaic_max.mapping import DeferredBuffer
 from qaic_max.qshim import (
     hexagon_dm_wait,
     LOG_MASK_FATAL,
@@ -75,12 +76,19 @@ from ..softmax.reduce import reduce_add, reduce_max, reduce_sum_f32x4
 from ..utils import fmac_sf_hf, read_cycle_counter, splat_word_hf
 from qaic_max.dma import DMAOps
 
+from ..kv_cache.deferred import (
+    KV_PAGE_MAP_DEFAULT_MAX_RUN_BYTES,
+    KV_PAGE_MAP_DEFAULT_SLOTS,
+    KVCacheArg,
+    KVPageMap,
+    NoPageMap,
+    PageMap,
+)
 from ._mha_per_tile import (
     _FA_PAGED_MAX_LUT_ENTRIES,
     PagedTileMeta,
     SPARSE_MAX_QUERY_ROWS,
-    fa_paged_table_fits,
-    _kv_dma_src_offset_bytes,
+    _kv_dma_src,
     _kv_tile_start,
     _sparse_ids_in_sequence,
     _launch_fatal,
@@ -88,6 +96,7 @@ from ._mha_per_tile import (
     _sparse_meta_stride,
     _sparse_submit_row_lists,
     _submit_kv_tile_sparse,
+    fa_paged_table_fits,
 )
 from .online_softmax import head_sink, sink_denominator_term
 from ..pipeline import sync_threads_in_mask_all_nsps
@@ -363,6 +372,10 @@ def _dec_prologue_dma[
     # whose single handle is stored in `K_handles`.
     selected_block_count: Int = 0,
     crouton_io: Bool = False,
+    # Deferred-KV mode: `paged_meta`'s map supplies each block's mapped VA
+    # and the meta's base offsets carry the in-block offset the bases hold
+    # in pointer mode (`MapT` = `NoPageMap`).
+    MapT: PageMap = NoPageMap,
 ](
     thread_id: UInt32,
     q: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
@@ -373,7 +386,7 @@ def _dec_prologue_dma[
     V_rm_addr: Array[Int, P_STAGES_DEC_PAGED],
     mut K_handles: Array[UInt32, P_STAGES_DEC_PAGED],
     mut V_handles: Array[UInt32, P_STAGES_DEC_PAGED],
-    paged_meta: PagedTileMeta,
+    paged_meta: PagedTileMeta[MapT],
     group_count: Int,
     group_first: Int,
     q_seq_start: Int,
@@ -437,8 +450,19 @@ def _dec_prologue_dma[
         var v_dst = Pointer[UInt8, MutUnsafeAnyOrigin](
             unsafe_from_address=V_rm_addr[pi]
         )
-        var src_off = _kv_dma_src_offset_bytes[paged=True, elem_bytes=DT_KV](
-            pi_start, kv_row_stride_elems, paged_meta
+        var k_src = _kv_dma_src[paged=True, elem_bytes=DT_KV](
+            k_layer_base,
+            paged_meta.k_base_off_bytes,
+            pi_start,
+            kv_row_stride_elems,
+            paged_meta,
+        )
+        var v_src = _kv_dma_src[paged=True, elem_bytes=DT_KV](
+            v_layer_base,
+            paged_meta.v_base_off_bytes,
+            pi_start,
+            kv_row_stride_elems,
+            paged_meta,
         )
         comptime if selected_block_count > 0:
             K_handles[pi] = _submit_kv_tile_sparse[
@@ -451,16 +475,16 @@ def _dec_prologue_dma[
                 kv_shared,
             ](
                 thread_id,
-                k_layer_base.unsafe_offset(src_off),
+                k_src,
                 k_dst,
-                v_layer_base.unsafe_offset(src_off),
+                v_src,
                 v_dst,
                 pi_rows,
             )
             continue
         K_handles[pi] = DMAOps.submit_2d_unsafe(
             thread_id,
-            k_layer_base.unsafe_offset(src_off),
+            k_src,
             k_dst,
             UInt32(pi_rows),
             UInt32(D * DT_KV),
@@ -472,7 +496,7 @@ def _dec_prologue_dma[
         comptime if not kv_shared:
             V_handles[pi] = DMAOps.submit_2d_unsafe(
                 thread_id,
-                v_layer_base.unsafe_offset(src_off),
+                v_src,
                 v_dst,
                 UInt32(pi_rows),
                 UInt32(D * DT_KV),
@@ -568,6 +592,8 @@ def _dec_prefetch_next[
     kv_shared: Bool = False,
     # See `_dec_prologue_dma`.
     selected_block_count: Int = 0,
+    # See `_dec_prologue_dma`.
+    MapT: PageMap = NoPageMap,
 ](
     thread_id: UInt32,
     k_layer_base: Pointer[UInt8, MutUnsafeAnyOrigin],
@@ -576,7 +602,7 @@ def _dec_prefetch_next[
     V_rm_addr: Array[Int, P_STAGES_DEC_PAGED],
     mut K_handles: Array[UInt32, P_STAGES_DEC_PAGED],
     mut V_handles: Array[UInt32, P_STAGES_DEC_PAGED],
-    paged_meta: PagedTileMeta,
+    paged_meta: PagedTileMeta[MapT],
     kvi: Int,
     kv_len_b: Int,
     tile_base: Int,
@@ -616,9 +642,20 @@ def _dec_prefetch_next[
             var v_dst = Pointer[UInt8, MutUnsafeAnyOrigin](
                 unsafe_from_address=V_rm_addr[slot]
             )
-            var src_off = _kv_dma_src_offset_bytes[
-                paged=True, elem_bytes=DT_KV
-            ](next_start, kv_row_stride_elems, paged_meta)
+            var k_src = _kv_dma_src[paged=True, elem_bytes=DT_KV](
+                k_layer_base,
+                paged_meta.k_base_off_bytes,
+                next_start,
+                kv_row_stride_elems,
+                paged_meta,
+            )
+            var v_src = _kv_dma_src[paged=True, elem_bytes=DT_KV](
+                v_layer_base,
+                paged_meta.v_base_off_bytes,
+                next_start,
+                kv_row_stride_elems,
+                paged_meta,
+            )
             comptime if selected_block_count > 0:
                 K_handles[slot] = _submit_kv_tile_sparse[
                     D * DT_KV,
@@ -630,16 +667,16 @@ def _dec_prefetch_next[
                     kv_shared,
                 ](
                     thread_id,
-                    k_layer_base.unsafe_offset(src_off),
+                    k_src,
                     k_dst,
-                    v_layer_base.unsafe_offset(src_off),
+                    v_src,
                     v_dst,
                     next_rows,
                 )
                 return
             K_handles[slot] = DMAOps.submit_2d_unsafe(
                 thread_id,
-                k_layer_base.unsafe_offset(src_off),
+                k_src,
                 k_dst,
                 UInt32(next_rows),
                 UInt32(D * DT_KV),
@@ -651,7 +688,7 @@ def _dec_prefetch_next[
             comptime if not kv_shared:
                 V_handles[slot] = DMAOps.submit_2d_unsafe(
                     thread_id,
-                    v_layer_base.unsafe_offset(src_off),
+                    v_src,
                     v_dst,
                     UInt32(next_rows),
                     UInt32(D * DT_KV),
@@ -1506,8 +1543,19 @@ def _dec_mc_submit_kv[
         rows = kv_len_b - tile_start
     if rows <= 0:
         return
-    var src_off = _kv_dma_src_offset_bytes[paged=True, elem_bytes=DT](
-        tile_start, kv_row_stride_elems, paged_meta
+    var k_src = _kv_dma_src[paged=True, elem_bytes=DT](
+        k_layer_base,
+        0,
+        tile_start,
+        kv_row_stride_elems,
+        paged_meta,
+    )
+    var v_src = _kv_dma_src[paged=True, elem_bytes=DT](
+        v_layer_base,
+        0,
+        tile_start,
+        kv_row_stride_elems,
+        paged_meta,
     )
     var k_dst = Pointer[UInt8, MutUnsafeAnyOrigin](
         unsafe_from_address=slot_addr
@@ -1517,7 +1565,7 @@ def _dec_mc_submit_kv[
     )
     K_handles[slot] = DMAOps.submit_2d_unsafe(
         thread_id,
-        k_layer_base.unsafe_offset(src_off),
+        k_src,
         k_dst,
         UInt32(rows),
         UInt32(D * DT),
@@ -1528,7 +1576,7 @@ def _dec_mc_submit_kv[
     )
     V_handles[slot] = DMAOps.submit_2d_unsafe(
         thread_id,
-        v_layer_base.unsafe_offset(src_off),
+        v_src,
         v_dst,
         UInt32(rows),
         UInt32(D * DT),
@@ -2111,9 +2159,18 @@ def fa_decode_hvx_ragged_paged[
     # compiled byte-for-byte as before.
     selected_block_count: Int = 0,
     crouton_io: Bool = False,
+    # Deferred-KV mode: the cache arrives unmapped as a `DeferredBuffer` (fp16
+    # only) and the load thread maps, on demand, the runs of consecutive
+    # blocks its K/V DMAs read, through a `KVPageMap` of `kv_map_slots` slots
+    # whose runs stay within `kv_map_max_run_bytes`. `kv_blocks` is then
+    # dangling and the K/V bases' in-block offsets ride in the paged meta as
+    # Ints. False compiles none of the deferred path.
+    deferred_kv: Bool = False,
+    kv_map_slots: Int = KV_PAGE_MAP_DEFAULT_SLOTS,
+    kv_map_max_run_bytes: Int = KV_PAGE_MAP_DEFAULT_MAX_RUN_BYTES,
 ](
     q: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
-    kv_blocks: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    kv_blocks: KVCacheArg[dtype, deferred_kv],
     output: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     q_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
     cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
@@ -2147,10 +2204,39 @@ def fa_decode_hvx_ragged_paged[
     total_rows: Int = 0,
 ):
     """Paged-KV FA decode (q_len=1 per batch, GQA-aware, on HVX)."""
+
+    # The pool as a plain pointer: real in pointer mode, dangling and never
+    # read in deferred mode, for the paths (multicast, the sparse walks) that
+    # deferred mode excludes and that need a pointer.
+    var kv_pool: Pointer[Scalar[dtype], MutUnsafeAnyOrigin]
+    comptime if deferred_kv:
+        kv_pool = Pointer[Scalar[dtype], MutUnsafeAnyOrigin].unsafe_dangling()
+    else:
+        kv_pool = kv_blocks
     comptime assert not (selected_block_count > 0 and multicast_kv), (
         "fa_decode_hvx_ragged_paged: sparse attention is not wired into the"
         " multicast-KV path"
     )
+    comptime if deferred_kv:
+        comptime assert (
+            dtype == DType.float16
+        ), "fa_decode_hvx_ragged_paged: deferred KV needs an fp16 cache"
+        comptime assert (
+            not multicast_kv
+            and not pairwise_kv_split
+            and hvx_unit_cores == 0
+            and selected_block_count == 0
+            and kv_pair_dim == 2
+            and not instrumented
+        ), (
+            "fa_decode_hvx_ragged_paged: deferred KV supports the plain"
+            " two-slot fp16 cache only (no multicast, pairwise split, unit"
+            " cores, selected blocks, shared latent rows or instrumentation)"
+        )
+        comptime assert not has_sink, (
+            "fa_decode_hvx_ragged_paged: attention sinks are not wired"
+            " into the deferred entry"
+        )
     comptime D = head_dim
     comptime D_VEC = D // 64
     comptime assert (
@@ -2177,6 +2263,16 @@ def fa_decode_hvx_ragged_paged[
     comptime THREAD_MASK = UInt32(((1 << NHVX) - 1) | (1 << load_thread_id))
     comptime BN = BN_DEC_PAGED
     comptime P_STAGES = P_STAGES_DEC_PAGED
+
+    # The prologue primes P_STAGES - 1 tiles and the tile loop prefetches
+    # P_STAGES - 1 tiles ahead of the tile it waits, so at most P_STAGES - 1
+    # tiles' K/V DMAs are ever in flight. The page map needs more slots than
+    # that, or an evicted run could still have a DMA reading it.
+    comptime if deferred_kv:
+        comptime assert kv_map_slots > P_STAGES - 1, (
+            "fa_decode_hvx_ragged_paged: the deferred-KV page map needs more"
+            " slots than the K/V ring keeps DMAs in flight"
+        )
 
     comptime assert (
         BN <= page_size
@@ -2391,7 +2487,7 @@ def fa_decode_hvx_ragged_paged[
             _is_cache_length_accurate=_is_cache_length_accurate,
         ](
             q,
-            kv_blocks,
+            kv_pool,
             output,
             q_offsets,
             cache_lengths,
@@ -2616,6 +2712,34 @@ def fa_decode_hvx_ragged_paged[
     var dim1_stride_elems = num_layers * layer_stride_elems
     var block_stride_elems = kv_pair_dim * dim1_stride_elems
 
+    # The load thread's map of runs of consecutive blocks (deferred-KV mode).
+    # Every thread builds one -- the init only zeroes it -- but only the load
+    # thread's is ever read, because it is the only thread that forms KV DDR
+    # addresses; `release` below likewise runs on the load thread only, after
+    # its last K/V DMA has completed. Pointer mode holds a zero-size
+    # `NoPageMap`, so none of this exists there.
+    comptime MapT = (
+        KVPageMap[
+            dtype, kv_map_slots, kv_map_max_run_bytes
+        ] if deferred_kv else NoPageMap
+    )
+    var kv_page_map: MapT
+    comptime if deferred_kv:
+        kv_page_map = KVPageMap[dtype, kv_map_slots, kv_map_max_run_bytes](
+            kv_blocks, block_stride_elems
+        )
+    else:
+        kv_page_map = NoPageMap()
+    var kv_page_map_ptr: Pointer[MapT, MutUnsafeAnyOrigin]
+    comptime if deferred_kv:
+        # `MapT` refines to the `KVPageMap` inside this branch; rebind names
+        # the pointer in the declared type.
+        kv_page_map_ptr = rebind[Pointer[MapT, MutUnsafeAnyOrigin]](
+            Pointer(to=kv_page_map).as_unsafe_any_origin()
+        )
+    else:
+        kv_page_map_ptr = Pointer[MapT, MutUnsafeAnyOrigin].unsafe_dangling()
+
     # ---- Outer batch loop. Within each batch, walk this core's head
     # range grouping consecutive same-kv_h heads (same pattern as
     # fa_decode_hvx). ----
@@ -2807,21 +2931,53 @@ def fa_decode_hvx_ragged_paged[
                         sparse_b, ceildiv(kv_len_b, BN)
                     )
 
-            var k_layer_base = kv_blocks.unsafe_offset(
-                Int(layer_idx) * layer_stride_elems
-            ).unsafe_offset(kv_h_g * D)
-            var v_layer_base = (
-                kv_blocks.unsafe_offset((kv_pair_dim - 1) * dim1_stride_elems)
-                .unsafe_offset(Int(layer_idx) * layer_stride_elems)
-                .unsafe_offset(kv_h_g * D)
-            )
-            var paged_meta = PagedTileMeta(
+            var k_layer_base: Pointer[Scalar[dtype], MutUnsafeAnyOrigin]
+            var v_layer_base: Pointer[Scalar[dtype], MutUnsafeAnyOrigin]
+            # The K/V bases' in-block byte offsets (layer + kv head), which
+            # pointer mode bakes into the bases and deferred mode rides in
+            # the paged meta instead.
+            var k_base_off_bytes = 0
+            var v_base_off_bytes = 0
+            comptime if deferred_kv:
+                # The cache is mapped per block by the load thread's page
+                # map, so the bases stay dangling and the meta's offsets
+                # carry the in-block offset (layer + kv head).
+                k_layer_base = Pointer[
+                    Scalar[dtype], MutUnsafeAnyOrigin
+                ].unsafe_dangling()
+                v_layer_base = Pointer[
+                    Scalar[dtype], MutUnsafeAnyOrigin
+                ].unsafe_dangling()
+                k_base_off_bytes = (
+                    Int(layer_idx) * layer_stride_elems + kv_h_g * D
+                ) * DT
+                v_base_off_bytes = (
+                    (kv_pair_dim - 1) * dim1_stride_elems
+                    + Int(layer_idx) * layer_stride_elems
+                    + kv_h_g * D
+                ) * DT
+            else:
+                k_layer_base = kv_blocks.unsafe_offset(
+                    Int(layer_idx) * layer_stride_elems
+                ).unsafe_offset(kv_h_g * D)
+                v_layer_base = (
+                    kv_blocks.unsafe_offset(
+                        (kv_pair_dim - 1) * dim1_stride_elems
+                    )
+                    .unsafe_offset(Int(layer_idx) * layer_stride_elems)
+                    .unsafe_offset(kv_h_g * D)
+                )
+            var paged_meta = PagedTileMeta[MapT](
                 lut_vtcm,
                 max_pages_per_seq,
                 page_size,
                 block_stride_elems,
                 kv_row_stride_elems,
                 b,
+                kv_page_map_ptr,
+                ceildiv(kv_len_b, page_size),
+                k_base_off_bytes,
+                v_base_off_bytes,
             )
 
             # ---- DMA Q for all heads in the group + init K/V prefetch
@@ -2845,6 +3001,7 @@ def fa_decode_hvx_ragged_paged[
                     BN=BN,
                     kv_shared=KV_SHARED,
                     selected_block_count=selected_block_count,
+                    MapT=MapT,
                 ](
                     thread_id,
                     q,
@@ -2949,6 +3106,7 @@ def fa_decode_hvx_ragged_paged[
                         BN=BN,
                         kv_shared=KV_SHARED,
                         selected_block_count=selected_block_count,
+                        MapT=MapT,
                     ](
                         thread_id,
                         k_layer_base.unsafe_bitcast[UInt8](),
@@ -3472,6 +3630,104 @@ def fa_decode_hvx_ragged_paged[
             _ = qshim_wait_on_multicast(pair_sp_ack)
             ack_pending = False
 
+    # Deferred-KV mode: the load thread has waited its ring empty at the last
+    # tile of the last group, so every K/V DMA reading the cache has
+    # completed and the mapped runs can go.
+    comptime if deferred_kv:
+        if is_dma:
+            kv_page_map.release()
+
     comptime if instrumented:
         if tidx == 0:
             ts_buf[core_id * TS_SLOTS_PER_CORE + 6] = read_cycle_counter()
+
+
+@inline(.always)
+def fa_decode_hvx_ragged_paged_deferred[
+    dtype: DType,
+    //,
+    num_cores: Int,
+    n_heads: Int,
+    head_dim: Int,
+    n_kv_heads: Int,
+    page_size: Int,
+    max_batch: Int = _FA_PAGED_DEC_MAX_BATCH,
+    max_lut_pages_per_seq: Int = _FA_PAGED_DEC_MAX_LUT_PAGES_PER_SEQ,
+    local_window: Int = 0,
+    num_hvx_threads: Int = 4,
+    load_thread_id: Int = Int(hmx_thread_id()),
+    packed_qk: Bool = True,
+    instrumented: Bool = False,
+    lazy_rescale_threshold: Float32 = 5.5,
+    _is_cache_length_accurate: Bool = False,
+    kv_slice_across_heads: Bool = True,
+    sliding_window_tile_bound: Bool = True,
+    po_seed_variant: Int = 3,
+    out_dim: Int = head_dim,
+    # See `fa_decode_hvx_ragged_paged`.
+    kv_map_slots: Int = KV_PAGE_MAP_DEFAULT_SLOTS,
+    kv_map_max_run_bytes: Int = KV_PAGE_MAP_DEFAULT_MAX_RUN_BYTES,
+](
+    q: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    kv_blocks: DeferredBuffer[dtype],
+    output: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    q_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
+    cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
+    kv_lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
+    max_pages_per_seq: Int,
+    num_layers: Int,
+    layer_idx: UInt32,
+    batch_size: Int,
+    scale: Scalar[dtype],
+    sinks: Pointer[Scalar[dtype], MutUnsafeAnyOrigin] = Pointer[
+        Scalar[dtype], MutUnsafeAnyOrigin
+    ].unsafe_dangling(),
+    tile_ts_buf: Pointer[UInt64, MutUnsafeAnyOrigin] = Pointer[
+        UInt64, MutUnsafeAnyOrigin
+    ].unsafe_dangling(),
+):
+    """Paged-KV FA decode over a `DeferredBuffer` cache the launch maps none of.
+
+    Thin entry over `fa_decode_hvx_ragged_paged[deferred_kv=True]`: the
+    load thread maps, on demand, the runs of consecutive blocks its K/V DMAs
+    read, so what one launch can map does not bound the pool. fp16
+    caches and the plain two-slot layout only; the body rejects the rest.
+    """
+    fa_decode_hvx_ragged_paged[
+        dtype=dtype,
+        num_cores=num_cores,
+        n_heads=n_heads,
+        head_dim=head_dim,
+        n_kv_heads=n_kv_heads,
+        page_size=page_size,
+        max_batch=max_batch,
+        max_lut_pages_per_seq=max_lut_pages_per_seq,
+        local_window=local_window,
+        num_hvx_threads=num_hvx_threads,
+        load_thread_id=load_thread_id,
+        packed_qk=packed_qk,
+        instrumented=instrumented,
+        lazy_rescale_threshold=lazy_rescale_threshold,
+        _is_cache_length_accurate=_is_cache_length_accurate,
+        kv_slice_across_heads=kv_slice_across_heads,
+        sliding_window_tile_bound=sliding_window_tile_bound,
+        po_seed_variant=po_seed_variant,
+        out_dim=out_dim,
+        deferred_kv=True,
+        kv_map_slots=kv_map_slots,
+        kv_map_max_run_bytes=kv_map_max_run_bytes,
+    ](
+        q,
+        kv_blocks,
+        output,
+        q_offsets,
+        cache_lengths,
+        kv_lookup_table,
+        max_pages_per_seq,
+        num_layers,
+        layer_idx,
+        batch_size,
+        scale,
+        sinks=sinks,
+        tile_ts_buf=tile_ts_buf,
+    )
