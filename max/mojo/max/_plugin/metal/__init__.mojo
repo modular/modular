@@ -25,6 +25,7 @@ from max.gpu.sync.sync import (
 )
 
 from .._dumper import _dump_llvm, _no_dump_code, _write_dump
+from .._shuffle import shuffle_words
 from .._trait import MaxPlugin, MaxPluginHooks
 from max._driver.max_license.hal.extensions.metal import MetalHALExtensions
 from max._driver.max_license.hal.execution_config.gpu_execution_config import (
@@ -76,7 +77,7 @@ def _shuffle_apple_helper[
     """
 
     comptime assert (
-        dtype.is_half_float() or simd_width == 1
+        dtype.is_half_float() or dtype == .float32 or simd_width == 1
     ), "Unsupported simd_width"
 
     var arg = UInt16(offset)  # AIR intrinsics use 16-bit offsets
@@ -100,22 +101,13 @@ def _shuffle_apple_helper[
         var val1 = rebind[Int32](val.cast[.int32]())
         var tmp = _shuffle_apple_helper[op, DType.int32, 1](mask, val1, offset)
         return tmp.cast[dtype]()
-    elif (
-        dtype == .bfloat16
-    ):  # bfloat16 is declared in MSL but actually causes a backend error.
-        comptime if simd_width == 1:
-            var pair = SIMD[dtype, 2](val._refine[new_size=1]())
-            var pair_i32 = bitcast[.int32, 1](pair)
-            var y_i32 = _shuffle_apple_helper[op, DType.int32, 1](
-                mask, pair_i32, offset
-            )
-            return bitcast[dtype, 2](y_i32)[0]
-        else:
-            var packed = bitcast[.int32, simd_width // 2](val)
-            var packed_shuf = _shuffle_apple_helper[
-                op, DType.int32, simd_width // 2
-            ](mask, packed, offset)
-            return bitcast[dtype, simd_width](packed_shuf)
+    elif dtype == .bfloat16 or (dtype == .float32 and simd_width > 1):
+        # Metal's bfloat16 shuffle causes a backend error. Lower bfloat16
+        # and vector float32 to scalar uint32 shuffles to preserve their
+        # bit representation without requiring native vector support.
+        return shuffle_words[_shuffle_apple_helper[op, DType.uint32, 1]](
+            mask, val, offset
+        )
     else:
         comptime name = "llvm.air.simd_shuffle" + (
             "" if op == "indexed" else "_" + op

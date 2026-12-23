@@ -16,7 +16,7 @@ from std.compile import compile_info
 from std.sys.info import CompilationTarget
 from std.testing import TestSuite, assert_equal, assert_true
 
-from max.gpu.host.info import A100, MI300X, MetalM4
+from max.gpu.host.info import A100, MI300X, MetalM4, MetalM6
 from max.gpu.primitives.warp import (
     shuffle_down,
     shuffle_idx,
@@ -135,12 +135,74 @@ def test_amd_legalizes_every_width() raises:
     assert_equal(_count_amd_word_shuffles[.float64, 2](), 4)
 
 
+def _count_apple_shuffle_op[
+    dtype: DType,
+    width: SIMDLength,
+    op: StaticString,
+    target: CompilationTarget,
+](call: StringSpan) raises -> Int:
+    def kernel(data: Pointer[SIMD[dtype, width], MutAnyOrigin]):
+        var val = data[]
+        comptime if op == "idx":
+            data[] = shuffle_idx(val, 1)
+        elif op == "up":
+            data[] = shuffle_up(val, 1)
+        elif op == "down":
+            data[] = shuffle_down(val, 1)
+        elif op == "xor":
+            data[] = shuffle_xor(val, 1)
+        else:
+            comptime assert False, "Unsupported shuffle op"
+
+    var llvm = String(
+        compile_info[kernel, emission_kind=.llvm, target=target]()
+    )
+    return llvm.count(call)
+
+
 def test_apple() raises:
     var llvm = _compile_shuffle_kernel[MetalM4]()
     assert_true("call float @air.simd_shuffle.f32.i16(float" in llvm)
     assert_true("call float @air.simd_shuffle_up.f32.i16(float" in llvm)
     assert_true("call float @air.simd_shuffle_down.f32.i16(float" in llvm)
     assert_true("call float @air.simd_shuffle_xor.f32.i16(float" in llvm)
+
+
+def _assert_apple_legalized_op[
+    op: StaticString, target: CompilationTarget
+]() raises:
+    comptime call_i32 = (
+        "call i32 @air.simd_shuffle.i32.i16(" if op
+        == "idx" else "call i32 @air.simd_shuffle_" + op + ".i32.i16("
+    )
+    assert_equal(_count_apple_shuffle_op[.float32, 2, op, target](call_i32), 2)
+    assert_equal(_count_apple_shuffle_op[.float32, 4, op, target](call_i32), 4)
+    assert_equal(_count_apple_shuffle_op[.float32, 8, op, target](call_i32), 8)
+    assert_equal(_count_apple_shuffle_op[.bfloat16, 1, op, target](call_i32), 1)
+    assert_equal(_count_apple_shuffle_op[.bfloat16, 2, op, target](call_i32), 1)
+    assert_equal(_count_apple_shuffle_op[.bfloat16, 4, op, target](call_i32), 2)
+    assert_equal(_count_apple_shuffle_op[.bfloat16, 8, op, target](call_i32), 4)
+
+
+def test_apple_legalizes_float32_and_bfloat16() raises:
+    # Scalar float32 stays native; vector float32 and all bfloat16 widths
+    # lower through `shuffle_words` onto scalar i32 AIR shuffles.
+    _assert_apple_legalized_op["idx", MetalM4]()
+    _assert_apple_legalized_op["up", MetalM4]()
+    _assert_apple_legalized_op["down", MetalM4]()
+    _assert_apple_legalized_op["xor", MetalM4]()
+    assert_equal(
+        _count_apple_shuffle_op[.float32, 4, "xor", MetalM6](
+            "call i32 @air.simd_shuffle_xor.i32.i16("
+        ),
+        4,
+    )
+    assert_equal(
+        _count_apple_shuffle_op[.bfloat16, 4, "xor", MetalM6](
+            "call i32 @air.simd_shuffle_xor.i32.i16("
+        ),
+        2,
+    )
 
 
 def main() raises:
