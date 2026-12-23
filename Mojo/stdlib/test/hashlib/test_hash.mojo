@@ -139,7 +139,9 @@ def test_hash_simd() raises:
     )
 
 
-def _test_hash_signed_zero[dtype: DType]() raises:
+def _test_hash_signed_zero[
+    dtype: DType
+]() raises where dtype.is_floating_point():
     var pos = Scalar[dtype](0.0)
     var neg = Scalar[dtype](-0.0)
 

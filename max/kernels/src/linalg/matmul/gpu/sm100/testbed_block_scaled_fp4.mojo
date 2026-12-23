@@ -288,7 +288,7 @@ def test_blackwell_block_scaled_matmul_tma_umma_warp_specialized[
         ):
             if idx0 >= Int(m) or idx1 >= Int(k):
                 set_scale_factor[SF_VECTOR_SIZE=SF_VECTOR_SIZE](
-                    a_scales_host, idx0, idx1, Scalar[scales_dtype](0.0)
+                    a_scales_host, idx0, idx1, Scalar[scales_dtype](0)
                 )
 
     for idx0 in range(align_up(Int(n), SF_MN_GROUP_SIZE)):
@@ -299,7 +299,7 @@ def test_blackwell_block_scaled_matmul_tma_umma_warp_specialized[
         ):
             if idx0 >= Int(n) or idx1 >= Int(k):
                 set_scale_factor[SF_VECTOR_SIZE=SF_VECTOR_SIZE](
-                    b_scales_host, idx0, idx1, Scalar[scales_dtype](0.0)
+                    b_scales_host, idx0, idx1, Scalar[scales_dtype](0)
                 )
 
     # Move operands to the Device

@@ -3869,7 +3869,7 @@ def mla_decoding_single_batch[
 
     comptime for i in range(WM):
         rowmax[i] = min_or_neg_inf[accum_type]()
-        rowsum[i] = 0.0
+        rowsum[i] = 0
 
     # Shared memory for P = Q * K^t
     var p_smem = k_smem.unsafe_offset(kv_smem_size).unsafe_bitcast[
@@ -4046,7 +4046,7 @@ def mla_decoding_single_batch[
                 ]() if mask_t.apply_log2e_after_mask else scale.cast[
                     accum_type
                 ]()
-                * log2e
+                * Float64(log2e).cast[accum_type]()
             )
 
             comptime for m_mma in range(num_m_mmas):
@@ -4094,7 +4094,8 @@ def mla_decoding_single_batch[
 
                         comptime if mask_t.apply_log2e_after_mask:
                             p_reg_vec2[mma_id, i] = (
-                                p_reg_vec2[mma_id, i] * log2e
+                                p_reg_vec2[mma_id, i]
+                                * Float64(log2e).cast[accum_type]()
                             )
 
                         comptime if not not_last_iter:
@@ -5822,7 +5823,7 @@ def mla_prefill_single_batch[
                 ]() if mask_t.apply_log2e_after_mask else scale.cast[
                     accum_type
                 ]()
-                * log2e
+                * Float64(log2e).cast[accum_type]()
             )
 
             comptime for m_mma in range(num_m_mmas):
@@ -5871,7 +5872,8 @@ def mla_prefill_single_batch[
 
                         comptime if mask_t.apply_log2e_after_mask:
                             p_reg_vec2[mma_id, i] = (
-                                p_reg_vec2[mma_id, i] * log2e
+                                p_reg_vec2[mma_id, i]
+                                * Float64(log2e).cast[accum_type]()
                             )
 
                         comptime if not not_last_iter:

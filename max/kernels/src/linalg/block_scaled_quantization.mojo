@@ -495,7 +495,7 @@ def quantize_dynamic_scaled_fp4fp8_kernel[
                             SIMD[out_dtype, OUTPUT_WIDTH](0),
                         )
                     if owns_scale:
-                        scales.raw_store(sf_offset, Scalar[scales_dtype](0.0))
+                        scales.raw_store(sf_offset, Scalar[scales_dtype](0))
                 else:
                     var input_vector: SIMD[in_dtype, ELEMENTS_PER_THREAD]
                     comptime if gated:
@@ -723,7 +723,7 @@ def block_scales_interleave_fp4_kernel[
 
     for row_idx in range(block_idx.x, num_rows_padded, grid_dim.x):
         for col_idx in range(thread_idx.x, num_col_padded, block_dim.x):
-            var scale_factor = Scalar[scales_dtype](0.0)
+            var scale_factor = Scalar[scales_dtype](0)
             if row_idx < num_rows and col_idx < num_cols:
                 scale_factor = input_scales[Int(row_idx), Int(col_idx)]
 
@@ -1006,7 +1006,7 @@ def naive_block_scaled_matmul_kernel[
     if row_idx >= M or col_idx >= N:
         return
 
-    var accum = Scalar[accum_type](0.0)
+    var accum = Scalar[accum_type](0)
     for k in range(0, K, K_STEPS):
         var a_scale = get_scale_factor[SF_VECTOR_SIZE=SF_VECTOR_SIZE](
             a_scales, row_idx, k

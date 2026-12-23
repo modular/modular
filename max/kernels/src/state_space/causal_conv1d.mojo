@@ -916,7 +916,7 @@ def causal_conv1d_update_cpu[
                 for w in range(width):
                     # Position in the virtual concatenated sequence [conv_state, x]
                     var src_pos = state_len + l - (width_minus_1 - w)
-                    var input_val: Scalar[x_dtype] = 0.0
+                    var input_val: Scalar[x_dtype] = 0
 
                     if src_pos >= state_len:
                         # Read from x
@@ -1023,11 +1023,11 @@ def causal_conv1d_update_cpu_no_bias[
     for b in range(batch):
         for c in range(dim):
             for l in range(seqlen):
-                var conv_sum: Scalar[output_dtype] = 0.0
+                var conv_sum: Scalar[output_dtype] = 0
 
                 for w in range(width):
                     var src_pos = state_len + l - (width_minus_1 - w)
-                    var input_val: Scalar[x_dtype] = 0.0
+                    var input_val: Scalar[x_dtype] = 0
 
                     if src_pos >= state_len:
                         var x_l_pos = src_pos - state_len
@@ -1180,7 +1180,7 @@ def causal_conv1d_update_gpu[
 
         for w in range(_width):
             var src_pos = _state_len + l - (width_minus_1 - w)
-            var input_val: Scalar[x_dtype] = 0.0
+            var input_val: Scalar[x_dtype] = 0
 
             if src_pos >= _state_len:
                 var x_l_pos = src_pos - _state_len
@@ -1302,7 +1302,7 @@ def causal_conv1d_update_gpu_functional[
 
         for w in range(_width):
             var src_pos = _state_len + l - (width_minus_1 - w)
-            var input_val: Scalar[x_dtype] = 0.0
+            var input_val: Scalar[x_dtype] = 0
 
             if src_pos >= _state_len:
                 var x_l_pos = src_pos - _state_len
@@ -1553,11 +1553,11 @@ def causal_conv1d_update_gpu_no_bias[
     var silu_active = Bool(silu_activation != 0)
 
     for l in range(_seqlen):
-        var conv_sum: Scalar[output_dtype] = 0.0
+        var conv_sum: Scalar[output_dtype] = 0
 
         for w in range(_width):
             var src_pos = _state_len + l - (width_minus_1 - w)
-            var input_val: Scalar[x_dtype] = 0.0
+            var input_val: Scalar[x_dtype] = 0
 
             if src_pos >= _state_len:
                 var x_l_pos = src_pos - _state_len

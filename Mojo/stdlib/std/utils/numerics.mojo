@@ -723,11 +723,11 @@ def max_finite[dtype: DType]() -> Scalar[dtype]:
     elif dtype == .float16:
         return 65504
     elif dtype == .bfloat16:
-        return 3.38953139e38
+        return BFloat16(3.38953139e38)._refine[dtype]()
     elif dtype == .float32:
-        return 3.40282346638528859812e38
+        return Float32(3.40282346638528859812e38)._refine[dtype]()
     elif dtype == .float64:
-        return 1.79769313486231570815e308
+        return Float64(1.79769313486231570815e308)._refine[dtype]()
     elif dtype == .bool:
         return Scalar(True)._refine[dtype]()
     else:

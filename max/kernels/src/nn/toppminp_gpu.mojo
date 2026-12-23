@@ -655,7 +655,7 @@ def topp_minp_sampling_kernel[
                 for i in range(_vocab_size):
                     r -= sorted_probs[i]
 
-                    if r <= 0.0 or i == _vocab_size - 1:
+                    if r <= 0 or i == _vocab_size - 1:
                         comptime if DEBUG_FILE:
                             print("sorted_probs[i]: ", sorted_probs[i])
                             print("r: ", r)
@@ -670,7 +670,7 @@ def topp_minp_sampling_kernel[
                 var rng = rng_state.step_uniform()
 
                 # Step 1: Filter out tokens with probabilities less than the min-p threshold
-                var sum_filtered_probs = Scalar[dtype](0.0)
+                var sum_filtered_probs = Scalar[dtype](0)
                 var num_filtered_tokens = 0
                 for i in range(_vocab_size):
                     if sorted_probs[i] >= p_threshold:
@@ -685,7 +685,7 @@ def topp_minp_sampling_kernel[
                 for i in range(num_filtered_tokens):
                     r -= sorted_probs[i]
 
-                    if r <= 0.0 or i == _vocab_size - 1:
+                    if r <= 0 or i == _vocab_size - 1:
                         out_token_ids[batch_id] = sorted_ids[i]
 
                         comptime if DEBUG_FILE:
@@ -754,7 +754,7 @@ def minp_max_threshold_kernel[
     # `dtype` so `p >= threshold` selects exactly the same elements, and the
     # sum accumulates in `dtype` like `sum_filtered_probs` does.
     var threshold = min_p_coeffs_[batch_id] * row_max
-    var thread_sum = Scalar[dtype](0.0)
+    var thread_sum = Scalar[dtype](0)
     for i in range(tid, _vocab, block_size):
         if row[i] >= threshold:
             thread_sum += row[i]
@@ -769,7 +769,7 @@ def minp_max_threshold_kernel[
     # thread-major order holds `r` then walks its own elements.
     var rng = Random(seed=SEED)
     var r = total * rng.step_uniform()[0].cast[dtype]()
-    if total <= 0.0:
+    if total <= 0:
         # Nothing clears the threshold (min_p > 1, or an all-zero row). The
         # sorted path leaves the output untouched in this case; write a token
         # rather than none.
@@ -783,7 +783,7 @@ def minp_max_threshold_kernel[
             if row[i] >= threshold:
                 remaining -= row[i]
                 out_token_ids[batch_id] = Int(i).cast[out_idx_type]()
-                if remaining <= 0.0:
+                if remaining <= 0:
                     break
 
 

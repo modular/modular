@@ -972,7 +972,7 @@ struct MLA_SM100_Decode_QKV_FP8_Layout_G[
             tcgen05_load_wait()
             c_cons.release()
             var scale_value = scale_value_tuple[0]
-            var change = vote[.uint32](scale_value < 1.0) != 0
+            var change = vote[.uint32](scale_value < 1) != 0
 
             comptime o_range = Self.config.depth // Self.BN_PV
             comptime o_stride = Self.BN_PV // 2

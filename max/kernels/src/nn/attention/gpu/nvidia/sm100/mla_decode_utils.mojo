@@ -5016,7 +5016,9 @@ struct MLA_SM100_Decode_Common[
         # Initialize the per-row running max to the finite mask sentinel so
         # an all-masked tile produces a finite `current_max` (= MASK_VALUE)
         # instead of true -inf — keeps later softmax math NaN-free.
-        var current_max: Scalar[Self.AccumType] = MASK_VALUE
+        var current_max: Scalar[Self.AccumType] = Float64(MASK_VALUE).cast[
+            Self.AccumType
+        ]()
 
         comptime assert not (
             SparseCausalLogical and SlidingWindowSize > 0
@@ -5140,7 +5142,7 @@ struct MLA_SM100_Decode_Common[
             var val: Scalar[Self.AccumType] = s_row[chunk_off + i][0]
             var masked_val: Scalar[
                 Self.AccumType
-            ] = val if in_bound else MASK_VALUE
+            ] = val if in_bound else Float64(MASK_VALUE).cast[Self.AccumType]()
 
             comptime if NonCausalMask:
                 var v: SIMD[Self.AccumType, 1] = masked_val
@@ -7007,7 +7009,7 @@ struct MLA_SM100_Decode_Common[
                 tcgen05_load_wait()
                 scale_value = scale_value_tuple[0]
             c_cons.release()
-            var change = vote[.uint32](scale_value < 1.0) != 0
+            var change = vote[.uint32](scale_value < 1) != 0
             comptime if _MLA_CORR_BREAK != 0:
                 change = False
             # Layout G: each warp's 64-column band is one tile.

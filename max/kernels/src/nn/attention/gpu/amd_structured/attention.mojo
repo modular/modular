@@ -800,7 +800,7 @@ struct Attention[
         self.batch_idx = batch_idx
 
         comptime scaling_factor = (
-            log2e if (
+            Float64(log2e).cast[Self.accum_type]() if (
                 Self.use_exp2 and (not Self.mask_t.apply_log2e_after_mask)
             ) else Scalar[Self.accum_type](1)
         )
@@ -832,7 +832,7 @@ struct Attention[
             # Raw pointer: sink_weights.value()[q_head_idx] → scalar.
             var sink_weight = (
                 sink_weights.value()[self.q_head_idx()].cast[Self.accum_type]()
-                * log2e
+                * Float64(log2e).cast[Self.accum_type]()
             )
             _ = self.softmax.rowmax_tensor.fill(sink_weight)
             _ = self.softmax.rowsum_tensor.fill(1)

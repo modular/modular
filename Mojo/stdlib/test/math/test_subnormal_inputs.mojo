@@ -98,7 +98,9 @@ def test_gamma_subnormal() raises:
     assert_equal(v[3], inf[.float32]())
 
 
-def _check_rejects_mutants[dtype: DType]() raises:
+def _check_rejects_mutants[
+    dtype: DType
+]() raises where dtype.is_floating_point():
     comptime S = Scalar[dtype]
     var infinity = inf[dtype]()
     var max_finite = S(from_bits=infinity._to_bits_signed() - 1)
@@ -262,7 +264,7 @@ def test_check() raises:
 
     comptime for dtype in [DType.float32, DType.float64]:
         with assert_raises(contains="wrong sign"):
-            _check_cbrt(Scalar[dtype](-4.0), Scalar[dtype](1.0), "wrong sign")
+            _check_cbrt(Scalar[dtype](-4), Scalar[dtype](1), "wrong sign")
         with assert_raises(contains="expected finite"):
             _check_cbrt(
                 inf[dtype](), Scalar[dtype].max_finite, "infinite result"
@@ -272,9 +274,9 @@ def test_check() raises:
                 Scalar[dtype].max_finite, inf[dtype](), "infinite reference"
             )
         with assert_raises(contains="expected finite"):
-            _check_cbrt(nan[dtype](), Scalar[dtype](1.0), "NaN result")
+            _check_cbrt(nan[dtype](), Scalar[dtype](1), "NaN result")
         with assert_raises(contains="expected finite"):
-            _check_cbrt(Scalar[dtype](1.0), nan[dtype](), "NaN reference")
+            _check_cbrt(Scalar[dtype](1), nan[dtype](), "NaN reference")
 
 
 def test_log_helpers_subnormal() raises:

@@ -1064,10 +1064,11 @@ struct SIMD[dtype: DType, length: SIMDLength](
         comptime for i in range(Self.length):
             self[i] = elems[i]
 
-    # TODO: should be "builtin" when constrained is replaced with 'requires'.
     @inline(.nodebug)
     @implicit
-    def __init__(out self, value: FloatLiteral, /):
+    def __init__(
+        out self, value: FloatLiteral, /
+    ) where Self.dtype.is_floating_point():
         """Initializes the SIMD vector with a float.
 
         The value is splatted across all the elements of the SIMD
@@ -1077,9 +1078,6 @@ struct SIMD[dtype: DType, length: SIMDLength](
             value: The input value.
         """
         _simd_construction_checks[Self.dtype, Self.length]()
-        comptime assert (
-            Self.dtype.is_floating_point()
-        ), "the SIMD type must be floating point"
         var res = __mlir_attr[
             `#pop<float_literal_convert<`, value.value, `>> : `, Self._mlir_type
         ]

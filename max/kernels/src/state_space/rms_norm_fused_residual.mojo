@@ -71,7 +71,7 @@ def _rms_norm_fused_residual_cpu_2d[
     epsilon: Float32,
     weight_offset: Scalar[dtype],
     out_shape: Coord[Int, Int],
-    dropout_p: Scalar[dtype] = Scalar[dtype](0.0),
+    dropout_p: Scalar[dtype] = Scalar[dtype](0),
     seed: UInt64 = 0,
 ):
     """Core 2D implementation of RMSNorm with fused residual.
@@ -89,10 +89,10 @@ def _rms_norm_fused_residual_cpu_2d[
     var gamma_flat = gamma.reshape(row_major(gamma.num_elements()))
 
     # Calculate dropout scale if needed
-    var dropout_scale = Scalar[dtype](1.0)
-    var zero_scalar = Scalar[dtype](0.0)
+    var dropout_scale = Scalar[dtype](1)
+    var zero_scalar = Scalar[dtype](0)
     if dropout_p > zero_scalar:
-        var one_scalar = Scalar[dtype](1.0)
+        var one_scalar = Scalar[dtype](1)
         dropout_scale = one_scalar / (one_scalar - dropout_p)
 
     for var row in range(num_rows):
@@ -212,7 +212,7 @@ def rms_norm_fused_residual_cpu[
     gamma: TileTensor[dtype, ...],
     epsilon: Float32,
     weight_offset: Scalar[dtype],
-    dropout_p: Scalar[dtype] = Scalar[dtype](0.0),
+    dropout_p: Scalar[dtype] = Scalar[dtype](0),
     seed: UInt64 = 0,
 ) raises:
     """Generic rank wrapper that delegates to the 2D core implementation.
@@ -347,7 +347,7 @@ def _rms_norm_fused_residual_cpu_entry[
     gamma: TileTensor[dtype, ...],
     epsilon: Float32,
     weight_offset: Scalar[dtype],
-    dropout_p: Scalar[dtype] = Scalar[dtype](0.0),
+    dropout_p: Scalar[dtype] = Scalar[dtype](0),
     seed: UInt64 = 0,
 ) raises:
     """CPU entry point that builds the residual read closure and dispatches.
@@ -390,9 +390,9 @@ def _rms_norm_fused_residual_cpu_entry[
         var residual_vals = residual_input_fn[width](coords)
 
         # Apply dropout if enabled (matching first pass exactly)
-        var zero_scalar = Scalar[dtype](0.0)
+        var zero_scalar = Scalar[dtype](0)
         if dropout_p > zero_scalar:
-            var one_scalar = Scalar[dtype](1.0)
+            var one_scalar = Scalar[dtype](1)
             var dropout_scale = one_scalar / (one_scalar - dropout_p)
             var last_dim = Int(shape[rank - 1])
             var row = Int(coords.product()) // last_dim
@@ -525,9 +525,9 @@ struct _FusedResidualBlockKernel[
                     var input_val = self.input_fn[Self.simd_width](row, idx)
 
                     # Apply dropout if enabled
-                    var zero_scalar = Scalar[Self.dtype](0.0)
+                    var zero_scalar = Scalar[Self.dtype](0)
                     if _dropout_p > zero_scalar:
-                        var one_scalar = Scalar[Self.dtype](1.0)
+                        var one_scalar = Scalar[Self.dtype](1)
                         var dropout_scale = one_scalar / (
                             one_scalar - _dropout_p
                         )
@@ -674,7 +674,7 @@ def rms_norm_fused_residual_gpu[
     epsilon: Float32,
     weight_offset: Scalar[dtype],
     ctx: DeviceContext,
-    dropout_p: Scalar[dtype] = Scalar[dtype](0.0),
+    dropout_p: Scalar[dtype] = Scalar[dtype](0),
     seed: UInt64 = 0,
 ) raises:
     """Dispatches the fused RMS-norm-plus-residual kernel on GPU.
@@ -825,7 +825,7 @@ def _rms_norm_fused_residual_impl[
     epsilon: Float32,
     weight_offset: Scalar[dtype],
     ctx: DeviceContext,
-    dropout_p: Scalar[dtype] = Scalar[dtype](0.0),
+    dropout_p: Scalar[dtype] = Scalar[dtype](0),
     seed: UInt64 = 0,
 ) raises:
     comptime assert gamma.flat_rank == 1, "gamma must have rank 1"
@@ -897,7 +897,7 @@ def rms_norm_fused_residual[
     epsilon: Float32,
     weight_offset: Scalar[dtype],
     ctx: DeviceContext,
-    dropout_p: Scalar[dtype] = Scalar[dtype](0.0),
+    dropout_p: Scalar[dtype] = Scalar[dtype](0),
     seed: UInt64 = 0,
 ) raises:
     """Applies fused residual add and RMS layer normalization.

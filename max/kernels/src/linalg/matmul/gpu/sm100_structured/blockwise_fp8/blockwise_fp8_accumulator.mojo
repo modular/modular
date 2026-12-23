@@ -198,10 +198,10 @@ struct BlockwiseFP8Accumulator[
         var accum_layout = row_major[Self.num_stages, Self.num_elements]()
         self.upper = stack_allocation[dtype=Self.accum_type](accum_layout)
         self.lower = stack_allocation[dtype=Self.accum_type](accum_layout)
-        _ = self.upper.fill(0.0)
+        _ = self.upper.fill(0)
 
         comptime if Self.is_lower_required:
-            _ = self.lower.fill(0.0)
+            _ = self.lower.fill(0)
 
     @inline(.always)
     def promote[
@@ -306,9 +306,7 @@ struct BlockwiseFP8Accumulator[
         )
         # Scale i applies from tile column b_scale_start[i] on; MMA_N marks a
         # block that starts past the end of N.
-        var b_scale_vals = Array[Scalar[Self.accum_type], num_b_scales](
-            fill=0.0
-        )
+        var b_scale_vals = Array[Scalar[Self.accum_type], num_b_scales](fill=0)
         var b_scale_start = Array[Int, num_b_scales](fill=Self.MMA_N)
         var b_scale_idx0 = bn
 
@@ -506,8 +504,8 @@ struct BlockwiseFP8BScales[
         ), "the tile must lie inside one B-scale block"
         self.idx = bn * Self.MMA_N // Self.n_scale_granularity
         self.num_iters = num_iters
-        self.cur = 0.0
-        self.nxt = 0.0
+        self.cur = 0
+        self.nxt = 0
         self._load(b_scales, 0)
         self.cur = self.nxt
         if num_iters > Self.chunk:
@@ -610,7 +608,7 @@ struct BlockwiseFP8SwapAccumulator[
 
     @inline(.always)
     def __init__(out self):
-        self.acc = SIMD[Self.accum_type, Self.size](0.0)
+        self.acc = SIMD[Self.accum_type, Self.size](0)
 
     @inline(.always)
     def promote[

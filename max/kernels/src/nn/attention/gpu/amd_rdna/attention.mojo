@@ -97,7 +97,7 @@ def _mask_apply_rdna[
 
     var lane = lane_id()
     var scale_log2e: Scalar[accum_type] = scale.cast[accum_type]() * (
-        log2e if use_exp2
+        Float64(log2e).cast[accum_type]() if use_exp2
         and not mask_t.apply_log2e_after_mask else Scalar[accum_type](1)
     )
 
@@ -152,7 +152,8 @@ def _mask_apply_rdna[
 
             comptime if mask_t.apply_log2e_after_mask:
                 p_reg_vectorized[mma_id, 0] = (
-                    p_reg_vectorized[mma_id, 0] * log2e
+                    p_reg_vectorized[mma_id, 0]
+                    * Float64(log2e).cast[accum_type]()
                 )
 
             # OOB key clamp: CausalMask sets `mask_out_of_bound=False`
@@ -674,7 +675,7 @@ struct AttentionRDNA[
             ), "expect sink_weights to be non-null when sink=true"
             var sink_weight = (
                 sink_weights.value()[self.q_head_idx()].cast[Self.accum_type]()
-                * log2e
+                * Float64(log2e).cast[Self.accum_type]()
             )
             _ = self.softmax.rowmax_tensor.fill(sink_weight)
             _ = self.softmax.rowsum_tensor.fill(1)

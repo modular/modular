@@ -2026,7 +2026,7 @@ def _topk_stage2[
                                 s_sum[0] -= s_val2[ki]
                                 s_val2[ki] = Scalar[T](0)
 
-                var top_p_val = Scalar[T](1.0)
+                var top_p_val = Scalar[T](1)
                 if case .some(top_p) = top_p:
                     top_p_val = top_p[batch_id].cast[T]()
                 var _top_p = _adjust_top_p[T](
@@ -2047,7 +2047,7 @@ def _topk_stage2[
                     var exp_logit = s_val2[ki]
 
                     r -= exp_logit
-                    if r <= 0.0 or ki == k_batch - 1:
+                    if r <= 0 or ki == k_batch - 1:
                         # uncomment below to return prob of largest logit
                         # batch_i_topk_vals[0] = exp_logit / softmax_norm
                         var idx: Int = s_id[ki]

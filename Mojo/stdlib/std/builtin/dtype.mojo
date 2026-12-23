@@ -536,11 +536,11 @@ struct DType(
     @doc_hidden
     @always_inline("builtin")
     def _match(self, mask: UInt8) -> Bool:
-        return self._match(mask._mlir_value)
+        return self._match_mlir(mask._mlir_value)
 
     @doc_hidden
     @always_inline("builtin")
-    def _match(self, mask: __mlir_type.`!kgen.scalar<ui8>`) -> Bool:
+    def _match_mlir(self, mask: __mlir_type.`!kgen.scalar<ui8>`) -> Bool:
         return Bool(
             mlir_value=__mlir_op.`pop.cmp`[
                 pred=__mlir_attr.`#kgen.cmp_pred<ne>`
@@ -603,7 +603,7 @@ struct DType(
         return (
             self == DType.uint
             or self._is_non_index_integral()
-            and not self._match(_is_signed_mask)
+            and not self._match_mlir(_is_signed_mask)
         )
 
     @always_inline("builtin")
@@ -614,7 +614,7 @@ struct DType(
             Returns True if the input type parameter is signed.
         """
         return self.is_floating_point() or (
-            self.is_integral() and self._match(_is_signed_mask)
+            self.is_integral() and self._match_mlir(_is_signed_mask)
         )
 
     @always_inline("builtin")
@@ -624,7 +624,7 @@ struct DType(
         Returns:
             Returns True if the input type parameter is a non-index integer.
         """
-        return self._match(_is_integer_mask)
+        return self._match_mlir(_is_integer_mask)
 
     @always_inline("builtin")
     def is_integral(self) -> Bool:
@@ -647,7 +647,7 @@ struct DType(
         Returns:
             Returns True if the input type parameter is a floating-point.
         """
-        return self._match(_is_float_mask)
+        return self._match_mlir(_is_float_mask)
 
     @always_inline("builtin")
     def is_float8(self) -> Bool:

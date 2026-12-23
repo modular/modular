@@ -1082,7 +1082,7 @@ struct ConvDirectNHWC[
             comptime for idx1 in range(micro_kernel_width):
                 output_micro_tile.store(
                     (idx0, idx1 * simd_size),
-                    SIMD[Self.output_type, simd_size](0.0),
+                    SIMD[Self.output_type, simd_size](0),
                 )
 
     @inline(.always)
@@ -1119,7 +1119,7 @@ struct ConvDirectNHWC[
                             output_ptr.unsafe_offset(j * simd_size),
                             0,
                             residual,
-                            0.0,
+                            0,
                         ),
                     )
                 else:

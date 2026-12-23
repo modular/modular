@@ -193,9 +193,9 @@ def _round_coordinate[
     """
     comptime match round_mode:
         case .HalfDown:
-            return ceil(val - 0.5)
+            return ceil(val - Float64(0.5).cast[dtype]())
         case .HalfUp:
-            return floor(val + 0.5)
+            return floor(val + Float64(0.5).cast[dtype]())
         case .Floor:
             return floor(val)
         case .Ceil:
@@ -400,9 +400,9 @@ def resize_nearest_neighbor[
     def round[dtype: DType](val: Scalar[dtype]) -> Scalar[dtype]:
         comptime match round_mode:
             case .HalfDown:
-                return ceil(val - 0.5)
+                return ceil(val - Float64(0.5).cast[dtype]())
             case .HalfUp:
-                return floor(val + 0.5)
+                return floor(val + Float64(0.5).cast[dtype]())
             case .Floor:
                 return floor(val)
             case .Ceil:

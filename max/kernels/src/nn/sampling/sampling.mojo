@@ -104,9 +104,9 @@ def apply_penalties_to_logits[
         # this kernel is a random gather and scatter over the vocabulary:
         # skip the row before it pays for them.
         if (
-            repetition_penalty_val == 1.0
-            and presence_penalty_val == 0.0
-            and frequency_penalty_val == 0.0
+            repetition_penalty_val == 1
+            and presence_penalty_val == 0
+            and frequency_penalty_val == 0
         ):
             return
         # The entry's token is only needed past the skip: a row with the
@@ -203,7 +203,7 @@ def apply_masked_penalties_to_logits[
         # below let through -- and this kernel is a packed-mask read plus a
         # random gather and scatter over the vocabulary: skip the row before
         # it pays for them.
-        if frequency_penalty_val == 0.0 and presence_penalty_val == 0.0:
+        if frequency_penalty_val == 0 and presence_penalty_val == 0:
             return
         # The entry's token is only needed past the skip: a row with the
         # API's defaults never reads it.

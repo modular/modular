@@ -345,7 +345,7 @@ def _apply_mask[
                             p *= scale_log2e
 
                         comptime if mask_t.apply_log2e_after_mask:
-                            p *= log2e
+                            p *= Float64(log2e).cast[p.dtype]()
 
                         var bound: Coord[Int, Int]
 

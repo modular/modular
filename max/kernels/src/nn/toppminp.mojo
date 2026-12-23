@@ -219,9 +219,7 @@ def _topp_minp_sampling[
         else:
             # Sample using min-p sampling
             # Step 1: Filter out tokens with probabilities less than min-p threshold
-            var sum_filtered_probs = SIMD[dtype, out_token_ids.element_size](
-                0.0
-            )
+            var sum_filtered_probs = SIMD[dtype, out_token_ids.element_size](0)
             var num_filtered_tokens = 0
             for i in range(vocab_size):
                 if sorted_probs[batch, i] >= p_threshold[0]:

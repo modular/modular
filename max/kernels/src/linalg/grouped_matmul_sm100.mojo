@@ -1322,7 +1322,7 @@ def zero_output[
     comptime row_thread_num = UInt32(output_N // simd_size)
     var row_boundary = (UInt32(c_N) - coord[0]) // UInt32(simd_size)
     comptime alignment = align_of[SIMD[c_type, simd_size]]()
-    var zero_vec = SIMD[c_type, simd_size](0.0)
+    var zero_vec = SIMD[c_type, simd_size](0)
     var M = group_end_idx - coord[1]
     if UInt32(thread_idx.x) < min(row_thread_num, row_boundary):
         for i in range(min(M, UInt32(output_tile_shape.Ts[0].static_value))):

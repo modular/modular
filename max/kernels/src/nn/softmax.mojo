@@ -2049,8 +2049,8 @@ def _online_softmax_iter_for_mma_output_split_warp_reduce[
                         num_m_mmas * num_n_mmas
                     ) + tile_id
                     var scaled = (
-                        0.0 if c
-                        == 0.0 else output_reg_tile[Idx[row_idx], Idx[0]] * c
+                        0 if c
+                        == 0 else output_reg_tile[Idx[row_idx], Idx[0]] * c
                     )
                     output_reg_tile.store(
                         (Idx[row_idx], Idx[0]),

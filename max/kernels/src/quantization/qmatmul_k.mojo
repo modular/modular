@@ -332,8 +332,10 @@ def _quantize_a_Q8_K[
                     max_value_simd = max(abs(fp_data), max_value_simd)
 
                 var max_value = max_value_simd.reduce_max()
-                var scale = (max_value / 127.0).cast[.float32]()
-                var multiplier = 127.0 / max_value if max_value != 0.0 else 0.0
+                var scale = (max_value / 127).cast[.float32]()
+                var multiplier = Scalar[dtype](
+                    127
+                ) / max_value if max_value != 0 else Scalar[dtype](0)
 
                 for g in range(group_count):
                     var fp_data = a.load[

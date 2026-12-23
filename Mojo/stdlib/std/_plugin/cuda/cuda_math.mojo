@@ -247,7 +247,7 @@ def _log2(x: SIMD) -> type_of(x):
 @inline(.always)
 def _log(x: SIMD) -> type_of(x):
     comptime ln2 = 0.69314718055966295651160180568695068359375
-    return ln2 * _log2(x)
+    return Float32(ln2).cast[x.dtype]() * _log2(x)
 
 
 @inline(.always)
