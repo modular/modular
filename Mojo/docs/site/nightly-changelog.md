@@ -89,6 +89,10 @@ This version is still a work in progress.
 
 ## Library changes
 
+- `reflect[T].field_default[idx]` returns the declared field default as a
+  compile-time `Optional`. The `Defaultable` initializer now uses declared
+  defaults before falling back to each field type's default constructor.
+
 - `PrefetchRW`, `PrefetchLocality` and `PrefetchCache` in `std.sys` are now
   `enum`s.
 

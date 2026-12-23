@@ -84,6 +84,53 @@ corresponding default value.
 The defaults cannot refer to other fields. For example, `var c: Int = self.b`
 is not a parameter expression, even if `b` itself has a default.
 
+### Reflection and `Defaultable`
+
+Add `reflect[T].field_default[idx]`, a compile-time value of type
+`Optional[FieldType]`, where `FieldType` is `reflect[T].field_types()[idx]`.
+The accessor takes a valid compile-time field index in the same declaration
+order as `field_ref()`.
+It returns `.some(value)` for a declared default and `.none` for no default.
+For a parameterized struct, the value uses the parameter values of `T`.
+An optional field with an explicit `None` default returns `.some(.none)`,
+which is distinct from having no declared default.
+
+The accessor uses `#kgen.struct_field_has_default` to check for a declared
+default and queries `#kgen.struct_field_default` only when one exists. The
+presence query does not evaluate the default expression.
+
+The default implementation of `Defaultable.__init__()` materializes a declared
+default into the field when present and calls the field type's default
+constructor otherwise. A conforming struct with `var field = 42` gets `42`,
+not `0` from `Int()`. Only fields without a declared default must conform to
+`Defaultable`.
+
+The loop in `Defaultable.__init__()` matches the optional at compile time,
+keeping the default as a parameter until it can be materialized directly
+into the field:
+
+```mojo
+comptime for i in range(r.field_count()):
+    comptime T = types[i]
+    comptime if case .some(default) = r.field_default[i]:
+        var ptr = Pointer(to=r.field_ref[i](self))
+        ptr.unsafe_write(init_with=materialize[default])
+    else:
+        comptime assert conforms_to(
+            T, Defaultable
+        ), _field_conforms_to_error[
+            Parent=Self,
+            field_index=i,
+            parent_conforms_to="Defaultable",
+        ]()
+        _default_init_field(Pointer(to=r.field_ref[i](self)))
+```
+
+The initializer marks the aggregate initialized before the loop so it can take
+references to the fields. `ptr.unsafe_write(init_with=materialize[default])`
+constructs the default in place without destroying an old value or calling a
+move constructor.
+
 ### Overwritten defaults
 
 In the example above, the default for `c` is inserted at the entry of the
