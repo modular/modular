@@ -107,10 +107,11 @@ def do_execute[
         ctx.memory_get_address(in1_dev),
         ctx.memory_get_address(out_dev),
     ]
+    var addresses_ptr = buffer_addresses.unsafe_ptr()
     var args: List[ImmOpaquePointer[ImmOrigin(origin_of(buffer_addresses))]] = [
-        Pointer(to=buffer_addresses[0]).unsafe_bitcast[NoneType](),
-        Pointer(to=buffer_addresses[1]).unsafe_bitcast[NoneType](),
-        Pointer(to=buffer_addresses[2]).unsafe_bitcast[NoneType](),
+        addresses_ptr.unsafe_bitcast[NoneType](),
+        addresses_ptr.unsafe_offset(1).unsafe_bitcast[NoneType](),
+        addresses_ptr.unsafe_offset(2).unsafe_bitcast[NoneType](),
     ]
     var arg_sizes: List[UInt64] = [
         UInt64(size_of[UInt64]()),

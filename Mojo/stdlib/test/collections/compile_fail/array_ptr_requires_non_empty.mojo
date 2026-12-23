@@ -29,6 +29,29 @@ def unproven_ptr[n: Int](arr: Array[Int, n]):
     _ = arr.ptr()
 
 
+# A call can mutate two elements of an `Array` only when their indices are
+# known to differ.
+
+
+def same_index(mut arr: Array[Int, 3]):
+    # CHECK: [[@LINE+1]]:9: error: aliasing values passed mutably to 'lhs' argument and passed mutably to 'rhs' argument in 'swap' call
+    swap(arr[1], arr[1])
+
+
+def unproven_indices[i: Int, j: Int](mut arr: Array[Int, 3]):
+    # CHECK: [[@LINE+1]]:9: error: aliasing values passed mutably to 'lhs' argument and passed mutably to 'rhs' argument in 'swap' call
+    swap(arr[i], arr[j])
+
+
+def runtime_index(mut arr: Array[Int, 3], i: Int):
+    # CHECK: [[@LINE+1]]:9: error: aliasing values passed mutably to 'lhs' argument and passed mutably to 'rhs' argument in 'swap' call
+    swap(arr[0], arr[i])
+
+
 def main():
     empty_ptr()
     unproven_ptr(Array[Int, 1](fill=0))
+    var arr = Array[Int, 3](fill=0)
+    same_index(arr)
+    unproven_indices[0, 1](arr)
+    runtime_index(arr, 1)

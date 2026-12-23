@@ -151,6 +151,11 @@ This version is still a work in progress.
   example, a function that doesn't raise can now be passed to generic code
   that requires a `Writable` error type.
 
+- Indexing an `Array` with a compile-time `Int` or an integer literal now
+  returns a reference to that element alone, as `Tuple` already does. A call
+  can now mutate two different elements at once, as in `swap(a[0], a[2])`.
+  Before, the compiler rejected such calls as aliasing.
+
 ## GPU programming
 
 ## Tooling changes

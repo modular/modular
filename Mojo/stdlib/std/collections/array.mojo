@@ -918,7 +918,9 @@ struct Array[T: AnyType, length: Int](
     @inline(.always)
     def __getitem_param__[
         origin: Origin, address_space: AddressSpace, //, idx: Int, /
-    ](ref[origin, address_space] self) -> ref[origin, address_space] Self.T:
+    ](ref[origin, address_space] self) -> ref[
+        origin._get_element[idx], address_space
+    ] Self.T:
         """Gets a reference to the element at the given index with compile-time
         bounds checking.
 
@@ -947,7 +949,9 @@ struct Array[T: AnyType, length: Int](
             index(idx) >= 0
         ), "negative indexing is not supported, use e.g. `x[len(x) - 1]`"
         comptime assert index(idx) < Self.length, "index is out of bounds"
-        return self._unchecked_get(materialize[idx]())
+        return Pointer(to=self._unchecked_get(idx)).unsafe_origin_cast[
+            origin._get_element[idx]
+        ]()[]
 
     @inline(.always)
     def __getitem_param__[
@@ -955,7 +959,9 @@ struct Array[T: AnyType, length: Int](
         address_space: AddressSpace,
         //,
         idx: Some[Indexer & Deinitable],
-    ](ref[origin, address_space] self) -> ref[origin, address_space] Self.T:
+    ](ref[origin, address_space] self) -> ref[
+        origin._get_element[index(idx)], address_space
+    ] Self.T:
         """Gets a reference to the element at the given index with compile-time
         bounds checking.
 
@@ -986,7 +992,9 @@ struct Array[T: AnyType, length: Int](
             index(idx) >= 0
         ), "negative indexing is not supported, use e.g. `x[len(x) - 1]`"
         comptime assert index(idx) < Self.length, "index is out of bounds"
-        return self._unchecked_get(materialize[idx]())
+        return Pointer(
+            to=self._unchecked_get(materialize[idx]())
+        ).unsafe_origin_cast[origin._get_element[index(idx)]]()[]
 
     @inline(.always)
     def _unchecked_get[
