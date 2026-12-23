@@ -385,13 +385,6 @@ def test_refuses_what_a_launch_cant_change(
     var marks = ctx.unwrap_hal()._context[].alloc_sync(BYTES)
     ref queue = ctx._hal_stream()[]._queue
 
-    var scratchpad = Config(num_cores=1)
-    scratchpad.set_near_compute_scratchpad_usage(64)
-    with assert_raises(contains="scratchpad"):
-        queue.compile_and_execute[mark_threads](
-            marks, execution_config=scratchpad
-        )
-
     with assert_raises(contains="shared memory"):
         queue.compile_and_execute[mark_threads](
             marks,

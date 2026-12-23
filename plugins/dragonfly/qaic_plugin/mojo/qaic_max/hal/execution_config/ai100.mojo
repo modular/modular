@@ -12,10 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.collections import BitSet
-from max.gpu.host import (
-    ExecutionConfig,
-    NearComputeGeneralPurposeScratchpadExecutionConfig,
-)
+from max.gpu.host import ExecutionConfig
 from max._driver.max_license.hal.execution_config import (
     CoresExecutionConfig,
     ParticularCoresExecutionConfig,
@@ -49,7 +46,6 @@ struct DragonflyExecutionConfiguration[
     CoresExecutionConfig,
     ExecutionConfig,
     Movable,
-    NearComputeGeneralPurposeScratchpadExecutionConfig,
     ParticularCoresExecutionConfig,
     ThreadCountExecutionConfig,
     ThreadMaskExecutionConfig,
@@ -78,16 +74,10 @@ struct DragonflyExecutionConfiguration[
     """The total number of hardware threads across all cores."""
 
     var thread_mask: BitSet[Self.MAX_THREAD_COUNT]
-    var scratchpad_usage: Int
 
     def __init__[
         bit_mask_size: Int, //
-    ](
-        out self,
-        var thread_mask: BitSet[bit_mask_size],
-        *,
-        var scratchpad_usage: Int = 0,
-    ):
+    ](out self, var thread_mask: BitSet[bit_mask_size],):
         """The 'all members' constructor with reasonable defaults set.
 
         The thread mask is resized to `MAX_THREAD_COUNT`, dropping any bits set
@@ -98,12 +88,10 @@ struct DragonflyExecutionConfiguration[
 
         Args:
             thread_mask: The mask of threads to enable for the kernel launch.
-            scratchpad_usage: The near-compute scratchpad usage in bytes.
         """
         self.thread_mask = BitSet[Self.MAX_THREAD_COUNT](
             resized_from=thread_mask
         )
-        self.scratchpad_usage = scratchpad_usage
 
     def __init__(out self, *, thread_mask: BitSet[Self.MAX_THREAD_COUNT]):
         """Initializes the execution config with the given thread mask.
@@ -224,22 +212,6 @@ struct DragonflyExecutionConfiguration[
                 for thread in range(Self.MAX_THREADS_PER_CORE):
                     thread_mask.set(base + thread)
         self = Self(thread_mask^)
-
-    def get_near_compute_scratchpad_usage(self) -> Int:
-        """Gets the near-compute scratchpad usage configuration.
-
-        Returns:
-            The amount of scratchpad used in bytes.
-        """
-        return self.scratchpad_usage
-
-    def set_near_compute_scratchpad_usage(mut self, var usage: Int):
-        """Sets the near-compute scratchpad usage configuration.
-
-        Args:
-            usage: The amount of scratchpad to use in bytes.
-        """
-        self.scratchpad_usage = usage
 
     def get_num_threads(self) -> Int:
         """Gets the number of threads to use for the kernel launch.

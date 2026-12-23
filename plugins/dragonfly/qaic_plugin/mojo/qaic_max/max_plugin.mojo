@@ -141,13 +141,6 @@ struct QAICMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
         var result: Config
         comptime if ExecutionConfigType == Config:
             result = rebind[Config](config).copy()
-            # Scratchpad is reserved when the kernel is compiled, so a launch
-            # can't change it; refuse a request rather than drop it.
-            if result.get_near_compute_scratchpad_usage() != 0:
-                raise HALError(
-                    STATUS_UNSUPPORTED,
-                    message="a dragonfly launch doesn't take scratchpad usage",
-                )
         elif conforms_to(ExecutionConfigType, GridBlockExecutionConfig):
             # The named-kernel form reads only `grid_dim.x`, the core count,
             # and `block_dim.x`, the per-core thread mask, so refuse shared
