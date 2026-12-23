@@ -567,7 +567,6 @@ modular_py_test(
 
 _BOUNDARY_ARCHITECTURES = ALL_ARCHITECTURES + [
     "//max/python/max/pipelines/architectures/deepseekV3_common",
-    "//max/python/max/pipelines/architectures/eagle_common",
     "//max/python/max/pipelines/architectures/gemma_common",
     "//max/python/max/pipelines/architectures/qwen3_common",
     "//max/python/max/pipelines/architectures/speculators_common",
