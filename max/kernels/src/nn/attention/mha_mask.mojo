@@ -767,7 +767,7 @@ struct CausalMask(Defaultable, MHAMask, TrivialRegisterPassable):
             SIMD[index_type, width](q_idx).ge(
                 iota[index_type, width](Scalar[index_type](k_idx))
             )
-        ).select(score_vec, MASK_VALUE)
+        ).select(score_vec, Float64(MASK_VALUE).cast[dtype]())
 
         return masked_score_vec
 
@@ -1129,10 +1129,12 @@ struct ChunkedMask[local_window_size: Int](
             elif q_chunk_idx == k_end_chunk_idx:
                 mask_val = k_indices.lt(boundary)
 
-            return mask_val.select(SIMD[dtype, width](MASK_VALUE), retval)
+            return mask_val.select(
+                SIMD[dtype, width](Float64(MASK_VALUE).cast[dtype]()), retval
+            )
 
         # fully masked
-        return SIMD[dtype, width](MASK_VALUE)
+        return SIMD[dtype, width](Float64(MASK_VALUE).cast[dtype]())
 
     @inline(.always)
     def status(
@@ -1452,7 +1454,7 @@ struct SlidingWindowCausalMask[window_size: Int](
             SIMD[index_type, width](q_idx).ge(
                 iota[index_type, width](Scalar[index_type](k_idx))
             )
-        ).select(score_vec, MASK_VALUE)
+        ).select(score_vec, Float64(MASK_VALUE).cast[dtype]())
 
         # second, check if the query is within the window size of the key
         # It looks like we will encounter a problem here when the q_idx is
@@ -1464,7 +1466,10 @@ struct SlidingWindowCausalMask[window_size: Int](
                 - iota[index_type, width](Scalar[index_type](k_idx))
             )
             .lt(Scalar[index_type](Self.window_size))
-            .select(masked_score_vec, SIMD[dtype, width](MASK_VALUE))
+            .select(
+                masked_score_vec,
+                SIMD[dtype, width](Float64(MASK_VALUE).cast[dtype]()),
+            )
         )
 
     @inline(.always)
@@ -1737,7 +1742,9 @@ struct SlidingWindowNonCausalMask[window_size: Int](
                 + Scalar[index_type](Self.window_size)
             )
             .gt(SIMD[index_type, width](q_idx))
-            .select(score_vec, SIMD[dtype, width](MASK_VALUE))
+            .select(
+                score_vec, SIMD[dtype, width](Float64(MASK_VALUE).cast[dtype]())
+            )
         )
 
     @inline(.always)
@@ -1959,7 +1966,9 @@ struct SlidingWindowBandMask[window_size: Int](
         # underflow-safe).
         return (
             ((k_idx + window).gt(q_idx)) & ((q_idx + window).gt(k_idx))
-        ).select(score_vec, SIMD[dtype, width](MASK_VALUE))
+        ).select(
+            score_vec, SIMD[dtype, width](Float64(MASK_VALUE).cast[dtype]())
+        )
 
     @inline(.always)
     def status(
@@ -2154,7 +2163,9 @@ struct CausalPaddingMask[LayoutType: TensorLayout, origin_: ImmOrigin](
         )
         var k_positions = iota[index_type, width](Scalar[index_type](k_idx))
 
-        return k_positions.lt(valid_len).select(causal_result, MASK_VALUE)
+        return k_positions.lt(valid_len).select(
+            causal_result, Float64(MASK_VALUE).cast[dtype]()
+        )
 
     @inline(.always)
     def status(
@@ -2349,7 +2360,9 @@ struct PaddingMask[LayoutType: TensorLayout, origin_: ImmOrigin](
         )
         var k_positions = iota[index_type, width](Scalar[index_type](k_idx))
 
-        return k_positions.lt(valid_len).select(score_vec, MASK_VALUE)
+        return k_positions.lt(valid_len).select(
+            score_vec, Float64(MASK_VALUE).cast[dtype]()
+        )
 
     @always_inline
     def status(
@@ -2519,7 +2532,9 @@ struct SparseRowsDecodeMask[base_t: MHAOperand, //, row_width: Int](
         )
         var k_positions = iota[index_type, width](Scalar[index_type](k_idx))
 
-        return k_positions.lt(valid_len).select(score_vec, MASK_VALUE)
+        return k_positions.lt(valid_len).select(
+            score_vec, Float64(MASK_VALUE).cast[dtype]()
+        )
 
     @always_inline
     def status(
@@ -2778,7 +2793,7 @@ struct MaterializedMask[
         score_vec: SIMD[dtype, width],
     ) -> SIMD[dtype, width]:
         var start_pos = self.get_start_pos(coord[0])
-        var retval = SIMD[dtype, width](MASK_VALUE)
+        var retval = SIMD[dtype, width](Float64(MASK_VALUE).cast[dtype]())
 
         comptime if Self.layout_.rank == 3:
             var adjusted = Coord(coord[0], coord[2] - start_pos, coord[3])

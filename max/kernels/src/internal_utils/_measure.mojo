@@ -113,7 +113,7 @@ def uncentered_unweighted_correlation[
     u: ImmPointer[Scalar[dtype], _],
     v: ImmPointer[Scalar[dtype], _],
     len: Int,
-) -> Scalar[out_type]:
+) -> Scalar[out_type] where out_type.is_floating_point():
     """Compute the uncentered and unweighted correlation
     distance between two 1-D arrays.
 

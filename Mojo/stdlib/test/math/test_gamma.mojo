@@ -252,7 +252,7 @@ def test_gamma_max_scalings() raises:
     assert_equal(_gamma_max_scalings(35, 64), 2)
 
 
-def _check_gamma_oracle[dtype: DType]() raises:
+def _check_gamma_oracle[dtype: DType]() raises where dtype.is_floating_point():
     comptime S = Scalar[dtype]
     comptime budget = max_ulp_vs_exact
     var one = S(1.0)

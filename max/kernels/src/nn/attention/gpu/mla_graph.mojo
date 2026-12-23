@@ -1070,7 +1070,7 @@ def _fused_rope_rmsnorm_quantization_body[
                     vec_data,
                     gamma_val,
                     epsilon,
-                    0.0,
+                    0,
                     kv_norm_dim,
                 )
 

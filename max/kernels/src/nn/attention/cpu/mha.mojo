@@ -225,7 +225,7 @@ struct _Matmul[dtype: DType, simd_width: Int]:
                 if accumulate:
                     c_tile.load(cn_ptr, c_stride)
                 else:
-                    c_tile.init(0.0)
+                    c_tile.init(0)
 
                 comptime if CompilationTarget.has_neon():
                     Self._inner_loop_a_lane(

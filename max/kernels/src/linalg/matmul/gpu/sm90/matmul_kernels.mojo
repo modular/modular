@@ -1503,7 +1503,7 @@ struct HopperMatmulSM90Kernel[
                     warp_group_thread_idx,
                 )
             else:
-                _ = c_reg_tile.fill(0.0)
+                _ = c_reg_tile.fill(0)
 
             var output_reg_tile = (
                 final_c_reg_tile if Self.a_type
@@ -1613,9 +1613,9 @@ struct HopperMatmulSM90Kernel[
         """
 
         comptime if Self.a_type == .float8_e4m3fn:
-            _ = final_c_reg_tile.fill(0.0)
+            _ = final_c_reg_tile.fill(0)
         else:
-            _ = c_reg_tile.fill(0.0)
+            _ = c_reg_tile.fill(0)
 
         var fp8_promotion_iter = 0
 

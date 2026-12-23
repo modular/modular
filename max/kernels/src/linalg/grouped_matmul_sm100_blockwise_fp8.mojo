@@ -1922,7 +1922,7 @@ def promote_accumulators[
                 k_iter,
             ].cast[accum_type]()
         else:
-            b_scale_1 = 0.0
+            b_scale_1 = 0
 
     else:
         # when MMA_N == BK == 128 we only have one scale_b per block
@@ -1930,7 +1930,7 @@ def promote_accumulators[
             b_scale_m_offset + type_of(b_scale_m_offset)(ufloordiv(bn, MMA_N)),
             k_iter,
         ].cast[accum_type]()
-        b_scale_1 = 0.0
+        b_scale_1 = 0
 
     var warp_id = get_warp_id()
 
@@ -2668,10 +2668,10 @@ def blackwell_gmm_tma_umma_warp_specialized_blockwise_fp8_kernel[
                 dtype=accum_type, address_space=.local
             ](row_major[reg_info[0], reg_info[1]]())
 
-            _ = c_upper_main_tile.fill(0.0)
+            _ = c_upper_main_tile.fill(0)
 
             comptime if is_lower_frag_required:
-                _ = c_lower_main_tile.fill(0.0)
+                _ = c_lower_main_tile.fill(0)
 
             for k_iter in range(_num_iters):
                 promote_accumulators[

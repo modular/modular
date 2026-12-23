@@ -244,9 +244,9 @@ def selective_scan_fwd_gpu[
     # Fast path: Tiled loading for the aligned portion
     while t < aligned_seqlen:
         # Load u and delta vectors
-        var u_vec = SIMD[kernel_dtype, TILE_SIZE](0.0)
-        var delta_vec = SIMD[kernel_dtype, TILE_SIZE](0.0)
-        var z_vec = SIMD[kernel_dtype, TILE_SIZE](0.0)
+        var u_vec = SIMD[kernel_dtype, TILE_SIZE](0)
+        var delta_vec = SIMD[kernel_dtype, TILE_SIZE](0)
+        var z_vec = SIMD[kernel_dtype, TILE_SIZE](0)
 
         # Always use strided access for u tensor to handle different layouts
         # from causal_conv1d_fn and other operations
@@ -263,8 +263,8 @@ def selective_scan_fwd_gpu[
                 z_vec[i] = z.load[width=1]((b, d, t + i))
 
         # Buffer for output values to enable vector stores
-        var output_buffer = SIMD[kernel_dtype, TILE_SIZE](0.0)
-        var out_z_buffer = SIMD[kernel_dtype, TILE_SIZE](0.0)
+        var output_buffer = SIMD[kernel_dtype, TILE_SIZE](0)
+        var out_z_buffer = SIMD[kernel_dtype, TILE_SIZE](0)
 
         # Process tile with pre-loaded B/C values
         for i in range(TILE_SIZE):
@@ -960,9 +960,9 @@ def selective_scan_fwd_cpu[
         var t = 0
 
         while t < aligned_seqlen:
-            var u_vec = SIMD[kernel_dtype, TILE_SIZE](0.0)
-            var delta_vec = SIMD[kernel_dtype, TILE_SIZE](0.0)
-            var z_vec = SIMD[kernel_dtype, TILE_SIZE](0.0)
+            var u_vec = SIMD[kernel_dtype, TILE_SIZE](0)
+            var delta_vec = SIMD[kernel_dtype, TILE_SIZE](0)
+            var z_vec = SIMD[kernel_dtype, TILE_SIZE](0)
 
             if _is_unit_stride[2](u):
                 u_vec = u.load[
@@ -1426,10 +1426,10 @@ def ssd_combined_gpu[
 
     while t < aligned_seqlen:
         # Load tile of u, delta, z, residual
-        var u_vec = SIMD[kernel_dtype, TILE_SIZE](0.0)
-        var delta_vec = SIMD[kernel_dtype, TILE_SIZE](0.0)
-        var z_vec = SIMD[kernel_dtype, TILE_SIZE](0.0)
-        var residual_vec = SIMD[kernel_dtype, TILE_SIZE](0.0)
+        var u_vec = SIMD[kernel_dtype, TILE_SIZE](0)
+        var delta_vec = SIMD[kernel_dtype, TILE_SIZE](0)
+        var z_vec = SIMD[kernel_dtype, TILE_SIZE](0)
+        var residual_vec = SIMD[kernel_dtype, TILE_SIZE](0)
 
         if _is_unit_stride[2](u):
             u_vec = u.load[width=TILE_SIZE, alignment=align_of[kernel_dtype]()](
@@ -1764,10 +1764,10 @@ def ssd_combined_cpu[
         var t = 0
 
         while t < aligned_seqlen:
-            var u_vec = SIMD[kernel_dtype, TILE_SIZE](0.0)
-            var delta_vec = SIMD[kernel_dtype, TILE_SIZE](0.0)
-            var z_vec = SIMD[kernel_dtype, TILE_SIZE](0.0)
-            var residual_vec = SIMD[kernel_dtype, TILE_SIZE](0.0)
+            var u_vec = SIMD[kernel_dtype, TILE_SIZE](0)
+            var delta_vec = SIMD[kernel_dtype, TILE_SIZE](0)
+            var z_vec = SIMD[kernel_dtype, TILE_SIZE](0)
+            var residual_vec = SIMD[kernel_dtype, TILE_SIZE](0)
 
             if _is_unit_stride[2](u):
                 u_vec = u.load[

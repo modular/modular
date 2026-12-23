@@ -1819,7 +1819,9 @@ struct BlockwiseFP8TokenFormat[
         var group_max = warp.lane_group_max[group_lanes](thread_max)
 
         # 1e-4 is taken from DeepEP.
-        var scale_factor = max(group_max, 1e-4) / fp8_max_t
+        var scale_factor = (
+            max(group_max, Float64(1e-4).cast[Self.scales_dtype]()) / fp8_max_t
+        )
         var output_vec = loaded_vec / scale_factor
         output_vec = output_vec.clamp(-fp8_max_t, fp8_max_t)
         return (output_vec.cast[Self.fp8_dtype](), scale_factor)
@@ -3078,7 +3080,7 @@ struct NVBlockScaledTokenFormat[
 
         comptime for i in range(0, n_scales_simd_per_token, sub_warp_size):
             var _i = i + lane_in_sub_warp
-            var scales_simd = SIMD[Self.scales_dtype, SF_ATOM_K](0.0)
+            var scales_simd = SIMD[Self.scales_dtype, SF_ATOM_K](0)
             if case .some(scales_ptr) = scales_gmem_ptr:
                 scales_simd = scales_ptr.unsafe_load[
                     width=SF_ATOM_K, invariant=True, alignment=SF_ATOM_K
@@ -11056,7 +11058,7 @@ def fused_silu_nvfp4_kernel[
                         _scales_tensor,
                         token_idx + expert_m,
                         scale_simd_idx * SF_ATOM_K,
-                        SIMD[scales_dtype, SF_ATOM_K](0.0),
+                        SIMD[scales_dtype, SF_ATOM_K](0),
                     )
 
 
@@ -11301,7 +11303,7 @@ def fused_silu_nvfp4_interleaved_kernel[
                     _scales_tensor,
                     token_idx + expert_m,
                     scale_simd_idx * SF_ATOM_K,
-                    SIMD[scales_dtype, SF_ATOM_K](0.0),
+                    SIMD[scales_dtype, SF_ATOM_K](0),
                 )
 
 
@@ -11706,7 +11708,7 @@ def fused_silu_mxfp8_interleaved_kernel[
                     _scales_tensor,
                     token_idx + expert_m,
                     scale_simd_idx * SF_ATOM_K,
-                    SIMD[scales_dtype, SF_ATOM_K](0.0),
+                    SIMD[scales_dtype, SF_ATOM_K](0),
                 )
 
 

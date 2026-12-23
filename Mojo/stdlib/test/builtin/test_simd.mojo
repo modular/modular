@@ -3237,6 +3237,31 @@ def test_float8_to_float8_cast() raises:
         assert_equal(bitcast[.uint8](e4m3[i].cast[.float8_e5m2]()), to_e5m2[i])
 
 
+def _clamp_overloaded(value: Float64, low: Float64, high: Float64) -> Float64:
+    return min(max(value, low), high)
+
+
+def _clamp_overloaded(value: Int, low: Int, high: Int) -> Int:
+    return min(max(value, low), high)
+
+
+def _pick_numeric(value: Float64) -> String:
+    return "float"
+
+
+def _pick_numeric(value: Int) -> String:
+    return "int"
+
+
+def test_float_literal_overload_resolution() raises:
+    # A FloatLiteral must not match an Int / integral SIMD overload (issue #8033).
+    assert_equal(_pick_numeric(4.5), "float")
+    assert_equal(_pick_numeric(4), "int")
+    assert_equal(_clamp_overloaded(4.5, 0, 10), 4.5)
+    assert_equal(_clamp_overloaded(0, 0.5, 1), 0.5)
+    assert_equal(_clamp_overloaded(-5, 0, 10), 0)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()
     # TODO: add tests for __and__, __or__, and comparison operators

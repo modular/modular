@@ -213,9 +213,9 @@ def matmul_kernel[
         comptime if not full_tile:
             a_val = a[row, offset + localCol] if (
                 row < m and offset + localCol < k
-            ) else 0.0
+            ) else 0
         else:
-            a_val = a[row, offset + localCol] if row < m else 0.0
+            a_val = a[row, offset + localCol] if row < m else 0
         a_shared[localRow * tile_size + localCol] = a_val
 
         # Load B tile into shared memory.
@@ -224,9 +224,9 @@ def matmul_kernel[
         comptime if not full_tile:
             b_val = b[offset + localRow, col] if (
                 col < n and offset + localRow < k
-            ) else 0.0
+            ) else 0
         else:
-            b_val = b[offset + localRow, col] if col < n else 0.0
+            b_val = b[offset + localRow, col] if col < n else 0
         b_shared[localRow * tile_size + localCol] = b_val
 
         barrier()

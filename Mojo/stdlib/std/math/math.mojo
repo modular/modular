@@ -497,7 +497,7 @@ def ldexp[
 @inline(.always)
 def _exp_taylor[
     dtype: DType, width: SIMDLength, //
-](x: SIMD[dtype, width]) -> SIMD[dtype, width]:
+](x: SIMD[dtype, width]) -> SIMD[dtype, width] where dtype.is_floating_point():
     comptime coefficients = [
         Scalar[dtype](1.0),
         1.0,
@@ -3945,7 +3945,9 @@ def _two_sum[
 @inline(.always)
 def _exp_kernel[
     dtype: DType, width: SIMDLength, //
-](hi: SIMD[dtype, width], lo: type_of(hi)) -> type_of(hi):
+](hi: SIMD[dtype, width], lo: type_of(hi)) -> type_of(
+    hi
+) where dtype.is_floating_point():
     """Returns `exp(hi - lo)` for `|hi - lo| <= ln2/2` (fdlibm e_exp.c,
     musl expf.c)."""
     var r = hi - lo
@@ -4003,7 +4005,9 @@ def _scale_pow2[
 @inline(.always)
 def _erfc_exp[
     dtype: DType, width: SIMDLength, //
-](zz: SIMD[dtype, width], a: type_of(zz)) -> Tuple[type_of(zz), type_of(zz)]:
+](zz: SIMD[dtype, width], a: type_of(zz)) -> Tuple[
+    type_of(zz), type_of(zz)
+] where dtype.is_floating_point():
     """Returns `(p, k)` with `exp(-zz - 0.5625 + a) = p * 2**k`."""
     # ln2_hi has 21 (float64) or 9 (float32) trailing zero bits, so k * ln2_hi
     # is exact over the clamped range of k.
@@ -4147,7 +4151,9 @@ def _umul128[
 @inline(.always)
 def _rem_pio2[
     dtype: DType, width: SIMDLength, //, quarter: Bool = False
-](x: SIMD[dtype, width]) -> Tuple[SIMD[.int32, width], type_of(x), type_of(x)]:
+](x: SIMD[dtype, width]) -> Tuple[
+    SIMD[.int32, width], type_of(x), type_of(x)
+] where dtype.is_floating_point():
     """Returns `(n mod 4, hi, lo)` with `x = n*pi/2 + hi + lo` and `|hi + lo|`
     at most slightly above pi/4. Lanes with non-finite `x` return unspecified
     values.
@@ -4226,7 +4232,7 @@ def _rem_pio2[
 @inline(.always)
 def _tan_impl[
     dtype: DType, width: SIMDLength, //
-](x: SIMD[dtype, width]) -> type_of(x):
+](x: SIMD[dtype, width]) -> type_of(x) where dtype.is_floating_point():
     comptime T = type_of(x)
     var red = _rem_pio2(x)
     var y = red[1]
@@ -4901,7 +4907,7 @@ def _atan_f64[width: SIMDLength, //](x: SIMD[.float64, width]) -> type_of(x):
 # infinities and NaN.
 def _gamma_2_to_3[
     dtype: DType, width: SIMDLength, //
-](t: SIMD[dtype, width]) -> SIMD[dtype, width]:
+](t: SIMD[dtype, width]) -> SIMD[dtype, width] where dtype.is_floating_point():
     """Returns Gamma(2 + t) for t in [0, 1]."""
     comptime if dtype == .float64:
         # Cephes gamma.c rational approximation of Gamma(2 + t).
@@ -5621,7 +5627,9 @@ def _j1y1_impl[
 @inline(.always)
 def _j1y1_pone_qone[
     dtype: DType, width: SIMDLength, //
-](x: SIMD[dtype, width]) -> Tuple[SIMD[dtype, width], SIMD[dtype, width]]:
+](x: SIMD[dtype, width]) -> Tuple[
+    SIMD[dtype, width], SIMD[dtype, width]
+] where dtype.is_floating_point():
     """Returns fdlibm's `(pone(x), qone(x))` for `x >= 2` (FreeBSD msun
     e_j1.c; the float32 path uses the same coefficients rounded to float)."""
     # Intervals [8, inf), [_pq_split_5, 8), [_pq_split_3, _pq_split_5),
@@ -5927,7 +5935,9 @@ def _rem_pio2_large[
 @inline(.always)
 def _sincos_kernel[
     dtype: DType, width: SIMDLength, //
-](x: SIMD[dtype, width], y: type_of(x)) -> Tuple[type_of(x), type_of(x)]:
+](x: SIMD[dtype, width], y: type_of(x)) -> Tuple[
+    type_of(x), type_of(x)
+] where dtype.is_floating_point():
     """Returns `(sin(x + y), cos(x + y))` for `|x + y| <~ pi/4` and tiny `y`.
 
     fdlibm k_sin.c / k_cos.c for float64; Cephes sinf/cosf polynomials with
@@ -5992,7 +6002,9 @@ def _sincos_kernel[
 @inline(.always)
 def _sincos_minus_pio4[
     dtype: DType, width: SIMDLength, //
-](x: SIMD[dtype, width]) -> Tuple[type_of(x), type_of(x)]:
+](x: SIMD[dtype, width]) -> Tuple[
+    type_of(x), type_of(x)
+] where dtype.is_floating_point():
     """Returns `(sin(x - pi/4), cos(x - pi/4))` for finite `x >= 2`.
 
     The Bessel asymptotic forms need these where `sin(x) -+ cos(x)` cancels.
@@ -6019,7 +6031,7 @@ def _sincos_minus_pio4[
 @inline(.always)
 def _log_kernel[
     dtype: DType, width: SIMDLength, //
-](f: SIMD[dtype, width]) -> type_of(f):
+](f: SIMD[dtype, width]) -> type_of(f) where dtype.is_floating_point():
     """Returns `log(1 + f) - f + f*f/2` for `1 + f` in `[sqrt(2)/2, sqrt(2))`.
 
     FreeBSD msun k_log.h (float64) and k_logf.h / e_logf.c (float32):
@@ -6140,7 +6152,9 @@ def _log_reduce[
 @inline(.always)
 def _log_combine[
     dtype: DType, width: SIMDLength, //
-](k: SIMD[dtype, width], f: type_of(k), c: type_of(k)) -> type_of(k):
+](k: SIMD[dtype, width], f: type_of(k), c: type_of(k)) -> type_of(
+    k
+) where dtype.is_floating_point():
     """Returns `k*ln2 + log(1 + f) + c` for small `c`; ln2 is split so that
     `k * ln2_hi` is exact."""
     comptime is_f64 = dtype == .float64

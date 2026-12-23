@@ -42,7 +42,7 @@ def guarded_inv_scale[dt: DType](scale: Scalar[dt]) -> Scalar[dt]:
     """
     if scale == 0:
         return 0
-    var inv_scale = 1.0 / scale
+    var inv_scale = Scalar[dt](1) / scale
     if isinf(inv_scale) or isnan(inv_scale):
         return 0
     return inv_scale

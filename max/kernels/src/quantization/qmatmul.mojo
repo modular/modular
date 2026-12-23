@@ -134,8 +134,10 @@ def _quantize_a_block[
         Coord(row, col)
     )
     var max_value = abs(fp_data).reduce_max()
-    var scale = (max_value / 127.0).cast[.float32]()
-    var multiplier = 127.0 / max_value if max_value != 0.0 else 0.0
+    var scale = (max_value / 127).cast[.float32]()
+    var multiplier = Scalar[dtype](
+        127
+    ) / max_value if max_value != 0 else Scalar[dtype](0)
 
     var quant_data_s8 = roundeven_to_int32(fp_data * multiplier).cast[.int8]()
     var quant_data = quant_data_s8.cast[aq_type]() + Scalar[aq_type](

@@ -594,14 +594,15 @@ struct _QuantizeFp8Kernel[
                 max(
                     max(group_max, amax_floor.cast[accum_type]())
                     / fp8_max.cast[accum_type](),
-                    Scalar[accum_type](1e-10),
+                    Float64(1e-10).cast[accum_type](),
                 )
                 .cast[.float8_e8m0fnu]()
                 .cast[Self.scales_type]()
             )
             var scale_factor_recip = (
-                0.0 if group_max
-                == 0.0 else 1.0 / scale_factor.cast[accum_type]()
+                Scalar[accum_type](0) if group_max
+                == 0 else Scalar[accum_type](1)
+                / scale_factor.cast[accum_type]()
             )
             return (scale_factor, scale_factor_recip)
         else:
@@ -1072,11 +1073,12 @@ struct _QuantizeFp8GroupedMxKernel[
                 var scale_factor = max(
                     max(group_max, amax_floor.cast[accum_type]())
                     / fp8_max.cast[accum_type](),
-                    Scalar[accum_type](1e-10),
+                    Float64(1e-10).cast[accum_type](),
                 ).cast[MXFP8_SF_DTYPE]()
                 var scale_factor_recip = (
-                    0.0 if group_max
-                    == 0.0 else 1.0 / scale_factor.cast[accum_type]()
+                    Scalar[accum_type](0) if group_max
+                    == 0 else Scalar[accum_type](1)
+                    / scale_factor.cast[accum_type]()
                 )
                 if not live:
                     continue

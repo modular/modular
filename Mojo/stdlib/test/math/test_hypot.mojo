@@ -52,7 +52,7 @@ def _check[
     return d
 
 
-def _test_oracle[dtype: DType]() raises:
+def _test_oracle[dtype: DType]() raises where dtype.is_floating_point():
     var big = max_finite[dtype]()
     var infinity = inf[dtype]()
     var snan = Scalar[dtype](from_bits=infinity._to_bits_signed() | 1)

@@ -3161,7 +3161,7 @@ def mha_single_batch[
                         head_idx,
                         sink_base + UInt32(m_mma * MMA_M + sub * (MMA_M // 2)),
                     ).cast[accum_type]()
-                    * log2e
+                    * Float64(log2e).cast[accum_type]()
                 )
             rowmax.unsafe_store(i, sink_pair)
             rowsum.unsafe_store(i, SIMD[accum_type, 2](1))
@@ -3174,7 +3174,7 @@ def mha_single_batch[
                     sink_weights.unsafe_value()[Int(head_idx)].cast[
                         accum_type
                     ]()
-                    * log2e
+                    * Float64(log2e).cast[accum_type]()
                 )
                 rowmax.unsafe_store(
                     i,
@@ -3384,7 +3384,7 @@ def mha_single_batch[
                 ]() if mask_t.apply_log2e_after_mask else scale.cast[
                     accum_type
                 ]()
-                * log2e
+                * Float64(log2e).cast[accum_type]()
             )
 
             comptime for m_mma in range(num_m_mmas):
@@ -3430,7 +3430,8 @@ def mha_single_batch[
 
                         comptime if mask_t.apply_log2e_after_mask:
                             p_reg_vec2[mma_id, i] = (
-                                p_reg_vec2[mma_id, i] * log2e
+                                p_reg_vec2[mma_id, i]
+                                * Float64(log2e).cast[accum_type]()
                             )
 
                         comptime if not not_last_iter:
@@ -3863,7 +3864,7 @@ def mha_single_batch_pipelined[
                             + ((i + j) % 2) * (MMA_M // 2)
                         ),
                     ).cast[accum_type]()
-                    * log2e
+                    * Float64(log2e).cast[accum_type]()
                 )
             rowmax.unsafe_store(i, sink_vec)
             rowsum.unsafe_store(i, SIMD[accum_type, p_frag_simdwidth](1))
@@ -3876,7 +3877,7 @@ def mha_single_batch_pipelined[
                     sink_weights.unsafe_value()[Int(head_idx)].cast[
                         accum_type
                     ]()
-                    * log2e
+                    * Float64(log2e).cast[accum_type]()
                 )
                 rowmax.unsafe_store(
                     i,
@@ -4084,7 +4085,7 @@ def mha_single_batch_pipelined[
                 ]() if mask_t.apply_log2e_after_mask else scale.cast[
                     accum_type
                 ]()
-                * log2e
+                * Float64(log2e).cast[accum_type]()
             )
 
             comptime for m_mma in range(num_m_mmas):
@@ -4135,7 +4136,8 @@ def mha_single_batch_pipelined[
 
                         comptime if mask_t.apply_log2e_after_mask:
                             p_reg_vec2[mma_id, i] = (
-                                p_reg_vec2[mma_id, i] * log2e
+                                p_reg_vec2[mma_id, i]
+                                * Float64(log2e).cast[accum_type]()
                             )
 
                         comptime if not not_last_iter:
@@ -4777,7 +4779,8 @@ def scale_and_mask_helper[
 
                 comptime if mask_t.apply_log2e_after_mask:
                     p_reg_tile[n_mma, i + i_group * simd_width] = (
-                        p_reg_tile[n_mma, i + i_group * simd_width] * log2e
+                        p_reg_tile[n_mma, i + i_group * simd_width]
+                        * Float64(log2e).cast[p_type]()
                     )
 
                 p_reg_tile[n_mma, i + i_group * simd_width] = _kernel_mask(
@@ -4966,7 +4969,7 @@ def mha_decoding_single_batch[
     comptime num_output_rows_full = num_warps_n * num_output_rows if decoding_warp_split_k else num_output_rows
     var output_reg_tile = stack_allocation[
         accum_type, address_space=.local, alignment=p_frag_align
-    ](row_major[num_output_rows_full, p_frag_size]()).fill(0.0)
+    ](row_major[num_output_rows_full, p_frag_size]()).fill(0)
 
     # Rowwise max and sum for online softmax
     comptime row_align = align_of[
@@ -4992,16 +4995,16 @@ def mha_decoding_single_batch[
                         UInt32(kv_head_idx * group + frag_row),
                         UInt32(num_keys - 1),
                     ).cast[accum_type]()
-                    * log2e
+                    * Float64(log2e).cast[accum_type]()
                 )
                 rowmax[i] = sink_logit_log2
                 if partition_idx == 0:
-                    rowsum[i] = 1.0
+                    rowsum[i] = 1
                 else:
-                    rowsum[i] = 0.0
+                    rowsum[i] = 0
             else:
                 rowmax[i] = min_or_neg_inf[accum_type]()
-                rowsum[i] = 0.0
+                rowsum[i] = 0
         else:
             comptime if sink:
                 assert Bool(
@@ -5020,19 +5023,19 @@ def mha_decoding_single_batch[
                         sink_weights.unsafe_value()[
                             kv_head_idx * group + frag_row
                         ].cast[accum_type]()
-                        * log2e
+                        * Float64(log2e).cast[accum_type]()
                     )
                     rowmax[i] = sink_logit_log2
                     if partition_idx == 0:
-                        rowsum[i] = 1.0
+                        rowsum[i] = 1
                     else:
-                        rowsum[i] = 0.0
+                        rowsum[i] = 0
                 else:
                     rowmax[i] = min_or_neg_inf[accum_type]()
-                    rowsum[i] = 0.0
+                    rowsum[i] = 0
             else:
                 rowmax[i] = min_or_neg_inf[accum_type]()
-                rowsum[i] = 0.0
+                rowsum[i] = 0
 
     # Shared memory for P = Q * K^t
     # This overlaps key tile but are used at the same time i.e. no race condition.
@@ -5663,7 +5666,7 @@ def mha_decoding_single_batch_pipelined[
     ](row_major[num_m_mmas * num_n_mmas, p_frag_size]())
     var output_reg_tile = stack_allocation[
         accum_type, address_space=.local, alignment=p_frag_align
-    ](row_major[num_m_mmas * num_n_mmas, p_frag_size]()).fill(0.0)
+    ](row_major[num_m_mmas * num_n_mmas, p_frag_size]()).fill(0)
 
     # Account for group query.
     comptime kv_num_heads = num_heads // group
@@ -5695,16 +5698,16 @@ def mha_decoding_single_batch_pipelined[
                         UInt32(kv_head_idx * group + frag_row),
                         UInt32(num_keys - 1),
                     ).cast[accum_type]()
-                    * log2e
+                    * Float64(log2e).cast[accum_type]()
                 )
                 rowmax[i] = sink_logit_log2
                 if partition_idx == 0:
-                    rowsum[i] = 1.0
+                    rowsum[i] = 1
                 else:
-                    rowsum[i] = 0.0
+                    rowsum[i] = 0
             else:
                 rowmax[i] = min_or_neg_inf[accum_type]()
-                rowsum[i] = 0.0
+                rowsum[i] = 0
         else:
             comptime if sink:
                 assert Bool(
@@ -5723,19 +5726,19 @@ def mha_decoding_single_batch_pipelined[
                         sink_weights.unsafe_value()[
                             kv_head_idx * group + frag_row
                         ].cast[accum_type]()
-                        * log2e
+                        * Float64(log2e).cast[accum_type]()
                     )
                     rowmax[i] = sink_logit_log2
                     if partition_idx == 0:
-                        rowsum[i] = 1.0
+                        rowsum[i] = 1
                     else:
-                        rowsum[i] = 0.0
+                        rowsum[i] = 0
                 else:
                     rowmax[i] = min_or_neg_inf[accum_type]()
-                    rowsum[i] = 0.0
+                    rowsum[i] = 0
             else:
                 rowmax[i] = min_or_neg_inf[accum_type]()
-                rowsum[i] = 0.0
+                rowsum[i] = 0
 
     # Share memory tile for Value, reuse K's shared memory tile.
     comptime v_smem_size = num_pipeline_stages * BN * BK
@@ -5965,7 +5968,7 @@ def mha_decoding_single_batch_pipelined[
     # Apply softmax denumerator.
 
     comptime for m_mma in range(num_m_mmas):
-        var rowsum_inv0 = 1.0 / rowsum[2 * m_mma]
+        var rowsum_inv0 = Scalar[accum_type](1) / rowsum[2 * m_mma]
 
         comptime for n_mma in range(num_n_mmas):
             output_reg_tile[n_mma, 0] *= rowsum_inv0
@@ -6148,7 +6151,7 @@ def mha_splitk_reduce[
 
     var exp_sum = warp.sum(rescaled_exp_sum)
 
-    var inv_global_exp_sum = 1.0 / exp_sum
+    var inv_global_exp_sum = Scalar[accum_type](1) / exp_sum
 
     comptime width = next_power_of_two(ceildiv(depth, num_threads))
     comptime assert depth % width == 0, "depth must be divisible by width"
@@ -6490,7 +6493,7 @@ def _bmm0_bs[
 
     var p = p_ptr.unsafe_offset(p_offset)
 
-    var accum = Scalar[p_type](0.0)
+    var accum = Scalar[p_type](0)
 
     if x < cur_cache_len and y < cur_query_len:
         var k_ptr = k.block_paged_ptr[1](

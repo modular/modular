@@ -356,7 +356,7 @@ def cast_fp_to_fp4e2m1[
     dtype: DType,
     width: SIMDLength,
     //,
-](x: SIMD[dtype, width]) -> SIMD[dtype, width]:
+](x: SIMD[dtype, width]) -> SIMD[dtype, width] where dtype.is_floating_point():
     """Rounds each floating-point element to the nearest FP4 E2M1 representable value.
 
     Implements nearest-even rounding into the 16 representable FP4 E2M1 values:

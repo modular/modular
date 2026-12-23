@@ -185,7 +185,7 @@ def naive_grouped_matmul_kernel[
 
     comptime accum_type = get_accum_type[a_type]()
 
-    var accum = Scalar[accum_type](0.0)
+    var accum = Scalar[accum_type](0)
 
     # avoid doing matmul if expert is -1. We use this value to indicate that
     # the block is not active for LoRA use cases.
@@ -456,7 +456,7 @@ def grouped_matmul_amd_kernel_launcher[
                             alignment=align_of[SIMD[c_type, width]](),
                         ](
                             (Int(local_row), Int(local_col)),
-                            SIMD[c_type, width](0.0),
+                            SIMD[c_type, width](0),
                         )
                     else:
                         for i in range(actual_width):
@@ -466,13 +466,13 @@ def grouped_matmul_amd_kernel_launcher[
                                         Int(local_row),
                                         Int(local_col + UInt32(i)),
                                     ),
-                                    SIMD[c_type, 1](0.0),
+                                    SIMD[c_type, 1](0),
                                 )
 
             vectorize[vec_width](elements_to_process, process_elements)
         else:
             var c_tile = TileTensor(c_ptr, row_major(M, Idx[N]))
-            _ = c_tile.fill(0.0)
+            _ = c_tile.fill(0)
 
 
 @inline(.always)
@@ -1544,10 +1544,10 @@ def grouped_matmul_rowwise_scaled_fp8_kernel[
     var m1 = min(m + 1, M - 1)
     var n1 = min(n + 1, N - 1)
 
-    var dot00 = Scalar[accum_type](0.0)
-    var dot01 = Scalar[accum_type](0.0)
-    var dot10 = Scalar[accum_type](0.0)
-    var dot11 = Scalar[accum_type](0.0)
+    var dot00 = Scalar[accum_type](0)
+    var dot01 = Scalar[accum_type](0)
+    var dot10 = Scalar[accum_type](0)
+    var dot11 = Scalar[accum_type](0)
 
     # ``expert == -1`` marks an inactive (LoRA) block; skip the matmul, which
     # leaves the zero reduction every output of the block stores.
@@ -1571,10 +1571,10 @@ def grouped_matmul_rowwise_scaled_fp8_kernel[
             and Int(b_flat.unsafe_ptr()) % k_tile == 0
         )
         if K % k_tile == 0 and base_aligned:
-            var acc00 = SIMD[accum_type, k_tile](0.0)
-            var acc01 = SIMD[accum_type, k_tile](0.0)
-            var acc10 = SIMD[accum_type, k_tile](0.0)
-            var acc11 = SIMD[accum_type, k_tile](0.0)
+            var acc00 = SIMD[accum_type, k_tile](0)
+            var acc01 = SIMD[accum_type, k_tile](0)
+            var acc10 = SIMD[accum_type, k_tile](0)
+            var acc11 = SIMD[accum_type, k_tile](0)
             for k in range(0, K, k_tile):
                 var a0 = a_flat.load[width=k_tile]((a_row0 + k,)).cast[
                     accum_type
@@ -1620,10 +1620,10 @@ def grouped_matmul_rowwise_scaled_fp8_kernel[
     # b_scale is per (real expert, output channel) (invariant #2).
     comptime assert a_scales.flat_rank == 2
     comptime assert b_scales.flat_rank == 3
-    var out00 = Scalar[accum_type](0.0)
-    var out01 = Scalar[accum_type](0.0)
-    var out10 = Scalar[accum_type](0.0)
-    var out11 = Scalar[accum_type](0.0)
+    var out00 = Scalar[accum_type](0)
+    var out01 = Scalar[accum_type](0)
+    var out10 = Scalar[accum_type](0)
+    var out11 = Scalar[accum_type](0)
     if expert != -1:
         var a_scale0 = rebind[Scalar[a_scales_type]](
             a_scales[Int(a_start_row) + m, 0]

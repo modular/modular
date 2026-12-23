@@ -53,7 +53,9 @@ def test_ulp_distance() raises:
     assert_true(ulp == 13)
 
 
-def _check_class_and_sign_safe[dtype: DType]() raises:
+def _check_class_and_sign_safe[
+    dtype: DType
+]() raises where dtype.is_floating_point():
     comptime S = Scalar[dtype]
     var one = S(1.0)
     var infinity = inf[dtype]()

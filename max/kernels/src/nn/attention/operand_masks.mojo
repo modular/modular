@@ -162,7 +162,7 @@ struct AdditiveMask[
         var num_k = Int(shape[rank - 1].value())
         var q = coord[2] - (num_k - num_q)
         var k = coord[3]
-        var bias = SIMD[dtype, width](MASK_VALUE)
+        var bias = SIMD[dtype, width](Float64(MASK_VALUE).cast[dtype]())
         if 0 <= q < num_q:
             if k + width <= num_k:
                 comptime if rank == 3:
@@ -406,7 +406,7 @@ struct SegmentMask[
         comptime for i in range(width):
             var k_id = self._id(start, length, coord[3] + i)
             visible[i] = visible[i] or k_id == -1 or k_id == q_id
-        return visible.select(score_vec, MASK_VALUE)
+        return visible.select(score_vec, Float64(MASK_VALUE).cast[dtype]())
 
     @inline(.always)
     def status(

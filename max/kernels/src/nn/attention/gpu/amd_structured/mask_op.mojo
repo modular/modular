@@ -345,7 +345,7 @@ struct MaskTileOp[
                             )
 
                 comptime if Self.mask_t.apply_log2e_after_mask:
-                    frag = frag * log2e
+                    frag = frag * Float64(log2e).cast[Self.accum_type]()
 
                 if (
                     not not_last_iter or Self.token_gen
