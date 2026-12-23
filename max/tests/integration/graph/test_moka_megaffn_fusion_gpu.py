@@ -38,7 +38,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from _mega_ffn_graphs import build_graph, build_np_inputs
+from _mega_ffn_graphs import build_graph, build_np_inputs, scale_offsets
 from max.driver import Accelerator, Buffer
 from max.dtype import DType
 from max.engine import InferenceSession, Model
@@ -91,9 +91,7 @@ def _inputs(rows_per_expert: int, device: Accelerator) -> list[Buffer]:
         N2,
         np.random.default_rng(rows_per_expert),
     )
-    arrays["a_scale_offsets"] = np.arange(E, dtype=np.uint32) * (
-        (rows_per_expert + 127) // 128
-    )
+    arrays["a_scale_offsets"] = scale_offsets(E, rows_per_expert)
     arrays["usage_stats"][0] = E * rows_per_expert
     for name in ("a_scales", "b_scales13_pre", "down_b_scales_pre"):
         arrays[name].fill(0x20)
