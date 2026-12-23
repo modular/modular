@@ -22,7 +22,12 @@ from .plugin import (
 )
 from max._plugin import MaxPluginForTarget
 from .extensions.required_groups import check_plugin_groups
-from .status import STATUS_SUCCESS, STATUS_INVALID_ARG, HALError
+from .status import (
+    STATUS_SUCCESS,
+    STATUS_INVALID_ARG,
+    STATUS_UNKNOWN_PROPERTY_NAME,
+    HALError,
+)
 
 from std.atomic import Atomic
 from std.collections import Array
@@ -273,6 +278,57 @@ struct Device[target: CompilationTarget](
         guard case .some(limit) = maybe_limit else:
             return None
         return Int(limit)
+
+    def runtime_suballocation(self) raises HALError -> Bool:
+        """Returns whether the plugin asks the runtime to place its buffers
+        inside larger plugin allocations.
+
+        Returns:
+            False when the plugin reports 0 or doesn't say.
+
+        Raises:
+            If the property query fails.
+        """
+        var value = (
+            self._core[]
+            ._raw[]
+            .get_optional_device_property["runtime_suballocation", Int64](
+                self._core[]._handle
+            )
+        )
+        return value.or_else(0) != 0
+
+    def allocation_alignment(self) raises HALError -> Int:
+        """Returns the start alignment, in bytes, a sub-allocator gives every
+        block on this device.
+
+        Returns:
+            The alignment, a power of two.
+
+        Raises:
+            If the plugin reports no alignment or one that is not a power of
+            two, or the property query fails.
+        """
+        var value = (
+            self._core[]
+            ._raw[]
+            .get_optional_device_property["allocation_alignment", UInt64](
+                self._core[]._handle
+            )
+        )
+        guard case .some(alignment) = value else:
+            raise HALError(
+                STATUS_UNKNOWN_PROPERTY_NAME,
+                message="the plugin reports no allocation_alignment",
+            )
+        if alignment == 0 or (alignment & (alignment - 1)) != 0:
+            raise HALError(
+                STATUS_INVALID_ARG,
+                message=String(
+                    t"allocation_alignment {alignment} is not a power of two"
+                ),
+            )
+        return Int(alignment)
 
     def name(self) raises HALError -> String:
         """Queries the device's human-readable name."""

@@ -81,6 +81,8 @@ Other optional features are gated by what the plugin reports:
 - The `arch` device property and the `native_handle` queue property: tested
   when the plugin returns them, skipped when it returns
   `M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME`.
+- `runtime_suballocation`: when the plugin reports a nonzero value, the suite
+  expects a nonzero power-of-two `allocation_alignment`.
 
 ## Build the suite outside this repository
 
