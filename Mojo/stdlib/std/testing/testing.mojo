@@ -338,10 +338,10 @@ def assert_not_equal[
 
 @inline(.always)
 def assert_almost_equal[
-    dtype: DType, size: SIMDLength
+    dtype: DType
 ](
-    lhs: SIMD[dtype, size],
-    rhs: SIMD[dtype, size],
+    lhs: SIMD[dtype, _],
+    rhs: type_of(lhs),
     msg: String = "",
     *,
     atol: Float64 = 1e-08,
@@ -362,7 +362,6 @@ def assert_almost_equal[
 
     Parameters:
         dtype: The dtype of the left- and right-hand-side SIMD vectors.
-        size: The width of the left- and right-hand-side SIMD vectors.
 
     Args:
         lhs: The lhs of the equality.

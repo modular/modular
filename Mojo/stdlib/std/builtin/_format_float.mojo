@@ -724,8 +724,8 @@ def _check_divisibility_and_divide_by_pow10[
 
 @inline(.always)
 def _truncate[
-    dtype: DType, width: SIMDLength, //, truncate_dtype: DType
-](u: SIMD[dtype, width]) -> SIMD[dtype, width]:
+    dtype: DType, //, truncate_dtype: DType
+](u: SIMD[dtype, _]) -> type_of(u):
     """Cast to DType to truncate to the width of that type, then cast back to
     original DType.
     """

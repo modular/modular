@@ -42,9 +42,7 @@ def ufloordiv(a: Int, b: Int) -> Int:
 
 
 @inline(.always)
-def umod[
-    dtype: DType, width: SIMDLength, //
-](a: SIMD[dtype, width], b: SIMD[dtype, width]) -> SIMD[dtype, width]:
+def umod[dtype: DType, //](a: SIMD[dtype, _], b: type_of(a)) -> type_of(a):
     """Performs unsigned modulo (`%`) on `SIMD` arguments.
 
     This function reinterprets both arguments as unsigned values of the same
@@ -58,7 +56,6 @@ def umod[
 
     Parameters:
         dtype: The integral data type of the operands.
-        width: The number of elements in each `SIMD` vector.
 
     Args:
         a: The dividend (treated as unsigned).
