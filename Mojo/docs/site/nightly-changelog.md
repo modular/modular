@@ -54,6 +54,9 @@ This version is still a work in progress.
 
 ## Library performance improvements
 
+- `ascii()` now pre-allocates capacity to avoid repeated reallocations when
+  building the result string.
+
 ## Library changes
 
 - The new `std.enums` package converts `enum` values to and from the names
