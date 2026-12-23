@@ -34,6 +34,7 @@ from max.gpu.host import (
     _DeviceFunctionPtr,
 )
 from qaic_max._qaic_dynload import _get_qaic_function
+from qaic_max.mapping import DeferredBuffer
 from max._driver.max_license.device_context_dispatch.device_context import (
     use_legacy_backend,
 )
@@ -445,6 +446,28 @@ def qaic_async_host_copies() raises -> Bool:
         ]()(Pointer(to=enabled).as_unsafe_any_origin())
     )
     return enabled
+
+
+def qaic_deferred[
+    dtype: DType
+](buf: DeviceBuffer[dtype]) -> DeferredBuffer[dtype]:
+    """Passes a buffer to a kernel unmapped.
+
+    The kernel parameter must be a `DeferredBuffer[dtype]`; the kernel maps
+    the regions it touches with `DeferredBuffer.map` or `core_map`.
+
+    Parameters:
+        dtype: The element type of the buffer.
+
+    Args:
+        buf: The buffer to pass.
+
+    Returns:
+        The kernel argument covering all of `buf`.
+    """
+    return DeferredBuffer[dtype](
+        unsafe_device_ptr=buf.unsafe_ptr(), count=len(buf)
+    )
 
 
 def qaic_split(
