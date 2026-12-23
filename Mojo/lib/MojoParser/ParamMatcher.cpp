@@ -108,9 +108,18 @@ static void addFnTypeMismatchReason(MojoInflightDiag &diag,
             diag << "function " << llvm::join(rules, " and ");
           },
           [&](const FnMismatch::NestedOriginAccessRequired &d) {
-            diag << (d.expected == NestedOriginAccess::ReadOnly
-                         ? "function may mutate nested origins"
-                         : "function may access nested origins");
+            switch (d.expected) {
+            case NestedOriginAccess::ReadOnly:
+              diag << "function may mutate nested origins";
+              break;
+            case NestedOriginAccess::ReadNone:
+              diag << "function may access nested origins";
+              break;
+            case NestedOriginAccess::Unrestricted:
+              diag << "function may exceed the parametric nested-origin access "
+                      "contract";
+              break;
+            }
           },
           [&](const FnMismatch::AccessesNotSubtype &d) {
             diag << "function may exceed the permitted accesses for argument ";
@@ -537,13 +546,22 @@ LogicalResult ParamMatcher::matchFunctionTypes(FnTypeGeneratorType actual,
     return error(
         FnMismatch{FnMismatch::EffectsDiffer{actualEffects, expectedEffects}});
 
-  // A narrower nested-origin promise can substitute for a broader one.
-  NestedOriginAccess expectedNestedAccess =
-      cast<FnOriginMetadataAttr>(expectedFnTp.getMetadata())
-          .getNestedOriginAccess();
-  NestedOriginAccess actualNestedAccess =
-      cast<FnOriginMetadataAttr>(actualFnTp.getMetadata())
-          .getNestedOriginAccess();
+  auto expectedOriginMetadata =
+      cast<FnOriginMetadataAttr>(expectedFnTp.getMetadata());
+  auto actualOriginMetadata =
+      cast<FnOriginMetadataAttr>(actualFnTp.getMetadata());
+  auto expectedExpr = expectedOriginMetadata.getNestedOriginAccessExpr();
+  auto actualExpr = actualOriginMetadata.getNestedOriginAccessExpr();
+  auto expectedNestedAccess = expectedOriginMetadata.getNestedOriginAccess();
+  auto actualNestedAccess = actualOriginMetadata.getNestedOriginAccess();
+  // An unknown expected mode may be as narrow as ReadNone. A matching
+  // expression, or an implementation that never accesses nested origins,
+  // satisfies that contract without knowing the specialization.
+  if (expectedExpr && !isa<IntegerAttr>(getCanonicalAttr(expectedExpr)) &&
+      actualNestedAccess != NestedOriginAccess::ReadNone &&
+      (!actualExpr || !isEqualCanon(actualExpr, expectedExpr)))
+    return error(FnMismatch{
+        FnMismatch::NestedOriginAccessRequired{expectedNestedAccess}});
   if (static_cast<unsigned>(actualNestedAccess) <
       static_cast<unsigned>(expectedNestedAccess))
     return error(FnMismatch{

@@ -2993,7 +2993,8 @@ IREmitter::bindParamsToClosureTraitFromSig(FnTypeGeneratorType sig,
       ctx, sig.getFnOriginMetadata().getNumImplicitOriginDecls() + 1,
       sig.getFnOriginMetadata().getCaptureOrigins(),
       sig.getFnOriginMetadata().getDefinesInteriorOrigins(),
-      sig.getFnOriginMetadata().getNestedOriginAccess(), accessSets);
+      shifter.replace(sig.getFnOriginMetadata().getNestedOriginAccessExpr()),
+      accessSets);
   SmallVector<ArgConvention> argConventions;
   // FIXME:(MOCO-4812): this should not be an ImmMem unconditionally.
   argConventions.push_back(ArgConvention::ImmMem);
@@ -3053,10 +3054,11 @@ IREmitter::stripSelfFromClosureSig(FnTypeGeneratorType sigWithSelf) {
       FunctionType::get(ctx, shifter.replace(body.getArguments().drop_front()),
                         shifter.replace(body.getResults())),
       sigWithSelf.getArgConventions().drop_front(), sigWithSelf.getFnEffects(),
-      FnOriginMetadataAttr::get(ctx, originData.getNumImplicitOriginDecls() - 1,
-                                originData.getCaptureOrigins(),
-                                originData.getDefinesInteriorOrigins(),
-                                originData.getNestedOriginAccess(), accessSets),
+      FnOriginMetadataAttr::get(
+          ctx, originData.getNumImplicitOriginDecls() - 1,
+          originData.getCaptureOrigins(),
+          originData.getDefinesInteriorOrigins(),
+          shifter.replace(originData.getNestedOriginAccessExpr()), accessSets),
       dropFrontPog(sigWithSelf.getParamListAttrs()),
       dropFrontPog(sigWithSelf.getArgListAttrs()));
 }

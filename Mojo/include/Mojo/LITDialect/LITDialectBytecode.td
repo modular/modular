@@ -138,7 +138,7 @@ def FnOriginMetadataAttr : DialectAttribute<(attr
   VarInt:$numImplicitOriginDecls,
   TypedAttr:$captureOrigins,
   Bool:$definesInteriorOrigins,
-  EnumAttr<"NestedOriginAccess">:$nestedOriginAccess,
+  OptionalAttribute<"TypedAttr">:$nestedOriginAccessExpr,
   ConcreteAttrArray<"OriginAccessSetAttr">:$accessSets
 )> {
   let cBuilder = "get<$_resultType>(context, $_args)";

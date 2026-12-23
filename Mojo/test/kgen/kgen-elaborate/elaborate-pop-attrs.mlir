@@ -410,3 +410,24 @@ kgen.generator export @mangle_chain() {
   kgen.call @takes_bool<:scalar<bool> or(*?, and(conforms_to(:type *?, :!kgen.trait<@T> @T), *?), xor(conforms_to(:type *?, :!kgen.trait<@T> @T), true))>() : () -> ()
   hlcf.return
 }
+
+// -----
+
+// Specialization substitutes the mode inside the function type's metadata.
+kgen.generator @nested_origin_mode<mode: i32>() {
+  "test.function_type"() {
+    type = !lit.fn<nested_origin_access(mode)() -> ()>
+  } : () -> ()
+  hlcf.return
+}
+
+kgen.generator export @specialize_nested_origin_modes() {
+  kgen.call @nested_origin_mode<:i32 1>() : () -> ()
+  kgen.call @nested_origin_mode<:i32 2>() : () -> ()
+  hlcf.return
+}
+
+// CHECK-LABEL: kgen.func @"nested_origin_mode,mode=1"
+// CHECK: type = !kgen.func<!lit.fn<no_nested_origin_exclusivity() -> ()>>
+// CHECK-LABEL: kgen.func @"nested_origin_mode,mode=2"
+// CHECK: type = !kgen.func<!lit.fn<no_nested_origin_access() -> ()>>

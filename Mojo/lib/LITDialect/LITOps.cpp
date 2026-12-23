@@ -726,11 +726,9 @@ static ParseResult parseLITFunctionSignature(
   }
   bool definesInteriorOrigins =
       succeeded(p.parseOptionalKeyword("defines_interior_origins"));
-  NestedOriginAccess nestedOriginAccess = NestedOriginAccess::Unrestricted;
-  if (succeeded(p.parseOptionalKeyword("no_nested_origin_exclusivity")))
-    nestedOriginAccess = NestedOriginAccess::ReadOnly;
-  else if (succeeded(p.parseOptionalKeyword("no_nested_origin_access")))
-    nestedOriginAccess = NestedOriginAccess::ReadNone;
+  TypedAttr nestedOriginAccess;
+  if (parseOptionalNestedOriginAccess(p, nestedOriginAccess))
+    return failure();
 
   SmallVector<ParamDeclAttr> originDecls;
   auto parseOriginDecl = [&]() -> ParseResult {
@@ -819,9 +817,12 @@ static ParseResult parseLITFunctionSignature(
       PogListAttr::get(p.getContext(), argNames, argPassingKinds, argVariadics,
                        defaults, origVariadicConvention,
                        /*bodyConstraints=*/{});
-  auto metadata = FnOriginMetadataAttr::get(
-      p.getContext(), originDecls.size(), captureOrigins,
-      definesInteriorOrigins, nestedOriginAccess, accessSets);
+  auto metadata = FnOriginMetadataAttr::getChecked(
+      [&] { return p.emitError(startLoc); }, p.getContext(), originDecls.size(),
+      captureOrigins, definesInteriorOrigins, nestedOriginAccess,
+      ArrayRef(accessSets));
+  if (!metadata)
+    return failure();
   signature = FuncTypeGeneratorType::remapToFuncTypeGenerator(
       params, functionType, argConventions, effects, metadata, paramListAttr,
       [&] { return p.emitError(startLoc); }, pogList);
@@ -856,13 +857,7 @@ static void printLITFunctionSignature(OpAsmPrinter &p, Region *region,
   auto originData = signature.getFnOriginMetadata();
   if (signature.getDefinesInteriorOrigins())
     p << "defines_interior_origins";
-  if (originData.getNestedOriginAccess() != NestedOriginAccess::Unrestricted) {
-    if (signature.getDefinesInteriorOrigins())
-      p << ' ';
-    p << (originData.getNestedOriginAccess() == NestedOriginAccess::ReadOnly
-              ? "no_nested_origin_exclusivity"
-              : "no_nested_origin_access");
-  }
+  printNestedOriginAccess(p, originData, signature.getDefinesInteriorOrigins());
 
   ParameterEvaluator evaluator;
   printOptionalParameterSpec(p, params.drop_back(originDecls.size()),
