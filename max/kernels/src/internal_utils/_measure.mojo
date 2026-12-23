@@ -177,8 +177,8 @@ def relative_difference[
     var size = len
 
     for idx in range(len):
-        var ui = output[idx].cast[.float64]()
-        var vi = ref_out[idx].cast[.float64]()
+        var ui = output.unsafe_offset(idx)[].cast[.float64]()
+        var vi = ref_out.unsafe_offset(idx)[].cast[.float64]()
 
         sum_abs_diff += abs(ui - vi).cast[.float64]()
 

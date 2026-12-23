@@ -1202,7 +1202,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
             comptime k_in_base = k_local % 16
             comptime d_within_4 = (k_in_base // 4) * 8 + (k_in_base % 4)
             var output_col = i * 32 + d_within_4 + d_extra
-            var v_fp32 = Float32(o_reg_t.unsafe_ptr()[k_local])
+            var v_fp32 = Float32(o_reg_t.unsafe_ptr().unsafe_offset(k_local)[])
             if q_in_bounds:
                 comptime if output_dtype == .float32:
                     epilogue_writer.store(
@@ -1727,7 +1727,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
             # to the single-element row state. `1.4426950408889634` is
             # `log2(e)` (same constant used for Q prescale at line
             # `scale_log2e = scale * 1.4426950408889634`).
-            var sw_raw = sink_weights_ptr[head_idx]
+            var sw_raw = sink_weights_ptr.unsafe_offset(head_idx)[]
             var sw_log2 = sw_raw.cast[.float32]() * 1.4426950408889634
             softmax.reseed_with_sink(sw_log2)
 
@@ -2349,8 +2349,10 @@ struct MhaPrefillV2[config: MhaConfigV2]:
         # TileTensor layout abstraction; ISA + bench confirmed no
         # effect.
         var batch_idx = block_idx.z
-        var start_of_seq = Int(input_row_offsets_ptr[batch_idx])
-        var end_of_seq = Int(input_row_offsets_ptr[batch_idx + 1])
+        var start_of_seq = Int(input_row_offsets_ptr.unsafe_offset(batch_idx)[])
+        var end_of_seq = Int(
+            input_row_offsets_ptr.unsafe_offset(batch_idx + 1)[]
+        )
         var seq_len = end_of_seq - start_of_seq
 
         # Out-of-range block guard: grid is sized by max_prompt_len;
@@ -2365,8 +2367,12 @@ struct MhaPrefillV2[config: MhaConfigV2]:
             # Encoder/decoder cross-attention: K/V length is independent
             # of the Q-side seq_len and comes from a separate
             # kv-side input_row_offsets table.
-            var kv_start = Int(kv_input_row_offsets_ptr[batch_idx])
-            var kv_end = Int(kv_input_row_offsets_ptr[batch_idx + 1])
+            var kv_start = Int(
+                kv_input_row_offsets_ptr.unsafe_offset(batch_idx)[]
+            )
+            var kv_end = Int(
+                kv_input_row_offsets_ptr.unsafe_offset(batch_idx + 1)[]
+            )
             num_keys = (kv_end - kv_start) + start_pos
         else:
             num_keys = start_pos + seq_len

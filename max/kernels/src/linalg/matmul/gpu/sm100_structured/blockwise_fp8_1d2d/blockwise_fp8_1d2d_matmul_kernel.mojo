@@ -849,13 +849,13 @@ struct BlockwiseFP8_1D2DMatmulKernel[
             # Load A and B using TileTensor overload
             a_tma_op.async_multicast_load[Self.cta_group](
                 a_peer_tile,
-                barrier[0],
+                barrier[],
                 (k_coord, a_gmem_m_coord),
                 UInt16((1 << Self.CLUSTER_M) - 1),
             )
             b_tma_op.async_multicast_load[Self.cta_group](
                 b_peer_tile,
-                barrier[0],
+                barrier[],
                 (k_coord, b_gmem_n_coord),
                 UInt16((1 << Self.CLUSTER_N) - 1),
             )
@@ -863,7 +863,7 @@ struct BlockwiseFP8_1D2DMatmulKernel[
             # Load A-scales via TMA (TileTensor directly)
             a_scales_tma_op.async_copy[Self.cta_group](
                 a_scales_tile,
-                barrier[0],
+                barrier[],
                 (Int(m_coord), iter_idx),
             )
 

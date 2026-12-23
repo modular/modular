@@ -448,7 +448,9 @@ struct _Matmul[dtype: DType, simd_width: Int]:
 
             for k in range(K):
                 var b_data = input_b_fn[_simd_width](n, k)
-                accum = b_data.fma(a_ptr[k].cast[Self.dtype](), accum)
+                accum = b_data.fma(
+                    a_ptr.unsafe_offset(k)[].cast[Self.dtype](), accum
+                )
 
             if accumulate:
                 accum += cn_ptr.unsafe_load[width=_simd_width]()

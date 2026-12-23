@@ -296,12 +296,14 @@ def rope_ragged[
                                 section_idx = i
                                 break
                         position_ids_idx = Int(
-                            pos_ids_ptr[
+                            pos_ids_ptr.unsafe_offset(
                                 section_idx * pos_ids_stride + global_token_idx
-                            ]
+                            )[]
                         )
                     else:
-                        position_ids_idx = Int(pos_ids_ptr[global_token_idx])
+                        position_ids_idx = Int(
+                            pos_ids_ptr.unsafe_offset(global_token_idx)[]
+                        )
 
                 var f_idx = (
                     Scalar[freqs_cis.linear_idx_type](position_ids_idx),

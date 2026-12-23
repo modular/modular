@@ -1384,8 +1384,8 @@ def _softmax_split_partial_kernel[
             var chunk_sum = block.sum[block_size=BLOCK_SIZE](exp_sum)
 
             if tid == 0:
-                partial_max[pair_idx] = chunk_max
-                partial_sum[pair_idx] = chunk_sum
+                partial_max.unsafe_offset(pair_idx)[] = chunk_max
+                partial_sum.unsafe_offset(pair_idx)[] = chunk_sum
 
 
 @__name(t"softmax_split_combine_{dtype}_{temp_dtype}_{simd_width}")
@@ -1458,8 +1458,8 @@ def _softmax_split_combine_kernel[
             var my_max = Scalar[accum_type].min
             var my_sum = Scalar[accum_type](0)
             if tid < num_splits:
-                my_max = partial_max[row_idx * num_splits + tid]
-                my_sum = partial_sum[row_idx * num_splits + tid]
+                my_max = partial_max.unsafe_offset(row_idx * num_splits + tid)[]
+                my_sum = partial_sum.unsafe_offset(row_idx * num_splits + tid)[]
 
             var global_max = block.max[block_size=BLOCK_SIZE](my_max)
             if my_max > NEG_INF:

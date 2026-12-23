@@ -72,11 +72,11 @@ struct _PerRowSink[dtype: DType, with_values: Bool](TopkSink):
         var val = min_or_neg_inf[Self.dtype]()
         var out_col = Int64(-1)
         if idx - self.row_base < self.picks and col >= 0:
-            val = self.scores[Int(col)]
+            val = self.scores.unsafe_offset(Int(col))[]
             out_col = Int64(col)
         comptime if Self.with_values:
-            self.out_vals[idx] = val
-        self.out_idxs[idx] = out_col
+            self.out_vals.unsafe_offset(idx)[] = val
+        self.out_idxs.unsafe_offset(idx)[] = out_col
 
 
 @fieldwise_init
@@ -129,7 +129,7 @@ struct _PerRowBound[dtype: DType, with_values: Bool, scalar_k: Bool](RowBound):
         var max_k = Int(self.max_k)
         var picks = max_k
         comptime if not Self.scalar_k:
-            picks = min(Int(self.k[row]), max_k)
+            picks = min(Int(self.k.unsafe_offset(row)[]), max_k)
         return (
             n if picks > 0 else 0,
             Self.Sink(

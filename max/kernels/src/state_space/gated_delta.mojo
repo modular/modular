@@ -188,8 +188,8 @@ def _gated_delta_token_step[
     # TODO(bez): fold this inline sumsq block into `_gated_delta_norms`
     # next, so the decode and verify steps cannot drift apart.
     var tid = thread_idx.x
-    q_raw_s[tid] = q_value
-    k_raw_s[tid] = k_value
+    q_raw_s.unsafe_offset(tid)[] = q_value
+    k_raw_s.unsafe_offset(tid)[] = k_value
 
     comptime NUM_WARPS = ceildiv(KEY_HEAD_DIM, WARP_SIZE)
     # A head narrower than a warp leaves lanes unlaunched, which must not
@@ -202,14 +202,14 @@ def _gated_delta_token_step[
         k_value * k_value
     )
     if lane_id() == 0:
-        q_warp_sumsq_s[warp_id()] = warp_q_sum
-        k_warp_sumsq_s[warp_id()] = warp_k_sum
+        q_warp_sumsq_s.unsafe_offset(warp_id())[] = warp_q_sum
+        k_warp_sumsq_s.unsafe_offset(warp_id())[] = warp_k_sum
     barrier()
     var q_squared_sum = Float32(0.0)
     var key_squared_sum = Float32(0.0)
     comptime for w in range(NUM_WARPS):
-        q_squared_sum = q_squared_sum + q_warp_sumsq_s[w]
-        key_squared_sum = key_squared_sum + k_warp_sumsq_s[w]
+        q_squared_sum = q_squared_sum + q_warp_sumsq_s.unsafe_offset(w)[]
+        key_squared_sum = key_squared_sum + k_warp_sumsq_s.unsafe_offset(w)[]
     # Fold the 1/sqrt(KD) query scale into the query inverse-norm scalar.
     var query_scale = Float32(1.0) / std.math.sqrt(Float32(KEY_HEAD_DIM))
     var query_factor = rsqrt(q_squared_sum + Float32(1e-6)) * query_scale
@@ -221,7 +221,7 @@ def _gated_delta_token_step[
     var kv_raw = Float32(0.0)
     comptime for kd in range(KEY_HEAD_DIM):
         state_col[kd] = state_col[kd] * decay_value
-        kv_raw = kv_raw + state_col[kd] * Float32(k_raw_s[kd])
+        kv_raw = kv_raw + state_col[kd] * Float32(k_raw_s.unsafe_offset(kd)[])
 
     # Step 3: k_normalised[k]·delta = k_raw[k] · (key_inv_norm·delta).
     key_update_factor = (
@@ -233,9 +233,11 @@ def _gated_delta_token_step[
     var out_raw = Float32(0.0)
     comptime for kd in range(KEY_HEAD_DIM):
         state_col[kd] = fma(
-            Float32(k_raw_s[kd]), key_update_factor, state_col[kd]
+            Float32(k_raw_s.unsafe_offset(kd)[]),
+            key_update_factor,
+            state_col[kd],
         )
-        out_raw = out_raw + state_col[kd] * Float32(q_raw_s[kd])
+        out_raw = out_raw + state_col[kd] * Float32(q_raw_s.unsafe_offset(kd)[])
 
     # WAR: all reads of q_raw_s/k_raw_s must finish before the next token's
     # cooperative load overwrites them.
@@ -1130,8 +1132,8 @@ def _gated_delta_norms[
         in) and the key inverse norm.
     """
     var tid = thread_idx.x
-    q_raw_s[tid] = q_value
-    k_raw_s[tid] = k_value
+    q_raw_s.unsafe_offset(tid)[] = q_value
+    k_raw_s.unsafe_offset(tid)[] = k_value
 
     comptime NUM_WARPS = ceildiv(KEY_HEAD_DIM, WARP_SIZE)
     # A head narrower than a warp leaves lanes unlaunched, which must not
@@ -1144,14 +1146,14 @@ def _gated_delta_norms[
         k_value * k_value
     )
     if lane_id() == 0:
-        q_warp_sumsq_s[warp_id()] = warp_q_sum
-        k_warp_sumsq_s[warp_id()] = warp_k_sum
+        q_warp_sumsq_s.unsafe_offset(warp_id())[] = warp_q_sum
+        k_warp_sumsq_s.unsafe_offset(warp_id())[] = warp_k_sum
     barrier()
     var q_squared_sum = Float32(0.0)
     var key_squared_sum = Float32(0.0)
     comptime for w in range(NUM_WARPS):
-        q_squared_sum = q_squared_sum + q_warp_sumsq_s[w]
-        key_squared_sum = key_squared_sum + k_warp_sumsq_s[w]
+        q_squared_sum = q_squared_sum + q_warp_sumsq_s.unsafe_offset(w)[]
+        key_squared_sum = key_squared_sum + k_warp_sumsq_s.unsafe_offset(w)[]
     # Fold the 1/sqrt(KD) query scale into the query inverse-norm scalar.
     var query_scale = Float32(1.0) / std.math.sqrt(Float32(KEY_HEAD_DIM))
     var query_factor = rsqrt(q_squared_sum + Float32(1e-6)) * query_scale
@@ -1686,7 +1688,7 @@ def gated_delta_state_fold_gpu[
     var k_raw_s = k_raw_s_storage.unsafe_ptr()
     comptime for record_idx in range(RING_LEN):
         if record_idx < accepted:
-            k_raw_s[record_idx * KEY_HEAD_DIM + tid] = Float32(
+            k_raw_s.unsafe_offset(record_idx * KEY_HEAD_DIM + tid)[] = Float32(
                 ring.load[width=1]((ring_row, key_head_idx, record_idx, tid))
             )
     barrier()
@@ -1741,7 +1743,9 @@ def gated_delta_state_fold_gpu[
                 comptime for i in range(KEY_DIM_TILE):
                     state_tile[i] = fma(
                         Float32(
-                            k_raw_s[record_idx * KEY_HEAD_DIM + tile_base + i]
+                            k_raw_s.unsafe_offset(
+                                record_idx * KEY_HEAD_DIM + tile_base + i
+                            )[]
                         ),
                         update_factors[record_idx],
                         state_tile[i] * decays[record_idx],

@@ -7102,7 +7102,7 @@ trait _MLADecodeGraphPagedFP8SparseOp:
         # `selection_lag` bounds, and the fold does not launch.
         var logical_indices_ptr = OptionalReg[MutPointer[Int32, MutAnyOrigin]]()
         comptime if index_share:
-            if max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[0] > 1:
+            if max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[] > 1:
                 logical_indices_ptr = (
                     sparse_indices.to_tile_tensor[.int32]()
                     .unsafe_ptr()
@@ -9062,9 +9062,7 @@ trait _MLAPrefillGraphDecodePagedFP8SparseOp:
                 Int(topk_lengths.shape()[0].value()),
                 Int(input_row_offsets.shape()[0].value()) - 1,
                 num_tokens,
-                Int(
-                    max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[0]
-                ),
+                Int(max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[]),
             )
 
         var topk_lengths_ptr = maybe_null_pointer[has_topk_lengths](
@@ -9990,9 +9988,7 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
                 Int(topk_lengths.shape()[0].value()),
                 Int(input_row_offsets.shape()[0].value()) - 1,
                 num_tokens,
-                Int(
-                    max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[0]
-                ),
+                Int(max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[]),
             )
 
         var topk_lengths_ptr = maybe_null_pointer[has_topk_lengths](
@@ -10315,9 +10311,7 @@ trait _MLAPrefillGraphDecodePagedSparseNVFP4Op:
                 Int(topk_lengths.shape()[0].value()),
                 Int(input_row_offsets.shape()[0].value()) - 1,
                 num_tokens,
-                Int(
-                    max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[0]
-                ),
+                Int(max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[]),
             )
 
         var topk_lengths_ptr = maybe_null_pointer[has_topk_lengths](

@@ -575,8 +575,12 @@ struct Conv2dFpropKernel[
 
             # Initialize CLC barriers
             comptime for i in range(Self.config.num_clc_pipeline_stages):
-                clc_full.ptr[i].init(Self.clc_producer_arv_count)
-                clc_empty.ptr[i].init(Int32(Self.clc_consumer_arv_count))
+                clc_full.ptr.unsafe_offset(i)[].init(
+                    Self.clc_producer_arv_count
+                )
+                clc_empty.ptr.unsafe_offset(i)[].init(
+                    Int32(Self.clc_consumer_arv_count)
+                )
 
             # Initialize epilogue load pipeline barriers (for residual C loading)
             var epi_load_pipeline = Self.EpiLoadPipelineType(
@@ -700,13 +704,13 @@ struct Conv2dFpropKernel[
                 # Load tiles - act_loader uses im2col TMA
                 act_loader.load(
                     act_peer_tile,
-                    barrier[0],
+                    barrier[],
                     k_coord,
                     act_gmem_m_coord,
                 )
                 filter_loader.load(
                     filter_peer_tile,
-                    barrier[0],
+                    barrier[],
                     k_coord,
                     filter_gmem_n_coord,
                 )
@@ -1205,7 +1209,7 @@ struct Conv2dFpropKernel[
                         epi_load_pipeline.wait_consumer()
                         if elect_one_sync():
                             var mbar = epi_load_pipeline.producer_mbar()
-                            mbar[0].expect_bytes(Int32(Self.src_expected_bytes))
+                            mbar[].expect_bytes(Int32(Self.src_expected_bytes))
                             var _prod_stage = (
                                 epi_load_pipeline.pipeline.producer_stage()
                             )
@@ -1222,7 +1226,7 @@ struct Conv2dFpropKernel[
                             )
                             src_tma_op.async_copy[1](
                                 smem.src_tiles()[Int(_prod_stage)],
-                                mbar[0],
+                                mbar[],
                                 (_col_coord, _row_coord),
                             )
                         epi_load_pipeline.producer_step()

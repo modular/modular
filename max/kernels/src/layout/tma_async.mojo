@@ -1626,10 +1626,10 @@ struct TMATensorTile[
                     desc_ptr,
                     mbar_ptr,
                     Int32(cg * box_w),
-                    d_indices[idx + 0],
-                    d_indices[idx + 1],
-                    d_indices[idx + 2],
-                    d_indices[idx + 3],
+                    d_indices.unsafe_offset(idx + 0)[],
+                    d_indices.unsafe_offset(idx + 1)[],
+                    d_indices.unsafe_offset(idx + 2)[],
+                    d_indices.unsafe_offset(idx + 3)[],
                 )
 
     @inline(.always)

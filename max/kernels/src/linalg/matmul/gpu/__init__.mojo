@@ -217,7 +217,7 @@ def matmul_kernel[
             ) else 0.0
         else:
             a_val = a[row, offset + localCol] if row < m else 0.0
-        a_shared[localRow * tile_size + localCol] = a_val
+        a_shared.unsafe_offset(localRow * tile_size + localCol)[] = a_val
 
         # Load B tile into shared memory.
         var b_val: Scalar[b_type]
@@ -228,14 +228,18 @@ def matmul_kernel[
             ) else 0.0
         else:
             b_val = b[offset + localRow, col] if col < n else 0.0
-        b_shared[localRow * tile_size + localCol] = b_val
+        b_shared.unsafe_offset(localRow * tile_size + localCol)[] = b_val
 
         barrier()
 
         for kk in range(tile_size):
             result += (
-                a_shared[localRow * tile_size + kk].cast[s_type]()
-                * b_shared[kk * tile_size + localCol].cast[s_type]()
+                a_shared.unsafe_offset(localRow * tile_size + kk)[].cast[
+                    s_type
+                ]()
+                * b_shared.unsafe_offset(kk * tile_size + localCol)[].cast[
+                    s_type
+                ]()
             )
 
         barrier()

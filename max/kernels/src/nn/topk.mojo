@@ -282,7 +282,7 @@ def _adjust_top_p[
     if top_p < 1:
         var cum_prob = Scalar[T](0)
         for ki in range(k):
-            cum_prob += values[ki]
+            cum_prob += values.unsafe_offset(ki)[]
             if cum_prob >= top_p * total_sum:
                 break
         _top_p = cum_prob / total_sum
@@ -857,7 +857,7 @@ def _top_k_sampling[
         for i in range(k_val):
             var val = reshaped_out_vals[batch, i][0].cast[accum_type]()
             var exp_val = exp((val - max_val) / max(temp_val, 1e-6))
-            exp_vals_ptr[i] = exp_val
+            exp_vals_ptr.unsafe_offset(i)[] = exp_val
             sum_exp += exp_val
 
         # Handle top_p parameter - extract scalar value from buffer
@@ -880,7 +880,7 @@ def _top_k_sampling[
         # Sample using the normalized probabilities
         var r = sum_exp * _top_p * rng[0].cast[accum_type]()
         for i in range(k_val):
-            r -= exp_vals_ptr[i]
+            r -= exp_vals_ptr.unsafe_offset(i)[]
             if r <= 0 or i == k_val - 1:
                 # Store the sampled index and value
                 reshaped_out_idxs[batch, 0] = out_idxs_tmp[batch, i]
@@ -1203,18 +1203,20 @@ def _block_reduce_topk[
     # Store warp-level results in shared memory
     if lane_id() == 0 and warp < num_warps_needed:
         # Note: Potential bank conflict for sub 4 byte data elements
-        p_sram[warp * p_width] = Int(warp_accum.p)
-        u_sram[warp * u_width] = warp_accum.u
+        p_sram.unsafe_offset(warp * p_width)[] = Int(warp_accum.p)
+        u_sram.unsafe_offset(warp * u_width)[] = warp_accum.u
     barrier()
 
     # Load warp results into final warp for block-level reduction
     var block_accum = TopK_2[T, ascending]()
     var thread_in_final_warp = thread_idx.x < ufloordiv(block_dim.x, WARP_SIZE)
     if thread_in_final_warp:
-        var p_idx = p_sram[lane_id() * p_width]  # loaded value is a scalar
+        var p_idx = p_sram.unsafe_offset(
+            lane_id() * p_width
+        )[]  # loaded value is a scalar
         block_accum = TopK_2[T, ascending](
             p=Int(p_idx),  # Convert back to int
-            u=u_sram[lane_id() * u_width],
+            u=u_sram.unsafe_offset(lane_id() * u_width)[],
         )
     else:
         # Initialize unused threads with dummy values
@@ -1258,7 +1260,7 @@ def _topk_scan_heap[
     past the block's part of the row.
     """
     for i in range(start, stop, step):
-        heap.insert(row[i], i)
+        heap.insert(row.unsafe_offset(i)[], i)
 
 
 @inline(.always)
@@ -1320,7 +1322,7 @@ def _topk_scan_best[
     var eq_seen = 0
     for i in range(start, stop, step):
         _topk_scan_take[T, largest, M](
-            best, eq_seen, row[i], i, thr, eq_done, heap
+            best, eq_seen, row.unsafe_offset(i)[], i, thr, eq_done, heap
         )
     return best
 
@@ -1442,7 +1444,7 @@ def _topk_stage1_inplace[
         # past the PDL wait.
         var k_batch = _max_k
         if case .some(K) = K:
-            var k_raw = Int(K[batch_id])
+            var k_raw = Int(K.unsafe_offset(batch_id)[])
             k_batch = _max_k if k_raw == -1 else k_raw
         k_batch = min(k_batch, _num_elements)
         # Phase 1: single scan to build the per-thread register heap.
@@ -1466,12 +1468,12 @@ def _topk_stage1_inplace[
             var total = _block_reduce_topk[ascending=largest](partial)
 
             if tid == 0:
-                out_vals[k] = total.u
-                out_idxs[k] = Int(total.p).cast[out_idx_type]()
-                winner_sram[0] = total.p
+                out_vals.unsafe_offset(k)[] = total.u
+                out_idxs.unsafe_offset(k)[] = Int(total.p).cast[out_idx_type]()
+                winner_sram[] = total.p
             barrier()
 
-            var winner_p = winner_sram[0]
+            var winner_p = winner_sram[]
             if partial.p == winner_p and partial.u != dead_val:
                 if from_heap:
                     # The heap keeps the index, so a re-scan can tell this
@@ -1496,12 +1498,12 @@ def _topk_stage1_inplace[
             var total = _block_reduce_topk[ascending=largest](partial)
 
             if tid == 0:
-                out_vals[k] = total.u
-                out_idxs[k] = Int(total.p).cast[out_idx_type]()
-                winner_sram[0] = total.p
+                out_vals.unsafe_offset(k)[] = total.u
+                out_idxs.unsafe_offset(k)[] = Int(total.p).cast[out_idx_type]()
+                winner_sram[] = total.p
             barrier()
 
-            var winner_p = winner_sram[0]
+            var winner_p = winner_sram[]
             if partial.p == winner_p and partial.u != dead_val:
                 if partial.u == thr:
                     eq_done += 1
@@ -1511,8 +1513,8 @@ def _topk_stage1_inplace[
 
         # Parallel sentinel fill using all threads.
         for remaining_k in range(k_batch + tid, _max_k, block_size):
-            out_vals[remaining_k] = dead_val
-            out_idxs[remaining_k] = Scalar[out_idx_type](-1)
+            out_vals.unsafe_offset(remaining_k)[] = dead_val
+            out_idxs.unsafe_offset(remaining_k)[] = Scalar[out_idx_type](-1)
 
 
 @__name(t"topk_stage1_{T}_{out_idx_type}_{largest}")
@@ -1609,12 +1611,12 @@ def _topk_stage1[
         # past the PDL wait.
         var k_batch = _max_k
         if case .some(K) = K:
-            var k_raw = Int(K[batch_id])
+            var k_raw = Int(K.unsafe_offset(batch_id)[])
             k_batch = _max_k if k_raw == -1 else k_raw
         k_batch = min(k_batch, _num_elements)
         # Phase 1: Single scan to build per-thread register heap.
         for i in range(tid + block_offset, block_end, stride):
-            heap.insert(_in_buffer_tmp[i], i)
+            heap.insert(_in_buffer_tmp.unsafe_offset(i)[], i)
 
         # Phase 2: Extract winners from heaps without re-scanning.
         # Threads whose heap is exhausted fall back to a global-memory
@@ -1626,51 +1628,55 @@ def _topk_stage1[
             if partial.p < 0:
                 partial = TopK_2[T, largest]()
                 for i in range(tid + block_offset, block_end, stride):
-                    partial.insert(_in_buffer_tmp[i], i)
+                    partial.insert(_in_buffer_tmp.unsafe_offset(i)[], i)
 
             var total = _block_reduce_topk[ascending=largest](partial)
 
             if tid == 0:
-                out_vals[k] = total.u
-                out_idxs[k] = Int(total.p).cast[out_idx_type]()
-                winner_sram[0] = total.p
+                out_vals.unsafe_offset(k)[] = total.u
+                out_idxs.unsafe_offset(k)[] = Int(total.p).cast[out_idx_type]()
+                winner_sram[] = total.p
             barrier()
 
-            var winner_p = winner_sram[0]
+            var winner_p = winner_sram[]
             if (
                 partial.p == winner_p
                 and partial.u != _topk_dead_val[T, largest]()
             ):
                 heap.remove(winner_p)
-                _in_buffer_tmp[winner_p] = _topk_dead_val[T, largest]()
+                _in_buffer_tmp.unsafe_offset(winner_p)[] = _topk_dead_val[
+                    T, largest
+                ]()
 
         # Phase 3: Fallback to global-memory re-scan for remaining k.
         for k in range(heap_iters, k_batch):
             var partial = TopK_2[T, largest]()
 
             for i in range(tid + block_offset, block_end, stride):
-                var val = _in_buffer_tmp[i]
+                var val = _in_buffer_tmp.unsafe_offset(i)[]
                 partial.insert(val, i)
 
             var total = _block_reduce_topk[ascending=largest](partial)
 
             if tid == 0:
-                out_vals[k] = total.u
-                out_idxs[k] = Int(total.p).cast[out_idx_type]()
-                winner_sram[0] = total.p
+                out_vals.unsafe_offset(k)[] = total.u
+                out_idxs.unsafe_offset(k)[] = Int(total.p).cast[out_idx_type]()
+                winner_sram[] = total.p
             barrier()
 
-            var winner_p = winner_sram[0]
+            var winner_p = winner_sram[]
             if (
                 partial.p == winner_p
                 and partial.u != _topk_dead_val[T, largest]()
             ):
-                _in_buffer_tmp[winner_p] = _topk_dead_val[T, largest]()
+                _in_buffer_tmp.unsafe_offset(winner_p)[] = _topk_dead_val[
+                    T, largest
+                ]()
 
         # Parallel sentinel fill using all threads.
         for remaining_k in range(k_batch + tid, _max_k, block_size):
-            out_vals[remaining_k] = _topk_dead_val[T, largest]()
-            out_idxs[remaining_k] = Scalar[out_idx_type](-1)
+            out_vals.unsafe_offset(remaining_k)[] = _topk_dead_val[T, largest]()
+            out_idxs.unsafe_offset(remaining_k)[] = Scalar[out_idx_type](-1)
 
 
 @inline(.always)
@@ -1746,23 +1752,29 @@ def _topk_stage2_sort_candidates[
                     pair & (stride - 1)
                 )
                 var j = i | stride
-                var slot_i = slots[i]
-                var slot_j = slots[j]
+                var slot_i = slots.unsafe_offset(i)[]
+                var slot_j = slots.unsafe_offset(j)[]
                 # The first half of each `merge`-sized sequence sorts one way
                 # and the second half the other, so that the sequence is
                 # bitonic going into the next pass.
                 var swap: Bool
                 if (i & merge) == 0:
                     swap = _topk_stage2_before[T, largest](
-                        vals[slot_j], slot_j, vals[slot_i], slot_i
+                        vals.unsafe_offset(slot_j)[],
+                        slot_j,
+                        vals.unsafe_offset(slot_i)[],
+                        slot_i,
                     )
                 else:
                     swap = _topk_stage2_before[T, largest](
-                        vals[slot_i], slot_i, vals[slot_j], slot_j
+                        vals.unsafe_offset(slot_i)[],
+                        slot_i,
+                        vals.unsafe_offset(slot_j)[],
+                        slot_j,
                     )
                 if swap:
-                    slots[i] = slot_j
-                    slots[j] = slot_i
+                    slots.unsafe_offset(i)[] = slot_j
+                    slots.unsafe_offset(j)[] = slot_i
             barrier()
             stride >>= 1
             stride_log2 -= 1
@@ -1880,7 +1892,7 @@ def _topk_stage2[
     with PDL():
         # Handle the case where stage 1 is executed with a single block
         if case .some(K) = K:
-            var k_raw = Int(K[batch_id])
+            var k_raw = Int(K.unsafe_offset(batch_id)[])
             k_batch = _max_k if k_raw == -1 else k_raw
 
         # Clamp k_batch to not exceed the reduced elements per batch and _max_k
@@ -1892,11 +1904,19 @@ def _topk_stage2[
             # a single simdgroup.
             for i in range(tid, _max_k, block_dim.x):
                 if i < k_batch:
-                    batch_i_topk_vals[i] = _local_topk_vals[i]
-                    batch_i_topk_idxs[i] = _local_topk_idxs[i]
+                    batch_i_topk_vals.unsafe_offset(
+                        i
+                    )[] = _local_topk_vals.unsafe_offset(i)[]
+                    batch_i_topk_idxs.unsafe_offset(
+                        i
+                    )[] = _local_topk_idxs.unsafe_offset(i)[]
                 else:
-                    batch_i_topk_vals[i] = _topk_dead_val[T, largest]()
-                    batch_i_topk_idxs[i] = Scalar[out_idx_type](-1)
+                    batch_i_topk_vals.unsafe_offset(i)[] = _topk_dead_val[
+                        T, largest
+                    ]()
+                    batch_i_topk_idxs.unsafe_offset(i)[] = Scalar[out_idx_type](
+                        -1
+                    )
             return
 
         comptime if sampling:
@@ -1911,7 +1931,7 @@ def _topk_stage2[
         @__address_space(.shared)
         var s_sum_storage = Array[Scalar[T], 1](uninitialized=True)
         var s_sum = s_sum_storage.unsafe_ptr()
-        s_sum[0] = Scalar[T](0)
+        s_sum[] = Scalar[T](0)
         var max_logit = Scalar[T](0)
 
         # Cache local top-K results from stage 1 into shared memory. A slot
@@ -1923,15 +1943,15 @@ def _topk_stage2[
         for i in range(tid, num_e_rounded, block_dim.x):
             var val = dead_val
             if i < num_elem_reduced:
-                val = _local_topk_vals[i]
+                val = _local_topk_vals.unsafe_offset(i)[]
                 comptime if largest:
                     if not (val > dead_val):
                         val = dead_val
                 else:
                     if not (val < dead_val):
                         val = dead_val
-            vals_sram[i] = val
-            idxs_sram[i] = i
+            vals_sram.unsafe_offset(i)[] = val
+            idxs_sram.unsafe_offset(i)[] = i
         barrier()
 
         # Order the whole candidate set once, then emit it. `idxs_sram` holds
@@ -1960,8 +1980,8 @@ def _topk_stage2[
                 var slot = 0
                 var val = dead_val
                 if k < num_out:
-                    slot = idxs_sram[k]
-                    val = vals_sram[slot]
+                    slot = idxs_sram.unsafe_offset(k)[]
+                    val = vals_sram.unsafe_offset(slot)[]
                 # A position is a real pick while `k` has picks left and the
                 # candidate ordered into it beat the sentinel. The position
                 # where the row runs out of candidates keeps that slot's stage-1
@@ -1970,14 +1990,22 @@ def _topk_stage2[
                 # `out_idxs[0]` as a token id (see `test_topk_nan_contract`).
                 var exhausted = k < num_out and val == dead_val
                 var first_exhausted = exhausted and (
-                    k == 0 or vals_sram[idxs_sram[k - 1]] != dead_val
+                    k == 0
+                    or vals_sram.unsafe_offset(
+                        idxs_sram.unsafe_offset(k - 1)[]
+                    )[]
+                    != dead_val
                 )
                 if (k < num_out and not exhausted) or first_exhausted:
-                    batch_i_topk_vals[k] = val
-                    batch_i_topk_idxs[k] = _local_topk_idxs[slot]
+                    batch_i_topk_vals.unsafe_offset(k)[] = val
+                    batch_i_topk_idxs.unsafe_offset(
+                        k
+                    )[] = _local_topk_idxs.unsafe_offset(slot)[]
                 else:
-                    batch_i_topk_vals[k] = dead_val
-                    batch_i_topk_idxs[k] = Scalar[out_idx_type](-1)
+                    batch_i_topk_vals.unsafe_offset(k)[] = dead_val
+                    batch_i_topk_idxs.unsafe_offset(k)[] = Scalar[out_idx_type](
+                        -1
+                    )
         else:
             comptime assert (
                 T.is_floating_point()
@@ -1988,28 +2016,28 @@ def _topk_stage2[
                 # contributes `exp(-inf) == 0`, so an exhausted row leaves the
                 # walk with only its real picks selectable.
                 for k in range(num_out):
-                    var slot = idxs_sram[k]
-                    var val = vals_sram[slot]
+                    var slot = idxs_sram.unsafe_offset(k)[]
+                    var val = vals_sram.unsafe_offset(slot)[]
                     if k == 0:
                         max_logit = val
-                    batch_i_topk_vals[k] = val
-                    s_id[k] = slot
+                    batch_i_topk_vals.unsafe_offset(k)[] = val
+                    s_id.unsafe_offset(k)[] = slot
                     var temp_val = Float32(1.0)
                     if case .some(temperature) = temperature:
-                        temp_val = temperature[batch_id]
+                        temp_val = temperature.unsafe_offset(batch_id)[]
                     var exp_val = exp(
                         (val - max_logit) / max(temp_val.cast[T](), 1e-6)
                     )
-                    s_val2[k] = exp_val
-                    s_sum[0] += exp_val
+                    s_val2.unsafe_offset(k)[] = exp_val
+                    s_sum[] += exp_val
                 for remaining_k in range(num_out, _max_k):
-                    batch_i_topk_vals[remaining_k] = dead_val
+                    batch_i_topk_vals.unsafe_offset(remaining_k)[] = dead_val
                 if k_batch <= 0 and _max_k > 0:
                     # Skip-token sentinel: use 0, not -1. This index is the
                     # sampled token returned downstream and is used as an
                     # array index (gather_nd / embedding lookup), where a
                     # negative index would read out of bounds.
-                    batch_i_topk_idxs[0] = Scalar[out_idx_type](0)
+                    batch_i_topk_idxs[] = Scalar[out_idx_type](0)
 
         # do sampling
         comptime if sampling:
@@ -2019,18 +2047,20 @@ def _topk_stage2[
                 # threshold in this unnormalized softmax domain is simply
                 # min_p_val.
                 if case .some(min_p) = min_p:
-                    var min_p_val = Scalar[T](min_p[batch_id].cast[T]())
+                    var min_p_val = Scalar[T](
+                        min_p.unsafe_offset(batch_id)[].cast[T]()
+                    )
                     if min_p_val > 0:
                         for ki in range(k_batch):
-                            if s_val2[ki] < min_p_val:
-                                s_sum[0] -= s_val2[ki]
-                                s_val2[ki] = Scalar[T](0)
+                            if s_val2.unsafe_offset(ki)[] < min_p_val:
+                                s_sum[] -= s_val2.unsafe_offset(ki)[]
+                                s_val2.unsafe_offset(ki)[] = Scalar[T](0)
 
                 var top_p_val = Scalar[T](1.0)
                 if case .some(top_p) = top_p:
-                    top_p_val = top_p[batch_id].cast[T]()
+                    top_p_val = top_p.unsafe_offset(batch_id)[].cast[T]()
                 var _top_p = _adjust_top_p[T](
-                    top_p_val, s_val2, k_batch, s_sum[0]
+                    top_p_val, s_val2, k_batch, s_sum[]
                 )
 
                 # Use the largest logit's id as the offset for the random number
@@ -2038,26 +2068,26 @@ def _topk_stage2[
                 # token in the sequence.
                 var seed_val = UInt64(0)
                 if case .some(seed) = seed:
-                    seed_val = seed[batch_id]
+                    seed_val = seed.unsafe_offset(batch_id)[]
                 var rng_state = Random(seed=seed_val)
                 var rng = rng_state.step_uniform()
-                var softmax_norm = s_sum[0]
+                var softmax_norm = s_sum[]
                 var r = softmax_norm * _top_p * rng[0].cast[T]()
                 for ki in range(k_batch):
-                    var exp_logit = s_val2[ki]
+                    var exp_logit = s_val2.unsafe_offset(ki)[]
 
                     r -= exp_logit
                     if r <= 0.0 or ki == k_batch - 1:
                         # uncomment below to return prob of largest logit
                         # batch_i_topk_vals[0] = exp_logit / softmax_norm
-                        var idx: Int = s_id[ki]
-                        var token_id = _local_topk_idxs[idx]
-                        batch_i_topk_idxs[0] = token_id
+                        var idx: Int = s_id.unsafe_offset(ki)[]
+                        var token_id = _local_topk_idxs.unsafe_offset(idx)[]
+                        batch_i_topk_idxs[] = token_id
 
                         # post-validation
                         if case .some(valid) = valid:
                             if max_logit == _topk_dead_val[T, largest]():
-                                valid[batch_id] = 0
+                                valid.unsafe_offset(batch_id)[] = 0
                         break
 
 
@@ -2147,18 +2177,18 @@ def _topk_warp[
         # past the PDL wait.
         var k_batch = _max_k
         if case .some(K) = K:
-            var k_raw = Int(K[batch_id])
+            var k_raw = Int(K.unsafe_offset(batch_id)[])
             k_batch = _max_k if k_raw == -1 else k_raw
         k_batch = min(k_batch, _num_elements)
         for i in range(lane, _num_elements, WARP_SIZE):
-            scratch[i] = row[i]
+            scratch.unsafe_offset(i)[] = row.unsafe_offset(i)[]
         barrier()
 
         var num_written = 0
         while num_written < k_batch:
             var partial = TopK_2[T, largest]()
             for i in range(lane, _num_elements, WARP_SIZE):
-                partial.insert(scratch[i], i)
+                partial.insert(scratch.unsafe_offset(i)[], i)
 
             # `broadcast` so every lane learns the winner: the owning lane can
             # then retire it itself, and the loop exit stays warp-uniform.
@@ -2171,15 +2201,17 @@ def _topk_warp[
                 break
 
             if lane == 0:
-                row_vals[num_written] = total.u
-                row_idxs[num_written] = Int(total.p).cast[out_idx_type]()
+                row_vals.unsafe_offset(num_written)[] = total.u
+                row_idxs.unsafe_offset(num_written)[] = Int(total.p).cast[
+                    out_idx_type
+                ]()
             if lane == total.p % WARP_SIZE:
-                scratch[total.p] = dead_val
+                scratch.unsafe_offset(total.p)[] = dead_val
             num_written += 1
 
         for j in range(num_written + lane, _max_k, WARP_SIZE):
-            row_vals[j] = dead_val
-            row_idxs[j] = Scalar[out_idx_type](-1)
+            row_vals.unsafe_offset(j)[] = dead_val
+            row_idxs.unsafe_offset(j)[] = Scalar[out_idx_type](-1)
 
 
 def _topk_gpu[
@@ -3042,12 +3074,12 @@ def apply_gumbel_noise_kernel[
         for tok_idx in range(group_id, Int(num_tokens), num_groups):
             var temp_val = Float32(1.0)
             if case .some(temperature) = temperature:
-                temp_val = temperature[tok_idx]
+                temp_val = temperature.unsafe_offset(tok_idx)[]
                 temp_val = max(temp_val, MIN_TEMP)
 
             var seed_val = UInt64(0)
             if case .some(seed) = seed:
-                seed_val = seed[tok_idx]
+                seed_val = seed.unsafe_offset(tok_idx)[]
 
             comptime align = align_of[SIMD[dtype, simd_width]]()
 
@@ -3278,13 +3310,13 @@ def _gumbel_argmax_fused_kernel[
         # would race the producer on a PDL launch.
         var temp_val = Float32(1.0)
         if case .some(temperature) = temperature:
-            temp_val = max(temperature[batch_id], MIN_TEMP)
+            temp_val = max(temperature.unsafe_offset(batch_id)[], MIN_TEMP)
         var seed_val = UInt64(0)
         if case .some(seed) = seed:
-            seed_val = seed[batch_id]
+            seed_val = seed.unsafe_offset(batch_id)[]
         comptime if subtract:
             if case .some(fallback_ptr) = fallback:
-                fallback_id = Int(fallback_ptr[batch_id])
+                fallback_id = Int(fallback_ptr.unsafe_offset(batch_id)[])
 
         # Main region: process vocab in `simd_width`-sized chunks. The RNG is
         # seeded per chunk index `i` exactly as `apply_gumbel_noise_kernel`, so
@@ -3401,17 +3433,17 @@ def _gumbel_argmax_fused_kernel[
                 var slot_ptr = partials.unsafe_value().unsafe_offset(
                     slot * _GUMBEL_PARTIAL_BYTES
                 )
-                slot_ptr.unsafe_bitcast[Float32]()[0] = total.u.cast[.float32]()
-                (slot_ptr.unsafe_offset(8)).unsafe_bitcast[Int64]()[0] = Int64(
+                slot_ptr.unsafe_bitcast[Float32]()[] = total.u.cast[.float32]()
+                (slot_ptr.unsafe_offset(8)).unsafe_bitcast[Int64]()[] = Int64(
                     total.p
                 )
                 var previous = Atomic[Int32].fetch_add[ordering=.release](
                     counters.unsafe_value().unsafe_offset(batch_id), Int32(1)
                 )
-                is_last[0] = Int(previous) + 1 == blocks_per_row_int
+                is_last[] = Int(previous) + 1 == blocks_per_row_int
             barrier()
 
-            if tid == 0 and is_last[0]:
+            if tid == 0 and is_last[]:
                 # This acquire pairs with the release increments that publish
                 # each partial.
                 fence[Ordering.acquire]()
@@ -3419,18 +3451,18 @@ def _gumbel_argmax_fused_kernel[
                 var first = partials.unsafe_value().unsafe_offset(
                     row_base * _GUMBEL_PARTIAL_BYTES
                 )
-                var best_value = first.unsafe_bitcast[Float32]()[0]
-                var best_index = first.unsafe_offset(8).unsafe_bitcast[Int64]()[
-                    0
-                ]
+                var best_value = first.unsafe_bitcast[Float32]()[]
+                var best_index = first.unsafe_offset(8).unsafe_bitcast[
+                    Int64
+                ]()[]
                 for block in range(1, blocks_per_row_int):
                     var slot_ptr = partials.unsafe_value().unsafe_offset(
                         (row_base + block) * _GUMBEL_PARTIAL_BYTES
                     )
-                    var value = slot_ptr.unsafe_bitcast[Float32]()[0]
+                    var value = slot_ptr.unsafe_bitcast[Float32]()[]
                     var index = slot_ptr.unsafe_offset(8).unsafe_bitcast[
                         Int64
-                    ]()[0]
+                    ]()[]
                     if value > best_value or (
                         value == best_value and index < best_index
                     ):

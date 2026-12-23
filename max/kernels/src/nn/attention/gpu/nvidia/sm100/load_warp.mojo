@@ -1350,7 +1350,7 @@ def fa4_load[
                         q_smem.unsafe_offset(q1_smem_offset),
                         tt_row_major[q_elements](),
                     ),
-                    q1_mbar[0],
+                    q1_mbar[],
                 )
 
                 # v_row lags k_row by one BN (K is one block ahead of its V).
@@ -1422,7 +1422,7 @@ def fa4_load[
                         q_smem.unsafe_offset(q1_smem_offset),
                         tt_row_major[q_elements](),
                     ),
-                    q1_mbar[0],
+                    q1_mbar[],
                 )
 
                 # ---- V0 (reuses kv_paged_rows from K0's populate) ----
@@ -1559,7 +1559,7 @@ def fa4_load[
                         q_smem.unsafe_offset(q_smem_offset),
                         tt_row_major[q_elements](),
                     ),
-                    q1_mbar[qk_stage],
+                    q1_mbar.unsafe_offset(qk_stage)[],
                     depth_idx=UInt32(d_idx),
                 )
 

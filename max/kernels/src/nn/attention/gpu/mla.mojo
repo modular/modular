@@ -3130,7 +3130,7 @@ def mla_splitk_reduce[
                     var lse = rebind[MutPointer[Float32, MutAnyOrigin]](
                         lse_out.value()
                     )
-                    lse[out_row] = row_lse(
+                    lse.unsafe_offset(out_row)[] = row_lse(
                         Float32(exp_sum), Float32(qk_max_global)
                     )
             var inv_global_exp_sum: Scalar[accum_type] = 0
@@ -3868,8 +3868,8 @@ def mla_decoding_single_batch[
     ]()
 
     comptime for i in range(WM):
-        rowmax[i] = min_or_neg_inf[accum_type]()
-        rowsum[i] = 0.0
+        rowmax.unsafe_offset(i)[] = min_or_neg_inf[accum_type]()
+        rowsum.unsafe_offset(i)[] = 0.0
 
     # Shared memory for P = Q * K^t
     var p_smem = k_smem.unsafe_offset(kv_smem_size).unsafe_bitcast[
@@ -4185,8 +4185,8 @@ def mla_decoding_single_batch[
 
     # Apply softmax denumerator.
     comptime for m_mma in range(num_m_mmas):
-        var rowsum_inv0 = recip(rowsum[2 * m_mma])
-        var rowsum_inv1 = recip(rowsum[2 * m_mma + 1])
+        var rowsum_inv0 = recip(rowsum.unsafe_offset(2 * m_mma)[])
+        var rowsum_inv1 = recip(rowsum.unsafe_offset(2 * m_mma + 1)[])
 
         comptime for n_mma in range(WN_O // 8):
             comptime for i in range(p_frag_size // 2):
@@ -6052,8 +6052,8 @@ def mla_prefill_single_batch[
 
     # Apply softmax denumerator.
     comptime for m_mma in range(num_m_mmas):
-        var rowsum_inv0 = recip(rowsum[2 * m_mma])
-        var rowsum_inv1 = recip(rowsum[2 * m_mma + 1])
+        var rowsum_inv0 = recip(rowsum.unsafe_offset(2 * m_mma)[])
+        var rowsum_inv1 = recip(rowsum.unsafe_offset(2 * m_mma + 1)[])
 
         comptime for n_mma in range(num_n_mmas_output):
             comptime for i in range(p_frag_size // 2):
