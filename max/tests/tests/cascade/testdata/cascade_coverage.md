@@ -109,6 +109,5 @@ it. `--legacy` serves every model on the legacy server.
 | Qwen3_5ForCausalLM_ModuleV3                    | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | Qwen3_5ForConditionalGeneration                | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | Qwen3_5ForConditionalGeneration_ModuleV3       | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
-| QwenImagePipeline                              | pixel_generation      | python | standard server handling | the Mach worker serves text generation, not pixel_generation                                      |
 | RicursiveForCausalLM                           | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | ZImagePipeline                                 | pixel_generation      | python | standard server handling | the Mach worker serves text generation, not pixel_generation                                      |

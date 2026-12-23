@@ -61,7 +61,6 @@ family.
    pipelines.architectures.qwen3_5
    pipelines.architectures.qwen3_embedding
    pipelines.architectures.qwen3vl_moe
-   pipelines.architectures.qwen_image
    pipelines.architectures.ricursiveforcausallm
 
 Text generation
@@ -127,7 +126,6 @@ Image generation
 
    ~max.pipelines.architectures.flux2
    ~max.pipelines.architectures.ideogram4
-   ~max.pipelines.architectures.qwen_image
 
 Audio generation
 ----------------

@@ -488,7 +488,6 @@ def register_all_models() -> None:
             ".qwen3vl_moe",
             "qwen3vl_moe_arch",
         ),
-        _LazyArch("QwenImagePipeline", ".qwen_image", "qwen_image_arch"),
         _LazyArch("ZImagePipeline", ".z_image_modulev3", "z_image_arch"),
     ]
 

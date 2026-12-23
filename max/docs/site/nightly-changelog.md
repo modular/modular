@@ -28,12 +28,12 @@ This version is still a work in progress.
   ModuleV3 target and draft. No user action is needed.
 
 - Removed the legacy implementations that have no replacement:
-  `qwen_image_edit`, and the DeepSeek-V3 MTP and EAGLE3, DeepSeek-V4 DSpark,
-  and Kimi K2.5/K2.6 EAGLE3 draft models. The supporting `Qwen/Qwen-Image-Edit*`
-  pipelines and the DeepSeek-V3 MTP and EAGLE3, DeepSeek-V4 DSpark, and Kimi
-  K2.5/K2.6 EAGLE3 recipes and draft pairings are removed with them; their
-  recipe configs no longer exist. Where a target has a DFlash draft, use it
-  instead.
+  `qwen_image`, `qwen_image_edit`, and the DeepSeek-V3 MTP and EAGLE3,
+  DeepSeek-V4 DSpark, and Kimi K2.5/K2.6 EAGLE3 draft models. The supporting
+  `Qwen/Qwen-Image*` pipelines and the DeepSeek-V3 MTP and EAGLE3,
+  DeepSeek-V4 DSpark, and Kimi K2.5/K2.6 EAGLE3 recipes and draft pairings are
+  removed with them; their recipe configs no longer exist. Where a target has
+  a DFlash draft, use it instead.
 
 - Removed the legacy implementations of `bert`, `hy_v3`, `internvl`, `lfm2`,
   `llama4`, `mistral`, `mistral3`, `mpnet`, `nemotron_h`, `olmo2`, `step3p5`,

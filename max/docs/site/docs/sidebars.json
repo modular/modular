@@ -590,7 +590,6 @@
                 "api/python/pipelines.architectures.qwen3_5",
                 "api/python/pipelines.architectures.qwen3_embedding",
                 "api/python/pipelines.architectures.qwen3vl_moe",
-                "api/python/pipelines.architectures.qwen_image",
                 "api/python/pipelines.architectures.ricursiveforcausallm"
               ]
             },
