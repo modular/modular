@@ -1732,12 +1732,12 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         Raises:
             If adding the node fails.
         """
-        _check_dim_in_range["DeviceGraphBuilder.add_function", "grid_dim"](
-            grid_dim, location=call_location()
-        )
-        _check_dim_in_range["DeviceGraphBuilder.add_function", "block_dim"](
-            block_dim, location=call_location()
-        )
+        var grid = M_driver_dim.checked[
+            "DeviceGraphBuilder.add_function", "grid_dim"
+        ](grid_dim, location=call_location())
+        var block = M_driver_dim.checked[
+            "DeviceGraphBuilder.add_function", "block_dim"
+        ](block_dim, location=call_location())
         dependencies = self._merge_implicit(dependencies^)
         # Build a transient enqueuer that pairs the builder handle with the
         # caller-supplied deps. It implements `_FunctionEnqueuer` so the
@@ -1751,8 +1751,8 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
             enqueuer,
             *args,
             config=M_driver_queue_execute_config_gpu(
-                grid=M_driver_dim(unchecked=grid_dim),
-                block=M_driver_dim(unchecked=block_dim),
+                grid=grid,
+                block=block,
                 shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
                 attributes=OptionalReg(attributes.unsafe_ptr().as_imm()),
                 num_attributes=UInt32(len(attributes)),

@@ -13,7 +13,7 @@
 from std.builtin.rebind import downcast
 from std.collections import OptionalReg
 from std.collections.string.string_span import get_static_string
-from std.reflection import reflect
+from std.reflection import SourceLocation, reflect
 
 from std.ffi import (
     __fn_type_is_cabi,
@@ -38,6 +38,7 @@ from std.memory import (
 )
 
 from max.gpu.host import Dim, LaunchAttribute
+from max.gpu.host._driver_common import _check_dim_in_range
 
 from ..status import (
     STATUS_SUCCESS,
@@ -93,6 +94,29 @@ struct M_driver_dim(TrivialRegisterPassable):
         self.x = UInt32(unchecked.x())
         self.y = UInt32(unchecked.y())
         self.z = UInt32(unchecked.z())
+
+    @staticmethod
+    def checked[
+        func_name: StringLiteral, dim_name: StringLiteral
+    ](dim: Dim, *, location: SourceLocation) raises -> Self:
+        """Creates the extents of a `Dim`, after checking their range.
+
+        Parameters:
+            func_name: The name of the calling API, for the error message.
+            dim_name: The name of the argument, for the error message.
+
+        Args:
+            dim: The dimensions to convert.
+            location: The source location of the call, for the error message.
+
+        Returns:
+            The extents of `dim`.
+
+        Raises:
+            If an extent is outside `[1, Int32.max]`.
+        """
+        _check_dim_in_range[func_name, dim_name](dim, location=location)
+        return Self(unchecked=dim)
 
 
 @fieldwise_init

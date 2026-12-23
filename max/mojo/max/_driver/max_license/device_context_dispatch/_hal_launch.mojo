@@ -71,7 +71,12 @@ def _hal_enqueue_external[
     An external launch goes to the stream directly, never to the MAX plugin's
     `enqueue`, so its dims are always checked.
     """
-    _check_grid_block_dims[func_name](grid_dim, block_dim, location)
+    var grid = M_driver_dim.checked[func_name, "grid_dim"](
+        grid_dim, location=location
+    )
+    var block = M_driver_dim.checked[func_name, "block_dim"](
+        block_dim, location=location
+    )
 
     # Launch `attributes` (e.g. PDL / programmatic stream serialization,
     # cluster dimensions) are forwarded to the plugin via the attribute
@@ -93,8 +98,8 @@ def _hal_enqueue_external[
         stream,
         *args,
         config=M_driver_queue_execute_config_gpu(
-            grid=M_driver_dim(unchecked=grid_dim),
-            block=M_driver_dim(unchecked=block_dim),
+            grid=grid,
+            block=block,
             shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
             attributes=Optional(Span(attributes).as_imm()),
         ),
