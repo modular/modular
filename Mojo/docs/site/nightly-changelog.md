@@ -82,6 +82,9 @@ This version is still a work in progress.
 
 ## Library changes
 
+- `PrefetchRW`, `PrefetchLocality` and `PrefetchCache` in `std.sys` are now
+  `enum`s.
+
 - The new `std.enums` package converts `enum` values to and from the names
   of their cases. `enum_to_string()` returns the name of a value's case, such
   as `"green"`, without the type name that the default `write_to()` writes.
