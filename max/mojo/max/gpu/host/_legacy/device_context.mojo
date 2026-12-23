@@ -2709,9 +2709,6 @@ struct LegacyDeviceFunction[
 
         # Launch attributes and constant-memory copies are independent of the
         # arg-encoding scheme, so apply them once before branching on backend.
-        if case .some(cluster_dim) = cluster_dim:
-            attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
-
         if constant_memory:
             for i in range(len(constant_memory)):
                 self._copy_to_constant_memory(constant_memory[i])
@@ -2720,8 +2717,8 @@ struct LegacyDeviceFunction[
             grid=M_driver_dim(unchecked=grid_dim),
             block=M_driver_dim(unchecked=block_dim),
             shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
-            attributes=OptionalReg(attributes.unsafe_ptr().as_imm()),
-            num_attributes=UInt32(len(attributes)),
+            attributes_list=attributes,
+            cluster_dim=cluster_dim,
         )
 
         comptime if Self.target.is_apple_gpu():

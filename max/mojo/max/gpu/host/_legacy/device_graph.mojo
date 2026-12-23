@@ -47,6 +47,9 @@ from max._driver.max_license.device_context_dispatch.device_buffer import (
     DeviceContext,
     HostBuffer,
 )
+from max._driver.max_license.device_context_dispatch.device_context import (
+    use_legacy_backend,
+)
 from max._driver.max_license.device_context_dispatch.device_function import (
     DeviceExternalFunction,
     DeviceFunction,
@@ -1732,6 +1735,10 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         Raises:
             If adding the node fails.
         """
+        comptime assert use_legacy_backend(), (
+            "DeviceGraphBuilder.add_function with an external function is only"
+            " available on the legacy DeviceContext"
+        )
         var grid = M_driver_dim.checked[
             "DeviceGraphBuilder.add_function", "grid_dim"
         ](grid_dim, location=call_location())
@@ -1745,18 +1752,17 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         # C ABI, deps and all. (`_DeviceGraphBuilderEnqueuer` is defined
         # below `DeviceGraphBuilder` because it borrows `Self`.)
         var enqueuer = _DeviceGraphBuilderEnqueuer(self, dependencies^)
-        if case .some(cluster_dim) = cluster_dim:
-            attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
-        rebind[type_of(f)._Legacy](f._impl)._legacy_external_call_with_pack(
+        var config = M_driver_queue_execute_config_gpu(
+            grid=grid,
+            block=block,
+            shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
+            attributes_list=attributes,
+            cluster_dim=cluster_dim,
+        )
+        f._impl._legacy_external_call_with_pack(
             enqueuer,
             *args,
-            config=M_driver_queue_execute_config_gpu(
-                grid=grid,
-                block=block,
-                shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
-                attributes=OptionalReg(attributes.unsafe_ptr().as_imm()),
-                num_attributes=UInt32(len(attributes)),
-            ),
+            config=config,
             constant_memory=constant_memory^,
             location=location.or_else(call_location()),
         )

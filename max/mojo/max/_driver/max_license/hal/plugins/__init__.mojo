@@ -187,6 +187,44 @@ struct M_driver_queue_execute_config_gpu[attr_origin: ImmOrigin](
             attributes=attributes,
         )
 
+    def __init__(
+        *,
+        grid: M_driver_dim,
+        block: M_driver_dim,
+        shared_mem_bytes: UInt32 = 0,
+        mut attributes_list: List[LaunchAttribute],
+        cluster_dim: Optional[Dim] = None,
+        out self: M_driver_queue_execute_config_gpu[
+            ImmOrigin(origin_of(attributes_list))
+        ],
+    ):
+        """Creates a config from grid and block extents and a list of attributes.
+
+        A cluster dimension becomes one more launch attribute, which this
+        appends to `attributes_list`.
+
+        Args:
+            grid: The grid extents.
+            block: The block extents.
+            shared_mem_bytes: The dynamic shared memory size, in bytes.
+            attributes_list: The launch attributes, which the config only
+                borrows, so the list must outlive the config.
+            cluster_dim: The cluster dimension, if the launch has one.
+        """
+        if case .some(cluster_dim) = cluster_dim:
+            attributes_list.append(
+                LaunchAttribute.from_cluster_dim(cluster_dim)
+            )
+        self.grid = grid
+        self.block = block
+        self.shared_mem_bytes = shared_mem_bytes
+        self.attributes = OptionalReg(
+            attributes_list.unsafe_ptr()
+            .as_imm()
+            .unsafe_origin_cast[ImmOrigin(origin_of(attributes_list))]()
+        )
+        self.num_attributes = UInt32(len(attributes_list))
+
 
 @fieldwise_init
 struct M_driver_queue_execute_mode(TrivialRegisterPassable):

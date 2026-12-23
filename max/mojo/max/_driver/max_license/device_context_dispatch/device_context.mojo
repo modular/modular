@@ -2721,18 +2721,17 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             var block = M_driver_dim.checked[
                 "DeviceContext.enqueue_function", "block_dim"
             ](block_dim, location=call_location())
-            if case .some(cluster_dim) = cluster_dim:
-                attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
+            var config = M_driver_queue_execute_config_gpu(
+                grid=grid,
+                block=block,
+                shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
+                attributes_list=attributes,
+                cluster_dim=cluster_dim,
+            )
             f._impl._legacy_external_call_with_pack(
                 self._impl,
                 *args,
-                config=M_driver_queue_execute_config_gpu(
-                    grid=grid,
-                    block=block,
-                    shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
-                    attributes=OptionalReg(attributes.unsafe_ptr().as_imm()),
-                    num_attributes=UInt32(len(attributes)),
-                ),
+                config=config,
                 constant_memory=constant_memory^,
                 location=location.or_else(call_location()),
             )

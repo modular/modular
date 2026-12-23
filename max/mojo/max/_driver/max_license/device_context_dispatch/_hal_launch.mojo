@@ -83,8 +83,6 @@ def _hal_enqueue_external[
     # array assembled below. `constant_memory` mappings DO change
     # semantics and are not yet plumbed through, so refuse them rather
     # than silently dropping them.
-    if case .some(cluster_dim) = cluster_dim:
-        attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
     if constant_memory:
         raise Error(
             "HAL DeviceContext.enqueue_function does not support"
@@ -94,17 +92,14 @@ def _hal_enqueue_external[
     # Kernels that use `with PDL()` emit `griddepcontrol` instructions
     # and require the launch to be configured with the matching attribute;
     # dropping it faults the launch.
-    f._external_call_with_pack(
-        stream,
-        *args,
-        config=M_driver_queue_execute_config_gpu(
-            grid=grid,
-            block=block,
-            shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
-            attributes=Optional(Span(attributes).as_imm()),
-        ),
-        location=location,
+    var config = M_driver_queue_execute_config_gpu(
+        grid=grid,
+        block=block,
+        shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
+        attributes_list=attributes,
+        cluster_dim=cluster_dim,
     )
+    f._external_call_with_pack(stream, *args, config=config, location=location)
 
 
 @inline(.always)
