@@ -246,7 +246,11 @@ a device yourself.
   argument always counts as written, so a pending device-to-host copy from
   the buffer lands before the launch. A `DeferredBuffer` must be its own
   typed kernel parameter: an untyped launch or a closure capture cannot
-  carry the deferred-map descriptor.
+  carry the deferred-map descriptor. Kernels that take a paged KV cache this
+  way follow `max/kernels/AGENTS.md`. A model opts its cache in with
+  `maps_pages_on_demand` on its KV cache params, which exempts the pool from
+  the device's largest-allocation cap, and runs the deferred-KV form of every
+  op that touches the pool.
 - **`mo.*` op registration via overlays.** `@extensibility.register` in
   `max/kernels/src/qaic/*/registrations.mojo` maps `mo.matmul`,
   `mo.batch_matmul`, `mo.composite.reduce.layer_norm`,
