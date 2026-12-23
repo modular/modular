@@ -40,6 +40,17 @@ router retries. See [multimodal serving](multimodal.md#engine-pipeline).
 
 ## Logging and telemetry
 
+Log lines reach stderr and `MACH_ENGINE_LOG_FILE` through threads of their own
+(`engine:log`, `engine:log-file`), each fed by a queue of 16,384 lines. A sink
+that blocks, such as a full stderr pipe or a stalled disk, stalls only its
+thread, never the scheduler loop or a request. While a queue is full, new lines
+are dropped, and the sink writes `engine-telemetry: dropped N log lines while
+the log sink was blocked` once it catches up, as a JSON line under
+`MACH_LOG_FORMAT=json`. Every exit path the engine takes (shutdown, a fatal
+error, a pipeline's end) waits up to 2 s for the sinks to write what is
+queued. A crash that takes none of them, such as a signal, loses what is
+still queued.
+
 | Env var                                   | Effect                                                                                                                                                                                                                                                                                                                                                                                                                  |
 |-------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `MACH_ENGINE_LOG_FILE`                    | Also write logs to this file (append; plain text, no ANSI). stderr logging and `RUST_LOG` filtering are unchanged; useful to persist long-run output such as the periodic overlap stats. Unwritable path → stderr-only with a startup warning.                                                                                                                                                                          |
