@@ -1488,7 +1488,6 @@ class TestSamplingConfig:
         ("DeepseekV2ForCausalLM", False, False, 16, False, True, False),
         ("DeepseekV3ForCausalLM", True, True, 16, False, True, True),
         ("DeepseekV32ForCausalLM", True, True, 16, False, True, True),
-        ("DeepseekV3ForCausalLMNextN", True, True, 16, False, True, True),
         ("KimiK25ForConditionalGeneration", True, True, 16, False, True, True),
         ("LlamaForCausalLM+eagle", True, True, 16, False, True, True),
         ("LlamaForCausalLM", True, True, 16, False, False, False),
@@ -1603,7 +1602,6 @@ def test_validate_and_resolve_overlap_scheduler__auto_override(
         "LlamaForCausalLM",
         "DeepseekV3ForCausalLM",
         "DeepseekV32ForCausalLM",
-        "DeepseekV3ForCausalLMNextN",
     ):
         arch = _serve_optimization_arch(arch_name)
         config = PipelineConfig(

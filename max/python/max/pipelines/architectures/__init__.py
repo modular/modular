@@ -112,11 +112,6 @@ def register_all_models() -> None:
             "deepseekV3_modulev3_arch",
         ),
         _LazyArch(
-            "DeepseekV3ForCausalLMNextN",
-            ".deepseekV3_nextn",
-            "deepseekV3_nextn_arch",
-        ),
-        _LazyArch(
             "DFlashDraftModel_ModuleV3",
             ".dflash_llama3",
             "dflash_llama_modulev3_arch",
