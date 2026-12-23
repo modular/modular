@@ -117,7 +117,7 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/gemma4_modulev3",
         "//max/python/max/pipelines/architectures/glm5_1_modulev3",
         "//max/python/max/pipelines/architectures/inkling",
-        "//max/python/max/pipelines/architectures/kimik2_5",
+        "//max/python/max/pipelines/architectures/kimik2_5_modulev3",
         "//max/python/max/pipelines/architectures/minimax_m2",
         "//max/python/max/pipelines/architectures/muse_glimmer",
         "//max/python/max/pipelines/architectures/qwen3_5",

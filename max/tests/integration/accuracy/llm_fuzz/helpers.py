@@ -179,7 +179,7 @@ def check_no_forbidden_tokens(text: str, tokens: list[str]) -> list[str]:
 # regression). When adding a tool-calling architecture, add its markers
 # here (sourced from its ``tool_parser.py`` / ``reasoning.py``).
 STRUCTURAL_LEAK_MARKERS: tuple[str, ...] = (
-    # Kimi K2.5 — architectures/kimik2_5/{tool_parser,reasoning}.py
+    # Kimi K2.5 — architectures/kimik2_5_modulev3/{tool_parser,reasoning}.py
     "<|tool_calls_section_begin|>",
     "<|tool_calls_section_end|>",
     "<|tool_call_begin|>",

@@ -143,11 +143,6 @@ def register_all_models() -> None:
             "glm5_next_dfly_draft_arch",
         ),
         _LazyArch(
-            "DFlashKimiK25DraftModel",
-            ".dflash_kimi_k25",
-            "dflash_kimi_k25_draft_arch",
-        ),
-        _LazyArch(
             "DFlashLagunaForCausalLM",
             ".dflash_laguna_modulev3",
             "dflash_laguna_modulev3_draft_arch",
@@ -310,10 +305,6 @@ def register_all_models() -> None:
             ".inkling",
             "inkling_arch",
         ),
-        _LazyArch(
-            "KimiK25ForConditionalGeneration", ".kimik2_5", "kimik2_5_arch"
-        ),
-        _LazyArch("KimiVLForConditionalGeneration", ".kimik2_5", "kimivl_arch"),
         _LazyArch(
             "KimiK25ForConditionalGeneration_ModuleV3",
             ".kimik2_5_modulev3",

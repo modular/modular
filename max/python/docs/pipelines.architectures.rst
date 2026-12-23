@@ -24,7 +24,6 @@ family.
    pipelines.architectures.deepseekV41
    pipelines.architectures.deepseekV41.dfly_arch
    pipelines.architectures.dflash2_qwen3_5
-   pipelines.architectures.dflash_kimi_k25
    pipelines.architectures.dflash_llama3
    pipelines.architectures.diffusion_gemma
    pipelines.architectures.dspark_deepseekV41
@@ -42,7 +41,6 @@ family.
    pipelines.architectures.ideogram4
    pipelines.architectures.inkling
    pipelines.architectures.inkling2
-   pipelines.architectures.kimik2_5
    pipelines.architectures.lfm2_vl
    pipelines.architectures.lfm3
    pipelines.architectures.lfm3_audio
@@ -74,7 +72,6 @@ Text generation
    ~max.pipelines.architectures.deepseekV41
    ~max.pipelines.architectures.deepseekV41.dfly_arch
    ~max.pipelines.architectures.dflash2_qwen3_5
-   ~max.pipelines.architectures.dflash_kimi_k25
    ~max.pipelines.architectures.dflash_llama3
    ~max.pipelines.architectures.diffusion_gemma
    ~max.pipelines.architectures.dspark_deepseekV41
@@ -90,7 +87,6 @@ Text generation
    ~max.pipelines.architectures.glm5_next.dfly_arch
    ~max.pipelines.architectures.inkling
    ~max.pipelines.architectures.inkling2
-   ~max.pipelines.architectures.kimik2_5
    ~max.pipelines.architectures.lfm2_vl
    ~max.pipelines.architectures.lfm3
    ~max.pipelines.architectures.lfm3_audio

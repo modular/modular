@@ -15,7 +15,6 @@ it. `--legacy` serves every model on the legacy server.
 | DFlash2DraftModel                              | text_generation       | python | standard server handling | DFlash2DraftModel registers no decoder graph by role, which max export needs                      |
 | DFlash2DraftModel_ModuleV3                     | text_generation       | python | standard server handling | DFlash2DraftModel_ModuleV3 registers no decoder graph by role, which max export needs             |
 | DFlashDraftModel_ModuleV3                      | text_generation       | python | standard server handling | DFlashDraftModel_ModuleV3 registers no decoder graph by role, which max export needs              |
-| DFlashKimiK25DraftModel                        | text_generation       | python | standard server handling | DFlashKimiK25DraftModel registers no decoder graph by role, which max export needs                |
 | DFlashLagunaForCausalLM                        | text_generation       | python | standard server handling | DFlashLagunaForCausalLM registers no decoder graph by role, which max export needs                |
 | DFlashMiMoV2DraftModel                         | text_generation       | python | standard server handling | DFlashMiMoV2DraftModel registers no decoder graph by role, which max export needs                 |
 | DFlyDeepseekV41DraftModel_ModuleV3             | text_generation       | python | standard server handling | DFlyDeepseekV41DraftModel_ModuleV3 registers no decoder graph by role, which max export needs     |
@@ -62,11 +61,9 @@ it. `--legacy` serves every model on the legacy server.
 | Inkling2LoopForConditionalGeneration_ModuleV3  | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | InklingForConditionalGeneration                | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | K3DSparkModel                                  | text_generation       | python | standard server handling | K3DSparkModel registers no decoder graph by role, which max export needs                          |
-| KimiK25ForConditionalGeneration                | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | KimiK25ForConditionalGeneration_ModuleV3       | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | KimiK31ForConditionalGeneration_ModuleV3       | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | KimiK3ForConditionalGeneration_ModuleV3        | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
-| KimiVLForConditionalGeneration                 | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | KimiVLForConditionalGeneration_ModuleV3        | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | LagunaForCausalLM_ModuleV3                     | text_generation       | mach   | CommonTextGenPipeline    | runs only on Mach                                                                                 |
 | Lfm2VlForConditionalGeneration                 | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |

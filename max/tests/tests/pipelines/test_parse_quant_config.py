@@ -1284,7 +1284,7 @@ def _minimal_nvfp4_quant_config() -> QuantConfig:
 
 def test_infer_kimi_nvfp4_weight_flags_k25_style() -> None:
     """Kimi K2.5 NVFP4: dense layer 0 and shared experts carry FP4 scales."""
-    from max.pipelines.architectures.kimik2_5.kimi_nvfp4_policy import (
+    from max.pipelines.architectures.kimik2_5_modulev3.kimi_nvfp4_policy import (
         infer_kimi_nvfp4_weight_flags,
     )
 
@@ -1313,7 +1313,7 @@ def test_infer_kimi_nvfp4_weight_flags_k25_style() -> None:
 
 def test_infer_kimi_nvfp4_weight_flags_k26_style() -> None:
     """Kimi K2.6 NVFP4: layer 0 dense + shared experts omit ModelOpt scales."""
-    from max.pipelines.architectures.kimik2_5.kimi_nvfp4_policy import (
+    from max.pipelines.architectures.kimik2_5_modulev3.kimi_nvfp4_policy import (
         infer_kimi_nvfp4_weight_flags,
     )
 
@@ -1336,7 +1336,7 @@ def test_infer_kimi_nvfp4_weight_flags_k26_style() -> None:
 
 def test_infer_kimi_nvfp4_weight_flags_non_fp4() -> None:
     """Without NVFP4 quant config, inference returns defaults."""
-    from max.pipelines.architectures.kimik2_5.kimi_nvfp4_policy import (
+    from max.pipelines.architectures.kimik2_5_modulev3.kimi_nvfp4_policy import (
         infer_kimi_nvfp4_weight_flags,
     )
 

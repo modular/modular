@@ -116,7 +116,7 @@ modular_py_test(
     deps = [
         "//max/python/max/experimental/cascade/interfaces",
         "//max/python/max/experimental/cascade/pipelines",
-        "//max/python/max/pipelines/architectures/kimik2_5",
+        "//max/python/max/pipelines/architectures/kimik2_5_modulev3",
         "//max/python/max/pipelines/architectures/laguna_modulev3",
         "//max/python/max/pipelines/architectures/minimax_m2",
     ],
