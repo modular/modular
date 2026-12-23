@@ -281,6 +281,18 @@ def _main(uv_lock: str, output_path: str) -> None:
             if name.lower() in direct_deps
         ),
         targets=targets,
+        gpu_platforms="\n".join(
+            sorted(
+                {
+                    '    ("{}-unknown-linux-gnu", [{}]),'.format(
+                        platform.arch,
+                        ", ".join(f'"{v}"' for v in platform.gpu_vendors),
+                    )
+                    for platform in ALL_PLATFORMS
+                    if platform.gpu_vendors
+                }
+            )
+        ),
         repositories="\n".join(
             download.render() for download in sorted(all_downloads)
         ),
