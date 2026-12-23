@@ -44,8 +44,8 @@ def test_accumulate[
     var a_base_ptr: MutPointer[Scalar[type], origin_of(a)] = a.unsafe_ptr()
     for i in range(2 * num_rows):
         var a_ptr = a_base_ptr.unsafe_offset(i * length)
-        a_ptr[0] = Scalar[type](i)
-        a_ptr[1] = Scalar[type](i)
+        a_ptr[] = Scalar[type](i)
+        a_ptr.unsafe_offset(1)[] = Scalar[type](i)
 
     # 4 x 0.0 denotes 0.0, 0.0, 0.0, 0.0
     # B: [[4 x 0.0, 4 x 0.0, 4 x 1.0, 4 x 1.0],
@@ -139,8 +139,8 @@ def test_accumulate_with_offsets[
     var a_base_ptr: MutPointer[Scalar[type], origin_of(a)] = a.unsafe_ptr()
     for i in range(2 * num_rows):
         var a_ptr = a_base_ptr.unsafe_offset(i * length)
-        a_ptr[0] = Scalar[type](i)
-        a_ptr[1] = Scalar[type](i)
+        a_ptr[] = Scalar[type](i)
+        a_ptr.unsafe_offset(1)[] = Scalar[type](i)
 
     # 4 x 0.0 denotes 0.0, 0.0, 0.0, 0.0
     # B: [[4 x 0.0, 4 x 0.0, 4 x 1.0, 4 x 1.0],

@@ -49,45 +49,45 @@ comptime FULL_MASK_AMD = 2**WARP_SIZE - 1
 
 
 def kernel[x_origin: MutOrigin](x: MutPointer[Int, x_origin]):
-    x[0] = thread_idx.x
+    x[] = thread_idx.x
 
 
 def kernel_laneid[x_origin: MutOrigin](x: MutPointer[Int, x_origin]):
-    x[0] = lane_id()
+    x[] = lane_id()
 
 
 def kernel_exp[
     dtype: DType, x_origin: MutOrigin
 ](x: MutPointer[Scalar[dtype], x_origin]) where dtype.is_floating_point():
-    x[0] = exp(x[0])
+    x[] = exp(x[])
 
 
 def kernel_shuffle_down[x_origin: MutOrigin](x: MutPointer[UInt32, x_origin]):
-    var val = x[0]
+    var val = x[]
     var mask = UInt(FULL_MASK_AMD)
-    var offset = x[0]
-    x[0] = shuffle_down(mask, val, offset)
+    var offset = x[]
+    x[] = shuffle_down(mask, val, offset)
 
 
 def kernel_shuffle_up[x_origin: MutOrigin](x: MutPointer[UInt32, x_origin]):
-    var val = x[0]
+    var val = x[]
     var mask = UInt(FULL_MASK_AMD)
-    var offset = x[0]
-    x[0] = shuffle_up(mask, val, offset)
+    var offset = x[]
+    x[] = shuffle_up(mask, val, offset)
 
 
 def kernel_shuffle_xor[x_origin: MutOrigin](x: MutPointer[UInt32, x_origin]):
-    var val = x[0]
+    var val = x[]
     var mask = UInt(FULL_MASK_AMD)
-    var offset = x[0]
-    x[0] = shuffle_xor(mask, val, offset)
+    var offset = x[]
+    x[] = shuffle_xor(mask, val, offset)
 
 
 def kernel_shuffle_idx[x_origin: MutOrigin](x: MutPointer[UInt32, x_origin]):
-    var val = x[0]
+    var val = x[]
     var mask = UInt(FULL_MASK_AMD)
-    var offset = x[0]
-    x[0] = shuffle_idx(mask, val, offset)
+    var offset = x[]
+    x[] = shuffle_idx(mask, val, offset)
 
 
 def kernel_cast[
@@ -96,7 +96,7 @@ def kernel_cast[
     x: ImmPointer[Scalar[dtype], x_origin],
     y: MutPointer[Scalar[target], y_origin],
 ):
-    y[0] = x[0].cast[target]()
+    y[] = x[].cast[target]()
 
 
 def parametric[
@@ -114,7 +114,7 @@ def load_store[
     output: MutPointer[Float32, output_origin],
 ):
     var tid = thread_idx.x + block_dim.x * grid_dim.x
-    output[tid] = input[tid]
+    output.unsafe_offset(tid)[] = input.unsafe_offset(tid)[]
 
 
 # CHECK-LABEL: test_shuffle_compile
@@ -367,7 +367,7 @@ def test_ds_read_tr16_b64_compile() raises:
         ].unsafe_dangling()
         var y = ds_read_tr16_b64(x)
         y[0] = y[0] + 1
-        x[0] = y[0]
+        x[] = y[0]
 
     # CHECK: ds_read_b64_tr_b16 v[0:1], v2
     print(
@@ -409,7 +409,7 @@ def test_ds_read_tr8_b64_compile() raises:
         ].unsafe_dangling()
         var y = ds_read_tr8_b64(x)
         y[0] = y[0] + 1
-        x[0] = y[0]
+        x[] = y[0]
 
     # CHECK: ds_read_b64_tr_b8 v[0:1], v2
     print(

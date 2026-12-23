@@ -103,13 +103,15 @@ def expert_stand_in[
         var v: Float32
         comptime if dtype == DType.uint8:
             # Two E2M1 codes a byte; the scales are checked per row instead.
-            var byte = rows[r * (H // 2) + i // 2].cast[DType.uint32]()
+            var byte = rows.unsafe_offset(r * (H // 2) + i // 2)[].cast[
+                DType.uint32
+            ]()
             v = ((byte >> UInt32(4 * (i % 2))) & 0xF).cast[DType.float32]()
         else:
-            v = rows[r * H + i].cast[DType.float32]()
+            v = rows.unsafe_offset(r * H + i)[].cast[DType.float32]()
         comptime if dtype == FP8:
-            v *= scales[(i // GROUP) * MAX_RECV + r]
-        dst[r * H + i] = (v * 0.5 + 0.25).cast[DType.bfloat16]()
+            v *= scales.unsafe_offset((i // GROUP) * MAX_RECV + r)[]
+        dst.unsafe_offset(r * H + i)[] = (v * 0.5 + 0.25).cast[DType.bfloat16]()
 
 
 def make_routing(topk: MutPointer[Int32, _], n: Int, skew: Bool):
@@ -123,9 +125,9 @@ def make_routing(topk: MutPointer[Int32, _], n: Int, skew: Bool):
                 e = Int(u * Float64(N_TOTAL)) % N_TOTAL
             var dup = False
             for j in range(k):
-                dup = dup or Int(topk[t * TOP_K + j]) == e
+                dup = dup or Int(topk.unsafe_offset(t * TOP_K + j)[]) == e
             if not dup:
-                topk[t * TOP_K + k] = Int32(e)
+                topk.unsafe_offset(t * TOP_K + k)[] = Int32(e)
                 k += 1
 
 

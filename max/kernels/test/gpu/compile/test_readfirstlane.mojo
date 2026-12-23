@@ -22,7 +22,7 @@ from std.testing import assert_true
 def readfirstlane_kernel[
     dtype: DType, y_origin: MutOrigin
 ](y: MutPointer[Scalar[dtype], y_origin], x: Scalar[dtype]):
-    y[0] = readfirstlane(x)
+    y[] = readfirstlane(x)
 
 
 def test_readfirstlane_scalar_types() raises:
@@ -77,7 +77,7 @@ def test_readfirstlane_u64() raises:
     def readfirstlane_u64_kernel[
         y_origin: MutOrigin
     ](y: MutPointer[UInt64, y_origin], x: UInt64):
-        y[0] = readfirstlane(x)
+        y[] = readfirstlane(x)
 
     var ir = _compile_code[
         readfirstlane_u64_kernel[MutUnsafeUntrackedOrigin],
@@ -101,7 +101,7 @@ def test_warp_id_broadcast_single_readfirstlane() raises:
         y_origin: MutOrigin
     ](y: MutPointer[Int, y_origin]):
         var res = ufloordiv(thread_idx.x, WARP_SIZE)
-        y[0] = readfirstlane(res)
+        y[] = readfirstlane(res)
 
     var asm = _compile_code[
         warp_id_broadcast_kernel[MutUnsafeUntrackedOrigin],

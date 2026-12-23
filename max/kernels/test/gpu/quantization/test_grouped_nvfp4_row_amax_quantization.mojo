@@ -83,7 +83,7 @@ def _fill_row(
                 v = u - 0.8
             case _:
                 pass
-        row[c] = v.cast[DType.bfloat16]()
+        row.unsafe_offset(c)[] = v.cast[DType.bfloat16]()
 
 
 def test_row_amax_quantization[
@@ -265,40 +265,44 @@ def test_row_amax_quantization[
         for i in range(scales_per_m_tile):
             assert_equal(
                 Int(
-                    host_scales.unsafe_ptr().unsafe_bitcast[UInt8]()[
-                        t * tile_stride + i
-                    ]
+                    host_scales.unsafe_ptr()
+                    .unsafe_bitcast[UInt8]()
+                    .unsafe_offset(t * tile_stride + i)[]
                 ),
                 Int(
-                    host_scales_ref.unsafe_ptr().unsafe_bitcast[UInt8]()[
-                        t * scales_per_m_tile + i
-                    ]
+                    host_scales_ref.unsafe_ptr()
+                    .unsafe_bitcast[UInt8]()
+                    .unsafe_offset(t * scales_per_m_tile + i)[]
                 ),
             )
         for i in range(scales_per_m_tile, tile_stride):
             assert_equal(
                 Int(
-                    host_scales.unsafe_ptr().unsafe_bitcast[UInt8]()[
-                        t * tile_stride + i
-                    ]
+                    host_scales.unsafe_ptr()
+                    .unsafe_bitcast[UInt8]()
+                    .unsafe_offset(t * tile_stride + i)[]
                 ),
                 Int(bitcast[DType.uint8, 1](Scalar[scales_dtype](1.0))),
             )
     for i in range(total):
         assert_equal(
             Int(
-                host_row_scales.unsafe_ptr().unsafe_bitcast[UInt16]()[
-                    i * row_scales_stride
-                ]
+                host_row_scales.unsafe_ptr()
+                .unsafe_bitcast[UInt16]()
+                .unsafe_offset(i * row_scales_stride)[]
             ),
-            Int(ref_row_scales.unsafe_ptr().unsafe_bitcast[UInt16]()[i]),
+            Int(
+                ref_row_scales.unsafe_ptr()
+                .unsafe_bitcast[UInt16]()
+                .unsafe_offset(i)[]
+            ),
         )
         for j in range(1, row_scales_stride):
             assert_equal(
                 Int(
-                    host_row_scales.unsafe_ptr().unsafe_bitcast[UInt16]()[
-                        i * row_scales_stride + j
-                    ]
+                    host_row_scales.unsafe_ptr()
+                    .unsafe_bitcast[UInt16]()
+                    .unsafe_offset(i * row_scales_stride + j)[]
                 ),
                 Int(bitcast[DType.uint16, 1](_ROW_SCALE_SENTINEL)),
             )

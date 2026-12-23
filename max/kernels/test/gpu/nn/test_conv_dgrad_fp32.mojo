@@ -347,9 +347,9 @@ def slow_copy(
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, Int(dy_length), stride):
-        dy_dst[i] = dy_src[i]
+        dy_dst.unsafe_offset(i)[] = dy_src.unsafe_offset(i)[]
     for i in range(tid, Int(filt_length), stride):
-        filt_dst[i] = filt_src[i]
+        filt_dst.unsafe_offset(i)[] = filt_src.unsafe_offset(i)[]
 
 
 def run_pdl_race(

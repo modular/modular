@@ -31,13 +31,13 @@ def spmv_csr_kernel(
     var row = block_idx.x * block_dim.x + thread_idx.x
     if row < Int(csrMatrix.numRows):
         var sum: Float32 = 0.0
-        var start = csrMatrix.rowPtrs[row]
-        var end = csrMatrix.rowPtrs[row + 1]
+        var start = csrMatrix.rowPtrs.unsafe_offset(row)[]
+        var end = csrMatrix.rowPtrs.unsafe_offset(row + 1)[]
         for i in range(Int(start), Int(end)):
-            var col = csrMatrix.colIdx[i]
-            var val = csrMatrix.value[i]
-            sum += x[Int(col)] * val
-        y[row] += sum
+            var col = csrMatrix.colIdx.unsafe_offset(i)[]
+            var val = csrMatrix.value.unsafe_offset(i)[]
+            sum += x.unsafe_offset(Int(col))[] * val
+        y.unsafe_offset(row)[] += sum
 
 
 def main() raises:

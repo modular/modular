@@ -206,12 +206,12 @@ def fill_topk_ids[
             while clash:
                 clash = False
                 for j in range(k):
-                    if row[j] == pick:
+                    if row.unsafe_offset(j)[] == pick:
                         clash = True
                         break
                 if clash:
                     pick = draw()
-            row[k] = pick
+            row.unsafe_offset(k)[] = pick
 
 
 def bench_combine[

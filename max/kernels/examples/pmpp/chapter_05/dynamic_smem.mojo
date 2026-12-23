@@ -67,24 +67,31 @@ def matrixMulKernel(
     for ph in range(ceildiv(Width, tile_width)):
         # Collaborative loading of M and N tiles into shared memory
         if (Row < Width) and (ph * tile_width + tx) < Width:
-            Mds[ty * tile_width + tx] = M[Row * Width + ph * tile_width + tx]
+            Mds.unsafe_offset(ty * tile_width + tx)[] = M.unsafe_offset(
+                Row * Width + ph * tile_width + tx
+            )[]
         else:
-            Mds[ty * tile_width + tx] = 0.0
+            Mds.unsafe_offset(ty * tile_width + tx)[] = 0.0
 
         if (ph * tile_width + ty) < Width and Col < Width:
-            Nds[ty * tile_width + tx] = N[(ph * tile_width + ty) * Width + Col]
+            Nds.unsafe_offset(ty * tile_width + tx)[] = N.unsafe_offset(
+                (ph * tile_width + ty) * Width + Col
+            )[]
         else:
-            Nds[ty * tile_width + tx] = 0.0
+            Nds.unsafe_offset(ty * tile_width + tx)[] = 0.0
 
         barrier()
 
         for k in range(tile_width):
-            Pvalue += Mds[ty * tile_width + k] * Nds[k * tile_width + tx]
+            Pvalue += (
+                Mds.unsafe_offset(ty * tile_width + k)[]
+                * Nds.unsafe_offset(k * tile_width + tx)[]
+            )
 
         barrier()
 
     if (Row < Width) and (Col < Width):
-        P[Row * Width + Col] = Pvalue
+        P.unsafe_offset(Row * Width + Col)[] = Pvalue
 
 
 # ========================== Test CODE ==========================
@@ -107,7 +114,10 @@ def cpu_matmul(
     for row in range(width):
         for col in range(width):
             for k in range(width):
-                c[row * width + col] += a[row * width + k] * b[k * width + col]
+                c.unsafe_offset(row * width + col)[] += (
+                    a.unsafe_offset(row * width + k)[]
+                    * b.unsafe_offset(k * width + col)[]
+                )
 
 
 def initialize(
@@ -123,8 +133,8 @@ def initialize(
         width: Matrix dimension.
     """
     for i in range(width * width):
-        a[i] = Float32(i)
-        b[i] = Float32(i)
+        a.unsafe_offset(i)[] = Float32(i)
+        b.unsafe_offset(i)[] = Float32(i)
 
 
 def main() raises:

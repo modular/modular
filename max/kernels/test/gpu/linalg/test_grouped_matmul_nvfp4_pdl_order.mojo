@@ -81,10 +81,10 @@ def publish_after_delay(
     for _ in range(5):
         llvm_intrinsic["llvm.nvvm.nanosleep", NoneType](Int32(1_000_000))
     for i in range(Int(num_active_experts) + 1):
-        offsets[i] = src_offsets[i]
+        offsets.unsafe_offset(i)[] = src_offsets.unsafe_offset(i)[]
     for i in range(Int(num_active_experts)):
-        scale_offsets[i] = src_scale_offsets[i]
-        expert_ids[i] = src_expert_ids[i]
+        scale_offsets.unsafe_offset(i)[] = src_scale_offsets.unsafe_offset(i)[]
+        expert_ids.unsafe_offset(i)[] = src_expert_ids.unsafe_offset(i)[]
 
 
 def _bits(
@@ -96,7 +96,7 @@ def _bits(
     var raw = host.unsafe_ptr().unsafe_bitcast[UInt16]()
     var out = List[UInt16]()
     for i in range(n):
-        out.append(raw[i])
+        out.append(raw.unsafe_offset(i)[])
     return out^
 
 

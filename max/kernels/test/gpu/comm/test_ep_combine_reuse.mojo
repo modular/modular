@@ -111,8 +111,8 @@ def reuse_expert_scale_kernel(
     """One block per local expert scales that expert's received rows in place.
     """
     var e_l = block_idx.x
-    var lo = Int(row_offsets_p[e_l])
-    var hi = Int(row_offsets_p[e_l + 1])
+    var lo = Int(row_offsets_p.unsafe_offset(e_l)[])
+    var hi = Int(row_offsets_p.unsafe_offset(e_l + 1)[])
     var s = expert_scale(Int(my_rank) * N_LOCAL + e_l)
     for r in range(lo, hi):
         for h in range(thread_idx.x, HIDDEN, 256):
@@ -123,12 +123,12 @@ def reuse_expert_scale_kernel(
 def reuse_swap_rows_kernel(src_info_p: MutPointer[Int32, MutAnyOrigin]):
     """Planted fault: swaps the routing of the first two received rows, so the
     combine delivers each to the other's (token, k) slot."""
-    var a0 = src_info_p[0]
-    var a1 = src_info_p[1]
-    src_info_p[0] = src_info_p[2]
-    src_info_p[1] = src_info_p[3]
-    src_info_p[2] = a0
-    src_info_p[3] = a1
+    var a0 = src_info_p[]
+    var a1 = src_info_p.unsafe_offset(1)[]
+    src_info_p[] = src_info_p.unsafe_offset(2)[]
+    src_info_p.unsafe_offset(1)[] = src_info_p.unsafe_offset(3)[]
+    src_info_p.unsafe_offset(2)[] = a0
+    src_info_p.unsafe_offset(3)[] = a1
 
 
 def reuse_delay_kernel(ns: UInt64):
@@ -176,9 +176,9 @@ def pick_experts(
                     pick = Int(r % UInt64(N_LOCAL))
                 clash = False
                 for j in range(k):
-                    if Int(topk[t * TOP_K + j]) == pick:
+                    if Int(topk.unsafe_offset(t * TOP_K + j)[]) == pick:
                         clash = True
-            topk[t * TOP_K + k] = Int32(pick)
+            topk.unsafe_offset(t * TOP_K + k)[] = Int32(pick)
 
 
 def main() raises:
@@ -507,7 +507,9 @@ def main() raises:
                         for k in range(TOP_K):
                             var w = router_weight(t, k, rnd)
                             host_w[(rnd * MAX_TOK + t) * TOP_K + k] = w
-                            c_t += w * expert_scale(Int(tk[t * TOP_K + k]))
+                            c_t += w * expert_scale(
+                                Int(tk.unsafe_offset(t * TOP_K + k)[])
+                            )
                         for h in range(HIDDEN):
                             var x = token_value(d, rnd, case_id, t, h)
                             var i = (rnd * MAX_TOK + t) * HIDDEN + h

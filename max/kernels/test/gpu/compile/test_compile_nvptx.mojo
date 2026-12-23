@@ -51,7 +51,7 @@ def test_compile_function() raises:
     print("== test_compile_function")
 
     def kernel[x_origin: MutOrigin](x: MutPointer[Int, x_origin]):
-        x[0] = thread_idx.x
+        x[] = thread_idx.x
 
     # CHECK: tid.x
 
@@ -94,7 +94,7 @@ def test_short_nvptx_ptr() raises:
         src_origin: ImmOrigin
     ](src: ImmPointer[Int32, src_origin]):
         var a = unsafe_stack_allocation[20, Int32, address_space=.shared]()
-        a[thread_idx.x] = src[0]
+        a.unsafe_offset(thread_idx.x)[] = src[]
         barrier()
 
     # CHECK: // demoted variable

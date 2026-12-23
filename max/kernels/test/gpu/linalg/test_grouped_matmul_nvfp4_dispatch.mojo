@@ -238,7 +238,7 @@ def _test_dispatch[
 
     # Initialize a_scales to 0, then set valid regions to power-of-2 values
     for i in range(a_scales_host.num_elements()):
-        a_scales_host._storage[i] = Scalar[scales_dtype](0.0)
+        a_scales_host._storage.unsafe_offset(i)[] = Scalar[scales_dtype](0.0)
     rand(b_scales_host.as_span())
 
     # Set a_scales for active expert regions

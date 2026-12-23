@@ -36,11 +36,11 @@ from std.testing import assert_equal, assert_true
 
 def waiting_kernel(dst: MutPointer[Int32, MutUnsafeUntrackedOrigin]):
     wait_on_dependent_grids()
-    dst[0] = 1
+    dst[] = 1
 
 
 def non_waiting_kernel(dst: MutPointer[Int32, MutUnsafeUntrackedOrigin]):
-    dst[0] = 1
+    dst[] = 1
 
 
 def level_gated_kernel[
@@ -50,7 +50,7 @@ def level_gated_kernel[
     # `pdl_level` parameter, instantiated here with the default level.
     comptime if pdl_level > PDLLevel.OFF:
         wait_on_dependent_grids()
-    dst[0] = 1
+    dst[] = 1
 
 
 def _launch_rejected[

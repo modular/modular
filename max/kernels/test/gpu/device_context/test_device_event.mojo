@@ -36,7 +36,7 @@ def simple_kernel[
     var tid = global_idx.x
     if tid >= len:
         return
-    output[tid] = input[tid] * multiplier
+    output.unsafe_offset(tid)[] = input.unsafe_offset(tid)[] * multiplier
 
 
 # Kernel that does more work to test timing
@@ -51,10 +51,10 @@ def heavy_kernel(
     if tid >= len:
         return
 
-    var value = input[tid]
+    var value = input.unsafe_offset(tid)[]
     for _ in range(iterations):
         value = value * 1.001 + 0.001
-    output[tid] = value
+    output.unsafe_offset(tid)[] = value
 
 
 def test_event_record_and_synchronize(ctx: DeviceContext) raises:

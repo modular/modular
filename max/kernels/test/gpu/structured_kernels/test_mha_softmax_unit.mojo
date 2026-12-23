@@ -203,11 +203,11 @@ def _emit_diag(
                     nan_count = nan_count + Float32(1)
                 else:
                     o_sum = o_sum + x
-    out_ptr[base + 0] = o_sum / Float32(O_PER_LANE)
-    out_ptr[base + 1] = softmax.max_vec
-    out_ptr[base + 2] = softmax.norm_vec
-    out_ptr[base + 3] = softmax.scale_vec
-    out_ptr[base + 4] = nan_count
+    out_ptr.unsafe_offset(base + 0)[] = o_sum / Float32(O_PER_LANE)
+    out_ptr.unsafe_offset(base + 1)[] = softmax.max_vec
+    out_ptr.unsafe_offset(base + 2)[] = softmax.norm_vec
+    out_ptr.unsafe_offset(base + 3)[] = softmax.scale_vec
+    out_ptr.unsafe_offset(base + 4)[] = nan_count
 
 
 # ----------------------------------------------------------------------------

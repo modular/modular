@@ -57,7 +57,7 @@ def filter_kernel(
     var val: UInt32 = 0
     var passes = False
     if UInt32(i) < N:
-        val = input[i]
+        val = input.unsafe_offset(i)[]
         passes = cond(val)
 
     # Get active threads mask (only threads passing the filter vote True)
@@ -85,7 +85,7 @@ def filter_kernel(
         var offset = pop_count(previous_active)
 
         # Store the result
-        output[Int(j) + offset] = val
+        output.unsafe_offset(Int(j) + offset)[] = val
 
 
 def main() raises:

@@ -145,7 +145,7 @@ def device_bytes[
     ctx.synchronize()
     var p = host.unsafe_ptr().unsafe_bitcast[UInt8]()
     for i in range(len(bytes)):
-        p[i] = bytes[i]
+        p.unsafe_offset(i)[] = bytes[i]
     var dev = ctx.enqueue_create_buffer[dt](n)
     ctx.enqueue_copy(dev, host)
     ctx.synchronize()
@@ -161,7 +161,7 @@ def host_bytes[
     var p = host.unsafe_ptr().unsafe_bitcast[UInt8]()
     var out = List[UInt8](capacity=n * size_of[Scalar[dt]]())
     for i in range(n * size_of[Scalar[dt]]()):
-        out.append(p[i])
+        out.append(p.unsafe_offset(i)[])
     return out^
 
 

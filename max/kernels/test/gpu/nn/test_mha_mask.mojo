@@ -118,9 +118,9 @@ def test_causal_mask_asm() raises:
             )
             == TileMaskStatus.PARTIAL_MASK
         ):
-            x[0] = vec[3]
+            x[] = vec[3]
 
-        x[0] = vec[2]
+        x[] = vec[2]
 
     comptime target = default_accelerator()
 
@@ -267,9 +267,9 @@ def test_sliding_window_causal_mask_asm() raises:
             )
             == TileMaskStatus.PARTIAL_MASK
         ):
-            x[0] = vec[3]
+            x[] = vec[3]
 
-        x[0] = vec[2]
+        x[] = vec[2]
 
     comptime target = default_accelerator()
 

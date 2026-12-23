@@ -70,7 +70,10 @@ def legalize_topk_ids[
         def is_duplicate() {imm} -> Int:
             for i in range(top_k):
                 for j in range(i + 1, top_k):
-                    if topk_ids_for_token[i] == topk_ids_for_token[j]:
+                    if (
+                        topk_ids_for_token.unsafe_offset(i)[]
+                        == topk_ids_for_token.unsafe_offset(j)[]
+                    ):
                         return i
             return -1
 
@@ -114,7 +117,7 @@ def _late_fill[
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, Int(n), stride):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 def _probe_output[
@@ -139,7 +142,7 @@ def _probe_output[
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, Int(n), stride):
-        if buf[i] != sentinel:
+        if buf.unsafe_offset(i)[] != sentinel:
             Atomic[Scalar[DType.uint32]].store[ordering=.relaxed](
                 changed, UInt32(1)
             )
@@ -746,13 +749,21 @@ def test_combine[
                             for i in range(g0, g_end):
                                 group_max = max(
                                     group_max,
-                                    abs(ref_token[i].cast[.float32]()),
+                                    abs(
+                                        ref_token.unsafe_offset(i)[].cast[
+                                            .float32
+                                        ]()
+                                    ),
                                 )
                             var tol = group_max / 16.0
                             for i in range(g0, g_end):
                                 var err = abs(
-                                    received_token[i].cast[.float32]()
-                                    - ref_token[i].cast[.float32]()
+                                    received_token.unsafe_offset(i)[].cast[
+                                        .float32
+                                    ]()
+                                    - ref_token.unsafe_offset(i)[].cast[
+                                        .float32
+                                    ]()
                                 )
                                 assert_true(
                                     err <= tol,
@@ -765,8 +776,8 @@ def test_combine[
                         continue
                     for i in range(hidden_size):
                         assert_equal(
-                            received_token[i],
-                            ref_token[i],
+                            received_token.unsafe_offset(i)[],
+                            ref_token.unsafe_offset(i)[],
                             "Token mismatch for dev "
                             + String(dev_idx)
                             + " slot "

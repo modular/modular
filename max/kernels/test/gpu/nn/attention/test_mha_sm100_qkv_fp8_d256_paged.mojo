@@ -227,7 +227,9 @@ def execute_paged_fp8_test[
     )
     randn(kv_fp8_host, kv_pool_size)
     for i in range(kv_pool_size):
-        kv_bf16_host[i] = kv_fp8_host[i].cast[bf16_dtype]()
+        kv_bf16_host.unsafe_offset(i)[] = kv_fp8_host.unsafe_offset(i)[].cast[
+            bf16_dtype
+        ]()
     kv_fp8.to_device()
     kv_bf16.to_device()
     paged_lut.to_device()

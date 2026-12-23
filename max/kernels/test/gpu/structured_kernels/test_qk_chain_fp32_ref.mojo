@@ -158,7 +158,7 @@ def kernel_qk_chain[
     comptime _smem_total = _K_SLOT_ROWS * _K_SUB_COLS
     var i = tid
     while i < _smem_total:
-        k_smem._storage[i] = src_k_swz_ptr[i]
+        k_smem._storage.unsafe_offset(i)[] = src_k_swz_ptr.unsafe_offset(i)[]
         i += 64
     barrier()
 
@@ -187,7 +187,7 @@ def kernel_qk_chain[
                 var gr = m * _MMA_M + row_offset
                 var gc = kk * _MMA_K + col_offset + f
                 var src_idx = gr * cfg.depth + gc
-                frag[f] = src_q_ptr[src_idx]
+                frag[f] = src_q_ptr.unsafe_offset(src_idx)[]
             q_v[m, kk, 0] = rebind[q_v.ElementType](frag)
 
     # ---- Accumulator + mma_QK ---------------------------------------------
@@ -210,7 +210,7 @@ def kernel_qk_chain[
             var frag = att_v[n, m, 0]
             comptime for k_local in range(16):
                 var idx = lid * _per_lane + (n * _AW + m) * 16 + k_local
-                dump_ptr[idx] = frag[k_local]
+                dump_ptr.unsafe_offset(idx)[] = frag[k_local]
 
 
 # --------------------------------------------------------------------------- #

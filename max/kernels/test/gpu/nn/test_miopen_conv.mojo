@@ -78,9 +78,9 @@ def conv2d_ref_cpu[
                                 + c * F_out
                                 + f
                             )
-                            acc += Float32(input_ptr[in_idx]) * Float32(
-                                filter_ptr[f_idx]
-                            )
+                            acc += Float32(
+                                input_ptr.unsafe_offset(in_idx)[]
+                            ) * Float32(filter_ptr.unsafe_offset(f_idx)[])
                 # NHWC output
                 var out_idx = (
                     n * H_out * W_out * F_out
@@ -88,7 +88,7 @@ def conv2d_ref_cpu[
                     + wo * F_out
                     + f
                 )
-                output_ptr[out_idx] = Scalar[output_type](acc)
+                output_ptr.unsafe_offset(out_idx)[] = Scalar[output_type](acc)
 
 
 def conv3d_ref_cpu[
@@ -155,9 +155,9 @@ def conv3d_ref_cpu[
                                 + c * F_out
                                 + f
                             )
-                            acc += Float32(input_ptr[in_idx]) * Float32(
-                                filter_ptr[f_idx]
-                            )
+                            acc += Float32(
+                                input_ptr.unsafe_offset(in_idx)[]
+                            ) * Float32(filter_ptr.unsafe_offset(f_idx)[])
                 # NDHWC output
                 var out_idx = (
                     n * D_out * H_out * W_out * F_out
@@ -166,7 +166,7 @@ def conv3d_ref_cpu[
                     + wo * F_out
                     + f
                 )
-                output_ptr[out_idx] = Scalar[output_type](acc)
+                output_ptr.unsafe_offset(out_idx)[] = Scalar[output_type](acc)
 
 
 # input: NHWC/NDHWC

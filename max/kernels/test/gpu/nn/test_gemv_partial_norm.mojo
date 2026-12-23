@@ -50,18 +50,20 @@ def _host_reference[
     var n_unnormed = n - n_normed
     var sumsq: Float64 = 0.0
     for i in range(n_normed):
-        var v = y_ref_ptr[i].cast[.float64]()
+        var v = y_ref_ptr.unsafe_offset(i)[].cast[.float64]()
         sumsq += v * v
     var mean_sq = sumsq / Float64(n_normed)
     var norm_factor = Float64(1) / sqrt(mean_sq + eps.cast[.float64]())
 
     for i in range(n_normed):
-        var v = y_ref_ptr[i].cast[.float64]()
-        var g = gamma_ptr[i].cast[.float64]()
-        normed_ref[i] = (v * norm_factor * g).cast[c_type]()
+        var v = y_ref_ptr.unsafe_offset(i)[].cast[.float64]()
+        var g = gamma_ptr.unsafe_offset(i)[].cast[.float64]()
+        normed_ref.unsafe_offset(i)[] = (v * norm_factor * g).cast[c_type]()
 
     for i in range(n_unnormed):
-        unnormed_ref[i] = y_ref_ptr[n_normed + i]
+        unnormed_ref.unsafe_offset(i)[] = y_ref_ptr.unsafe_offset(
+            n_normed + i
+        )[]
 
 
 def test_gemv_partial_norm[

@@ -119,7 +119,7 @@ def legalize_topk_ids(ids: MutPointer[Int32, _], n_tokens: Int, n_experts: Int):
             while dup:
                 dup = False
                 for j in range(i):
-                    if row[i] == row[j]:
+                    if row.unsafe_offset(i)[] == row.unsafe_offset(j)[]:
                         dup = True
                 if dup:
                     randint(row.unsafe_offset(i), 1, 0, n_experts - 1)

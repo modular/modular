@@ -377,7 +377,7 @@ def _pdl_fill_a_kernel[
     var i = global_idx.x
     var stride = grid_dim.x * block_dim.x
     while i < Int(n):
-        dst[i] = value
+        dst.unsafe_offset(i)[] = value
         i += stride
 
 
@@ -407,7 +407,7 @@ def _pdl_stage_a_kernel[
     var i = global_idx.x
     var stride = grid_dim.x * block_dim.x
     while i < Int(n):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
         i += stride
 
 
@@ -423,7 +423,7 @@ def _pdl_consume_kernel[
     var i = global_idx.x
     var stride = grid_dim.x * block_dim.x
     while i < Int(n):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
         i += stride
 
 

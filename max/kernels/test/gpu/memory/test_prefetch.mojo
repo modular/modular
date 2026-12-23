@@ -42,9 +42,9 @@ def do_prefetch_stack[
     @__address_space(address_space)
     var buffer_storage = Array[Float32, 4](uninitialized=True)
     var buffer = buffer_storage.unsafe_ptr()
-    buffer[0] = output[0]
+    buffer[] = output[]
     prefetch(buffer)
-    output[1] = buffer[0]
+    output.unsafe_offset(1)[] = buffer[]
 
 
 def test_prefetch_nvidia_generic() raises:

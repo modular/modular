@@ -89,10 +89,14 @@ def test_kernel[
     comptime clc_throttle_consumer_arv_count = SCHEDULER_THREADS
 
     comptime for i in range(num_stages):
-        clc_full_mbar[i].init(clc_producer_arv_count)
-        clc_empty_mbar[i].init(clc_consumer_arv_count)
-        clc_throttle_full_mbar[i].init(clc_throttle_producer_arv_count)
-        clc_throttle_empty_mbar[i].init(clc_throttle_consumer_arv_count)
+        clc_full_mbar.unsafe_offset(i)[].init(clc_producer_arv_count)
+        clc_empty_mbar.unsafe_offset(i)[].init(clc_consumer_arv_count)
+        clc_throttle_full_mbar.unsafe_offset(i)[].init(
+            clc_throttle_producer_arv_count
+        )
+        clc_throttle_empty_mbar.unsafe_offset(i)[].init(
+            clc_throttle_consumer_arv_count
+        )
 
     fence_mbarrier_init()
     cluster_sync()
@@ -140,8 +144,8 @@ def test_kernel[
             if is_first_cta_in_cluster and required_clc_query:
                 var index = clc_throttle_producer_state.index()
                 var phase = clc_throttle_producer_state.phase()
-                clc_throttle_empty_mbar[index].wait(phase)
-                _ = clc_throttle_full_mbar[index].arrive()
+                clc_throttle_empty_mbar.unsafe_offset(index)[].wait(phase)
+                _ = clc_throttle_full_mbar.unsafe_offset(index)[].arrive()
 
                 _ = clc_throttle_producer_state.step()
 
@@ -164,8 +168,8 @@ def test_kernel[
             if required_clc_query:
                 var index = clc_throttle_consumer_state.index()
                 var phase = clc_throttle_consumer_state.phase()
-                clc_throttle_full_mbar[index].wait(phase)
-                _ = clc_throttle_empty_mbar[index].arrive()
+                clc_throttle_full_mbar.unsafe_offset(index)[].wait(phase)
+                _ = clc_throttle_empty_mbar.unsafe_offset(index)[].arrive()
 
                 clc_throttle_consumer_state.step()
 
@@ -182,9 +186,9 @@ def test_kernel[
             clc_pipe_consumer_state.step()
 
         comptime for i in range(num_stages):
-            clc_empty_mbar[clc_pipe_producer_state.index()].wait(
-                clc_pipe_producer_state.phase()
-            )
+            clc_empty_mbar.unsafe_offset(
+                clc_pipe_producer_state.index()
+            )[].wait(clc_pipe_producer_state.phase())
             clc_pipe_producer_state.step()
 
     if is_mma:

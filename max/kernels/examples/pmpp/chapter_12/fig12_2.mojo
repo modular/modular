@@ -52,11 +52,11 @@ def filter_kernel(
     """
     var i = block_idx.x * BLOCK_DIM + thread_idx.x
     if UInt32(i) < N:
-        var val = input[i]
+        var val = input.unsafe_offset(i)[]
         if cond(val):
             # Atomic fetch-and-add on output size
             var j = Atomic.fetch_add(output_size, UInt32(1))
-            output[Int(j)] = val
+            output.unsafe_offset(Int(j))[] = val
 
 
 def main() raises:

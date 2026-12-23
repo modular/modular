@@ -25,37 +25,37 @@ from max.gpu.host.info import A100
 def mulhi_u32[
     out_origin: MutOrigin
 ](out_p: MutPointer[UInt32, out_origin], a: UInt32, b: UInt32):
-    out_p[0] = mulhi(a, b)
+    out_p[] = mulhi(a, b)
 
 
 def mulhi_s32[
     out_origin: MutOrigin
 ](out_p: MutPointer[Int32, out_origin], a: Int32, b: Int32):
-    out_p[0] = mulhi(a, b)
+    out_p[] = mulhi(a, b)
 
 
 def mulhi_u64[
     out_origin: MutOrigin
 ](out_p: MutPointer[UInt64, out_origin], a: UInt64, b: UInt64):
-    out_p[0] = mulhi(a, b)
+    out_p[] = mulhi(a, b)
 
 
 def mulhi_s64[
     out_origin: MutOrigin
 ](out_p: MutPointer[Int64, out_origin], a: Int64, b: Int64):
-    out_p[0] = mulhi(a, b)
+    out_p[] = mulhi(a, b)
 
 
 def mulwide_u32[
     out_origin: MutOrigin
 ](out_p: MutPointer[UInt64, out_origin], a: UInt32, b: UInt32):
-    out_p[0] = mulwide(a, b)
+    out_p[] = mulwide(a, b)
 
 
 def mulwide_s32[
     out_origin: MutOrigin
 ](out_p: MutPointer[Int64, out_origin], a: Int32, b: Int32):
-    out_p[0] = mulwide(a, b)
+    out_p[] = mulwide(a, b)
 
 
 def _assert_single_multiply(asm: String, instruction: StaticString) raises:

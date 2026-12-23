@@ -1668,8 +1668,8 @@ struct _MirrorSink(TopkSink):
 
     @inline(.always)
     def store(self, idx: Int, col: Int32):
-        self.out[idx] = col
-        self.mirror[idx] = _mirror_of(col, self.row)
+        self.out.unsafe_offset(idx)[] = col
+        self.mirror.unsafe_offset(idx)[] = _mirror_of(col, self.row)
 
 
 @inline(.always)
@@ -1704,7 +1704,10 @@ struct _MirrorBound(RowBound):
     def row(
         self, row: Int, out_idxs: MutPointer[Int32, _]
     ) -> Tuple[Int, _MirrorSink]:
-        return (Int(self.bounds[row]), _MirrorSink(out_idxs, self.mirror, row))
+        return (
+            Int(self.bounds.unsafe_offset(row)[]),
+            _MirrorSink(out_idxs, self.mirror, row),
+        )
 
     def _to_device_type(
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]

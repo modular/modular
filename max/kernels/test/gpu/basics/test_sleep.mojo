@@ -134,8 +134,8 @@ def perf_counter_kernel(
     sleep(0.01)
     var pc_end = perf_counter_ns()
     var gpc_end = global_perf_counter_ns()
-    result_ptr[0] = UInt64(pc_end - pc_start)
-    result_ptr[1] = gpc_end - gpc_start
+    result_ptr[] = UInt64(pc_end - pc_start)
+    result_ptr.unsafe_offset(1)[] = gpc_end - gpc_start
 
 
 def test_perf_counter_ns(ctx: DeviceContext) raises:

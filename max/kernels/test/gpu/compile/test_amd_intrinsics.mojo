@@ -22,7 +22,7 @@ def sendmsg_kernel():
 
 
 def implicitarg_ptr_kernel[y_origin: MutOrigin](y: MutPointer[UInt8, y_origin]):
-    y[0] = implicitarg_ptr()[0]
+    y[] = implicitarg_ptr()[]
 
 
 def test_sendmsg() raises:

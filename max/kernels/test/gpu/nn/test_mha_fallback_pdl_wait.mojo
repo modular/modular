@@ -103,11 +103,11 @@ def _late_publish[
     var tid = Int(thread_idx.x + block_idx.x * block_dim.x)
     var stride = Int(grid_dim.x * block_dim.x)
     for i in range(tid, Int(n0), stride):
-        dst0[i] = src0[i]
+        dst0.unsafe_offset(i)[] = src0.unsafe_offset(i)[]
     for i in range(tid, Int(n1), stride):
-        dst1[i] = src1[i]
+        dst1.unsafe_offset(i)[] = src1.unsafe_offset(i)[]
     for i in range(tid, Int(n2), stride):
-        dst2[i] = src2[i]
+        dst2.unsafe_offset(i)[] = src2.unsafe_offset(i)[]
 
 
 struct _Operand[dtype: DType](Movable):
@@ -194,7 +194,7 @@ def _unwaited_read(
     """Copies `src` to `dst` with no PDL wait, as a kernel missing one would."""
     var i = Int(thread_idx.x + block_idx.x * block_dim.x)
     if i < Int(n):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 def _dependent_overlaps(ctx: DeviceContext, delay_us: Int) raises:
