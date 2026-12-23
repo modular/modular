@@ -216,6 +216,29 @@ bool ParameterEvaluationContext::isMaterializationContext() const {
   return false;
 }
 
+/// Read the default from the IR declaration. A null result means no default;
+/// failure means the index did not name a field.
+FailureOr<TypedAttr> ParameterEvaluationContext::resolveStructFieldDefault(
+    ResolvedStructHandle resolved, size_t index) {
+  auto result = resolved.decl.getFieldDefault(index);
+  if (failed(result))
+    emitMaterializationError("struct field index " + Twine(index) +
+                             " is out of bounds");
+  return result;
+}
+
+/// The IR is already resolved in the base context. Inspect it directly so
+/// this query cannot dispatch to the parser's lazy initializer resolution.
+FailureOr<bool>
+ParameterEvaluationContext::hasStructFieldDefault(ResolvedStructHandle resolved,
+                                                  size_t index) {
+  auto result =
+      ParameterEvaluationContext::resolveStructFieldDefault(resolved, index);
+  if (failed(result))
+    return failure();
+  return static_cast<bool>(*result);
+}
+
 Operation *ParameterEvaluationContext::resolveConformanceForStruct(
     ResolvedStructHandle resolved, TraitSymbolAttr traitSymbol,
     StringAttr /*witnessName*/) {

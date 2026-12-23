@@ -1852,7 +1852,7 @@ def paramfor_next_value[
         abort()
 
 
-struct Optional[T: Movable](
+struct Optional[T: AnyType](
     Copyable where conforms_to(T, Copyable),
     EnumLike,
     ImplicitlyCopyable where conforms_to(T, ImplicitlyCopyable),
@@ -1865,9 +1865,15 @@ struct Optional[T: Movable](
         pass
 
     @implicit
-    def __init__(out self, var value: Self.T):
+    def __init__(
+        out self, var value: Self.T
+    ) where conforms_to(Self.T, Movable):
         # This isn't correct impl, but silences an error.
         __mlir_op.`lit.ownership.mark_destroyed`(__get_mvalue_as_litref(value))
+
+    def __init__[F: def() -> Self.T](out self, *, init_with: F):
+        # Model the in-place signature without requiring a movable payload.
+        pass
 
     @implicit
     def __init__(out self, value: NoneType):
@@ -1886,8 +1892,9 @@ struct Optional[T: Movable](
     comptime _enum_case_names = ParameterList.of[
         "none".value, "some".value
     ].values
+    # The Tuple stub only models movable payloads.
     comptime _enum_case_types: _MLIR.KGENParamListType[AnyType] = TypeList.of[
-        Tuple[], Tuple[Self.T]
+        Tuple[], Tuple[downcast[Self.T, Movable]]
     ].values
 
     def _get_enum_discriminant(self) -> Int:

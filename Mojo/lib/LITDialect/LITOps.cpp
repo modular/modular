@@ -1365,6 +1365,15 @@ void StructDeclOp::getFieldTypes(SmallVectorImpl<TypedAttr> &types,
     types.push_back(TypeParamAttr::get(field.getType(), metaType));
 }
 
+/// Read the default already attached to the stored field. The parser handles
+/// lazy resolution before a typed initializer is available on the op.
+FailureOr<TypedAttr> StructDeclOp::getFieldDefault(size_t index) {
+  for (auto [idx, field] : llvm::enumerate(getFieldDecls()))
+    if (idx == index)
+      return field.getInitValueAttr();
+  return failure();
+}
+
 FailureOr<ArrayAttr> StructDeclOp::getAnnotations(std::optional<int> fieldIdx) {
   if (!fieldIdx.has_value())
     return getAnnotationsAttr();
