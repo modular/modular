@@ -18,11 +18,11 @@ from std.builtin.device_passable import (
 )
 from std.collections.optional import Optional
 from std.memory import ImmOpaquePointer, MutOpaquePointer, OpaquePointer
-from std.reflection import SourceLocation
+from std.reflection import SourceLocation, reflect_fn
 from std.sys import size_of, CompilationTarget
 
 from .device_context import (
-    _checked_call,
+    _enqueue_packed_checked,
     _FunctionEnqueuer,
     LegacyDeviceContext,
 )
@@ -119,7 +119,7 @@ def call_with_pack_checked_metal[
     """Encodes Metal kernel arguments and enqueues the function via `ctx`.
 
     Parameters:
-        func: The function symbol used by `_checked_call` for error messages.
+        func: The function symbol used for error messages.
         Ts: The host argument types being passed to the kernel.
         ContextT: The `_FunctionEnqueuer` implementation receiving the launch.
         num_passed_args: The compile-time count of arguments in `args`.
@@ -130,7 +130,7 @@ def call_with_pack_checked_metal[
         host_args: Pack of host-layout arguments to encode.
         func_handle: Handle to the compiled `DeviceFunction` to launch.
         device_context: The device context backing the function, used for
-            error reporting in `_checked_call`.
+            error reporting.
         translated_arg_offsets: Per-argument offsets into `translated_args_ptr`,
             or `-1` for zero-sized arguments that should be skipped.
         extra_align: Alignment padding to add to each `translated_arg_offset`.
@@ -138,8 +138,7 @@ def call_with_pack_checked_metal[
             bytes, owned by the caller.
         config: The grid and block dimensions, the dynamic shared memory
             size in bytes, and the launch attributes.
-        location: Source location threaded through `_checked_call` for error
-            messages.
+        location: Source location threaded through for error messages.
     """
     comptime extra_host_count = host_args.Ts.length
     comptime num_slots = max(num_passed_args + extra_host_count, 1)
@@ -230,14 +229,18 @@ def call_with_pack_checked_metal[
     ](fill=Pointer(to=metal_args).unsafe_bitcast[NoneType]())
     var metal_args_addrs = metal_args_addrs_storage.unsafe_ptr()
 
-    _checked_call[func](
-        ctx._legacy_enqueue(
-            func_handle,
-            config,
-            metal_args_addrs,
-            UInt32(translated_arg_idx),
-            Optional[Pointer[UInt64, MutUnsafeUntrackedOrigin]](),
-        ),
+    # Use the source-level function name for the error message. This is purely
+    # a display string; kernel launch/compilation continues to use the mangled
+    # linkage name elsewhere.
+    comptime func_name = reflect_fn[func].display_name()
+    _enqueue_packed_checked(
+        ctx,
+        func_handle=func_handle,
         device_context=device_context,
+        func_name=func_name,
+        dense_args_addrs=metal_args_addrs,
+        dense_args_sizes=Optional[Pointer[UInt64, MutUnsafeUntrackedOrigin]](),
+        num_args=translated_arg_idx,
+        config=config,
         location=location,
     )

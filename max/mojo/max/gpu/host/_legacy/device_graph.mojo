@@ -2791,7 +2791,7 @@ struct _DeviceGraphBuilderEnqueuer[
         Forwards to `AsyncRT_DeviceGraphBuilder_addFunctionDirect`,
         attaching the dependency list captured at construction time so it
         is applied to the node being added. See
-        `_FunctionEnqueuer._legacy_enqueue` for the full contract.
+        `_FunctionEnqueuer` for the full contract.
 
         Args:
             func_handle: Handle to the compiled `DeviceFunction` to launch.

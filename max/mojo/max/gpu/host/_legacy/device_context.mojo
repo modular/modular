@@ -185,28 +185,6 @@ def _run_cpu_range_function[
 # Define helper methods to call AsyncRT bindings.
 
 
-@inline(.always)
-def _checked_call[
-    func: Some[TrivialRegisterPassable]
-](
-    err: _CString,
-    *,
-    device_context: LegacyDeviceContext,
-    location: SourceLocation,
-) raises:
-    # Use the source-level function name for the error message. This is purely
-    # a display string; kernel launch/compilation continues to use the mangled
-    # linkage name elsewhere.
-    comptime func_name = reflect_fn[func].display_name()
-    if err:
-        _raise_call_error(
-            err,
-            func_name=func_name,
-            device_context=device_context,
-            location=location,
-        )
-
-
 @inline(.never)
 def _raise_call_error(
     err: _CString,
@@ -215,8 +193,9 @@ def _raise_call_error(
     device_context: LegacyDeviceContext,
     location: SourceLocation,
 ) raises:
-    # `_checked_call` is inlined into every kernel launch instantiation and
-    # this message build is the bulk of its body, so it stays out of line.
+    # The launch wrappers are inlined into every kernel launch instantiation
+    # and this message build is the bulk of the error branch, so it stays out
+    # of line.
     var err_msg = _string_from_owned_charptr(err)
     raise Error(
         location,
@@ -1642,9 +1621,9 @@ trait _FunctionEnqueuer:
     """Trait for contexts that can enqueue a `DeviceFunction`.
 
     Implementers (`DeviceContext`, `DeviceStream`, and `DeviceGraphBuilder`)
-    each call the appropriate AsyncRT C ABI inside their `_legacy_enqueue`
-    implementation. The argument shape is fixed by the shared C ABI; only
-    the underlying function called varies between implementers.
+    each call the appropriate AsyncRT C ABI inside their implementation.
+    The argument shape is fixed by the shared C ABI; only the underlying
+    function called varies between implementers.
     """
 
     def _legacy_enqueue[
@@ -1681,7 +1660,7 @@ trait _FunctionEnqueuer:
         Returns:
             A C-string carrying an error message on failure, or an empty
             string on success. The caller is responsible for checking the
-            result (typically via `_checked_call`).
+            result (typically via `_enqueue_packed_checked`).
         """
         ...
 
@@ -1801,7 +1780,7 @@ struct LegacyDeviceStream(ImplicitlyCopyable, _FunctionEnqueuer):
 
         Forwards directly to `AsyncRT_DeviceStream_enqueueFunctionDirect`,
         scheduling the kernel on the underlying CUDA/HIP stream. See
-        `_FunctionEnqueuer._legacy_enqueue` for the full contract.
+        `_FunctionEnqueuer` for the full contract.
 
         Args:
             func_handle: Handle to the compiled `DeviceFunction` to launch.
@@ -2283,19 +2262,14 @@ def _check_func_attribute(func_attribute: OptionalReg[FuncAttribute]) raises:
 
 
 @inline(.never)
-def _enqueue_packed_checked[
-    # TODO(MOCO-5073): Remove once nested autoparameterization is supported
-    dense_args_origin: ImmOrigin,
-    dense_args_sizes_origin: MutOrigin,
-    //,
-](
+def _enqueue_packed_checked(
     ctx: Some[_FunctionEnqueuer],
     *,
     func_handle: _DeviceFunctionPtr[mut=True],
     device_context: LegacyDeviceContext,
     func_name: StaticString,
-    dense_args_addrs: MutPointer[ImmOpaquePointer[dense_args_origin], _],
-    dense_args_sizes: Optional[Pointer[UInt64, dense_args_sizes_origin]],
+    dense_args_addrs: MutPointer[ImmOpaquePointer[_], _],
+    dense_args_sizes: Optional[MutPointer[UInt64, _]],
     num_args: Int,
     config: M_driver_queue_execute_config_gpu[_],
     location: SourceLocation,
@@ -2311,7 +2285,7 @@ def _enqueue_packed_checked[
     var err = ctx._legacy_enqueue(
         func_handle,
         config,
-        dense_args_addrs.as_unsafe_any_origin(),
+        dense_args_addrs,
         UInt32(num_args),
         dense_args_sizes,
     )
@@ -3158,26 +3132,28 @@ struct LegacyDeviceExternalFunction[
             )
             var metal_args_addrs = [ptr]
 
-            _checked(
-                ctx._legacy_enqueue(
-                    self._handle,
-                    config,
-                    metal_args_addrs.ptr(),
-                    UInt32(num_args),
-                    no_arg_sizes,
-                ),
+            _enqueue_packed_checked(
+                ctx,
+                func_handle=self._handle,
+                device_context=self._context,
+                func_name="<external function>",
+                dense_args_addrs=metal_args_addrs.ptr(),
+                dense_args_sizes=no_arg_sizes,
+                num_args=num_args,
+                config=config,
                 location=location.or_else(call_location()),
             )
             return
 
-        _checked(
-            ctx._legacy_enqueue(
-                self._handle,
-                config,
-                dense_args.addrs.unsafe_ptr(),
-                UInt32(num_args),
-                no_arg_sizes,
-            ),
+        _enqueue_packed_checked(
+            ctx,
+            func_handle=self._handle,
+            device_context=self._context,
+            func_name="<external function>",
+            dense_args_addrs=dense_args.addrs.unsafe_ptr(),
+            dense_args_sizes=no_arg_sizes,
+            num_args=num_args,
+            config=config,
             location=location.or_else(call_location()),
         )
 
@@ -3602,7 +3578,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         """Enqueues a kernel launch on this context's default stream.
 
         Forwards directly to `AsyncRT_DeviceContext_enqueueFunctionDirect`.
-        See `_FunctionEnqueuer._legacy_enqueue` for the full contract.
+        See `_FunctionEnqueuer` for the full contract.
 
         Args:
             func_handle: Handle to the compiled `DeviceFunction` to launch.
