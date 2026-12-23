@@ -23,10 +23,13 @@ from algorithm.mapreduce.join import SingleParticipant
 from algorithm.mapreduce.monoids import (
     ArgMax,
     ArgMin,
+    OnlineLogSumExp,
     ReduceMax,
     ReduceMin,
     ReduceProduct,
     ReduceSum,
+    TopTokenLogit,
+    Welford,
 )
 from algorithm.mapreduce.reduce_op import ReduceOp
 from algorithm.reduce_op import ReduceOp as OldReduceOp
@@ -34,6 +37,8 @@ from builtin_kernels import monoids as old
 from std.builtin.rebind import downcast
 from std.testing import TestSuite, assert_almost_equal, assert_equal
 from std.utils.coord import CoordLike
+from std.math import iota
+from std.utils.numerics import min_finite, neg_inf
 
 
 def _values[dtype: DType](count: Int, seed: Int) -> List[Scalar[dtype]]:
@@ -137,6 +142,55 @@ def test_arg_reductions_pick_the_lowest_position_on_ties() raises:
         ArgMax[DType.int32, DType.int64, 4],
         old.ArgMax[DType.int32, DType.int64, 4],
     ](_values[DType.int32](4 * 50, 10))
+
+
+def _check_log_sum_exp_edges() raises:
+    """Rows the rowwise monoid gets wrong, checked directly: a row of -inf
+    holds no value, and a row of the lowest finite value counts every one."""
+    comptime State = OnlineLogSumExp[DType.float32, 8]
+    var empty = State()
+    var lowest = State()
+    for column in range(0, 40, 8):
+        var positions = iota[DType.int64, 8](Int64(column))
+        empty.accumulate(
+            SIMD[DType.float32, 8](neg_inf[DType.float32]()), positions
+        )
+        lowest.accumulate(
+            SIMD[DType.float32, 8](min_finite[DType.float32]()), positions
+        )
+    var none = empty.join_all(SingleParticipant())
+    assert_equal(none.m[0], neg_inf[DType.float32]())
+    assert_equal(none.l[0], 0)
+    var all = lowest.join_all(SingleParticipant())
+    assert_equal(all.m[0], min_finite[DType.float32]())
+    assert_equal(all.l[0], 40)
+
+
+def test_log_sum_exp_and_welford() raises:
+    _compare[
+        OnlineLogSumExp[DType.float32, 8], old.OnlineLogSumExp[DType.float32, 8]
+    ](_values[DType.float32](8 * 37, 11))
+    # -inf values, and lane 0 that only ever sees -inf (an identity lane).
+    var masked = _values[DType.float32](8 * 37, 14)
+    for i in range(len(masked)):
+        if i % 8 == 0 or i % 5 == 0:
+            masked[i] = neg_inf[DType.float32]()
+    _compare[
+        OnlineLogSumExp[DType.float32, 8], old.OnlineLogSumExp[DType.float32, 8]
+    ](masked)
+    _check_log_sum_exp_edges()
+    _compare[Welford[DType.float32, 8], old.Welford[DType.float32, 8]](
+        _values[DType.float32](8 * 37, 12)
+    )
+
+
+def test_top_token_logit_ignores_minus_infinity() raises:
+    var values = _values[DType.float32](8 * 21, 13)
+    for i in range(0, len(values), 5):
+        values[i] = neg_inf[DType.float32]()
+    _compare[
+        TopTokenLogit[DType.float32, 8], old.TopTokenLogit[DType.float32, 8]
+    ](values)
 
 
 def main() raises:
