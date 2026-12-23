@@ -1704,6 +1704,17 @@ class KVCacheParamInterface(CacheLeafParamInterface, Protocol):
             )
 
     @property
+    def maps_pages_on_demand(self) -> bool:
+        """Whether the cache's kernels map only the pages they touch.
+
+        Such a cache is exempt from the
+        :attr:`max.driver.Device.max_single_alloc_size` cap. Set it only on
+        devices whose largest reported allocation is a per-launch mapping
+        budget.
+        """
+        ...
+
+    @property
     def kv_hash_algo(self) -> KVHashAlgo:
         """Hash algorithm used for KV-cache block identity."""
         ...
@@ -1902,6 +1913,10 @@ class KVCacheParams(KVCacheParamInterface):
     ``create_gather4_tma_tile`` descriptors, whose row coordinate is ``Int32``.
     ``test_mla_index_kpool_past_int32_rows.mojo`` runs the Hy4-flash indexer
     past 2^31 rows."""
+
+    maps_pages_on_demand: bool = False
+    """See :attr:`KVCacheParamInterface.maps_pages_on_demand`."""
+
     scratch: bool = False
     """Whether the cache is one block a request, kept until release and never
     published. Excludes :attr:`window_size`."""
@@ -4253,6 +4268,14 @@ class MultiKVCacheParams(KVCacheParamInterface):
                 raise ValueError("Unable to flatten nested KV tree")
             out.append(tree.leaves(child, leaf=KVCacheInputsPerDevice))
         return tuple(out)
+
+    @property
+    def maps_pages_on_demand(self) -> bool:
+        """Whether every child is an attention cache that maps on demand."""
+        return all(
+            _is_attention(child) and child.maps_pages_on_demand
+            for child in self.children.values()
+        )
 
     @property
     def replicates_kv_across_tp(self) -> bool:

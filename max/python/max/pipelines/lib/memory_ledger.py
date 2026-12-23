@@ -897,7 +897,7 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
         max_seq_len_fitting_in_cache,
     )
 
-    from .memory_plan import vision_cache_plan
+    from .memory_plan import apply_single_alloc_cap, vision_cache_plan
 
     config = pipeline.pipeline_config
     devices: list[Device] = list(pipeline._devices)
@@ -960,10 +960,7 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
 
     def carve(cache_bytes: int) -> tuple[int, Any]:
         """The KV bytes and vision cache plan ``cache_bytes`` leaves."""
-        # One buffer per device; a device caps its largest allocation.
-        cache_bytes = min(
-            cache_bytes, sum(d.max_single_alloc_size for d in devices)
-        )
+        cache_bytes = apply_single_alloc_cap(params, devices, cache_bytes)
         vision_bytes, vision = vision_cache_plan(
             config, plan.vision_cache_plan, cache_bytes, len(devices)
         )
