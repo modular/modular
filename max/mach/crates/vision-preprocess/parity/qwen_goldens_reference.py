@@ -18,8 +18,8 @@ path (never through `max.pipelines`, whose package imports need torch):
 
 - `qwen3vl_moe/tokenizer.py` `qwen3vl_image_preprocessing` (patchify) —
   extracted verbatim from the file's AST so it cannot drift from what ships.
-- `qwen2_5vl/nn/qwen_vl_utils.py` `smart_resize`.
-- `qwen2_5vl/nn/data_processing.py` `mrope_pos_ids_3d`.
+- `qwen3vl_moe/data_processing.py` `smart_resize`.
+- `qwen3vl_moe/data_processing.py` `mrope_pos_ids_3d`.
 - `qwen3vl_moe/data_processing.py`
   `get_bilinear_interpolation_weights_and_indices`, `get_seqlens`.
 
@@ -78,12 +78,6 @@ def _stub_max_profiler() -> None:
 
 def _load_references() -> tuple[Preprocess, Mrope, types.ModuleType]:
     _stub_max_profiler()
-    qvu = _load_by_path(
-        "qwen_vl_utils_ref", ARCH / "qwen2_5vl/nn/qwen_vl_utils.py"
-    )
-    dp25 = _load_by_path(
-        "qwen25_dp_ref", ARCH / "qwen2_5vl/nn/data_processing.py"
-    )
     dp3 = _load_by_path("qwen3_dp_ref", ARCH / "qwen3vl_moe/data_processing.py")
 
     tok_src = (ARCH / "qwen3vl_moe/tokenizer.py").read_text()
@@ -97,7 +91,7 @@ def _load_references() -> tuple[Preprocess, Mrope, types.ModuleType]:
     ns = {
         "np": np,
         "npt": None,  # annotations stay strings via the future flag below
-        "smart_resize": qvu.smart_resize,
+        "smart_resize": dp3.smart_resize,
         "Image": Image,
         "QWEN3VL_MAX_PIXELS": dp3.QWEN3VL_MAX_PIXELS,
     }
@@ -114,7 +108,7 @@ def _load_references() -> tuple[Preprocess, Mrope, types.ModuleType]:
         ),
         ns,
     )
-    return ns["qwen3vl_image_preprocessing"], dp25.mrope_pos_ids_3d, dp3
+    return ns["qwen3vl_image_preprocessing"], dp3.mrope_pos_ids_3d, dp3
 
 
 def synth_image(w: int, h: int) -> Image.Image:

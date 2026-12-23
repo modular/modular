@@ -53,7 +53,6 @@ family.
    pipelines.architectures.mtp_inkling
    pipelines.architectures.muse_glimmer
    pipelines.architectures.olmo3
-   pipelines.architectures.qwen2_5vl
    pipelines.architectures.qwen3_5
    pipelines.architectures.qwen3_embedding
    pipelines.architectures.qwen3vl_moe
@@ -97,7 +96,6 @@ Text generation
    ~max.pipelines.architectures.mtp_inkling
    ~max.pipelines.architectures.muse_glimmer
    ~max.pipelines.architectures.olmo3
-   ~max.pipelines.architectures.qwen2_5vl
    ~max.pipelines.architectures.qwen3_5
    ~max.pipelines.architectures.qwen3vl_moe
    ~max.pipelines.architectures.ricursiveforcausallm

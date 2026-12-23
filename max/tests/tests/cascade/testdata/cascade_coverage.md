@@ -95,7 +95,6 @@ it. `--legacy` serves every model on the legacy server.
 | OlmoForCausalLM_ModuleV3                       | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | Phi3ForCausalLM_ModuleV3                       | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | Qwen2ForCausalLM_ModuleV3                      | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
-| Qwen2_5_VLForConditionalGeneration             | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | Qwen3DSparkModel                               | text_generation       | python | standard server handling | Qwen3DSparkModel registers no decoder graph by role, which max export needs                       |
 | Qwen3ForCausalLM                               | embeddings_generation | python | standard server handling | the Mach worker serves text generation, not embeddings_generation                                 |
 | Qwen3VLForConditionalGeneration                | text_generation       | python | standard server handling | the Mach engine feeds Qwen3-VL's M-RoPE positions from the device                                 |

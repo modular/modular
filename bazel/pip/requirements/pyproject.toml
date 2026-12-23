@@ -158,7 +158,6 @@ dependencies = [
 
   # Video processing
   "av",
-  "opencv-python",
 
   # Have torch dependencies, but are otherwise not platform specific
   "accelerate>=1.15.0",  # transformers v5 requires >=1.1.0 (ACCELERATE_MIN_VERSION)
@@ -166,7 +165,6 @@ dependencies = [
   "mteb",
   "optimum",
   "peft", # For LoRA adapter support
-  "qwen-vl-utils",
   "timm==1.0.16",
   "torchmetrics",
 ]

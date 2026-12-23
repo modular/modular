@@ -882,8 +882,8 @@ pub mod test_plans {
         .expect("item positions")
     }
 
-    /// The one-device plan of `model`'s vision graph: `gemma4`, `qwen3_5`,
-    /// `qwen2_5vl` or `muse_glimmer` from MAX's snapshot, or `minimax_m3`, whose tree lives
+    /// The one-device plan of `model`'s vision graph: `gemma4`, `qwen3_5` or
+    /// `muse_glimmer` from MAX's snapshot, or `minimax_m3`, whose tree lives
     /// outside it.
     ///
     /// # Panics
@@ -1047,7 +1047,7 @@ mod tests {
 
     #[test]
     fn every_vision_tree_max_records_plans() {
-        for name in ["gemma4", "qwen3_5", "qwen2_5vl", "muse_glimmer"] {
+        for name in ["gemma4", "qwen3_5", "muse_glimmer"] {
             plan(name);
         }
     }
@@ -1305,10 +1305,10 @@ mod tests {
         assert_eq!(launch.tensors["cu_seqlens"].ints(), [0, 4, 12]);
     }
 
-    /// A Qwen2.5-VL item whose `patches` rows merge 4 to 1 into the tokens
-    /// its `window_index` permutes.
-    fn qwen2_5vl_item(patches: usize, window_index: &[i64]) -> VisionInputs {
-        let p = u32::try_from(patches).unwrap();
+    /// A Muse Glimmer item of `patches` patch rows, whose `window_index`
+    /// permutes them into window order.
+    fn muse_glimmer_item(patches: usize, window_index: &[i64]) -> VisionInputs {
+        let p = u32::try_from(patches).expect("test patch counts fit a u32");
         let tensors = BTreeMap::from([
             (
                 "pixel_values".to_owned(),
@@ -1319,12 +1319,32 @@ mod tests {
                 ),
             ),
             (
-                "rot_pos_ids".to_owned(),
-                HostTensor::new(vec![patches, 2], &vec![0i64; patches * 2]),
+                "interp_idx".to_owned(),
+                HostTensor::new(vec![patches, 4], &vec![0i32; patches * 4]),
+            ),
+            (
+                "interp_w".to_owned(),
+                HostTensor::from_bytes(Dtype::Float32, vec![patches, 4], vec![0; patches * 16]),
             ),
             (
                 "window_index".to_owned(),
-                HostTensor::new(vec![window_index.len()], window_index),
+                HostTensor::new(vec![patches], window_index),
+            ),
+            (
+                "reverse_index".to_owned(),
+                HostTensor::new(vec![patches], &vec![0i64; patches]),
+            ),
+            (
+                "pixel_shuffle_index".to_owned(),
+                HostTensor::new(vec![patches], &vec![0i64; patches]),
+            ),
+            (
+                "rot_cos".to_owned(),
+                HostTensor::from_bytes(Dtype::Float32, vec![patches, 96], vec![0; patches * 384]),
+            ),
+            (
+                "rot_sin".to_owned(),
+                HostTensor::from_bytes(Dtype::Float32, vec![patches, 96], vec![0; patches * 384]),
             ),
             (
                 "cu_seqlens".to_owned(),
@@ -1334,49 +1354,63 @@ mod tests {
                 "cu_window_seqlens".to_owned(),
                 HostTensor::new(vec![2], &[0u32, p]),
             ),
-            ("max_seqlen".to_owned(), HostTensor::new(vec![1], &[p])),
+            ("max_seqlen".to_owned(), HostTensor::new(vec![], &[p])),
             (
                 "max_window_seqlen".to_owned(),
-                HostTensor::new(vec![1], &[p]),
+                HostTensor::new(vec![], &[p]),
             ),
-            ("max_grid_size".to_owned(), HostTensor::new(vec![], &[4i32])),
         ]);
         VisionInputs {
             tensors,
-            rows: window_index.len(),
+            rows: patches,
         }
     }
 
-    /// `window_index` indexes merged tokens, so MAX's Qwen2.5-VL
-    /// `batch_processor` offsets each item's by the lengths of the earlier
-    /// items' `window_index`, not by their patch rows.
+    /// Muse Glimmer's `window_index` indexes patch rows, so the plan offsets
+    /// each item's by the earlier items' patch rows, not by the lengths of
+    /// the items' index tensors.
     #[test]
-    fn qwen2_5vl_window_indices_offset_by_their_own_lengths() {
+    fn muse_glimmer_window_indices_offset_by_their_patch_rows() {
         let items = [
-            qwen2_5vl_item(4, &[0]),
-            qwen2_5vl_item(16, &[2, 0, 3, 1]),
-            qwen2_5vl_item(8, &[1, 0]),
+            muse_glimmer_item(4, &[0, 1, 2, 3]),
+            muse_glimmer_item(16, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]),
+            muse_glimmer_item(8, &[0, 1, 2, 3, 4, 5, 6, 7]),
         ];
         let refs: Vec<&VisionInputs> = items.iter().collect();
-        let max_packs = [0, 3, 1, 4, 2, 6, 5];
-        let launch = plan("qwen2_5vl").pack(&refs).expect("pack");
-        assert_eq!(launch.tensors["window_index"].ints(), max_packs);
+        let pack = |items: &[&VisionInputs]| plan("muse_glimmer").pack(items).expect("pack");
+        let launch = pack(&refs);
+        assert_eq!(
+            launch.tensors["window_index"].ints(),
+            [
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+                23, 24, 25, 26, 27
+            ]
+        );
 
-        let as_row_index: Node = test_plans::inputs("qwen2_5vl")
+        // `vision_self_index` offsets an item's entries by the entries the
+        // earlier items hold, not by their anchor rows: with one entry per
+        // patch row, the two rules agree.
+        let as_self_index: Node = test_plans::inputs("muse_glimmer")
             .into_iter()
             .map(|item| match item {
-                engine_batch::Item::Group(mut g) if g.name == "windows" => {
-                    g.kind = Some("vision_row_index".into());
+                engine_batch::Item::Group(mut g) if g.name == "window_order" => {
+                    g.kind = Some("vision_self_index".into());
                     engine_batch::Item::Group(g)
                 }
                 other => other,
             })
             .collect();
-        let launch = VisionPlan::new(&as_row_index, &outputs(8))
+        let launch = VisionPlan::new(&as_self_index, &outputs(8))
             .expect("plan")
             .pack(&refs)
             .expect("pack");
-        assert_ne!(launch.tensors["window_index"].ints(), max_packs);
+        assert_eq!(
+            launch.tensors["window_index"].ints(),
+            [
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
+                23, 24, 25, 26, 27
+            ]
+        );
     }
 
     /// M3 items concatenate their patch rows and positions, offset their

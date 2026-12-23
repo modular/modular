@@ -813,7 +813,7 @@ static REGISTRY: &[Profile] = &[
         media_counts: MediaCountCaps::DEFAULT,
     },
     // max/python/max/pipelines/architectures/qwen3vl_moe/tokenizer.py
-    // (qwen3vl_image_preprocessing) over qwen2_5vl/nn/qwen_vl_utils.py's
+    // (qwen3vl_image_preprocessing) over qwen3vl_moe/data_processing.py's
     // smart_resize. The image path always takes the area-budget branch: MAX
     // calls smart_resize with min/max_pixels only, never a long side, so the
     // long-side branch is disabled here (default 0) and hints are ignored.

@@ -582,7 +582,6 @@
                 "api/python/pipelines.architectures.mtp_inkling",
                 "api/python/pipelines.architectures.muse_glimmer",
                 "api/python/pipelines.architectures.olmo3",
-                "api/python/pipelines.architectures.qwen2_5vl",
                 "api/python/pipelines.architectures.qwen3_5",
                 "api/python/pipelines.architectures.qwen3_embedding",
                 "api/python/pipelines.architectures.qwen3vl_moe",

@@ -444,11 +444,6 @@ def register_all_models() -> None:
             "qwen2_modulev3_arch",
         ),
         _LazyArch(
-            "Qwen2_5_VLForConditionalGeneration",
-            ".qwen2_5vl",
-            "qwen2_5_vl_arch",
-        ),
-        _LazyArch(
             "Qwen3_5ForConditionalGeneration", ".qwen3_5", "qwen3_5_arch"
         ),
         _LazyArch("Qwen3_5ForCausalLM", ".qwen3_5", "qwen3_5_text_arch"),

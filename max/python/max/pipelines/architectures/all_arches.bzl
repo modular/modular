@@ -74,7 +74,6 @@ ALL_ARCHITECTURES = [
     "//max/python/max/pipelines/architectures/phi3_modulev3",
     "//max/python/max/pipelines/architectures/pixtral_modulev3",
     "//max/python/max/pipelines/architectures/qwen2_modulev3",
-    "//max/python/max/pipelines/architectures/qwen2_5vl",
     "//max/python/max/pipelines/architectures/qwen3_5",
     "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
     "//max/python/max/pipelines/architectures/qwen3_embedding",

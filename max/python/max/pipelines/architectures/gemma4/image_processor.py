@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import numpy as np
 import numpy.typing as npt
-from max.pipelines.architectures.qwen2_5vl.nn.qwen_vl_utils import to_rgb
+from max.pipelines.lib.tokenizer import to_rgb
 from PIL import Image
 
 from .processing_utils import (

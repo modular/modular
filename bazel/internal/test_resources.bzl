@@ -445,17 +445,6 @@ TEST_RESOURCES = {
             "memory": 2246,
         },
     },
-    "//max/tests/integration/architectures/qwen2_5vl:test_compute_scatter_gather_indices": {
-        "default": {
-            "cpu": 2,
-            "memory": 776,
-        },
-    },
-    "//max/tests/integration/architectures/qwen2_5vl:test_vision_functions": {
-        "default": {
-            "memory": 14933,
-        },
-    },
     "//max/tests/integration/architectures/qwen3vl:test_vision_functions": {
         "default": {
             "cpu": 2,

@@ -12,9 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 # Copied from
 # max/python/max/pipelines/architectures/qwen3vl_moe/nn/data_processing.py
-# at main 4df8111afba. mrope_pos_ids_3d and smart_resize are copied from
-# qwen2_5vl/nn/data_processing.py and qwen2_5vl/nn/qwen_vl_utils.py at the
-# same commit.
+# at main 4df8111afba.
 """Turns Qwen3.5 pixel values into the vision graph's inputs."""
 
 from __future__ import annotations
