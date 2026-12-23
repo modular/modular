@@ -22,8 +22,8 @@ one wrote on another core. Each stage is its own `@inline(.never)` function
 guards, either of which hangs the kernel; `fused_attn_mxfp6.mojo`). The two
 all-reduces of a layer run as phases on core 0's HVX threads
 (`qshmem_allreduce_put_body`), in place on the sublayer's partial sum, and
-the launch goes through `_enqueue_layer_kernel`, the only dispatch that
-carries the qshmem regions.
+the launch goes through `_enqueue_layer_kernel`, which carries the qshmem
+regions.
 """
 
 from std.math import align_up, ceildiv

@@ -122,6 +122,13 @@ _EIGHT_RANK_TESTS = [
     "test_glm53_prefill_allreduce.mojo",
 ]
 
+# The deferred-KV tests whose 4-rank cases (their own `_tp4` targets below,
+# selected by `DRAGONFLY_DEFERRED_TP4`) import the shared qshmem test utils;
+# their default targets stay one-device.
+_DEFERRED_TP4_TESTS = [
+    "test_fused_attn_mxfp6_deferred.mojo",
+]
+
 # The rank-generic qshmem tests, rebuilt at 8 ranks with
 # `-D QSHMEM_TEST_PES=8`. Same tags as the 4-rank targets.
 _QSHMEM8_TESTS = [
@@ -418,7 +425,7 @@ mojo_library(
         ) + (
             [":sparse_test_utils"] if src in _SPARSE_HELPER_CONSUMERS else []
         ) + (
-            [":qshmem_test_utils"] if src in _QSHMEM4_TESTS else []
+            [":qshmem_test_utils"] if src in _QSHMEM4_TESTS or src in _DEFERRED_TP4_TESTS else []
         ) + (
             [":msa_test_utils"] if src in _MSA_TEST_UTILS_CONSUMERS else []
         ) + (
@@ -724,6 +731,47 @@ test_suite(
     visibility = ["//plugins/dragonfly:__subpackages__"],
 )
 
+# The deferred-KV fused launches with the collective inside, across four
+# ranks: deferred vs pointer on the same ranks, `DRAGONFLY_DEFERRED_TP4`
+# picking the case. The default targets above run the same files' one-device
+# cases.
+[
+    mojo_dragonfly_test(
+        name = name,
+        srcs = [src],
+        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+        env = {"DRAGONFLY_DEFERRED_TP4": case},
+        qaic_device_count = 4,
+        tags = [
+            "exclusive",
+            "manual",
+        ],
+        deps = _KERNEL_TEST_DEPS + [":qshmem_test_utils"],
+    )
+    for src, name, case in [
+        (
+            "test_fused_attn_mxfp6_deferred.mojo",
+            "test_fused_attn_mxfp6_deferred_tp4.mojo.test",
+            "attn",
+        ),
+        (
+            "test_fused_attn_mxfp6_deferred.mojo",
+            "test_fused_attn_mxfp6_deferred_norm_tp4.mojo.test",
+            "attn_norm",
+        ),
+        (
+            "test_fused_attn_mxfp6_deferred.mojo",
+            "test_fused_attn_mxfp6_deferred_b2_tp4.mojo.test",
+            "attn_b2",
+        ),
+        (
+            "test_fused_attn_mxfp6_deferred.mojo",
+            "test_fused_attn_mxfp6_deferred_norm_b2_tp4.mojo.test",
+            "attn_norm_b2",
+        ),
+    ]
+]
+
 # The 8-rank tests, for a nightly run on a host with 8 devices. A remote
 # executor holds fewer, so `//plugins/dragonfly/ci:nightly` cannot
 # schedule them.
@@ -754,7 +802,7 @@ test_suite(
         ) + (
             [":sparse_test_utils"] if src in _SPARSE_HELPER_CONSUMERS else []
         ) + (
-            [":qshmem_test_utils"] if src in _QSHMEM4_TESTS else []
+            [":qshmem_test_utils"] if src in _QSHMEM4_TESTS or src in _DEFERRED_TP4_TESTS else []
         ) + (
             [":msa_test_utils"] if src in _MSA_TEST_UTILS_CONSUMERS else []
         ) + (
