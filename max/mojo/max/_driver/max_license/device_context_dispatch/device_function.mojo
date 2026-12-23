@@ -56,7 +56,6 @@ from max._driver.max_license.hal.execution_config.gpu_execution_config import (
 )
 from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
 from max._driver.max_license.hal.plugins import (
-    M_driver_dim,
     M_driver_queue_execute_config_gpu,
 )
 from max._driver.max_license.device_context_dispatch.device_context import (
@@ -907,40 +906,14 @@ struct DeviceExternalFunction[
         self,
         mut stream: Stream[Self.target],
         *args: *Ts,
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: Optional[Dim] = None,
-        shared_mem_bytes: OptionalReg[Int] = None,
-        var attributes: List[LaunchAttribute] = [],
-        var constant_memory: List[ConstantMemoryMapping] = [],
+        config: M_driver_queue_execute_config_gpu[_],
         location: Optional[SourceLocation] = None,
     ) raises where not use_legacy_backend():
-        # Launch `attributes` (e.g. PDL / programmatic stream serialization,
-        # cluster dimensions) are forwarded to the plugin via the attribute
-        # array assembled below. `constant_memory` mappings DO change
-        # semantics and are not yet plumbed through, so refuse them rather
-        # than silently dropping them.
-        if case .some(cluster_dim) = cluster_dim:
-            attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
-        if constant_memory:
-            raise Error(
-                "HAL DeviceContext.enqueue_function does not support"
-                " `constant_memory` mappings."
-            )
-
         var dense_args = DenseArgs(*args)
 
-        # Kernels that use `with PDL()` emit `griddepcontrol` instructions
-        # and require the launch to be configured with the matching attribute;
-        # dropping it faults the launch.
         stream.execute_raw_grid_block(
             self._impl._inner[]._func_handle,
-            config=M_driver_queue_execute_config_gpu(
-                grid=M_driver_dim(unchecked=grid_dim),
-                block=M_driver_dim(unchecked=block_dim),
-                shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
-                attributes=Optional(Span(attributes).as_imm()),
-            ),
+            config=config,
             args=UntypedKernelArgsSpan(
                 dense_args.addrs.unsafe_ptr(),
                 dense_args.sizes.unsafe_ptr(),

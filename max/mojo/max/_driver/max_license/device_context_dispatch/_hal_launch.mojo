@@ -28,6 +28,10 @@ from max._driver.max_license.device_context_dispatch.device_context import (
     use_legacy_backend,
 )
 from max._driver.max_license.hal import Stream
+from max._driver.max_license.hal.plugins import (
+    M_driver_dim,
+    M_driver_queue_execute_config_gpu,
+)
 from max.gpu.host._driver_common import _check_dim_in_range
 from max.gpu.host._legacy.constant_memory_mapping import ConstantMemoryMapping
 from max.gpu.host._legacy.dim import Dim
@@ -68,15 +72,32 @@ def _hal_enqueue_external[
     `enqueue`, so its dims are always checked.
     """
     _check_grid_block_dims[func_name](grid_dim, block_dim, location)
+
+    # Launch `attributes` (e.g. PDL / programmatic stream serialization,
+    # cluster dimensions) are forwarded to the plugin via the attribute
+    # array assembled below. `constant_memory` mappings DO change
+    # semantics and are not yet plumbed through, so refuse them rather
+    # than silently dropping them.
+    if case .some(cluster_dim) = cluster_dim:
+        attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
+    if constant_memory:
+        raise Error(
+            "HAL DeviceContext.enqueue_function does not support"
+            " `constant_memory` mappings."
+        )
+
+    # Kernels that use `with PDL()` emit `griddepcontrol` instructions
+    # and require the launch to be configured with the matching attribute;
+    # dropping it faults the launch.
     f._external_call_with_pack(
         stream,
         *args,
-        grid_dim=grid_dim,
-        block_dim=block_dim,
-        cluster_dim=cluster_dim,
-        shared_mem_bytes=shared_mem_bytes,
-        attributes=attributes^,
-        constant_memory=constant_memory^,
+        config=M_driver_queue_execute_config_gpu(
+            grid=M_driver_dim(unchecked=grid_dim),
+            block=M_driver_dim(unchecked=block_dim),
+            shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
+            attributes=Optional(Span(attributes).as_imm()),
+        ),
         location=location,
     )
 
