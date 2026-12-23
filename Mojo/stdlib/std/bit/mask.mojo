@@ -43,14 +43,11 @@ def is_negative[dtype: DType, //](value: SIMD[dtype, _]) -> type_of(value):
 
 
 @inline(.always)
-def splat[
-    size: SIMDLength, //, dtype: DType
-](value: SIMD[.bool, size]) -> SIMD[dtype, size]:
+def splat[dtype: DType](value: SIMD[.bool, _]) -> SIMD[dtype, value.length]:
     """Elementwise splat the boolean value of each element in the SIMD vector
     into all bits of the corresponding element in a new SIMD vector.
 
     Parameters:
-        size: The size of the SIMD vector.
         dtype: The DType of the output.
 
     Args:

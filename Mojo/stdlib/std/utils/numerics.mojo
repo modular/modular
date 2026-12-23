@@ -526,14 +526,11 @@ def nan[dtype: DType]() -> Scalar[dtype]:
 
 
 @inline(.nodebug)
-def isnan[
-    dtype: DType, width: SIMDLength, //
-](val: SIMD[dtype, width]) -> SIMD[.bool, width]:
+def isnan[dtype: DType, //](val: SIMD[dtype, _]) -> SIMD[.bool, val.length]:
     """Checks if the value is Not a Number (NaN).
 
     Parameters:
         dtype: The value dtype.
-        width: The width of the SIMD vector.
 
     Args:
         val: The value to check.
@@ -549,7 +546,7 @@ def isnan[
         # is a finite value.
         DType.float4_e2m1fn,
     ):
-        return SIMD[.bool, width](fill=False)
+        return SIMD[.bool, val.length](fill=False)
     elif dtype == .float8_e4m3fn:
         return (val.to_bits() & 0x7F).eq(0x7F)
     elif dtype == .float8_e8m0fnu:
@@ -571,7 +568,7 @@ def isnan[
     comptime signaling_nan_test: UInt32 = 0x0001
     comptime quiet_nan_test: UInt32 = 0x0002
     return llvm_intrinsic[
-        "llvm.is.fpclass", SIMD[.bool, width], has_side_effect=False
+        "llvm.is.fpclass", SIMD[.bool, val.length], has_side_effect=False
     ](val._mlir_value, signaling_nan_test | quiet_nan_test)
 
 
@@ -817,16 +814,13 @@ def min_or_neg_inf[dtype: DType]() -> Scalar[dtype]:
 
 
 @inline(.nodebug)
-def isinf[
-    dtype: DType, width: SIMDLength, //
-](val: SIMD[dtype, width]) -> SIMD[.bool, width]:
+def isinf[dtype: DType, //](val: SIMD[dtype, _]) -> SIMD[.bool, val.length]:
     """Checks if the value is infinite.
 
     This is always False for non-FP data types.
 
     Parameters:
         dtype: The value dtype.
-        width: The width of the SIMD vector.
 
     Args:
         val: The value to check.
@@ -842,7 +836,7 @@ def isinf[
         DType.float8_e8m0fnu,
         DType.float4_e2m1fn,
     ):
-        return SIMD[.bool, width](fill=False)
+        return SIMD[.bool, val.length](fill=False)
 
     elif dtype == .float8_e5m2:
         # For the float8_e5m2 both 7C and FC are infinity.
@@ -855,7 +849,7 @@ def isinf[
     comptime negative_infinity_test: UInt32 = 0x0004
     comptime positive_infinity_test: UInt32 = 0x0200
     return llvm_intrinsic[
-        "llvm.is.fpclass", SIMD[.bool, width], has_side_effect=False
+        "llvm.is.fpclass", SIMD[.bool, val.length], has_side_effect=False
     ](val._mlir_value, negative_infinity_test | positive_infinity_test)
 
 
@@ -865,16 +859,13 @@ def isinf[
 
 
 @inline(.nodebug)
-def isfinite[
-    dtype: DType, width: SIMDLength, //
-](val: SIMD[dtype, width]) -> SIMD[.bool, width]:
+def isfinite[dtype: DType, //](val: SIMD[dtype, _]) -> SIMD[.bool, val.length]:
     """Checks if the value is not infinite.
 
     This is always True for non-FP data types.
 
     Parameters:
         dtype: The value dtype.
-        width: The width of the SIMD vector.
 
     Args:
         val: The value to check.
@@ -886,14 +877,14 @@ def isfinite[
     comptime if (not dtype.is_floating_point() or dtype == .float4_e2m1fn):
         # The OCP MX FP4 (E2M1) format has no NaN or Inf encodings; every
         # bit pattern is finite.
-        return SIMD[.bool, width](fill=True)
+        return SIMD[.bool, val.length](fill=True)
     elif dtype == .float8_e3m4:
         # `llvm.is.fpclass` has no overload for f8e3m4, so cast up to bf16
         # (which preserves IEEE-style NaN/Inf) and dispatch there.
         return isfinite(val.cast[.bfloat16]())
 
     return llvm_intrinsic[
-        "llvm.is.fpclass", SIMD[.bool, width], has_side_effect=False
+        "llvm.is.fpclass", SIMD[.bool, val.length], has_side_effect=False
     ](val._mlir_value, UInt32(0x1F8))
 
 
@@ -954,8 +945,8 @@ def get_accum_type[
 
 
 def nextafter[
-    dtype: DType, width: SIMDLength, //
-](arg0: SIMD[dtype, width], arg1: SIMD[dtype, width]) -> SIMD[dtype, width]:
+    dtype: DType, //
+](arg0: SIMD[dtype, _], arg1: type_of(arg0)) -> type_of(arg0):
     """Computes next representable value of `arg0` in the direction of `arg1`.
 
     CPU and GPU targets share one Mojo implementation that walks the IEEE-754
@@ -973,7 +964,6 @@ def nextafter[
 
     Parameters:
         dtype: The `dtype` of the input and output SIMD vector.
-        width: The width of the input and output SIMD vector.
 
     Args:
         arg0: The first input argument.
@@ -992,9 +982,9 @@ def nextafter[
     ), "input dtype must be floating point"
 
     comptime int_dtype = _integral_type_of[dtype]()
-    comptime IntT = SIMD[int_dtype, width]
-    var bits = bitcast[int_dtype, width](arg0)
-    var ybits = bitcast[int_dtype, width](arg1)
+    comptime IntT = SIMD[int_dtype, arg0.length]
+    var bits = bitcast[int_dtype, arg0.length](arg0)
+    var ybits = bitcast[int_dtype, arg0.length](arg1)
     comptime Imax = IntT(FPUtils[dtype].exponent_mantissa_mask())
     # A totalOrder key on the raw bits, monotone increasing along
     # -NaN < -inf < ... < -0 < +0 < ... < +inf < +NaN. Every predicate below
@@ -1013,8 +1003,8 @@ def nextafter[
         negative.select(bits - IntT(1), bits + IntT(1)),
         negative.select(bits + IntT(1), bits - IntT(1)),
     )
-    var result = bitcast[dtype, width](stepped)
-    var smallest = bitcast[dtype, width](IntT(1))
+    var result = bitcast[dtype, arg0.length](stepped)
+    var smallest = bitcast[dtype, arg0.length](IntT(1))
     # `arg0` zero (either sign) has no bit-neighbour towards the other zero:
     # the answer is the smallest subnormal carrying `arg1`'s sign (bit
     # pattern `1`). Reading zero from the bits keeps this correct on
@@ -1028,6 +1018,6 @@ def nextafter[
     result = (key.eq(ykey) | (x_zero & y_zero)).select(arg1, result)
     # A NaN operand yields NaN.
     result = (isnan(arg0) | isnan(arg1)).select(
-        SIMD[dtype, width](nan[dtype]()), result
+        type_of(arg0)(nan[dtype]()), result
     )
     return result

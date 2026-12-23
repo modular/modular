@@ -110,10 +110,10 @@ def _utf8_char_width(b: Byte) -> Int:
 
 @inline(.always)
 def _extract_vector[
-    width: SIMDLength, //, offset: Int
-](a: SIMD[.uint8, width], b: SIMD[.uint8, width]) -> SIMD[.uint8, width]:
+    offset: Int
+](a: SIMD[.uint8, _], b: type_of(a)) -> type_of(a):
     # generates a single `vpalignr` on x86 with AVX
-    return a.join(b).slice[width, offset=offset]()
+    return a.join(b).slice[a.length, offset=offset]()
 
 
 def validate_chunk[
@@ -302,9 +302,7 @@ def _validate_utf8(span: ImmSpan[Byte, _]) raises UTF8Error:
 
 
 @inline(.always)
-def _is_utf8_continuation_byte[
-    w: SIMDLength
-](vec: SIMD[.uint8, w]) -> SIMD[.bool, w]:
+def _is_utf8_continuation_byte(vec: SIMD[.uint8, _]) -> SIMD[.bool, vec.length]:
     return vec.cast[.int8]().lt(-(0b1000_0000 >> 1))
 
 

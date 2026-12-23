@@ -532,7 +532,7 @@ def prefetch[
 def masked_load[
     dtype: DType,
     //,
-    size: SIMDLength,
+    size: Int,
     alignment: Int = 1,
 ](
     addr: ImmPointer[Scalar[dtype], ...],
@@ -657,7 +657,7 @@ def compressed_store[
 
 @inline(.nodebug)
 def strided_load[
-    dtype: DType, //, simd_width: SIMDLength, *, invariant: Bool = False
+    dtype: DType, //, simd_width: Int, *, invariant: Bool = False
 ](
     addr: ImmPointer[Scalar[dtype], ...],
     stride: Int,

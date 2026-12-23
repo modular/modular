@@ -28,15 +28,13 @@ from std.math.polynomial import polynomial_evaluate
 @inline(.always)
 def polynomial_evaluate[
     dtype: DType,
-    width: SIMDLength,
     //,
     coefficients: Span[Scalar[dtype], _],
-](x: SIMD[dtype, width]) -> SIMD[dtype, width]:
+](x: SIMD[dtype, _]) -> type_of(x):
     """Evaluates the polynomial.
 
     Parameters:
         dtype: The dtype of the value.
-        width: The width of the computed value.
         coefficients: The coefficients.
 
     Args:
@@ -57,10 +55,9 @@ def polynomial_evaluate[
 @inline(.always)
 def _horner_evaluate[
     dtype: DType,
-    width: SIMDLength,
     //,
     coefficients: Span[Scalar[dtype], _],
-](x: SIMD[dtype, width]) -> SIMD[dtype, width]:
+](x: SIMD[dtype, _]) -> type_of(x):
     """Evaluates the polynomial using the passed in value and the specified
     coefficients using the Horner scheme. The Horner scheme evaluates the
     polynomial at point x as `horner(x, coeffs)` where x is a scalar and coeffs
@@ -74,7 +71,6 @@ def _horner_evaluate[
 
     Parameters:
         dtype: The dtype of the value.
-        width: The width of the computed value.
         coefficients: The coefficients.
 
     Args:

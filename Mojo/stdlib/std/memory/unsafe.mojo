@@ -35,7 +35,7 @@ def bitcast[
     src_width: SIMDLength,
     //,
     dtype: DType,
-    width: SIMDLength = src_width,
+    width: Int = src_width,
 ](val: SIMD[src_dtype, src_width]) -> SIMD[dtype, width]:
     """Bitcasts a SIMD value to another SIMD value.
 
@@ -110,7 +110,7 @@ def bitcast[
     var res = __mlir_op.`pop.bitcast`[_type=SIMD[dtype, width]._mlir_type](
         val._mlir_value
     )
-    return SIMD(mlir_value=res)
+    return SIMD[dtype, width](mlir_value=res)
 
 
 def _llvm_bitwidth(dtype: DType) -> Int:
@@ -135,7 +135,7 @@ def pack_bits[
     src_width: SIMDLength,
     //,
     dtype: DType = _uint_type_of_width[src_width](),
-    width: SIMDLength = 1,
+    width: Int = 1,
 ](val: SIMD[.bool, src_width]) -> SIMD[dtype, width]:
     """Packs a SIMD vector of `bool` values into an integer.
 
@@ -176,4 +176,4 @@ def pack_bits[
     var res = __mlir_op.`pop.bitcast`[_type=SIMD[dtype, width]._mlir_type](
         val._mlir_value
     )
-    return SIMD(mlir_value=res)
+    return SIMD[dtype, width](mlir_value=res)
