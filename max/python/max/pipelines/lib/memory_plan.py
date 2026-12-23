@@ -473,6 +473,9 @@ def plan_memory(
         params=params,
         available_cache_memory=kv_bytes,
         model_name=model_config.model_name,
+        # The manager prefills in chunks of this length, or
+        # encodes a prompt whole when it is None.
+        max_num_input_tokens=runtime.max_num_input_tokens,
     )
     if capacity is not None and capacity < max_length:
         logger.warning(

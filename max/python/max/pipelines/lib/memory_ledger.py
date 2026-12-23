@@ -992,6 +992,9 @@ def size_kv_cache(pipeline: Any, plan: MemoryPlan) -> MemoryPlan:
             params=params,
             available_cache_memory=kv_bytes,
             model_name=model_name,
+            # The manager prefills in chunks of this length, or
+            # encodes a prompt whole when it is None.
+            max_num_input_tokens=config.runtime.max_num_input_tokens,
         )
         length = max_length
         if capacity is not None and capacity < max_length:
