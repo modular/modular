@@ -2815,33 +2815,33 @@ struct Struct_moe_create_indices_packed:
         ), "moe.create.indices.packed is GPU only"
         moe_indices_packed[top_k, local_experts](
             PackedIndicesArgs(
-                routing.to_tile_tensor[.float32]()
+                tokens=Int64(routing.shape()[0].value()),
+                expert_offset=Int64(expert_offset),
+                routing=routing.to_tile_tensor[.float32]()
                 .unsafe_ptr()
                 .unsafe_mut_cast[False]()
                 .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
-                token_expert_order.to_tile_tensor[.uint32]()
+                order=token_expert_order.to_tile_tensor[.uint32]()
                 .unsafe_ptr()
                 .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
-                expert_start_indices.to_tile_tensor[.uint32]()
+                start=expert_start_indices.to_tile_tensor[.uint32]()
                 .unsafe_ptr()
                 .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
-                restore_token_order.to_tile_tensor[.uint32]()
+                restore=restore_token_order.to_tile_tensor[.uint32]()
                 .unsafe_ptr()
                 .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
-                expert_ids.to_tile_tensor[.int32]()
+                expert_ids=expert_ids.to_tile_tensor[.int32]()
                 .unsafe_ptr()
                 .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
-                expert_usage_stats.to_tile_tensor[.uint32]()
+                usage=expert_usage_stats.to_tile_tensor[.uint32]()
                 .unsafe_ptr()
                 .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
-                scales_offset.to_tile_tensor[.uint32]()
+                scales_offset=scales_offset.to_tile_tensor[.uint32]()
                 .unsafe_ptr()
                 .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
-                weights.to_tile_tensor[.float32]()
+                weights=weights.to_tile_tensor[.float32]()
                 .unsafe_ptr()
                 .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
-                Int64(routing.shape()[0].value()),
-                Int64(expert_offset),
             ),
             context,
         )
