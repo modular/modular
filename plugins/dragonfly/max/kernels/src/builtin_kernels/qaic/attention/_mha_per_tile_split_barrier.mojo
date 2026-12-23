@@ -1007,7 +1007,7 @@ def _copy_resident_rows[
     var r0 = Int(team_tid) * rpt
     var r1 = min(r0 + rpt, kv_rows)
     for r in range(r0, r1):
-        var src = resident.unsafe_offset(Int(rows[r]) * D)
+        var src = resident.unsafe_offset(Int(rows.unsafe_offset(r)[]) * D)
         comptime for c in range(0, D, W):
             dst.unsafe_store[width=W, alignment=HVX_VECTOR_SIZE](
                 r * D + c,
@@ -1231,7 +1231,7 @@ def _softmax[
         # this interval is essentially zero.
         comptime if instrumented and q == 0:
             if team_tid == 0:
-                tile_ts_buf[kvi * 16 + 7] = read_cycle_counter()
+                tile_ts_buf.unsafe_offset(kvi * 16 + 7)[] = read_cycle_counter()
         sm.update_and_write_p[
             instrumented=instrumented,
             interleaved=True,
@@ -1260,7 +1260,7 @@ def _softmax[
     # before the sp_done handoff.
     comptime if instrumented:
         if team_tid == 0:
-            tile_ts_buf[kvi * 16 + 6] = read_cycle_counter()
+            tile_ts_buf.unsafe_offset(kvi * 16 + 6)[] = read_cycle_counter()
 
     # Each HVX thread (producer) signals softmax(K) done on the P ring
     # after writing P_addr[K % SP_STAGES]; num_producers=FA_NUM_HVX, so the slot
@@ -2032,7 +2032,7 @@ def _convert[
 
     comptime if instrumented:
         if team_tid == 0:
-            tile_ts_buf[kvi * 16 + 1] = read_cycle_counter()
+            tile_ts_buf.unsafe_offset(kvi * 16 + 1)[] = read_cycle_counter()
 
     # Prod MXINT8 path: fuse the int8 -> fp16 per-block widen INTO the
     # crouton pack for both K and V (no separate K_rm/V_rm widen pass).
@@ -2206,7 +2206,7 @@ def _convert[
 
     comptime if instrumented:
         if team_tid == 0:
-            tile_ts_buf[kvi * 16 + 2] = read_cycle_counter()
+            tile_ts_buf.unsafe_offset(kvi * 16 + 2)[] = read_cycle_counter()
 
 
 @inline(.never)
@@ -2324,8 +2324,8 @@ def _prologue_sfm[
         var rs_q = q_ctx[q].rs
         var sp0 = _hp_first_owned_pair(team_tid, q, num_hvx_threads)
         for sp in range(sp0, BM // 2, num_hvx_threads):
-            rs_q[2 * sp] = State()
-            rs_q[2 * sp + 1] = State()
+            rs_q.unsafe_offset(2 * sp)[] = State()
+            rs_q.unsafe_offset(2 * sp + 1)[] = State()
 
 
 # Kept out of line: inlined, LLVM hoists the zero vector to the caller's
@@ -2421,23 +2421,31 @@ def _fold_two_tiles[
     var first_bits = corr_first_p.unsafe_bitcast[UInt16]()
     var second_bits = corr_second_p.unsafe_bitcast[UInt16]()
     var scale_first = not (
-        first_bits[even_row] == CORR_ONE_BITS
-        and first_bits[even_row + 1] == CORR_ONE_BITS
+        first_bits.unsafe_offset(even_row)[] == CORR_ONE_BITS
+        and first_bits.unsafe_offset(even_row + 1)[] == CORR_ONE_BITS
     )
     var scale_second = not (
-        second_bits[even_row] == CORR_ONE_BITS
-        and second_bits[even_row + 1] == CORR_ONE_BITS
+        second_bits.unsafe_offset(even_row)[] == CORR_ONE_BITS
+        and second_bits.unsafe_offset(even_row + 1)[] == CORR_ONE_BITS
     )
     var c_first_ev = SIMD[ACC, 32](1)
     var c_first_od = SIMD[ACC, 32](1)
     var c_second_ev = SIMD[ACC, 32](1)
     var c_second_od = SIMD[ACC, 32](1)
     if scale_first:
-        c_first_ev = SIMD[ACC, 32](corr_first_p[even_row].cast[ACC]())
-        c_first_od = SIMD[ACC, 32](corr_first_p[even_row + 1].cast[ACC]())
+        c_first_ev = SIMD[ACC, 32](
+            corr_first_p.unsafe_offset(even_row)[].cast[ACC]()
+        )
+        c_first_od = SIMD[ACC, 32](
+            corr_first_p.unsafe_offset(even_row + 1)[].cast[ACC]()
+        )
     if scale_second:
-        c_second_ev = SIMD[ACC, 32](corr_second_p[even_row].cast[ACC]())
-        c_second_od = SIMD[ACC, 32](corr_second_p[even_row + 1].cast[ACC]())
+        c_second_ev = SIMD[ACC, 32](
+            corr_second_p.unsafe_offset(even_row)[].cast[ACC]()
+        )
+        c_second_od = SIMD[ACC, 32](
+            corr_second_p.unsafe_offset(even_row + 1)[].cast[ACC]()
+        )
     if scale_first:
         if scale_second:
             _o_acc_update_two_tiles[D, scale_first=True, scale_second=True](
@@ -2608,8 +2616,12 @@ def _deferred_phase_c[
             for sp in range(sp0, BM // 2, num_hvx_threads):
                 if 2 * sp >= qr:
                     break
-                corr_stash_bits[2 * sp] = corr_bits[2 * sp]
-                corr_stash_bits[2 * sp + 1] = corr_bits[2 * sp + 1]
+                corr_stash_bits.unsafe_offset(
+                    2 * sp
+                )[] = corr_bits.unsafe_offset(2 * sp)[]
+                corr_stash_bits.unsafe_offset(
+                    2 * sp + 1
+                )[] = corr_bits.unsafe_offset(2 * sp + 1)[]
         else:
             _fold_two_tiles_head[D](
                 o_acc_p, pv_first_p, pv_second_p, corr_q, sp0, qr
@@ -2747,18 +2759,24 @@ def _finalize_hvx[
                     break
                 # Per-pair scalars: corr and 1/rs.sum, one broadcast per
                 # row (even/odd), computed once outside the cv loop.
-                var c_ev = SIMD[ACC, hvx_w](corr_q[2 * sp].cast[ACC]())
-                var c_od = SIMD[ACC, hvx_w](corr_q[2 * sp + 1].cast[ACC]())
+                var c_ev = SIMD[ACC, hvx_w](
+                    corr_q.unsafe_offset(2 * sp)[].cast[ACC]()
+                )
+                var c_od = SIMD[ACC, hvx_w](
+                    corr_q.unsafe_offset(2 * sp + 1)[].cast[ACC]()
+                )
                 var inv_ev = SIMD[ACC, hvx_w](1)
                 var inv_od = SIMD[ACC, hvx_w](1)
                 comptime if normalize:
-                    var l_ev = rs_q[2 * sp].sum[0]
-                    var l_od = rs_q[2 * sp + 1].sum[0]
+                    var l_ev = rs_q.unsafe_offset(2 * sp)[].sum[0]
+                    var l_od = rs_q.unsafe_offset(2 * sp + 1)[].sum[0]
                     comptime if has_sink:
                         var sink = q_ctx[q].sink
-                        l_ev += sink_denominator_term(sink, rs_q[2 * sp].max[0])
+                        l_ev += sink_denominator_term(
+                            sink, rs_q.unsafe_offset(2 * sp)[].max[0]
+                        )
                         l_od += sink_denominator_term(
-                            sink, rs_q[2 * sp + 1].max[0]
+                            sink, rs_q.unsafe_offset(2 * sp + 1)[].max[0]
                         )
                     inv_ev = SIMD[ACC, hvx_w](
                         (Scalar[FA_STATE_DTYPE](1) / l_ev).cast[ACC]()
@@ -2896,13 +2914,13 @@ def _convert_to_rm[
                     var slot = xch_out.unsafe_offset(
                         (q * BM + r) * xch_slot_f32
                     )
-                    var rs_r = q_ctx[q].rs[r]
+                    var rs_r = q_ctx[q].rs.unsafe_offset(r)[]
                     var l_r = rs_r.sum[0].cast[DType.float32]()
                     var m_r = rs_r.max[0].cast[DType.float32]()
                     if l_r <= Float32(0):
                         m_r = Float32(-1.0e30)
-                    slot[D] = m_r
-                    slot[D + 1] = l_r
+                    slot.unsafe_offset(D)[] = m_r
+                    slot.unsafe_offset(D + 1)[] = l_r
                     comptime for cv in range(d_col_vecs):
                         var vv = o_acc_p.unsafe_load[
                             width=hvx_w, alignment=HVX_VECTOR_SIZE
@@ -3932,7 +3950,9 @@ def _fa_per_tile_body[
 
             comptime if instrumented:
                 if thread_id == 0:
-                    tile_ts_buf[kvi * 16 + 0] = read_cycle_counter()
+                    tile_ts_buf.unsafe_offset(
+                        kvi * 16 + 0
+                    )[] = read_cycle_counter()
 
             var stage = kvi % kv_ring
             var K_rm = Pointer[UInt8, MutUnsafeAnyOrigin](
@@ -4169,7 +4189,9 @@ def _fa_per_tile_body[
             # so HMX-vs-HVX overlap vs serialization is directly readable.
             comptime if instrumented:
                 if is_hmx:
-                    tile_ts_buf[kvi * 16 + 8] = read_cycle_counter()
+                    tile_ts_buf.unsafe_offset(
+                        kvi * 16 + 8
+                    )[] = read_cycle_counter()
             if is_hmx:
                 _mma_qk[
                     N_Q,
@@ -4192,11 +4214,15 @@ def _fa_per_tile_body[
             # wait + the QK matmul (T4-local, no HVX dependency at QK).
             comptime if instrumented:
                 if is_hmx:
-                    tile_ts_buf[kvi * 16 + 9] = read_cycle_counter()
+                    tile_ts_buf.unsafe_offset(
+                        kvi * 16 + 9
+                    )[] = read_cycle_counter()
 
             comptime if instrumented:
                 if thread_id == 0:
-                    tile_ts_buf[kvi * 16 + 3] = read_cycle_counter()
+                    tile_ts_buf.unsafe_offset(
+                        kvi * 16 + 3
+                    )[] = read_cycle_counter()
 
             # Stage: deferred Phase-C (HVX, kvi > 1 only). Reads per-Q PV_cr /
             # corr (carried across chunks), NOT the chunk CR ring.
@@ -4347,7 +4373,9 @@ def _fa_per_tile_body[
             # this profile is built to catch.
             comptime if instrumented:
                 if is_hmx and kvi > 0:
-                    tile_ts_buf[kvi * 16 + 15] = read_cycle_counter()
+                    tile_ts_buf.unsafe_offset(
+                        kvi * 16 + 15
+                    )[] = read_cycle_counter()
 
             # Free the previous chunk's CR slot: its last crouton read is the
             # deferred MMA-PV just issued for this chunk's first tile.
@@ -4358,8 +4386,12 @@ def _fa_per_tile_body[
 
             comptime if instrumented:
                 if thread_id == 0:
-                    tile_ts_buf[kvi * 16 + 4] = read_cycle_counter()
-                    tile_ts_buf[kvi * 16 + 5] = read_cycle_counter()
+                    tile_ts_buf.unsafe_offset(
+                        kvi * 16 + 4
+                    )[] = read_cycle_counter()
+                    tile_ts_buf.unsafe_offset(
+                        kvi * 16 + 5
+                    )[] = read_cycle_counter()
 
     # Degenerate work-item (num_kv_tiles == 0 -> num_chunks == 0): the chunk
     # loop never ran, so Team B has not taken the `o_acc_ready` slot it

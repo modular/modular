@@ -141,7 +141,9 @@ def vocab_shard_argmax_kernel[
                     vocab_start
                     + _first_with_key[dtype](row, start, vec_end, end, key),
                 )
-            scratch[b * slots + core * _NUM_COMPUTE_THREADS + thread] = best
+            scratch.unsafe_offset(
+                b * slots + core * _NUM_COMPUTE_THREADS + thread
+            )[] = best
 
     global_barrier[num_cores]()
 
@@ -150,10 +152,10 @@ def vocab_shard_argmax_kernel[
     for b in range(batch):
         var best = _PACKED_EMPTY
         for s in range(slots):
-            best = max(best, scratch[b * slots + s])
-        keys[b] = best
+            best = max(best, scratch.unsafe_offset(b * slots + s)[])
+        keys.unsafe_offset(b)[] = best
     for b in range(batch, key_rows):
-        keys[b] = _PACKED_EMPTY
+        keys.unsafe_offset(b)[] = _PACKED_EMPTY
 
 
 @inline(.never)
@@ -168,10 +170,10 @@ def pick_greedy_token_kernel(
     if npu_core_idx() != 0 or npu_thread_idx() != 0:
         return
     for b in range(batch):
-        var best = keys[b]
+        var best = keys.unsafe_offset(b)[]
         for r in range(1, num_ranks):
-            best = max(best, keys[r * rows_per_rank + b])
-        out_ids[b] = Int64(_unpack_idx(best))
+            best = max(best, keys.unsafe_offset(r * rows_per_rank + b)[])
+        out_ids.unsafe_offset(b)[] = Int64(_unpack_idx(best))
 
 
 comptime _ARGMAX_SLOTS = DRAGONFLY_NUM_CORES * _NUM_COMPUTE_THREADS

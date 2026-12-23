@@ -274,7 +274,7 @@ def _gemv_arm_act_row[
         act_out.unsafe_store[width=_VEC_W](off, act[_VEC_W](g, u, scale_v))
     var aligned = min(ceildiv(moe_dim, _VEC_W) * _VEC_W, k_padded)
     for k in range(moe_dim, aligned):
-        act_out[k] = 0
+        act_out.unsafe_offset(k)[] = 0
     var zero_v = SIMD[.float16, _VEC_W](0)
     for off in range(aligned, k_padded, _VEC_W):
         act_out.unsafe_store[width=_VEC_W](off, zero_v)
@@ -456,12 +456,17 @@ def _gemv_arm_down_combine[
             while live.reduce_or():
                 var lane = _first_live_lane(live)
                 var e = e0 + lane
-                var wid = max(Int(eid_vtcm[e]), 0)
-                for r in range(Int(esi_vtcm[e]), Int(esi_vtcm[e + 1])):
-                    row_wid[r] = Int32(wid)
+                var wid = max(Int(eid_vtcm.unsafe_offset(e)[]), 0)
+                for r in range(
+                    Int(esi_vtcm.unsafe_offset(e)[]),
+                    Int(esi_vtcm.unsafe_offset(e + 1)[]),
+                ):
+                    row_wid.unsafe_offset(r)[] = Int32(wid)
                 live = _clear_lane(live, lane)
         for s in range(total_tokens):
-            slot_wid[s] = row_wid[Int(restore_vtcm[s])]
+            slot_wid.unsafe_offset(s)[] = row_wid.unsafe_offset(
+                Int(restore_vtcm.unsafe_offset(s)[])
+            )[]
 
         var gu_f16 = gu_vtcm.unsafe_bitcast[Float16]()
         var act_f16 = act_vtcm.unsafe_bitcast[Float16]()
@@ -472,7 +477,7 @@ def _gemv_arm_down_combine[
             bias_handle = DMAOps.submit_linear(
                 UInt32(0),
                 gu_bias.value()
-                .unsafe_offset(Int(row_wid[0]) * gu_cols)
+                .unsafe_offset(Int(row_wid[]) * gu_cols)
                 .unsafe_bitcast[UInt8](),
                 UInt32(gu_cols * 2),
                 gub_vtcm,
@@ -486,7 +491,9 @@ def _gemv_arm_down_combine[
                     next_bias_handle = DMAOps.submit_linear(
                         UInt32(0),
                         gu_bias.value()
-                        .unsafe_offset(Int(row_wid[r + 1]) * gu_cols)
+                        .unsafe_offset(
+                            Int(row_wid.unsafe_offset(r + 1)[]) * gu_cols
+                        )
                         .unsafe_bitcast[UInt8](),
                         UInt32(gu_cols * 2),
                         gub_vtcm.unsafe_offset(((r + 1) & 1) * gu_row_bytes),
@@ -542,7 +549,7 @@ def _gemv_arm_down_combine[
         var unit = first_unit + (step // TOP_K) * unit_stride
         var tok = unit // row_tiles
         var tile = unit - tok * row_tiles
-        var wid = Int(slot_wid[tok * TOP_K + (step % TOP_K)])
+        var wid = Int(slot_wid.unsafe_offset(tok * TOP_K + (step % TOP_K))[])
         return W_down.unsafe_offset(wid * b_expert_stride + tile * tile_bytes)
 
     # The down bias row slice for a step's (token, expert, tile): one 32-column
@@ -565,7 +572,7 @@ def _gemv_arm_down_combine[
         var unit = first_unit + (step // TOP_K) * unit_stride
         var tok = unit // row_tiles
         var tile = unit - tok * row_tiles
-        var wid = Int(slot_wid[tok * TOP_K + (step % TOP_K)])
+        var wid = Int(slot_wid.unsafe_offset(tok * TOP_K + (step % TOP_K))[])
         return dbias_src.unsafe_offset(
             wid * hidden + tile * _TILE_ROWS
         ).unsafe_bitcast[UInt8]()
@@ -621,7 +628,7 @@ def _gemv_arm_down_combine[
         if k == 0:
             out_acc = SIMD[.float32, _HALF_LANES](0)
         acc_slot.unsafe_store[width=_LANES](0, SIMD[.float32, _LANES](0))
-        var row = Int(restore_vtcm[tok * TOP_K + k])
+        var row = Int(restore_vtcm.unsafe_offset(tok * TOP_K + k)[])
         comptime if mxfp4:
             _gemv_accumulate_mxfp4(
                 acc_slot,
@@ -650,7 +657,7 @@ def _gemv_arm_down_combine[
                 (step & 1) * HVX_VECTOR_SIZE
             ).unsafe_bitcast[Float16]().unsafe_load[width=_HALF_LANES](0)
         var partial = partial16.cast[.float32]()
-        var w = Float32(w_vtcm[tok * TOP_K + k])
+        var w = Float32(w_vtcm.unsafe_offset(tok * TOP_K + k)[])
         out_acc = out_acc + SIMD[.float32, _HALF_LANES](w) * partial
 
         if k == TOP_K - 1:
@@ -662,7 +669,7 @@ def _gemv_arm_down_combine[
                 )
             else:
                 for r in range(hidden - col0):
-                    c_row[r] = out_acc[r].cast[.float16]()
+                    c_row.unsafe_offset(r)[] = out_acc[r].cast[.float16]()
 
 
 @inline(.never)

@@ -187,8 +187,8 @@ def qshmem_clear_signals_kernel(
     signals: Pointer[UInt32, MutUnsafeAnyOrigin],
 ):
     for i in range(N_PES + ACK_SLOT_BASE):
-        signals[i] = 0
-    data[STATUS_OFFSET] = 0
+        signals.unsafe_offset(i)[] = 0
+    data.unsafe_offset(STATUS_OFFSET)[] = 0
 
 
 def qshmem_fanout_kernel(
@@ -203,7 +203,7 @@ def qshmem_fanout_kernel(
 
     if pe == 0:
         for i in range(ELEMENT_COUNT):
-            data[i] = PATTERN_BASE + UInt32(i)
+            data.unsafe_offset(i)[] = PATTERN_BASE + UInt32(i)
         for p in range(1, n_pes):
             _signal_retry(signals_any, READY_VALUE, QSHMEM_SIGNAL_SET, Int32(p))
         for p in range(1, n_pes):
@@ -226,7 +226,7 @@ def qshmem_fanout_kernel(
             QSHMEM_SIGNAL_SET,
             0,
         )
-    data[STATUS_OFFSET] = STATUS_DONE
+    data.unsafe_offset(STATUS_OFFSET)[] = STATUS_DONE
 
 
 struct _Barrier:

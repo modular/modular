@@ -41,7 +41,7 @@ def _qsa_batch_of(
     because a step holds few sequences.
     """
     for b in range(batch_size):
-        if token < Int(row_offsets[b + 1]):
+        if token < Int(row_offsets.unsafe_offset(b + 1)[]):
             return b
     return batch_size - 1
 
@@ -113,8 +113,8 @@ def qsa_store_index_key_npu[
         var index = rebind[IndexList[1]](coord_to_index_list(coord))
         var token = index[0]
         var b = _qsa_batch_of(p_roff, v_batch, token)
-        var local_row = token - Int(p_roff[b])
-        var abs_pos = Int(p_clen[b]) + local_row
+        var local_row = token - Int(p_roff.unsafe_offset(b)[])
+        var abs_pos = Int(p_clen.unsafe_offset(b)[]) + local_row
         var dst = _qsa_cache_row[dtype](
             p_blocks,
             p_lut,

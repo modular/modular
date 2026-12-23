@@ -250,15 +250,17 @@ def _ep_copy_windowed(
     copies before it."""
     var slot = submitted % _EP_DMA_WINDOW
     if submitted >= _EP_DMA_WINDOW:
-        _ = DMAOps.wait(ring[slot])
-    ring[slot] = DMAOps.submit_linear_copy(UInt32(0), src, nbytes, dst, 0)
+        _ = DMAOps.wait(ring.unsafe_offset(slot)[])
+    ring.unsafe_offset(slot)[] = DMAOps.submit_linear_copy(
+        UInt32(0), src, nbytes, dst, 0
+    )
     submitted += 1
 
 
 @inline(.always)
 def _ep_drain_window(ring: Pointer[UInt32, MutUnsafeAnyOrigin], submitted: Int):
     for i in range(min(submitted, _EP_DMA_WINDOW)):
-        _ = DMAOps.wait(ring[i])
+        _ = DMAOps.wait(ring.unsafe_offset(i)[])
 
 
 @inline(.always)
@@ -274,7 +276,9 @@ def _first_slot_at_least(
     return start + bisect_left(
         end - start,
         bound,
-        lambda (offset: Int) {order, start} -> UInt32: order[start + offset],
+        lambda (offset: Int) {order, start} -> UInt32: order.unsafe_offset(
+            start + offset
+        )[],
     )
 
 
@@ -321,10 +325,10 @@ def qshmem_ep_dispatch_kernel(
     var ptab_d = ep_data.unsafe_offset(_ep_ptab_offset(n_experts))
     var pull_d = ep_data.unsafe_offset(_ep_pull_offset(n_experts))
 
-    var seq = header[_EP_HDR_DISPATCH_SEQ] + 1
-    header[_EP_HDR_DISPATCH_SEQ] = seq
-    header[_EP_HDR_DISPATCH_PROGRESS] = _AR_PROGRESS_ENTER
-    var v = Int(valid[0])
+    var seq = header.unsafe_offset(_EP_HDR_DISPATCH_SEQ)[] + 1
+    header.unsafe_offset(_EP_HDR_DISPATCH_SEQ)[] = seq
+    header.unsafe_offset(_EP_HDR_DISPATCH_PROGRESS)[] = _AR_PROGRESS_ENTER
+    var v = Int(valid[])
 
     var vtcm = VTCMAllocator()
     var esig_v = vtcm.alloc[UInt32](n_experts + 1)
@@ -355,15 +359,17 @@ def qshmem_ep_dispatch_kernel(
         )
     var bound = UInt32(v * top_k)
     for e in range(n_experts):
-        var start = Int(esig_v[e])
-        var end = Int(esig_v[e + 1])
+        var start = Int(esig_v.unsafe_offset(e)[])
+        var end = Int(esig_v.unsafe_offset(e + 1)[])
         if v < rows_per_rank:
             end = _first_slot_at_least(teo_v, start, end, bound)
-        stab_v[2 * e] = UInt32(start)
-        stab_v[2 * e + 1] = UInt32(end - start)
+        stab_v.unsafe_offset(2 * e)[] = UInt32(start)
+        stab_v.unsafe_offset(2 * e + 1)[] = UInt32(end - start)
     _ep_dma_wait(stab_v.unsafe_bitcast[UInt8](), stab_d, 8 * n_experts)
     _ = DMAOps.wait(staged)
-    header[_EP_HDR_DISPATCH_PROGRESS] = _AR_PROGRESS_SLOT_PUBLISHED
+    header.unsafe_offset(
+        _EP_HDR_DISPATCH_PROGRESS
+    )[] = _AR_PROGRESS_SLOT_PUBLISHED
 
     for p in range(n_pes):
         if p == pe:
@@ -374,18 +380,18 @@ def qshmem_ep_dispatch_kernel(
             QSHMEM_SIGNAL_SET,
             Int32(p),
         )
-        header[
+        header.unsafe_offset(
             _EP_HDR_DISPATCH_PROGRESS
-        ] = _AR_PROGRESS_READY_SENT_BASE + UInt32(p)
+        )[] = _AR_PROGRESS_READY_SENT_BASE + UInt32(p)
 
     # Entry barrier: no get of this call starts until every rank has retired
     # the previous one and published this one's table and rows.
     for p in range(n_pes):
         if p == pe:
             continue
-        header[
+        header.unsafe_offset(
             _EP_HDR_DISPATCH_PROGRESS
-        ] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
+        )[] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
         _qshmem_wait_until_retry(
             signals.unsafe_offset(
                 _EP_DISPATCH_SIGNAL_READY_BASE + p
@@ -401,9 +407,9 @@ def qshmem_ep_dispatch_kernel(
     var pull_words = 2 * (local + 1) if pe + 1 < n_pes else 2 * local
     for j in range(1, n_pes):
         var p = (pe - j + n_pes) % n_pes
-        header[
+        header.unsafe_offset(
             _EP_HDR_DISPATCH_PROGRESS
-        ] = _EP_PROGRESS_TABLE_GET_BASE + UInt32(p)
+        )[] = _EP_PROGRESS_TABLE_GET_BASE + UInt32(p)
         _qshmem_uint_get_retry(
             pull_d.unsafe_offset(8 * p * (local + 1))
             .unsafe_bitcast[UInt32]()
@@ -423,9 +429,11 @@ def qshmem_ep_dispatch_kernel(
         if s == pe:
             entries = stab_v.unsafe_offset(2 * first)
         for i in range(2 * local):
-            ptab_v[2 * s * local + i] = entries[i]
+            ptab_v.unsafe_offset(2 * s * local + i)[] = entries.unsafe_offset(
+                i
+            )[]
         if pe + 1 < n_pes:
-            bounds[s] = entries[2 * local]
+            bounds[s] = entries.unsafe_offset(2 * local)[]
 
     # A source whose entries run past its slots or out of order is dropped
     # before any of them reach the span or DMA arithmetic below; in order,
@@ -434,17 +442,24 @@ def qshmem_ep_dispatch_kernel(
         var corrupt = False
         for e in range(local):
             var entry = 2 * (s * local + e)
-            var next = ptab_v[entry + 2] if e + 1 < local else bounds[s]
+            var next = (
+                ptab_v.unsafe_offset(entry + 2)[] if e + 1
+                < local else bounds[s]
+            )
             if _ep_entry_bad(
-                ptab_v[entry], ptab_v[entry + 1], next, UInt32(slots)
+                ptab_v.unsafe_offset(entry)[],
+                ptab_v.unsafe_offset(entry + 1)[],
+                next,
+                UInt32(slots),
             ):
                 corrupt = True
         if corrupt:
-            header[_EP_HDR_STATUS] = (
-                header[_EP_HDR_STATUS] | _EP_STATUS_SPAN_OVERFLOW
+            header.unsafe_offset(_EP_HDR_STATUS)[] = (
+                header.unsafe_offset(_EP_HDR_STATUS)[]
+                | _EP_STATUS_SPAN_OVERFLOW
             )
             for e in range(local):
-                ptab_v[2 * (s * local + e) + 1] = 0
+                ptab_v.unsafe_offset(2 * (s * local + e) + 1)[] = 0
 
     # `lo[s]` is where source `s`'s span starts in its rows, so a received
     # row's position in its area B block is its source row minus `lo[s]`.
@@ -456,23 +471,24 @@ def qshmem_ep_dispatch_kernel(
         var span_lo = -1
         var span_hi = 0
         for e in range(local):
-            var n = Int(ptab_v[2 * (p * local + e) + 1])
+            var n = Int(ptab_v.unsafe_offset(2 * (p * local + e) + 1)[])
             if n > 0:
-                var start = Int(ptab_v[2 * (p * local + e)])
+                var start = Int(ptab_v.unsafe_offset(2 * (p * local + e))[])
                 if span_lo < 0:
                     span_lo = start
                 span_hi = start + n
         if span_lo >= 0 and span_hi - span_lo > b_block_rows:
-            header[_EP_HDR_STATUS] = (
-                header[_EP_HDR_STATUS] | _EP_STATUS_SPAN_OVERFLOW
+            header.unsafe_offset(_EP_HDR_STATUS)[] = (
+                header.unsafe_offset(_EP_HDR_STATUS)[]
+                | _EP_STATUS_SPAN_OVERFLOW
             )
             for e in range(local):
-                ptab_v[2 * (p * local + e) + 1] = 0
+                ptab_v.unsafe_offset(2 * (p * local + e) + 1)[] = 0
             span_lo = -1
         if span_lo >= 0:
-            header[_EP_HDR_DISPATCH_PROGRESS] = _AR_PROGRESS_GET_BASE + UInt32(
-                p
-            )
+            header.unsafe_offset(
+                _EP_HDR_DISPATCH_PROGRESS
+            )[] = _AR_PROGRESS_GET_BASE + UInt32(p)
             _ep_get_chunked(
                 area_b.unsafe_offset(p * b_block_bytes),
                 area_a.unsafe_offset(span_lo * row_bytes),
@@ -486,9 +502,9 @@ def qshmem_ep_dispatch_kernel(
             QSHMEM_SIGNAL_SET,
             Int32(p),
         )
-        header[
+        header.unsafe_offset(
             _EP_HDR_DISPATCH_PROGRESS
-        ] = _AR_PROGRESS_DONE_SENT_BASE + UInt32(p)
+        )[] = _AR_PROGRESS_DONE_SENT_BASE + UInt32(p)
 
     # Buffers are sized for distinct experts per token, at most
     # `min(top_k, L)` of a token's rows per rank.
@@ -496,26 +512,29 @@ def qshmem_ep_dispatch_kernel(
     var received = 0
     var nh = 0
     for e in range(local):
-        esil_v[e] = UInt32(received)
-        eids_v[e] = Int32(e)
+        esil_v.unsafe_offset(e)[] = UInt32(received)
+        eids_v.unsafe_offset(e)[] = Int32(e)
         for s in range(n_pes):
             var entry = 2 * (s * local + e)
-            var n = Int(ptab_v[entry + 1])
-            var src_row = Int(ptab_v[entry]) - lo[s] if n > 0 else 0
+            var n = Int(ptab_v.unsafe_offset(entry + 1)[])
+            var src_row = (
+                Int(ptab_v.unsafe_offset(entry)[]) - lo[s] if n > 0 else 0
+            )
             if received + n > tokens_rows:
-                header[_EP_HDR_STATUS] = (
-                    header[_EP_HDR_STATUS] | _EP_STATUS_TOKENS_OVERFLOW
+                header.unsafe_offset(_EP_HDR_STATUS)[] = (
+                    header.unsafe_offset(_EP_HDR_STATUS)[]
+                    | _EP_STATUS_TOKENS_OVERFLOW
                 )
                 n = tokens_rows - received
             var seg = 3 * (e * n_pes + s)
-            seg_v[seg] = UInt32(n)
-            seg_v[seg + 1] = UInt32(received)
-            seg_v[seg + 2] = UInt32(src_row)
+            seg_v.unsafe_offset(seg)[] = UInt32(n)
+            seg_v.unsafe_offset(seg + 1)[] = UInt32(received)
+            seg_v.unsafe_offset(seg + 2)[] = UInt32(src_row)
             if n > 0:
                 var src = perm
                 if s != pe:
                     src = area_b.unsafe_offset(s * b_block_bytes)
-                handles[nh] = DMAOps.submit_linear_copy(
+                handles.unsafe_offset(nh)[] = DMAOps.submit_linear_copy(
                     UInt32(0),
                     src.unsafe_offset(src_row * row_bytes),
                     n * row_bytes,
@@ -524,23 +543,23 @@ def qshmem_ep_dispatch_kernel(
                 )
                 nh += 1
             received += n
-    esil_v[local] = UInt32(received)
+    esil_v.unsafe_offset(local)[] = UInt32(received)
 
-    handles[nh] = DMAOps.submit_linear_copy(
+    handles.unsafe_offset(nh)[] = DMAOps.submit_linear_copy(
         UInt32(0),
         seg_v.unsafe_bitcast[UInt8](),
         12 * n_experts,
         ep_data.unsafe_offset(_ep_seg_offset(n_experts)),
         0,
     )
-    handles[nh + 1] = DMAOps.submit_linear_copy(
+    handles.unsafe_offset(nh + 1)[] = DMAOps.submit_linear_copy(
         UInt32(0),
         esil_v.unsafe_bitcast[UInt8](),
         4 * (local + 1),
         esi_l.unsafe_bitcast[UInt8](),
         0,
     )
-    handles[nh + 2] = DMAOps.submit_linear_copy(
+    handles.unsafe_offset(nh + 2)[] = DMAOps.submit_linear_copy(
         UInt32(0),
         eids_v.unsafe_bitcast[UInt8](),
         4 * local,
@@ -548,18 +567,20 @@ def qshmem_ep_dispatch_kernel(
         0,
     )
     # The combine zero-fills by each source's checked counts.
-    handles[nh + 3] = DMAOps.submit_linear_copy(
+    handles.unsafe_offset(nh + 3)[] = DMAOps.submit_linear_copy(
         UInt32(0), ptab_v.unsafe_bitcast[UInt8](), 8 * n_experts, ptab_d, 0
     )
     nh += 4
-    header[_EP_HDR_DISPATCH_PROGRESS] = _AR_PROGRESS_WROTE_OUTPUT
+    header.unsafe_offset(
+        _EP_HDR_DISPATCH_PROGRESS
+    )[] = _AR_PROGRESS_WROTE_OUTPUT
 
     for p in range(n_pes):
         if p == pe:
             continue
-        header[
+        header.unsafe_offset(
             _EP_HDR_DISPATCH_PROGRESS
-        ] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
+        )[] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
         _qshmem_wait_until_retry(
             signals.unsafe_offset(
                 _EP_DISPATCH_SIGNAL_DONE_BASE + p
@@ -567,15 +588,15 @@ def qshmem_ep_dispatch_kernel(
             QSHMEM_CMP_GE,
             seq,
         )
-    header[_EP_HDR_DISPATCH_PROGRESS] = _AR_PROGRESS_GETS_DONE
+    header.unsafe_offset(_EP_HDR_DISPATCH_PROGRESS)[] = _AR_PROGRESS_GETS_DONE
 
     # The next call's gets land in the same area B blocks.
     for i in range(nh):
-        _ = DMAOps.wait(handles[i])
-    header[_EP_HDR_LAST_DISPATCH_SEQ] = seq
-    header[_EP_HDR_LAST_VALID] = UInt32(v)
-    header[_EP_HDR_LAST_RECEIVED] = UInt32(received)
-    header[_EP_HDR_DISPATCH_PROGRESS] = _AR_PROGRESS_DONE
+        _ = DMAOps.wait(handles.unsafe_offset(i)[])
+    header.unsafe_offset(_EP_HDR_LAST_DISPATCH_SEQ)[] = seq
+    header.unsafe_offset(_EP_HDR_LAST_VALID)[] = UInt32(v)
+    header.unsafe_offset(_EP_HDR_LAST_RECEIVED)[] = UInt32(received)
+    header.unsafe_offset(_EP_HDR_DISPATCH_PROGRESS)[] = _AR_PROGRESS_DONE
 
 
 def _ep_check_call[
@@ -951,12 +972,14 @@ def qshmem_ep_combine_kernel(
     # A combine undoes the last dispatch unless a combine already has. It
     # signals with that dispatch's sequence, which every rank shares and
     # which only grows.
-    var seq = header[_EP_HDR_LAST_DISPATCH_SEQ]
-    var paired = seq > header[_EP_HDR_COMBINE_SEQ]
-    header[_EP_HDR_COMBINE_SEQ] = seq
-    header[_EP_HDR_COMBINE_PROGRESS] = _AR_PROGRESS_ENTER
+    var seq = header.unsafe_offset(_EP_HDR_LAST_DISPATCH_SEQ)[]
+    var paired = seq > header.unsafe_offset(_EP_HDR_COMBINE_SEQ)[]
+    header.unsafe_offset(_EP_HDR_COMBINE_SEQ)[] = seq
+    header.unsafe_offset(_EP_HDR_COMBINE_PROGRESS)[] = _AR_PROGRESS_ENTER
     if not paired:
-        header[_EP_HDR_STATUS] = header[_EP_HDR_STATUS] | _EP_STATUS_UNPAIRED
+        header.unsafe_offset(_EP_HDR_STATUS)[] = (
+            header.unsafe_offset(_EP_HDR_STATUS)[] | _EP_STATUS_UNPAIRED
+        )
 
     var vtcm = VTCMAllocator()
     var stab_v = vtcm.alloc[UInt32](2 * n_experts)
@@ -997,7 +1020,7 @@ def qshmem_ep_combine_kernel(
     )
     var zero_words = zeros.unsafe_bitcast[UInt32]()
     for i in range(row_bytes // 4):
-        zero_words[i] = 0
+        zero_words.unsafe_offset(i)[] = 0
     _ep_drain_window(ring, staged)
 
     # An owner shipped this rank's span only if this rank's table passed the
@@ -1012,10 +1035,11 @@ def qshmem_ep_combine_kernel(
         var corrupt = False
         for e in range(local):
             var g = p * local + e
-            var start = stab_v[2 * g]
-            var n = stab_v[2 * g + 1]
+            var start = stab_v.unsafe_offset(2 * g)[]
+            var n = stab_v.unsafe_offset(2 * g + 1)[]
             var next = (
-                UInt32(slots) if g + 1 == n_experts else stab_v[2 * (g + 1)]
+                UInt32(slots) if g + 1
+                == n_experts else stab_v.unsafe_offset(2 * (g + 1))[]
             )
             if _ep_entry_bad(start, n, next, UInt32(slots)):
                 corrupt = True
@@ -1027,8 +1051,9 @@ def qshmem_ep_combine_kernel(
             p != pe and span_lo >= 0 and span_hi - span_lo > b_block_rows
         ):
             dropped[p] = True
-            header[_EP_HDR_STATUS] = (
-                header[_EP_HDR_STATUS] | _EP_STATUS_SPAN_OVERFLOW
+            header.unsafe_offset(_EP_HDR_STATUS)[] = (
+                header.unsafe_offset(_EP_HDR_STATUS)[]
+                | _EP_STATUS_SPAN_OVERFLOW
             )
         elif span_lo >= 0:
             lo[p] = span_lo
@@ -1043,19 +1068,24 @@ def qshmem_ep_combine_kernel(
                 if s == pe:
                     continue
                 var seg = 3 * (e * n_pes + s)
-                var n = Int(seg_v[seg])
+                var n = Int(seg_v.unsafe_offset(seg)[])
                 var block = area_b.unsafe_offset(
-                    s * b_block_bytes + Int(seg_v[seg + 2]) * row_bytes
+                    s * b_block_bytes
+                    + Int(seg_v.unsafe_offset(seg + 2)[]) * row_bytes
                 )
                 if n > 0:
                     _ep_copy_windowed(
                         ring,
                         copies,
-                        c.unsafe_offset(Int(seg_v[seg + 1]) * row_bytes),
+                        c.unsafe_offset(
+                            Int(seg_v.unsafe_offset(seg + 1)[]) * row_bytes
+                        ),
                         n * row_bytes,
                         block,
                     )
-                for j in range(n, Int(ptab_v[2 * (s * local + e) + 1])):
+                for j in range(
+                    n, Int(ptab_v.unsafe_offset(2 * (s * local + e) + 1)[])
+                ):
                     _ep_copy_windowed(
                         ring,
                         copies,
@@ -1072,11 +1102,15 @@ def qshmem_ep_combine_kernel(
             var span_lo = -1
             var span_hi = 0
             for e in range(local):
-                var n = Int(ptab_v[2 * (s * local + e) + 1])
+                var n = Int(ptab_v.unsafe_offset(2 * (s * local + e) + 1)[])
                 if n > 0:
                     if span_lo < 0:
-                        span_lo = Int(ptab_v[2 * (s * local + e)])
-                    span_hi = Int(ptab_v[2 * (s * local + e)]) + n
+                        span_lo = Int(
+                            ptab_v.unsafe_offset(2 * (s * local + e))[]
+                        )
+                    span_hi = (
+                        Int(ptab_v.unsafe_offset(2 * (s * local + e))[]) + n
+                    )
             for j in range(span_hi - span_lo if span_lo >= 0 else 0):
                 _ep_copy_windowed(
                     ring,
@@ -1086,7 +1120,9 @@ def qshmem_ep_combine_kernel(
                     area_b.unsafe_offset(s * b_block_bytes + j * row_bytes),
                 )
     _ep_drain_window(ring, copies)
-    header[_EP_HDR_COMBINE_PROGRESS] = _AR_PROGRESS_SLOT_PUBLISHED
+    header.unsafe_offset(
+        _EP_HDR_COMBINE_PROGRESS
+    )[] = _AR_PROGRESS_SLOT_PUBLISHED
 
     for p in range(n_pes):
         if p == pe:
@@ -1097,17 +1133,17 @@ def qshmem_ep_combine_kernel(
             QSHMEM_SIGNAL_SET,
             Int32(p),
         )
-        header[
+        header.unsafe_offset(
             _EP_HDR_COMBINE_PROGRESS
-        ] = _AR_PROGRESS_READY_SENT_BASE + UInt32(p)
+        )[] = _AR_PROGRESS_READY_SENT_BASE + UInt32(p)
 
     # Entry barrier: every owner has staged before any pull starts.
     for p in range(n_pes):
         if p == pe:
             continue
-        header[
+        header.unsafe_offset(
             _EP_HDR_COMBINE_PROGRESS
-        ] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
+        )[] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
         _qshmem_wait_until_retry(
             signals.unsafe_offset(
                 _EP_COMBINE_SIGNAL_READY_BASE + p
@@ -1121,7 +1157,9 @@ def qshmem_ep_combine_kernel(
     for j in range(1, n_pes):
         var p = (pe - j + n_pes) % n_pes
         if not dropped[p] and hi[p] > lo[p]:
-            header[_EP_HDR_COMBINE_PROGRESS] = _AR_PROGRESS_GET_BASE + UInt32(p)
+            header.unsafe_offset(
+                _EP_HDR_COMBINE_PROGRESS
+            )[] = _AR_PROGRESS_GET_BASE + UInt32(p)
             _ep_get_chunked(
                 area_a.unsafe_offset(lo[p] * row_bytes),
                 area_b.unsafe_offset(pe * b_block_bytes),
@@ -1134,9 +1172,9 @@ def qshmem_ep_combine_kernel(
             QSHMEM_SIGNAL_SET,
             Int32(p),
         )
-        header[_EP_HDR_COMBINE_PROGRESS] = _AR_PROGRESS_DONE_SENT_BASE + UInt32(
-            p
-        )
+        header.unsafe_offset(
+            _EP_HDR_COMBINE_PROGRESS
+        )[] = _AR_PROGRESS_DONE_SENT_BASE + UInt32(p)
 
     # Every slot, in global expert order, to its token's row. Segments stay
     # monotone and inside the slots, so a corrupt table can neither reach past
@@ -1146,9 +1184,10 @@ def qshmem_ep_combine_kernel(
     var seg_end = 0
     for g in range(n_experts):
         var owner = g // local
-        var raw_start = stab_v[2 * g]
+        var raw_start = stab_v.unsafe_offset(2 * g)[]
         var raw_next = (
-            UInt32(slots) if g + 1 == n_experts else stab_v[2 * (g + 1)]
+            UInt32(slots) if g + 1
+            == n_experts else stab_v.unsafe_offset(2 * (g + 1))[]
         )
         var start = seg_end
         if raw_start <= UInt32(slots):
@@ -1156,17 +1195,17 @@ def qshmem_ep_combine_kernel(
         var end = start
         if raw_next <= UInt32(slots):
             end = max(start, Int(raw_next))
-        var valid = Int(stab_v[2 * g + 1])
+        var valid = Int(stab_v.unsafe_offset(2 * g + 1)[])
         var own_rows = 0
         var own_row = 0
         if owner == pe:
             var seg = 3 * ((g - first) * n_pes + pe)
-            own_rows = Int(seg_v[seg])
-            own_row = Int(seg_v[seg + 1])
+            own_rows = Int(seg_v.unsafe_offset(seg)[])
+            own_row = Int(seg_v.unsafe_offset(seg + 1)[])
         for i in range(seg_end, end):
-            if teo_v[i] >= UInt32(slots):
+            if teo_v.unsafe_offset(i)[] >= UInt32(slots):
                 continue
-            var token_slot = Int(teo_v[i])
+            var token_slot = Int(teo_v.unsafe_offset(i)[])
             var src = zeros
             var j = i - start
             if i >= start and j < valid and not dropped[owner]:
@@ -1182,14 +1221,14 @@ def qshmem_ep_combine_kernel(
                 dst.unsafe_offset(token_slot * row_bytes),
             )
         seg_end = end
-    header[_EP_HDR_COMBINE_PROGRESS] = _AR_PROGRESS_WROTE_OUTPUT
+    header.unsafe_offset(_EP_HDR_COMBINE_PROGRESS)[] = _AR_PROGRESS_WROTE_OUTPUT
 
     for p in range(n_pes):
         if p == pe:
             continue
-        header[
+        header.unsafe_offset(
             _EP_HDR_COMBINE_PROGRESS
-        ] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
+        )[] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
         _qshmem_wait_until_retry(
             signals.unsafe_offset(
                 _EP_COMBINE_SIGNAL_DONE_BASE + p
@@ -1197,9 +1236,9 @@ def qshmem_ep_combine_kernel(
             QSHMEM_CMP_GE,
             seq,
         )
-    header[_EP_HDR_COMBINE_PROGRESS] = _AR_PROGRESS_GETS_DONE
+    header.unsafe_offset(_EP_HDR_COMBINE_PROGRESS)[] = _AR_PROGRESS_GETS_DONE
     _ep_drain_window(ring, written)
-    header[_EP_HDR_COMBINE_PROGRESS] = _AR_PROGRESS_DONE
+    header.unsafe_offset(_EP_HDR_COMBINE_PROGRESS)[] = _AR_PROGRESS_DONE
 
 
 def qshmem_ep_combine_rank[

@@ -744,7 +744,7 @@ def _request_of_row(
 ) -> Int:
     """The request that holds query row `row`."""
     var request = 0
-    while Int(q_offs[request + 1]) <= row:
+    while Int(q_offs.unsafe_offset(request + 1)[]) <= row:
         request += 1
     return request
 
@@ -1056,7 +1056,9 @@ def fa_decode_hvx_ragged_paged_fp8[
 
     comptime if instrumented:
         if tidx == 0:
-            ts_buf[core_id * TS_SLOTS_PER_CORE + 0] = read_cycle_counter()
+            ts_buf.unsafe_offset(
+                core_id * TS_SLOTS_PER_CORE + 0
+            )[] = read_cycle_counter()
 
     # A sparse launch that cannot run aborts: an unwritten output would pass
     # for a result. A device-kernel launch does not deliver parameter defaults,
@@ -1302,7 +1304,7 @@ def fa_decode_hvx_ragged_paged_fp8[
         # the sender's OWN block into the receiver's PEER block, and the two
         # blocks sit at the same offsets on every core.
         if is_dma:
-            dstoff_p[0] = UInt32(Int(xch_raw) + XCH_HALF_BYTES - vtcm_origin)
+            dstoff_p[] = UInt32(Int(xch_raw) + XCH_HALF_BYTES - vtcm_origin)
         debug_assert(
             Int(xch_f32) % HVX_VECTOR_SIZE == 0,
             "across-heads exchange base must be HVX_VECTOR_SIZE-aligned",
@@ -1391,7 +1393,7 @@ def fa_decode_hvx_ragged_paged_fp8[
     sync_threads[Int(THREAD_MASK)](thread_id)
     # The lists were fetched for `total_rows` rows before the offsets arrived.
     comptime if selected_block_count > 0:
-        if Int(q_offs[batch_size]) != (
+        if Int(q_offs.unsafe_offset(batch_size)[]) != (
             total_rows if total_rows > 0 else batch_size
         ):
             _launch_fatal[
@@ -1401,7 +1403,9 @@ def fa_decode_hvx_ragged_paged_fp8[
 
     comptime if instrumented:
         if tidx == 0:
-            ts_buf[core_id * TS_SLOTS_PER_CORE + 1] = read_cycle_counter()
+            ts_buf.unsafe_offset(
+                core_id * TS_SLOTS_PER_CORE + 1
+            )[] = read_cycle_counter()
 
     # Paged-block stride bookkeeping (rank-6
     # [num_blocks, 2, num_layers, page_size, Hkv, D]).
@@ -1426,7 +1430,7 @@ def fa_decode_hvx_ragged_paged_fp8[
     var unit_rows = 0
     var unit_slot = 0
     comptime if row_walk:
-        unit_rows = Int(q_offs[batch_size])
+        unit_rows = Int(q_offs.unsafe_offset(batch_size)[])
     comptime if engage_unit:
         unit_slot = core_id >> SLICE_ROUNDS
     for b in range(
@@ -1448,10 +1452,16 @@ def fa_decode_hvx_ragged_paged_fp8[
                 row = unit // Hkv
                 unit_kv = unit - row * Hkv
             row_request = _request_of_row(q_offs, row)
-            unit_t = row - Int(q_offs[row_request])
-        var q_seq_start = Int(q_offs[_item_request[row_walk](b, row_request)])
+            unit_t = row - Int(q_offs.unsafe_offset(row_request)[])
+        var q_seq_start = Int(
+            q_offs.unsafe_offset(_item_request[row_walk](b, row_request))[]
+        )
         var q_len_b = (
-            Int(q_offs[_item_request[row_walk](b, row_request) + 1])
+            Int(
+                q_offs.unsafe_offset(
+                    _item_request[row_walk](b, row_request) + 1
+                )[]
+            )
             - q_seq_start
         )
         comptime if row_walk:
@@ -1459,7 +1469,9 @@ def fa_decode_hvx_ragged_paged_fp8[
         comptime if not row_walk:
             if q_len_b != 1:
                 continue
-        var cache_len_b = Int(c_lens[_item_request[row_walk](b, row_request)])
+        var cache_len_b = Int(
+            c_lens.unsafe_offset(_item_request[row_walk](b, row_request))[]
+        )
         # See top-of-fn comment on _is_cache_length_accurate.
         var kv_len_b = cache_len_b
         comptime if row_walk:
@@ -1594,8 +1606,8 @@ def fa_decode_hvx_ragged_paged_fp8[
             var sf32_h = sf32
             var out_scale_h = out_scale
             comptime if kv_is_perhead_int8:
-                sf32_h = sf32 * Float32(phs_vtcm[kv_h_g])
-                out_scale_h = Float32(phs_vtcm[Hkv + kv_h_g])
+                sf32_h = sf32 * Float32(phs_vtcm.unsafe_offset(kv_h_g)[])
+                out_scale_h = Float32(phs_vtcm.unsafe_offset(Hkv + kv_h_g)[])
 
             var k_layer_base = kv_blocks.unsafe_offset(
                 Int(layer_idx) * layer_stride_elems
@@ -1725,9 +1737,9 @@ def fa_decode_hvx_ragged_paged_fp8[
 
                 comptime if instrumented:
                     if tidx == 0 and b == 0 and jt < MAX_PROFILED_TILES:
-                        tile_ts_buf[
+                        tile_ts_buf.unsafe_offset(
                             core_id * TILE_TS_SLOTS_PER_CORE_QUANT + jt * 7 + 0
-                        ] = read_cycle_counter()
+                        )[] = read_cycle_counter()
 
                 if is_dma:
                     _dec_load[selected_block_count=selected_block_count](
@@ -1745,9 +1757,9 @@ def fa_decode_hvx_ragged_paged_fp8[
 
                 comptime if instrumented:
                     if tidx == 0 and b == 0 and jt < MAX_PROFILED_TILES:
-                        tile_ts_buf[
+                        tile_ts_buf.unsafe_offset(
                             core_id * TILE_TS_SLOTS_PER_CORE_QUANT + jt * 7 + 1
-                        ] = read_cycle_counter()
+                        )[] = read_cycle_counter()
 
                 # Submit tile `jt + P_STAGES - 1`'s K/V (+ per-block scale) DMA
                 # here, immediately after the DMA barrier, so the submit cost
@@ -1906,9 +1918,9 @@ def fa_decode_hvx_ragged_paged_fp8[
 
                 comptime if instrumented:
                     if tidx == 0 and b == 0 and jt < MAX_PROFILED_TILES:
-                        tile_ts_buf[
+                        tile_ts_buf.unsafe_offset(
                             core_id * TILE_TS_SLOTS_PER_CORE_QUANT + jt * 7 + 2
-                        ] = read_cycle_counter()
+                        )[] = read_cycle_counter()
 
                 var kp_tile = kf16
                 var vp_tile = vf16
@@ -1947,11 +1959,11 @@ def fa_decode_hvx_ragged_paged_fp8[
                             and gi == 0
                             and jt < MAX_PROFILED_TILES
                         ):
-                            tile_ts_buf[
+                            tile_ts_buf.unsafe_offset(
                                 core_id * TILE_TS_SLOTS_PER_CORE_QUANT
                                 + jt * 7
                                 + 3
-                            ] = read_cycle_counter()
+                            )[] = read_cycle_counter()
 
                     if is_hvx and tidx < NHVX:
                         # `hexagon_hvx` to avoid HVX instructions getting moved to other threads.
@@ -1994,11 +2006,11 @@ def fa_decode_hvx_ragged_paged_fp8[
                                     and gi == 0
                                     and jt < MAX_PROFILED_TILES
                                 ):
-                                    tile_ts_buf[
+                                    tile_ts_buf.unsafe_offset(
                                         core_id * TILE_TS_SLOTS_PER_CORE_QUANT
                                         + jt * 7
                                         + 4
-                                    ] = read_cycle_counter()
+                                    )[] = read_cycle_counter()
                             _dec_softmax[pv_fmac=pv_fmac](
                                 sp, key_begin, key_end, m_new, l_new
                             )
@@ -2009,11 +2021,11 @@ def fa_decode_hvx_ragged_paged_fp8[
                                     and gi == 0
                                     and jt < MAX_PROFILED_TILES
                                 ):
-                                    tile_ts_buf[
+                                    tile_ts_buf.unsafe_offset(
                                         core_id * TILE_TS_SLOTS_PER_CORE_QUANT
                                         + jt * 7
                                         + 5
-                                    ] = read_cycle_counter()
+                                    )[] = read_cycle_counter()
                             # PER-TOKEN: V already dequantized in the widen, so no
                             # pre-PV fold; l_new stays summed from unscaled probs.
                             _dec_mma_pv[
@@ -2047,11 +2059,11 @@ def fa_decode_hvx_ragged_paged_fp8[
                             and gi == 0
                             and jt < MAX_PROFILED_TILES
                         ):
-                            tile_ts_buf[
+                            tile_ts_buf.unsafe_offset(
                                 core_id * TILE_TS_SLOTS_PER_CORE_QUANT
                                 + jt * 7
                                 + 6
-                            ] = read_cycle_counter()
+                            )[] = read_cycle_counter()
 
                 sync_threads[Int(THREAD_MASK)](thread_id)
 
@@ -2155,7 +2167,7 @@ def fa_decode_hvx_ragged_paged_fp8[
                         if is_dma:
                             if in_tree and not is_recv:
                                 var dest = core_id | bit
-                                mc_offsets[dest] = dstoff_p
+                                mc_offsets.unsafe_offset(dest)[] = dstoff_p
                                 _ = qshim_multicast_xfer(
                                     thread_id,
                                     xch_raw,
@@ -2232,8 +2244,8 @@ def fa_decode_hvx_ragged_paged_fp8[
                                     Lc,
                                     wc,
                                 )
-                                own[D] = Mc
-                                own[D + 1] = Lc
+                                own.unsafe_offset(D)[] = Mc
+                                own.unsafe_offset(D + 1)[] = Lc
                         # Cross-core boundary between rounds. Every core takes
                         # part, including the ones that already left the tree,
                         # so the PEER block is provably free before the next
@@ -2306,10 +2318,12 @@ def fa_decode_hvx_ragged_paged_fp8[
 
         comptime if instrumented:
             if tidx == 0 and b < 4:
-                ts_buf[
+                ts_buf.unsafe_offset(
                     core_id * TS_SLOTS_PER_CORE + 2 + b
-                ] = read_cycle_counter()
+                )[] = read_cycle_counter()
 
     comptime if instrumented:
         if tidx == 0:
-            ts_buf[core_id * TS_SLOTS_PER_CORE + 6] = read_cycle_counter()
+            ts_buf.unsafe_offset(
+                core_id * TS_SLOTS_PER_CORE + 6
+            )[] = read_cycle_counter()

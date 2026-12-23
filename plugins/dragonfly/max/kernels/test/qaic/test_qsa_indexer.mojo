@@ -527,7 +527,9 @@ def _check_selection[
         # A stable descending top-k on the host checks both the ordering and
         # the lowest-index tie rule. Only live causal blocks have meaningful
         # indices; top-k may repeat an index among -inf padding.
-        var visible = min((Int(positions[row]) + 1) // ratio, SCORE_MAX_BLOCKS)
+        var visible = min(
+            (Int(positions.unsafe_offset(row)[]) + 1) // ratio, SCORE_MAX_BLOCKS
+        )
         var live_topk = min(visible, SCORE_BLOCK_TOPK)
         for slot in range(SCORE_BLOCK_TOPK):
             var offset = row * SCORE_BLOCK_TOPK + slot
@@ -591,7 +593,7 @@ def _check_selection[
 
     var expanded = List(length=SCORE_ROWS * selection_width, fill=Int32(-1))
     for row in range(SCORE_ROWS):
-        var sequence_length = Int(positions[row]) + 1
+        var sequence_length = Int(positions.unsafe_offset(row)[]) + 1
         var complete_blocks = min(sequence_length // ratio, SCORE_MAX_BLOCKS)
         var write = 0
         for slot in range(SCORE_BLOCK_TOPK):

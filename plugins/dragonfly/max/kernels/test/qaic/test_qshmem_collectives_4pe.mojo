@@ -123,7 +123,7 @@ def _ar1_run_epoch[
 
     for i in range(NUM_DEVICES):
         for j in range(_AR1_NUM_ELEMENTS):
-            host_buf[j] = Scalar[dtype](bases[i])
+            host_buf.unsafe_offset(j)[] = Scalar[dtype](bases[i])
         dev_ctxs[i].enqueue_copy(in_devs[i], host_buf)
     for i in range(NUM_DEVICES):
         dev_ctxs[i].synchronize()
@@ -152,7 +152,7 @@ def _ar1_run_epoch[
         dev_ctxs[i].enqueue_copy(host_buf, out_devs[i])
         dev_ctxs[i].synchronize()
         for j in range(_AR1_NUM_ELEMENTS):
-            if host_buf[j] != expected:
+            if host_buf.unsafe_offset(j)[] != expected:
                 if errors < 5:
                     print(
                         "  MISMATCH device",
@@ -160,7 +160,7 @@ def _ar1_run_epoch[
                         "elem",
                         j,
                         "got",
-                        host_buf[j],
+                        host_buf.unsafe_offset(j)[],
                         "expected",
                         expected,
                     )
@@ -344,7 +344,7 @@ def _ar2_run_once[
     var counts = Array[Int, NUM_DEVICES](fill=nelems)
     for i in range(NUM_DEVICES):
         for j in range(nelems):
-            host_buf[j] = Scalar[DTYPE]((i + 1) + (j % 7))
+            host_buf.unsafe_offset(j)[] = Scalar[DTYPE]((i + 1) + (j % 7))
         dev_ctxs[i].enqueue_copy(in_devs[i], host_buf)
     for i in range(NUM_DEVICES):
         dev_ctxs[i].synchronize()
@@ -367,7 +367,7 @@ def _ar2_run_once[
             var expected = Scalar[DTYPE](
                 NUM_DEVICES * (NUM_DEVICES + 1) // 2 + NUM_DEVICES * (j % 7)
             )
-            if host_buf[j] != expected:
+            if host_buf.unsafe_offset(j)[] != expected:
                 errors += 1
     return errors
 
@@ -605,10 +605,10 @@ def _split_run_once(
     var counts = Array[Int, NUM_DEVICES](fill=nelems)
     for i in range(NUM_DEVICES):
         for j in range(nelems):
-            host_buf[j] = Scalar[DTYPE]((i + 1) + (j % 7))
+            host_buf.unsafe_offset(j)[] = Scalar[DTYPE]((i + 1) + (j % 7))
         dev_ctxs[i].enqueue_copy(in_devs[i], host_buf)
         for j in range(nelems):
-            host_buf[j] = Scalar[DTYPE](_SPLIT_SENTINEL)
+            host_buf.unsafe_offset(j)[] = Scalar[DTYPE](_SPLIT_SENTINEL)
         dev_ctxs[i].enqueue_copy(out_devs[i], host_buf)
     for i in range(NUM_DEVICES):
         dev_ctxs[i].synchronize()
@@ -627,10 +627,10 @@ def _split_run_once(
                 expected = Scalar[DTYPE](
                     NUM_DEVICES * (NUM_DEVICES + 1) // 2 + NUM_DEVICES * (j % 7)
                 )
-            if host_buf[j] != expected:
+            if host_buf.unsafe_offset(j)[] != expected:
                 errors += 1
             if j >= start and j < start + count:
-                host_buf[j] = expected + 1
+                host_buf.unsafe_offset(j)[] = expected + 1
         dev_ctxs[i].enqueue_copy(out_devs[i], host_buf)
     for i in range(NUM_DEVICES):
         dev_ctxs[i].synchronize()
@@ -645,7 +645,7 @@ def _split_run_once(
             var expected = Scalar[DTYPE](
                 NUM_DEVICES * (NUM_DEVICES + 1) // 2 + NUM_DEVICES * (j % 7) + 1
             )
-            if host_buf[j] != expected:
+            if host_buf.unsafe_offset(j)[] != expected:
                 errors += 1
     return errors
 
@@ -729,7 +729,7 @@ def _ag_run_once(
     var counts = Array[Int, NUM_DEVICES](fill=nelems)
     for i in range(NUM_DEVICES):
         for j in range(nelems):
-            host_buf[j] = Scalar[DTYPE]((i + 1) * 16 + (j % 8))
+            host_buf.unsafe_offset(j)[] = Scalar[DTYPE]((i + 1) * 16 + (j % 8))
         dev_ctxs[i].enqueue_copy(in_devs[i], host_buf)
     comptime RawPtr = MutPointer[NoneType, MutAnyOrigin]
     var out_ptrs = Array[RawPtr, NUM_DEVICES * NUM_DEVICES](
@@ -751,7 +751,7 @@ def _ag_run_once(
             dev_ctxs[i].synchronize()
             for j in range(nelems):
                 var expected = Scalar[DTYPE]((r + 1) * 16 + (j % 8))
-                if host_buf[j] != expected:
+                if host_buf.unsafe_offset(j)[] != expected:
                     errors += 1
     return errors
 
@@ -814,7 +814,7 @@ def _aga_fill(
 ) raises:
     for i in range(NUM_DEVICES):
         for j in range(nelems):
-            host_buf[j] = _aga_value(i, j, salt)
+            host_buf.unsafe_offset(j)[] = _aga_value(i, j, salt)
         dev_ctxs[i].enqueue_copy(in_devs[i], host_buf)
         dev_ctxs[i].synchronize()
 
@@ -833,7 +833,7 @@ def _aga_check(
             dev_ctxs[i].enqueue_copy(host_buf, out_devs[i * NUM_DEVICES + r])
             dev_ctxs[i].synchronize()
             for j in range(nelems):
-                if host_buf[j] != _aga_value(r, j, salt):
+                if host_buf.unsafe_offset(j)[] != _aga_value(r, j, salt):
                     errors += 1
     return errors
 

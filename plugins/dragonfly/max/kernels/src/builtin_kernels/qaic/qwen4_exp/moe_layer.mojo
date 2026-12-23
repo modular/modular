@@ -223,7 +223,7 @@ def qwen4_exp_write_row_ids(dst: U32Ptr, rows: Int):
         var vtcm = VTCMAllocator()
         var ids = vtcm.alloc(_vtcm((rows + 1) * 4)).unsafe_bitcast[UInt32]()
         for i in range(rows + 1):
-            ids[i] = UInt32(i)
+            ids.unsafe_offset(i)[] = UInt32(i)
         _ = DMAOps.wait(
             DMAOps.submit_linear_copy(
                 UInt32(0),
@@ -805,14 +805,14 @@ def _softmax_top_k[TOP_K: Int](weight: F16Ptr, vals: F16Ptr):
     """`weight = softmax(vals)` over the `TOP_K` selected logits, in fp32,
     rounded to fp16: `Qwen4ExpMoEGate`'s softmax of the top-k logits. `vals`
     is in descending order, so `vals[0]` is the row maximum."""
-    var top = Float32(vals[0])
+    var top = Float32(vals[])
     var e = StaticTuple[Float32, TOP_K]()
     var total = Float32(0)
     comptime for k in range(TOP_K):
-        e[k] = exp(Float32(vals[k]) - top)
+        e[k] = exp(Float32(vals.unsafe_offset(k)[]) - top)
         total += e[k]
     comptime for k in range(TOP_K):
-        weight[k] = (e[k] / total).cast[DType.float16]()
+        weight.unsafe_offset(k)[] = (e[k] / total).cast[DType.float16]()
 
 
 @always_inline
@@ -839,17 +839,20 @@ def _topk_row_keyed[
     for i in range(n_vec, n_pad):
         var key: UInt32 = 0
         if i < n:
-            key = monotone_key[DType.float16, 1](row_in[i])[0] << 16
+            key = (
+                monotone_key[DType.float16, 1](row_in.unsafe_offset(i)[])[0]
+                << 16
+            )
             key |= 0xFFFF - UInt32(i)
-        keys[i] = key
+        keys.unsafe_offset(i)[] = key
     for ki in range(k):
         var acc = SIMD[DType.uint32, W](0)
         for i in range(0, n_pad, W):
             acc = max(acc, keys.unsafe_load[width=W](i))
         var idx = Int(0xFFFF - (acc.reduce_max() & 0xFFFF))
-        row_val[ki] = row_in[idx]
-        row_idx[ki] = Int32(idx)
-        keys[idx] = 0
+        row_val.unsafe_offset(ki)[] = row_in.unsafe_offset(idx)[]
+        row_idx.unsafe_offset(ki)[] = Int32(idx)
+        keys.unsafe_offset(idx)[] = 0
 
 
 @inline(.never)
@@ -1042,7 +1045,7 @@ def _route_phase[
         )
         _softmax_top_k[TOP_K](w.unsafe_offset(r * TOP_K), vals)
         for k in range(TOP_K):
-            idx[r * TOP_K + k] = vidx[k]
+            idx.unsafe_offset(r * TOP_K + k)[] = vidx.unsafe_offset(k)[]
     sync_hvx_threads(UInt32(tid))
     glm53_stamp(ST_QE_TOPK)
     if rows == 1:
@@ -1135,7 +1138,7 @@ def _route_phase[
             gathered = 0
     var workers = effective_num_cores * NUM_COMPUTE_THREADS
     for p in range(nsp_id + effective_num_cores * tid, gathered, workers):
-        var t = Int(teo[p]) // TOP_K
+        var t = Int(teo.unsafe_offset(p)[]) // TOP_K
         _ = DMAOps.wait(
             DMAOps.submit_linear(
                 UInt32(tid),
@@ -1202,11 +1205,11 @@ def _shared_down_rows(
                     w_row.unsafe_load[width=_VEC_W](off),
                 )
             var down = reduce_add(acc)[0].cast[DType.float16]()
-            var shared = (Float32(scale[m]) * Float32(down)).cast[
-                DType.float16
-            ]()
-            output[m * cols + j] = (
-                Float32(routed[m * cols + j]) + Float32(shared)
+            var shared = (
+                Float32(scale.unsafe_offset(m)[]) * Float32(down)
+            ).cast[DType.float16]()
+            output.unsafe_offset(m * cols + j)[] = (
+                Float32(routed.unsafe_offset(m * cols + j)[]) + Float32(shared)
             ).cast[DType.float16]()
 
 
@@ -1303,10 +1306,10 @@ def _shared_down_phase[
         _ = DMAOps.wait(h_s)
         _silu_product_rows(act, gate, up, rows * k_padded)
         for m in range(rows):
-            var z = Float32(scale[m])
+            var z = Float32(scale.unsafe_offset(m)[])
             var e = exp(-abs(z))
             var s = Float32(1.0) / (1 + e) if z >= 0 else e / (1 + e)
-            scale[m] = s.cast[DType.float16]()
+            scale.unsafe_offset(m)[] = s.cast[DType.float16]()
     if cols > 0:
         _zero_f16(w, cols * k_padded)
         var h_w = DMAOps.submit_2d_unsafe(
@@ -1478,7 +1481,7 @@ def _gemv_phase_balanced[
         )
         for m in range(rows):
             for k in range(K, k_padded):
-                a_f16[m * (a_row_bytes // 2) + k] = 0
+                a_f16.unsafe_offset(m * (a_row_bytes // 2) + k)[] = 0
     sync_hvx_threads(UInt32(tid))
 
     if me < tile_workers:
@@ -1698,17 +1701,17 @@ def _shared_epilogue_phase[
     _ = DMAOps.wait(h_d)
     _ = DMAOps.wait(h_s)
     for m in range(rows):
-        var z = Float32(scale[m])
+        var z = Float32(scale.unsafe_offset(m)[])
         var e = exp(-abs(z))
         var g = (Float32(1.0) / (1 + e) if z >= 0 else e / (1 + e)).cast[
             DType.float16
         ]()
         for j in range(cols):
-            var shared = (Float32(g) * Float32(d_v[m * cols + j])).cast[
-                DType.float16
-            ]()
-            o_v[m * cols + j] = (
-                Float32(r_v[m * cols + j]) + Float32(shared)
+            var shared = (
+                Float32(g) * Float32(d_v.unsafe_offset(m * cols + j)[])
+            ).cast[DType.float16]()
+            o_v.unsafe_offset(m * cols + j)[] = (
+                Float32(r_v.unsafe_offset(m * cols + j)[]) + Float32(shared)
             ).cast[DType.float16]()
     _ = DMAOps.wait(
         DMAOps.submit_2d_unsafe(
@@ -2001,10 +2004,10 @@ def _qwen_combine_phase[
         if t != cur_t:
             cur_t = t
             comptime for k in range(TOP_K):
-                wk[k] = Float32(w_v[t * TOP_K + k])
-                rk[k] = Int(r_v[t * TOP_K + k]) * cols
+                wk[k] = Float32(w_v.unsafe_offset(t * TOP_K + k)[])
+                rk[k] = Int(r_v.unsafe_offset(t * TOP_K + k)[]) * cols
             comptime if fuse_shared:
-                var z = Float32(sc_v[t])
+                var z = Float32(sc_v.unsafe_offset(t)[])
                 var e = exp(-abs(z))
                 g = (Float32(1.0) / (1 + e) if z >= 0 else e / (1 + e)).cast[
                     DType.float16

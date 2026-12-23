@@ -222,8 +222,8 @@ def _attn_combine[
             pm, pl, g * PARTS, M, L, w
         )
         if tid == 0:
-            out_m[g * _MAX_CORES + core] = M
-            out_l[g * _MAX_CORES + core] = L
+            out_m.unsafe_offset(g * _MAX_CORES + core)[] = M
+            out_l.unsafe_offset(g * _MAX_CORES + core)[] = L
         for vi in range(tid, D_VEC, _NT):
             var acc = _dec_accum_chunk[NPART=PARTS, PART_STRIDE=D](
                 pv, g * PARTS, vi, w
@@ -407,14 +407,14 @@ def qsa_attn_decode_partial_stage[
         sync_hvx_and_dma_threads(thread_id)
         if dma:
             var lo = 0
-            var n = _core_range[num_cores](Int(meta[0]), core, lo)
+            var n = _core_range[num_cores](Int(meta[]), core, lo)
             if n > 0:
                 _gather_row[D, KV_I8](
                     thread_id,
                     base,
                     n,
                     lo,
-                    Int(meta[_META_ROWS]),
+                    Int(meta.unsafe_offset(_META_ROWS)[]),
                     _vt(O_IDS),
                     _vt(O_LUT),
                     _vt(O_Q),
@@ -437,14 +437,16 @@ def qsa_attn_decode_partial_stage[
             var nxt = cur ^ 1
             if dma and r + 1 < m:
                 var lo = 0
-                var n = _core_range[num_cores](Int(meta[r + 1]), core, lo)
+                var n = _core_range[num_cores](
+                    Int(meta.unsafe_offset(r + 1)[]), core, lo
+                )
                 if n > 0:
                     _gather_row[D, KV_I8](
                         thread_id,
                         base + r + 1,
                         n,
                         lo,
-                        Int(meta[_META_ROWS + r + 1]),
+                        Int(meta.unsafe_offset(_META_ROWS + r + 1)[]),
                         _vt(O_IDS),
                         _vt(O_LUT),
                         _vt(O_Q) + nxt * QSTRIDE,
@@ -467,7 +469,9 @@ def qsa_attn_decode_partial_stage[
                     )
             if hvx:
                 var lo = 0
-                var n = _core_range[num_cores](Int(meta[r]), core, lo)
+                var n = _core_range[num_cores](
+                    Int(meta.unsafe_offset(r)[]), core, lo
+                )
                 _attn_parts[n_q, D, PARTS, KV_I8](
                     q_vt.unsafe_offset(cur * (QSTRIDE // 2)),
                     k_vt.unsafe_offset(cur * (TILE * D)),
@@ -564,8 +568,8 @@ def _merge_slice[
         var in_h1 = d.ge(SIMD[DType.int32, 32]((h0 + 1) * D))
         var acc = SIMD[DType.float32, 32](0)
         for j in range(NC):
-            var w0 = SIMD[DType.float32, 32](wb[h0 * 32 + j])
-            var w1 = SIMD[DType.float32, 32](wb[h1 * 32 + j])
+            var w0 = SIMD[DType.float32, 32](wb.unsafe_offset(h0 * 32 + j)[])
+            var w1 = SIMD[DType.float32, 32](wb.unsafe_offset(h1 * 32 + j)[])
             acc += ostg.unsafe_load[width=32, alignment=128](
                 j * 64 + 32 * half
             ) * (in_h1.select(w1, w0))

@@ -132,7 +132,7 @@ struct CombineRow[
             var acc: StaticTuple[AccVec, Self.unroll] = {fill = AccVec(0)}
 
             for e in range(top_k):
-                var w_e = weights_ptr[e]
+                var w_e = weights_ptr.unsafe_offset(e)[]
                 if w_e == 0:
                     continue
                 var w = AccVec(w_e.cast[Self.acc_dtype]())
@@ -151,7 +151,7 @@ struct CombineRow[
         for i in range(self.unrolled_elems, self.hw_width_elems, Self.width):
             var acc = AccVec(0)
             for e in range(top_k):
-                var w_e = weights_ptr[e]
+                var w_e = weights_ptr.unsafe_offset(e)[]
                 if w_e == 0:
                     continue
                 var w = AccVec(w_e.cast[Self.acc_dtype]())
@@ -169,15 +169,17 @@ struct CombineRow[
         for i in range(self.hw_width_elems, self.hidden):
             var acc = Scalar[Self.acc_dtype](0)
             for e in range(top_k):
-                var w_e = weights_ptr[e]
+                var w_e = weights_ptr.unsafe_offset(e)[]
                 if w_e == 0:
                     continue
                 acc = (
                     acc
                     + w_e.cast[Self.acc_dtype]()
-                    * expert_ptr[e * self.hidden + i].cast[Self.acc_dtype]()
+                    * expert_ptr.unsafe_offset(e * self.hidden + i)[].cast[
+                        Self.acc_dtype
+                    ]()
                 )
-            out_ptr[i] = acc.cast[Self.out_dtype]()
+            out_ptr.unsafe_offset(i)[] = acc.cast[Self.out_dtype]()
 
 
 # ===-----------------------------------------------------------------------===#

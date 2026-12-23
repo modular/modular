@@ -594,17 +594,17 @@ def _build_grid[
     var e2m3 = List(length=CHUNK_ELEMS, fill=UInt8(0))
     var rng: UInt32 = 0xA5C0FFEE
     for k in range(K):
-        a_host[k] = Float16(
+        a_host.unsafe_offset(k)[] = Float16(
             Float64(Int(_next_rand(rng) & 0x3FF)) / 1024.0 - 0.5
         )
     for n in range(N):
-        want[n] = 0.0
+        want.unsafe_offset(n)[] = 0.0
 
     for t in range(T):
         for ci in range(CPT):
             var base = t * TILE_BYTES + ci * CHUNK_BYTES
             for s in range(CHUNK_SCALES):
-                grid[base + s] = UInt8(
+                grid.unsafe_offset(base + s)[] = UInt8(
                     SCALE_LO
                     + Int(_next_rand(rng) % UInt32(SCALE_HI - SCALE_LO + 1))
                 )
@@ -630,15 +630,17 @@ def _build_grid[
                     if k >= K:
                         break
                     var pos = 64 * (kl // 2) + 2 * row + (kl % 2)
-                    var x = Int(grid[base + 32 * (kl // 32) + row])
+                    var x = Int(
+                        grid.unsafe_offset(base + 32 * (kl // 32) + row)[]
+                    )
                     var w = _grid_times_pow2(Int(codes[pos]), x - 127)
-                    acc += Float32(a_host[k]) * Float32(w)
-                want[n] += acc
+                    acc += Float32(a_host.unsafe_offset(k)[]) * Float32(w)
+                want.unsafe_offset(n)[] += acc
 
     var max_ref: Float32 = 0.0
     for n in range(N):
-        if abs(want[n]) > max_ref:
-            max_ref = abs(want[n])
+        if abs(want.unsafe_offset(n)[]) > max_ref:
+            max_ref = abs(want.unsafe_offset(n)[])
     return max_ref
 
 
@@ -730,7 +732,7 @@ def _time_win_chunks[
 
     var gemv_max: Float64 = 0.0
     for n in range(N):
-        var dg = abs(Float64(c_gemv[n]) - Float64(want[n]))
+        var dg = abs(Float64(c_gemv[n]) - Float64(want.unsafe_offset(n)[]))
         if dg > gemv_max:
             gemv_max = dg
     var verified = gemv_max <= tol

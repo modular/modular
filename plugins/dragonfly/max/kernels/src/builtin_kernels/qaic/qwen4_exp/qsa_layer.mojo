@@ -1662,9 +1662,9 @@ def _qsa_mixer[
         # host reads [t, _WIDTH] selection then counts at column _WIDTH.
         if Int(npu_core_idx()) == 0 and Int(npu_thread_idx()) == 0:
             for t in range(rows):
-                _f16(a.out_hs).unsafe_bitcast[Int32]()[
+                _f16(a.out_hs).unsafe_bitcast[Int32]().unsafe_offset(
                     t * (stream // 2) + _WIDTH
-                ] = counts[t]
+                )[] = counts.unsafe_offset(t)[]
         return
     # Rotate q and k, store k and v, then the selected attention.
     comptime if PREFILL:

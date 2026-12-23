@@ -149,7 +149,7 @@ def _ple_decode_row[
             comptime b = (v * (2 * HVX_VECTOR_SIZE // PLE_MXFP4_BLOCK) + bb)
             comptime if b < n_blocks:
                 var scale: Float8_e8m0fnu = bitcast[.float8_e8m0fnu](
-                    Int8(row_buf[b])
+                    Int8(row_buf.unsafe_offset(b)[])
                 )
                 var res = lut.slice[32, offset=32 * bb]() * SIMD[.float16, 32](
                     Float16(scale)
@@ -200,14 +200,14 @@ def _ple_decode_rows[
 
     var i = lo
     while i < hi:
-        var row_id = Int(row_ids[i])
+        var row_id = Int(row_ids.unsafe_offset(i)[])
         if row_id < chunk_row_lo or row_id >= chunk_row_hi:
             i += 1
             continue
         # Extend the contiguous in-chunk run [i, j).
         var j = i + 1
         while j < hi:
-            var rj = Int(row_ids[j])
+            var rj = Int(row_ids.unsafe_offset(j)[])
             if rj < chunk_row_lo or rj >= chunk_row_hi:
                 break
             j += 1
@@ -224,7 +224,7 @@ def _ple_decode_rows[
                 _ = DMAOps.wait(handles[curr])
             var stg = staging[curr].unsafe_offset(thread * rows_per_batch * K)
             for r in range(b0, b1):
-                var rid = Int(row_ids[r])
+                var rid = Int(row_ids.unsafe_offset(r)[])
                 _ple_decode_row[K](
                     stg.unsafe_offset((r - b0) * K),
                     table_vtcm.unsafe_offset((rid - chunk_row_lo) * row_bytes),

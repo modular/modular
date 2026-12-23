@@ -1018,7 +1018,7 @@ def flash_attention_ragged_paged[
             core_id * HMX_DEC_PROF_CORE_STRIDE
         )
         if thread_id == 0:
-            hmx_dec_prof[0] = read_cycle_counter()
+            hmx_dec_prof[] = read_cycle_counter()
 
     # The pool as a plain pointer: real in pointer mode, dangling and never
     # read in deferred mode, for the paths (HMX key split, multicast, the
@@ -1490,7 +1490,7 @@ def flash_attention_ragged_paged[
         comptime if selected_block_count > 0:
             _ = qshim_udma_wait(hq)
             # Before the fetch writes one record per (KV head, row).
-            if Int(q_offs[batch_size]) > SPARSE_MAX_QUERY_ROWS:
+            if Int(q_offs.unsafe_offset(batch_size)[]) > SPARSE_MAX_QUERY_ROWS:
                 _launch_fatal[
                     "sparse decode: query rows beyond SPARSE_MAX_QUERY_ROWS\n"
                 ]()
@@ -1500,7 +1500,7 @@ def flash_attention_ragged_paged[
                 selected_blocks,
                 sparse_raw.unsafe_bitcast[UInt32](),
                 0,
-                Hkv * Int(q_offs[batch_size]),
+                Hkv * Int(q_offs.unsafe_offset(batch_size)[]),
             )
             _ = qshim_udma_wait(hcl)
             _ = qshim_udma_wait(hlut)
@@ -1687,10 +1687,18 @@ def flash_attention_ragged_paged[
             comptime if token_pack:
                 pass
             elif draft_len > 1:
-                if Int(q_offs[b + 1]) - Int(q_offs[b]) > draft_len:
+                if (
+                    Int(q_offs.unsafe_offset(b + 1)[])
+                    - Int(q_offs.unsafe_offset(b)[])
+                    > draft_len
+                ):
                     hmx_dec_all_decode = False
             elif selected_block_count == 0 and selected_token_count == 0:
-                if Int(q_offs[b + 1]) - Int(q_offs[b]) != 1:
+                if (
+                    Int(q_offs.unsafe_offset(b + 1)[])
+                    - Int(q_offs.unsafe_offset(b)[])
+                    != 1
+                ):
                     hmx_dec_all_decode = False
         # Every core reads the same `q_offs`, so all cores take the same
         # branch and the barrier counts below stay matched. This instantiation
@@ -1713,13 +1721,13 @@ def flash_attention_ragged_paged[
             var hmx_dec_kv_rm_consumer = hmx_dec_kv_rm_pipe.consumer()
             comptime if instrumented:
                 if thread_id == 0:
-                    hmx_dec_prof[1] = read_cycle_counter()
+                    hmx_dec_prof.unsafe_offset(1)[] = read_cycle_counter()
             if is_hmx:
                 _ = hmx_matmul_bias_init_16b()
             _fa_bar_sb(thread_id)
             comptime if instrumented:
                 if thread_id == 0:
-                    hmx_dec_prof[2] = read_cycle_counter()
+                    hmx_dec_prof.unsafe_offset(2)[] = read_cycle_counter()
             var hmx_dec_q_flat = hmx_flat_dims_yd(BM, D)
             var hmx_dec_qk_dims = HMXMatmulDims(BM, hmx_dec_bn, D)
             var hmx_dec_pv_dims = HMXMatmulDims(BM, D, hmx_dec_bn)
@@ -1749,10 +1757,10 @@ def flash_attention_ragged_paged[
             # block, and both sit at the same offsets on every core.
             if is_dma:
                 for c in range(num_cores):
-                    mc_offsets[c] = Pointer[
+                    mc_offsets.unsafe_offset(c)[] = Pointer[
                         UInt32, MutUnsafeAnyOrigin
                     ].unsafe_dangling()
-                dstoff_p[0] = UInt32(
+                dstoff_p[] = UInt32(
                     Int(hmx_dec_xch_raw) + HMX_DEC_HALF_BYTES - vtcm_origin
                 )
             var tidx = Int(team_tid)
@@ -1777,7 +1785,11 @@ def flash_attention_ragged_paged[
                 hmx_dec_items = 0
                 for bb in range(batch_size):
                     hmx_dec_items += ceildiv(
-                        (Int(q_offs[bb + 1]) - Int(q_offs[bb])) * HMX_DEC_ROWS,
+                        (
+                            Int(q_offs.unsafe_offset(bb + 1)[])
+                            - Int(q_offs.unsafe_offset(bb)[])
+                        )
+                        * HMX_DEC_ROWS,
                         HMX_DEC_VERIFY_ROWS,
                     )
             # Decode: one unit per (token, KV head), `HMX_DEC_SLOTS` at a time.
@@ -1795,17 +1807,19 @@ def flash_attention_ragged_paged[
             # Rows the unit walk takes: all of them, or only the listed ones.
             var unit_rows = 0
             comptime if unit_walk:
-                hmx_dec_total_rows = Int(q_offs[batch_size])
+                hmx_dec_total_rows = Int(q_offs.unsafe_offset(batch_size)[])
                 unit_rows = hmx_dec_total_rows
                 comptime if not token_walk_dense:
                     unit_rows = 0
                     for bb in range(batch_size):
-                        var q_len_bb = Int(q_offs[bb + 1]) - Int(q_offs[bb])
+                        var q_len_bb = Int(
+                            q_offs.unsafe_offset(bb + 1)[]
+                        ) - Int(q_offs.unsafe_offset(bb)[])
                         unit_rows += (
                             q_len_bb
                             - _token_pack_split[_is_cache_length_accurate](
                                 q_len_bb,
-                                Int(c_lens[bb]),
+                                Int(c_lens.unsafe_offset(bb)[]),
                                 selected_token_count,
                                 1,
                             )[0]
@@ -1816,12 +1830,17 @@ def flash_attention_ragged_paged[
             var tp_tokens = TOKEN_PACK_MAX
             var tp_items = 0
             comptime if token_pack:
-                hmx_dec_total_rows = Int(q_offs[batch_size])
+                hmx_dec_total_rows = Int(q_offs.unsafe_offset(batch_size)[])
                 var dense_rows = 0
                 for bb in range(batch_size):
-                    var q_len_bb = Int(q_offs[bb + 1]) - Int(q_offs[bb])
+                    var q_len_bb = Int(q_offs.unsafe_offset(bb + 1)[]) - Int(
+                        q_offs.unsafe_offset(bb)[]
+                    )
                     dense_rows += _token_pack_split[_is_cache_length_accurate](
-                        q_len_bb, Int(c_lens[bb]), selected_token_count, 1
+                        q_len_bb,
+                        Int(c_lens.unsafe_offset(bb)[]),
+                        selected_token_count,
+                        1,
                     )[0]
                 tp_tokens = TOKEN_PACK_MIN
                 while (
@@ -1830,10 +1849,12 @@ def flash_attention_ragged_paged[
                 ):
                     tp_tokens *= 2
                 for bb in range(batch_size):
-                    var q_len_bb = Int(q_offs[bb + 1]) - Int(q_offs[bb])
+                    var q_len_bb = Int(q_offs.unsafe_offset(bb + 1)[]) - Int(
+                        q_offs.unsafe_offset(bb)[]
+                    )
                     var split = _token_pack_split[_is_cache_length_accurate](
                         q_len_bb,
-                        Int(c_lens[bb]),
+                        Int(c_lens.unsafe_offset(bb)[]),
                         selected_token_count,
                         tp_tokens,
                     )
@@ -1863,12 +1884,14 @@ def flash_attention_ragged_paged[
                         item = 0
                     b = 0
                     while True:
-                        var q_len_bb = Int(q_offs[b + 1]) - Int(q_offs[b])
+                        var q_len_bb = Int(q_offs.unsafe_offset(b + 1)[]) - Int(
+                            q_offs.unsafe_offset(b)[]
+                        )
                         var split = _token_pack_split[
                             _is_cache_length_accurate
                         ](
                             q_len_bb,
-                            Int(c_lens[b]),
+                            Int(c_lens.unsafe_offset(b)[]),
                             selected_token_count,
                             tp_tokens,
                         )
@@ -1906,19 +1929,21 @@ def flash_attention_ragged_paged[
                     kv_end = kv_first + 1
                     b = 0
                     comptime if token_walk_dense:
-                        while Int(q_offs[b + 1]) <= row:
+                        while Int(q_offs.unsafe_offset(b + 1)[]) <= row:
                             b += 1
-                        hmx_dec_t = row - Int(q_offs[b])
+                        hmx_dec_t = row - Int(q_offs.unsafe_offset(b)[])
                     else:
                         # `row` counts listed rows; a request's listed rows
                         # follow its dense ones.
                         while True:
-                            var q_len_bb = Int(q_offs[b + 1]) - Int(q_offs[b])
+                            var q_len_bb = Int(
+                                q_offs.unsafe_offset(b + 1)[]
+                            ) - Int(q_offs.unsafe_offset(b)[])
                             var dense_bb = _token_pack_split[
                                 _is_cache_length_accurate
                             ](
                                 q_len_bb,
-                                Int(c_lens[b]),
+                                Int(c_lens.unsafe_offset(b)[]),
                                 selected_token_count,
                                 1,
                             )[
@@ -1934,7 +1959,10 @@ def flash_attention_ragged_paged[
                     hmx_dec_pass = hmx_dec_item
                     while True:
                         var n_pass_b = ceildiv(
-                            (Int(q_offs[b + 1]) - Int(q_offs[b]))
+                            (
+                                Int(q_offs.unsafe_offset(b + 1)[])
+                                - Int(q_offs.unsafe_offset(b)[])
+                            )
                             * HMX_DEC_ROWS,
                             HMX_DEC_VERIFY_ROWS,
                         )
@@ -1942,12 +1970,12 @@ def flash_attention_ragged_paged[
                             break
                         hmx_dec_pass -= n_pass_b
                         b += 1
-                var q_seq_start = Int(q_offs[b])
+                var q_seq_start = Int(q_offs.unsafe_offset(b)[])
                 comptime if unit_walk:
                     q_seq_start += hmx_dec_t
                 comptime if token_pack:
                     q_seq_start += tp_t
-                var cache_len_b = Int(c_lens[b])
+                var cache_len_b = Int(c_lens.unsafe_offset(b)[])
                 var kv_len_b = cache_len_b
                 var current_t = cache_len_b
                 # This work item's Q rows and the packed index of its first.
@@ -1961,7 +1989,9 @@ def flash_attention_ragged_paged[
                     # Draft token `s` sits at `t0 + s` and sees keys
                     # `[0, t0 + s]`, applied per row in the score tile; the
                     # pass reads keys through its last token.
-                    var q_len_b = Int(q_offs[b + 1]) - q_seq_start
+                    var q_len_b = (
+                        Int(q_offs.unsafe_offset(b + 1)[]) - q_seq_start
+                    )
                     var t0 = cache_len_b
                     comptime if _is_cache_length_accurate:
                         t0 = cache_len_b - q_len_b
@@ -1986,7 +2016,9 @@ def flash_attention_ragged_paged[
                     comptime if unit_walk:
                         comptime if _is_cache_length_accurate:
                             kv_len_b += hmx_dec_t - (
-                                Int(q_offs[b + 1]) - Int(q_offs[b]) - 1
+                                Int(q_offs.unsafe_offset(b + 1)[])
+                                - Int(q_offs.unsafe_offset(b)[])
+                                - 1
                             )
                             current_t = kv_len_b - 1
                         else:
@@ -2050,9 +2082,9 @@ def flash_attention_ragged_paged[
                                 cache_len_b
                                 + (
                                     0 if _is_cache_length_accurate else Int(
-                                        q_offs[b + 1]
+                                        q_offs.unsafe_offset(b + 1)[]
                                     )
-                                    - Int(q_offs[b])
+                                    - Int(q_offs.unsafe_offset(b)[])
                                 ),
                                 128,
                             ),
@@ -2125,7 +2157,7 @@ def flash_attention_ragged_paged[
                                     n_keys = leading_valid_rows(
                                         token_rows, selected_token_count
                                     )
-                            token_count[0] = UInt32(n_keys)
+                            token_count[] = UInt32(n_keys)
                             # The unit sees rows `[0, kv_len_b)` of its
                             # request; copy the ones not yet resident.
                             comptime if sparse_resident_bytes > 0:
@@ -2146,9 +2178,9 @@ def flash_attention_ragged_paged[
                                             page_size - in_page, kv_len_b - r
                                         )
                                         var blk = Int(
-                                            lut_vtcm[
+                                            lut_vtcm.unsafe_offset(
                                                 b * max_pages_per_seq + page
-                                            ]
+                                            )[]
                                         )
                                         h = DMAOps.submit_2d_region(
                                             thread_id,
@@ -2177,11 +2209,13 @@ def flash_attention_ragged_paged[
                                     if kv_len_b > resident_n:
                                         _ = qshim_udma_wait(h)
                                         resident_n = kv_len_b
-                                token_count[1] = UInt32(1 if on else 0)
+                                token_count.unsafe_offset(1)[] = UInt32(
+                                    1 if on else 0
+                                )
                         _fa_bar_sb(thread_id)
                         comptime if sparse_resident_bytes > 0:
-                            kv_resident_on = token_count[1] != 0
-                        kv_len_b = Int(token_count[0])
+                            kv_resident_on = token_count.unsafe_offset(1)[] != 0
+                        kv_len_b = Int(token_count[])
                         if unit_live and kv_len_b == 0:
                             _launch_fatal[
                                 "token-sparse attention: a query row selects"
@@ -2321,7 +2355,9 @@ def flash_attention_ragged_paged[
                         )
                     comptime if instrumented:
                         if thread_id == 0 and b == 0 and kv_h == 0:
-                            hmx_dec_prof[3] = read_cycle_counter()
+                            hmx_dec_prof.unsafe_offset(
+                                3
+                            )[] = read_cycle_counter()
                     _fa_per_tile_body_sb[
                         head_dim=D,
                         q_row_stride_elems=D,
@@ -2467,7 +2503,9 @@ def flash_attention_ragged_paged[
                     # broadcasts.
                     comptime if instrumented:
                         if thread_id == 0 and b == 0 and kv_h == 0:
-                            hmx_dec_prof[4] = read_cycle_counter()
+                            hmx_dec_prof.unsafe_offset(
+                                4
+                            )[] = read_cycle_counter()
                     _fa_bar_sb(thread_id)
                     var hmx_dec_xfer_bytes = HMX_DEC_HALF_BYTES
                     comptime if draft_len > 1:
@@ -2502,7 +2540,7 @@ def flash_attention_ragged_paged[
                         if is_dma:
                             if in_tree and not is_recv:
                                 var dest = core_id | bit
-                                mc_offsets[dest] = dstoff_p
+                                mc_offsets.unsafe_offset(dest)[] = dstoff_p
                                 _ = qshim_multicast_xfer(
                                     thread_id,
                                     hmx_dec_xch_raw,
@@ -2627,8 +2665,8 @@ def flash_attention_ragged_paged[
                                     Lc,
                                     wc,
                                 )
-                                own[D] = Mc
-                                own[D + 1] = Lc
+                                own.unsafe_offset(D)[] = Mc
+                                own.unsafe_offset(D + 1)[] = Lc
                         # Cross-core boundary between rounds so the PEER
                         # block is provably free before the next round
                         # writes it.
@@ -2638,7 +2676,9 @@ def flash_attention_ragged_paged[
                         _fa_bar_sb(thread_id)
                     comptime if instrumented:
                         if thread_id == 0 and b == 0 and kv_h == 0:
-                            hmx_dec_prof[5] = read_cycle_counter()
+                            hmx_dec_prof.unsafe_offset(
+                                5
+                            )[] = read_cycle_counter()
 
                     if (
                         hmx_dec_key_group == HMX_DEC_KEY_GROUPS - 1
@@ -2758,16 +2798,20 @@ def flash_attention_ragged_paged[
                                 _hmx_dec_root_store()
                     comptime if instrumented:
                         if thread_id == 0 and b == 0 and kv_h == 0:
-                            hmx_dec_prof[6] = read_cycle_counter()
+                            hmx_dec_prof.unsafe_offset(
+                                6
+                            )[] = read_cycle_counter()
             comptime if instrumented:
                 if thread_id == 0:
-                    hmx_dec_prof[7] = read_cycle_counter()
+                    hmx_dec_prof.unsafe_offset(7)[] = read_cycle_counter()
             return
 
     # Per-NSP work scan; total_work drives the per-core work split below.
     var total_work = 0
     for b in range(batch_size):
-        var q_len_b = Int(q_offs[b + 1]) - Int(q_offs[b])
+        var q_len_b = Int(q_offs.unsafe_offset(b + 1)[]) - Int(
+            q_offs.unsafe_offset(b)[]
+        )
         var num_q_tiles_b = ceildiv(q_len_b, BM)
         total_work += num_q_tiles_b * H
 
@@ -2892,9 +2936,9 @@ def flash_attention_ragged_paged[
                     if (c != leader_core) and (
                         ((peer_mask >> UInt32(c)) & UInt32(1)) == UInt32(1)
                     ):
-                        mc_offsets[c] = dstoff_p
+                        mc_offsets.unsafe_offset(c)[] = dstoff_p
                     else:
-                        mc_offsets[c] = Pointer[
+                        mc_offsets.unsafe_offset(c)[] = Pointer[
                             UInt32, MutUnsafeAnyOrigin
                         ].unsafe_dangling()
 
@@ -2903,8 +2947,8 @@ def flash_attention_ragged_paged[
 
         var cum_b = 0
         for b_mc in range(batch_size):
-            var q_seq_start = Int(q_offs[b_mc])
-            var q_len_b = Int(q_offs[b_mc + 1]) - q_seq_start
+            var q_seq_start = Int(q_offs.unsafe_offset(b_mc)[])
+            var q_len_b = Int(q_offs.unsafe_offset(b_mc + 1)[]) - q_seq_start
             var nqt = ceildiv(q_len_b, BM)
             var batch_cum = cum_b
             cum_b += nqt * H
@@ -2915,7 +2959,7 @@ def flash_attention_ragged_paged[
             if q_len_b <= 1:
                 continue
 
-            var cache_len_b = Int(c_lens[b_mc])
+            var cache_len_b = Int(c_lens.unsafe_offset(b_mc)[])
             var kv_len_b = cache_len_b
             var current_t = cache_len_b
             comptime if not _is_cache_length_accurate:
@@ -2990,7 +3034,7 @@ def flash_attention_ragged_paged[
                         var bcast_bytes = UInt32(
                             num_kv_tiles_b * KV_CR_TILE_BYTES
                         )
-                        dstoff_p[0] = UInt32(K_cr_bulk_addr - vtcm_origin)
+                        dstoff_p[] = UInt32(K_cr_bulk_addr - vtcm_origin)
                         _ = qshim_multicast_xfer(
                             thread_id,
                             Pointer[UInt8, MutUnsafeAnyOrigin](
@@ -3001,7 +3045,7 @@ def flash_attention_ragged_paged[
                             UInt32(0),
                             bcast_bytes,
                         )
-                        dstoff_p[0] = UInt32(V_cr_bulk_addr - vtcm_origin)
+                        dstoff_p[] = UInt32(V_cr_bulk_addr - vtcm_origin)
                         _ = qshim_multicast_xfer(
                             thread_id,
                             Pointer[UInt8, MutUnsafeAnyOrigin](
@@ -3092,12 +3136,18 @@ def flash_attention_ragged_paged[
     # Seek once to the batch containing w_start.
     var cum = 0
     var b = 0
-    var num_q_tiles_b = ceildiv(Int(q_offs[1]) - Int(q_offs[0]), BM)
+    var num_q_tiles_b = ceildiv(
+        Int(q_offs.unsafe_offset(1)[]) - Int(q_offs[]), BM
+    )
     while b < batch_size and cum + num_q_tiles_b * H <= w_start:
         cum += num_q_tiles_b * H
         b += 1
         if b < batch_size:
-            num_q_tiles_b = ceildiv(Int(q_offs[b + 1]) - Int(q_offs[b]), BM)
+            num_q_tiles_b = ceildiv(
+                Int(q_offs.unsafe_offset(b + 1)[])
+                - Int(q_offs.unsafe_offset(b)[]),
+                BM,
+            )
 
     # Per-work-item dispatch. Pack consecutive (b, kv_h)-sharing work units
     # into a single multi-Q body call so the per-chunk croutonise amortises
@@ -3109,7 +3159,11 @@ def flash_attention_ragged_paged[
             cum += num_q_tiles_b * H
             b += 1
             if b < batch_size:
-                num_q_tiles_b = ceildiv(Int(q_offs[b + 1]) - Int(q_offs[b]), BM)
+                num_q_tiles_b = ceildiv(
+                    Int(q_offs.unsafe_offset(b + 1)[])
+                    - Int(q_offs.unsafe_offset(b)[]),
+                    BM,
+                )
         # GQA-aware within-batch decomposition (see mha_ragged.mojo).
         var residual = w - cum
         var w_per_kvh_b = group_size * num_q_tiles_b
@@ -3117,9 +3171,9 @@ def flash_attention_ragged_paged[
         var group_idx, t = divmod(batch_rem, num_q_tiles_b)
         var h = kv_h * group_size + group_idx
 
-        var q_seq_start = Int(q_offs[b])
-        var q_len_b_now = Int(q_offs[b + 1]) - q_seq_start
-        var cache_len_b = Int(c_lens[b])
+        var q_seq_start = Int(q_offs.unsafe_offset(b)[])
+        var q_len_b_now = Int(q_offs.unsafe_offset(b + 1)[]) - q_seq_start
+        var cache_len_b = Int(c_lens.unsafe_offset(b)[])
         # See top-of-fn comment on _is_cache_length_accurate.
         var kv_len_b = cache_len_b
         var current_t = cache_len_b
@@ -3206,8 +3260,8 @@ def flash_attention_ragged_paged[
         var deq_k_use = int8_dequant
         var deq_v_use = int8_dequant
         comptime if kv_is_perhead_int8:
-            deq_k_use = Float32(phs_vtcm[kv_h])
-            deq_v_use = Float32(phs_vtcm[Hkv + kv_h])
+            deq_k_use = Float32(phs_vtcm.unsafe_offset(kv_h)[])
+            deq_v_use = Float32(phs_vtcm.unsafe_offset(Hkv + kv_h)[])
         # PER-CHANNEL int8: this kv-head's FROZEN per-channel deq D-vector bases
         # in the resident VTCM table (K at [.,0,kv_h,:], V at [.,1,kv_h,:]).
         # Threaded to the two-step widen; dangling unless per-channel.

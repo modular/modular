@@ -312,7 +312,9 @@ def _run_device_roundtrip[
                     ]
                 var offset = Int(CROUTON_LAYOUT(coord))
                 written[offset] = True
-                if _bits[dtype](packed[offset]) != _bits[dtype](expected):
+                if _bits[dtype](packed.unsafe_offset(offset)[]) != _bits[dtype](
+                    expected
+                ):
                     packed_mismatches += 1
                 if _bits[dtype](restored[coord]) != _bits[dtype](source[coord]):
                     restored_mismatches += 1
@@ -320,7 +322,10 @@ def _run_device_roundtrip[
         # HMX multiplies the padding, so stale data there (a NaN) would leak
         # into the products.
         for offset in range(PACKED):
-            if not written[offset] and _bits[dtype](packed[offset]) != 0:
+            if (
+                not written[offset]
+                and _bits[dtype](packed.unsafe_offset(offset)[]) != 0
+            ):
                 padding_mismatches += 1
         for index in range(ELEMENTS, RESTORED):
             if _bits[dtype](restored_host[core * RESTORED + index]) != sentinel:

@@ -602,8 +602,10 @@ def _phase2_issue_early[
     var t0 = (expert_worker % plan.n_spans) * plan.span_len
     var count = min(plan.span_len, plan.row_tiles - t0)
     if expert_worker < total_tokens * plan.n_spans and count > 0:
-        var expert = Int(slot_experts[expert_worker // plan.n_spans])
-        var wid = max(Int(eid_vtcm[expert]), 0)
+        var expert = Int(
+            slot_experts.unsafe_offset(expert_worker // plan.n_spans)[]
+        )
+        var wid = max(Int(eid_vtcm.unsafe_offset(expert)[]), 0)
         h_span = DMAOps.submit_linear_copy(
             UInt32(thread_id),
             W_edn.unsafe_offset(
@@ -796,7 +798,7 @@ def _copy_vtcm_row(
             v * _LANES, src.unsafe_load[width=_LANES](v * _LANES)
         )
     for k in range(n_vec * _LANES, n):
-        dst[k] = src[k]
+        dst.unsafe_offset(k)[] = src.unsafe_offset(k)[]
 
 
 @inline(.always)
@@ -939,7 +941,7 @@ def _phase1_tiles[
     var num_active_tiles = num_active * expert_tiles
     if num_active == 0:
         for e in range(num_total_experts):
-            if esi_vtcm[e + 1] > esi_vtcm[e]:
+            if esi_vtcm.unsafe_offset(e + 1)[] > esi_vtcm.unsafe_offset(e)[]:
                 num_active_tiles += expert_tiles
     var num_units = shared_tiles + num_active_tiles
 
@@ -989,22 +991,28 @@ def _phase1_tiles[
             continue
         if num_active > 0:
             var k = (unit - shared_tiles) // expert_tiles
-            u_wid[i] = active_wid[k]
+            u_wid[i] = active_wid.unsafe_offset(k)[]
             u_tile[i] = Int32(unit - shared_tiles - k * expert_tiles)
             u_row0[i] = Int32(num_tokens + k)
             u_rows[i] = 1
             continue
         while True:
-            var M_e = Int(esi_vtcm[group_idx + 1] - esi_vtcm[group_idx])
+            var M_e = Int(
+                esi_vtcm.unsafe_offset(group_idx + 1)[]
+                - esi_vtcm.unsafe_offset(group_idx)[]
+            )
             var next_cumsum = cumulative + (expert_tiles if M_e > 0 else 0)
             if unit < next_cumsum:
                 break
             group_idx += 1
             cumulative = next_cumsum
-        u_wid[i] = eid_vtcm[group_idx]
+        u_wid[i] = eid_vtcm.unsafe_offset(group_idx)[]
         u_tile[i] = Int32(unit - cumulative)
-        u_row0[i] = Int32(num_tokens + Int(esi_vtcm[group_idx]))
-        u_rows[i] = Int32(esi_vtcm[group_idx + 1] - esi_vtcm[group_idx])
+        u_row0[i] = Int32(num_tokens + Int(esi_vtcm.unsafe_offset(group_idx)[]))
+        u_rows[i] = Int32(
+            esi_vtcm.unsafe_offset(group_idx + 1)[]
+            - esi_vtcm.unsafe_offset(group_idx)[]
+        )
 
     @__allow_legacy_any_origin_fields
     def tile_addr(
@@ -1176,7 +1184,9 @@ def _phase1_tiles[
                         )
                     else:
                         for r in range(N - col0):
-                            c_row[r] = rows_v[r].cast[.float16]()
+                            c_row.unsafe_offset(r)[] = rows_v[r].cast[
+                                .float16
+                            ]()
             else:
                 var dst = gu_s.unsafe_offset(
                     col0
@@ -1379,8 +1389,8 @@ def _layer_phase1[
             _ = DMAOps.wait(h_x)
             for m in range(num_tokens):
                 for k in range(hidden, k_padded):
-                    a_f16[m * a_row_elems + k] = 0
-            act_list[0] = Int32(
+                    a_f16.unsafe_offset(m * a_row_elems + k)[] = 0
+            act_list[] = Int32(
                 _scan_active_experts[False](
                     esi_vtcm,
                     eid_vtcm,
@@ -1416,7 +1426,7 @@ def _layer_phase1[
             _ = DMAOps.wait(h_a)
             for m in range(num_tokens, 2 if one_row else rows):
                 for k in range(hidden, k_padded):
-                    a_f16[m * a_row_elems + k] = 0
+                    a_f16.unsafe_offset(m * a_row_elems + k)[] = 0
     else:
         # A worker whose first unit is a shared tile knows its first
         # window's address without the routing: it starts that transfer
@@ -1509,9 +1519,9 @@ def _layer_phase1[
             var a_row_elems = a_row_bytes // 2
             for m in range(2 if one_row else rows):
                 for k in range(hidden, k_padded):
-                    a_f16[m * a_row_elems + k] = 0
+                    a_f16.unsafe_offset(m * a_row_elems + k)[] = 0
             comptime if listed:
-                act_list[0] = Int32(
+                act_list[] = Int32(
                     _scan_active_experts[False](
                         esi_vtcm,
                         eid_vtcm,
@@ -1526,7 +1536,7 @@ def _layer_phase1[
     comptime if listed:
         # Every active expert holds one routed row (one token, distinct
         # experts), which is what a listed unit assumes.
-        if Int(act_list[0]) == total_tokens:
+        if Int(act_list[]) == total_tokens:
             listed_active = total_tokens
     _phase1_tiles[w_s, w_e, split_gu](
         thread_id,
@@ -1687,21 +1697,27 @@ def _layer_phase1_routed[
         var total = _route_topk_sum[TOP_K](vals)
         var w = StaticTuple[Float16, TOP_K]()
         comptime for k in range(TOP_K):
-            w[k] = (vals[k] / total) * pes[Int(idx[k])]
+            w[k] = (vals.unsafe_offset(k)[] / total) * pes.unsafe_offset(
+                Int(idx.unsafe_offset(k)[])
+            )[]
         _counting_sort_distinct[TOP_K](
             teo, esi_vtcm, restore, eid_vtcm, usage, cursor, idx, E
         )
         # The k-th routed row in expert order is slot `teo[k]`'s.
         comptime for k in range(TOP_K):
-            active_wid[k] = eid_vtcm[Int(idx[Int(teo[k])])]
+            active_wid.unsafe_offset(k)[] = eid_vtcm.unsafe_offset(
+                Int(idx.unsafe_offset(Int(teo.unsafe_offset(k)[]))[])
+            )[]
         if nsp_id == 0:
-            expert_usage_stats[0] = usage[0]
-            expert_usage_stats[1] = usage[1]
+            expert_usage_stats[] = usage[]
+            expert_usage_stats.unsafe_offset(1)[] = usage.unsafe_offset(1)[]
             comptime for k in range(TOP_K):
-                router_idx[k] = idx[k]
-                router_weight[k] = w[k]
-                restore_token_order[k] = restore[k]
-                token_expert_order[k] = teo[k]
+                router_idx.unsafe_offset(k)[] = idx.unsafe_offset(k)[]
+                router_weight.unsafe_offset(k)[] = w[k]
+                restore_token_order.unsafe_offset(k)[] = restore.unsafe_offset(
+                    k
+                )[]
+                token_expert_order.unsafe_offset(k)[] = teo.unsafe_offset(k)[]
             _copy_vtcm_row(
                 expert_start_indices.unsafe_bitcast[Float16](),
                 esi_vtcm.unsafe_bitcast[Float16](),
@@ -1715,12 +1731,12 @@ def _layer_phase1_routed[
     elif thread_id == 1:
         _copy_vtcm_row(a_f16, X, hidden)
         for k in range(hidden, k_padded):
-            a_f16[k] = 0
+            a_f16.unsafe_offset(k)[] = 0
     elif thread_id == 2:
         var dst = a_f16.unsafe_offset(a_row_elems)
         _copy_vtcm_row(dst, expert_x, hidden)
         for k in range(hidden, k_padded):
-            dst[k] = 0
+            dst.unsafe_offset(k)[] = 0
     else:
         # Core 0 writes the routed rows, `TOP_K` copies of `expert_x`, out
         # as `expert_in`.
@@ -1733,7 +1749,8 @@ def _layer_phase1_routed[
     sync_hvx_threads(UInt32(thread_id))
     # Distinct experts, one row each, unless a NaN row repeated one.
     var num_active = (
-        TOP_K if Int(usage[0]) == 1 and Int(usage[1]) == TOP_K else 0
+        TOP_K if Int(usage[]) == 1
+        and Int(usage.unsafe_offset(1)[]) == TOP_K else 0
     )
     _phase1_tiles(
         thread_id,
@@ -1937,11 +1954,16 @@ def _layer_phase2[
         _ = DMAOps.wait(h_ge)
 
         for e in range(num_total_experts):
-            var wid = max(Int(eid_vtcm[e]), 0)
-            for r in range(Int(esi_vtcm[e]), Int(esi_vtcm[e + 1])):
-                row_wid[r] = Int32(wid)
+            var wid = max(Int(eid_vtcm.unsafe_offset(e)[]), 0)
+            for r in range(
+                Int(esi_vtcm.unsafe_offset(e)[]),
+                Int(esi_vtcm.unsafe_offset(e + 1)[]),
+            ):
+                row_wid.unsafe_offset(r)[] = Int32(wid)
         for s in range(total_tokens):
-            slot_wid[s] = row_wid[Int(restore_vtcm[s])]
+            slot_wid.unsafe_offset(s)[] = row_wid.unsafe_offset(
+                Int(restore_vtcm.unsafe_offset(s)[])
+            )[]
 
         var gs_f16 = gu_s_vtcm.unsafe_bitcast[Float16]()
         var as_f16 = act_s_vtcm.unsafe_bitcast[Float16]()
@@ -2007,7 +2029,7 @@ def _layer_phase2[
         var eu = unit - row_tiles
         var tok = eu // row_tiles
         var tile = eu - tok * row_tiles
-        var wid = Int(slot_wid[tok * TOP_K + k])
+        var wid = Int(slot_wid.unsafe_offset(tok * TOP_K + k)[])
         return W_edn.unsafe_offset(wid * e_expert_stride + tile * e_tile_bytes)
 
     def step_bytes(
@@ -2077,7 +2099,7 @@ def _layer_phase2[
                     )
                 else:
                     for r in range(hidden - col0):
-                        c_row[r] = rows_v[r].cast[.float16]()
+                        c_row.unsafe_offset(r)[] = rows_v[r].cast[.float16]()
         else:
             var eu = unit - row_tiles
             var tok = eu // row_tiles
@@ -2085,7 +2107,7 @@ def _layer_phase2[
             if k == 0:
                 out_acc = SIMD[.float32, _HALF_LANES](0)
             acc_slot.unsafe_store[width=_LANES](0, SIMD[.float32, _LANES](0))
-            var row = Int(restore_vtcm[tok * TOP_K + k])
+            var row = Int(restore_vtcm.unsafe_offset(tok * TOP_K + k)[])
             _w_accumulate[w_e](
                 acc_slot,
                 cur,
@@ -2097,7 +2119,7 @@ def _layer_phase2[
                 halves[0]
             ) + rebind[SIMD[.float32, _HALF_LANES]](halves[1])
             var partial = rows_v.cast[.float16]().cast[.float32]()
-            var w = Float32(w_vtcm[tok * TOP_K + k])
+            var w = Float32(w_vtcm.unsafe_offset(tok * TOP_K + k)[])
             out_acc = out_acc + SIMD[.float32, _HALF_LANES](w) * partial
             if k == TOP_K - 1:
                 var col0 = tile * _TILE_ROWS
@@ -2108,7 +2130,7 @@ def _layer_phase2[
                     )
                 else:
                     for r in range(hidden - col0):
-                        c_row[r] = out_acc[r].cast[.float16]()
+                        c_row.unsafe_offset(r)[] = out_acc[r].cast[.float16]()
         i = i_n
         k = k_n
 
@@ -2295,13 +2317,27 @@ def _layer_phase2_spans[
         if plan.grouped:
             for expert_round in range(expert_rounds):
                 var slot = local_slot(expert_round)
-                slot_wid[slot] = Int32(
-                    max(Int(eid_vtcm[Int(slot_expert[slot])]), 0)
+                slot_wid.unsafe_offset(slot)[] = Int32(
+                    max(
+                        Int(
+                            eid_vtcm.unsafe_offset(
+                                Int(slot_expert.unsafe_offset(slot)[])
+                            )[]
+                        ),
+                        0,
+                    )
                 )
         else:
             for slot in range(total_tokens):
-                slot_wid[slot] = Int32(
-                    max(Int(eid_vtcm[Int(slot_expert[slot])]), 0)
+                slot_wid.unsafe_offset(slot)[] = Int32(
+                    max(
+                        Int(
+                            eid_vtcm.unsafe_offset(
+                                Int(slot_expert.unsafe_offset(slot)[])
+                            )[]
+                        ),
+                        0,
+                    )
                 )
     elif thread_id == 1:
         for m in range(num_tokens):
@@ -2317,7 +2353,7 @@ def _layer_phase2_spans[
             thread_id - 2, expert_rounds, _NUM_COMPUTE_THREADS - 2
         ):
             var slot = local_slot(expert_round)
-            var r = Int(restore_vtcm[slot])
+            var r = Int(restore_vtcm.unsafe_offset(slot)[])
             _copy_vtcm_row(
                 ge_f16.unsafe_offset(r * (gu_e_row // 2)),
                 gu_e.unsafe_offset(r * 2 * leg_e),
@@ -2380,7 +2416,7 @@ def _layer_phase2_spans[
     } -> UInt32:
         if count == 0:
             return UInt32(0)
-        var wid = Int(slot_wid[slot])
+        var wid = Int(slot_wid.unsafe_offset(slot)[])
         return DMAOps.submit_linear_copy(
             UInt32(thread_id),
             W_edn.unsafe_offset(wid * e_expert_stride + t0 * e_tile_bytes),
@@ -2420,7 +2456,7 @@ def _layer_phase2_spans[
                     )
                 else:
                     for r in range(hidden - col0):
-                        c_row[r] = rows_v[r].cast[.float16]()
+                        c_row.unsafe_offset(r)[] = rows_v[r].cast[.float16]()
 
     for i in range(my_units):
         var h_next: UInt32 = 0
@@ -2432,7 +2468,7 @@ def _layer_phase2_spans[
             _ = DMAOps.wait(h_span)
             var slot = unit[0]
             var a_row = act_e_pairs.unsafe_offset(
-                Int(restore_vtcm[slot]) * act_e_row_pairs
+                Int(restore_vtcm.unsafe_offset(slot)[]) * act_e_row_pairs
             )
             var buf = my_spans.unsafe_offset((i & 1) * span_bytes)
             if early and i == 0:
@@ -2459,7 +2495,7 @@ def _layer_phase2_spans[
                     )
                 else:
                     for r in range(hidden - col0):
-                        p_row[r] = rows_v[r].cast[.float16]()
+                        p_row.unsafe_offset(r)[] = rows_v[r].cast[.float16]()
         h_span = h_next
 
 
@@ -2515,15 +2551,15 @@ def _combine_expert_partials[
                 ]()
             else:
                 for r in range(n):
-                    partial[r] = p_row[r].cast[.float32]()
-            var w = Float32(router_weight[slot])
+                    partial[r] = p_row.unsafe_offset(r)[].cast[.float32]()
+            var w = Float32(router_weight.unsafe_offset(slot)[])
             out_acc = out_acc + SIMD[.float32, _HALF_LANES](w) * partial
         var c_row = C.unsafe_offset(tok * 2 * hidden + hidden + col0)
         if n == _HALF_LANES:
             c_row.unsafe_store[width=_HALF_LANES](0, out_acc.cast[.float16]())
         else:
             for r in range(n):
-                c_row[r] = out_acc[r].cast[.float16]()
+                c_row.unsafe_offset(r)[] = out_acc[r].cast[.float16]()
 
     @always_inline
     def combine_pair(
@@ -2549,7 +2585,9 @@ def _combine_expert_partials[
                 width=_LANES, alignment=HVX_VECTOR_SIZE
             ](0)
             var halves = partial.split()
-            var w = SIMD[.float32, _HALF_LANES](Float32(router_weight[slot]))
+            var w = SIMD[.float32, _HALF_LANES](
+                Float32(router_weight.unsafe_offset(slot)[])
+            )
             out_lo = out_lo + w * halves[0].cast[.float32]()
             out_hi = out_hi + w * halves[1].cast[.float32]()
         C.unsafe_offset(tok * 2 * hidden + hidden + col0).unsafe_store[
@@ -2614,11 +2652,15 @@ def _scan_active_experts[
                 live.select(lane_ids, SIMD[DType.int32, W](W)).reduce_min()
             )
             var e = e0 + lane
-            act_wid[na] = Int32(max(Int(eid_vtcm[e]), 0))
+            act_wid.unsafe_offset(na)[] = Int32(
+                max(Int(eid_vtcm.unsafe_offset(e)[]), 0)
+            )
             comptime if with_rows:
-                var start = Int(esi_vtcm[e])
-                act_row0[na] = Int32(start)
-                act_rows[na] = Int32(Int(esi_vtcm[e + 1]) - start)
+                var start = Int(esi_vtcm.unsafe_offset(e)[])
+                act_row0.unsafe_offset(na)[] = Int32(start)
+                act_rows.unsafe_offset(na)[] = Int32(
+                    Int(esi_vtcm.unsafe_offset(e + 1)[]) - start
+                )
             na += 1
             live = live & lane_ids.ne(SIMD[DType.int32, W](Int32(lane)))
     return na
@@ -2922,7 +2964,7 @@ def _layer_phase2_experts[
     # The active experts' list is thread 0's.
     var num_active_vtcm = lists.unsafe_bitcast[Int32]()
     if thread_id == 0:
-        num_active_vtcm[0] = Int32(
+        num_active_vtcm[] = Int32(
             _scan_active_experts[True](
                 esi_vtcm,
                 eid_vtcm,
@@ -2949,7 +2991,7 @@ def _layer_phase2_experts[
             thread_id == _NUM_COMPUTE_THREADS - 1,
         )
     sync_hvx_threads(UInt32(thread_id))
-    var num_active = Int(num_active_vtcm[0])
+    var num_active = Int(num_active_vtcm[])
     var act_s_pairs = act_s_vtcm.unsafe_bitcast[Int32]()
     var act_e_pairs = act_e_vtcm.unsafe_bitcast[Int32]()
     var act_s_row_pairs = act_s_row // 4
@@ -2995,7 +3037,7 @@ def _layer_phase2_experts[
         if first >= unit[2]:
             return INVALID_UDMA_HANDLE
         var count = min(ceildiv(unit[2], _SPAN_WINDOWS), unit[2] - first)
-        var wid = Int(act_wid[unit[0]])
+        var wid = Int(act_wid.unsafe_offset(unit[0])[])
         return DMAOps.submit_linear_copy(
             UInt32(thread_id),
             W_edn.unsafe_offset(
@@ -3019,8 +3061,8 @@ def _layer_phase2_experts[
     # streams in. Threads sharing an expert write the same values.
     for i in range(my_units):
         var unit = span_of(i)
-        var row0 = Int(act_row0[unit[0]])
-        for r in range(Int(act_rows[unit[0]])):
+        var row0 = Int(act_row0.unsafe_offset(unit[0])[])
+        for r in range(Int(act_rows.unsafe_offset(unit[0])[])):
             _gemv_arm_act_row[gelu_scale_e, act_e](
                 ae_f16.unsafe_offset((row0 + r) * (act_e_row // 2)),
                 ge_f16.unsafe_offset((row0 + r) * (gu_e_row // 2)),
@@ -3063,8 +3105,8 @@ def _layer_phase2_experts[
             comptime for w in range(_SPAN_WINDOWS):
                 nxt[w] = submit_window(i + 1, w)
         var unit = span_of(i)
-        var row0 = Int(act_row0[unit[0]])
-        var expert_rows = Int(act_rows[unit[0]])
+        var row0 = Int(act_row0.unsafe_offset(unit[0])[])
+        var expert_rows = Int(act_rows.unsafe_offset(unit[0])[])
         var buf = my_spans.unsafe_offset((i & 1) * span_bytes)
         var per_window = ceildiv(unit[2], _SPAN_WINDOWS)
         if i > 0:

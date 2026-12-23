@@ -250,7 +250,7 @@ struct KVPageMap[
                 )
         var k = 1
         while page_idx + k < live_pages:
-            if Int(lut_row[page_idx + k]) != block_id + k:
+            if Int(lut_row.unsafe_offset(page_idx + k)[]) != block_id + k:
                 break
             if (
                 k + 1

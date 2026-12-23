@@ -154,8 +154,8 @@ def qshmem_clear_signals_kernel(
     signals: Pointer[UInt32, MutUnsafeAnyOrigin],
 ):
     for i in range(2 * N_PES):
-        signals[i] = 0
-    data[STATUS_OFFSET] = 0
+        signals.unsafe_offset(i)[] = 0
+    data.unsafe_offset(STATUS_OFFSET)[] = 0
 
 
 def qshmem_mesh_kernel(
@@ -180,7 +180,9 @@ def qshmem_mesh_kernel(
     var signals_any = signals.as_unsafe_any_origin()
 
     for i in range(ELEMENT_COUNT):
-        data[i] = PATTERN_BASE + UInt32(pe) * PATTERN_STRIDE + UInt32(i)
+        data.unsafe_offset(i)[] = (
+            PATTERN_BASE + UInt32(pe) * PATTERN_STRIDE + UInt32(i)
+        )
 
     for p in range(n_pes):
         if p == pe:
@@ -226,7 +228,7 @@ def qshmem_mesh_kernel(
             DONE_VALUE,
         )
 
-    data[STATUS_OFFSET] = STATUS_DONE
+    data.unsafe_offset(STATUS_OFFSET)[] = STATUS_DONE
 
 
 struct _Barrier:

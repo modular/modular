@@ -389,9 +389,9 @@ def _kv_dma_src[
     comptime if paged:
         var page_idx, row_in_page = divmod(pi_start, paged_meta.page_size)
         var block_id = Int(
-            paged_meta.lookup_table_vtcm[
+            paged_meta.lookup_table_vtcm.unsafe_offset(
                 paged_meta.current_b * paged_meta.max_pages_per_seq + page_idx
-            ]
+            )[]
         )
         comptime if MapT != NoPageMap:
             var va = paged_meta.kv_map[].address(
@@ -528,7 +528,7 @@ def _sparse_block_id(
     sparse: Pointer[UInt32, MutUnsafeAnyOrigin], slot: Int
 ) -> Int:
     """Logical block id in slot `slot` of a record (-1 if unselected)."""
-    return Int(sparse[slot])
+    return Int(sparse.unsafe_offset(slot)[])
 
 
 @inline(.always)
@@ -548,7 +548,7 @@ def _sparse_ids_in_sequence[
     """
     var blocks = UInt32(sequence_blocks)
     for slot in range(selected_block_count):
-        var block_id = sparse[slot]
+        var block_id = sparse.unsafe_offset(slot)[]
         if block_id != 0xFFFFFFFF and block_id >= blocks:
             return False
     return True
@@ -603,7 +603,7 @@ def _sparse_live_block_count[
     """
     var live = UInt32(live_blocks)
     var count = selected_block_count
-    while count > 0 and sparse[count - 1] >= live:
+    while count > 0 and sparse.unsafe_offset(count - 1)[] >= live:
         count -= 1
     return count
 
@@ -1056,7 +1056,7 @@ def _softmax[
         # profile bench output.
         comptime if instrumented and q == 0:
             if thread_id == 0:
-                tile_ts_buf[kvi * 16 + 7] = read_cycle_counter()
+                tile_ts_buf.unsafe_offset(kvi * 16 + 7)[] = read_cycle_counter()
         sm.update_and_write_p[
             instrumented=instrumented,
             interleaved=interleaved_softmax,
@@ -1081,7 +1081,7 @@ def _softmax[
     # (i.e., how much longer HMX P_prev·V_prev took to finish).
     comptime if instrumented:
         if thread_id == 0:
-            tile_ts_buf[kvi * 16 + 6] = read_cycle_counter()
+            tile_ts_buf.unsafe_offset(kvi * 16 + 6)[] = read_cycle_counter()
 
 
 @inline(.always)
@@ -1136,7 +1136,7 @@ def _load[
 
     comptime if instrumented:
         if thread_id == 0:
-            tile_ts_buf[kvi * 16 + 1] = read_cycle_counter()
+            tile_ts_buf.unsafe_offset(kvi * 16 + 1)[] = read_cycle_counter()
 
     if is_hvx and kv_rows < _BN:
 
@@ -1187,7 +1187,7 @@ def _load[
 
     comptime if instrumented:
         if thread_id == 0:
-            tile_ts_buf[kvi * 16 + 2] = read_cycle_counter()
+            tile_ts_buf.unsafe_offset(kvi * 16 + 2)[] = read_cycle_counter()
 
     if is_dma:
         var next_kvi = kvi + KV_PREFETCH_STAGES
@@ -1324,9 +1324,11 @@ def _epilogue[
                     ).unsafe_bitcast[Scalar[dtype]]()
                     var one = _o_acc_one[dtype]()
                     for sp in range(p0, p1):
-                        var c_ev = SIMD[ACC, hvx_w](corr_q[2 * sp].cast[ACC]())
+                        var c_ev = SIMD[ACC, hvx_w](
+                            corr_q.unsafe_offset(2 * sp)[].cast[ACC]()
+                        )
                         var c_od = SIMD[ACC, hvx_w](
-                            corr_q[2 * sp + 1].cast[ACC]()
+                            corr_q.unsafe_offset(2 * sp + 1)[].cast[ACC]()
                         )
                         comptime for cv in range(d_col_vecs):
                             var pair_off = _crouton_pair_offset[D](2 * sp, cv)
@@ -1418,7 +1420,7 @@ def _epilogue[
             var o_acc_p = O_acc_cr_q.unsafe_bitcast[Scalar[ACC]]()
             var o_rm_p = O_rm_q.unsafe_bitcast[Scalar[dtype]]()
             for r in range(r0, r1):
-                var s_sum = rs_q[r].sum[0]
+                var s_sum = rs_q.unsafe_offset(r)[].sum[0]
                 var inv = Scalar[FA_STATE_DTYPE](1) / s_sum
                 var inv_vec = SIMD[ACC, hvx_w](inv.cast[ACC]())
                 comptime for cv in range(d_col_vecs):
@@ -1669,7 +1671,7 @@ def _fa_per_tile_body[
             var r0 = Int(thread_id) * rpt
             var r1 = r0 + rpt
             for r in range(r0, r1):
-                rs_q[r] = State()
+                rs_q.unsafe_offset(r)[] = State()
             var zero_vec = SIMD[ACC, hvx_w](0)
             var o_acc_p = O_acc_cr_q.unsafe_bitcast[Scalar[ACC]]()
             for r in range(r0, r1):
@@ -1766,7 +1768,7 @@ def _fa_per_tile_body[
 
         comptime if instrumented:
             if thread_id == 0:
-                tile_ts_buf[kvi * 16 + 0] = read_cycle_counter()
+                tile_ts_buf.unsafe_offset(kvi * 16 + 0)[] = read_cycle_counter()
 
         var stage = kvi % KV_RING_STAGES
         var K_cr: Pointer[UInt8, MutUnsafeAnyOrigin]
@@ -1856,8 +1858,12 @@ def _fa_per_tile_body[
                 ).unsafe_bitcast[Scalar[dtype]]()
                 var one = _o_acc_one[dtype]()
                 for sp in range(p0, p1):
-                    var c_ev = SIMD[ACC, hvx_w](corr_q[2 * sp].cast[ACC]())
-                    var c_od = SIMD[ACC, hvx_w](corr_q[2 * sp + 1].cast[ACC]())
+                    var c_ev = SIMD[ACC, hvx_w](
+                        corr_q.unsafe_offset(2 * sp)[].cast[ACC]()
+                    )
+                    var c_od = SIMD[ACC, hvx_w](
+                        corr_q.unsafe_offset(2 * sp + 1)[].cast[ACC]()
+                    )
                     comptime for cv in range(d_col_vecs):
                         var pair_off = _crouton_pair_offset[D](2 * sp, cv)
                         var sum_pair = _o_acc_add_pv(
@@ -1884,7 +1890,7 @@ def _fa_per_tile_body[
 
         comptime if instrumented:
             if thread_id == 0:
-                tile_ts_buf[kvi * 16 + 3] = read_cycle_counter()
+                tile_ts_buf.unsafe_offset(kvi * 16 + 3)[] = read_cycle_counter()
 
         var prev_sp_stage_var = (kvi - 1) % SP_STAGES
         var V_cr_prev: Pointer[UInt8, MutUnsafeAnyOrigin]
@@ -1906,7 +1912,7 @@ def _fa_per_tile_body[
             # also exposes any HMX trailing-latency between issue-done and
             # cross-thread sync visible.
             comptime if instrumented:
-                tile_ts_buf[kvi * 16 + 8] = read_cycle_counter()
+                tile_ts_buf.unsafe_offset(kvi * 16 + 8)[] = read_cycle_counter()
             # HMX-PV at iter kvi computes PV[kvi-1] into the (kvi-1)-th slot
             # of the PV_cr ring, reading P_addr[(kvi-1) % SP_STAGES].
             _mma_pv[head_dim, N_Q](
@@ -1917,7 +1923,7 @@ def _fa_per_tile_body[
                 pv_dims,
             )
             comptime if instrumented:
-                tile_ts_buf[kvi * 16 + 9] = read_cycle_counter()
+                tile_ts_buf.unsafe_offset(kvi * 16 + 9)[] = read_cycle_counter()
 
         @__llvm_metadata(`llvm.hexagon_hvx`)
         @__allow_legacy_any_origin_fields
@@ -1963,7 +1969,7 @@ def _fa_per_tile_body[
 
         comptime if instrumented:
             if thread_id == 0:
-                tile_ts_buf[kvi * 16 + 4] = read_cycle_counter()
+                tile_ts_buf.unsafe_offset(kvi * 16 + 4)[] = read_cycle_counter()
 
         # Phase C (O_acc update) is deferred to the top of the next kvi
         # iteration, where it overlaps HMX Q·K^T (HVX would otherwise be
@@ -1972,7 +1978,7 @@ def _fa_per_tile_body[
         # since Phase C is deferred out of the body).
         comptime if instrumented:
             if thread_id == 0:
-                tile_ts_buf[kvi * 16 + 5] = read_cycle_counter()
+                tile_ts_buf.unsafe_offset(kvi * 16 + 5)[] = read_cycle_counter()
 
     _epilogue[
         head_dim,

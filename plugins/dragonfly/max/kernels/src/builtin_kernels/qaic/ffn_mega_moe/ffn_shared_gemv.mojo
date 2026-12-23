@@ -185,7 +185,7 @@ def _shared_gemv_rows[
         var a_row_elems = a_row_bytes // 2
         for m in range(M):
             for k in range(K, k_padded):
-                a_f16[m * a_row_elems + k] = 0
+                a_f16.unsafe_offset(m * a_row_elems + k)[] = 0
     sync_hvx_threads(UInt32(thread_id))
     var a_pairs = a_vtcm.unsafe_bitcast[Int32]()
     var a_row_pairs = a_row_bytes // 4
@@ -257,7 +257,7 @@ def _shared_gemv_rows[
                     )
                 else:
                     for r in range(N - col0):
-                        c_row[r] = rows[r].cast[.float16]()
+                        c_row.unsafe_offset(r)[] = rows[r].cast[.float16]()
 
 
 @inline(.never)
@@ -379,7 +379,7 @@ def _shared_down_rows[
                 c_row.unsafe_store[width=_HALF_LANES](0, rows.cast[.float16]())
             else:
                 for r in range(hidden - col0):
-                    c_row[r] = rows[r].cast[.float16]()
+                    c_row.unsafe_offset(r)[] = rows[r].cast[.float16]()
 
 
 @inline(.never)

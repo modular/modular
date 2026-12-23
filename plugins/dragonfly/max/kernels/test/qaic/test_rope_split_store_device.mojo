@@ -536,12 +536,17 @@ def run_fused_case[
                                 max(Float32(-127), _round_even(x * inv)),
                             )
                             var dq = abs(
-                                Int(codes[dst + blk * BLOCK + i]) - Int(q)
+                                Int(
+                                    codes.unsafe_offset(dst + blk * BLOCK + i)[]
+                                )
+                                - Int(q)
                             )
                             worst_code = max(worst_code, dq)
                             if dq > 1:
                                 bad += 1
-                        var got = scales[(dst + head_size) // 2 + blk]
+                        var got = scales.unsafe_offset(
+                            (dst + head_size) // 2 + blk
+                        )[]
                         var want = Int(scale.to_bits())
                         if abs(Int(got) - want) > 1:
                             bad += 1

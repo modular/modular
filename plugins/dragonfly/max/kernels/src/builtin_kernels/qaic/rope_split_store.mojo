@@ -85,7 +85,7 @@ def _batch_of(
     `batch_size` is tiny (one entry per request), so a linear scan is fine.
     """
     for b in range(batch_size):
-        if global_token_idx < Int(row_offsets[b + 1]):
+        if global_token_idx < Int(row_offsets.unsafe_offset(b + 1)[]):
             return b
     return batch_size - 1
 
@@ -242,12 +242,16 @@ def _rope_rotate_half_vec[
 
     # Scalar tail for any remainder (e.g. half not a multiple of W).
     while p0 < half:
-        var cos = Float32(freqs[freq_row + 2 * p0])
-        var sin = Float32(freqs[freq_row + 2 * p0 + 1])
-        var x_re = Float32(src[src_off + p0])
-        var x_im = Float32(src[src_off + p0 + half])
-        dst[dst_off + p0] = Scalar[dtype](x_re * cos - x_im * sin)
-        dst[dst_off + p0 + half] = Scalar[dtype](x_re * sin + x_im * cos)
+        var cos = Float32(freqs.unsafe_offset(freq_row + 2 * p0)[])
+        var sin = Float32(freqs.unsafe_offset(freq_row + 2 * p0 + 1)[])
+        var x_re = Float32(src.unsafe_offset(src_off + p0)[])
+        var x_im = Float32(src.unsafe_offset(src_off + p0 + half)[])
+        dst.unsafe_offset(dst_off + p0)[] = Scalar[dtype](
+            x_re * cos - x_im * sin
+        )
+        dst.unsafe_offset(dst_off + p0 + half)[] = Scalar[dtype](
+            x_re * sin + x_im * cos
+        )
         p0 += 1
 
 
@@ -308,12 +312,16 @@ def _rope_one_head[
 
         # Preserve the scalar path when a head cannot fill another HVX vector.
         for p in range(p0, half):
-            var cos = Float32(freqs[freq_row + 2 * p])
-            var sin = Float32(freqs[freq_row + 2 * p + 1])
-            var x_re = Float32(src[src_off + 2 * p])
-            var x_im = Float32(src[src_off + 2 * p + 1])
-            dst[dst_off + 2 * p] = Scalar[dtype](x_re * cos - x_im * sin)
-            dst[dst_off + 2 * p + 1] = Scalar[dtype](x_re * sin + x_im * cos)
+            var cos = Float32(freqs.unsafe_offset(freq_row + 2 * p)[])
+            var sin = Float32(freqs.unsafe_offset(freq_row + 2 * p + 1)[])
+            var x_re = Float32(src.unsafe_offset(src_off + 2 * p)[])
+            var x_im = Float32(src.unsafe_offset(src_off + 2 * p + 1)[])
+            dst.unsafe_offset(dst_off + 2 * p)[] = Scalar[dtype](
+                x_re * cos - x_im * sin
+            )
+            dst.unsafe_offset(dst_off + 2 * p + 1)[] = Scalar[dtype](
+                x_re * sin + x_im * cos
+            )
     else:
         _rope_rotate_half_vec[W=W](
             src, src_off, dst, dst_off, freqs, freq_row, half
@@ -377,7 +385,7 @@ def _copy_vec[
         )
         d += W
     while d < n:
-        dst[dst_off + d] = src[src_off + d]
+        dst.unsafe_offset(dst_off + d)[] = src.unsafe_offset(src_off + d)[]
         d += 1
 
 
@@ -440,9 +448,9 @@ def _quant_store_i8[
         dst.unsafe_store[width=W](dst_off + d, q.cast[.int8]())
         d += W
     while d < n:
-        var x = Float32(Float32(src[src_off + d]) * inv_scale)
+        var x = Float32(Float32(src.unsafe_offset(src_off + d)[]) * inv_scale)
         var q = _round_rne[1](x).clamp(Float32(-127.0), Float32(127.0))
-        dst[dst_off + d] = Int8(q[0])
+        dst.unsafe_offset(dst_off + d)[] = Int8(q[0])
         d += 1
 
 
@@ -484,7 +492,7 @@ def _quant_store_i8_mxblock[
             SIMD[.float32, BS](-127.0), SIMD[.float32, BS](127.0)
         )
         dst.unsafe_store[width=BS](dst_off + b, q.cast[.int8]())
-        scale_dst[scale_off + blk] = scale_f16
+        scale_dst.unsafe_offset(scale_off + blk)[] = scale_f16
         b += BS
         blk += 1
 
@@ -506,7 +514,7 @@ def _absmax_head[
         m = max(m, blk)
         p += W
     while p < n:
-        m = max(m, abs(Float32(src[p])))
+        m = max(m, abs(Float32(src.unsafe_offset(p)[])))
         p += 1
     return m
 
@@ -548,12 +556,12 @@ def _quant_store_i8_perchan[
         dst.unsafe_store[width=W](dst_off + d, q.cast[.int8]())
         d += W
     while d < n:
-        var dq = Float32(deq[d])
+        var dq = Float32(deq.unsafe_offset(d)[])
         var inv = (Float32(1.0) / dq) if dq > Float32(0) else Float32(0)
-        var q = _round_rne[1](Float32(Float32(src[src_off + d]) * inv)).clamp(
-            Float32(-127.0), Float32(127.0)
-        )
-        dst[dst_off + d] = Int8(q[0])
+        var q = _round_rne[1](
+            Float32(Float32(src.unsafe_offset(src_off + d)[]) * inv)
+        ).clamp(Float32(-127.0), Float32(127.0))
+        dst.unsafe_offset(dst_off + d)[] = Int8(q[0])
         d += 1
 
 
@@ -590,10 +598,10 @@ def _quant_store_i8_pertoken[
         absmax = max(absmax, blk)
         a += W
     while a < n:
-        absmax = max(absmax, abs(Float32(src[src_off + a])))
+        absmax = max(absmax, abs(Float32(src.unsafe_offset(src_off + a)[])))
         a += 1
     var scale_f16 = Float16(absmax * Float32(1.0 / 127.0))
-    scale_dst[scale_off] = scale_f16
+    scale_dst.unsafe_offset(scale_off)[] = scale_f16
     var scale_f32 = Float32(scale_f16)
     var inv = (Float32(1.0) / scale_f32) if scale_f32 > Float32(0) else Float32(
         0
@@ -1127,7 +1135,7 @@ def _rms_inv[
     var ss = reduce_add(acc)[0]
     # Scalar tail (head_dim not a multiple of W).
     while p < hs:
-        var x = Float32(src[src_off + p])
+        var x = Float32(src.unsafe_offset(src_off + p)[])
         ss += x * x
         p += 1
     return Float32(1) / sqrt(ss / Float32(hs) + eps)
@@ -1160,10 +1168,10 @@ def _apply_rms[
         p += W
     # Scalar tail.
     while p < hs:
-        var x = Float32(src[src_off + p]) * inv
+        var x = Float32(src.unsafe_offset(src_off + p)[]) * inv
         if has_gamma:
-            x *= Float32(gamma[p])
-        scratch[p] = Scalar[dtype](x)
+            x *= Float32(gamma.unsafe_offset(p)[])
+        scratch.unsafe_offset(p)[] = Scalar[dtype](x)
         p += 1
 
 
@@ -1265,8 +1273,8 @@ def _rope_norm_split_store_item[
     var hs = head_size
 
     var bi = _batch_of(row_offsets, batch_size, token)
-    var ti = token - Int(row_offsets[bi])
-    var pos = Int(cache_lengths[bi]) + ti
+    var ti = token - Int(row_offsets.unsafe_offset(bi)[])
+    var pos = Int(cache_lengths.unsafe_offset(bi)[]) + ti
     var freq_row = pos * hs
 
     # Per-work-item scratch for one normalized head.
@@ -1285,7 +1293,9 @@ def _rope_norm_split_store_item[
     if head < num_kv_heads:
         var kv_head = head
         var lut_block, tok_in_block = divmod(pos, page_size)
-        var block_idx = Int(lookup_table[bi * lut_stride + lut_block])
+        var block_idx = Int(
+            lookup_table.unsafe_offset(bi * lut_stride + lut_block)[]
+        )
         var cache: Pointer[Scalar[dtype], MutUnsafeAnyOrigin]
         var row_off: Int
         comptime if deferred_kv:
@@ -1314,7 +1324,9 @@ def _rope_norm_split_store_item[
             var scale_block_idx = block_idx
             comptime if mx_block > 0 or cache_is_pertoken_int8:
                 scale_block_idx = Int(
-                    scales_lookup_table[bi * lut_stride + lut_block]
+                    scales_lookup_table.unsafe_offset(
+                        bi * lut_stride + lut_block
+                    )[]
                 )
             var scale_row_off = (
                 scale_block_idx * scale_blk0
@@ -1330,8 +1342,10 @@ def _rope_norm_split_store_item[
         var inv_s_v = int8_inv_scale
         comptime if cache_is_perhead_int8:
             var kbase = (layer_idx * 2) * num_kv_heads + kv_head
-            var deq_k = Float32(perhead_scale[kbase])
-            var deq_v = Float32(perhead_scale[kbase + num_kv_heads])
+            var deq_k = Float32(perhead_scale.unsafe_offset(kbase)[])
+            var deq_v = Float32(
+                perhead_scale.unsafe_offset(kbase + num_kv_heads)[]
+            )
             inv_s_k = (Float32(1.0) / deq_k) if deq_k > Float32(0) else Float32(
                 0
             )
@@ -1850,7 +1864,7 @@ def rope_norm_split_store_paged_ragged_npu[
             if not is_k:
                 slot += a_nkv
             # Write-once: freeze on the first (prefill) launch; reuse after.
-            if Float32(a_perhead[slot]) <= Float32(0):
+            if Float32(a_perhead.unsafe_offset(slot)[]) <= Float32(0):
                 var scr = Array[Scalar[dtype], _MAX_HEAD_DIM](
                     uninitialized=True
                 )
@@ -1859,8 +1873,8 @@ def rope_norm_split_store_paged_ragged_npu[
                 var t = 0
                 while t < a_tsl:
                     var bi = _batch_of(a_roff, a_batch, t)
-                    var ti = t - Int(a_roff[bi])
-                    var pos = Int(a_clen[bi]) + ti
+                    var ti = t - Int(a_roff.unsafe_offset(bi)[])
+                    var pos = Int(a_clen.unsafe_offset(bi)[]) + ti
                     var freq_row = pos * hs
                     var k_src = t * a_comb + a_kcol0 + kv_head * hs
                     comptime if k_eq_v:
@@ -1889,7 +1903,9 @@ def rope_norm_split_store_paged_ragged_npu[
                             )
                     running = max(running, _absmax_head(sp, hs))
                     t += 1
-                a_perhead[slot] = Float16(running * Float32(1.0 / 127.0))
+                a_perhead.unsafe_offset(slot)[] = Float16(
+                    running * Float32(1.0 / 127.0)
+                )
 
         elementwise[simd_width=1](
             perhead_absmax_body,
@@ -1972,13 +1988,13 @@ def rope_norm_split_store_paged_ragged_npu[
                 ] = runv.unsafe_ptr().as_unsafe_any_origin()
                 var di = 0
                 while di < hs:
-                    rp[di] = Float32(0)
+                    rp.unsafe_offset(di)[] = Float32(0)
                     di += 1
                 var t = 0
                 while t < a_tsl:
                     var bi = _batch_of(a_roff, a_batch, t)
-                    var ti = t - Int(a_roff[bi])
-                    var pos = Int(a_clen[bi]) + ti
+                    var ti = t - Int(a_roff.unsafe_offset(bi)[])
+                    var pos = Int(a_clen.unsafe_offset(bi)[]) + ti
                     var freq_row = pos * hs
                     var k_src = t * a_comb + a_kcol0 + kv_head * hs
                     comptime if k_eq_v:
@@ -2016,7 +2032,10 @@ def rope_norm_split_store_paged_ragged_npu[
                         )
                         d0 += VW
                     while d0 < hs:
-                        rp[d0] = max(rp[d0], abs(Float32(sp[d0])))
+                        rp.unsafe_offset(d0)[] = max(
+                            rp.unsafe_offset(d0)[],
+                            abs(Float32(sp.unsafe_offset(d0)[])),
+                        )
                         d0 += 1
                     t += 1
                 # Freeze deq[d] = absmax[d] / 127 (fp16, matching the read side).
@@ -2030,8 +2049,8 @@ def rope_norm_split_store_paged_ragged_npu[
                     )
                     d1 += VW
                 while d1 < hs:
-                    a_perchan[slot + d1] = Float16(
-                        rp[d1] * Float32(1.0 / 127.0)
+                    a_perchan.unsafe_offset(slot + d1)[] = Float16(
+                        rp.unsafe_offset(d1)[] * Float32(1.0 / 127.0)
                     )
                     d1 += 1
 
@@ -2848,10 +2867,10 @@ def rope_norm_split_store_dual_paged_ragged_npu[
         var row = token * v_comb
 
         var bi = _batch_of(p_roff, v_batch, token)
-        var ti = token - Int(p_roff[bi])
-        var pos = Int(p_clen[bi]) + ti
+        var ti = token - Int(p_roff.unsafe_offset(bi)[])
+        var pos = Int(p_clen.unsafe_offset(bi)[]) + ti
         var freq_row = pos * rd
-        var ipos = Int(p_iclen[bi]) + ti
+        var ipos = Int(p_iclen.unsafe_offset(bi)[]) + ti
         var ifreq_row = ipos * rd
 
         var nrm = Array[Scalar[dtype], _MAX_HEAD_DIM](uninitialized=True)
@@ -2874,7 +2893,9 @@ def rope_norm_split_store_dual_paged_ragged_npu[
 
         if head < v_nkv:
             var lut_block, tok_in_block = divmod(pos, v_ps)
-            var block_idx = Int(p_lut[bi * v_lutstride + lut_block])
+            var block_idx = Int(
+                p_lut.unsafe_offset(bi * v_lutstride + lut_block)[]
+            )
             var row_off = (
                 block_idx * v_blk0 + tok_in_block * v_kvrow + head * hs
             )
@@ -2918,7 +2939,9 @@ def rope_norm_split_store_dual_paged_ragged_npu[
 
         if ik_head >= 0 and ik_head < v_nik:
             var lut_block, tok_in_block = divmod(ipos, v_ips)
-            var block_idx = Int(p_ilut[bi * v_ilutstride + lut_block])
+            var block_idx = Int(
+                p_ilut.unsafe_offset(bi * v_ilutstride + lut_block)[]
+            )
             var dst = (
                 block_idx * v_iblk0
                 + v_ilayeroff

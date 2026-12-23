@@ -324,7 +324,9 @@ def _hc_write_cols(
     worker's columns; `hs_v` and `out_v` are `[rows * hc, cols]`."""
     for t in range(rows):
         for c in range(hc):
-            var g = SIMD[DType.float16, _COL_GROUP](gains[t * hc + c])
+            var g = SIMD[DType.float16, _COL_GROUP](
+                gains.unsafe_offset(t * hc + c)[]
+            )
             var at = (t * hc + c) * cols
             for j in range(0, cols, _COL_GROUP):
                 out_v.unsafe_store[width=_COL_GROUP](
@@ -349,7 +351,7 @@ def _hc_inject_dots(
                 normed.unsafe_load[width=_VEC_W](k),
                 wj.unsafe_load[width=_VEC_W](k),
             )
-        dots[j] = reduce_add(acc)[0].cast[DType.float16]()
+        dots.unsafe_offset(j)[] = reduce_add(acc)[0].cast[DType.float16]()
 
 
 @always_inline
@@ -357,8 +359,10 @@ def _gains(gains: F16Ptr, count: Int, inv_hc: Float16):
     """`gains[i] = 2 * sigmoid(gains[i] / hc)`, the write's injection weight
     from the inject dots."""
     for i in range(count):
-        var z = Float32(gains[i] * inv_hc)
-        gains[i] = Float16(2.0) * _sigmoid_f32(z).cast[DType.float16]()
+        var z = Float32(gains.unsafe_offset(i)[] * inv_hc)
+        gains.unsafe_offset(i)[] = (
+            Float16(2.0) * _sigmoid_f32(z).cast[DType.float16]()
+        )
 
 
 @always_inline
@@ -1133,7 +1137,7 @@ def _hc_write_rows_phase[
     _ = DMAOps.wait(h_g)
     _gains(gains.unsafe_offset(s0), n, Float16(1.0) / Float16(hc))
     for i in range(n):
-        var g = SIMD[DType.float16, _COL_GROUP](gains[s0 + i])
+        var g = SIMD[DType.float16, _COL_GROUP](gains.unsafe_offset(s0 + i)[])
         var yr = ((s0 + i) // hc - t0) * hidden
         for j in range(0, hidden, _COL_GROUP):
             hs_v.unsafe_store[width=_COL_GROUP](
@@ -1356,7 +1360,9 @@ def _hc_up_mix_phase[
                             a.unsafe_load[width=_VEC_W](k),
                             b.unsafe_load[width=_VEC_W](k),
                         )
-                    dst[j] = reduce_add(acc)[0].cast[DType.float16]()
+                    dst.unsafe_offset(j)[] = reduce_add(acc)[0].cast[
+                        DType.float16
+                    ]()
         for r in range(rows * hc):
             var src = slot.unsafe_offset(r * hidden + col0 + j0)
             var dst = n_v.unsafe_offset(r * cc)
@@ -1474,7 +1480,7 @@ def _hc_norm_inject_rows[
                 _ = DMAOps.wait(h_blk)
                 blk_out = False
             for i in range(_TOKEN_BLOCK * hc):
-                blk[i] = Float16(0)
+                blk.unsafe_offset(i)[] = Float16(0)
             for i in range(nt):
                 # Prefetch the next token of this worker's stream into the
                 # other `x` buffer (its last reader finished last iteration).
@@ -1562,7 +1568,7 @@ def _hc_norm_inject_rows[
         var t0 = b * _TOKEN_BLOCK
         var nt = min(_TOKEN_BLOCK, rows - t0)
         for i in range(_TOKEN_BLOCK * hc):
-            blk[i] = Float16(0)
+            blk.unsafe_offset(i)[] = Float16(0)
         for i in range(nt):
             _ = DMAOps.wait(
                 DMAOps.submit_linear(
@@ -2749,12 +2755,12 @@ def _hcs_hvx_role[
         if tid == 0:
             # Zeroed lanes the gathers and the UP GEMV read but nothing writes.
             for i in range(pb // 4):
-                part[i] = 0
+                part.unsafe_offset(i)[] = 0
             for i in range(HVX_VECTOR_SIZE // 4):
-                ss[core * (HVX_VECTOR_SIZE // 4) + i] = 0
+                ss.unsafe_offset(core * (HVX_VECTOR_SIZE // 4) + i)[] = 0
             var la = lowa
             for i in range(rows * _HCS_LOWA):
-                la[i] = 0
+                la.unsafe_offset(i)[] = 0
     comptime if (dbg & HCS_DBG_NO_W) != 0 and (load_mask & 0x40) != 0:
         # No weight stream: give the GEMVs valid MXFP8 bytes. Byte 100 is an in-
         # range block scale (95..134, `_gemv_chunk_mxfp8`'s debug_assert fires
@@ -2762,13 +2768,15 @@ def _hcs_hvx_role[
         if tid == 0:
             var wp = U8Ptr(unsafe_from_address=_hcs_vt[site]())
             for i in range(HCS_SITE_BYTES):
-                wp[i] = 100
+                wp.unsafe_offset(i)[] = 100
     comptime if (dbg & HCS_DBG_NO_MC) != 0 and (load_mask & 0x80) != 0:
         if tid == 0:
             for i in range(DRAGONFLY_NUM_CORES * (HVX_VECTOR_SIZE // 4)):
-                ss[i] = 0
+                ss.unsafe_offset(i)[] = 0
             for i in range(DRAGONFLY_NUM_CORES * pb // 4):
-                F32Ptr(unsafe_from_address=scratch + _HCS_O_LOW)[i] = 0
+                F32Ptr(unsafe_from_address=scratch + _HCS_O_LOW).unsafe_offset(
+                    i
+                )[] = 0
     sync_hvx_threads(UInt32(tid))
     ls_wait(ls_line(flags, _HCS_F_LOAD), 1)
     comptime if stop <= 1:
@@ -2777,7 +2785,7 @@ def _hcs_hvx_role[
 
     # Sum of squares of this core's K slice (one stream's columns).
     for r in range(tid, rows, nh):
-        ss[core * (HVX_VECTOR_SIZE // 4) + r] = _hcs_sumsq(
+        ss.unsafe_offset(core * (HVX_VECTOR_SIZE // 4) + r)[] = _hcs_sumsq(
             hsk.unsafe_offset(r * HCS_K_SLICE), HCS_K_SLICE
         )
     sync_hvx_threads(UInt32(tid))
@@ -2795,9 +2803,13 @@ def _hcs_hvx_role[
                 var tot = Float32(0)
                 for c in range(cores):
                     if (c * HCS_K_SLICE) // hidden == s:
-                        tot += ss[c * (HVX_VECTOR_SIZE // 4) + r]
+                        tot += ss.unsafe_offset(
+                            c * (HVX_VECTOR_SIZE // 4) + r
+                        )[]
                 var mean = tot / Float32(hidden)
-                inv[r * hc + s] = Float32(1.0) / sqrt(mean + eps)
+                inv.unsafe_offset(r * hc + s)[] = Float32(1.0) / sqrt(
+                    mean + eps
+                )
     sync_hvx_threads(UInt32(tid))
     var my_stream = (core * HCS_K_SLICE) // hidden
     for r in range(tid, rows, nh):
@@ -2806,7 +2818,7 @@ def _hcs_hvx_role[
             hsk.unsafe_offset(r * HCS_K_SLICE),
             wnk,
             HCS_K_SLICE,
-            inv[r * hc + my_stream],
+            inv.unsafe_offset(r * hc + my_stream)[],
         )
     for item in range(tid, rows * hc, nh):
         var s = item % hc
@@ -2815,14 +2827,14 @@ def _hcs_hvx_role[
             hsb.unsafe_offset(item * HCS_COLS),
             wnb.unsafe_offset(s * HCS_COLS),
             HCS_COLS,
-            inv[item],
+            inv.unsafe_offset(item)[],
         )
     sync_hvx_threads(UInt32(tid))
     # The inject dots of this K slice, summed over cores with the DOWN sums.
     for item in range(tid, rows * hc, nh):
         var r = item // hc
         var j = item % hc
-        part[rows * lowrank + item] = _hcs_dot(
+        part.unsafe_offset(rows * lowrank + item)[] = _hcs_dot(
             nk.unsafe_offset(r * HCS_K_SLICE),
             wik.unsafe_offset(j * HCS_K_SLICE),
             HCS_K_SLICE,
@@ -2874,7 +2886,9 @@ def _hcs_hvx_role[
     sync_hvx_threads(UInt32(tid))
     if core == 0 and tid == 0:
         for item in range(rows * hc):
-            inject[item] = red[rows * lowrank + item].cast[DType.float16]()
+            inject.unsafe_offset(item)[] = red.unsafe_offset(
+                rows * lowrank + item
+            )[].cast[DType.float16]()
         _syncht()
     for r in range(tid, rows, nh):
         _hcs_cast_silu(

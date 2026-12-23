@@ -877,13 +877,13 @@ def _coalesce_layer_descs(
 ) raises:
     """Fills `one[0:nptr]` and the rebase table `fix` for a packed launch; see
     `_enqueue_layer_kernel`."""
-    var first = qaic_get_jit_buffer(ctx, ptrs[0])
+    var first = qaic_get_jit_buffer(ctx, ptrs[])
     var bufs = List(length=nptr, fill=first[0])
     var offs = List(length=nptr, fill=first[1])
     var ends = List(length=nptr, fill=first[2])
     var order = List(length=nptr, fill_with=lambda (i: Int) -> Int: i)
     for i in range(1, nptr):
-        var b = qaic_get_jit_buffer(ctx, ptrs[i])
+        var b = qaic_get_jit_buffer(ctx, ptrs.unsafe_offset(i)[])
         bufs[i] = b[0]
         offs[i] = b[1]
         ends[i] = b[2]
@@ -920,14 +920,14 @@ def _coalesce_layer_descs(
             end = new_end
             total = new_total
             h += 1
-        one[lead] = _ar_desc(
+        one.unsafe_offset(lead)[] = _ar_desc(
             bufs[lead], start, end - start, QAIC_DEV_BUF_RESIDENT_CMD_BUF
         )
-        fix[2 * lead] = UInt32(0xFFFFFFFF)
-        fix[2 * lead + 1] = 0
+        fix.unsafe_offset(2 * lead)[] = UInt32(0xFFFFFFFF)
+        fix.unsafe_offset(2 * lead + 1)[] = 0
         for q in range(g + 1, h):
             var m = order[q]
-            one[m] = QAicBufferDescriptor(
+            one.unsafe_offset(m)[] = QAicBufferDescriptor(
                 bufs[m],
                 UInt64(0),
                 UInt64(0),
@@ -935,8 +935,8 @@ def _coalesce_layer_descs(
                 QAIC_DEV_BUF_DEFERRED_MAP,
                 QAIC_DEV_BUF_ADDR_MODE_HSV32,
             )
-            fix[2 * m] = UInt32(lead)
-            fix[2 * m + 1] = UInt32(offs[m] - start)
+            fix.unsafe_offset(2 * m)[] = UInt32(lead)
+            fix.unsafe_offset(2 * m + 1)[] = UInt32(offs[m] - start)
         g = h
 
 
@@ -958,7 +958,7 @@ def _enqueue_layer_kernel[
     """Enqueues a layer kernel on every core via explicit-descriptor dispatch.
     Without ranks `ptrs[2]` stands in for the regions (zero-length fails).
     `fix_addr`: packed glm53 rebase table."""
-    var one = List(length=nargs, fill=_tensor_desc(ctx, ptrs[0]))
+    var one = List(length=nargs, fill=_tensor_desc(ctx, ptrs[]))
     if fix_addr != 0:
         _coalesce_layer_descs(
             ctx,
@@ -971,7 +971,7 @@ def _enqueue_layer_kernel[
         )
     else:
         for i in range(1, nptr):
-            one[i] = _tensor_desc(ctx, ptrs[i])
+            one[i] = _tensor_desc(ctx, ptrs.unsafe_offset(i)[])
     if n_ranks > 1:
         var index = Int(rank)
         var set = _qshmem_allreduce_state_for_rank(ctx, rank, n_ranks)
@@ -1010,7 +1010,7 @@ def _enqueue_layer_kernel[
         # zero-length mapping is not a buffer the runtime will hand a kernel.
         # It is mapped as its own tensor, not as a fixed window: it can be
         # smaller than a page (the group kernel's row offsets at batch 1).
-        var cb = qaic_get_jit_buffer(ctx, ptrs[2])
+        var cb = qaic_get_jit_buffer(ctx, ptrs.unsafe_offset(2)[])
         for i in range(nptr, nargs - 3):
             one[i] = _ar_desc(
                 cb[0],
@@ -1018,7 +1018,7 @@ def _enqueue_layer_kernel[
                 UInt64(0),
                 QAIC_DEV_BUF_RESIDENT_CMD_BUF,
             )
-        var stand_in = _tensor_desc(ctx, ptrs[2])
+        var stand_in = _tensor_desc(ctx, ptrs.unsafe_offset(2)[])
         for i in range(nargs - 3, nargs):
             one[i] = stand_in
     var descs = List(

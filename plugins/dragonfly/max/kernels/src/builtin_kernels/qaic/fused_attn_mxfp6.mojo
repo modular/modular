@@ -369,8 +369,8 @@ def rope_norm_split_store_decode_kernel[
             head = num_kv_heads + (j - token * q_only_heads)
 
         var bi = _batch_of(row_offsets, batch_size, token)
-        var ti = token - Int(row_offsets[bi])
-        var pos = Int(cache_lengths[bi]) + ti
+        var ti = token - Int(row_offsets.unsafe_offset(bi)[])
+        var pos = Int(cache_lengths.unsafe_offset(bi)[]) + ti
         var freq_row = pos * head_size
 
         # Q region: norm (q_gamma) -> RoPE -> q_out (every work-item).
@@ -395,7 +395,9 @@ def rope_norm_split_store_decode_kernel[
         # KV region: the first num_kv_heads work-items also norm+store K and V.
         if head < num_kv_heads:
             var lut_block, tok_in_block = divmod(pos, page_size)
-            var block_idx = Int(lookup_table[bi * lut_stride + lut_block])
+            var block_idx = Int(
+                lookup_table.unsafe_offset(bi * lut_stride + lut_block)[]
+            )
             var cache: Pointer[Scalar[dtype], MutUnsafeAnyOrigin]
             var row_off: Int
             comptime if deferred_kv:

@@ -222,7 +222,8 @@ def _ffn_combine_issue_gather[
                     h = DMAOps.submit_linear(
                         thread_id,
                         partials.unsafe_offset(
-                            s * plane_bytes + Int(ridx[r]) * row_bytes
+                            s * plane_bytes
+                            + Int(ridx.unsafe_offset(r)[]) * row_bytes
                         ),
                         UInt32(row_bytes),
                         dst.unsafe_offset(slot * row_bytes),
@@ -234,7 +235,9 @@ def _ffn_combine_issue_gather[
             var last = r == rows - 1
             h = DMAOps.submit_linear(
                 thread_id,
-                partials.unsafe_offset(Int(ridx[r]) * row_bytes),
+                partials.unsafe_offset(
+                    Int(ridx.unsafe_offset(r)[]) * row_bytes
+                ),
                 UInt32(row_bytes),
                 dst.unsafe_offset(r * row_bytes),
                 last,

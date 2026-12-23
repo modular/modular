@@ -94,7 +94,7 @@ def _operand(
         var h16 = host.unsafe_ptr().unsafe_bitcast[Float16]()
         for i in range(bytes // 2):
             var u = Float32(Int(_next(rng) & 0xFFFF)) / Float32(65536.0)
-            h16[i] = ((u - 0.5) * 2.0).cast[.float16]()
+            h16.unsafe_offset(i)[] = ((u - 0.5) * 2.0).cast[.float16]()
     var dev = ctx.enqueue_create_buffer[.uint8](bytes)
     ctx.enqueue_copy(dev, host)
     ctx.synchronize()

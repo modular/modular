@@ -368,7 +368,7 @@ def pre_pack_crouton_b_transposed_npu_kernel[
                 for r in range(nc_curr_real, nc_curr_padded):
                     var row_base = r * kc
                     for c in range(kc):
-                        pad_ptr[row_base + c] = Float16(0)
+                        pad_ptr.unsafe_offset(row_base + c)[] = Float16(0)
         sync_threads(thread_id)
 
         # Phase 2: HVX cm shuffle with per-tile bc_wt (y_dim padded).

@@ -562,7 +562,7 @@ def gemv_mxfp6_impl[
                 a_f16, gate_up_buf.unsafe_bitcast[Float16](), K
             )
         for k in range(K, k_padded):
-            a_f16[k] = 0
+            a_f16.unsafe_offset(k)[] = 0
     sync_hvx_threads(UInt32(thread_id))
     comptime if _PRESPLAT:
         _splat_activation(
@@ -1124,7 +1124,7 @@ def gemv_mxfp6_batched_impl[
                     K,
                 )
                 for k in range(K, k_padded):
-                    a_f16[m * row_stride + k] = 0
+                    a_f16.unsafe_offset(m * row_stride + k)[] = 0
         else:
             # Source rows are K*2-contiguous in DDR; destination rows are
             # `a_row_bytes`-strided (padded for `k_padded` and vector
@@ -1152,7 +1152,7 @@ def gemv_mxfp6_batched_impl[
             _ = DMAOps.wait(ha)
             for m in range(M):
                 for k in range(K, k_padded):
-                    a_f16[m * row_stride + k] = 0
+                    a_f16.unsafe_offset(m * row_stride + k)[] = 0
     sync_hvx_threads(UInt32(thread_id))
     var a_pairs = a_vtcm.unsafe_bitcast[Int32]()
     var a_row_pairs = a_row_bytes // 4

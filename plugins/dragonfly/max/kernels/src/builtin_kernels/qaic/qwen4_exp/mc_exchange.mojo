@@ -113,8 +113,10 @@ def mc_init(ctx: McCtx):
     for sp in range(MC_SYNCPOINTS):
         var t = ctx.table(sp)
         for o in range(DRAGONFLY_NUM_CORES):
-            t[o] = Pointer[UInt32, MutUnsafeAnyOrigin].unsafe_dangling()
-        ctx.cell(sp)[0] = 0
+            t.unsafe_offset(o)[] = Pointer[
+                UInt32, MutUnsafeAnyOrigin
+            ].unsafe_dangling()
+        ctx.cell(sp)[] = 0
 
 
 @always_inline
@@ -139,11 +141,11 @@ def mc_send(
         "a multicast slot lies outside this core's VTCM",
     )
     var cell = ctx.cell(sp)
-    cell[0] = UInt32(Int(src) - ctx.base)
+    cell[] = UInt32(Int(src) - ctx.base)
     var table = ctx.table(sp)
     for o in range(ctx.cores):
         if ((mask >> UInt32(o)) & UInt32(1)) != UInt32(0):
-            table[o] = cell
+            table.unsafe_offset(o)[] = cell
     return qshim_multicast_xfer(
         ctx.thread, src, table, mask, UInt32(sp), UInt32(nbytes)
     )
