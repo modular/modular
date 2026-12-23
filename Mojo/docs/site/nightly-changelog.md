@@ -80,6 +80,13 @@ This version is still a work in progress.
 
 ## Library performance improvements
 
+- [#8136](https://github.com/modular/modular/issues/8136) -
+  `Set.symmetric_difference_update()` and `^=` now change the set in place
+  instead of building a new set, so their cost depends on the size of the
+  other set only. They also no longer need a `Copyable` hasher builder.
+  Contributed by [@calinrus-dev](https://github.com/calinrus-dev) in
+  [#8142](https://github.com/modular/modular/pull/8142).
+
 ## Library changes
 
 - `PrefetchRW`, `PrefetchLocality` and `PrefetchCache` in `std.sys` are now
