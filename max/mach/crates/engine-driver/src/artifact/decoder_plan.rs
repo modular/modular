@@ -587,6 +587,7 @@ pub fn staged_dtype(field: Field) -> Option<Dtype> {
         | Field::VerifyLengths
         | Field::NextDraftProbs
         | Field::NextWatermarkState
+        | Field::DebugOutput
         | Field::BlockDiffusionTokens
         | Field::BlockDiffusionRowOffsets
         | Field::BlockDiffusionScLogits

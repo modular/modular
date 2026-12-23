@@ -10,6 +10,7 @@ any value starting with `1`.
 
 | Env var                                  | Effect                                                                                                                                                                                                                     |
 |------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `MACH_DEBUG_OUTPUTS`                     | Write the tensors that a debug export's graph returns for inspection to this file, per step. Boot refuses it when the graph returns none. The host waits for every step, so don't time such a run.                         |
 | `MACH_ENGINE_SPEC_METRICS_INTERVAL_SECS` | Emit periodic spec metrics every N seconds (serving).                                                                                                                                                                      |
 | `MACH_SPEC_PROVENANCE`                   | `1`: print a per-step provenance record (k, accepted count, verified drafts, producing path) for the spec distribution gate.                                                                                               |
 | `MACH_TARGET_LOGITS_FILE`                | Append the fused spec graph's target logits (its `output3`) to this file, per prefill and decode step. Debug tap for the Gemma MTP executor; no in-tree MEF carries the output, so it prints a notice and skips otherwise. |
@@ -20,6 +21,13 @@ u8 phase, i64 row count, i64 vocabulary size, and row-major float32 data.
 Unavailable shapes, non-float32 values, and mismatched element counts are
 reported and skipped. Rank-three draft-proposal distributions are rejected
 rather than interpreted as target logits.
+
+A layer names a debug output with `add_debug_output` while the graph is built,
+and the artifact lists what was named in a `debug_outputs` group. The engine
+writes the tensors as they are. Each step that serves a request appends one JSON
+line and then the tensors' bytes, in the line's order. The line holds the batch
+id, each replica's first row and then the row count, the request id of each row
+(null for padding), and each tensor's path, dtype and shape.
 
 ## Scheduler and ingest
 

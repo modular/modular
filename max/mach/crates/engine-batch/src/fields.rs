@@ -55,6 +55,9 @@ pub enum Kind {
     TokenBitmask,
     /// A speculative step's accepted counts, next tokens and next drafts.
     SpecDecodeOutputs,
+    /// Tensors a debug export returns for a tool to read from a dump. The
+    /// engine knows nothing else about them.
+    DebugOutputs,
     /// Graph inputs declared by a text watermark profile.
     Watermark,
     VisionSelfIndex,
@@ -77,7 +80,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    const ALL: [Self; 29] = [
+    const ALL: [Self; 30] = [
         Self::RaggedBatch,
         Self::TpSignals,
         Self::CollectiveRegions,
@@ -104,6 +107,7 @@ impl Kind {
         Self::SpecDecode,
         Self::TokenBitmask,
         Self::SpecDecodeOutputs,
+        Self::DebugOutputs,
         Self::Watermark,
         Self::BlockDiffusionInputs,
         Self::StageBoundary,
@@ -139,6 +143,7 @@ impl Kind {
             Self::SpecDecode => "spec_decode",
             Self::TokenBitmask => "token_bitmask",
             Self::SpecDecodeOutputs => "spec_decode_outputs",
+            Self::DebugOutputs => "debug_outputs",
             Self::Watermark => "watermark",
             Self::BlockDiffusionInputs => "block_diffusion_inputs",
             Self::StageBoundary => "stage_boundary",
@@ -156,6 +161,7 @@ impl Kind {
                 | Self::SparseIndices
                 | Self::VisionEmbeddings
                 | Self::SpecDecodeOutputs
+                | Self::DebugOutputs
         )
     }
 
@@ -168,6 +174,7 @@ impl Kind {
         matches!(
             self,
             Self::StaticBuffers
+                | Self::DebugOutputs
                 | Self::Watermark
                 | Self::VisionRows
                 | Self::VisionSegments
@@ -398,6 +405,8 @@ pub enum Field {
     /// Each row's watermark state after the step, which the executor feeds
     /// back as the request's state on its next step.
     NextWatermarkState,
+    /// A tensor of a debug export, which only the debug dump reads.
+    DebugOutput,
     /// The canvases' token ids a block-diffusion denoiser step reads.
     BlockDiffusionTokens,
     /// Each canvas's start in the canvases' tokens.
@@ -562,6 +571,7 @@ const FIELDS: &[Row] = {
         row(K::SpecDecodeOutputs, F::NextDraftProbs, "next_draft_probs", Device, false, false),
         // Device only, carried as the draft distributions are.
         row(K::SpecDecodeOutputs, F::NextWatermarkState, "next_watermark_state", Device, false, false),
+        row(K::DebugOutputs, F::DebugOutput, OPEN, Either, false, true),
         row(K::BlockDiffusionInputs, F::BlockDiffusionTokens, "tokens", Device, false, true),
         row(K::BlockDiffusionInputs, F::BlockDiffusionRowOffsets, "input_row_offsets", Device, false, true),
         row(K::BlockDiffusionInputs, F::BlockDiffusionScLogits, "sc_logits", Device, false, true),
