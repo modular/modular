@@ -18,6 +18,7 @@ from std.collections.string.string_span import (
     _memrchr,
     _memrmem,
 )
+from std.sys import simd_width_of, size_of
 
 from std.testing import assert_equal, assert_false, assert_true
 from std.testing import TestSuite
@@ -74,6 +75,41 @@ def test_memchr_vectorized() raises:
     var span2 = s2.as_bytes()
     var r2 = _memchr(span2, Byte(ord("z")))
     assert_equal(Int(r2[]) - Int(span2.unsafe_ptr()), 202)
+
+
+def test_memchr_every_position() raises:
+    # Covers a match in each block of the unrolled loop, in the blocks left
+    # after it, and in the scalar tail, with a later match that must lose.
+    comptime width = simd_width_of[DType.bool]()
+    for length in range(0, 10 * width + 3, 7):
+        var buf = List[UInt8](length=length, fill=0x61)
+        assert_false(_memchr(Span(buf), Byte(0x0A)))
+        for at in reversed(range(length)):
+            buf[at] = 0x0A
+            var span = Span(buf)
+            var r = _memchr(span, Byte(0x0A))
+            assert_true(Bool(r))
+            assert_equal(Int(r[]) - Int(span.unsafe_ptr()), at)
+
+
+def test_memchr_ignores_bytes_past_the_end() raises:
+    comptime width = simd_width_of[DType.bool]()
+    var buf = List[UInt8](length=12 * width, fill=0x61)
+    for length in range(0, 10 * width):
+        buf[length] = 0x0A
+        assert_false(_memchr(Span(buf)[:length], Byte(0x0A)))
+        buf[length] = 0x61
+
+
+def test_memchr_wide_elements() raises:
+    comptime width = simd_width_of[DType.bool]()
+    var buf = List[UInt32](length=10 * width + 3, fill=1)
+    for at in reversed(range(len(buf))):
+        buf[at] = 0x10000
+        var span = Span(buf)
+        var r = _memchr(span, UInt32(0x10000))
+        assert_true(Bool(r))
+        assert_equal(Int(r[]) - Int(span.unsafe_ptr()), at * size_of[UInt32]())
 
 
 def test_memchr_past_the_mask_width() raises:

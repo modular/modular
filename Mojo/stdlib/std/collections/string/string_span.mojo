@@ -2724,13 +2724,47 @@ def _memchr_impl[
     var first_needle = SIMD[dtype, bool_mask_width](char)
     var vectorized_end = align_down(length, bool_mask_width)
 
-    for i in range(0, vectorized_end, bool_mask_width):
-        var bool_mask = haystack.unsafe_load[width=bool_mask_width](i).eq(
+    # SAFETY: Every block read below ends at or before `vectorized_end`, which is
+    # at most `length`, and a returned offset is that of a matching element.
+    @inline(.always)
+    def matches(offset: Int) {imm} -> SIMD[.bool, bool_mask_width]:
+        return haystack.unsafe_load[width=bool_mask_width](offset).eq(
             first_needle
         )
-        var mask = pack_bits(bool_mask)
+
+    var i = 0
+
+    # Check one block on its own first, so that a match there doesn't pay for
+    # loading four.
+    if vectorized_end > 0:
+        var mask = pack_bits(matches(0))
+        if mask:
+            return haystack.unsafe_offset(Int(count_trailing_zeros(mask)))
+        i = bool_mask_width
+
+    # Test four blocks with a single branch.
+    while i + 4 * bool_mask_width <= vectorized_end:
+        var m0 = matches(i)
+        var m1 = matches(i + bool_mask_width)
+        var m2 = matches(i + 2 * bool_mask_width)
+        var m3 = matches(i + 3 * bool_mask_width)
+        if pack_bits(m0 | m1 | m2 | m3):
+            var low = pack_bits(m0.join(m1))
+            if low:
+                return haystack.unsafe_offset(
+                    i + Int(count_trailing_zeros(low))
+                )
+            var high = pack_bits(m2.join(m3))
+            return haystack.unsafe_offset(
+                i + 2 * bool_mask_width + Int(count_trailing_zeros(high))
+            )
+        i += 4 * bool_mask_width
+
+    while i < vectorized_end:
+        var mask = pack_bits(matches(i))
         if mask:
             return haystack.unsafe_offset(i + Int(count_trailing_zeros(mask)))
+        i += bool_mask_width
 
     for i in range(vectorized_end, length):
         if haystack.unsafe_offset(i)[] == char:
