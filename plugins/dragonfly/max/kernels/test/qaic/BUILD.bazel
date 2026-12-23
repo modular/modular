@@ -771,6 +771,31 @@ test_suite(
             "attn_norm_b2",
         ),
         (
+            "test_fused_attn_mxfp6_deferred.mojo",
+            "test_fused_attn_mxfp6_deferred_b4_tp4.mojo.test",
+            "attn_b4",
+        ),
+        (
+            "test_fused_attn_mxfp6_deferred.mojo",
+            "test_fused_attn_mxfp6_deferred_norm_b4_tp4.mojo.test",
+            "attn_norm_b4",
+        ),
+        (
+            "test_fused_attn_mxfp6_deferred.mojo",
+            "test_fused_attn_mxfp6_deferred_b4_keqv_tp4.mojo.test",
+            "attn_b4_keqv",
+        ),
+        (
+            "test_fused_attn_mxfp6_deferred.mojo",
+            "test_fused_attn_mxfp6_deferred_norm_b4_keqv_tp4.mojo.test",
+            "attn_norm_b4_keqv",
+        ),
+        (
+            "test_fused_attn_mxfp6_deferred.mojo",
+            "test_fused_attn_mxfp6_deferred_b4_large_tp4.mojo.test",
+            "attn_b4_large",
+        ),
+        (
             "test_gemma4_moe_layer_deferred.mojo",
             "test_gemma4_moe_layer_deferred_tp4.mojo.test",
             "layer",

@@ -22,10 +22,11 @@
 # pass. A single-token step takes the one fused launch (`_layer_launch` /
 # `_layer_launch_deferred`, and the group's over a group mixing sliding and
 # full layers); a prefill chunk and a batched decode step take the unfused
-# chain (`_layer_unfused`), on sliding and full layers, at a nonzero layer
-# index.
+# layer chain (`_layer_unfused`) -- whose attention step is the Crouton batch
+# launch in BOTH modes at ranks, one launch for 2 to `BATCH_CROUTON_ROWS`
+# rows -- on sliding and full layers, at a nonzero layer index.
 
-from std.math import abs, ceildiv, max
+from std.math import ceildiv
 from std.os import getenv
 from std.sys import exit
 from std.memory import bitcast
@@ -213,10 +214,12 @@ def run_layer_case[
 
     `batch_size` sequences of `q_len` new tokens each, after `cache_len`
     cached ones, run through the one fused launch when `fused` (a
-    single-token step) or the unfused chain otherwise. With `num_ranks > 1`
-    the arm runs as this rank's launch with the collective inside; with
-    `scatter_lut` the page table is reversed, so the deferred read maps a
-    run past the first `KVPageMap` run.
+    single-token step) or the unfused layer chain otherwise -- whose
+    attention step takes the Crouton batch launch in both modes when
+    `num_ranks > 1` and the rows number 2 to `BATCH_CROUTON_ROWS`. With
+    `num_ranks > 1` the arm runs as this rank's launch with the collective
+    inside; with `scatter_lut` the page table is reversed, so the deferred
+    read maps a run past the first `KVPageMap` run.
     """
     comptime q_dim = n_heads * head_dim
     comptime kv_dim = n_kv_heads * head_dim
@@ -959,21 +962,6 @@ def run_layer_case[
     _ = cache_h^
     _ = qkv_grid^
     return _LayerOut(out_nn^, out_rn^, out_c^, out_idx^, out_kv^)
-
-
-def _tolcount16(
-    a: ImmPointer[Float16, _], b: ImmPointer[Float16, _], n: Int
-) -> Int:
-    """How many fp16 values differ by more than a small relative
-    tolerance, for surfaces two launches compute through different
-    reductions."""
-    var bad = 0
-    for i in range(n):
-        var x = Float32(a[unsafe_offset=i])
-        var y = Float32(b[unsafe_offset=i])
-        if abs(x - y) > 0.01 * max(abs(x), abs(y)) + 0.01:
-            bad += 1
-    return bad
 
 
 def _layer_case_check[
@@ -2711,9 +2699,10 @@ def _run_layer_tp4(dev_ctxs: DeviceContextArray) raises:
 
 
 def _run_layer_tp4_b2(dev_ctxs: DeviceContextArray) raises:
-    """The two-row batched decode at `NUM_RANKS` ranks: the deferred arm
-    runs the unfused chain, the pointer arm the fused batch launch, so the
-    outputs compare within a tolerance rather than bit for bit."""
+    """The two-row batched decode at `NUM_RANKS` ranks: both arms run the
+    unfused layer chain whose attention step is the Crouton batch launch
+    (the deferred arm's over the `DeferredBuffer` cache), so every surface
+    must match bit for bit per rank."""
     var got = Array[_LayerOut, NUM_RANKS](
         fill_with=lambda (i: Int) {imm}: _LayerOut(
             List[Float16](),
@@ -2774,15 +2763,18 @@ def _run_layer_tp4_b2(dev_ctxs: DeviceContextArray) raises:
             index,
             NUM_RANKS,
         )
-        # The arms take different launches, so the block output compares
-        # within a tolerance.
-        var bad = _tolcount16(
-            res.nn.unsafe_ptr(),
-            got.unsafe_ptr().unsafe_offset(index)[].nn.unsafe_ptr(),
-            2 * HIDDEN,
-        )
-        if bad != 0:
-            raise Error("layer b2 tp4: rank ", index, " differs: ", bad)
+        # Both arms run the same launches, so every surface compares bit
+        # for bit -- the block output and the stored KV included.
+        if not _layer_case_check[2, 128](
+            String("layer b2, tp4"),
+            2,
+            1,
+            128,
+            2,
+            Pointer(to=res),
+            got.unsafe_ptr().unsafe_offset(index),
+        ):
+            raise Error("layer b2 tp4: rank ", index, " differs")
         # The check reads `res` through the pointer; keep it alive past it.
         _ = res^
 

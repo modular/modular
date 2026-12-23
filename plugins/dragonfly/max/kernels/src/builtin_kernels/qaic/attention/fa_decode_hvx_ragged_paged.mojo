@@ -3666,6 +3666,9 @@ def fa_decode_hvx_ragged_paged_deferred[
     # See `fa_decode_hvx_ragged_paged`.
     kv_map_slots: Int = KV_PAGE_MAP_DEFAULT_SLOTS,
     kv_map_max_run_bytes: Int = KV_PAGE_MAP_DEFAULT_MAX_RUN_BYTES,
+    # The batch Crouton composition stages Q from and stores the attention
+    # output to its fixed-height tile; see `crouton_io` there.
+    crouton_io: Bool = False,
 ](
     q: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     kv_blocks: DeferredBuffer[dtype],
@@ -3715,6 +3718,7 @@ def fa_decode_hvx_ragged_paged_deferred[
         deferred_kv=True,
         kv_map_slots=kv_map_slots,
         kv_map_max_run_bytes=kv_map_max_run_bytes,
+        crouton_io=crouton_io,
     ](
         q,
         kv_blocks,

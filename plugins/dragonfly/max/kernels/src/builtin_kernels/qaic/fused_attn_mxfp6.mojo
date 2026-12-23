@@ -556,10 +556,6 @@ def _fa_decode_paged_step[
         deferred_kv and cache_is_int8
     ), "_fa_decode_paged_step: deferred KV is fp16 only"
     comptime if deferred_kv:
-        comptime assert not (deferred_kv and crouton_io), (
-            "_fa_decode_paged_step: deferred KV and Crouton I/O are mutually"
-            " exclusive"
-        )
         fa_decode_hvx_ragged_paged_deferred[
             dtype=dtype,
             num_cores=num_cores,
@@ -570,6 +566,7 @@ def _fa_decode_paged_step[
             local_window=local_window,
             num_hvx_threads=FA_DECODE_NUM_HVX,
             load_thread_id=FA_DECODE_LOAD_THREAD_ID,
+            crouton_io=crouton_io,
         ](
             q,
             kv_blocks,
@@ -1003,6 +1000,7 @@ def fused_attn_mxfp6_batch_body[
     with_norm: Bool = False,
     with_pre_norm: Bool = False,
     with_allreduce: Bool = True,
+    deferred_kv: Bool = False,
 ](
     output: Pointer[Float16, MutUnsafeAnyOrigin],
     normed: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -1013,7 +1011,7 @@ def fused_attn_mxfp6_batch_body[
     freqs: Pointer[Float16, MutUnsafeAnyOrigin],
     row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
     cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
-    kv_blocks: Pointer[Float16, MutUnsafeAnyOrigin],
+    kv_blocks: KVCacheArg[DType.float16, deferred_kv],
     lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
     q_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
     k_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -1047,10 +1045,18 @@ def fused_attn_mxfp6_batch_body[
 
     The two weights are read only by DMA. Without `with_allreduce` the
     output is this rank's partial sum, and the caller runs the collective.
+
+    `deferred_kv` passes the cache as a `DeferredBuffer` the launch maps
+    none of: the RoPE store maps each block it writes and the attention's
+    load thread maps the runs of blocks it reads (fp16 only).
     """
     comptime q_dim = n_heads * head_dim
     comptime kv_dim = n_kv_heads * head_dim
     comptime combined = q_dim + kv_dim if k_eq_v else q_dim + 2 * kv_dim
+    comptime if deferred_kv:
+        comptime assert (
+            not cache_is_int8
+        ), "fused_attn_mxfp6_batch_body: deferred KV is fp16 only"
     var hvx = is_hvx(npu_thread_idx())
     var thread_id = UInt32(npu_thread_idx())
     var a = workspace
@@ -1083,6 +1089,7 @@ def fused_attn_mxfp6_batch_body[
         mx_block=mx_block,
         cache_is_int8=cache_is_int8,
         crouton_io=True,
+        deferred_kv=deferred_kv,
     ](
         c,
         b,
@@ -1117,6 +1124,7 @@ def fused_attn_mxfp6_batch_body[
         cache_is_int8=cache_is_int8,
         mx_block=mx_block,
         crouton_io=True,
+        deferred_kv=deferred_kv,
     ](
         c,
         kv_blocks,
@@ -1177,6 +1185,7 @@ def fused_attn_mxfp6_batch_kernel[
     win_chunks: Int = MXFP6_GEMV_WIN_CHUNKS,
     with_norm: Bool = False,
     with_pre_norm: Bool = False,
+    deferred_kv: Bool = False,
 ](
     output: Pointer[Float16, MutUnsafeAnyOrigin],
     normed: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -1187,7 +1196,7 @@ def fused_attn_mxfp6_batch_kernel[
     freqs: Pointer[Float16, MutUnsafeAnyOrigin],
     row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
     cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
-    kv_blocks: Pointer[Float16, MutUnsafeAnyOrigin],
+    kv_blocks: KVCacheArg[DType.float16, deferred_kv],
     lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
     q_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
     k_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -1232,6 +1241,7 @@ def fused_attn_mxfp6_batch_kernel[
         win_chunks=win_chunks,
         with_norm=with_norm,
         with_pre_norm=with_pre_norm,
+        deferred_kv=deferred_kv,
     ](
         output,
         normed,
@@ -2214,6 +2224,177 @@ def _attn_mxfp6_batch_fused[
     _ = sc^
 
 
+def _attn_mxfp6_batch_fused_deferred[
+    num_cores: Int,
+    n_heads: Int,
+    head_dim: Int,
+    n_kv_heads: Int,
+    page_size: Int,
+    local_window: Int,
+    interleaved: Bool,
+    k_eq_v: Bool,
+    cache_is_int8: Bool,
+    mx_block: Int = mxint8_block[head_dim](),
+    win_chunks: Int = MXFP6_GEMV_WIN_CHUNKS,
+    with_norm: Bool = False,
+](
+    output: Pointer[Float16, MutUnsafeAnyOrigin],
+    qkv: Pointer[Float16, MutUnsafeAnyOrigin],
+    xq: Pointer[Float16, MutUnsafeAnyOrigin],
+    heads: Pointer[Float16, MutUnsafeAnyOrigin],
+    normed: Pointer[Float16, MutUnsafeAnyOrigin],
+    qkv_w: Pointer[UInt8, MutUnsafeAnyOrigin],
+    o_w: Pointer[UInt8, MutUnsafeAnyOrigin],
+    freqs: Pointer[Float16, MutUnsafeAnyOrigin],
+    row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
+    cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
+    kv_blocks: DeferredBuffer[DType.float16],
+    lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
+    q_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
+    k_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
+    kv_scales: Pointer[Float16, MutUnsafeAnyOrigin],
+    total_seq_len: Int,
+    e: Int,
+    batch_size: Int,
+    num_layers: Int,
+    max_pages_per_seq: Int,
+    layer_idx: Int,
+    qk_norm_eps: Float32,
+    scale: Float16,
+    rank: UInt32,
+    n_ranks: UInt32,
+    residual_out: Pointer[Float16, MutUnsafeAnyOrigin],
+    ffn_in: Pointer[Float16, MutUnsafeAnyOrigin],
+    residual_in: Pointer[Float16, MutUnsafeAnyOrigin],
+    gamma1: Pointer[Float16, MutUnsafeAnyOrigin],
+    gamma2: Pointer[Float16, MutUnsafeAnyOrigin],
+    layer_scalar: Pointer[Float16, MutUnsafeAnyOrigin],
+    epsilon1: Float32,
+    epsilon2: Float32,
+    pre_norm_input: Pointer[Float16, MutUnsafeAnyOrigin],
+    pre_norm_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
+    epsilon_in: Float32,
+    ctx: DeviceContext,
+) raises:
+    """The `_attn_mxfp6_batch_fused` launch over a deferred-mapped cache: the
+    typed dispatch carries the `DeferredBuffer`, which the explicit-descriptor
+    launch cannot, and the three symmetric regions ride as per-core
+    `QAIC_DEV_BUF_RESIDENT_CMD_BUF` descriptor lists. The pre-norm slots are
+    placeholders, as on the pointer path: no caller pre-norms."""
+    comptime assert (
+        not cache_is_int8
+    ), "_attn_mxfp6_batch_fused_deferred: fp16 KV only"
+    _ar_require_ranks["attn_mxfp6_batch"](Int(n_ranks))
+    comptime kernel = fused_attn_mxfp6_batch_kernel[
+        num_cores=num_cores,
+        n_heads=n_heads,
+        head_dim=head_dim,
+        n_kv_heads=n_kv_heads,
+        page_size=page_size,
+        local_window=local_window,
+        interleaved=interleaved,
+        k_eq_v=k_eq_v,
+        cache_is_int8=cache_is_int8,
+        mx_block=mx_block,
+        win_chunks=win_chunks,
+        with_norm=with_norm,
+        deferred_kv=True,
+    ]
+    comptime q_dim = n_heads * head_dim
+    comptime combined = q_dim + (1 if k_eq_v else 2) * n_kv_heads * head_dim
+    var workspace = ctx.enqueue_create_buffer[.float16](
+        BATCH_CROUTON_ROWS * (2 * max(e, q_dim) + max(e, combined))
+    )
+    var index = Int(rank)
+    var set = _qshmem_allreduce_state_for_rank(ctx, rank, n_ranks)
+    var data_buf = set[].data_bufs[index]
+    var tcm_buf = set[].tcm_bufs[index]
+    var signal_buf = set[].signal_bufs[index]
+    var payload_elements = min(total_seq_len * e, QSHMEM_ALLREDUCE_MAX_ELEMS)
+    _ar_sync_header_nbytes(
+        ctx,
+        data_buf,
+        Pointer(to=set[].header_nbytes[index]),
+        UInt32(payload_elements * size_of[Float16]()),
+        already_drained=False,
+        site="fused_attn_batch_ar_size",
+        rank=index,
+        drains=Pointer(to=set[].drains[index]),
+    )
+    # One descriptor per core, as the DESCRIPTORS launch kind reads.
+    var data_descs = List(
+        length=num_cores,
+        fill=_ar_desc(
+            data_buf,
+            UInt64(0),
+            _AR_DATA_BUF_BYTES,
+            QAIC_DEV_BUF_RESIDENT_CMD_BUF,
+        ),
+    )
+    var tcm_descs = List(
+        length=num_cores,
+        fill=_ar_desc(
+            tcm_buf, UInt64(0), _AR_TCM_BUF_BYTES, QAIC_DEV_BUF_RESIDENT_CMD_BUF
+        ),
+    )
+    var sig_descs = List(
+        length=num_cores,
+        fill=_ar_desc(
+            signal_buf, UInt64(0), UInt64(4096), QAIC_DEV_BUF_RESIDENT_CMD_BUF
+        ),
+    )
+    _enqueue_function_non_device_passable(
+        ctx,
+        ctx.compile_function[kernel](),
+        output,
+        normed,
+        pre_norm_input,
+        pre_norm_gamma,
+        qkv_w,
+        o_w,
+        freqs,
+        row_offsets,
+        cache_lengths,
+        kv_blocks,
+        lookup_table,
+        q_gamma,
+        k_gamma,
+        kv_scales,
+        qkv,
+        xq,
+        heads,
+        residual_out,
+        ffn_in,
+        residual_in,
+        gamma1,
+        gamma2,
+        layer_scalar,
+        e,
+        batch_size,
+        num_layers,
+        max_pages_per_seq,
+        layer_idx,
+        qk_norm_eps,
+        scale,
+        epsilon1,
+        epsilon2,
+        epsilon_in,
+        data_descs,
+        tcm_descs,
+        sig_descs,
+        total_seq_len,
+        workspace.unsafe_ptr().as_unsafe_any_origin(),
+        grid_dim=Dim(num_cores),
+        block_dim=Dim(NPU_ALL_THREADS),
+    )
+    _ = workspace^
+    # The launch reads these lists only through their addresses; keep them
+    # alive past the launch.
+    _ = data_descs^
+    _ = tcm_descs^
+    _ = sig_descs^
+
+
 def _attn_mxfp6_decode_fused_deferred[
     num_cores: Int,
     n_heads: Int,
@@ -2464,25 +2645,75 @@ def attn_mxfp6_decode[
     """Runs the attention block, allreducing the result when `n_ranks > 1`.
 
     Multi-row batches that fit one Crouton tile with ranks use one HMX/Crouton
-    launch. Unsupported shapes use the fused single-row decode or separate
-    stages. Deferred-KV mode skips the Crouton batch launch and keeps the
-    single-row fused launch, through the typed dispatch that carries the
-    cache as a `DeferredBuffer`.
+    launch, in pointer mode over the launch-mapped cache and in deferred mode
+    over the `DeferredBuffer` the launch maps none of. Unsupported shapes use
+    the fused single-row decode or separate stages.
     """
     if n_ranks > 1:
         _ar_require_ranks["attn_mxfp6_decode"](Int(n_ranks))
         # The fused kernel's workspace holds one fixed-height Crouton tile.
-        # Deferred mode skips it: the batch path takes a pointer cache.
-        comptime if not deferred_kv:
-            if (
-                n_ranks > 1
-                and batch_size > 1
-                and batch_size <= BATCH_CROUTON_ROWS
-                and batch_size == total_seq_len
-                and fa_paged_table_fits(batch_size, max_pages_per_seq)
-                and e % 64 == 0
-                and head_dim % 64 == 0
-            ):
+        if (
+            n_ranks > 1
+            and batch_size > 1
+            and batch_size <= BATCH_CROUTON_ROWS
+            and batch_size == total_seq_len
+            and fa_paged_table_fits(batch_size, max_pages_per_seq)
+            and e % 64 == 0
+            and head_dim % 64 == 0
+        ):
+            comptime if deferred_kv:
+                _attn_mxfp6_batch_fused_deferred[
+                    num_cores=num_cores,
+                    n_heads=n_heads,
+                    head_dim=head_dim,
+                    n_kv_heads=n_kv_heads,
+                    page_size=page_size,
+                    local_window=local_window,
+                    interleaved=interleaved,
+                    k_eq_v=k_eq_v,
+                    cache_is_int8=cache_is_int8,
+                    mx_block=mx_block,
+                    win_chunks=win_chunks,
+                ](
+                    output,
+                    qkv,
+                    xq,
+                    heads,
+                    normed,
+                    qkv_w,
+                    o_w,
+                    freqs,
+                    row_offsets,
+                    cache_lengths,
+                    kv_blocks,
+                    lookup_table,
+                    q_gamma,
+                    k_gamma,
+                    kv_scales,
+                    total_seq_len,
+                    e,
+                    batch_size,
+                    num_layers,
+                    max_pages_per_seq,
+                    layer_idx,
+                    qk_norm_eps,
+                    scale,
+                    rank,
+                    n_ranks,
+                    output,
+                    output,
+                    output,
+                    output,
+                    output,
+                    output,
+                    Float32(0),
+                    Float32(0),
+                    normed,
+                    q_gamma,
+                    Float32(0),
+                    ctx,
+                )
+            else:
                 _attn_mxfp6_batch_fused[
                     num_cores=num_cores,
                     n_heads=n_heads,
@@ -2534,7 +2765,7 @@ def attn_mxfp6_decode[
                     Float32(0),
                     ctx,
                 )
-                return
+            return
         if total_seq_len == 1:
             comptime if deferred_kv:
                 _attn_mxfp6_decode_fused_deferred[
@@ -2756,22 +2987,74 @@ def attn_mxfp6_decode_norm[
     """Folds the norm chain into rank-parallel attention for multi-row inputs
     that fit one Crouton tile.
     Unsupported shapes run the norm chain after the separate
-    projection/attention launches and collective. Deferred-KV mode skips
-    the Crouton batch launch and keeps the single-row fused launch (see
-    `attn_mxfp6_decode`).
+    projection/attention launches and collective. The Crouton batch launch
+    runs in deferred mode too, over the `DeferredBuffer` the launch maps
+    none of (see `attn_mxfp6_decode`).
     """
     # The fused kernel's workspace holds one fixed-height Crouton tile.
-    # Deferred mode skips it: the batch path takes a pointer cache.
-    comptime if not deferred_kv:
-        if (
-            n_ranks > 1
-            and batch_size > 1
-            and batch_size <= BATCH_CROUTON_ROWS
-            and batch_size == total_seq_len
-            and fa_paged_table_fits(batch_size, max_pages_per_seq)
-            and e % 64 == 0
-            and head_dim % 64 == 0
-        ):
+    if (
+        n_ranks > 1
+        and batch_size > 1
+        and batch_size <= BATCH_CROUTON_ROWS
+        and batch_size == total_seq_len
+        and fa_paged_table_fits(batch_size, max_pages_per_seq)
+        and e % 64 == 0
+        and head_dim % 64 == 0
+    ):
+        comptime if deferred_kv:
+            _attn_mxfp6_batch_fused_deferred[
+                num_cores=num_cores,
+                n_heads=n_heads,
+                head_dim=head_dim,
+                n_kv_heads=n_kv_heads,
+                page_size=page_size,
+                local_window=local_window,
+                interleaved=interleaved,
+                k_eq_v=k_eq_v,
+                cache_is_int8=cache_is_int8,
+                mx_block=mx_block,
+                win_chunks=win_chunks,
+                with_norm=True,
+            ](
+                output,
+                qkv,
+                xq,
+                heads,
+                normed,
+                qkv_w,
+                o_w,
+                freqs,
+                row_offsets,
+                cache_lengths,
+                kv_blocks,
+                lookup_table,
+                q_gamma,
+                k_gamma,
+                kv_scales,
+                total_seq_len,
+                e,
+                batch_size,
+                num_layers,
+                max_pages_per_seq,
+                layer_idx,
+                qk_norm_eps,
+                scale,
+                rank,
+                n_ranks,
+                residual_out,
+                ffn_in,
+                residual_in,
+                gamma1,
+                gamma2,
+                layer_scalar,
+                epsilon1,
+                epsilon2,
+                normed,
+                q_gamma,
+                Float32(0),
+                ctx,
+            )
+        else:
             _attn_mxfp6_batch_fused[
                 num_cores=num_cores,
                 n_heads=n_heads,
@@ -2824,7 +3107,7 @@ def attn_mxfp6_decode_norm[
                 Float32(0),
                 ctx,
             )
-            return
+        return
     if n_ranks > 1 and total_seq_len == 1:
         _ar_require_ranks["attn_mxfp6_decode_norm"](Int(n_ranks))
         comptime if deferred_kv:
