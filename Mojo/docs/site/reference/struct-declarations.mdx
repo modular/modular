@@ -119,7 +119,7 @@ Fields without a default require a type annotation:
 
 ```mojo
 struct Unsound:
-    var x  # Error: struct field declaration must have a type
+    var x  # Error: field has neither a type nor a default value
 ```
 
 Field types must be concrete, not traits. A struct parameter
@@ -136,6 +136,30 @@ struct Sound[T: Writable & Copyable & Deinitable]:
 def main():
     var g = Sound[Int](item=42)
     print(g.item)       # 42
+```
+
+### Field defaults
+
+A field default must be a parameter expression. It can refer to the struct's
+parameters, but not to other fields or initializer arguments. Mojo inserts
+defaults at the start of manually written ordinary `__init__()` methods.
+Explicit copy and move initializers do not receive field defaults.
+
+With the [`@fieldwise_init`](/docs/reference/decorators/fieldwise-init/)
+decorator, initializer arguments follow field declaration order. If a
+required field follows a defaulted field, the first defaulted field and all
+subsequent fields are keyword-only. Otherwise, all fields are
+positional-or-keyword:
+
+```mojo
+@fieldwise_init
+struct Options:
+    var retries: Int = 3
+    var name: String
+
+def main():
+    var defaults = Options(name="batch")
+    var custom = Options(retries=5, name="batch")
 ```
 
 ### Synthesized initializers

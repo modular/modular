@@ -192,16 +192,16 @@ struct _GraphemeBreakState(ImplicitlyCopyable):
     var prev_gbp: UInt8
     """GBP of the previous codepoint."""
 
-    var ri_count_is_odd: Bool
+    var ri_count_is_odd = False
     """Whether we have seen an odd number of consecutive Regional Indicators."""
 
-    var in_ext_pict_seq: Bool
+    var in_ext_pict_seq = False
     """Whether we are in an Extended_Pictographic Extend* sequence (for GB11)."""
 
-    var seen_incb_linker: Bool
+    var seen_incb_linker = False
     """Whether we have seen an InCB Linker in the current conjunct (for GB9c)."""
 
-    var in_incb_conjunct: Bool
+    var in_incb_conjunct = False
     """Whether we are in an InCB Consonant [{Extend|InCB_Linker}*] seq."""
 
     def __init__(out self):
@@ -209,10 +209,6 @@ struct _GraphemeBreakState(ImplicitlyCopyable):
         # GB4 breaks after Control, so using gbp_control here ensures the
         # first codepoint always starts a new grapheme cluster (SOT = break).
         self.prev_gbp = gbp_control
-        self.ri_count_is_odd = False
-        self.in_ext_pict_seq = False
-        self.seen_incb_linker = False
-        self.in_incb_conjunct = False
 
 
 @inline(.always)

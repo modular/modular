@@ -352,7 +352,7 @@ struct SwissTable[
     """Flat slot array. Size is _capacity. Only occupied slots are initialized.
     """
 
-    var _len: Int
+    var _len: Int = 0
     """The number of live elements currently stored."""
 
     var _capacity: Int
@@ -373,7 +373,6 @@ struct SwissTable[
         self._capacity = 0
         self._ctrl = type_of(self._ctrl).unsafe_dangling()
         self._slots = type_of(self._slots).unsafe_dangling()
-        self._len = 0
         self._growth_left = 0
 
     @inline(.always)
@@ -400,7 +399,6 @@ struct SwissTable[
         self._slots = alloc(
             Layout[SwissTableEntry[Self.K, Self.V]](length=self._capacity)
         ).unsafe_leak()
-        self._len = 0
         self._growth_left = self._capacity * 7 // 8
 
     def __init__(

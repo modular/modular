@@ -524,7 +524,7 @@ struct PipelineState[num_stages: Int](Defaultable, TrivialRegisterPassable):
                    3 for triple buffering).
     """
 
-    var _index: UInt32
+    var _index: UInt32 = 0
     """The current stage index in the pipeline.
 
     This field tracks which buffer in the circular pipeline is currently active.
@@ -532,7 +532,7 @@ struct PipelineState[num_stages: Int](Defaultable, TrivialRegisterPassable):
     the last stage.
     """
 
-    var _phase: UInt32
+    var _phase: UInt32 = 0
     """The current phase bit of the pipeline.
 
     This field alternates between 0 and 1 each time the index completes a full cycle.
@@ -540,7 +540,7 @@ struct PipelineState[num_stages: Int](Defaultable, TrivialRegisterPassable):
     useful for synchronization in producer-consumer scenarios.
     """
 
-    var _count: UInt32
+    var _count: UInt32 = 0
     """A monotonically increasing counter tracking pipeline iterations.
 
     This counter increments with each pipeline advancement, providing a
@@ -554,9 +554,7 @@ struct PipelineState[num_stages: Int](Defaultable, TrivialRegisterPassable):
 
         Creates a new PipelineState with index 0, phase 0, and count 0.
         """
-        self._index = 0
-        self._phase = 0
-        self._count = 0
+        pass
 
     @inline(.always)
     def __init__(out self, index: Int, phase: Int, count: Int):

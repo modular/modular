@@ -177,6 +177,7 @@ def device_sampling_from_prob[
     return Tuple[Float32, Int](aggregate + aggregate_local, max_valid_idx)
 
 
+@fieldwise_init
 struct ValueCount[T: DType](Defaultable, TrivialRegisterPassable):
     """A struct that holds a value and a count, used for block reductions.
 
@@ -187,18 +188,8 @@ struct ValueCount[T: DType](Defaultable, TrivialRegisterPassable):
         T: The DType of the value field.
     """
 
-    var value: Scalar[Self.T]
-    var count: Int32
-
-    def __init__(out self, value: Scalar[Self.T], count: Int32):
-        # Initialize a ValueCount instance.
-        self.value = value
-        self.count = count
-
-    def __init__(out self):
-        # Zero-initialize a ValueCount instance.
-        self.value = 0
-        self.count = 0
+    var value: Scalar[Self.T] = 0
+    var count: Int32 = 0
 
     def __add__(self, other: Self) -> Self:
         # Add two ValueCount instances (element-wise).
