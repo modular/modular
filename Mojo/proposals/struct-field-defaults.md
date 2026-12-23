@@ -51,19 +51,16 @@ not apply field defaults: they must initialize the entire result themselves,
 normally from the source instance. The existing initialization and lifetime
 rules continue to apply to the body.
 
-An initializer synthesized by `@fieldwise_init` takes required fields as
-positional-or-keyword arguments and defaulted fields as keyword-only
-arguments. Within each group, the arguments follow field declaration order.
-The default is used only when the caller omits its keyword argument.
+An initializer synthesized by `@fieldwise_init` takes arguments in field
+declaration order. If no required field follows a defaulted field, all
+arguments are positional-or-keyword. Otherwise, the first defaulted field
+and every field after it are keyword-only. This preserves declaration order
+without putting a required positional argument after one with a default.
+Callers must still supply required keyword-only arguments.
 
-Keyword-only defaults let a required field follow a defaulted field without
-changing how callers pass the required fields. For example, if `retries`
-defaults to `3` and the next field, `name`, has no default, the generated
-initializer accepts `Options("batch")` and `Options("batch", retries=5)`.
-
-The single field in a struct decorated with `@fieldwise_init("implicit")`
-cannot have a default: implicit conversion passes the source value
-positionally.
+For example, if `retries` defaults to `3` and the next field, `name`, has no
+default, call `Options(name="batch")` or `Options(retries=5, name="batch")`.
+If `name` is declared first, `Options("batch", 5)` also works.
 
 ### Parameterized defaults
 
@@ -81,7 +78,7 @@ struct Example[n: Int, str: String]:
 
 The manually written initializer starts with the defaults for both `b` and
 `c`. Its body then assigns a new value to `c`. The fieldwise initializer
-instead accepts `b` and `c` as keyword-only arguments, each with the
+instead accepts `b` and `c` as positional-or-keyword arguments, each with the
 corresponding default value.
 
 The defaults cannot refer to other fields. For example, `var c: Int = self.b`

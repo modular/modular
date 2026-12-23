@@ -28,9 +28,9 @@ This version is still a work in progress.
   before its body runs, so it only needs to set `name` and can override
   `verbose`.
 
-  `Options("batch", retries=5)` calls the generated fieldwise initializer.
-  It requires `name` (by position or keyword) and accepts `retries` and
-  `verbose` as optional keyword-only arguments. Here, `verbose` stays `False`.
+  `Options(retries=5, name="batch")` calls the generated fieldwise initializer.
+  Since `name` follows a defaulted field, all three arguments are keyword-only.
+  `name` is still required, and `verbose` stays `False`.
 
   A declaration like `var retries = 3` infers the field type (`Int`).
   Default expressions can use the struct's compile-time parameters, but cannot

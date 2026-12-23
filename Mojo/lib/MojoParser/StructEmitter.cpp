@@ -570,9 +570,10 @@ void StructEmitter::declareFieldwiseInitializer(SMLoc loc, bool isImplicit) {
 // Finalize the existing stub in place. Resolve pending defaults for the
 // argument list, choose whether `Self` is returned directly or through an
 // `out self` slot, and register the mangled symbol. The body is populated
-// separately and initializes fields in declaration order, not argument order.
+// separately. Both the arguments and field stores follow declaration order.
 LogicalResult StructEmitter::synthesizeFieldwiseInitSignature(
-    DefASTDecl &decl, ArrayRef<StructFieldASTDecl *> fields) {
+    DefASTDecl &decl, ArrayRef<StructFieldASTDecl *> fields,
+    size_t keywordOnlyStart) {
   ASTType selfType = structDecl.getSelfType();
   auto &resolver = getDeclResolver();
 
@@ -582,7 +583,7 @@ LogicalResult StructEmitter::synthesizeFieldwiseInitSignature(
 
   // Pass each field owned so copies happen at the call site and can be
   // avoided by passing a temporary or transferring an existing value.
-  for (StructFieldASTDecl *fieldDecl : fields) {
+  for (auto [idx, fieldDecl] : llvm::enumerate(fields)) {
     StructFieldOp fieldOp = fieldDecl->getOp();
 
     // If the field has a default value, make sure to resolve it so we can know
@@ -598,12 +599,9 @@ LogicalResult StructEmitter::synthesizeFieldwiseInitSignature(
     argTypes.push_back(fieldType.getRefForArgument(originName, /*isMut=*/true));
     argConventions.push_back(ArgConvention::OwnedMem);
 
-    // If the field has a default value (and if there is more than one field)
-    // then we pass KwOnly so they come after PosOrKw ones.
-    auto kind = PassingKind::PosOrKw;
+    auto kind =
+        idx < keywordOnlyStart ? PassingKind::PosOrKw : PassingKind::KwOnly;
     TypedAttr init = fieldOp.getInitValueAttr();
-    if (init && fields.size() != 1)
-      kind = PassingKind::KwOnly;
     args.push_back(PogMetadataAttr::get(fieldOp.getNameAttr(), kind,
                                         VariadicKind::None, init));
   }
@@ -658,13 +656,8 @@ LogicalResult StructEmitter::populateFieldwiseInit(DefASTDecl &decl) {
                                     VarDeclKind::InitOutArg);
   }
 
-  // Initialize in declaration order, regardless of the signature's grouping.
-  size_t requiredArg = 0;
-  size_t defaultedArg =
-      llvm::count_if(structDeclOp.getFieldDecls(), [](StructFieldOp field) {
-        return !field.getInitValueAttr();
-      });
-  for (StructFieldASTDecl *fieldDecl : structDecl.getFieldDecls()) {
+  auto fields = structDecl.getFieldDecls();
+  for (auto [arg, fieldDecl] : llvm::enumerate(fields)) {
     StructFieldOp fieldOp = fieldDecl->getOp();
     ASTType fieldType = fieldOp.getType();
 
@@ -682,7 +675,6 @@ LogicalResult StructEmitter::populateFieldwiseInit(DefASTDecl &decl) {
     auto fieldRef = RefStructGEROp::create(builder, selfValue, fieldOp,
                                            &shared.getEvaluationContext());
     SyntheticNode node(structDecl.getLoc());
-    size_t arg = fieldOp.getInitValueAttr() ? defaultedArg++ : requiredArg++;
     emitter.emitStoreToLValue({MRValue(body->getArgument(arg)), &node},
                               MLValue(fieldRef), EC_AttributeRefBase);
   }

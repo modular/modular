@@ -81,15 +81,17 @@ struct ComptimePointerDefault:
 # expected-note @below {{candidate not viable: missing required argument: 'move'}}
 # expected-note @below {{def __init__(out self, *, deinit move: Self)}}
 # expected-note @below {{candidate not viable: unexpected argument}}
-# expected-note @below {{def __init__(out self, var required: Int, *, var optional: Int = Int(0))}}
+# expected-note @below {{def __init__(out self, var first: Int, *, var optional: Int = Int(0), var required: Int, var last: Int = Int(1))}}
 struct KeywordDefaultField:
-    var required: Int
+    var first: Int
     var optional = 0
+    var required: Int
+    var last = 1
 
 
 def pass_default_positionally():
     # expected-error @below {{no matching function in initialization}}
-    _ = KeywordDefaultField(1, 2)
+    _ = KeywordDefaultField(1, 2, required=3)
 
 
 # expected-error @below {{has an explicitly declared fieldwise initializer}}
@@ -99,7 +101,7 @@ struct DuplicateKeywordDefault:
     var required: Int
 
     # expected-note @below {{initializer declared here}}
-    def __init__(out self, required: Int, *, optional: Int):
+    def __init__(out self, *, optional: Int, required: Int):
         self.optional = optional
         self.required = required
 

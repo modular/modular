@@ -72,6 +72,14 @@ struct FieldwiseDefaults[n: Int]:
 @fieldwise_init
 struct AllDefaulted(TrivialRegisterPassable):
     var value = 42
+    var flag = False
+
+
+@fieldwise_init
+struct TrailingDefaults:
+    var required: Int
+    var first = 2
+    var last = 3
 
 
 @fieldwise_init
@@ -112,12 +120,17 @@ def main():
 
     # CHECK-NEXT: 5 required 4 17
     # CHECK-NEXT: 9 named 7 19
-    # CHECK-NEXT: 42 21
-    var mixed = FieldwiseDefaults[4]("required", 17)
+    var mixed = FieldwiseDefaults[4](label="required", code=17)
     print(mixed.count, mixed.label, len(mixed.values), mixed.code)
     var custom = FieldwiseDefaults[7](code=19, count=9, label="named")
     print(custom.count, custom.label, len(custom.values), custom.code)
-    print(AllDefaulted().value, AllDefaulted(value=21).value)
+    # CHECK-NEXT: 42 21 True
+    var positional = AllDefaulted(21, True)
+    print(AllDefaulted().value, positional.value, positional.flag)
+
+    # CHECK-NEXT: 1 4 3
+    var trailing = TrailingDefaults(1, 4)
+    print(trailing.required, trailing.first, trailing.last)
 
     # CHECK-NEXT: 0 1
     var leaf = Node()

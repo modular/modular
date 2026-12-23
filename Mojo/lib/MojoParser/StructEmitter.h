@@ -103,10 +103,12 @@ public:
   void declareFieldwiseInitializer(SMLoc loc, bool isImplicit);
 
   /// Resolve pending defaults and create a fieldwise initializer signature
-  /// from the fields in argument order.
+  /// from the fields in declaration order, with keyword-only arguments
+  /// starting at `keywordOnlyStart`.
   LogicalResult
   synthesizeFieldwiseInitSignature(DefASTDecl &decl,
-                                   ArrayRef<StructFieldASTDecl *> fields);
+                                   ArrayRef<StructFieldASTDecl *> fields,
+                                   size_t keywordOnlyStart);
 
   /// Initialize fields in declaration order from the previously bound
   /// arguments.

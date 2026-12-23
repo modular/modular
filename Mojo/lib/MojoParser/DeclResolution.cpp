@@ -4468,7 +4468,8 @@ static FnOp lookupSpecialInit(StructASTDecl &structDecl,
 /// declaration added by `@fieldwise_init`. Return null if none matches, or
 /// failure if a candidate's signature cannot be resolved.
 static FnOp findFieldwiseInit(DefASTDecl &fieldwise, StructASTDecl &structDecl,
-                              ArrayRef<StructFieldASTDecl *> fields) {
+                              ArrayRef<StructFieldASTDecl *> fields,
+                              size_t keywordOnlyStart) {
   auto &shared = structDecl.getShared();
   // We use resolveTarget=false to avoid resolving the signature of the
   // @fieldwise_init initializer, which is already being resolved.
@@ -4505,17 +4506,16 @@ static FnOp findFieldwiseInit(DefASTDecl &fieldwise, StructASTDecl &structDecl,
     if (signature.getBody().getArgListAttrs().hasAnyVarArg())
       continue;
 
-    // Compare the arguments as callers see them. Required fields come first
-    // and match by position; defaulted fields follow as keyword-only
-    // arguments and must also match by name. Compare canonical value types
-    // after unwrapping references used to pass borrowed or owned arguments.
+    // Compare the arguments in field order. Keyword-only arguments must
+    // also match by name. Unwrap references used to pass borrowed or owned
+    // arguments before comparing canonical value types.
     bool isMatch = true;
     for (auto [idx, type, conv, fieldDecl] :
          llvm::enumerate(inputTypes, convs, fields)) {
       StructFieldOp field = fieldDecl->getOp();
       bool isKeywordOnly = signature.getArgListAttrs().getPassingKind(idx) ==
                            PassingKind::KwOnly;
-      if (isKeywordOnly != fieldDecl->hasDefaultValue() ||
+      if (isKeywordOnly != (idx >= keywordOnlyStart) ||
           (isKeywordOnly && signature.getArgName(idx) != field.getNameAttr()) ||
           conv == ArgConvention::Mut) {
         isMatch = false;
@@ -4534,23 +4534,27 @@ static FnOp findFieldwiseInit(DefASTDecl &fieldwise, StructASTDecl &structDecl,
 }
 
 /// Finalize the signature of the initializer declared by `@fieldwise_init`.
-/// Group required and defaulted arguments and check implicit conversion
+/// Determine the keyword-only boundary and check implicit conversion
 /// constraints and handwritten conflicts before evaluating defaults and
 /// publishing the signature. Body resolution emits the field stores later.
 static LogicalResult resolveFieldwiseInitSignature(DefASTDecl &decl) {
   auto &structDecl = cast<StructASTDecl>(*decl.getParentDecl());
   auto &shared = decl.getShared();
   SMLoc decoratorLoc = decl.getLoc();
-  // Keep the relative order within each group so required fields retain their
-  // positional order, even after a defaulted field.
-  SmallVector<StructFieldASTDecl *> fields, defaultedFields;
-  for (StructFieldASTDecl *fieldDecl : structDecl.getFieldDecls()) {
+  auto fields = structDecl.getFieldDecls();
+  // Positional defaults are valid only at the end of the positional list.
+  // If a required field follows a default, put the entire suffix starting
+  // at the first default after `*` so the arguments stay in field order.
+  size_t firstDefault = fields.size();
+  size_t keywordOnlyStart = fields.size();
+  for (auto [idx, fieldDecl] : llvm::enumerate(fields)) {
     if (fieldDecl->isErroneous())
       return failure();
-    (fieldDecl->hasDefaultValue() ? defaultedFields : fields)
-        .push_back(fieldDecl);
+    if (fieldDecl->hasDefaultValue())
+      firstDefault = std::min(firstDefault, idx);
+    else
+      keywordOnlyStart = firstDefault;
   }
-  llvm::append_range(fields, defaultedFields);
 
   if (decl.getOp().isImplicitConversion()) {
     if (fields.size() != 1) {
@@ -4562,7 +4566,8 @@ static LogicalResult resolveFieldwiseInitSignature(DefASTDecl &decl) {
   }
 
   // Don't add one if we already have one.
-  if (FnOp init = findFieldwiseInit(decl, structDecl, fields)) {
+  if (FnOp init =
+          findFieldwiseInit(decl, structDecl, fields, keywordOnlyStart)) {
     auto diag = shared.emitError(decoratorLoc, "'")
                 << structDecl.getOp().getSymName()
                 << "' has an explicitly declared fieldwise initializer";
@@ -4571,7 +4576,7 @@ static LogicalResult resolveFieldwiseInitSignature(DefASTDecl &decl) {
   }
 
   return StructEmitter(structDecl)
-      .synthesizeFieldwiseInitSignature(decl, fields);
+      .synthesizeFieldwiseInitSignature(decl, fields, keywordOnlyStart);
 }
 
 void StructDecorators::processFieldwiseInitDecorator(SMLoc loc,

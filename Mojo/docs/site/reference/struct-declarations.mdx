@@ -96,8 +96,14 @@ struct Outer:
 
 ## Fields
 
-Declare each field with `var` and a type annotation. Fields can't have
-default values. All fields must be initialized in `__init__()`:
+Declare each field with `var` and a type annotation or a default value.
+If you omit the annotation, Mojo infers the field's type from the default.
+A default is a compile-time expression that can refer to the struct's
+parameters, but not to instance fields or initializer arguments. Mojo
+applies defaults before an ordinary `__init__()` body runs. Copy and move
+initializers do not receive field defaults.
+
+An ordinary initializer must initialize any fields without defaults:
 
 ```mojo
 struct Color:
@@ -109,7 +115,7 @@ struct Color:
         (self.r, self.g, self.b) = (r, g, b)
 ```
 
-Every field requires a type annotation:
+Fields without a default require a type annotation:
 
 ```mojo
 struct Unsound:
@@ -148,6 +154,10 @@ def main():
     var color = Color(255, 0, 0)
     print(color.r, color.g, color.b)  # 255 0 0
 ```
+
+The arguments follow field declaration order. If a required field follows a
+defaulted field, the first defaulted field and all subsequent fields are
+keyword-only. Otherwise, all fields are positional-or-keyword.
 
 Synthesis fails if any field is non-copyable and non-movable:
 
