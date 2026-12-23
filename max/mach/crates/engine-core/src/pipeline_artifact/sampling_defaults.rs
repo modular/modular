@@ -46,7 +46,7 @@ pub struct SamplingDefaults {
 impl SamplingDefaults {
     /// The engine's sampler under these defaults: each of `temperature`,
     /// `top_k` and `top_p` that is `Some` overrides its default, a `None`
-    /// top-k keeps the engine's own ceiling, and the repetition penalty is the
+    /// top-k is no limit, and the repetition penalty is the
     /// checkpoint's, which a request can only change by setting one. The
     /// artifact's top-k is dropped when `max export` marks it synthesized, so a
     /// request that sets a temperature does not inherit a greedy top-k of 1. An
@@ -65,7 +65,7 @@ impl SamplingDefaults {
             temperature: temperature.unwrap_or(self.temperature),
             top_k: top_k
                 .or(self.artifact_top_k())
-                .unwrap_or(SamplerConfig::default().top_k),
+                .unwrap_or(SamplerConfig::NO_TOP_K),
             top_p: top_p.unwrap_or(self.top_p),
             min_p: SamplerConfig::default().min_p,
             seed,
@@ -225,7 +225,7 @@ mod tests {
         };
         assert_eq!(
             unlimited.sampler(None, None, None, 7).top_k,
-            SamplerConfig::default().top_k
+            SamplerConfig::NO_TOP_K
         );
     }
 

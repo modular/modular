@@ -557,6 +557,14 @@ fn sampler_config_validate_rejects_nonpositive_top_k() {
         .validate(),
         Err(SamplerConfigError::InvalidTopK { top_k: -5 })
     );
+    assert_eq!(
+        SamplerConfig {
+            top_k: SamplerConfig::NO_TOP_K,
+            ..SamplerConfig::default()
+        }
+        .validate(),
+        Ok(())
+    );
 }
 
 #[test]

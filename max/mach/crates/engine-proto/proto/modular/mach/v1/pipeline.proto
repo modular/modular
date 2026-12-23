@@ -155,7 +155,7 @@ message PipelineSampling {
   uint64 seed = 1;
   // Zero samples greedily.
   float temperature = 2;
-  // Number of highest-probability tokens kept before sampling.
+  // Number of highest-probability tokens kept before sampling, or -1 for all.
   int64 top_k = 3;
   // Cumulative probability mass kept before sampling, in (0, 1].
   float top_p = 4;

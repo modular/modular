@@ -129,7 +129,7 @@ pub use pipeline_stage_runner::{
 };
 pub use pipeline_transport::{PipelineActivationTransport, PipelineNcclChannel};
 pub use runtime_bridge::{RuntimeBridge, ensure_mojo_jit_lib_paths};
-pub use sampler::{DEFAULT_TOP_K, DEFAULT_TOP_P, GPUSampler};
+pub use sampler::{DEFAULT_TOP_P, GPUSampler};
 pub use spec_runtime::{fused_forward_batch, record_committed_verify, spec_step_inputs};
 pub use vision_executor::{PlannedVisionEncoder, VisionEncoder, fill_batch_vision};
 pub use vision_load::{LoadedVisionEncoder, load_artifact_vision_encoder};

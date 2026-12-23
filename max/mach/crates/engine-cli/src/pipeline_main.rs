@@ -342,9 +342,9 @@ pub(crate) struct Args {
     /// Defaults to the pipeline artifact's `sampling_defaults`.
     #[arg(long)]
     temperature: Option<f32>,
-    /// Top-k of a request that sets none. Defaults to the pipeline artifact's
-    /// `sampling_defaults.top_k` or 50000.
-    #[arg(long)]
+    /// Top-k of a request that sets none; -1 is no limit. Defaults to the
+    /// pipeline artifact's `sampling_defaults.top_k` or no limit.
+    #[arg(long, allow_negative_numbers = true)]
     top_k: Option<i64>,
     /// Top-p (nucleus) of a request that sets none. Defaults to the pipeline
     /// artifact's `sampling_defaults.top_p`.
