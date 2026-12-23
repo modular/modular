@@ -115,6 +115,15 @@ struct QkArgs[
         page_rows: Int64,
         eps: Float32,
         q_scale: Float32,
+    ) __accesses(
+        none Self.qkv_origin,
+        none Self.q_out_origin,
+        none Self.freqs_origin,
+        none Self.offsets_origin,
+        none Self.cache_lengths_origin,
+        none Self.lut_origin,
+        none Self.k_rows_origin,
+        none Self.v_rows_origin,
     ):
         """Takes the key and value planes from two caches."""
         self.qkv = qkv
@@ -169,11 +178,21 @@ struct QkArgs[
         page_rows: Int64,
         eps: Float32,
         q_scale: Float32,
+    ) __accesses(
+        none qkv_o,
+        none q_out_o,
+        none freqs_o,
+        none offsets_o,
+        none cache_lengths_o,
+        none lut_o,
+        none kv_o,
     ):
-        """Takes the key and value planes as one cache and the value plane's
-        offset in elements. Both planes borrow the cache: two mutable
-        pointers into one buffer would be refused as aliasing, though the
-        planes do not overlap."""
+        """Borrows the key and value planes from one cache allocation.
+
+        The planes occupy disjoint regions but share the cache's origin.
+        `v_offset` is the distance in elements from the start of the key
+        plane to the start of the value plane.
+        """
         self.qkv = qkv
         self.q_out = q_out
         self.freqs = freqs
