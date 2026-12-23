@@ -345,7 +345,10 @@ nvidia-sglang = [
 ]
 
 aiperf = [
-  "aiperf; python_version >= '3.11' and python_version < '3.14'",
+  # InferenceX's AgentX client: SemiAnalysis's aiperf fork, at the release
+  # InferenceX pins for the models we compare (`legacy` in
+  # inferencex-e2e/configs/agentx-harness-versions.yaml). Bump it with theirs.
+  "agentx-harness==1.0.15; python_version >= '3.11' and python_version < '3.14'",
   # vllm 0.33.0 needs newer versions of these; pinning keeps aiperf on the
   # versions template.py's @multiple aliases select.
   "filelock==3.16.1",
@@ -405,15 +408,6 @@ override-dependencies = [
 ]
 
 [tool.uv.sources]
-aiperf = [
-  # SemiAnalysis fork (github.com/SemiAnalysisAI/agentx-harness) pinned at
-  # commit 754356e9a39acc6cc6afb242d123bb57c3fb6f75 (tag agentx-v1.0.5,
-  # matching InferenceX's pinned harness) publishes no wheels. The wheel is
-  # built from that commit with `uv build --wheel` and hosted behind a flat
-  # index (not a direct URL), since uv checks a direct source's
-  # requires-python against the 3.10 resolver interpreter.
-  { index = "semianalysis-aiperf" },
-]
 torch = [
   { url = "https://repo.radeon.com/rocm/manylinux/rocm-rel-7.2.3/torch-2.10.0%2Brocm7.2.3.lw.git1a270074-cp313-cp313-linux_x86_64.whl" , group = "amd" },
   { index = "pytorch-cpu", group = "cpu" },
@@ -476,10 +470,4 @@ explicit = true
 [[tool.uv.index]]
 name = "pytorch-nvidia-cu130"
 url = "https://download.pytorch.org/whl/cu130"
-explicit = true
-
-[[tool.uv.index]]
-name = "semianalysis-aiperf"
-url = "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/aiperf/754356e9a39acc6cc6afb242d123bb57c3fb6f75/f60bfadc06d9fbcbb46704aa93189dce284723653e7d5594509469f84949bf2a/index.html"
-format = "flat"
 explicit = true

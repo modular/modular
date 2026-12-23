@@ -600,8 +600,8 @@ def targets():
     )
 
     native.alias(
-        name = "aiperf@multiple",
-        actual = ":aiperf@0.12.0",
+        name = "agentx-harness@multiple",
+        actual = ":agentx-harness@1.0.15",
         # aiperf's natively supported matrix: every dependency has a wheel
         # only on these platforms/Python versions (crick has no Linux
         # aarch64 wheel; pyzmq 26.4.0 has no 3.14 wheel).
