@@ -127,6 +127,7 @@ _EIGHT_RANK_TESTS = [
 # their default targets stay one-device.
 _DEFERRED_TP4_TESTS = [
     "test_fused_attn_mxfp6_deferred.mojo",
+    "test_gemma4_moe_layer_deferred.mojo",
 ]
 
 # The rank-generic qshmem tests, rebuilt at 8 ranks with
@@ -768,6 +769,21 @@ test_suite(
             "test_fused_attn_mxfp6_deferred.mojo",
             "test_fused_attn_mxfp6_deferred_norm_b2_tp4.mojo.test",
             "attn_norm_b2",
+        ),
+        (
+            "test_gemma4_moe_layer_deferred.mojo",
+            "test_gemma4_moe_layer_deferred_tp4.mojo.test",
+            "layer",
+        ),
+        (
+            "test_gemma4_moe_layer_deferred.mojo",
+            "test_gemma4_moe_layer_group_deferred_tp4.mojo.test",
+            "group",
+        ),
+        (
+            "test_gemma4_moe_layer_deferred.mojo",
+            "test_gemma4_moe_layer_b2_deferred_tp4.mojo.test",
+            "layer_b2",
         ),
     ]
 ]

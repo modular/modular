@@ -14,6 +14,7 @@
 # RUN: not %mojo -D MODE=1 %s 2>&1 | FileCheck %s --check-prefix=EARLY
 # RUN: not %mojo -D MODE=2 %s 2>&1 | FileCheck %s --check-prefix=MEGA
 # RUN: not %mojo -D MODE=3 %s 2>&1 | FileCheck %s --check-prefix=ROUTE
+# RUN: not %mojo -D MODE=4 %s 2>&1 | FileCheck %s --check-prefix=DEFERRED
 #
 # The fused Gemma 4 MoE layer group rejects the mode combinations its
 # multi-row bodies can't run.
@@ -39,3 +40,6 @@ def main():
     # ROUTE: route_only is multi-row
     comptime if mode == 3:
         check_route_ffn_modes[True, False, False, False, True]()
+    # DEFERRED: the deferred-KV mode is one-row only
+    comptime if mode == 4:
+        check_layer_modes[True, False, False, 0, True]()

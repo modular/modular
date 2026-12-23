@@ -25,13 +25,14 @@ decode bound, or a rank count the collective cannot take, runs the three
 dispatches back to back inside the op instead.
 """
 
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, Dim
 
 import extensibility
 from extensibility import Input, MutableInput, Output, Tensor, TileTensorable
 from layout import TileTensor
 
 from qaic_max.host.qaic import (
+    _enqueue_function_non_device_passable,
     qaic_launch,
     QAIC_DEV_BUF_ADDR_MODE_HSV32,
     QAIC_DEV_BUF_DEFERRED_MAP,
@@ -41,6 +42,7 @@ from qaic_max.host.qaic import (
     qaic_get_jit_buffer,
 )
 
+from qaic_max.mapping import DeferredBuffer
 from qaic_max.target import (
     is_aic100,
     npu_core_idx,
@@ -67,6 +69,7 @@ from ..fused_batch_mxfp6 import (
     batch_crouton_pack,
     batch_crouton_unpack,
 )
+from ..kv_cache.deferred import KVCacheArg, deferred_kv_blocks
 from ..gemv_mxfp6 import (
     MXFP6_GEMV_WIN_CHUNKS,
     gemv_mxfp6_early_round_fits,
@@ -129,7 +132,9 @@ comptime _LAYER_ROWS_MAX: Int = 8
 
 
 @inline(.always)
-def _allreduce_chunks(
+def _allreduce_chunks[
+    entry_round: Bool = False
+](
     values: Pointer[Float16, MutUnsafeAnyOrigin],
     elements: Int,
     data: Pointer[UInt8, MutUnsafeAnyOrigin],
@@ -153,7 +158,7 @@ def _allreduce_chunks(
         var chunk = ptr.unsafe_offset(off)
         var nbytes = UInt32(count * size_of[Float16]())
         if put:
-            qshmem_allreduce_put_body[.float16](
+            qshmem_allreduce_put_body[.float16, entry_round=entry_round](
                 chunk, chunk, data, tcm, signals, nbytes
             )
         else:
@@ -163,7 +168,11 @@ def _allreduce_chunks(
 
 
 def check_layer_modes[
-    multi_row: Bool, mega_ffn: Bool, early_qkv: Bool, next_qkv_n: Int
+    multi_row: Bool,
+    mega_ffn: Bool,
+    early_qkv: Bool,
+    next_qkv_n: Int,
+    deferred_kv: Bool = False,
 ]():
     """Fails compilation for a fused layer mode combination it can't run.
 
@@ -172,11 +181,16 @@ def check_layer_modes[
         mega_ffn: Whether the feed-forward is the HMX expert kernel.
         early_qkv: Whether the qkv projection's first round is issued early.
         next_qkv_n: The width of the next layer's early qkv round, or 0.
+        deferred_kv: Whether the cache is a `DeferredBuffer` the kernel maps
+            block by block.
     """
     comptime assert not multi_row or (
         not early_qkv and next_qkv_n == 0
     ), "the early transfers are one-row only"
     comptime assert multi_row or not mega_ffn, "mega_ffn is multi-row"
+    comptime assert not deferred_kv or (
+        not multi_row and not mega_ffn
+    ), "the deferred-KV mode is one-row only"
 
 
 @inline(.always)
@@ -206,6 +220,11 @@ def _layer_body[
     act_e: ffn_act_type = ffn_gelu_tanh,
     multi_row: Bool = False,
     mega_ffn: Bool = False,
+    deferred_kv: Bool = False,
+    # The body's first collective's entry round: the deferred-KV attention
+    # maps KV blocks on demand, so its collective can follow a
+    # device-to-device copy in flight and needs the ENTER round.
+    entry_round: Bool = False,
 ](
     attn_out: Pointer[Float16, MutUnsafeAnyOrigin],
     normed: DMAPointer[Float16, NS],
@@ -214,7 +233,7 @@ def _layer_body[
     freqs: Pointer[Float16, MutUnsafeAnyOrigin],
     row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
     cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
-    kv_blocks: Pointer[Float16, MutUnsafeAnyOrigin],
+    kv_blocks: KVCacheArg[DType.float16, deferred_kv],
     lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
     q_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
     k_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -314,8 +333,11 @@ def _layer_body[
     stops at the gather, and the feed-forward is the HMX shared MLP over
     `attn_ws`, then the HMX expert kernel with the combine over the
     partials ahead of it.
+
+    `deferred_kv` passes the cache as a `DeferredBuffer` the kernel maps
+    block by block (fp16 only).
     """
-    check_layer_modes[multi_row, mega_ffn, early_qkv, next_qkv_n]()
+    check_layer_modes[multi_row, mega_ffn, early_qkv, next_qkv_n, deferred_kv]()
     # With `mega_ffn` the experts' combine partials lead the workspace and
     # `c` holds the shared half then the routed half, each `[rows, hidden]`.
     var ffn_ws = attn_ws
@@ -370,7 +392,8 @@ def _layer_body[
             freqs,
             row_offsets,
             cache_lengths,
-            kv_blocks,
+            # `check_layer_modes` keeps multi-row on the pointer cache.
+            rebind[Pointer[Float16, MutUnsafeAnyOrigin]](kv_blocks),
             lookup_table,
             q_gamma,
             k_gamma,
@@ -423,6 +446,7 @@ def _layer_body[
             k_eq_v=k_eq_v,
             cache_is_int8=cache_is_int8,
             early_qkv=early_qkv,
+            deferred_kv=deferred_kv,
         ](
             attn_out,
             normed,
@@ -463,7 +487,9 @@ def _layer_body[
             Int(npu_core_idx()) == 0
             and Int(npu_thread_idx()) < _AR_NUM_COMPUTE_THREADS
         ):
-            _allreduce_chunks(attn_out, num_rows * e, data, tcm, signals)
+            _allreduce_chunks[entry_round=entry_round](
+                attn_out, num_rows * e, data, tcm, signals
+            )
         global_barrier[num_cores]()
     gemma4_moe_route_ffn_body[
         num_cores=num_cores,
@@ -656,6 +682,7 @@ def gemma4_moe_layer_kernel[
     pre_norm: Bool,
     act_s: ffn_act_type = ffn_gelu_tanh,
     act_e: ffn_act_type = ffn_gelu_tanh,
+    deferred_kv: Bool = False,
 ](
     attn_out: Pointer[Float16, MutUnsafeAnyOrigin],
     normed: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -664,7 +691,7 @@ def gemma4_moe_layer_kernel[
     freqs: Pointer[Float16, MutUnsafeAnyOrigin],
     row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
     cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
-    kv_blocks: Pointer[Float16, MutUnsafeAnyOrigin],
+    kv_blocks: KVCacheArg[DType.float16, deferred_kv],
     lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
     q_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
     k_gamma: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -753,6 +780,8 @@ def gemma4_moe_layer_kernel[
         last=True,
         act_s=act_s,
         act_e=act_e,
+        deferred_kv=deferred_kv,
+        entry_round=deferred_kv,
     ](
         attn_out,
         normed,
@@ -1115,6 +1144,205 @@ def _layer_launch[
     _ = f16_h^
 
 
+@inline(.always)
+def _kv_ptr_slot[
+    deferred_kv: Bool
+](
+    kv_blocks: KVCacheArg[DType.float16, deferred_kv],
+    standin: Pointer[UInt32, MutUnsafeAnyOrigin],
+) -> Pointer[NoneType, MutUnsafeAnyOrigin]:
+    """The `ptrs` slot of the paged pool: the pool's own pointer, or in
+    deferred mode a never-read stand-in -- the deferred paths take the
+    `DeferredBuffer` separately and never read `ptrs[7]`."""
+    comptime if deferred_kv:
+        return standin.unsafe_bitcast[NoneType]()
+    else:
+        return kv_blocks.unsafe_bitcast[NoneType]()
+
+
+def _layer_launch_deferred[
+    n_heads: Int,
+    head_dim: Int,
+    n_kv_heads: Int,
+    page_size: Int,
+    local_window: Int,
+    interleaved: Bool,
+    k_eq_v: Bool,
+    cache_is_int8: Bool,
+    E: Int,
+    TOP_K: Int,
+    gelu_scale_s: Float64,
+    gelu_scale_e: Float64,
+    next_norm: Bool,
+    pre_norm: Bool,
+    act_s: ffn_act_type = ffn_gelu_tanh,
+    act_e: ffn_act_type = ffn_gelu_tanh,
+](
+    ctx: DeviceContext,
+    ptrs: StaticTuple[Pointer[NoneType, MutUnsafeAnyOrigin], _NPTR],
+    kv_deferred: DeferredBuffer[DType.float16],
+    ints: StaticTuple[Int, 9],
+    f32s: StaticTuple[Float32, 10],
+    f16s: StaticTuple[Float16, 2],
+    rank: UInt32,
+    n_ranks: UInt32,
+) raises:
+    """One launch of `gemma4_moe_layer_kernel` over a deferred-mapped cache:
+    the typed dispatch carries the `DeferredBuffer` the explicit-descriptor
+    launch cannot, with the three symmetric regions as per-core descriptor
+    lists -- the rank's resident regions with ranks, never read without
+    them (the kernel gates on `n_ranks`, never on an address)."""
+    comptime assert not cache_is_int8, "gemma4_moe_layer deferred: fp16 KV only"
+    comptime kernel = gemma4_moe_layer_kernel[
+        num_cores=_LAYER_CORES,
+        n_heads=n_heads,
+        head_dim=head_dim,
+        n_kv_heads=n_kv_heads,
+        page_size=page_size,
+        local_window=local_window,
+        interleaved=interleaved,
+        k_eq_v=k_eq_v,
+        cache_is_int8=cache_is_int8,
+        E=E,
+        TOP_K=TOP_K,
+        gelu_scale_s=gelu_scale_s,
+        gelu_scale_e=gelu_scale_e,
+        next_norm=next_norm,
+        pre_norm=pre_norm,
+        act_s=act_s,
+        act_e=act_e,
+        deferred_kv=True,
+    ]
+    var compiled = ctx.compile_function[kernel]()
+    var data_descs: List[QAicBufferDescriptor]
+    var tcm_descs: List[QAicBufferDescriptor]
+    var sig_descs: List[QAicBufferDescriptor]
+    if n_ranks > 1:
+        var index = Int(rank)
+        var set = _qshmem_allreduce_state_for_rank(ctx, rank, n_ranks)
+        data_descs = List(
+            length=_LAYER_CORES,
+            fill=_ar_desc(
+                set[].data_bufs[index],
+                UInt64(0),
+                _AR_DATA_BUF_BYTES,
+                QAIC_DEV_BUF_RESIDENT_CMD_BUF,
+            ),
+        )
+        tcm_descs = List(
+            length=_LAYER_CORES,
+            fill=_ar_desc(
+                set[].tcm_bufs[index],
+                UInt64(0),
+                _AR_TCM_BUF_BYTES,
+                QAIC_DEV_BUF_RESIDENT_CMD_BUF,
+            ),
+        )
+        sig_descs = List(
+            length=_LAYER_CORES,
+            fill=_ar_desc(
+                set[].signal_bufs[index],
+                UInt64(0),
+                UInt64(4096),
+                QAIC_DEV_BUF_RESIDENT_CMD_BUF,
+            ),
+        )
+    else:
+        # No ranks: never read, but a descriptor must name a live buffer.
+        # `ptrs[2]` stands in, mapped as its own tensor as
+        # `_enqueue_layer_kernel`'s no-ranks branch has it.
+        var stand_in = _tensor_desc(ctx, ptrs[2])
+        data_descs = List(length=_LAYER_CORES, fill=stand_in)
+        tcm_descs = List(length=_LAYER_CORES, fill=stand_in)
+        sig_descs = List(length=_LAYER_CORES, fill=stand_in)
+    _enqueue_function_non_device_passable(
+        ctx,
+        compiled,
+        ptrs[0].unsafe_bitcast[Float16](),  # attn_out
+        ptrs[1].unsafe_bitcast[Float16](),  # normed
+        ptrs[2].unsafe_bitcast[UInt8](),  # qkv_w
+        ptrs[3].unsafe_bitcast[UInt8](),  # o_w
+        ptrs[4].unsafe_bitcast[Float16](),  # freqs
+        ptrs[5].unsafe_bitcast[UInt32](),  # row_offsets
+        ptrs[6].unsafe_bitcast[UInt32](),  # cache_lengths
+        kv_deferred,  # kv_blocks, unmapped
+        ptrs[8].unsafe_bitcast[UInt32](),  # lookup_table
+        ptrs[9].unsafe_bitcast[Float16](),  # q_gamma
+        ptrs[10].unsafe_bitcast[Float16](),  # k_gamma
+        ptrs[11].unsafe_bitcast[Float16](),  # kv_scales
+        ptrs[12].unsafe_bitcast[Float16](),  # qkv
+        ptrs[13].unsafe_bitcast[Float16](),  # xq
+        ptrs[14].unsafe_bitcast[Float16](),  # heads
+        ptrs[15].unsafe_bitcast[Float16](),  # c
+        ptrs[16].unsafe_bitcast[Float16](),  # residual_out
+        ptrs[17].unsafe_bitcast[Float16](),  # mlp_in
+        ptrs[18].unsafe_bitcast[Float16](),  # expert_in
+        ptrs[19].unsafe_bitcast[Int32](),  # router_idx
+        ptrs[20].unsafe_bitcast[Float16](),  # router_weight
+        ptrs[21].unsafe_bitcast[UInt32](),  # expert_start_indices
+        ptrs[22].unsafe_bitcast[Int32](),  # expert_ids
+        ptrs[23].unsafe_bitcast[UInt32](),  # expert_usage_stats
+        ptrs[24].unsafe_bitcast[UInt32](),  # restore_token_order
+        ptrs[25].unsafe_bitcast[UInt32](),  # token_expert_order
+        ptrs[26].unsafe_bitcast[Float16](),  # expert_x
+        ptrs[27].unsafe_bitcast[Float16](),  # router_in
+        ptrs[28].unsafe_bitcast[Float16](),  # scores
+        ptrs[29].unsafe_bitcast[Float16](),  # gu_s
+        ptrs[30].unsafe_bitcast[Float16](),  # gu_e
+        ptrs[31].unsafe_bitcast[Float16](),  # residual
+        ptrs[32].unsafe_bitcast[Float16](),  # gamma_post
+        ptrs[33].unsafe_bitcast[Float16](),  # gamma_ffn
+        ptrs[34].unsafe_bitcast[Float16](),  # gamma_exp
+        ptrs[35].unsafe_bitcast[Float16](),  # router_scale
+        ptrs[36].unsafe_bitcast[Float16](),  # router_w
+        ptrs[37].unsafe_bitcast[Float16](),  # per_expert_scale
+        ptrs[38].unsafe_bitcast[UInt8](),  # W_sgu
+        ptrs[39].unsafe_bitcast[UInt8](),  # W_sdn
+        ptrs[40].unsafe_bitcast[UInt8](),  # W_egu
+        ptrs[41].unsafe_bitcast[UInt8](),  # W_edn
+        ptrs[42].unsafe_bitcast[Float16](),  # normed_next
+        ptrs[43].unsafe_bitcast[Float16](),  # residual_next
+        ptrs[44].unsafe_bitcast[Float16](),  # gamma_mlp
+        ptrs[45].unsafe_bitcast[Float16](),  # gamma_moe
+        ptrs[46].unsafe_bitcast[Float16](),  # gamma_post_ffn
+        ptrs[47].unsafe_bitcast[Float16](),  # gamma_next
+        ptrs[48].unsafe_bitcast[Float16](),  # layer_scalar
+        ptrs[49].unsafe_bitcast[Float16](),  # gamma_in
+        ints[0],  # e
+        ints[1],  # batch_size
+        ints[2],  # num_layers
+        ints[3],  # max_pages_per_seq
+        ints[4],  # layer_idx
+        f32s[0],  # qk_norm_eps
+        f16s[0],  # scale
+        f16s[1],  # root
+        ints[5],  # num_rows
+        ints[6],  # hidden
+        ints[7],  # inter
+        ints[8],  # moe_dim
+        f32s[1],  # eps_post
+        f32s[2],  # eps_ffn
+        f32s[3],  # eps_exp
+        f32s[4],  # eps_gate
+        f32s[5],  # eps_mlp
+        f32s[6],  # eps_moe
+        f32s[7],  # eps_post_ffn
+        f32s[8],  # eps_next
+        f32s[9],  # eps_in
+        Int(n_ranks),  # n_ranks: gates the collectives, never an address
+        data_descs,
+        tcm_descs,
+        sig_descs,
+        grid_dim=Dim(_LAYER_CORES),
+        block_dim=Dim(NPU_ALL_THREADS),
+    )
+    # The launch reads these lists only through their addresses; keep them
+    # alive past the launch.
+    _ = data_descs^
+    _ = tcm_descs^
+    _ = sig_descs^
+
+
 def _layer_fusable(
     num_rows: Int,
     num_experts: Int,
@@ -1235,6 +1463,7 @@ def _layer_unfused[
     pre_norm: Bool,
     act_s: ffn_act_type = ffn_gelu_tanh,
     act_e: ffn_act_type = ffn_gelu_tanh,
+    deferred_kv: Bool = False,
 ](
     ctx: DeviceContext,
     ptrs: StaticTuple[Pointer[NoneType, MutUnsafeAnyOrigin], _NPTR],
@@ -1243,6 +1472,10 @@ def _layer_unfused[
     f16s: StaticTuple[Float16, 2],
     rank_id: Int,
     num_ranks: Int,
+    # The paged pool, taken separately from `ptrs[7]` (which holds a
+    # never-read stand-in in deferred mode): a `DeferredBuffer` there, so
+    # the attention dispatch maps none of it.
+    kv_blocks: KVCacheArg[DType.float16, deferred_kv],
 ) raises:
     """The layer as the three ops' own dispatches, over `_layer_launch`'s
     arguments, each collective as the stand-alone qshmem collective when
@@ -1292,6 +1525,7 @@ def _layer_unfused[
         interleaved=interleaved,
         k_eq_v=k_eq_v,
         cache_is_int8=cache_is_int8,
+        deferred_kv=deferred_kv,
     ](
         f16(0),
         f16(12),
@@ -1303,7 +1537,7 @@ def _layer_unfused[
         f16(4),
         u32(5),
         u32(6),
-        f16(7),
+        kv_blocks,
         u32(8),
         f16(9),
         f16(10),
@@ -1442,6 +1676,7 @@ def _layer_execute[
     num_ranks: Int,
     act_s: ffn_act_type = ffn_gelu_tanh,
     act_e: ffn_act_type = ffn_gelu_tanh,
+    deferred_kv: Bool = False,
 ](
     op: StaticString,
     attn_out: TileTensor[mut=True, DType.float16, address_space=.generic, ...],
@@ -1491,7 +1726,7 @@ def _layer_execute[
     freqs_cis: TileTensor[DType.float16, address_space=.generic, ...],
     q_gamma: TileTensor[DType.float16, address_space=.generic, ...],
     k_gamma: TileTensor[DType.float16, address_space=.generic, ...],
-    kv_blocks_p: Pointer[Float16, MutUnsafeAnyOrigin],
+    kv_blocks_p: KVCacheArg[DType.float16, deferred_kv],
     kv_page_size: Int,
     kv_heads: Int,
     kv_head_dim: Int,
@@ -1694,7 +1929,12 @@ def _layer_execute[
         .unsafe_ptr()
         .unsafe_mut_cast[True]()
         .unsafe_bitcast[NoneType](),
-        kv_blocks_p.unsafe_bitcast[NoneType](),
+        _kv_ptr_slot[deferred_kv](
+            kv_blocks_p,
+            kv_lookup_table.as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True](),
+        ),
         kv_lookup_table.as_unsafe_any_origin()
         .unsafe_ptr()
         .unsafe_mut_cast[True]()
@@ -1885,25 +2125,57 @@ def _layer_execute[
         eps_in,
     )
     var f16s = StaticTuple[Float16, 2](scale_h, Float16(root))
-    if _layer_fusable(num_rows, num_experts, top_k, hidden, inter, moe_dim):
-        _layer_launch[
-            n_heads=n_heads,
-            head_dim=head_dim,
-            n_kv_heads=n_kv_heads,
-            page_size=page_size,
-            local_window=local_window,
-            interleaved=interleaved,
-            k_eq_v=k_eq_v,
-            cache_is_int8=cache_is_int8,
-            E=num_experts,
-            TOP_K=top_k,
-            gelu_scale_s=gelu_scale_s,
-            gelu_scale_e=gelu_scale_e,
-            next_norm=next_norm,
-            pre_norm=pre_norm,
-            act_s=act_s,
-            act_e=act_e,
-        ](ctx, ptrs, ints, f32s, f16s, UInt32(rank_id), UInt32(num_ranks))
+    var fused = _layer_fusable(
+        num_rows, num_experts, top_k, hidden, inter, moe_dim
+    )
+    if fused:
+        comptime if deferred_kv:
+            _layer_launch_deferred[
+                n_heads=n_heads,
+                head_dim=head_dim,
+                n_kv_heads=n_kv_heads,
+                page_size=page_size,
+                local_window=local_window,
+                interleaved=interleaved,
+                k_eq_v=k_eq_v,
+                cache_is_int8=cache_is_int8,
+                E=num_experts,
+                TOP_K=top_k,
+                gelu_scale_s=gelu_scale_s,
+                gelu_scale_e=gelu_scale_e,
+                next_norm=next_norm,
+                pre_norm=pre_norm,
+                act_s=act_s,
+                act_e=act_e,
+            ](
+                ctx,
+                ptrs,
+                kv_blocks_p,
+                ints,
+                f32s,
+                f16s,
+                UInt32(rank_id),
+                UInt32(num_ranks),
+            )
+        else:
+            _layer_launch[
+                n_heads=n_heads,
+                head_dim=head_dim,
+                n_kv_heads=n_kv_heads,
+                page_size=page_size,
+                local_window=local_window,
+                interleaved=interleaved,
+                k_eq_v=k_eq_v,
+                cache_is_int8=cache_is_int8,
+                E=num_experts,
+                TOP_K=top_k,
+                gelu_scale_s=gelu_scale_s,
+                gelu_scale_e=gelu_scale_e,
+                next_norm=next_norm,
+                pre_norm=pre_norm,
+                act_s=act_s,
+                act_e=act_e,
+            ](ctx, ptrs, ints, f32s, f16s, UInt32(rank_id), UInt32(num_ranks))
     else:
         _layer_unfused[
             n_heads=n_heads,
@@ -1922,7 +2194,8 @@ def _layer_execute[
             pre_norm=pre_norm,
             act_s=act_s,
             act_e=act_e,
-        ](ctx, ptrs, ints, f32s, f16s, rank_id, num_ranks)
+            deferred_kv=deferred_kv,
+        ](ctx, ptrs, ints, f32s, f16s, rank_id, num_ranks, kv_blocks_p)
 
 
 @extensibility.register("moe.gemma4_moe_layer", DRAGONFLY)
@@ -1933,7 +2206,9 @@ struct Gemma4MoeLayer:
     (`residual` through `b_scale`), then the tail's gammas and
     `layer_scalar`. Outputs are the attention composite's four, the
     route+feed-forward composite's sixteen, then the tail's `normed_next`
-    and `residual_next`."""
+    and `residual_next`. `deferred_kv` passes the cache as a `DeferredBuffer`
+    the launch maps none of, so the pool is not bounded by what one launch
+    can map."""
 
     @staticmethod
     def execute[
@@ -1964,6 +2239,7 @@ struct Gemma4MoeLayer:
         loss_scale_recip_moe: Int = 1,
         rank_id: Int = 0,
         num_ranks: Int = 0,
+        deferred_kv: Bool = False,
     ](
         attn_out: Some[Output & Tensor],
         qkv_out: Some[Output & Tensor],
@@ -2180,6 +2456,34 @@ struct Gemma4MoeLayer:
                 ctx.target.device_kind_label(),
             )
         _ = b_scale
+        # The cache argument: the pool's pointer, or in deferred mode the
+        # `DeferredBuffer` covering it, unmapped by the launch.
+        var blocks_ptr = (
+            kv_blocks.to_tile_tensor[DType.float16]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+        )
+        var kv_blocks_arg: KVCacheArg[DType.float16, deferred_kv]
+        comptime if deferred_kv:
+            kv_blocks_arg = deferred_kv_blocks(
+                kv_blocks.to_tile_tensor[DType.float16]()
+            )
+        else:
+            kv_blocks_arg = blocks_ptr
+        # No scale operand on the fp16 path; a live buffer stands in as the
+        # never-read operand: the cache in pointer mode, the lookup table in
+        # deferred mode, where the cache itself must stay unmapped.
+        var lut_ptr = (
+            kv_lookup_table.to_tile_tensor[DType.uint32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True]()
+        )
+        var scales_stand_in: Pointer[Float16, MutUnsafeAnyOrigin]
+        comptime if deferred_kv:
+            scales_stand_in = lut_ptr.unsafe_bitcast[Float16]()
+        else:
+            scales_stand_in = blocks_ptr
         _layer_execute[
             cache_is_int8=False,
             n_heads=n_heads,
@@ -2209,6 +2513,7 @@ struct Gemma4MoeLayer:
             pre_norm=pre_norm,
             rank_id=rank_id,
             num_ranks=num_ranks,
+            deferred_kv=deferred_kv,
         ](
             "gemma4_moe_layer",
             attn_out.to_tile_tensor[DType.float16](),
@@ -2240,20 +2545,15 @@ struct Gemma4MoeLayer:
             freqs_cis.to_tile_tensor[DType.float16](),
             q_gamma.to_tile_tensor[DType.float16](),
             k_gamma.to_tile_tensor[DType.float16](),
-            kv_blocks.to_tile_tensor[DType.float16]()
-            .as_unsafe_any_origin()
-            .unsafe_ptr(),
+            kv_blocks_arg,
             Int(kv_blocks.shape()[3].value()),
             Int(kv_blocks.shape()[4].value()),
             Int(kv_blocks.shape()[5].value()),
             Int(kv_blocks.shape()[2].value()),
             cache_lengths.to_tile_tensor[DType.uint32](),
             kv_lookup_table.to_tile_tensor[DType.uint32](),
-            # No scale operand on the fp16 path; the cache stands in as a
-            # never-read operand, as the attention composite does.
-            kv_blocks.to_tile_tensor[DType.float16]()
-            .as_unsafe_any_origin()
-            .unsafe_ptr(),
+            # The never-read scale stand-in, as the attention composite.
+            scales_stand_in,
             layer_idx,
             scale,
             residual.to_tile_tensor[DType.float16](),
