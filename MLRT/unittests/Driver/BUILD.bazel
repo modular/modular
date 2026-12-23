@@ -1737,6 +1737,61 @@ _CAPI_TEST_PLUGIN_ENV = select({
     "//conditions:default": {},
 })
 
+# The HAL memory manager tests load the vendor plugin themselves, so they run
+# in the legacy build's GPU lanes as well as under the HAL. The only CI job
+# that builds the HAL runs on a CPU, so those lanes are where CI runs them.
+_HAL_MEMORY_MANAGER_TEST_PLUGIN = select({
+    "//:nvidia_gpu": ["//Target:CUDAPlugin.so"],
+    "//:amd_gpu": ["//Target:HIPPlugin.so"],
+    "//conditions:default": [],
+})
+
+_HAL_MEMORY_MANAGER_TEST_ENV = select({
+    "//:nvidia_gpu": {
+        "MODULAR_DRIVER_PLUGINS": "CUDA@$(rootpath //Target:CUDAPlugin.so)",
+    },
+    "//:amd_gpu": {
+        "MODULAR_DRIVER_PLUGINS": "HIP@$(rootpath //Target:HIPPlugin.so)",
+    },
+    "//conditions:default": {},
+})
+
+_HAL_MEMORY_MANAGER_TEST_COMPATIBLE = select({
+    "//:nvidia_gpu": [],
+    "//:amd_gpu": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+# A request past the budget reaches the driver only outside memory-manager-only
+# mode, and a 1 GiB budget leaves the device room for it.
+modular_cc_test(
+    name = "HALMemoryManagerTest",
+    size = "small",
+    srcs = ["HALMemoryManagerTest.cpp"],
+    data = _HAL_MEMORY_MANAGER_TEST_PLUGIN,
+    env = _HAL_MEMORY_MANAGER_TEST_ENV | {
+        "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_ONLY": "false",
+        "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE": "1073741824",
+    },
+    exec_properties = {
+        # The budget's chunk or a request just past the budget, never both,
+        # plus the driver's own use.
+        "test.resources:gpu-memory": "2",
+    },
+    gpu_constraints = ["//:has_gpu"],
+    tags = ["gpu"],
+    target_compatible_with = _HAL_MEMORY_MANAGER_TEST_COMPATIBLE,
+    deps = [
+        ":TestUtils",
+        "//MLRT:Driver/DriverPluginSpec",
+        "//MLRT:Driver/HALMemoryManager",
+        "//MLRT:Driver/MemoryManager",
+        "//SDK:HAL",
+        "//Support:Base",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
 # Exercises the driver C API (MLRT/Driver/CAPI/DriverCAPI.h) on one device.
 # The CPU cases run everywhere, but the GPU lanes run only tagged tests, and
 # the CUDA, HIP and Metal paths this covers are what matters, so it asks for a
