@@ -25,6 +25,10 @@ from the wrong buffer and fails the compare.
 
 The one-row case is bit-exact. Batch cases exercise the HMX/Crouton path
 against the staged matmul chain with a small numerical tolerance.
+
+The single-rank cases run each device as its own TP=1 group: the fused
+launches take their no-collective kernels and the unfused arm skips the
+collective.
 """
 
 from std.math import ceildiv
@@ -202,6 +206,7 @@ def _check_case[
     n_kv_heads: Int,
     k_eq_v: Bool,
     local_window: Int,
+    ranks: Int = NUM_DEVICES,
 ](
     name: String,
     rows: Int,
@@ -211,6 +216,10 @@ def _check_case[
     layer_idx: Int = 0,
     spare_pages: Int = 0,
 ) raises:
+    # The reference arm's collective spans every device.
+    comptime assert (
+        ranks == 1 or ranks == NUM_DEVICES
+    ), "ranks must be 1 or NUM_DEVICES"
     comptime q_dim = n_heads * head_dim
     comptime kv_dim = n_kv_heads * head_dim
     comptime combined = q_dim + kv_dim if k_eq_v else q_dim + 2 * kv_dim
@@ -432,8 +441,8 @@ def _check_case[
             EPS,
             scale,
             dev_ctxs[index],
-            UInt32(index),
-            UInt32(NUM_DEVICES),
+            UInt32(index % ranks),
+            UInt32(ranks),
         )
 
     _launch_per_device[NUM_DEVICES](launch_fused, dev_ctxs, "launch_fused")
@@ -506,14 +515,15 @@ def _check_case[
             scale,
             dev_ctxs[index],
         )
-        _allreduce_1stage_rank[.float16](
-            out_u_p[index].unsafe_bitcast[NoneType](),
-            out_u_p[index].unsafe_bitcast[NoneType](),
-            rows * e,
-            UInt32(index),
-            UInt32(NUM_DEVICES),
-            dev_ctxs[index],
-        )
+        comptime if ranks > 1:
+            _allreduce_1stage_rank[.float16](
+                out_u_p[index].unsafe_bitcast[NoneType](),
+                out_u_p[index].unsafe_bitcast[NoneType](),
+                rows * e,
+                UInt32(index),
+                UInt32(ranks),
+                dev_ctxs[index],
+            )
 
     _launch_per_device[NUM_DEVICES](launch_unfused, dev_ctxs, "launch_unfused")
     for i in range(NUM_DEVICES):
@@ -689,4 +699,20 @@ def main() raises:
                 layer_idx=3,
                 spare_pages=2,
             )
+        # Gemma4-31B at TP=1: every head on one device.
+        _check_case[5376, 32, 256, 16, False, 1024, ranks=1](
+            "dense_sliding_tp1_decode", 1, 128, dev_ctxs
+        )
+        _check_case[5376, 32, 512, 4, True, 0, ranks=1](
+            "dense_global_tp1_decode", 1, 128, dev_ctxs
+        )
+        _check_case[5376, 32, 256, 16, False, 1024, ranks=1](
+            "dense_sliding_tp1_batch2", 2, 1, dev_ctxs
+        )
+        _check_case[5376, 32, 512, 4, True, 0, ranks=1](
+            "dense_global_tp1_batch8", 8, 128, dev_ctxs
+        )
+        _check_case[5376, 32, 256, 16, False, 1024, ranks=1](
+            "dense_sliding_tp1_batch32", 32, 1, dev_ctxs
+        )
     print("\nALL CASES PASS")

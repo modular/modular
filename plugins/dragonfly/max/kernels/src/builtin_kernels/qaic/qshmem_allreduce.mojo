@@ -4800,6 +4800,53 @@ def _qshmem_allreduce_state_for_rank(
     return _qshmem_set_for_rank(ctx, rank, n_ranks, None, stride)
 
 
+@inline(.always)
+def _ar_active(n_ranks: UInt32) -> Bool:
+    """Whether a fused launch over `n_ranks` runs its collective: one rank
+    has none, and its kernel is built with `with_allreduce=False`."""
+    return n_ranks > 1
+
+
+def _ar_region_descs(
+    ctx: DeviceContext,
+    rank: UInt32,
+    n_ranks: UInt32,
+    payload_bytes: Int,
+    residency: UInt32,
+    site: StaticString,
+    placeholder: QAicBufferDescriptor,
+) raises -> List[QAicBufferDescriptor]:
+    """Returns the data, TCM and signal region descriptors of a fused
+    launch's one-stage collective, and first sets the data region's header
+    size to `payload_bytes`.
+
+    Without a collective (`_ar_active` is false) the kernel never reads the
+    regions, so all three are `placeholder` and `residency` is unused.
+    """
+    if not _ar_active(n_ranks):
+        return List(length=3, fill=placeholder)
+    var index = Int(rank)
+    var set = _qshmem_allreduce_state_for_rank(ctx, rank, n_ranks)
+    var data_buf = set[].data_bufs[index]
+    _ar_sync_header_nbytes(
+        ctx,
+        data_buf,
+        Pointer(to=set[].header_nbytes[index]),
+        UInt32(payload_bytes),
+        already_drained=False,
+        site=site,
+        rank=index,
+        drains=Pointer(to=set[].drains[index]),
+    )
+    return [
+        _ar_desc(data_buf, UInt64(0), _AR_DATA_BUF_BYTES, residency),
+        _ar_desc(
+            set[].tcm_bufs[index], UInt64(0), _AR_TCM_BUF_BYTES, residency
+        ),
+        _ar_desc(set[].signal_bufs[index], UInt64(0), UInt64(4096), residency),
+    ]
+
+
 def _qshmem_ep_require(
     set: MutPointer[_QshmemAllReduceSet, MutUnsafeAnyOrigin],
     cfg: QshmemEpConfig,

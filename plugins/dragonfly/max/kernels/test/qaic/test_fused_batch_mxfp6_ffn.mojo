@@ -27,9 +27,10 @@ from builtin_kernels.qaic.fused_gemv_allreduce import (
 from builtin_kernels.qaic.tile.batch_crouton import BATCH_CROUTON_ROWS
 from builtin_kernels.qaic.mxfp6 import pack_mxfp6_elements
 from builtin_kernels.qaic.qccl_comms import _launch_per_rank
+from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES
 from qshmem_test_utils import qshmem_test_has_devices
 
-comptime NUM_CORES: Int = 16
+comptime NUM_CORES: Int = DRAGONFLY_NUM_CORES
 comptime ROWS: Int = 13
 comptime HIDDEN: Int = 5376
 comptime FFL: Int = 5376
