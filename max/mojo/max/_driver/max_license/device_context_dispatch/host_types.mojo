@@ -36,7 +36,11 @@ from max._driver.max_license.hal.extensions.traits import (
     extension,
     try_extension,
 )
-from max._driver.max_license.hal.plugins import FlagHandle
+from max._driver.max_license.hal.plugins import (
+    FlagHandle,
+    M_driver_dim,
+    M_driver_queue_execute_config_gpu,
+)
 from max._driver.max_license.hal.extensions.peer_access import (
     RawPluginPeerAccess,
 )
@@ -58,7 +62,6 @@ from max.gpu.host._legacy.device_context import (
 from max.gpu.host._driver_handles import (
     _CompletionFlagPtr as _LegacyCompletionFlagPtr,
 )
-from max.gpu.host._driver_common import _check_dim_in_range
 from max.gpu.host._legacy.constant_memory_mapping import ConstantMemoryMapping
 from max.gpu.host._legacy.device_attribute import DeviceAttribute
 from max.gpu.host._legacy.dim import Dim
@@ -471,20 +474,23 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             If the launch fails.
         """
         comptime guard not use_legacy_backend() else:
-            _check_dim_in_range["DeviceStream.enqueue_function", "grid_dim"](
-                grid_dim, location=call_location()
-            )
-            _check_dim_in_range["DeviceStream.enqueue_function", "block_dim"](
-                block_dim, location=call_location()
+            var grid = M_driver_dim.checked[
+                "DeviceStream.enqueue_function", "grid_dim"
+            ](grid_dim, location=call_location())
+            var block = M_driver_dim.checked[
+                "DeviceStream.enqueue_function", "block_dim"
+            ](block_dim, location=call_location())
+            var config = M_driver_queue_execute_config_gpu(
+                grid=grid,
+                block=block,
+                shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
+                attributes_list=attributes,
+                cluster_dim=cluster_dim,
             )
             f._impl._legacy_call_with_pack_checked(
                 self._impl,
                 *args,
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
+                config=config,
                 constant_memory=constant_memory^,
                 location=call_location(),
             )

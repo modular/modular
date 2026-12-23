@@ -2817,20 +2817,23 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                     location=location.or_else(call_location()),
                 )
             else:
-                _check_dim_in_range[
+                var grid = M_driver_dim.checked[
                     "DeviceContext.enqueue_function", "grid_dim"
                 ](grid_dim, location=call_location())
-                _check_dim_in_range[
+                var block = M_driver_dim.checked[
                     "DeviceContext.enqueue_function", "block_dim"
                 ](block_dim, location=call_location())
+                var config = M_driver_queue_execute_config_gpu(
+                    grid=grid,
+                    block=block,
+                    shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
+                    attributes_list=attributes,
+                    cluster_dim=cluster_dim,
+                )
                 f._impl._legacy_call_with_pack_checked(
                     self._impl,
                     *args,
-                    grid_dim=grid_dim,
-                    block_dim=block_dim,
-                    cluster_dim=cluster_dim,
-                    shared_mem_bytes=shared_mem_bytes,
-                    attributes=attributes^,
+                    config=config,
                     constant_memory=constant_memory^,
                     location=location.or_else(call_location()),
                 )
@@ -3270,12 +3273,12 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             If the compilation or the launch fails.
         """
         comptime if use_legacy_backend():
-            _check_dim_in_range["DeviceContext.enqueue_function", "grid_dim"](
-                grid_dim, location=call_location()
-            )
-            _check_dim_in_range["DeviceContext.enqueue_function", "block_dim"](
-                block_dim, location=call_location()
-            )
+            var grid = M_driver_dim.checked[
+                "DeviceContext.enqueue_function", "grid_dim"
+            ](grid_dim, location=call_location())
+            var block = M_driver_dim.checked[
+                "DeviceContext.enqueue_function", "block_dim"
+            ](block_dim, location=call_location())
 
             var gpu_kernel = LegacyDeviceFunction[
                 FuncType.__call__, target=Self.target
@@ -3285,14 +3288,17 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             )
             gpu_kernel._dump()
 
+            var config = M_driver_queue_execute_config_gpu(
+                grid=grid,
+                block=block,
+                shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
+                attributes_list=attributes,
+                cluster_dim=cluster_dim,
+            )
             gpu_kernel._legacy_call_with_pack_checked(
                 self._impl,
                 func,
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
+                config=config,
                 constant_memory=constant_memory^,
                 location=location.or_else(call_location()),
             )
@@ -3357,12 +3363,12 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             If the compilation or the launch fails.
         """
         comptime if use_legacy_backend():
-            _check_dim_in_range["DeviceContext.enqueue_function", "grid_dim"](
-                grid_dim, location=call_location()
-            )
-            _check_dim_in_range["DeviceContext.enqueue_function", "block_dim"](
-                block_dim, location=call_location()
-            )
+            var grid = M_driver_dim.checked[
+                "DeviceContext.enqueue_function", "grid_dim"
+            ](grid_dim, location=call_location())
+            var block = M_driver_dim.checked[
+                "DeviceContext.enqueue_function", "block_dim"
+            ](block_dim, location=call_location())
 
             var gpu_kernel = LegacyDeviceFunction[
                 FuncType.__call__, target=Self.target
@@ -3372,14 +3378,17 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             )
             gpu_kernel._dump()
 
+            var config = M_driver_queue_execute_config_gpu(
+                grid=grid,
+                block=block,
+                shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
+                attributes_list=attributes,
+                cluster_dim=cluster_dim,
+            )
             gpu_kernel._legacy_call_with_pack_checked(
                 self._impl,
                 host_args=(func,),
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
+                config=config,
                 constant_memory=constant_memory^,
                 location=location.or_else(call_location()),
             )

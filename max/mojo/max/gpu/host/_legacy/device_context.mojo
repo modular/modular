@@ -30,7 +30,6 @@ from . import (
 from .launch_attribute import LaunchAttributeID
 
 from max._driver.max_license.hal.plugins import (
-    M_driver_dim,
     M_driver_queue_execute_config_gpu,
 )
 
@@ -2550,7 +2549,9 @@ struct LegacyDeviceFunction[
         ]()
 
     @inline(.always)
-    def _check_pdl_wait(imm self, attributes: List[LaunchAttribute]) raises:
+    def _check_pdl_wait(
+        imm self, attributes: ImmSpan[LaunchAttribute, _]
+    ) raises:
         """Rejects a PDL launch of a kernel that never waits on its predecessor.
 
         A grid launched with `PROGRAMMATIC_STREAM_SERIALIZATION` can start
@@ -2648,11 +2649,7 @@ struct LegacyDeviceFunction[
         ctx: Some[_FunctionEnqueuer],
         *args: *Ts,
         host_args: Tuple[*HostArgs] = (),
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: Optional[Dim] = None,
-        shared_mem_bytes: OptionalReg[Int] = None,
-        var attributes: List[LaunchAttribute] = [],
+        config: M_driver_queue_execute_config_gpu[_],
         var constant_memory: List[ConstantMemoryMapping] = [],
         location: Optional[SourceLocation] = None,
     ) raises:
@@ -2663,7 +2660,10 @@ struct LegacyDeviceFunction[
         closure compiled as the host callable. Encoding that closure would
         rewrite it to a synthesized `device_type` the kernel cannot read.
         """
-        self._check_pdl_wait(attributes)
+        if case .some(attributes) = config.attributes:
+            self._check_pdl_wait(
+                Span(unsafe_ptr=attributes, length=Int(config.num_attributes))
+            )
         comptime for idx in range(HostArgs.length):
             Self._check_trailing_host[HostArgs[idx], Ts.length + idx]()
 
@@ -2712,14 +2712,6 @@ struct LegacyDeviceFunction[
         if constant_memory:
             for i in range(len(constant_memory)):
                 self._copy_to_constant_memory(constant_memory[i])
-
-        var config = M_driver_queue_execute_config_gpu(
-            grid=M_driver_dim(unchecked=grid_dim),
-            block=M_driver_dim(unchecked=block_dim),
-            shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
-            attributes_list=attributes,
-            cluster_dim=cluster_dim,
-        )
 
         comptime if Self.target.is_apple_gpu():
             # `num_passed_args` sizes the offsets array, which covers encoded
