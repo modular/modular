@@ -13,7 +13,7 @@
 """Reductions and maps over rows, written once for every target.
 
 A reduction is a monoid (`ReduceOp`): an identity, a fold of one tile, and a
-`join` of two states. The building blocks move a state's lanes through
-reflection (`fields`), fold its lanes into one (`fold`), and join states
-across the participants of a row (`join`).
+`join` of two states. The building blocks walk a row's tiles (`walk`), move
+a state's lanes through reflection (`fields`), fold its lanes into one
+(`fold`), and join states across the participants of a row (`join`).
 """

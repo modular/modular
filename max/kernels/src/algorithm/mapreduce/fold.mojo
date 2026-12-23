@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Folds the lanes of a monoid's state into one, through `join` only.
+"""Folds the lanes of a monoid's state, through `join` and the identity only.
 
 The fold's shape depends on the target:
 
@@ -25,6 +25,7 @@ lane j joins lane j + width / 2, then j + width / 4, ...
 ```
 """
 
+from std.math import iota
 from std.sys.info import is_gpu
 
 from . import fields
@@ -63,3 +64,54 @@ def lanes[S: ReduceOp](state: S) -> S.Lanes[1]:
             comptime if width >> level > 0:
                 halves.join(fields.rotated_left[S, width >> level](halves))
         return fields.lane(halves, 0)
+
+
+@inline(.always)
+def masked_lanes[S: ReduceOp](state: S, count: Int) -> S:
+    """Returns `state` with every lane from `count` on set to the identity.
+
+    Parameters:
+        S: The monoid.
+
+    Args:
+        state: The state.
+        count: The number of lanes to keep, in `[0, S.width]`.
+
+    Returns:
+        The masked state: its lanes past `count` no longer change a fold.
+    """
+    return fields.selected(
+        iota[DType.int, S.width]().lt(SIMD[DType.int, S.width](count)),
+        state,
+        S(),
+    )
+
+
+@inline(.always)
+def last_tile[
+    S: ReduceOp, //
+](
+    mut state: S,
+    values: SIMD[S.accumulation_dtype, S.width],
+    indices: SIMD[DType.int64, S.width],
+    count: Int,
+):
+    """Folds the last, partial tile of a row into `state`.
+
+    The tile folds into a fresh identity; its lanes past `count` are reset
+    to the identity, and the result joins `state`. So `accumulate` only ever
+    sees whole tiles, and the lanes past the row's end, whatever they hold,
+    change nothing.
+
+    Parameters:
+        S: The monoid.
+
+    Args:
+        state: The row's state.
+        values: The tile; lanes from `count` on may hold anything.
+        indices: The position of each value.
+        count: The number of real values, in `[1, S.width)`.
+    """
+    var tail = S()
+    tail.accumulate(values, indices)
+    state.join(masked_lanes(tail, count))

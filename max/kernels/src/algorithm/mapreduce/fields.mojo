@@ -128,3 +128,32 @@ def rotated_left[S: ReduceOp, shift: Int](state: S) -> S:
             SIMD[dtype, S.width]
         ]()[] = field.rotate_left[shift]()
     return result
+
+
+@inline(.always)
+def selected[
+    S: ReduceOp
+](keep: SIMD[DType.bool, S.width], kept: S, otherwise: S) -> S:
+    """Returns, lane by lane, `kept` where `keep` is true, else `otherwise`.
+
+    Parameters:
+        S: The monoid.
+
+    Args:
+        keep: Which lanes to take from `kept`.
+        kept: The state whose lanes `keep` selects.
+        otherwise: The state that fills the other lanes.
+
+    Returns:
+        The selected state.
+    """
+    check[S]()
+    var result = otherwise
+    comptime for i in range(reflect[S].field_count()):
+        comptime dtype = downcast[reflect[S].field_types()[i], CoordLike].DTYPE
+        var a = rebind[SIMD[dtype, S.width]](reflect[S].field_ref[i](kept))
+        var b = rebind[SIMD[dtype, S.width]](reflect[S].field_ref[i](otherwise))
+        Pointer(to=reflect[S].field_ref[i](result)).unsafe_bitcast[
+            SIMD[dtype, S.width]
+        ]()[] = keep.select(a, b)
+    return result
