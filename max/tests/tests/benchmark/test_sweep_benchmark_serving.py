@@ -986,76 +986,6 @@ random-output-len: 64
     )
 
 
-def test_upload_path_writes_one_json_per_concurrency(
-    tmp_path: Path,
-    workload_config: Path,
-    mocker: pytest_mock.MockerFixture,
-) -> None:
-    """Upload mode must call save_result_json once per concurrency level."""
-    fake_results = [
-        BenchmarkRunResult(
-            max_concurrency=1,
-            request_rate=float("inf"),
-            num_prompts=10,
-            result=MagicMock(),
-            labels=_labels(),
-        ),
-        BenchmarkRunResult(
-            max_concurrency=2,
-            request_rate=float("inf"),
-            num_prompts=10,
-            result=MagicMock(),
-            labels=_labels(),
-        ),
-    ]
-
-    saved_filenames: list[str] = []
-
-    def capture_save(
-        result_filename: str | None, *args: object, **kwargs: object
-    ) -> None:
-        # No --result-filename, so only the median JSONs are written.
-        if result_filename:
-            saved_filenames.append(result_filename)
-
-    mocker.patch(
-        "max.benchmark.sweep_benchmark_serving.benchmark_serving_main",
-        return_value=fake_results,
-    )
-    mocker.patch(
-        "max.benchmark.sweep_benchmark_serving.save_result_json",
-        side_effect=capture_save,
-    )
-    mocker.patch("max.benchmark.sweep_benchmark_serving.CsvStreamWriter")
-
-    sweep_benchmark_serving.main(
-        [
-            "--model",
-            "myorg/mymodel",
-            "--workload-config",
-            str(workload_config),
-            "--max-concurrency",
-            "1,2",
-            "--num-prompts",
-            "10",
-            "--upload-results",
-            "--log-dir",
-            str(tmp_path),
-        ],
-        uploader=MagicMock(),
-    )
-
-    assert len(saved_filenames) == 2, (
-        f"Expected save_result_json called once per concurrency (2 times), "
-        f"got {len(saved_filenames)}."
-    )
-    for filename, expected_mc in zip(saved_filenames, [1, 2], strict=False):
-        assert f"results-{expected_mc}-median.json" in filename, (
-            f"Expected results-{expected_mc}-median.json in filename, "
-            f"got {filename!r}"
-        )
-
-
 def test_upload_writes_correct_data_to_correct_files(
     tmp_path: Path,
     workload_config: Path,
@@ -1116,6 +1046,10 @@ def test_upload_writes_correct_data_to_correct_files(
 
     assert mc1_file.exists(), "results-1-median.json was not written"
     assert mc2_file.exists(), "results-2-median.json was not written"
+    assert sorted(path.name for path in tmp_path.glob("results-*")) == [
+        "results-1-median.json",
+        "results-2-median.json",
+    ], "Expected exactly one JSON per concurrency level"
     assert not (tmp_path / "results-1-median.json.orig").exists(), (
         "results-1-median.json.orig found — the generator wrote stale data "
         "into mc1's file, meaning config.result_filename was mutated between iterations"

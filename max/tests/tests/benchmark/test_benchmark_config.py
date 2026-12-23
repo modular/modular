@@ -491,16 +491,32 @@ def _engine_state_result(
     return result
 
 
+def _emit_engine_state_to_file(
+    tmp_path: Path,
+    mocker: MockerFixture,
+    result: BenchmarkResult,
+    *,
+    backend: Backend = "modular",
+    validation_passed: bool = True,
+) -> Path:
+    """Emits the engine state of ``result`` and returns its target path."""
+    path = tmp_path / "state.json"
+    config = ServingBenchmarkConfig(
+        model="HuggingFaceTB/SmolLM2-135M",
+        backend=backend,
+        engine_state_json=str(path),
+    )
+    benchmark_serving._emit_engine_state(
+        config, mocker.Mock(), result, 32, validation_passed
+    )
+    return path
+
+
 def test_engine_state_is_written_from_the_run(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    path = tmp_path / "state.json"
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M", engine_state_json=str(path)
-    )
-
-    benchmark_serving._emit_engine_state(
-        config, mocker.Mock(), _engine_state_result(mocker), 32, True
+    path = _emit_engine_state_to_file(
+        tmp_path, mocker, _engine_state_result(mocker)
     )
 
     assert EngineState.model_validate_json(path.read_text()) == EngineState(
@@ -528,15 +544,8 @@ def test_engine_state_names_the_engine_the_backend_drives(
     backend: Backend,
     engine: str | None,
 ) -> None:
-    path = tmp_path / "state.json"
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M",
-        backend=backend,
-        engine_state_json=str(path),
-    )
-
-    benchmark_serving._emit_engine_state(
-        config, mocker.Mock(), _engine_state_result(mocker), 32, True
+    path = _emit_engine_state_to_file(
+        tmp_path, mocker, _engine_state_result(mocker), backend=backend
     )
 
     assert EngineState.model_validate_json(path.read_text()).engine == engine
@@ -545,17 +554,10 @@ def test_engine_state_names_the_engine_the_backend_drives(
 def test_engine_state_has_no_cache_hit_rate_when_the_server_reports_none(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    path = tmp_path / "state.json"
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M", engine_state_json=str(path)
-    )
-
-    benchmark_serving._emit_engine_state(
-        config,
-        mocker.Mock(),
+    path = _emit_engine_state_to_file(
+        tmp_path,
+        mocker,
         _engine_state_result(mocker, cached_tokens_reported=False),
-        32,
-        True,
     )
 
     state = EngineState.model_validate_json(path.read_text())
@@ -566,16 +568,8 @@ def test_engine_state_has_no_cache_hit_rate_when_the_server_reports_none(
 def test_engine_state_has_no_token_rates_when_the_server_reports_none(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    path = tmp_path / "state.json"
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M", engine_state_json=str(path)
-    )
-    benchmark_serving._emit_engine_state(
-        config,
-        mocker.Mock(),
-        _engine_state_result(mocker, token_rates=None),
-        32,
-        True,
+    path = _emit_engine_state_to_file(
+        tmp_path, mocker, _engine_state_result(mocker, token_rates=None)
     )
 
     state = EngineState.model_validate_json(path.read_text())
@@ -587,17 +581,8 @@ def test_engine_state_has_no_token_rates_when_the_server_reports_none(
 def test_engine_state_is_not_written_when_the_hit_rate_exceeds_one(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    path = tmp_path / "state.json"
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M", engine_state_json=str(path)
-    )
-
-    benchmark_serving._emit_engine_state(
-        config,
-        mocker.Mock(),
-        _engine_state_result(mocker, cache_hit_rate=1.2),
-        32,
-        True,
+    path = _emit_engine_state_to_file(
+        tmp_path, mocker, _engine_state_result(mocker, cache_hit_rate=1.2)
     )
 
     assert not path.exists()
@@ -606,13 +591,8 @@ def test_engine_state_is_not_written_when_the_hit_rate_exceeds_one(
 def test_engine_state_is_not_written_for_a_failed_run(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    path = tmp_path / "state.json"
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M", engine_state_json=str(path)
-    )
-
-    benchmark_serving._emit_engine_state(
-        config, mocker.Mock(), _engine_state_result(mocker), 32, False
+    path = _emit_engine_state_to_file(
+        tmp_path, mocker, _engine_state_result(mocker), validation_passed=False
     )
 
     assert not path.exists()
@@ -632,7 +612,6 @@ def test_engine_state_is_not_written_when_a_request_failed(
 ) -> None:
     """Validation leaves failed requests out, so a run that lost most of its
     requests still passes it."""
-    path = tmp_path / "state.json"
     result = _engine_state_result(mocker)
     result.text_data = mocker.Mock(
         request_records=[
@@ -640,13 +619,7 @@ def test_engine_state_is_not_written_when_a_request_failed(
             mocker.Mock(success=success, cancelled=cancelled),
         ],
     )
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M", engine_state_json=str(path)
-    )
-
-    benchmark_serving._emit_engine_state(
-        config, mocker.Mock(), result, 32, True
-    )
+    path = _emit_engine_state_to_file(tmp_path, mocker, result)
 
     assert path.exists() == written
 
@@ -654,19 +627,12 @@ def test_engine_state_is_not_written_when_a_request_failed(
 def test_a_few_failed_requests_are_recorded_in_the_engine_state(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    path = tmp_path / "state.json"
     result = _engine_state_result(mocker)
     result.text_data = mocker.Mock(
         request_records=[mocker.Mock(success=True, cancelled=False)] * 199
         + [mocker.Mock(success=False, cancelled=False)]
     )
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M", engine_state_json=str(path)
-    )
-
-    benchmark_serving._emit_engine_state(
-        config, mocker.Mock(), result, 32, True
-    )
+    path = _emit_engine_state_to_file(tmp_path, mocker, result)
 
     assert (
         EngineState.model_validate_json(path.read_text()).failed_requests == 1
@@ -709,16 +675,9 @@ def test_engine_state_comes_from_the_first_iteration(
 def test_engine_state_is_not_written_without_text_results(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    path = tmp_path / "state.json"
     result = _engine_state_result(mocker)
     result.text_data = None
-    config = ServingBenchmarkConfig(
-        model="HuggingFaceTB/SmolLM2-135M", engine_state_json=str(path)
-    )
-
-    benchmark_serving._emit_engine_state(
-        config, mocker.Mock(), result, 32, True
-    )
+    path = _emit_engine_state_to_file(tmp_path, mocker, result)
 
     assert not path.exists()
 
