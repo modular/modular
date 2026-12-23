@@ -12,8 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 """Joins states across the participants of a row.
 
-`SingleParticipant` is the row that one participant owns, such as a CPU
-worker's row: only its own lanes take part.
+`SingleParticipant` is the row that one participant owns: only its own lanes
+take part. A target's own joins live with that target, such as `gpu.join`.
 """
 
 from . import fold
