@@ -124,8 +124,8 @@ def _approx_diff(
 ) -> Int:
     var bad = 0
     for i in range(n):
-        var actual = Float32(a[unsafe_offset=i])
-        var expected = Float32(b[unsafe_offset=i])
+        var actual = Float32(a.unsafe_offset(i)[])
+        var expected = Float32(b.unsafe_offset(i)[])
         var delta = actual - expected
         var magnitude = expected
         if delta < 0:

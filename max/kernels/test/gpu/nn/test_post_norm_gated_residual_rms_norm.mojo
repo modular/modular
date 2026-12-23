@@ -228,7 +228,7 @@ def _normalize[
 ) -> V:
     return (
         x.unsafe_load[width=vector_width](i).cast[DType.float32]()
-        * V(rsqrt(ms[unsafe_offset=i // hidden] + eps))
+        * V(rsqrt(ms.unsafe_offset(i // hidden)[] + eps))
         * weight.unsafe_load[width=vector_width](i % hidden)
     )
 
@@ -320,8 +320,8 @@ def _assert_same_bits[
     for i in range(n):
         for b in range(bytes):
             if (
-                gb[unsafe_offset=i * bytes + b]
-                != wb[unsafe_offset=i * bytes + b]
+                gb.unsafe_offset(i * bytes + b)[]
+                != wb.unsafe_offset(i * bytes + b)[]
             ):
                 if mismatches == 0:
                     print(
@@ -420,7 +420,7 @@ def _gate_and_norm(
         f32, width
     ]:
         var col = Int(c[1])
-        var inv = rsqrt(mean_sq[unsafe_offset=Int(c[0])] + epsilon)
+        var inv = rsqrt(mean_sq.unsafe_offset(Int(c[0]))[] + epsilon)
         var n = (
             branch.load[width=width, alignment=alignment * align_of[bf16]()](
                 c

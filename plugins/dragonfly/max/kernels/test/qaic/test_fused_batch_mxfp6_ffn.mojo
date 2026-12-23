@@ -62,7 +62,7 @@ def _build_grid(mut rng: UInt32, grid: MutPointer[UInt8, _], n: Int, k: Int):
         for chunk in range(chunks_per_tile):
             var base = tile * tile_bytes + chunk * CHUNK_BYTES
             for i in range(CHUNK_SCALES):
-                grid[unsafe_offset=base + i] = UInt8(
+                grid.unsafe_offset(base + i)[] = UInt8(
                     118 + Int(_next_rand(rng) % UInt32(5))
                 )
             for i in range(CHUNK_ELEMS):
@@ -79,10 +79,10 @@ def _out_of_tolerance(
 ) -> Int:
     var bad = 0
     for i in range(count):
-        var delta = Float32(actual[unsafe_offset=i]) - Float32(
-            expected[unsafe_offset=i]
+        var delta = Float32(actual.unsafe_offset(i)[]) - Float32(
+            expected.unsafe_offset(i)[]
         )
-        var magnitude = Float32(expected[unsafe_offset=i])
+        var magnitude = Float32(expected.unsafe_offset(i)[])
         if delta < 0:
             delta = -delta
         if magnitude < 0:

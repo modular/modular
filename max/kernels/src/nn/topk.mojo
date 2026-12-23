@@ -3367,7 +3367,7 @@ def _gumbel_argmax_fused_kernel[
                     if fallback_id < 0:
                         if case .some(q_ptr) = sub_row:
                             # SAFETY: tid is within the final N_res tokens of this row.
-                            proposal = q_ptr[unsafe_offset=token].cast[
+                            proposal = q_ptr.unsafe_offset(token)[].cast[
                                 .float32
                             ]()
                     noised_logit = LOG2 * log2(

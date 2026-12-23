@@ -185,11 +185,11 @@ def _ffn_activation_gu_crouton[
                     var g: Scalar[dtype]
                     var u: Scalar[dtype]
                     comptime if BIAS_INTERLEAVED:
-                        g = bias[unsafe_offset=2 * col]
-                        u = bias[unsafe_offset=2 * col + 1]
+                        g = bias.unsafe_offset(2 * col)[]
+                        u = bias.unsafe_offset(2 * col + 1)[]
                     else:
-                        g = bias[unsafe_offset=col]
-                        u = bias[unsafe_offset=moe_dim + col]
+                        g = bias.unsafe_offset(col)[]
+                        u = bias.unsafe_offset(moe_dim + col)[]
                     gate_b[2 * i] = g
                     gate_b[2 * i + 1] = g
                     up_b[2 * i] = u
