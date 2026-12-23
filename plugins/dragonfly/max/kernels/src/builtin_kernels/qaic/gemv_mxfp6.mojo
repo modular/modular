@@ -145,12 +145,20 @@ def gemv_mxfp6_vtcm_bytes[
 
 
 @always_inline
+def gemv_mxfp6_early_reserve_bytes[
+    win_chunks: Int = MXFP6_GEMV_WIN_CHUNKS
+]() -> Int:
+    """VTCM bytes occupied by every worker's early-round weight window."""
+    return _NUM_COMPUTE_THREADS * win_chunks * _CHUNK_BYTES
+
+
+@always_inline
 def gemv_mxfp6_early_round_fits[win_chunks: Int](K: Int) -> Bool:
     """Whether the M=1 kernel's scratch stays below the slots its early
     round lands in (`gemv_mxfp6_early_slot`)."""
     return (
         gemv_mxfp6_vtcm_bytes[win_chunks](K)
-        + _NUM_COMPUTE_THREADS * win_chunks * _CHUNK_BYTES
+        + gemv_mxfp6_early_reserve_bytes[win_chunks]()
         <= DRAGONFLY_VTCM_BYTES
     )
 
