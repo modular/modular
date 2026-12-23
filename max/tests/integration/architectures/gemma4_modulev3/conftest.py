@@ -40,7 +40,7 @@ from max.engine import InferenceSession
 from transformers.models.gemma4.configuration_gemma4 import Gemma4TextConfig
 
 if TYPE_CHECKING:
-    from max.pipelines.architectures.gemma4.model_config import (
+    from max.pipelines.architectures.gemma4_modulev3.model_config import (
         Gemma4TextConfig,
     )
 

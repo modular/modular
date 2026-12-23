@@ -720,7 +720,7 @@ modular_py_test(
         "//max/tests/integration/architectures/deepseekV2/testdata",
         "//max/tests/integration/architectures/deepseekV41/testdata",
         "//max/tests/integration/architectures/gemma3/testdata",
-        "//max/tests/integration/architectures/gemma4/testdata",
+        "//max/tests/integration/architectures/gemma4_modulev3/testdata",
         "//max/tests/integration/architectures/glm5_1/testdata",
         "//max/tests/integration/architectures/gpt-oss:config",
         "//max/tests/integration/architectures/llama3/testdata",

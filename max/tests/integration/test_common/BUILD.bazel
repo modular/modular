@@ -157,6 +157,12 @@ modular_py_library(
     testonly = True,
     srcs = ["graph_utils.py"],
     imports = [".."],
+    visibility = [
+        "//:__pkg__",
+        "//max/tests:__subpackages__",
+        "//max_private/legacy_architectures:__subpackages__",
+        "//oss/modular/max/tests:__subpackages__",
+    ],
     deps = [
         "//max/python/max/driver",
         "//max/python/max/graph",
@@ -232,10 +238,12 @@ modular_py_library(
     srcs = ["context_utils.py"],
     imports = [".."],
     # Extends the package default with the Qwen4-Exp arch package, whose QSA
-    # tests build their contexts through this helper, and with plugin tests.
+    # tests build their contexts through this helper, the graph-API arch
+    # tests, and plugin tests.
     visibility = [
         "//:__pkg__",
         "//max/tests:__subpackages__",
+        "//max_private/legacy_architectures:__subpackages__",
         "//max_private/qwen4_exp:__pkg__",
         "//oss/modular/max/tests:__subpackages__",
         "//plugins:__subpackages__",

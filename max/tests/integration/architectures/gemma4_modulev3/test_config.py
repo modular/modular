@@ -41,7 +41,7 @@ from max.tensor.sharding import DeviceMesh
 from transformers import AutoConfig
 
 _CONFIG_DIR = Path(
-    "max/tests/integration/architectures/gemma4/configs/gemma4_e4b"
+    "max/tests/integration/architectures/gemma4_modulev3/configs/gemma4_e4b"
 )
 
 
