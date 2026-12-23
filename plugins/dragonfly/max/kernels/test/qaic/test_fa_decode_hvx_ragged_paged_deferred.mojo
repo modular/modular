@@ -376,8 +376,7 @@ def main() raises:
             String("slice 32 tiles"),
         )
 
-        # Layer 0, KV head 0: the deferred base's in-block offset is 0,
-        # the case a base pointer held as an address could not express.
+        # Layer 0, KV head 0: the K base's in-block offset is 0.
         var kv_layer0 = Array[Int, 1](fill=2048)
         all_ok = all_ok and run_deferred_vs_ptr[
             num_cores=num_cores,

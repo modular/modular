@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""The deferred-KV kernel module: `KVCacheArg`, `KVPageMap` and
-`deferred_kv_blocks`."""
+"""The deferred-KV kernel module: `KVCacheArg`, `KVBlockMapping`, `KVPageMap`
+and `deferred_kv_blocks`."""
 
 from .deferred import *

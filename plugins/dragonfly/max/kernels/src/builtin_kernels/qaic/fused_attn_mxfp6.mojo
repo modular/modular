@@ -140,6 +140,7 @@ from .rms_norm import (
     rms_norm_fused_residual_scale_norm_kernel,
     rms_norm_impl,
 )
+from .kv_cache.deferred import KVBlockMapping, KVCacheArg
 from .rope_split_store import (
     VW,
     _INT8_KV_PERCHAN,
@@ -226,13 +227,14 @@ def rope_norm_split_store_decode_kernel[
     store_k: Bool = True,
     store_v: Bool = True,
     crouton_io: Bool = False,
+    deferred_kv: Bool = False,
 ](
     q_out: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     qkv: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     freqs: Pointer[Scalar[freq_dtype], MutUnsafeAnyOrigin],
     row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
     cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
-    kv_blocks: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    kv_blocks: KVCacheArg[dtype, deferred_kv],
     lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
     q_gamma: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     k_gamma: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
@@ -283,7 +285,21 @@ def rope_norm_split_store_decode_kernel[
     rejoins at the caller's following `global_barrier`; that is a rendezvous,
     matching what the elementwise launcher does by reserving thread 4 (its bulk
     HVX loop must not land on the DMA thread).
+
+    `deferred_kv` passes the cache as a `DeferredBuffer` the kernel maps
+    block by block (fp16 only; the int8 quantized stores stay on the pointer
+    path).
     """
+    comptime if deferred_kv:
+        comptime assert (
+            dtype == .float16 and not cache_is_int8
+        ), "rope_norm_split_store_decode_kernel: deferred KV is fp16 only"
+    # This thread's mapping state: one block mapped at a time, replaced when
+    # an item writes a different block, dropped before the thread finishes.
+    # Read only in deferred mode; on the pointer path it stays empty and
+    # optimizes away.
+    var mapping = KVBlockMapping[dtype]()
+
     var thread_id = Int(npu_thread_idx())
     if thread_id >= _NUM_COMPUTE_THREADS:
         return
@@ -312,7 +328,6 @@ def rope_norm_split_store_decode_kernel[
         num_layers * page_size * scale_kvrow
         + layer_idx * page_size * scale_kvrow
     )
-    var blocks_i8 = kv_blocks.unsafe_bitcast[Int8]()
 
     # One head of normalized values, reused across this worker's items: every
     # helper below fills `[0, head_size)` before anything reads it.
@@ -371,11 +386,20 @@ def rope_norm_split_store_decode_kernel[
         if head < num_kv_heads:
             var lut_block, tok_in_block = divmod(pos, page_size)
             var block_idx = Int(lookup_table[bi * lut_stride + lut_block])
-            var row_off = (
-                block_idx * blk_stride0
-                + tok_in_block * kv_row
-                + head * head_size
-            )
+            var cache: Pointer[Scalar[dtype], MutUnsafeAnyOrigin]
+            var row_off: Int
+            comptime if deferred_kv:
+                # The store address is the mapped block's address plus the
+                # in-block offset (layer offset + token row + head).
+                cache = mapping.block(kv_blocks, block_idx, blk_stride0)
+                row_off = tok_in_block * kv_row + head * head_size
+            else:
+                cache = kv_blocks
+                row_off = (
+                    block_idx * blk_stride0
+                    + tok_in_block * kv_row
+                    + head * head_size
+                )
 
             var k_src = token * combined_dim + k_col0 + head * head_size
             var k_input = qkv
@@ -388,11 +412,23 @@ def rope_norm_split_store_decode_kernel[
             var k_dst = k_kv_off + row_off
             var v_dst = v_kv_off + row_off
 
-            var scale_row_off = (
-                block_idx * scale_blk0 + tok_in_block * scale_kvrow + head * sb
-            )
-            var k_scale_off = scale_k_off0 + scale_row_off
-            var v_scale_off = scale_v_off0 + scale_row_off
+            # The int8 view of the cache, for the quantized stores. The
+            # deferred path is fp16-only, so they are compiled out there.
+            var blocks_i8 = cache.unsafe_bitcast[Int8]()
+
+            # The int8 scale-ring offsets, kept off the deferred
+            # instantiation (fp16 only) so no block-offset product is
+            # computed there.
+            var k_scale_off = 0
+            var v_scale_off = 0
+            comptime if not deferred_kv:
+                var scale_row_off = (
+                    block_idx * scale_blk0
+                    + tok_in_block * scale_kvrow
+                    + head * sb
+                )
+                k_scale_off = scale_k_off0 + scale_row_off
+                v_scale_off = scale_v_off0 + scale_row_off
 
             @inline(.always)
             @__allow_legacy_any_origin_fields
@@ -402,7 +438,7 @@ def rope_norm_split_store_decode_kernel[
                         sp, 0, blocks_i8, off, kv_scales, scale_off, head_size
                     )
                 else:
-                    _copy_vec[W=VW](sp, 0, kv_blocks, off, head_size)
+                    _copy_vec[W=VW](sp, 0, cache, off, head_size)
 
             @inline(.always)
             @__allow_legacy_any_origin_fields
@@ -419,7 +455,7 @@ def rope_norm_split_store_decode_kernel[
                     _rope_one_head[interleaved=interleaved, W=VW](
                         sp,
                         0,
-                        kv_blocks,
+                        cache,
                         off,
                         freqs,
                         freq_row,

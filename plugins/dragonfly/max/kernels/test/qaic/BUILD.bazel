@@ -137,9 +137,10 @@ _MANUAL_TESTS = [
     "bench_transpose.mojo",
     "test_hvx_hmx_barrier.mojo",
     # 4-5 GiB of live device allocations: a KV pool larger than one launch
-    # can map (that is what it tests), so run it by hand on an idle device,
-    # not under `//...`.
+    # can map (that is what they test), so run them by hand on an idle
+    # device, not under `//...`.
     "test_fa_deferred_kv_large.mojo",
+    "test_rope_deferred_kv_large.mojo",
     # MXFP8 / MXFP4 GEMV leaves: block scale once per block, aligned loads (R18).
     "test_mx_leaf_scale_once.mojo",
     "test_fa_sparse_decode_fatal.mojo",

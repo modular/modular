@@ -19,9 +19,14 @@ touch, releasing each before mapping the next. This module holds every piece
 of that mechanism the kernels share:
 
 - `KVCacheArg`, the pool's kernel-argument type in either mode;
+- `KVBlockMapping`, a storing thread's one-block-at-a-time mapping state;
 - `KVPageMap`, a load thread's map of runs of consecutive blocks;
 - `deferred_kv_blocks`, which builds the pool's `DeferredBuffer` from its
   rank-6 tensor.
+
+A kernel whose storing threads map one block at a time and whose load
+thread maps runs holds the union of the two: `KVBlockMapping` for the
+blocks written, `KVPageMap` for the runs read.
 """
 
 from std.os import abort
@@ -29,7 +34,7 @@ from std.sys import size_of
 
 from layout import TensorEngine, TensorLayout, TileTensor
 
-from qaic_max.mapping import DeferredBuffer, unsafe_unmap
+from qaic_max.mapping import DeferredBuffer, MappedSpan, unsafe_unmap
 
 # The kernels' share of one NSP's per-core mapping window: what the driver
 # reports as the max single allocation, kMaxMappableAllocBytes minus
@@ -90,6 +95,60 @@ struct NoPageMap(PageMap):
 
     def release(mut self):
         pass
+
+
+struct KVBlockMapping[dtype: DType](Movable):
+    """One storing thread's deferred-KV mapping state.
+
+    Holds the block currently mapped and the `MappedSpan` owning its mapping.
+    When an item writes a different block the old span is released -- unmapped
+    -- before the new block is mapped, so a thread never holds two mappings at
+    once; the span is dropped, unmapping, when the thread finishes.
+    `cur_block` starts at -1, which no block id equals.
+    """
+
+    var cur_block: Int
+    var span: Optional[MappedSpan[Self.dtype]]
+
+    def __init__(out self):
+        self.cur_block = -1
+        self.span = None
+
+    def block(
+        mut self,
+        kv_blocks: DeferredBuffer[Self.dtype],
+        block_idx: Int,
+        block_elems: Int,
+    ) -> Pointer[Scalar[Self.dtype], MutUnsafeAnyOrigin]:
+        """Returns block `block_idx`'s start, mapping it on a change of block.
+
+        One mapping at a time, covering the whole block: the mapping is
+        replaced only when an item writes a different block, the old span
+        released before the new block is mapped. The block's element offset is
+        a full 64-bit count, so a pool past 2^31 elements has block starts a
+        32-bit element offset cannot name. The span owns the mapping (its
+        deinit unmaps), keeping the RAII discipline; the mapping must outlive
+        every store through the returned pointer, which it does wherever this
+        serves a work loop.
+
+        Args:
+            kv_blocks: The pool, unmapped by the launch.
+            block_idx: The block the item writes.
+            block_elems: Elements per block (the rank-6 block stride).
+
+        Returns:
+            The mapped block's first element.
+        """
+        if block_idx != self.cur_block:
+            self.cur_block = block_idx
+            if self.span:
+                _ = self.span.take()
+            self.span = kv_blocks.map(
+                UInt64(block_idx) * UInt64(block_elems), block_elems
+            )
+        guard case .some(ref span) = self.span else:
+            abort("KVBlockMapping.block: the block is not mapped")
+        return span.unsafe_ptr().as_unsafe_any_origin()
 
 
 struct KVPageMap[

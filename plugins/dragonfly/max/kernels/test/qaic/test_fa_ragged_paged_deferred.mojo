@@ -342,8 +342,7 @@ def main() raises:
             layer_idx=1,
         ](ctx, q_lens_a, cache_a, 16, UInt32(0x5EED1001), String("on cache"))
 
-        # Layer 0: the deferred base's in-block offset is 0, the case a
-        # base pointer held as an address could not express.
+        # Layer 0, KV head 0: the K base's in-block offset is 0.
         var q_lens_l0 = Array[Int, 1](fill=64)
         var cache_l0 = Array[Int, 1](fill=1920)
         all_ok = all_ok and run_deferred_vs_ptr[

@@ -44,7 +44,12 @@ from extensibility import Input, MutableInput, Output, Tensor, TileTensorable
 from layout import Coord, coord_to_index_list
 
 from qaic_max import NPUExecutionConfiguration
-
+from qaic_max.mapping import DeferredBuffer
+from .kv_cache.deferred import (
+    KVBlockMapping,
+    KVCacheArg,
+    deferred_kv_blocks,
+)
 from qaic_max.target import (
     HVX_VECTOR_SIZE,
     hvx_mask,
@@ -849,6 +854,7 @@ def rope_split_store_paged_ragged_rows_device[
             var block_idx = Int(
                 lookup_table.unsafe_offset(bi * lut_stride + lut_block)[]
             )
+            var cache = kv_blocks
             var row_off = (
                 block_idx * blk_stride0
                 + tok_in_block * kv_row
@@ -900,7 +906,7 @@ def rope_split_store_paged_ragged_rows_device[
                 _rope_one_head[interleaved=interleaved, W=VW](
                     qkv,
                     token * combined_dim + k_col0 + head * head_size,
-                    kv_blocks,
+                    cache,
                     k_kv_off + row_off,
                     freqs,
                     freq_row,
@@ -910,7 +916,7 @@ def rope_split_store_paged_ragged_rows_device[
                 _copy_vec[W=VW](
                     qkv,
                     token * combined_dim + v_col0 + head * head_size,
-                    kv_blocks,
+                    cache,
                     v_kv_off + row_off,
                     head_size,
                 )
@@ -1204,19 +1210,23 @@ def _rope_norm_split_store_item[
     cache_is_perhead_int8: Bool = False,
     cache_is_perchan_int8: Bool = False,
     cache_is_pertoken_int8: Bool = False,
+    deferred_kv: Bool = False,
 ](
     qkv: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     freqs: Pointer[Scalar[freq_dtype], MutUnsafeAnyOrigin],
     q_out: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
     cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
-    kv_blocks: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    kv_blocks: KVCacheArg[dtype, deferred_kv],
     lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
     q_gamma: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     k_gamma: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     kv_scales: Pointer[Float16, MutUnsafeAnyOrigin],
     scales_lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
     perhead_scale: Pointer[Float16, MutUnsafeAnyOrigin],
+    # The caller's per-thread deferred-mapping state; a dangling pointer when
+    # `deferred_kv` is False.
+    mapping: Pointer[KVBlockMapping[dtype], MutUnsafeAnyOrigin],
     token: Int,
     head: Int,
     batch_size: Int,
@@ -1242,10 +1252,16 @@ def _rope_norm_split_store_item[
 ):
     """One (token, head) work-item of `rope_norm_split_store_paged_ragged_npu`.
 
-    The per-item body of the elementwise launch: norm Q and RoPE it into
-    `q_out`, and for the first `num_kv_heads` heads also norm K (RoPE +
-    store) and V (store) into the paged cache.
+    The shared per-item body of the elementwise launch and of the deferred-KV
+    device function: norm Q and RoPE it into `q_out`, and for the first
+    `num_kv_heads` heads also norm K (RoPE + store) and V (store) into the
+    paged cache. In deferred mode the cache arrives as a `DeferredBuffer` and
+    the item maps the block it writes through `mapping`, one block at a time.
     """
+    comptime if deferred_kv:
+        comptime assert (
+            dtype == .float16
+        ), "rope split store deferred KV: fp16 cache only"
     var hs = head_size
 
     var bi = _batch_of(row_offsets, batch_size, token)
@@ -1270,10 +1286,18 @@ def _rope_norm_split_store_item[
         var kv_head = head
         var lut_block, tok_in_block = divmod(pos, page_size)
         var block_idx = Int(lookup_table[bi * lut_stride + lut_block])
-        var cache = kv_blocks
-        var row_off = (
-            block_idx * blk_stride0 + tok_in_block * kv_row + kv_head * hs
-        )
+        var cache: Pointer[Scalar[dtype], MutUnsafeAnyOrigin]
+        var row_off: Int
+        comptime if deferred_kv:
+            # The store address is the mapped block's address plus the
+            # in-block offset (layer offset + token row + head).
+            cache = mapping[].block(kv_blocks, block_idx, blk_stride0)
+            row_off = tok_in_block * kv_row + kv_head * hs
+        else:
+            cache = kv_blocks
+            row_off = (
+                block_idx * blk_stride0 + tok_in_block * kv_row + kv_head * hs
+            )
 
         var k_src = token * combined_dim + k_col0 + kv_head * hs
         var k_dst = k_kv_off + row_off
@@ -1281,22 +1305,24 @@ def _rope_norm_split_store_item[
 
         # MXINT8 scale offsets: the paged indexing of the int8 K/V through
         # the scale page table, with the head-dim block count `sb`
-        # (= hs / mx_block) in place of `hs`. Unused when `mx_block == 0
-        # (per-tensor).
+        # (= hs / mx_block) in place of `hs`. Unused when `mx_block == 0`
+        # (per-tensor), and kept off the deferred instantiation (fp16 only)
+        # entirely, so no block-offset product is computed there.
         var k_scale_off = 0
         var v_scale_off = 0
-        var scale_block_idx = block_idx
-        comptime if mx_block > 0 or cache_is_pertoken_int8:
-            scale_block_idx = Int(
-                scales_lookup_table[bi * lut_stride + lut_block]
+        comptime if not deferred_kv:
+            var scale_block_idx = block_idx
+            comptime if mx_block > 0 or cache_is_pertoken_int8:
+                scale_block_idx = Int(
+                    scales_lookup_table[bi * lut_stride + lut_block]
+                )
+            var scale_row_off = (
+                scale_block_idx * scale_blk0
+                + tok_in_block * scale_kvrow
+                + kv_head * sb
             )
-        var scale_row_off = (
-            scale_block_idx * scale_blk0
-            + tok_in_block * scale_kvrow
-            + kv_head * sb
-        )
-        k_scale_off = scale_k_off0 + scale_row_off
-        v_scale_off = scale_v_off0 + scale_row_off
+            k_scale_off = scale_k_off0 + scale_row_off
+            v_scale_off = scale_v_off0 + scale_row_off
 
         # PER-HEAD int8: this kv-head's FROZEN deqs -> reciprocals for the
         # scalar quant store.  Table layout [layer, {K=0, V=1}, kv_head].
@@ -1516,13 +1542,17 @@ def rope_norm_split_store_paged_ragged_npu[
     # scale). The read side (decode `kv_is_pertoken_int8`, prefill `mx_block ==
     # head_dim`) applies it per key.
     cache_is_pertoken_int8: Bool = False,
+    # Deferred-KV mode: `kv_blocks` is a `DeferredBuffer` the kernel maps
+    # block by block, so the pool is not bounded by what one launch can map.
+    # fp16 caches only; the int8 stores stay on the pointer path.
+    deferred_kv: Bool = False,
 ](
     qkv: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     freqs: Pointer[Scalar[freq_dtype], MutUnsafeAnyOrigin],
     q_out: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
     cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
-    kv_blocks: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    kv_blocks: KVCacheArg[dtype, deferred_kv],
     lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
     q_gamma: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
     k_gamma: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
@@ -1555,7 +1585,63 @@ def rope_norm_split_store_paged_ragged_npu[
     `mo.composite.reduce.rms_norm` ops + re-concat are removed upstream. When `k_eq_v`,
     `qkv` is `[q|k]` (no V region) and the K head feeds both the K and V stores
     via one shared `inv_rms`; otherwise `qkv` is `[q|k|v]`.
+
+    In deferred mode the cache is a `DeferredBuffer` and the work runs as one
+    device launch (`rope_norm_split_store_paged_ragged_device`) instead of the
+    elementwise closure, which cannot carry a `DeferredBuffer` (the launch
+    would have to map it like a pointer).
     """
+    comptime if deferred_kv:
+        comptime assert (
+            dtype == .float16
+        ), "rope_norm_split_store_paged_ragged_npu: deferred KV is fp16 only"
+        comptime assert (
+            not cache_is_int8
+            and not cache_is_perhead_int8
+            and not cache_is_perchan_int8
+            and not cache_is_pertoken_int8
+            and mx_block == 0
+        ), (
+            "rope_norm_split_store_paged_ragged_npu: deferred KV does not"
+            " take the int8 stores"
+        )
+        comptime kernel = rope_norm_split_store_paged_ragged_device[
+            dtype=dtype,
+            freq_dtype=freq_dtype,
+            num_cores=DRAGONFLY_NUM_CORES,
+            interleaved=interleaved,
+            k_eq_v=k_eq_v,
+        ]
+        var compiled = ctx.compile_function[kernel]()
+        ctx.enqueue_function(
+            NPUExecutionConfiguration(
+                num_cores=DRAGONFLY_NUM_CORES,
+                core_thread_mask=UInt32(hvx_mask()),
+            ),
+            compiled,
+            qkv,
+            freqs,
+            q_out,
+            row_offsets,
+            cache_lengths,
+            kv_blocks,
+            lookup_table,
+            q_gamma,
+            k_gamma,
+            total_seq_len,
+            batch_size,
+            q_dim,
+            combined_dim,
+            head_size,
+            num_kv_heads,
+            num_layers,
+            page_size,
+            lut_stride,
+            layer_idx,
+            eps,
+        )
+        return
+
     var num_q_heads = q_dim // head_size
     var kv_row = num_kv_heads * head_size
     var k_col0 = q_dim
@@ -1675,6 +1761,10 @@ def rope_norm_split_store_paged_ragged_npu[
             p_kvscale,
             p_slut,
             p_perhead,
+            # The pointer path never maps; the state pointer is unused.
+            Pointer[
+                KVBlockMapping[dtype], MutUnsafeAnyOrigin
+            ].unsafe_dangling(),
             idx[0],
             idx[1],
             v_batch,
@@ -1958,6 +2048,160 @@ def rope_norm_split_store_paged_ragged_npu[
     )
 
 
+@__llvm_metadata(`llvm.hexagon_hvx`)
+def rope_norm_split_store_paged_ragged_device[
+    dtype: DType,
+    freq_dtype: DType,
+    //,
+    *,
+    num_cores: Int,
+    interleaved: Bool,
+    k_eq_v: Bool,
+](
+    qkv: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    freqs: Pointer[Scalar[freq_dtype], MutUnsafeAnyOrigin],
+    q_out: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    row_offsets: Pointer[UInt32, MutUnsafeAnyOrigin],
+    cache_lengths: Pointer[UInt32, MutUnsafeAnyOrigin],
+    kv_blocks: DeferredBuffer[dtype],
+    lookup_table: Pointer[UInt32, MutUnsafeAnyOrigin],
+    q_gamma: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    k_gamma: Pointer[Scalar[dtype], MutUnsafeAnyOrigin],
+    total_seq_len: Int,
+    batch_size: Int,
+    q_dim: Int,
+    combined_dim: Int,
+    head_size: Int,
+    num_kv_heads: Int,
+    num_layers: Int,
+    page_size: Int,
+    lut_stride: Int,
+    layer_idx: Int,
+    eps: Float32,
+):
+    """`rope_norm_split_store_paged_ragged_npu` as one device launch, fp16 only.
+
+    The elementwise launch hands its work items to the vector threads through
+    a closure, and a closure cannot carry a `DeferredBuffer` (the launch
+    would have to map it like a pointer). This entry runs the same items with
+    the same deal -- contiguous ranges, core by core -- so the deferred-KV mode
+    of the op has a launch that passes the cache unmapped. The int8 stores
+    stay on the elementwise path.
+
+    Parameters:
+        dtype: The element type of `qkv`, `q_out` and `kv_blocks` (fp16).
+        freq_dtype: The element type of `freqs`.
+        num_cores: The number of cores the launch asks for. The work goes to
+            this many cores, or to every core the device has if that is
+            fewer.
+        interleaved: Whether RoPE pairs neighbouring channels.
+        k_eq_v: Whether `qkv` is `[q|k]` with V reusing the K projection.
+
+    Args:
+        qkv: The `[total_seq_len, combined_dim]` raw Q | K | V rows.
+        freqs: The cos/sin table, `head_size` values per position.
+        q_out: The `[total_seq_len, q_dim]` roped Q.
+        row_offsets: The `batch_size + 1` token offsets of the sequences.
+        cache_lengths: The cached tokens of each sequence before this step.
+        kv_blocks: The rank-6 paged KV pool, unmapped by the launch.
+        lookup_table: The physical block of each sequence's logical blocks.
+        q_gamma: The per-head Q norm weight.
+        k_gamma: The per-head K norm weight.
+        total_seq_len: The number of tokens in this step.
+        batch_size: The number of sequences.
+        q_dim: The Q width of a token.
+        combined_dim: The `qkv` row width.
+        head_size: The width of a head.
+        num_kv_heads: The number of KV heads.
+        num_layers: The number of layers in the pool.
+        page_size: The tokens per block.
+        lut_stride: The `lookup_table` row width.
+        layer_idx: The layer this step stores.
+        eps: The norm epsilon.
+    """
+    comptime assert dtype == .float16, (
+        "rope_norm_split_store_paged_ragged_device: fp16 only (int8 KV ->"
+        " the elementwise launch)"
+    )
+    comptime num_threads = num_hvx_threads()
+    var thread = npu_thread_idx()
+    var cores = min(num_cores, npu_num_cores())
+    var core = npu_core_idx()
+    if thread >= num_threads or core >= cores:
+        return
+
+    var num_q_heads = q_dim // head_size
+    var kv_row = num_kv_heads * head_size
+    var k_col0 = q_dim
+    var v_col0 = q_dim + kv_row
+    var blk_stride0 = 2 * num_layers * page_size * kv_row
+    var layer_off = layer_idx * page_size * kv_row
+    var kv_stride = num_layers * page_size * kv_row
+    var k_kv_off = layer_off
+    var v_kv_off = kv_stride + layer_off
+
+    # This thread's deferred-mapping state; the pointer mode leaves it empty.
+    var mapping = KVBlockMapping[dtype]()
+    var map_ptr = Pointer(to=mapping).as_unsafe_any_origin()
+
+    # `npu_work_range`'s split.
+    var num_items = total_seq_len * num_q_heads
+    var chunk = ceildiv(num_items, cores * num_threads)
+    var start = (core * num_threads + thread) * chunk
+    var end = min(start + chunk, num_items)
+    if start >= end:
+        return
+
+    var token, head = divmod(start, num_q_heads)
+    for _ in range(start, end):
+        _rope_norm_split_store_item[
+            interleaved=interleaved,
+            k_eq_v=k_eq_v,
+            deferred_kv=True,
+        ](
+            qkv,
+            freqs,
+            q_out,
+            row_offsets,
+            cache_lengths,
+            kv_blocks,
+            lookup_table,
+            q_gamma,
+            k_gamma,
+            # The int8 scale operands: absent on the fp16 path.
+            Pointer[Float16, MutUnsafeAnyOrigin].unsafe_dangling(),
+            Pointer[UInt32, MutUnsafeAnyOrigin].unsafe_dangling(),
+            Pointer[Float16, MutUnsafeAnyOrigin].unsafe_dangling(),
+            map_ptr,
+            token,
+            head,
+            batch_size,
+            q_dim,
+            combined_dim,
+            head_size,
+            num_kv_heads,
+            kv_row,
+            k_col0,
+            v_col0,
+            page_size,
+            lut_stride,
+            blk_stride0,
+            k_kv_off,
+            v_kv_off,
+            0,  # The int8 scale-ring strides: absent on the fp16 path.
+            0,
+            0,
+            0,
+            0,
+            layer_idx,
+            eps,
+        )
+        head += 1
+        if head == num_q_heads:
+            head = 0
+            token += 1
+
+
 @extensibility.register(
     "kv_cache.rope_split_store.ragged.paged.with_qk_norm", DRAGONFLY
 )
@@ -1967,6 +2211,7 @@ struct RopeSplitStoreRaggedPagedWithQkNorm:
         interleaved: Bool,
         epsilon: Float32,
         k_eq_v: Bool,
+        deferred_kv: Bool = False,
     ](
         output: Some[Output & Tensor],
         qkv: Some[Input & Tensor],
@@ -2074,9 +2319,28 @@ struct RopeSplitStoreRaggedPagedWithQkNorm:
             .unsafe_ptr()
             .unsafe_bitcast[Scalar[qkv_dtype]]()
         )
+        # The cache argument: the pool's pointer, or in deferred mode the
+        # `DeferredBuffer` covering it, unmapped by the launch. The op's
+        # `cache_dtype` and `qkv_dtype` params are distinct comptime values
+        # that the assert above proves equal, so rebind names the buffer in
+        # the kernel's dtype.
+        var blocks_arg: KVCacheArg[qkv_dtype, deferred_kv]
+        comptime if deferred_kv:
+            blocks_arg = rebind[DeferredBuffer[qkv_dtype]](
+                deferred_kv_blocks(kv_blocks.to_tile_tensor[cache_dtype]())
+            )
+        else:
+            blocks_arg = blocks_ptr
+        var lut_ptr = (
+            kv_lookup_table.to_tile_tensor[DType.uint32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True]()
+        )
         rope_norm_split_store_paged_ragged_npu[
             interleaved=interleaved,
             k_eq_v=k_eq_v,
+            deferred_kv=deferred_kv,
         ](
             qkv.to_tile_tensor[qkv_dtype]()
             .as_unsafe_any_origin()
@@ -2095,7 +2359,7 @@ struct RopeSplitStoreRaggedPagedWithQkNorm:
             .as_unsafe_any_origin()
             .unsafe_ptr()
             .unsafe_mut_cast[True](),
-            blocks_ptr.as_unsafe_any_origin(),
+            blocks_arg,
             kv_lookup_table.to_tile_tensor[DType.uint32]()
             .as_unsafe_any_origin()
             .unsafe_ptr()
@@ -2108,19 +2372,10 @@ struct RopeSplitStoreRaggedPagedWithQkNorm:
             .as_unsafe_any_origin()
             .unsafe_ptr()
             .unsafe_mut_cast[True](),
-            # fp16: kv_scales/perhead_scale are unused (the `fused_body` reads
-            # are comptime-guarded off, cache_is_int8 == cache_is_perhead_int8
-            # == False here) but are still CAPTURED into the elementwise NPU
-            # closure and resolved against the JIT buffer map at launch, so pass
-            # the registered fp16 `kv_blocks` pointer as a never-read stand-in
-            # (a dangling pointer is absent from the map -> "device pointer not
-            # found in JIT buffer map"). int8 routes through the `.scaled` op,
-            # which supplies the real paged kv_scales / per-head deq table.
+            # int8 routes through the `.scaled` op, which supplies the real
+            # paged kv_scales / per-head deq table.
             blocks_ptr.unsafe_bitcast[Float16]().as_unsafe_any_origin(),
-            kv_lookup_table.to_tile_tensor[DType.uint32]()
-            .as_unsafe_any_origin()
-            .unsafe_ptr()
-            .unsafe_mut_cast[True](),
+            lut_ptr,
             blocks_ptr.unsafe_bitcast[Float16]().as_unsafe_any_origin(),
             total_seq_len,
             batch_size,

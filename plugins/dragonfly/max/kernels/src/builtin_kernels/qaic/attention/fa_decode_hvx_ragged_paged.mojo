@@ -23,10 +23,9 @@ Same algorithm as `fa_decode_hvx`:
     `std.math.exp`; lossless vs it on gemma-4-31B) at width=32 in softmax.
 
 Three things differ from fa_decode_hvx:
-  1. DMA source offset uses `_kv_dma_src_offset_bytes[paged=True]`,
-     which walks the per-batch page table to map a logical kv-tile
-     start to a (block_id, row_in_page) pair in the rank-6 paged-block
-     buffer.
+  1. The DMA source address comes from `_kv_dma_src[paged=True]`, which
+     walks the per-batch page table to map a logical kv-tile start to a
+     (block_id, row_in_page) pair in the rank-6 paged-block buffer.
   2. Outer batch loop over `b`.
   3. Metadata (q_offsets, cache_lengths, kv_lookup_table) DMA'd to
      VTCM once at kernel start.
@@ -408,7 +407,7 @@ def _dec_prologue_dma[
 
     `DT_KV` is the KV cache's element size in bytes, which is NOT `DT` on the
     quantised path: Q stays fp16 while the cache is bytes. The K/V bases are
-    byte-typed and their offsets come from `_kv_dma_src_offset_bytes`, so base
+    byte-typed and `_kv_dma_src` returns their full source addresses, so base
     and offset agree in unit by construction; `DT` still sizes the Q
     descriptor.
     DMA-only role -- caller gates the call with `if is_dma:` and the caller's

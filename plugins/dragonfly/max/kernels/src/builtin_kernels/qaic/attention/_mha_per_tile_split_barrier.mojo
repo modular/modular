@@ -1448,7 +1448,7 @@ def _submit_k_tile[
     `src` is the tile's first byte, as `_kv_dma_src` computes it; the sparse
     walk ignores it and gathers from `kv_ddr` through the page table.
 
-    Dense: one 2-D DMA of the contiguous key range at `src_off_bytes`. Sparse:
+    Dense: one 2-D DMA of the contiguous key range at `src`. Sparse:
     key slot `tile_start + r` lands in row `r`, read from logical row
     `paged_meta.sparse_rows[...]` of the paged cache, in the indexer's order;
     a run of slots adjacent in the cache (a selected k-pool's 4 tokens, one
