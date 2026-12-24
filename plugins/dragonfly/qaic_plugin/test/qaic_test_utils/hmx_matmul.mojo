@@ -108,9 +108,9 @@ def hmx_matmul_kernel[
     var is_hmx = tid == hmx_thread_id()
     var is_dma = tid == dma_thread_id()
 
-    var m = Int(m_ptr[0])
-    var k = Int(k_ptr[0])
-    var n = Int(n_ptr[0])
+    var m = Int(m_ptr[])
+    var k = Int(k_ptr[])
+    var n = Int(n_ptr[])
 
     var lhs_bytes = m * k * 2
     var rhs_bytes = k * n * 2

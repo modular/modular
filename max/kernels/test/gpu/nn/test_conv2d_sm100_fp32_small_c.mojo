@@ -83,7 +83,7 @@ def _float_value(i: Int, salt: Int) -> Float32:
     return Float32((h >> 8) % 2000001) / 1000000.0 - 1.0
 
 
-def _fill[exact: Bool](buf: HostBuffer[.float32], n: Int, salt: Int):
+def _fill[exact: Bool](mut buf: HostBuffer[.float32], n: Int, salt: Int):
     for i in range(n):
         comptime if exact:
             buf[i] = _hash_value(i, salt)

@@ -21,7 +21,7 @@ the residual before the norm fails. A row wider than one block is refused even
 where the plain fused norm would spread it over a cluster.
 """
 
-from std.math import rsqrt
+from std.math import isclose, rsqrt
 from std.random import random_float64
 from std.sys import size_of
 
@@ -45,6 +45,26 @@ comptime NUM_ITERS = 7
 
 def _bf16(x: Float32) -> Float32:
     return x.cast[dtype]().cast[.float32]()
+
+
+def _assert_close(
+    host: Span[Scalar[dtype], _],
+    want: Span[Float32, _],
+    got: Span[mut=True, Float32, _],
+) raises:
+    """Checks an output against its reference, with `got` as scratch."""
+    comptime atol = 2e-2
+    comptime rtol = 1e-2
+    var all_close = True
+    for i in range(len(want)):
+        got[i] = host[i].cast[.float32]()
+        all_close = all_close and Bool(
+            isclose(got[i], want[i], atol=atol, rtol=rtol)
+        )
+    # `assert_almost_equal` formats a message for every element, which is slow
+    # at 8 ranks. Run it only on a failed output, for its report.
+    if not all_close:
+        assert_almost_equal(got, want, atol=atol, rtol=rtol)
 
 
 def post_norm_residual_test[
@@ -165,26 +185,10 @@ def post_norm_residual_test[
         for g in range(ngpus):
             list_of_ctx[g].enqueue_copy(host, joined[g])
             list_of_ctx[g].synchronize()
-            for i in range(size):
-                got[i] = host[i].cast[.float32]()
-            assert_almost_equal(
-                got.unsafe_ptr(),
-                want_joined.unsafe_ptr(),
-                num_elements=size,
-                atol=2e-2,
-                rtol=1e-2,
-            )
+            _assert_close(host, want_joined, got)
             list_of_ctx[g].enqueue_copy(host, normed[g])
             list_of_ctx[g].synchronize()
-            for i in range(size):
-                got[i] = host[i].cast[.float32]()
-            assert_almost_equal(
-                got.unsafe_ptr(),
-                want_normed.unsafe_ptr(),
-                num_elements=size,
-                atol=2e-2,
-                rtol=1e-2,
-            )
+            _assert_close(host, want_normed, got)
         print("  [ok] iter", it)
 
     # Keep `mix_host` alive until its async copy completes.
@@ -260,6 +264,10 @@ def main() raises:
         DeviceContext.number_of_devices() > 1, "must have multiple GPUs"
     )
     assert_true(enable_p2p(), "failed to enable P2P access between GPUs")
+    print(
+        t"====lamport-post-norm-residual device_count= "
+        t"{DeviceContext.number_of_devices()}"
+    )
 
     run_all[2]()
     var ctx = DeviceContext(device_id=0)
@@ -267,4 +275,6 @@ def main() raises:
     wide_row_test(ctx, Signal.unsafe_ptr_from(sig))
     if DeviceContext.number_of_devices() >= 4:
         run_all[4]()
+    if DeviceContext.number_of_devices() >= 8:
+        run_all[8]()
     print("All Lamport post-norm residual checks passed.")

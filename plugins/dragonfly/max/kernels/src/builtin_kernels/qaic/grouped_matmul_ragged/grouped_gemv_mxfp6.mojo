@@ -349,7 +349,7 @@ def grouped_gemv_mxfp6_kernel[
         var a_row_elems = a_row_bytes // 2
         for m in range(total_rows):
             for k in range(K, k_padded):
-                a_f16[m * a_row_elems + k] = 0
+                a_f16.unsafe_offset(m * a_row_elems + k)[] = 0
     sync_hvx_threads(UInt32(thread_id))
     var a_pairs = a_vtcm.unsafe_bitcast[Int32]()
 
@@ -390,10 +390,10 @@ def grouped_gemv_mxfp6_kernel[
                 ceildiv(lo + row_tiles_per_expert - first_tile, tile_stride),
                 my_tiles,
             )
-            var row0 = Int(esi_vtcm[e])
-            var m_e = Int(esi_vtcm[e + 1]) - row0
+            var row0 = Int(esi_vtcm.unsafe_offset(e)[])
+            var m_e = Int(esi_vtcm.unsafe_offset(e + 1)[]) - row0
             for i in range(i_lo, i_hi):
-                arr_expert_id[i] = eid_vtcm[e]
+                arr_expert_id[i] = eid_vtcm.unsafe_offset(e)[]
                 arr_row_tile[i] = Int32(first_tile + i * tile_stride - lo)
                 arr_row_base[i] = Int32(row0)
                 arr_m_count[i] = Int32(m_e)
@@ -485,7 +485,7 @@ def grouped_gemv_mxfp6_kernel[
                     )
                 else:
                     for r in range(N - col0):
-                        c_row[r] = rows[r].cast[.float16]()
+                        c_row.unsafe_offset(r)[] = rows[r].cast[.float16]()
 
 
 def grouped_gemv_mxfp6_dispatch[

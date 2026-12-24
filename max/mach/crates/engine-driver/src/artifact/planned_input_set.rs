@@ -2596,7 +2596,8 @@ fn stage<'a>(
         | Field::NextDraftScores
         | Field::VerifyLengths
         | Field::NextDraftProbs
-        | Field::NextWatermarkState => unreachable!("an output field in an input plan"),
+        | Field::NextWatermarkState
+        | Field::DebugOutput => unreachable!("an output field in an input plan"),
         // The previous step's draft scores, staged at the width the export
         // fixed; a step without a carrier stages zeros at that width.
         Field::DraftScores => {

@@ -30,6 +30,36 @@
     "status": 301
   },
   {
+    "source": "/docs/manual/basics/",
+    "dest": "/docs/manual/tour/",
+    "status": 301
+  },
+  {
+    "source": "/docs/manual/variables/",
+    "dest": "/docs/reference/simple-statements/",
+    "status": 301
+  },
+  {
+    "source": "/docs/manual/types/",
+    "dest": "/docs/reference/numeric-types/",
+    "status": 301
+  },
+  {
+    "source": "/docs/manual/operators/",
+    "dest": "/docs/reference/operators/",
+    "status": 301
+  },
+  {
+    "source": "/docs/manual/structs/",
+    "dest": "/docs/manual/tour/structs/",
+    "status": 301
+  },
+  {
+    "source": "/docs/manual/structs/operator-support/",
+    "dest": "/docs/reference/operators/",
+    "status": 301
+  },
+  {
     "source": "/docs/manual/pointers/unsafe-pointers/",
     "dest": "/docs/manual/pointers/using-pointers/",
     "status": 301

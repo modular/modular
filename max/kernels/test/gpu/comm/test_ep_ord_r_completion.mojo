@@ -67,7 +67,7 @@ def producer_kernel(
     # Unique per-(generation, expert, slot) payload markers, stored directly
     # into the destination GPU's buffer, BEFORE the election.
     for i in range(PAYLOAD_PER_EXPERT):
-        peer_payload[expert * PAYLOAD_PER_EXPERT + i] = (
+        peer_payload.unsafe_offset(expert * PAYLOAD_PER_EXPERT + i)[] = (
             generation * 100_000 + UInt64(expert) * 100 + UInt64(i)
         )
 
@@ -77,7 +77,7 @@ def producer_kernel(
         )
         # The 1-entry peer array already points AT the peer, so index 0 is
         # the true remote buffer.
-        tickets[expert] = ep_signal_completion[
+        tickets.unsafe_offset(expert)[] = ep_signal_completion[
             False,
             n_experts_per_device=N_EXPERTS,
             has_rank_flag=True,
@@ -121,13 +121,13 @@ def consumer_kernel(
     # payload byte must be visible -- with NO further acquire and NO wait on
     # any per-expert word (progress data, never eligibility).
     for e in range(N_EXPERTS):
-        if recv_count[e] != generation * 100_000 + UInt64(e):
+        if recv_count.unsafe_offset(e)[] != generation * 100_000 + UInt64(e):
             bad += 1
         for i in range(PAYLOAD_PER_EXPERT):
             var want = generation * 100_000 + UInt64(e) * 100 + UInt64(i)
-            if payload[e * PAYLOAD_PER_EXPERT + i] != want:
+            if payload.unsafe_offset(e * PAYLOAD_PER_EXPERT + i)[] != want:
                 bad += 1
-    result[0] = bad
+    result[] = bad
 
     # Destination-restore rule (frozen protocol): the CONSUMER restores the
     # sentinel after consuming the dispatch, so a stale flag can never satisfy

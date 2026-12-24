@@ -338,18 +338,18 @@ struct Naive2dConvolution[
                         # Iterate on channels dimension.
                         for c in range(C_per_group * g, C_per_group * (g + 1)):
                             # Accumulate product of input data filter data.
-                            var input_val = self.input[
+                            var input_val = self.input.unsafe_offset(
                                 c + C * (w_in + W * (h_in + H * (d_in + D * n)))
-                            ]
+                            )[]
                             var c_in_group = c % C_per_group
-                            var filter_val = self.filter[
+                            var filter_val = self.filter.unsafe_offset(
                                 f
                                 + F
                                 * (
                                     c_in_group
                                     + C_per_group * (s + S * (r + R * q))
                                 )
-                            ]
+                            )[]
                             value += (
                                 input_val.cast[Self.output_type]()
                                 * filter_val.cast[Self.output_type]()
@@ -7109,11 +7109,11 @@ def _conv3d_cudnn_depth_tiled[
     var dilation_a = dilation_a_alloc.unsafe_ptr()
 
     # Filter dims (constant across tiles).
-    filter_dims[0] = Int32(filter.dim[0]())
-    filter_dims[1] = Int32(filter.dim[1]())
-    filter_dims[2] = Int32(filter.dim[2]())
-    filter_dims[3] = Int32(filter.dim[3]())
-    filter_dims[4] = Int32(filter.dim[4]())
+    filter_dims[] = Int32(filter.dim[0]())
+    filter_dims.unsafe_offset(1)[] = Int32(filter.dim[1]())
+    filter_dims.unsafe_offset(2)[] = Int32(filter.dim[2]())
+    filter_dims.unsafe_offset(3)[] = Int32(filter.dim[3]())
+    filter_dims.unsafe_offset(4)[] = Int32(filter.dim[4]())
 
     check_cudnn_error(
         cudnnSetFilterNdDescriptor(
@@ -7126,12 +7126,12 @@ def _conv3d_cudnn_depth_tiled[
     )
 
     # Convolution params (constant except padding for first tile).
-    stride_a[0] = Int32(stride[0])
-    stride_a[1] = Int32(stride[1])
-    stride_a[2] = Int32(stride[2])
-    dilation_a[0] = Int32(dilation[0])
-    dilation_a[1] = Int32(dilation[1])
-    dilation_a[2] = Int32(dilation[2])
+    stride_a[] = Int32(stride[0])
+    stride_a.unsafe_offset(1)[] = Int32(stride[1])
+    stride_a.unsafe_offset(2)[] = Int32(stride[2])
+    dilation_a[] = Int32(dilation[0])
+    dilation_a.unsafe_offset(1)[] = Int32(dilation[1])
+    dilation_a.unsafe_offset(2)[] = Int32(dilation[2])
 
     var alpha = Float32(1.0)
     var beta = Float32(0.0)
@@ -7175,11 +7175,11 @@ def _conv3d_cudnn_depth_tiled[
 
         # --- Set up tile descriptors ---
         # Input tile: [N, this_d_in, H, W, C]
-        input_dims[0] = Int32(N)
-        input_dims[1] = Int32(C)
-        input_dims[2] = Int32(this_d_in)
-        input_dims[3] = Int32(H)
-        input_dims[4] = Int32(W)
+        input_dims[] = Int32(N)
+        input_dims.unsafe_offset(1)[] = Int32(C)
+        input_dims.unsafe_offset(2)[] = Int32(this_d_in)
+        input_dims.unsafe_offset(3)[] = Int32(H)
+        input_dims.unsafe_offset(4)[] = Int32(W)
 
         check_cudnn_error(
             cudnnSetTensorNdDescriptorEx(
@@ -7192,11 +7192,11 @@ def _conv3d_cudnn_depth_tiled[
         )
 
         # Output tile: [N, this_d_out, H_out, W_out, F]
-        output_dims[0] = Int32(N)
-        output_dims[1] = Int32(F_out)
-        output_dims[2] = Int32(this_d_out)
-        output_dims[3] = Int32(H_out)
-        output_dims[4] = Int32(W_out)
+        output_dims[] = Int32(N)
+        output_dims.unsafe_offset(1)[] = Int32(F_out)
+        output_dims.unsafe_offset(2)[] = Int32(this_d_out)
+        output_dims.unsafe_offset(3)[] = Int32(H_out)
+        output_dims.unsafe_offset(4)[] = Int32(W_out)
 
         check_cudnn_error(
             cudnnSetTensorNdDescriptorEx(
@@ -7209,9 +7209,9 @@ def _conv3d_cudnn_depth_tiled[
         )
 
         # Convolution with tile-specific depth padding.
-        pad_a[0] = Int32(tile_pad_front)
-        pad_a[1] = Int32(padding[1])
-        pad_a[2] = Int32(padding[2])
+        pad_a[] = Int32(tile_pad_front)
+        pad_a.unsafe_offset(1)[] = Int32(padding[1])
+        pad_a.unsafe_offset(2)[] = Int32(padding[2])
 
         check_cudnn_error(
             cudnnSetConvolutionNdDescriptor(
@@ -7362,11 +7362,11 @@ def _conv3d_cudnn[
     # Input: NDHWC in memory, described as NHWC format with dims [N,C,D,H,W].
     var input_dims_alloc = alloc[Int32]({length = 5}).into_managed()
     var input_dims = input_dims_alloc.unsafe_ptr()
-    input_dims[0] = Int32(input.dim[0]())  # N
-    input_dims[1] = Int32(input.dim[4]())  # C
-    input_dims[2] = Int32(input.dim[1]())  # D
-    input_dims[3] = Int32(input.dim[2]())  # H
-    input_dims[4] = Int32(input.dim[3]())  # W
+    input_dims[] = Int32(input.dim[0]())  # N
+    input_dims.unsafe_offset(1)[] = Int32(input.dim[4]())  # C
+    input_dims.unsafe_offset(2)[] = Int32(input.dim[1]())  # D
+    input_dims.unsafe_offset(3)[] = Int32(input.dim[2]())  # H
+    input_dims.unsafe_offset(4)[] = Int32(input.dim[3]())  # W
 
     check_cudnn_error(
         cudnnSetTensorNdDescriptorEx(
@@ -7381,11 +7381,13 @@ def _conv3d_cudnn[
     # Filter: FCQRS layout [F, C/groups, Q, R, S], described as NCHW format.
     var filter_dims_alloc = alloc[Int32]({length = 5}).into_managed()
     var filter_dims = filter_dims_alloc.unsafe_ptr()
-    filter_dims[0] = Int32(filter.dim[0]())  # F (out_channels)
-    filter_dims[1] = Int32(filter.dim[1]())  # C (in_channels / groups)
-    filter_dims[2] = Int32(filter.dim[2]())  # Q (depth)
-    filter_dims[3] = Int32(filter.dim[3]())  # R (height)
-    filter_dims[4] = Int32(filter.dim[4]())  # S (width)
+    filter_dims[] = Int32(filter.dim[0]())  # F (out_channels)
+    filter_dims.unsafe_offset(1)[] = Int32(
+        filter.dim[1]()
+    )  # C (in_channels / groups)
+    filter_dims.unsafe_offset(2)[] = Int32(filter.dim[2]())  # Q (depth)
+    filter_dims.unsafe_offset(3)[] = Int32(filter.dim[3]())  # R (height)
+    filter_dims.unsafe_offset(4)[] = Int32(filter.dim[4]())  # S (width)
 
     check_cudnn_error(
         cudnnSetFilterNdDescriptor(
@@ -7400,21 +7402,21 @@ def _conv3d_cudnn[
     # Convolution: 3 spatial dimensions.
     var pad_a_alloc = alloc[Int32]({length = 3}).into_managed()
     var pad_a = pad_a_alloc.unsafe_ptr()
-    pad_a[0] = Int32(padding[0])
-    pad_a[1] = Int32(padding[1])
-    pad_a[2] = Int32(padding[2])
+    pad_a[] = Int32(padding[0])
+    pad_a.unsafe_offset(1)[] = Int32(padding[1])
+    pad_a.unsafe_offset(2)[] = Int32(padding[2])
 
     var stride_a_alloc = alloc[Int32]({length = 3}).into_managed()
     var stride_a = stride_a_alloc.unsafe_ptr()
-    stride_a[0] = Int32(stride[0])
-    stride_a[1] = Int32(stride[1])
-    stride_a[2] = Int32(stride[2])
+    stride_a[] = Int32(stride[0])
+    stride_a.unsafe_offset(1)[] = Int32(stride[1])
+    stride_a.unsafe_offset(2)[] = Int32(stride[2])
 
     var dilation_a_alloc = alloc[Int32]({length = 3}).into_managed()
     var dilation_a = dilation_a_alloc.unsafe_ptr()
-    dilation_a[0] = Int32(dilation[0])
-    dilation_a[1] = Int32(dilation[1])
-    dilation_a[2] = Int32(dilation[2])
+    dilation_a[] = Int32(dilation[0])
+    dilation_a.unsafe_offset(1)[] = Int32(dilation[1])
+    dilation_a.unsafe_offset(2)[] = Int32(dilation[2])
 
     check_cudnn_error(
         cudnnSetConvolutionNdDescriptor(
@@ -7437,11 +7439,11 @@ def _conv3d_cudnn[
     # Output: NDHWC in memory, described as NHWC format with dims [N,C,D,H,W].
     var output_dims_alloc = alloc[Int32]({length = 5}).into_managed()
     var output_dims = output_dims_alloc.unsafe_ptr()
-    output_dims[0] = Int32(output.dim[0]())  # N
-    output_dims[1] = Int32(output.dim[4]())  # C (out_channels)
-    output_dims[2] = Int32(output.dim[1]())  # D_out
-    output_dims[3] = Int32(output.dim[2]())  # H_out
-    output_dims[4] = Int32(output.dim[3]())  # W_out
+    output_dims[] = Int32(output.dim[0]())  # N
+    output_dims.unsafe_offset(1)[] = Int32(output.dim[4]())  # C (out_channels)
+    output_dims.unsafe_offset(2)[] = Int32(output.dim[1]())  # D_out
+    output_dims.unsafe_offset(3)[] = Int32(output.dim[2]())  # H_out
+    output_dims.unsafe_offset(4)[] = Int32(output.dim[3]())  # W_out
 
     check_cudnn_error(
         cudnnSetTensorNdDescriptorEx(

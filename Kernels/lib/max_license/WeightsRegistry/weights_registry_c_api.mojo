@@ -47,8 +47,8 @@ def create_weights_registry(
         capacity=size
     )
     for i in range(size):
-        var name = String(unsafe_from_utf8_ptr=names[unsafe_offset=i])
-        weights_dict[name] = data[unsafe_offset=i]
+        var name = String(unsafe_from_utf8_ptr=names.unsafe_offset(i)[])
+        weights_dict[name] = data.unsafe_offset(i)[]
 
     # Emplace a new weights registry into the output pointer.
     var ptr = OwnedPointer(WeightsRegistry(weights_dict^))

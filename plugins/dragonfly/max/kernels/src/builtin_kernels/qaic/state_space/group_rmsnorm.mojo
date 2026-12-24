@@ -151,8 +151,10 @@ def gated_group_rmsnorm_npu[
         var m2 = reduce_add(acc)[0]
         while i < gs:
             var gated = (
-                Float32(p_y[base + i])
-                * _silu_f32(SIMD[.float32, 1](Float32(p_gate[base + i])))[0]
+                Float32(p_y.unsafe_offset(base + i)[])
+                * _silu_f32(
+                    SIMD[.float32, 1](Float32(p_gate.unsafe_offset(base + i)[]))
+                )[0]
             )
             m2 += gated * gated
             i += 1
@@ -175,11 +177,15 @@ def gated_group_rmsnorm_npu[
             j += W
         while j < gs:
             var gated = (
-                Float32(p_y[base + j])
-                * _silu_f32(SIMD[.float32, 1](Float32(p_gate[base + j])))[0]
+                Float32(p_y.unsafe_offset(base + j)[])
+                * _silu_f32(
+                    SIMD[.float32, 1](Float32(p_gate.unsafe_offset(base + j)[]))
+                )[0]
             )
             var t_in = Float32(Scalar[dtype](gated * nf))
-            p_out[base + j] = Scalar[dtype](Float32(p_w[wbase + j]) * t_in)
+            p_out.unsafe_offset(base + j)[] = Scalar[dtype](
+                Float32(p_w.unsafe_offset(wbase + j)[]) * t_in
+            )
             j += 1
 
     elementwise[simd_width=1](

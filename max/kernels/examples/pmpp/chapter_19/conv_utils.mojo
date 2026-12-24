@@ -80,10 +80,10 @@ def conv_cpu(
         for c, p, q in product(range(C), range(K), range(K)):
             var x_idx = idx_x(n, c, h + p, w + q, N, C, H, W)
             var f_idx = idx_f(m, c, p, q, M, C, K)
-            acc += X[x_idx] * F[f_idx]
+            acc += X.unsafe_offset(x_idx)[] * F.unsafe_offset(f_idx)[]
 
         var y_idx = idx_y(n, m, h, w, N, M, H_out, W_out)
-        Y[y_idx] = acc
+        Y.unsafe_offset(y_idx)[] = acc
 
 
 def init_data(data: MutPointer[Float32, _], size: Int):
@@ -95,7 +95,7 @@ def init_data(data: MutPointer[Float32, _], size: Int):
     """
     rand(data, size)
     for i in range(size):
-        data[i] -= 0.5
+        data.unsafe_offset(i)[] -= 0.5
 
 
 def verify_results(
@@ -124,7 +124,7 @@ def verify_results(
     comptime TOLERANCE: Float32 = 1e-3
 
     for i in range(total_elements):
-        var diff = abs(h_Y_cpu[i] - h_Y_gpu[i])
+        var diff = abs(h_Y_cpu.unsafe_offset(i)[] - h_Y_gpu.unsafe_offset(i)[])
         if diff > max_error:
             max_error = diff
 
@@ -133,9 +133,9 @@ def verify_results(
                 "Mismatch at index",
                 i,
                 ": CPU",
-                h_Y_cpu[i],
+                h_Y_cpu.unsafe_offset(i)[],
                 ", GPU",
-                h_Y_gpu[i],
+                h_Y_gpu.unsafe_offset(i)[],
                 ", Diff",
                 diff,
             )

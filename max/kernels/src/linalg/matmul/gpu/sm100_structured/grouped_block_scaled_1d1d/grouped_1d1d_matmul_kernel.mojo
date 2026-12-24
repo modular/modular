@@ -577,7 +577,7 @@ struct RealSwiGLUOutput[
 
     @inline(.always)
     def input_scale(self, expert_id: Int) -> Float32:
-        return self.c_input_scales_ptr[expert_id]
+        return self.c_input_scales_ptr.unsafe_offset(expert_id)[]
 
     @inline(.always)
     def pad_sf_zero_block(
@@ -1300,7 +1300,7 @@ struct Grouped1D1DMatmulKernel[
         var s_scale: Float32 = 1.0
 
         if lane_id() == 0:
-            var slot = smem.sched_slots()[slot_idx]
+            var slot = smem.sched_slots().unsafe_offset(slot_idx)[]
             s_m = slot.m
             s_n = slot.n
             s_gidx = slot.group_idx
@@ -1327,12 +1327,12 @@ struct Grouped1D1DMatmulKernel[
         mut sched_phase: UInt32,
     ) -> GroupedWorkContext1D1D:
         var slot_idx = sched_ci % 2
-        smem.sched_full_mbar()[slot_idx].wait(sched_phase)
+        smem.sched_full_mbar().unsafe_offset(slot_idx)[].wait(sched_phase)
         if slot_idx == 1:
             sched_phase ^= 1
         var ctx = Self._load_sched_ctx(smem, slot_idx)
         if lane_id() == 0:
-            _ = smem.sched_empty_mbar()[slot_idx].arrive()
+            _ = smem.sched_empty_mbar().unsafe_offset(slot_idx)[].arrive()
         sched_ci += 1
         return ctx
 
@@ -1548,8 +1548,10 @@ struct Grouped1D1DMatmulKernel[
         var si: UInt32 = 0
         var last_start: UInt32 = 0
         if use_group_cache:
-            si = sched_group_offsets[Int(grp)]
-            last_start = sched_group_offsets[num_active_experts - 1]
+            si = sched_group_offsets.unsafe_offset(Int(grp))[]
+            last_start = sched_group_offsets.unsafe_offset(
+                num_active_experts - 1
+            )[]
         else:
             si = a_offsets[Int(grp)][0]
             last_start = a_offsets[num_active_experts - 1][0]
@@ -1567,8 +1569,8 @@ struct Grouped1D1DMatmulKernel[
             var ei: UInt32 = 0
             var eid: Int32 = 0
             if use_group_cache:
-                ei = sched_group_offsets[Int(grp + 1)]
-                eid = sched_expert_ids[Int(grp)]
+                ei = sched_group_offsets.unsafe_offset(Int(grp + 1))[]
+                eid = sched_expert_ids.unsafe_offset(Int(grp))[]
             else:
                 ei = a_offsets[Int(grp + 1)][0]
                 eid = expert_ids[Int(grp)][0]
@@ -1591,7 +1593,7 @@ struct Grouped1D1DMatmulKernel[
                 s_ms = si
                 s_me = ei
                 if use_group_cache:
-                    s_scale = sched_expert_scales[Int(grp)]
+                    s_scale = sched_expert_scales.unsafe_offset(Int(grp))[]
                 else:
                     s_scale = expert_scales[Int(eid)][0]
                 found = True
@@ -1622,8 +1624,8 @@ struct Grouped1D1DMatmulKernel[
         slot_idx: Int,
         sched_slot: SchedulerSlot,
     ):
-        smem.sched_slots()[slot_idx] = sched_slot
-        _ = smem.sched_full_mbar()[slot_idx].arrive()
+        smem.sched_slots().unsafe_offset(slot_idx)[] = sched_slot
+        _ = smem.sched_full_mbar().unsafe_offset(slot_idx)[].arrive()
 
     # ========== Kernel Entry Point ==========
 
@@ -1825,7 +1827,7 @@ struct Grouped1D1DMatmulKernel[
             if elect_one_warp and elect_one_thread:
                 var sfb_mbars_ptr = smem.sfb_load_mbars_ptr()
                 comptime for i in range(Self.num_group_pipeline_stages):
-                    sfb_mbars_ptr[i].init(
+                    sfb_mbars_ptr.unsafe_offset(i)[].init(
                         Int32(Self.WarpRole.NUM_SFB_LOAD_THREADS)
                     )
                 ProducerConsumerPipeline[Self.num_group_pipeline_stages](
@@ -1834,14 +1836,16 @@ struct Grouped1D1DMatmulKernel[
 
         # Init scheduler: 4 mbarriers (full[0,1] + empty[0,1]).
         if elect_one_warp and elect_one_thread:
-            smem.sched_full_mbar()[0].init(Int32(1))
-            smem.sched_full_mbar()[1].init(Int32(1))
+            smem.sched_full_mbar()[].init(Int32(1))
+            smem.sched_full_mbar().unsafe_offset(1)[].init(Int32(1))
             # One arrival per consumer warp (lane 0) per slot drain:
             # MMA_N < 64: 4 Epilogue + 1 Load + 1 MMA + 1 SfbTMA + 4 SfbTMEM
             # MMA_N >= 64: 4 Epilogue + 1 Load + 1 MMA (SFB warps idle).
             comptime num_sched_empty_arrivals = 11 if Self.MMA_N < 64 else 6
-            smem.sched_empty_mbar()[0].init(Int32(num_sched_empty_arrivals))
-            smem.sched_empty_mbar()[1].init(Int32(num_sched_empty_arrivals))
+            smem.sched_empty_mbar()[].init(Int32(num_sched_empty_arrivals))
+            smem.sched_empty_mbar().unsafe_offset(1)[].init(
+                Int32(num_sched_empty_arrivals)
+            )
 
         fence_mbarrier_init()
         cluster_sync()
@@ -2113,9 +2117,9 @@ struct Grouped1D1DMatmulKernel[
                                         # Wait for SFB load warps to
                                         # finish writing SFB to TMEM.
                                         comptime if Self.MMA_N < 64:
-                                            sfb_mbars[
+                                            sfb_mbars.unsafe_offset(
                                                 sfb_pipe_state.index()
-                                            ].wait(sfb_pipe_state.phase())
+                                            )[].wait(sfb_pipe_state.phase())
 
                                         # T_MMA_START tile i: AFTER both
                                         # output- and input-pipeline
@@ -2157,9 +2161,7 @@ struct Grouped1D1DMatmulKernel[
                                             if elect_one_sync():
                                                 _ = sfb_tma_pipeline.consumer_mbar(
                                                     sfb_tma_pipeline.consumer_stage()
-                                                )[
-                                                    0
-                                                ].arrive()
+                                                )[].arrive()
                                             sfb_tma_pipeline.consumer_step()
 
                                         # T_MMA_END tile i: after the LAST
@@ -2410,8 +2412,8 @@ struct Grouped1D1DMatmulKernel[
 
                         # The barrier counts MMA_N producer arrivals.
                         if lane_id() < Self.MMA_N:
-                            async_copy_arrive(sfb_tma_mbar[0].unsafe_ptr())
-                            _ = sfb_tma_mbar[0].arrive()
+                            async_copy_arrive(sfb_tma_mbar[].unsafe_ptr())
+                            _ = sfb_tma_mbar[].arrive()
 
                         sfb_tma_pipeline.producer_step()
 
@@ -2465,7 +2467,9 @@ struct Grouped1D1DMatmulKernel[
                             UInt32(k_tile),
                         )
 
-                        _ = sfb_mbars[sfb_pipe_state.index()].arrive()
+                        _ = sfb_mbars.unsafe_offset(
+                            sfb_pipe_state.index()
+                        )[].arrive()
                         sfb_input_pipeline.consumer_step()
                         sfb_pipe_state.step()
 
@@ -2510,7 +2514,9 @@ struct Grouped1D1DMatmulKernel[
                     # slot the producer writes is (iter-1)%2.
                     var slot = Int(it - 1) % 2
                     if it >= 3:
-                        smem.sched_empty_mbar()[slot].wait(prod_phase)
+                        smem.sched_empty_mbar().unsafe_offset(slot)[].wait(
+                            prod_phase
+                        )
                         if slot == 1:
                             prod_phase ^= 1
 
@@ -2579,13 +2585,13 @@ struct Grouped1D1DMatmulKernel[
                     var sched_expert_scales = smem.sched_expert_scales()
                     var lane = Int(lane_id())
                     for i in range(lane, _num_active_experts + 1, WARP_SIZE):
-                        sched_group_offsets[i] = a_offsets[i][0]
+                        sched_group_offsets.unsafe_offset(i)[] = a_offsets[i][0]
                     for i in range(lane, _num_active_experts, WARP_SIZE):
                         var eid = expert_ids[i][0]
-                        sched_expert_ids[i] = eid
-                        sched_expert_scales[i] = expert_scales[Int(eid)][
-                            0
-                        ] if eid >= 0 else Float32(1.0)
+                        sched_expert_ids.unsafe_offset(i)[] = eid
+                        sched_expert_scales.unsafe_offset(i)[] = expert_scales[
+                            Int(eid)
+                        ][0] if eid >= 0 else Float32(1.0)
 
                 # --- Steady-state: use SMEM cache (fast) ---
                 # warp.broadcast() is shuffle_idx with full mask — it includes
@@ -2599,7 +2605,9 @@ struct Grouped1D1DMatmulKernel[
                             # Align with consumer's `ci % 2`: iter=ci+1, so
                             # the slot the producer writes is (iter-1)%2.
                             var slot = Int(it - 1) % 2
-                            smem.sched_empty_mbar()[slot].wait(prod_phase)
+                            smem.sched_empty_mbar().unsafe_offset(slot)[].wait(
+                                prod_phase
+                            )
                             if slot == 1:
                                 prod_phase ^= 1
 
@@ -2970,7 +2978,7 @@ struct Grouped1D1DMatmulKernel[
                         # `load_weights=False, load_activations=True`
                         # follow-up call for the same stage re-arms
                         # neither and no transaction is left outstanding.
-                        wr_mbar.unsafe_value()[0].expect_bytes(
+                        wr_mbar.unsafe_value()[].expect_bytes(
                             Int32(weight_txn_bytes)
                         )
                         tiles.expect_bytes(activation_txn_bytes)
@@ -3018,14 +3026,14 @@ struct Grouped1D1DMatmulKernel[
                 if load_a_side:
                     a_tma_op.async_multicast_load[Self.cta_group](
                         a_peer_tt,
-                        a_side_barrier[0],
+                        a_side_barrier[],
                         (k_coord, a_gmem_m_coord),
                         a_multicast_mask,
                     )
                 if load_b_side:
                     b_tma_op.async_multicast_load[Self.cta_group](
                         b_peer_tt,
-                        b_side_barrier[0],
+                        b_side_barrier[],
                         (k_coord, b_gmem_n_coord),
                         b_multicast_mask,
                     )
@@ -3070,7 +3078,7 @@ struct Grouped1D1DMatmulKernel[
                     )
                     sfa_tma_op.async_copy_4d[Self.cta_group](
                         sfa_tt_u16,
-                        a_side_barrier[0],
+                        a_side_barrier[],
                         (
                             0,
                             Int(
@@ -3102,7 +3110,7 @@ struct Grouped1D1DMatmulKernel[
                         )
                         sfb_tma_op.async_copy_4d[Self.cta_group](
                             sfb_tt_u16,
-                            b_side_barrier[0],
+                            b_side_barrier[],
                             (
                                 0,
                                 Int(
@@ -3841,7 +3849,7 @@ struct Grouped1D1DMatmulKernel[
                                 + UInt32(t_par)
                             )
                             if lane_row == UInt32(0):
-                                amax_smem[slot] = half_max
+                                amax_smem.unsafe_offset(slot)[] = half_max
                             WarpGroupBarrier[
                                 num_output_warps * WARP_SIZE
                             ].sync()
@@ -3852,7 +3860,8 @@ struct Grouped1D1DMatmulKernel[
                                     + UInt32(t_par)
                                 )
                                 block_max = max(
-                                    half_max, amax_smem[partner_slot]
+                                    half_max,
+                                    amax_smem.unsafe_offset(partner_slot)[],
                                 )
                             # Slots are reused on the next (r2, t_par)
                             # round; resync before they are rewritten.

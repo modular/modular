@@ -673,8 +673,8 @@ def test_paged_rows_view_resolves_the_rows_of_the_whole_collection() raises:
         )
         # One token per page, so the two positions cover different pages.
         for tok in range(2):
-            var view_val = view_key.block_paged_ptr[1](i, tok, 0)[0]
-            var whole_val = whole_key.block_paged_ptr[1](1 + i, tok, 0)[0]
+            var view_val = view_key.block_paged_ptr[1](i, tok, 0)[]
+            var whole_val = whole_key.block_paged_ptr[1](1 + i, tok, 0)[]
             assert_true(
                 view_val == whole_val,
                 "view key cache must resolve the same element as the whole",
@@ -700,8 +700,8 @@ def test_paged_rows_view_values_and_scales_follow_their_own_tables() raises:
         # One token per page, so the two positions cover different columns
         # of both tables.
         for tok in range(2):
-            var view_val = view_key.block_paged_ptr[1](i, tok, 0)[0]
-            var whole_val = whole_key.block_paged_ptr[1](1 + i, tok, 0)[0]
+            var view_val = view_key.block_paged_ptr[1](i, tok, 0)[]
+            var whole_val = whole_key.block_paged_ptr[1](1 + i, tok, 0)[]
             assert_true(
                 view_val == whole_val,
                 "view values must resolve through the values table's width",

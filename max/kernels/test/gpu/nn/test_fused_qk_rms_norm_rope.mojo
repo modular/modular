@@ -982,14 +982,16 @@ def run_fused_dual_qk_rms_norm_rope[
             var dual_u8 = dual_host.unsafe_ptr().unsafe_bitcast[UInt8]()
             var live = 0
             for i in range(q_main_numel):
-                assert_equal(dual_u8[i], single_u8[i])
+                assert_equal(
+                    dual_u8.unsafe_offset(i)[], single_u8.unsafe_offset(i)[]
+                )
                 # Both arms share the cast, so an out-of-range Q gives the same
                 # byte on both sides -- the compare above is blind to it. A
                 # finite out-of-range value saturates on both vendors (NVPTX
                 # lowers to `cvt.rn.satfinite`, AMDGPU clamps before
                 # `cvt.pk.fp8.f32`), so the tell is a value pinned at the
                 # limit. Testing `>= 0x7E` catches NaN (0x7F) too.
-                if (single_u8[i] & 0x7F) >= 0x7E:
+                if (single_u8.unsafe_offset(i)[] & 0x7F) >= 0x7E:
                     raise Error(
                         String(
                             "FP8 Q sits at the e4m3 limit at element ",
@@ -1002,7 +1004,7 @@ def run_fused_dual_qk_rms_norm_rope[
                     )
                 # 0x00/0x80 are +/-0; two all-zero buffers would compare equal
                 # while proving nothing.
-                if (single_u8[i] & 0x7F) != 0:
+                if (single_u8.unsafe_offset(i)[] & 0x7F) != 0:
                     live += 1
             if live * 2 < q_main_numel:
                 raise Error(

@@ -8,9 +8,9 @@ lives and how to build and test it. Start at
 [bring-up.md](../docs/bring-up.md), or at
 [`plugins/docs/AGENTS.md`](../docs/AGENTS.md) if you are an agent.
 
-`plugins/` is not published. Bundle packaging and `max.sys` are not available
-yet, so each piece is registered separately. Supported hosts are Linux x86_64
-and macOS; neither needs a GPU or a vendor SDK.
+Bundle packaging and `max.sys` are not available yet, so each piece is
+registered separately. Supported hosts are Linux x86_64 and macOS; neither needs
+a GPU or a vendor SDK.
 
 ## The five pieces
 

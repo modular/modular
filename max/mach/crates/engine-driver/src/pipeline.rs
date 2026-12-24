@@ -358,22 +358,20 @@ struct Submission {
     stream: Arc<AsyncTokenStream>,
     /// Every stage's answer to the tier lookup, once it arrived.
     presence: Option<TierPresence>,
-    /// The answer holds pages the device does not, so admission plans a
-    /// tier load from it. Without any, admission takes the device alone: a
-    /// presence makes the pool skip the exact-end tail a hybrid's next turn
-    /// resumes from, and a tier that adds nothing is not worth that.
-    tier_adds: bool,
     /// The request exports its prompt's pages instead of sampling.
     export: Option<Arc<KvExport>>,
     /// Its share of the queue gauges until it is seated.
     queued: Option<QueueSlot>,
-    /// With a tier: the device-resident prefix the arrival lookup skipped,
+    /// With a tier: the device-resident prefix when the request arrived,
     /// in pages. Any of it outside the hit at seating lost a page to eviction
     /// while the request waited.
     arrival_device_pages: Option<u32>,
-    /// The lookup's chain keys, kept while it is in flight to price the
-    /// presence it returns.
+    /// The lookup's chain keys, kept to price the presence it returns and to
+    /// measure it against the device again at seating.
     lookup_keys: Option<Arc<[PageKey]>>,
+    /// The tier could add nothing on arrival, so the request queued without a
+    /// lookup. [`admit_waiting`] sends one if the request has to wait.
+    lookup_deferred: bool,
     /// The router's dKV cache hint, which every stage's tier lookup and load
     /// reads to find pages its own dKV lacks.
     dkv_cache_hint: Option<Arc<[u8]>>,
@@ -386,6 +384,21 @@ struct Submission {
 }
 
 impl Submission {
+    /// The tier's answer, when it reaches past what the device holds now, so
+    /// admission plans a load from it. Asked at seating, because a page the
+    /// device held at arrival may have been evicted since. Otherwise admission
+    /// takes the device alone: a presence makes the pool skip the exact-end
+    /// tail a hybrid's next turn resumes from, and a tier that adds nothing is
+    /// not worth that.
+    fn useful_presence(&self, pool: &KvPool) -> Option<&TierPresence> {
+        let presence = self.presence.as_ref()?;
+        let keys = self.lookup_keys.as_deref()?;
+        let len = self.tokens.len();
+        let device = pool.engine.resident_prefix_pages(keys, len);
+        let joint = pool.engine.joint_hit_pages(keys, len, Some(presence));
+        (pool.resume_at(joint) > pool.resume_at(device)).then_some(presence)
+    }
+
     /// Its uncached prompt tokens, as its queue slot last priced them.
     fn uncached(&self) -> u64 {
         self.queued
@@ -1114,11 +1127,11 @@ impl PipelineEngine {
             tracker,
             stream: stream.clone(),
             presence: None,
-            tier_adds: false,
             export,
             queued: Some(queued),
             arrival_device_pages: None,
             lookup_keys: None,
+            lookup_deferred: false,
             dkv_cache_hint,
             media,
             images,
@@ -1606,7 +1619,7 @@ async fn run(
                     match event {
                         TierEvent::Presence { request, presence } => {
                             if let Some(mut submission) = looking_up.remove(&request) {
-                                let keys = submission.lookup_keys.take().unwrap_or_default();
+                                let keys = submission.lookup_keys.clone().unwrap_or_default();
                                 let local = submission.arrival_device_pages.unwrap_or(0);
                                 // Its device-only price, which the answer is measured against.
                                 let device = submission.uncached_past(pool.resume_at(local));
@@ -1615,9 +1628,12 @@ async fn run(
                                 let joint = submission.uncached();
                                 lookup_misses.observe(device, joint);
                                 engine_telemetry::metrics::record_pipeline_lookup_uncached_tokens(device, joint);
-                                submission.tier_adds = joint < device;
                                 submission.presence = Some(presence);
                                 enqueue(&gauges, &mut waiting, &canceled, submission)?;
+                            } else if let Some(submission) = waiting.iter_mut().find(|s| s.key == request) {
+                                // A deferred lookup. The price stays: the
+                                // device covered what the tier could add.
+                                submission.presence = Some(presence);
                             }
                         }
                         TierEvent::Done(done) if done.load => {
@@ -1973,10 +1989,7 @@ fn admit(
                 tokens: &submission.tokens,
                 media: &submission.media,
                 through: first_chunk,
-                presence: submission
-                    .presence
-                    .as_ref()
-                    .filter(|_| submission.tier_adds),
+                presence: submission.useful_presence(pool),
                 peer: None,
             };
             match pool.engine.try_admit_with_peak(
@@ -2151,8 +2164,8 @@ fn loaded(
 }
 
 /// Sizes `submission`'s worst case, then parks it until every stage answered
-/// its tier lookup, or queues it at once when there is no tier or nothing to
-/// ask.
+/// its tier lookup, or queues it at once when there is no tier or the tier
+/// could add nothing to what the device holds.
 #[allow(clippy::too_many_arguments, reason = "the loop's request state")]
 fn arrive(
     config: &PipelineServingConfig,
@@ -2193,19 +2206,24 @@ fn arrive(
                 u32::try_from(cap).unwrap_or(u32::MAX),
             )
             .into();
-        let query = pool.engine.tier_query(&keys, len);
         let device = pool.engine.resident_prefix_pages(&keys, len);
         submission.price_from(pool.resume_at(device));
         submission.arrival_device_pages = Some(device);
-        if !query.asks.is_empty() {
-            // The stages may hold pages the device does not: until they
-            // answer, the queue counts what such lookups have left uncached.
+        if !pool.engine.tier_query(&keys, len).asks.is_empty() {
+            // Device pages are asked for too: one may be evicted while the
+            // request waits for a seat, and a hit ends at its first missing
+            // page.
+            let query = pool.engine.tier_query_whole(&keys, len);
+            // Until the stages answer, the queue counts what such lookups
+            // have left uncached.
             submission.price(lookup_misses.expected(submission.uncached()));
             submission.lookup_keys = Some(keys);
             tier.lookup(submission.key, query, submission.dkv_cache_hint.clone());
             looking_up.insert(submission.key, submission);
             return Ok(());
         }
+        submission.lookup_keys = Some(keys);
+        submission.lookup_deferred = true;
     }
     enqueue(gauges, waiting, canceled, submission)
 }
@@ -2252,7 +2270,8 @@ fn enqueue(
     Ok(())
 }
 
-/// Admits waiting requests oldest first, until one has to keep waiting.
+/// Admits waiting requests oldest first, until one has to keep waiting, then
+/// sends the deferred lookups of those left.
 #[allow(clippy::too_many_arguments, reason = "the loop's request state")]
 fn admit_waiting(
     config: &PipelineServingConfig,
@@ -2287,6 +2306,22 @@ fn admit_waiting(
             .map_err(|e| e.to_string())?
             .active
             .remove(&submission.key);
+    }
+    let Some(tier) = tier else {
+        return Ok(());
+    };
+    // A page the device held on arrival may be evicted before these are seated.
+    // None waits for the answer: seated before it, a request recomputes what it
+    // lost.
+    for submission in waiting.iter_mut().filter(|s| s.lookup_deferred) {
+        submission.lookup_deferred = false;
+        let Some(keys) = &submission.lookup_keys else {
+            continue;
+        };
+        let query = pool.engine.tier_query_whole(keys, submission.tokens.len());
+        if !query.asks.is_empty() {
+            tier.lookup(submission.key, query, submission.dkv_cache_hint.clone());
+        }
     }
     Ok(())
 }
@@ -2915,11 +2950,11 @@ mod prefill_timing_tests {
                 tracker,
                 stream: Arc::new(AsyncTokenStream::new(RequestId(1))),
                 presence: None,
-                tier_adds: false,
                 export: Some(Arc::new(KvExport::new(None))),
                 queued: None,
                 arrival_device_pages: None,
                 lookup_keys: None,
+                lookup_deferred: false,
                 dkv_cache_hint: None,
                 media: Vec::new(),
                 images: None,

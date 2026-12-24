@@ -884,9 +884,7 @@ def _allreduce_rmsnorm_fp8_launch[
     comptime assert output.flat_rank >= 2
 
     @inline(.always)
-    def output_fn[
-        width: SIMDLength
-    ](row: Int, col: Int, val: SIMD[out_dtype, width]) {var output}:
+    def output_fn(row: Int, col: Int, val: SIMD[out_dtype, _]) {var output}:
         output.store((row, col), val)
 
     comptime kernel = _allreduce_rmsnorm_fp8_kernel_warp_tiling[
@@ -1048,9 +1046,7 @@ def _allreduce_rmsnorm_fp8_launch_2stage[
     comptime assert output.flat_rank >= 2
 
     @inline(.always)
-    def output_fn[
-        width: SIMDLength
-    ](row: Int, col: Int, val: SIMD[out_dtype, width]) {var output}:
+    def output_fn(row: Int, col: Int, val: SIMD[out_dtype, _]) {var output}:
         output.store((row, col), val)
 
     comptime kernel = _allreduce_rmsnorm_fp8_kernel_2stage[

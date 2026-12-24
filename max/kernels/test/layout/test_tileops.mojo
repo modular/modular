@@ -148,6 +148,17 @@ def test_spread_across_threads() raises:
             assert_equal(TileTensor(out)[r, c][0], Float32(r * 32 + c))
 
 
+def test_engine_must_match_atom() raises:
+    # The pointer atoms reject any memory engine but their own when issued,
+    # so the plan must reject it too.
+    comptime Wide = PointerLoad[.float32, 4]
+    comptime Store = PointerStore[.float32, 4]
+    assert_true(can_tiled_load[Wide, RowMajor, RowMajor, Mem]())
+    assert_false(can_tiled_load[Wide, RowMajor, RowMajor, TMemEngine]())
+    assert_true(can_tiled_store[Store, RowMajor, Mem, RowMajor]())
+    assert_false(can_tiled_store[Store, RowMajor, TMemEngine, RowMajor]())
+
+
 comptime Plain8x32 = type_of(row_major[8, 32]())
 comptime Swizzled8x32 = SwizzledTwoLevelLayout[Plain8x32, 3, 2, 3]
 """8 rows of 32 fp32 (128 bytes): the 16-byte chunks of row r are XORed
@@ -230,7 +241,9 @@ def test_load_swizzled_sub_tile() raises:
     comptime Wide = PointerLoad[.float32, 4]
     comptime Mine = type_of(row_major[1, 4]())
     assert_true(can_tiled_load[Wide, Mine, Row1, Mem, threads=8]())
-    comptime wide = _plan[Wide.mem_map, Wide.reg_map, Row1, Mine, Mem, 4, 8]()
+    comptime wide = _plan[
+        Wide.mem_map, Wide.reg_map, Row1, Mine, Mem, Wide.Engine, 4, 8
+    ]()
     assert_true(_base_clear(wide, row))
     for t in range(8):
         var regs = OwnedGPUTensor[.float32, .generic, alignment=16](
@@ -244,7 +257,9 @@ def test_load_swizzled_sub_tile() raises:
     comptime Wider = PointerLoad[.float32, 8]
     comptime Row = type_of(row_major[1, 32]())
     assert_true(can_tiled_load[Wider, Row, Row1, Mem]())
-    comptime wider = _plan[Wider.mem_map, Wider.reg_map, Row1, Row, Mem, 4, 1]()
+    comptime wider = _plan[
+        Wider.mem_map, Wider.reg_map, Row1, Row, Mem, Wider.Engine, 4, 1
+    ]()
     assert_false(_base_clear(wider, row))
 
 
@@ -278,7 +293,7 @@ def test_index_bits() raises:
 def test_plan_needs_a_bit_form() raises:
     comptime Reg4 = registers_map(4)
     comptime fits = _plan[
-        vector_map(4, 4), Reg4, RowMajor, RowMajor, Mem, 4, 1
+        vector_map(4, 4), Reg4, RowMajor, RowMajor, Mem, Mem, 4, 1
     ]()
     assert_true(fits.ok)
     comptime odd_extent = _plan[
@@ -287,12 +302,13 @@ def test_plan_needs_a_bit_form() raises:
         RowMajor,
         RowMajor,
         Mem,
+        Mem,
         4,
         1,
     ]()
     assert_false(odd_extent.ok)
     comptime odd_stride = _plan[
-        vector_map(4, 3, align=1), Reg4, RowMajor, RowMajor, Mem, 4, 1
+        vector_map(4, 3, align=1), Reg4, RowMajor, RowMajor, Mem, Mem, 4, 1
     ]()
     assert_false(odd_stride.ok)
     comptime overlap = _plan[
@@ -300,6 +316,7 @@ def test_plan_needs_a_bit_form() raises:
         registers_map(8),
         RowMajor,
         RowMajor,
+        Mem,
         Mem,
         4,
         1,

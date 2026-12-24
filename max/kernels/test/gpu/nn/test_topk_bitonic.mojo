@@ -1668,8 +1668,8 @@ struct _MirrorSink(TopkSink):
 
     @inline(.always)
     def store(self, idx: Int, col: Int32):
-        self.out[idx] = col
-        self.mirror[idx] = _mirror_of(col, self.row)
+        self.out.unsafe_offset(idx)[] = col
+        self.mirror.unsafe_offset(idx)[] = _mirror_of(col, self.row)
 
 
 @inline(.always)
@@ -1704,7 +1704,10 @@ struct _MirrorBound(RowBound):
     def row(
         self, row: Int, out_idxs: MutPointer[Int32, _]
     ) -> Tuple[Int, _MirrorSink]:
-        return (Int(self.bounds[row]), _MirrorSink(out_idxs, self.mirror, row))
+        return (
+            Int(self.bounds.unsafe_offset(row)[]),
+            _MirrorSink(out_idxs, self.mirror, row),
+        )
 
     def _to_device_type(
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
@@ -2472,6 +2475,10 @@ def _run_short_row_overrun[
         row_bounds=Optional(RowBoundsPtr(bounds_dev.unsafe_ptr())),
     )
     ctx.synchronize()
+    # `RowBoundsPtr` holds an untracked pointer, so the launch alone does not
+    # keep the buffers alive until the kernel runs.
+    _ = scores_dev
+    _ = bounds_dev
 
     var idxs_host = ctx.enqueue_create_host_buffer[.int32](total_slots)
     ctx.enqueue_copy(dst_buf=idxs_host, src_buf=idxs_dev)

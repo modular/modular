@@ -90,7 +90,7 @@ def _stream[
                     0,
                 )
         var t1 = read_utimer()
-        stats[w] = t1 - t0
+        stats.unsafe_offset(w)[] = t1 - t0
     global_barrier[DRAGONFLY_NUM_CORES]()
 
 

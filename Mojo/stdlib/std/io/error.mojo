@@ -74,6 +74,9 @@ enum IOErrorKind(Equatable, Hashable, ImplicitlyCopyable, Writable):
     """The operation timed out."""
     case interrupted
     """The operation was interrupted, typically by a signal."""
+    case unsupported
+    """The operation can never succeed on this kind of entity or on this
+    platform, such as waiting for a regular file to become readable."""
     case uncategorized
     """An operating system error that no other kind covers."""
     # TODO: Add more ErrNo/IOErrorKind mappings
@@ -136,6 +139,8 @@ def _kind_from_errno(errno: ErrNo) -> IOErrorKind:
             return .timed_out
         case == ErrNo.EINTR:
             return .interrupted
+        case == ErrNo.ENOSYS:
+            return .unsupported
         # TODO: Add more ErrNo cases
         case _:
             return .uncategorized
@@ -159,6 +164,10 @@ union _Cause(ImplicitlyCopyable):
 # would-block error on a hot path doesn't allocate.
 # TODO: Add a case for operations on two paths, such as `link` and `rename`,
 # written as `link a -> b: ...`, when the file APIs move to `IOError`.
+# TODO: Add a case for a descriptor, written as `epoll_ctl fd 7: ...`, and one
+# for a rejected integer argument, written as `kqueue capacity=0: ...`. The
+# pollers in `std.io._poll` need both: their messages are `StaticString`, so
+# today they can't name the descriptor or the value they rejected.
 union _Subject(ImplicitlyCopyable):
     case none()
     case path(String)

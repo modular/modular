@@ -22,9 +22,9 @@ It uses a SwissTable implementation with SIMD group probing for fast lookups:
 - Insertion order is implicitly preserved. Iteration over keys, values, and
   items have a deterministic order based on insertion.
 
-- For more information on the Mojo `Dict` type, see the
-  [Mojo `Dict` manual](/docs/manual/types/#dict). To learn more about using
-  Python dictionaries from Mojo, see
+- For the full `Dict` API, see the
+  [`Dict` API reference](/docs/std/collections/dict/Dict/). To learn more about
+  using Python dictionaries from Mojo, see
   [Python types in Mojo](/docs/manual/python/types/#python-types-in-mojo).
 
 Key elements only need to be `Movable & Hashable & Equatable`. Methods that

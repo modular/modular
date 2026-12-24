@@ -94,6 +94,10 @@ public:
   FunctionTypeASTDecl &createFunctionTypeDecl(llvm::SMLoc loc,
                                               ASTDecl &parentDecl);
 
+  /// Create a function op that is not yet visible to IR symbol lookup.
+  FnOp createUnresolvedFunction(OpBuilder &builder, llvm::SMLoc loc,
+                                StringAttr name);
+
   /// Add a declaration that represents an erroneous declaration. The generated
   /// decl is treated as fully resolved, and in an error state. If `unlisted`
   /// is set, the decl is not registered in the parent's name table.

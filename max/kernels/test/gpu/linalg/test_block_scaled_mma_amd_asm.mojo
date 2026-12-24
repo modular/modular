@@ -62,7 +62,7 @@ def _single_mfma_kernel[
     var acc = SIMD[.float32, accum_width](0.0)
 
     cdna4_block_scaled_mfma[0, 0, matrix_format, matrix_format](
-        acc, a_frag, b_frag, scales[0], scales[1]
+        acc, a_frag, b_frag, scales[], scales.unsafe_offset(1)[]
     )
 
     dst.unsafe_store(lane * accum_width, acc)

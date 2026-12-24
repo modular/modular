@@ -3880,10 +3880,12 @@ struct MBarPipeline[number_of_stages: Int](TrivialRegisterPassable):
     @inline(.always)
     def init[*, num_producer: UInt32 = 1, num_consumer: UInt32 = 1](self):
         comptime for i in range(Self.number_of_stages):
-            self.mbar[i].init(Int32(Int(num_producer)))
+            self.mbar.unsafe_offset(i)[].init(Int32(Int(num_producer)))
 
         comptime for i in range(Self.number_of_stages):
-            self.mbar[i + Self.number_of_stages].init(Int32(Int(num_consumer)))
+            self.mbar.unsafe_offset(i + Self.number_of_stages)[].init(
+                Int32(Int(num_consumer))
+            )
 
     @staticmethod
     @inline(.always)
@@ -4500,9 +4502,13 @@ struct FA4MiscMBars[
     def init(self, *, lane_idx: Int32):
         comptime if Self.size < WARP_SIZE:
             if lane_idx < Int32(Self.size):
-                self.mbar_base[lane_idx].init(Self._init_count(lane_idx))
+                self.mbar_base.unsafe_offset(lane_idx)[].init(
+                    Self._init_count(lane_idx)
+                )
         elif Self.size == WARP_SIZE:
-            self.mbar_base[lane_idx].init(Self._init_count(lane_idx))
+            self.mbar_base.unsafe_offset(lane_idx)[].init(
+                Self._init_count(lane_idx)
+            )
         else:
             comptime assert Self.size <= 2 * WARP_SIZE, String(
                 "Total barrier count = ",
@@ -4511,14 +4517,16 @@ struct FA4MiscMBars[
                 2 * WARP_SIZE,
             )
             # Wave 1: first 32 barriers (all lanes participate).
-            self.mbar_base[lane_idx].init(Self._init_count(lane_idx))
+            self.mbar_base.unsafe_offset(lane_idx)[].init(
+                Self._init_count(lane_idx)
+            )
             # Wave 2: remaining barriers past index 32. Use `_init_count` (not a
             # hardcoded 1) so a count != 1 barrier that lands past index 32 — the
             # split-K publish barrier (count=P) — is initialized correctly.
             if lane_idx < Int32(Self.size - WARP_SIZE):
-                self.mbar_base[Int32(WARP_SIZE) + lane_idx].init(
-                    Self._init_count(Int32(WARP_SIZE) + lane_idx)
-                )
+                self.mbar_base.unsafe_offset(
+                    Int32(WARP_SIZE) + lane_idx
+                )[].init(Self._init_count(Int32(WARP_SIZE) + lane_idx))
 
     # S pipeline type: 1 producer sub-stage, num_pv_stages consumer sub-stages
     comptime SPipelineProducer = RolePipeline[1, True, 1, Self.num_pv_stages]

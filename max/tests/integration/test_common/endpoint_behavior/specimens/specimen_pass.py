@@ -18,8 +18,7 @@ with a test selection.
 
 from __future__ import annotations
 
-from test_common.endpoint_behavior.gate import ResultType
-from test_common.endpoint_behavior.markers import behavior_test, group
+from test_common.endpoint_behavior.markers import behavior, group, one_of
 from test_common.endpoint_behavior.plugin import Report
 from test_common.endpoint_behavior.specimens.endpoint_script import (
     TOOL_CALL,
@@ -32,25 +31,19 @@ pytestmark = group(description="Plain chat completions", name="chat")
 
 
 @expect_row("chat/answers", group="chat", status="ok", outcome="match")
-@behavior_test(
-    description="A chat completion has content",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_answers(client: EndpointClient, report: Report) -> None:
+    """A chat completion has content"""
     response = await client.chat(user("hello"))
-    report.verdict(bool(response.content))
+    report(bool(response.content))
 
 
 @expect_row("chat/finish_reason", group="chat", value="stop", outcome="match")
-@behavior_test(
-    description="The finish reason of a short answer",
-    result=ResultType.CATEGORY,
-    default={"one_of": ["stop"]},
-)
+@behavior.category(default=one_of("stop"))
 async def test_finish_reason(client: EndpointClient, report: Report) -> None:
+    """The finish reason of a short answer"""
     response = await client.chat(user("hello"))
-    report.category(response.finish_reason or "none")
+    report(response.finish_reason or "none")
 
 
 @group(description="Tool calling through the chat completions API")
@@ -61,13 +54,10 @@ class TestToolCalling:
         status="ok",
         outcome="match",
     )
-    @behavior_test(
-        description="tool_choice=required produces a tool call",
-        result=ResultType.VERDICT,
-        default=True,
-    )
+    @behavior.verdict(default=True)
     async def test_required_produces_call(
         self, client: EndpointClient, report: Report
     ) -> None:
+        """tool_choice=required produces a tool call"""
         response = await client.chat(user(TOOL_CALL), tool_choice="required")
-        report.verdict(bool(response.tool_calls))
+        report(bool(response.tool_calls))

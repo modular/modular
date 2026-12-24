@@ -60,6 +60,7 @@ from max.graph.weights import (
     weights_format,
 )
 from max.nn import Module as ModuleV3
+from max.nn._graph_group import DebugOutputs, debug_outputs
 from max.nn._graph_ops.sampling import LogitPenalties
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import (
@@ -2669,21 +2670,28 @@ class _DriverCall:
 
     def named_outputs(
         self, outputs: Sequence[TensorValue]
-    ) -> OrderedDict[str, SpecDecodeOutputs[TensorValue]]:
-        """Names the driver's outputs in one ``spec`` group.
+    ) -> OrderedDict[
+        str, SpecDecodeOutputs[TensorValue] | DebugOutputs[TensorValue]
+    ]:
+        """Names the driver's outputs in a ``spec`` group.
 
         A per-row verify's driver emits the drafts' scores and each row's
         verify length after the drafts, and a watermark its state last. The
-        drivers emit the drafts as int32.
+        drivers emit the drafts as int32. A ``debug`` group follows when debug
+        outputs were added while the graph was built.
         """
         per_row = self.driver.input_spec.include_per_row_verify
-        return spec_decode_outputs(
+        named = spec_decode_outputs(
             outputs,
             scores=per_row,
             verify_lengths=per_row,
             watermark_states=self.driver.watermark_states
             if isinstance(self.driver, BlockDriver)
             else 0,
+        )
+        debug = debug_outputs()
+        return OrderedDict(
+            [*named.items(), *([] if debug is None else [("debug", debug)])]
         )
 
     def __call__(

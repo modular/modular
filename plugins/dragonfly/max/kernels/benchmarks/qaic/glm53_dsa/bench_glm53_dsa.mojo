@@ -232,9 +232,6 @@ struct DecodeCase:
         self.k = _random_buffer[.float16](ctx, batch * D, seed, -1, 1)
         self.gate = _random_buffer[.float16](ctx, batch * D, seed, -2, 2)
         self.ape = _random_buffer[.float32](ctx, KP * D, seed, -0.5, 0.5)
-        self.tail = _random_buffer[.float16](
-            ctx, batch * 2 * KP * D, seed, -1, 1
-        )
         self.codes = _random_buffer[.int8](
             ctx, pages * GLM53_INDEX_PAGE * GLM53_INDEX_ROW, seed, -127, 128
         )

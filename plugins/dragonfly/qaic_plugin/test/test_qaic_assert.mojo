@@ -48,17 +48,17 @@ def assert_pass_kernel(
 ):
     """Kernel where all asserts pass — should run to completion."""
 
-    out_val[0] = 1
+    out_val[] = 1
     assert 1 == 1, "basic equality"
 
-    out_val[0] = 2
+    out_val[] = 2
     assert 42 > 0, "positive check"
 
-    out_val[0] = 3
+    out_val[] = 3
     assert True, "literal true"
 
     # All asserts passed.
-    out_val[0] = 0
+    out_val[] = 0
 
 
 def assert_fail_kernel(
@@ -66,15 +66,15 @@ def assert_fail_kernel(
 ):
     """Kernel where an assert deliberately fails."""
 
-    out_val[0] = 1
+    out_val[] = 1
     assert 1 == 1, "this should pass"
 
-    out_val[0] = 2
+    out_val[] = 2
     # This assert should fire and halt the kernel.
     assert 1 == 2, "deliberate failure"
 
     # Should never reach here.
-    out_val[0] = 99
+    out_val[] = 99
 
 
 # ===-----------------------------------------------------------------------===#

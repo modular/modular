@@ -142,8 +142,10 @@ def _dequant_elem[
     fp16's subnormal floor flush to zero on device and here alike)."""
     var row = (v % 64) // 2
     var k2 = 2 * (v // 64) + v % 2
-    var scale_byte = Int(grid[chunk_base + row + 32 * (k2 // 32)])
-    var code = Int(grid[chunk_base + 128 + v])
+    var scale_byte = Int(
+        grid.unsafe_offset(chunk_base + row + 32 * (k2 // 32))[]
+    )
+    var code = Int(grid.unsafe_offset(chunk_base + 128 + v)[])
     return Float16(_e4m3_value(code) * exp2(Float64(scale_byte - 127)))
 
 
@@ -268,9 +270,13 @@ def _fill_sweep_chunk[
     pattern (NaN slots included). `salt` varies the phase per chunk so
     neighboring blocks do not repeat the same (code, scale) pairs."""
     for s in range(128):
-        grid[chunk_base + s] = UInt8(_SCALE_LO + (s + 7 * salt) % _SCALE_RANGE)
+        grid.unsafe_offset(chunk_base + s)[] = UInt8(
+            _SCALE_LO + (s + 7 * salt) % _SCALE_RANGE
+        )
     for p in range(MXFP8_NUM_ELEMENT_BYTES_PER_CHUNK):
-        grid[chunk_base + 128 + p] = UInt8((p + 37 * salt) % 256)
+        grid.unsafe_offset(chunk_base + 128 + p)[] = UInt8(
+            (p + 37 * salt) % 256
+        )
 
 
 def _matmul_mxfp8_sweep_case[

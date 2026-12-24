@@ -359,9 +359,9 @@ def _allgather_p2p_kernel[
                 if global_tid < WARP_SIZE:
                     for i in range(global_tid, remainder, WARP_SIZE):
                         var elem_idx = tail_start + i
-                        out_ptrs_rr[gpu_idx][elem_idx] = src_ptrs_rr[gpu_idx][
+                        out_ptrs_rr[gpu_idx].unsafe_offset(
                             elem_idx
-                        ]
+                        )[] = src_ptrs_rr[gpu_idx].unsafe_offset(elem_idx)[]
 
         # Synchronize after writing.
         _multi_gpu_barrier[
@@ -417,7 +417,7 @@ def _allgather_tma_kernel[
     var is_leader = elect_one_sync()
 
     if is_leader:
-        mbar_base[warp].init()
+        mbar_base.unsafe_offset(warp)[].init()
     fence_mbarrier_init()
     barrier()
 
@@ -655,7 +655,7 @@ def _allgather_relay_kernel[
             for i in range(
                 num_simd_vectors * simd_width + tid, length, WARP_SIZE
             ):
-                out_ptr[i] = src.raw_load(i)
+                out_ptr.unsafe_offset(i)[] = src.raw_load(i)
     else:
         # Relay role: forward the trailing slices of the *other* group's
         # shards over links that a grouped collective leaves idle. This GPU

@@ -106,14 +106,12 @@ def test_cross_compile() raises:
         # TODO: MOCO-2593, this test deadlocks in mojo build in ASAN
         return
 
-    comptime MI355X_TARGET = MI355X
-
     def test_kernel():
         comptime assert (
             _cdna_4_or_newer()
         ), "test_kernel is only supported on CDNA4+"
 
-    var asm = compile_info[test_kernel, target=MI355X_TARGET]()
+    var asm = compile_info[test_kernel, target=MI355X]()
     assert_true("amdgpu9.50-amd-amdhsa-unknown-gfx950" in asm)
 
 

@@ -118,7 +118,7 @@ def _check_bounds[
 
 def _fill_indices[
     mode: String, rows: Int, cols: Int, num_idx: Int
-](host: HostBuffer[itype]):
+](mut host: HostBuffer[itype]):
     """Fills `[num_idx, cols]` 2-D indices for `mode`."""
     for i in range(num_idx):
         for j in range(cols):

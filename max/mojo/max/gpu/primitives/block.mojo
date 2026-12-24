@@ -267,9 +267,7 @@ def _block_reduce[
     block_dim_y: Int = 1,
     block_dim_z: Int = 1,
     *,
-    warp_reduce_fn: def[dtype: DType, width: SIMDLength](
-        SIMD[dtype, width]
-    ) thin -> Scalar[dtype],
+    warp_reduce_fn: def[dtype: DType](SIMD[dtype, _]) thin -> Scalar[dtype],
     broadcast: Bool = False,
 ](val: Scalar[dtype], *, initial_val: Scalar[dtype]) -> Scalar[dtype]:
     """Performs a single block-level reduction operation.

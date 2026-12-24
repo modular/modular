@@ -42,7 +42,7 @@ pub struct SpecSamplingParams {
     pub per_row_top_k: SmallVec<[i64; 32]>,
     /// Per-row top-p.
     pub per_row_top_p: SmallVec<[f32; 32]>,
-    /// Maximum effective top-k across all rows.
+    /// Maximum effective top-k across all rows, -1 if any row has no limit.
     pub max_k: i64,
     /// Minimum top-p across all rows.
     pub min_top_p: f32,

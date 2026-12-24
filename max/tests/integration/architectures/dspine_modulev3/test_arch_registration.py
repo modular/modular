@@ -720,7 +720,7 @@ def test_registered_eagle_draft_mismatch_raises_only_for_named_targets(
 
 
 def test_registered_draft_requires_the_serving_variant_to_pair() -> None:
-    target = "LagunaForCausalLM"
+    target = "MambaForCausalLM"
     with pytest.raises(
         ValueError,
         match=rf"Target {target} does not build a fused module for 'dspine'",

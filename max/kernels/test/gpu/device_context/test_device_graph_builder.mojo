@@ -1421,7 +1421,7 @@ struct _HostValueInput(DeviceGraphInput, ImplicitlyCopyable, Movable):
     def write_graph_key(self, mut writer: Some[Writer]):
         writer.write(t"HostValueInput({self.size}, ")
         for i in range(self.size):
-            writer.write(Int(self.data[i]), ",")
+            writer.write(Int(self.data.unsafe_offset(i)[]), ",")
         writer.write(")")
 
     def allocate_stable(self, mut builder: DeviceGraphBuilder) raises -> Self:
@@ -1434,7 +1434,7 @@ struct _HostValueInput(DeviceGraphInput, ImplicitlyCopyable, Movable):
             MutUnsafeUntrackedOrigin
         ]()
         for i in range(self.size):
-            dst[i] = self.data[i]
+            dst.unsafe_offset(i)[] = self.data.unsafe_offset(i)[]
         return Self(dst, self.size)
 
 
@@ -1470,7 +1470,7 @@ def test_add_host_input(ctx: DeviceContext[]) raises:
 
         # Enqueue-time host read: the value steers what gets recorded, the
         # way dispatch metadata steers kernel selection and launch geometry.
-        var pattern = stable.data[0]
+        var pattern = stable.data[]
         var memset = builder.add_memset(device_buf, pattern)
         _ = builder.add_copy(host_dst, device_buf, dependencies=[memset])
 

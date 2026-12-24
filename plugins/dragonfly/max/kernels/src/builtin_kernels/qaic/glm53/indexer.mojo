@@ -13,7 +13,7 @@
 """GLM-5.3-Flash's k-pooled DSA indexer on dragonfly (AI100).
 
 Target: AI100 (aic100). Mirrors the B200 op chain glm5_next runs
-(`deepseekV3_2/layers/indexer.py`, `Indexer._select_pooled`) op for op, with
+(`glm5_next/layers/indexer.py`, `PooledIndexer.forward`) op for op, with
 the indexer's numerics changed from FP8 to int8 keys and fp16 queries:
 
 ```text

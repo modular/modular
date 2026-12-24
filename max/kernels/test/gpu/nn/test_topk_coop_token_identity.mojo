@@ -119,7 +119,6 @@ struct Layout(Copyable):
 
     def __init__(out self, var heavy: List[Int]):
         self.heavy = heavy^
-        self.tail_total = 0
         self.tail_before = List[Float64]()
         var sums = List[Float64](length=D + 1, fill=0)
         var run = Float64(0)

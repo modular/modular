@@ -465,7 +465,7 @@ def _late_fill_kernel(
     var tid = Int(block_idx.x * block_dim.x + thread_idx.x)
     var stride = Int(grid_dim.x * block_dim.x)
     for i in range(tid, Int(n), stride):
-        a[i] = Scalar[dtype](Float32((i * 7 + 3) % 5 - 2))
+        a.unsafe_offset(i)[] = Scalar[dtype](Float32((i * 7 + 3) % 5 - 2))
 
 
 def _slow_copy_kernel(
@@ -485,7 +485,7 @@ def _slow_copy_kernel(
     var tid = Int(block_idx.x * block_dim.x + thread_idx.x)
     var stride = Int(grid_dim.x * block_dim.x)
     for i in range(tid, Int(n), stride):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 def test_pdl_chain[N: Int, K: Int](ctx: DeviceContext, m: Int) raises:

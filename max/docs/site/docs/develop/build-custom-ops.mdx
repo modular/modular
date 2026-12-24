@@ -26,7 +26,7 @@ This page assumes a basic understanding of MAX graphs, which
 are computation graphs written in Python. These graphs are the foundation for
 high-performance AI models that run on MAX. To learn more, see [build a model
 graph with Module](/develop/modules/). It also helps to know the [Mojo
-language basics](https://mojolang.org/docs/manual/basics).
+language basics](https://mojolang.org/docs/manual/tour/).
 
 ## Requirements
 
@@ -91,9 +91,9 @@ available.
 
 Take a look at the custom op defined in
 [`custom_ops/kernels/add_one.mojo`](https://github.com/modular/modular/tree/main/max/examples/custom_ops/kernels/add_one.mojo).
-You'll see a Mojo [struct](https://mojolang.org/docs/manual/structs) called
-`AddOne` with an `execute()` function. A custom op defines either an `execute()`
-function or an `elementwise()` method.
+You'll see a Mojo [struct](https://mojolang.org/docs/manual/tour/structs/)
+called `AddOne` with an `execute()` function. A custom op defines either an
+`execute()` function or an `elementwise()` method.
 [Write a fusible elementwise op](#write-a-fusible-elementwise-op) covers the
 second.
 

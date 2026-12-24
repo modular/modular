@@ -1206,7 +1206,7 @@ def test_architecture_names_the_checkpoints_tokenizer_family(
         "gemma4_modulev3",
         "glm5_1_modulev3",
         "inkling",
-        "laguna",
+        "laguna_modulev3",
         "lfm3",
         "mimo_v2_modulev3",
         "muse_glimmer",

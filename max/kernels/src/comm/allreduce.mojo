@@ -628,7 +628,7 @@ def _naive_reduce_kernel[
 
     # Each thread handles multiple elements with striding
     for i in range(tid, _num_elements, stride):
-        dst_buf[i] += src_buf[i]
+        dst_buf.unsafe_offset(i)[] += src_buf.unsafe_offset(i)[]
 
 
 @__name(t"naive_reduce_with_lambda_{dtype}")

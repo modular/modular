@@ -251,7 +251,7 @@ def _differs(
         _ = DMAOps.wait(got_copy)
         _ = DMAOps.wait(want_copy)
         for i in range(n):
-            if a[i] != b[i]:
+            if a.unsafe_offset(i)[] != b.unsafe_offset(i)[]:
                 return 1
         done += n
     return 0
@@ -299,10 +299,13 @@ def _check_kernel(
             b,
         )
     )
-    state[2] = state[2] + 1
-    if state[3] != 0 and state[2] == state[3]:
+    state.unsafe_offset(2)[] = state.unsafe_offset(2)[] + 1
+    if (
+        state.unsafe_offset(3)[] != 0
+        and state.unsafe_offset(2)[] == state.unsafe_offset(3)[]
+    ):
         bad = 1
-    state[0] = state[0] + bad
+    state[] = state[] + bad
 
 
 def _none_ptr[

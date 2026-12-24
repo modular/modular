@@ -46,7 +46,7 @@ comptime MX_BLOCK = 32
 comptime E8M0_BIAS = 127
 
 
-def _fill_random_fp8(buf: HostBuffer[.uint8], n: Int):
+def _fill_random_fp8(mut buf: HostBuffer[.uint8], n: Int):
     """Fills with E4M3 bytes in a modest magnitude band.
 
     Avoids 0x7F / 0xFF (E4M3 NaN) and keeps the exponent small enough that the

@@ -133,7 +133,7 @@ def _pack(codes: List[Int8], scales: List[Float16], rows: Int) -> List[Int8]:
         for c in range(HD):
             fused[r * ROW_STRIDE + c] = codes[r * HD + c]
         for b in range(SB):
-            f16[unsafe_offset=(r * ROW_STRIDE + HD) // 2 + b] = scales[
+            f16.unsafe_offset((r * ROW_STRIDE + HD) // 2 + b)[] = scales[
                 r * SB + b
             ]
     return fused^
@@ -276,7 +276,7 @@ def _fused_row_f64(
     """Row `row` of the fused int8 pool, widened to fp16 like the kernel."""
     var sc = codes.unsafe_ptr().unsafe_bitcast[Float16]()
     for c in range(HD):
-        var step = sc[unsafe_offset=(row * ROW_STRIDE + HD) // 2 + c // BLOCK]
+        var step = sc.unsafe_offset((row * ROW_STRIDE + HD) // 2 + c // BLOCK)[]
         dst[at + c] = Float64(
             (Float32(codes[row * ROW_STRIDE + c]) * step.cast[.float32]()).cast[
                 .float16
@@ -552,7 +552,7 @@ def _write_case(ctx: DeviceContext, prefill: Bool) raises -> Bool:
                 _quantize(kv, r * HD, want_c, 0, want_s, 0)
                 for blk in range(SB):
                     if (
-                        scales[unsafe_offset=(r * ROW_STRIDE + HD) // 2 + blk]
+                        scales.unsafe_offset((r * ROW_STRIDE + HD) // 2 + blk)[]
                         != want_s[blk]
                     ):
                         bad_scale += 1
@@ -1501,7 +1501,7 @@ def _serving_case(ctx: DeviceContext) raises -> Bool:
                 var bad = False
                 for blk in range(SB):
                     if (
-                        scl[unsafe_offset=(ri * ROW_STRIDE + HD) // 2 + blk]
+                        scl.unsafe_offset((ri * ROW_STRIDE + HD) // 2 + blk)[]
                         != want_s[blk]
                     ):
                         bad = True

@@ -47,8 +47,6 @@ use crate::graph_input_stager::{
 /// fallback order.
 const LOGITS_NAME_CANDIDATES: &[&str] = &["output0", "next_token_logits", "logits", "output1"];
 
-/// Default `top_k`.
-pub const DEFAULT_TOP_K: i64 = 50_000;
 /// Default `top_p`.
 pub const DEFAULT_TOP_P: f32 = 1.0;
 
@@ -799,7 +797,7 @@ fn wire_host_penalties(
 ///
 /// One entry per sequence, in batch order. Greedy rows (`temperature == 0.0`)
 /// are coerced to effective `top_k == 1` so the MEF's argmax fast path fires.
-/// `max_k` is the maximum effective row `top_k`; `min_top_p` is the minimum row
+/// `max_k` is [`batch_max_k`] of the rows; `min_top_p` is the minimum row
 /// `top_p`. An empty batch falls back to the engine defaults so the scalars
 /// stay well-defined. Split out as a pure function so the row derivation is
 /// unit-testable without a runtime bridge.
@@ -813,6 +811,17 @@ pub struct RowSamplingParams {
     pub seed: Vec<u64>,
     pub max_k: i64,
     pub min_top_p: f32,
+}
+
+/// The `max_k` of a batch whose rows have these effective `top_k`s, or `None`
+/// for an empty batch. The kernel gives a row without a limit the batch's
+/// `max_k`, so one such row makes it [`SamplerConfig::NO_TOP_K`]: the largest
+/// `top_k` would give that row another row's limit.
+pub(crate) fn batch_max_k(top_k: &[i64]) -> Option<i64> {
+    if top_k.contains(&SamplerConfig::NO_TOP_K) {
+        return Some(SamplerConfig::NO_TOP_K);
+    }
+    top_k.iter().copied().max()
 }
 
 impl RowSamplingParams {
@@ -832,20 +841,17 @@ impl RowSamplingParams {
         let mut top_p = Vec::with_capacity(n);
         let mut min_p = Vec::with_capacity(n);
         let mut seed = Vec::with_capacity(n);
-        let mut max_k = 0_i64;
         let mut min_top_p = f32::INFINITY;
         for s in sequences {
-            let k = Self::effective_top_k(&s.sampling);
-            top_k.push(k);
+            top_k.push(Self::effective_top_k(&s.sampling));
             temperature.push(s.sampling.temperature);
             top_p.push(s.sampling.top_p);
             min_p.push(s.sampling.min_p);
             seed.push(s.sampling.seed);
-            max_k = max_k.max(k);
             min_top_p = min_top_p.min(s.sampling.top_p);
         }
+        let max_k = batch_max_k(&top_k).unwrap_or_else(|| Self::effective_top_k(fallback));
         if sequences.is_empty() {
-            max_k = Self::effective_top_k(fallback);
             min_top_p = fallback.top_p;
         }
         Self {
@@ -999,7 +1005,7 @@ impl GPUSampler {
             sampleable: SampleableMask::new(vocab_size, sampleable_vocab),
             bitmask_host: Vec::new(),
             bitmask_dirty: Vec::new(),
-            max_k: Box::new(DEFAULT_TOP_K),
+            max_k: Box::new(SamplerConfig::NO_TOP_K),
             min_top_p: Box::new(DEFAULT_TOP_P),
             fallback: params.clone(),
             current_batch_size: 0,
@@ -1202,7 +1208,7 @@ impl GPUSampler {
     /// resolved overrides against the engine defaults and advanced the seed by
     /// the logical context length. Greedy rows (`temperature == 0.0`) snap to
     /// effective `top_k == 1` so the sampler MEF takes its argmax fast path.
-    /// The rank-0 `max_k` scalar is the maximum effective row `top_k` and
+    /// The rank-0 `max_k` scalar is [`batch_max_k`] of the rows and
     /// `min_top_p` the minimum row `top_p`, keeping the MEF's global bounds
     /// consistent with the per-row tensors.
     ///
@@ -1919,6 +1925,21 @@ mod tests {
         );
         assert_eq!(p.prev_tokens, vec![0, 0, 0]);
         assert_eq!(p.min_p, vec![0.0; 3]);
+    }
+
+    /// A row without a top-k limit takes the batch's `max_k` in the kernel, so
+    /// `max_k` must not be another row's limit.
+    #[test]
+    fn row_params_with_a_row_without_a_limit_have_no_max_k() {
+        let no_limit = SamplerConfig::NO_TOP_K;
+        let seqs = [
+            seq_sampling(0, sampling(0.0, no_limit, 1.0, 1)),
+            seq_sampling(1, sampling(1.0, no_limit, 1.0, 2)),
+            seq_sampling(2, sampling(1.0, 20, 1.0, 3)),
+        ];
+        let p = RowSamplingParams::from_sequences(&seqs, &SamplerConfig::default());
+        assert_eq!(p.top_k, vec![1, no_limit, 20]);
+        assert_eq!(p.max_k, no_limit);
     }
 
     #[test]

@@ -84,7 +84,7 @@ def slow_producer[
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, length, stride):
-        act[i] = Scalar[dtype](2.0)
+        act.unsafe_offset(i)[] = Scalar[dtype](2.0)
 
 
 def handshake_producer[
@@ -118,7 +118,7 @@ def handshake_producer[
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, length, stride):
-        act[i] = Scalar[dtype](2.0)
+        act.unsafe_offset(i)[] = Scalar[dtype](2.0)
 
 
 def flag_stub(flag: MutPointer[Int32, MutUnsafeUntrackedOrigin]):
@@ -143,7 +143,7 @@ def consumer[
     var stride = Int(grid_dim.x * block_dim.x)
     var inverse_tid = stride - tid
     for i in range(length - inverse_tid, -1, -stride):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 def run_case[

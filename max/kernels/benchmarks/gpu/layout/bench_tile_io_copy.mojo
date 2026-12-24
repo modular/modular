@@ -244,14 +244,14 @@ def _assert_buffers_equal[
     while i < num_elements:
         comptime if dtype.is_float8():
             assert_equal(
-                bitcast[.uint8](actual_ptr[i]),
-                bitcast[.uint8](expected_ptr[i]),
+                bitcast[.uint8](actual_ptr.unsafe_offset(i)[]),
+                bitcast[.uint8](expected_ptr.unsafe_offset(i)[]),
                 String(label, " mismatch at element ", i),
             )
         else:
             assert_equal(
-                actual_ptr[i],
-                expected_ptr[i],
+                actual_ptr.unsafe_offset(i)[],
+                expected_ptr.unsafe_offset(i)[],
                 String(label, " mismatch at element ", i),
             )
         i += 1

@@ -1063,12 +1063,12 @@ struct Fold:
         var output_size_ptr = output_size.to_tile_tensor().unsafe_ptr()
         var kernel_size_ptr = kernel_size.to_tile_tensor().unsafe_ptr()
         var output_size_tuple = (
-            Int(output_size_ptr[0]),
-            Int(output_size_ptr[1]),
+            Int(output_size_ptr[]),
+            Int(output_size_ptr.unsafe_offset(1)[]),
         )
         var kernel_size_tuple = (
-            Int(kernel_size_ptr[0]),
-            Int(kernel_size_ptr[1]),
+            Int(kernel_size_ptr[]),
+            Int(kernel_size_ptr.unsafe_offset(1)[]),
         )
         var input_tensor = input.to_tile_tensor[dtype]()
         var output_tensor = output.to_tile_tensor()
@@ -2815,33 +2815,33 @@ struct Struct_moe_create_indices_packed:
         ), "moe.create.indices.packed is GPU only"
         moe_indices_packed[top_k, local_experts](
             PackedIndicesArgs(
-                routing.to_tile_tensor[.float32]()
+                tokens=Int64(routing.shape()[0].value()),
+                expert_offset=Int64(expert_offset),
+                routing=routing.to_tile_tensor[.float32]()
                 .unsafe_ptr()
                 .unsafe_mut_cast[False]()
                 .unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
-                token_expert_order.to_tile_tensor[.uint32]()
+                order=token_expert_order.to_tile_tensor[.uint32]()
                 .unsafe_ptr()
                 .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
-                expert_start_indices.to_tile_tensor[.uint32]()
+                start=expert_start_indices.to_tile_tensor[.uint32]()
                 .unsafe_ptr()
                 .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
-                restore_token_order.to_tile_tensor[.uint32]()
+                restore=restore_token_order.to_tile_tensor[.uint32]()
                 .unsafe_ptr()
                 .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
-                expert_ids.to_tile_tensor[.int32]()
+                expert_ids=expert_ids.to_tile_tensor[.int32]()
                 .unsafe_ptr()
                 .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
-                expert_usage_stats.to_tile_tensor[.uint32]()
+                usage=expert_usage_stats.to_tile_tensor[.uint32]()
                 .unsafe_ptr()
                 .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
-                scales_offset.to_tile_tensor[.uint32]()
+                scales_offset=scales_offset.to_tile_tensor[.uint32]()
                 .unsafe_ptr()
                 .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
-                weights.to_tile_tensor[.float32]()
+                weights=weights.to_tile_tensor[.float32]()
                 .unsafe_ptr()
                 .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
-                Int64(routing.shape()[0].value()),
-                Int64(expert_offset),
             ),
             context,
         )
@@ -8823,9 +8823,11 @@ struct StateSpaceCopyRows:
             var row_width = Int(width)
             if index < Int(count) * row_width:
                 var row, col = divmod(index, row_width)
-                dst_ptr[Int(dst_ids[row]) * row_width + col] = src_ptr[
-                    Int(src_ids[row]) * row_width + col
-                ]
+                dst_ptr.unsafe_offset(
+                    Int(dst_ids.unsafe_offset(row)[]) * row_width + col
+                )[] = src_ptr.unsafe_offset(
+                    Int(src_ids.unsafe_offset(row)[]) * row_width + col
+                )[]
 
         comptime if ctx.target.is_gpu():
             ctx.enqueue_function[copy_rows_kernel](
@@ -8841,12 +8843,14 @@ struct StateSpaceCopyRows:
             )
         else:
             for row in range(rows):
-                var dst_row = Int(dst_rows_tt.unsafe_ptr()[row])
-                var src_row = Int(src_rows_tt.unsafe_ptr()[row])
+                var dst_row = Int(dst_rows_tt.unsafe_ptr().unsafe_offset(row)[])
+                var src_row = Int(src_rows_tt.unsafe_ptr().unsafe_offset(row)[])
                 for col in range(row_size):
-                    dst_tt.unsafe_ptr()[
+                    dst_tt.unsafe_ptr().unsafe_offset(
                         dst_row * row_size + col
-                    ] = src_tt.unsafe_ptr()[src_row * row_size + col]
+                    )[] = src_tt.unsafe_ptr().unsafe_offset(
+                        src_row * row_size + col
+                    )[]
 
 
 @extensibility.register("runtime.inplace_memcpy")

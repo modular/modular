@@ -43,11 +43,11 @@ from qaic_max import NPUExecutionConfiguration
 
 
 def ok_kernel(out_val: Pointer[UInt32, MutUnsafeAnyOrigin]):
-    out_val[0] = 7
+    out_val[] = 7
 
 
 def fail_kernel(out_val: Pointer[UInt32, MutUnsafeAnyOrigin]):
-    out_val[0] = 2
+    out_val[] = 2
     # Deliberate failure: longjmps to JIT_DEV_ERROR_FATAL, poisoning the
     # device.
     assert 1 == 2, "deliberate failure"

@@ -289,7 +289,7 @@ def _im2col_nhwc_rows_kernel[
                     var r = Int((UInt64(k) * magic) >> 32)
                     var h_in = h0 + r
                     if 0 <= h_in < _H:
-                        val = src_row[r * _W * _C + k - r * SC]
+                        val = src_row.unsafe_offset(r * _W * _C + k - r * SC)[]
                 output.raw_store(row_base + k, val)
                 k += block_dim.x
         else:

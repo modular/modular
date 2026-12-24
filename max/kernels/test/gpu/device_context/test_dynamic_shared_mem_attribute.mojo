@@ -43,9 +43,9 @@ def test_explicit_attribute_on_any_backend() raises:
             Float32, address_space=.shared, alignment=4
         ]()
         var t = thread_idx.x
-        dynamic_smem[t] = Float32(t)
+        dynamic_smem.unsafe_offset(t)[] = Float32(t)
         barrier()
-        data[t] = dynamic_smem[BLOCK - 1 - t]
+        data.unsafe_offset(t)[] = dynamic_smem.unsafe_offset(BLOCK - 1 - t)[]
 
     with DeviceContext() as ctx:
         var out = ctx.enqueue_create_buffer[.float32](BLOCK)
@@ -77,10 +77,13 @@ def test_static_counts_toward_default_cap() raises:
         var t = thread_idx.x
         # Use every static word so the compiler keeps the allocation.
         for i in range(t, STATIC_WORDS, BLOCK):
-            static_smem[i] = Float32(i)
-        dynamic_smem[t] = Float32(t)
+            static_smem.unsafe_offset(i)[] = Float32(i)
+        dynamic_smem.unsafe_offset(t)[] = Float32(t)
         barrier()
-        data[t] = static_smem[STATIC_WORDS - 1 - t] + dynamic_smem[t]
+        data.unsafe_offset(t)[] = (
+            static_smem.unsafe_offset(STATIC_WORDS - 1 - t)[]
+            + dynamic_smem.unsafe_offset(t)[]
+        )
 
     with DeviceContext() as ctx:
         if ctx.api() != "cuda":
@@ -127,14 +130,14 @@ def test_oversized_mode() raises:
         var smem = external_memory[UInt32, address_space=.shared, alignment=4]()
         var t = thread_idx.x
         for i in range(t, words, BLOCK):
-            smem[i] = UInt32(i) ^ 0xA5A5A5A5
+            smem.unsafe_offset(i)[] = UInt32(i) ^ 0xA5A5A5A5
         barrier()
         # Each thread reads words that another thread wrote.
         var bad = UInt32(0)
         for i in range(BLOCK - 1 - t, words, BLOCK):
-            if smem[i] != UInt32(i) ^ 0xA5A5A5A5:
+            if smem.unsafe_offset(i)[] != UInt32(i) ^ 0xA5A5A5A5:
                 bad += 1
-        bad_words[t] = bad
+        bad_words.unsafe_offset(t)[] = bad
 
     with DeviceContext() as ctx:
         comptime smem_bytes = _oversized_shared_memory_per_block[ctx.target]()

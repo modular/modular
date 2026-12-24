@@ -80,7 +80,7 @@ def block_scan(
 
     # Store warp sums
     if lane_id() == WARP_SIZE - 1:
-        warp_sums[warp_id()] = result
+        warp_sums.unsafe_offset(warp_id())[] = result
 
     barrier()
 
@@ -88,16 +88,16 @@ def block_scan(
     if warp_id() == 0:
         var warp_sum: UInt32 = 0
         if thread_idx.x < NUM_WARPS:
-            warp_sum = warp_sums[thread_idx.x]
+            warp_sum = warp_sums.unsafe_offset(thread_idx.x)[]
         warp_sum = warp_scan(warp_sum)
         if thread_idx.x < NUM_WARPS:
-            warp_sums[thread_idx.x] = warp_sum
+            warp_sums.unsafe_offset(thread_idx.x)[] = warp_sum
 
     barrier()
 
     # Add previous warp sum
     if warp_id() > 0:
-        result += warp_sums[warp_id() - 1]
+        result += warp_sums.unsafe_offset(warp_id() - 1)[]
 
     return result
 
@@ -118,12 +118,12 @@ def block_exclusive_scan(
         Exclusive scan result for this thread.
     """
     var inclusive = block_scan(val, warp_sums)
-    temp[thread_idx.x] = inclusive
+    temp.unsafe_offset(thread_idx.x)[] = inclusive
     barrier()
 
     var exclusive: UInt32 = 0
     if thread_idx.x > 0:
-        exclusive = temp[thread_idx.x - 1]
+        exclusive = temp.unsafe_offset(thread_idx.x - 1)[]
 
     return exclusive
 
@@ -159,7 +159,7 @@ def filter_kernel(
     var val: UInt32 = 0
     var keep: UInt32 = 0
     if UInt32(i) < N:
-        val = input[i]
+        val = input.unsafe_offset(i)[]
         if cond(val):
             keep = 1
 
@@ -168,11 +168,11 @@ def filter_kernel(
 
     # Write output if this thread's element passes the filter
     if keep == 1:
-        output[Int(offset)] = val
+        output.unsafe_offset(Int(offset))[] = val
 
     # Last thread updates the total output size
     if i == Int(N) - 1:
-        output_size[0] = offset + keep
+        output_size[] = offset + keep
 
 
 def main() raises:

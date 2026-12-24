@@ -82,12 +82,12 @@ def _assert_fp8_close[
     var num_errors = 0
     var num_ulp_errors = 0
     for i in range(length):
-        var ref_val = ref_host[i].cast[.float32]()
-        var fused_val = fused_host[i].cast[.float32]()
+        var ref_val = ref_host.unsafe_offset(i)[].cast[.float32]()
+        var fused_val = fused_host.unsafe_offset(i)[].cast[.float32]()
         if ref_val != fused_val:
             num_errors += 1
-            var ref_bits = Int(bitcast[.uint8](ref_host[i]))
-            var fused_bits = Int(bitcast[.uint8](fused_host[i]))
+            var ref_bits = Int(bitcast[.uint8](ref_host.unsafe_offset(i)[]))
+            var fused_bits = Int(bitcast[.uint8](fused_host.unsafe_offset(i)[]))
             if abs(ref_bits - fused_bits) > 1:
                 num_ulp_errors += 1
 
@@ -100,8 +100,8 @@ def _assert_fp8_close[
         for i in range(length):
             if printed >= 5:
                 break
-            var ref_val = ref_host[i].cast[.float32]()
-            var fused_val = fused_host[i].cast[.float32]()
+            var ref_val = ref_host.unsafe_offset(i)[].cast[.float32]()
+            var fused_val = fused_host.unsafe_offset(i)[].cast[.float32]()
             if ref_val != fused_val:
                 print(
                     t"  FP8 mismatch at {i} : ref= {ref_val} , fused="
@@ -130,8 +130,8 @@ def _assert_scales_close[
     """
     var scale_errors = 0
     for i in range(rows):
-        var ref_s = ref_host[i].cast[.float32]()
-        var fused_s = fused_host[i].cast[.float32]()
+        var ref_s = ref_host.unsafe_offset(i)[].cast[.float32]()
+        var fused_s = fused_host.unsafe_offset(i)[].cast[.float32]()
         var denom = max(abs(ref_s), Float32(1e-12))
         var rel_diff = abs(ref_s - fused_s) / denom
         if rel_diff > max_rel_diff:
@@ -166,12 +166,14 @@ def _assert_bf16_close[
     var num_errors = 0
     var num_ulp_errors = 0
     for i in range(length):
-        var ref_val = ref_host[i].cast[.float32]()
-        var fused_val = fused_host[i].cast[.float32]()
+        var ref_val = ref_host.unsafe_offset(i)[].cast[.float32]()
+        var fused_val = fused_host.unsafe_offset(i)[].cast[.float32]()
         if ref_val != fused_val:
             num_errors += 1
-            var ref_bits = Int(bitcast[.uint16](ref_host[i]))
-            var fused_bits = Int(bitcast[.uint16](fused_host[i]))
+            var ref_bits = Int(bitcast[.uint16](ref_host.unsafe_offset(i)[]))
+            var fused_bits = Int(
+                bitcast[.uint16](fused_host.unsafe_offset(i)[])
+            )
             if abs(ref_bits - fused_bits) > max_ulp:
                 num_ulp_errors += 1
                 if num_ulp_errors <= 5:
@@ -210,8 +212,8 @@ def _assert_f32_close[
     """
     var num_errors = 0
     for i in range(length):
-        var want = ref_host[i].cast[.float32]()
-        var got = fused_host[i].cast[.float32]()
+        var want = ref_host.unsafe_offset(i)[].cast[.float32]()
+        var got = fused_host.unsafe_offset(i)[].cast[.float32]()
         if abs(got - want) > rtol * max(abs(want), Float32(1)):
             num_errors += 1
             if num_errors <= 5:
@@ -242,7 +244,7 @@ def _assert_cast_order[
     _assert_bf16_close(ref_same, got, length, max_ulp=2, max_error_rate=0.01)
     var other_mismatches = 0
     for i in range(length):
-        if got[i] != ref_other[i]:
+        if got.unsafe_offset(i)[] != ref_other.unsafe_offset(i)[]:
             other_mismatches += 1
     if Float32(other_mismatches) / Float32(length) <= 0.01:
         comptime other = not multiply_before_cast
@@ -1709,10 +1711,10 @@ def _late_writer[
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, Int(n), stride):
-        dst[i] = src[i]
-        res_dst[i] = res_src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
+        res_dst.unsafe_offset(i)[] = res_src.unsafe_offset(i)[]
     for i in range(tid, Int(gamma_n), stride):
-        gamma_dst[i] = gamma_src[i]
+        gamma_dst.unsafe_offset(i)[] = gamma_src.unsafe_offset(i)[]
 
 
 def _early_overwrite[
@@ -1762,7 +1764,7 @@ def _hog(
     for _ in range(Int(rounds)):
         for i in range(tid, Int(n_vec), stride):
             acc += src.unsafe_load[width=4, alignment=16, volatile=True](i * 4)
-    sink[tid] = acc.reduce_add()
+    sink.unsafe_offset(tid)[] = acc.reduce_add()
 
 
 def _wait_then_copy[
@@ -1777,7 +1779,7 @@ def _wait_then_copy[
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, Int(n), stride):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 def _copy_after_wait[

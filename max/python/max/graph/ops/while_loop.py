@@ -133,7 +133,7 @@ def while_loop(
         for device in new_devices:
             del graph.device_chains[device]
 
-    with GraphBlock(arg_types=carried_types) as pred_block:
+    with GraphBlock(arg_types=carried_types, hoist_weights=True) as pred_block:
         live_on_entry = set(graph.device_chains)
         loop_vars = adopt_block_args(pred_block.arguments)
         condition = predicate(*loop_vars)
@@ -155,7 +155,7 @@ def while_loop(
         )
 
     user_carry_types = [v.type for v in initial_values]
-    with GraphBlock(arg_types=carried_types) as body_block:
+    with GraphBlock(arg_types=carried_types, hoist_weights=True) as body_block:
         live_on_entry = set(graph.device_chains)
         loop_vars = adopt_block_args(body_block.arguments)
         body_results = as_values(

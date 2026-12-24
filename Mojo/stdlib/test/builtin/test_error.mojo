@@ -11,8 +11,10 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.builtin.error import StackTrace
+from std.sys import size_of
 from std.testing import assert_equal, TestSuite
-from test_utils import check_write_to
+from test_utils import check_niches, check_write_to
 
 
 def raise_an_error() raises:
@@ -57,6 +59,12 @@ def test_error_implicit_copy() raises:
 def test_error_write_to() raises:
     check_write_to(Error("err"), expected="err", is_repr=False)
     check_write_to(Error("err"), expected="Error('err')", is_repr=True)
+
+
+def test_stack_trace_niche() raises:
+    assert_equal(StackTrace.niche_count(), 1)
+    assert_equal(size_of[Optional[StackTrace]](), size_of[StackTrace]())
+    check_niches[StackTrace]()
 
 
 def main() raises:

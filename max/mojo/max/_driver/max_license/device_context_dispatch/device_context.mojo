@@ -22,7 +22,6 @@ from std.builtin.device_passable import DevicePassable
 from std.collections.optional import OptionalReg
 from std.atomic import Atomic
 from std.ffi import _Global, c_size_t
-from std.iter import downcast
 from std.memory import ArcPointer, OpaquePointer, Pointer
 from std.memory.arc_pointer import WeakPointer
 from std.os import abort, getenv
@@ -60,6 +59,10 @@ from max._driver.max_license.hal import (
     Stream,
 )
 from max._driver.max_license.hal.device import _DeviceCore
+from max._driver.max_license.hal.plugins import (
+    M_driver_dim,
+    M_driver_queue_execute_config_gpu,
+)
 from max._driver.max_license.hal.extensions.host_register import (
     HostRegistration,
     RawPluginHostRegister,
@@ -2712,20 +2715,23 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             If the launch fails.
         """
         comptime guard not use_legacy_backend() else:
-            _check_dim_in_range["DeviceContext.enqueue_function", "grid_dim"](
-                grid_dim, location=call_location()
+            var grid = M_driver_dim.checked[
+                "DeviceContext.enqueue_function", "grid_dim"
+            ](grid_dim, location=call_location())
+            var block = M_driver_dim.checked[
+                "DeviceContext.enqueue_function", "block_dim"
+            ](block_dim, location=call_location())
+            var config = M_driver_queue_execute_config_gpu(
+                grid=grid,
+                block=block,
+                shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
+                attributes_list=attributes,
+                cluster_dim=cluster_dim,
             )
-            _check_dim_in_range["DeviceContext.enqueue_function", "block_dim"](
-                block_dim, location=call_location()
-            )
-            f._impl._call_with_pack(
+            f._impl._legacy_external_call_with_pack(
                 self._impl,
                 *args,
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
+                config=config,
                 constant_memory=constant_memory^,
                 location=location.or_else(call_location()),
             )
@@ -2811,20 +2817,23 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                     location=location.or_else(call_location()),
                 )
             else:
-                _check_dim_in_range[
+                var grid = M_driver_dim.checked[
                     "DeviceContext.enqueue_function", "grid_dim"
                 ](grid_dim, location=call_location())
-                _check_dim_in_range[
+                var block = M_driver_dim.checked[
                     "DeviceContext.enqueue_function", "block_dim"
                 ](block_dim, location=call_location())
-                f._impl._call_with_pack_checked(
+                var config = M_driver_queue_execute_config_gpu(
+                    grid=grid,
+                    block=block,
+                    shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
+                    attributes_list=attributes,
+                    cluster_dim=cluster_dim,
+                )
+                f._impl._legacy_call_with_pack_checked(
                     self._impl,
                     *args,
-                    grid_dim=grid_dim,
-                    block_dim=block_dim,
-                    cluster_dim=cluster_dim,
-                    shared_mem_bytes=shared_mem_bytes,
-                    attributes=attributes^,
+                    config=config,
                     constant_memory=constant_memory^,
                     location=location.or_else(call_location()),
                 )
@@ -3264,12 +3273,12 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             If the compilation or the launch fails.
         """
         comptime if use_legacy_backend():
-            _check_dim_in_range["DeviceContext.enqueue_function", "grid_dim"](
-                grid_dim, location=call_location()
-            )
-            _check_dim_in_range["DeviceContext.enqueue_function", "block_dim"](
-                block_dim, location=call_location()
-            )
+            var grid = M_driver_dim.checked[
+                "DeviceContext.enqueue_function", "grid_dim"
+            ](grid_dim, location=call_location())
+            var block = M_driver_dim.checked[
+                "DeviceContext.enqueue_function", "block_dim"
+            ](block_dim, location=call_location())
 
             var gpu_kernel = LegacyDeviceFunction[
                 FuncType.__call__, target=Self.target
@@ -3279,14 +3288,17 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             )
             gpu_kernel._dump()
 
-            gpu_kernel._call_with_pack_checked(
+            var config = M_driver_queue_execute_config_gpu(
+                grid=grid,
+                block=block,
+                shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
+                attributes_list=attributes,
+                cluster_dim=cluster_dim,
+            )
+            gpu_kernel._legacy_call_with_pack_checked(
                 self._impl,
                 func,
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
+                config=config,
                 constant_memory=constant_memory^,
                 location=location.or_else(call_location()),
             )
@@ -3298,9 +3310,7 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
                 " closures"
             )
             self._enqueue_closure_hal(
-                rebind[
-                    downcast[FuncType, ImplicitlyCopyable & RegisterPassable]
-                ](func),
+                func,
                 grid_dim=grid_dim,
                 block_dim=block_dim,
                 cluster_dim=cluster_dim,
@@ -3353,12 +3363,12 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             If the compilation or the launch fails.
         """
         comptime if use_legacy_backend():
-            _check_dim_in_range["DeviceContext.enqueue_function", "grid_dim"](
-                grid_dim, location=call_location()
-            )
-            _check_dim_in_range["DeviceContext.enqueue_function", "block_dim"](
-                block_dim, location=call_location()
-            )
+            var grid = M_driver_dim.checked[
+                "DeviceContext.enqueue_function", "grid_dim"
+            ](grid_dim, location=call_location())
+            var block = M_driver_dim.checked[
+                "DeviceContext.enqueue_function", "block_dim"
+            ](block_dim, location=call_location())
 
             var gpu_kernel = LegacyDeviceFunction[
                 FuncType.__call__, target=Self.target
@@ -3368,14 +3378,17 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             )
             gpu_kernel._dump()
 
-            gpu_kernel._call_with_pack_checked(
+            var config = M_driver_queue_execute_config_gpu(
+                grid=grid,
+                block=block,
+                shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
+                attributes_list=attributes,
+                cluster_dim=cluster_dim,
+            )
+            gpu_kernel._legacy_call_with_pack_checked(
                 self._impl,
                 host_args=(func,),
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
+                config=config,
                 constant_memory=constant_memory^,
                 location=location.or_else(call_location()),
             )
@@ -3412,17 +3425,31 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
             self, func_attribute=func_attribute
         )
         gpu_kernel._dump()
-        gpu_kernel._call_closure_checked(
-            self._impl._stream[],
-            func,
-            grid_dim=grid_dim,
-            block_dim=block_dim,
-            cluster_dim=cluster_dim,
-            shared_mem_bytes=shared_mem_bytes,
-            attributes=attributes^,
-            constant_memory=constant_memory^,
-            location=location.or_else(call_location()),
-        )
+        # Encoding makes a captured `DevicePointer` a device address.
+        comptime if conforms_to(FuncType, DevicePassable):
+            gpu_kernel._call_with_pack_checked_hal(
+                self._impl._stream[],
+                func,
+                grid_dim=grid_dim,
+                block_dim=block_dim,
+                cluster_dim=cluster_dim,
+                shared_mem_bytes=shared_mem_bytes,
+                attributes=attributes^,
+                constant_memory=constant_memory^,
+                location=location.or_else(call_location()),
+            )
+        else:
+            gpu_kernel._call_with_pack_checked_hal(
+                self._impl._stream[],
+                host_args=(func,),
+                grid_dim=grid_dim,
+                block_dim=block_dim,
+                cluster_dim=cluster_dim,
+                shared_mem_bytes=shared_mem_bytes,
+                attributes=attributes^,
+                constant_memory=constant_memory^,
+                location=location.or_else(call_location()),
+            )
 
     @inline(.always)
     def enqueue_closure[
@@ -3463,12 +3490,21 @@ struct DeviceContext[target: CompilationTarget = default_accelerator()](
         )
         gpu_kernel._dump()
 
-        gpu_kernel._do_call_closure_checked(
-            self._impl._stream[],
-            execution_config,
-            func,
-            location=location.or_else(call_location()),
-        )
+        # Encoding makes a captured `DevicePointer` a device address.
+        comptime if conforms_to(FuncType, DevicePassable):
+            gpu_kernel._do_call_with_pack_checked(
+                self._impl._stream[],
+                execution_config,
+                func,
+                location=location.or_else(call_location()),
+            )
+        else:
+            gpu_kernel._do_call_with_pack_checked(
+                self._impl._stream[],
+                execution_config,
+                host_args=(func,),
+                location=location.or_else(call_location()),
+            )
 
     def execution_time[
         FuncType: def(Self) raises -> None,

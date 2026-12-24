@@ -127,13 +127,15 @@ async fn queued_requests_show_in_the_backlog_gauges(value: &impl Fn(&str, Option
     harness.shutdown().await;
 }
 
-/// A queued request's dKV lookup skips the pages the device holds when it
-/// arrives. Evicted while it waits (here by a prefix-cache reset), they are
-/// neither a device hit nor a tier hit at seating: the request recomputes its
-/// prompt and the two lost pages are counted. Until then the queue counts
-/// only the uncached tail of its prompt.
-async fn pages_evicted_while_queued_are_counted_at_seating(
+/// The device holds a queued request's whole prefix when it arrives, so the
+/// queue counts only the uncached tail of its prompt, and loses it while the
+/// request waits (here by a prefix-cache reset). With `tier_holds`, the lookup
+/// sent while it waited found the two pages, so seating loads them and counts
+/// no loss. Otherwise they are neither a device hit nor a tier hit: the request
+/// recomputes its prompt and the two lost pages are counted.
+async fn pages_evicted_while_queued_load_or_are_counted_at_seating(
     value: &impl Fn(&str, Option<&str>) -> f64,
+    tier_holds: bool,
 ) {
     let harness = Harness::start_with_geometry(
         1,
@@ -172,9 +174,10 @@ async fn pages_evicted_while_queued_are_counted_at_seating(
     )
     .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    // Nothing is left in the tier, so only the device could serve the prefix.
-    for tier in &harness.tiers {
-        tier.store().blocks.lock().unwrap().clear();
+    if !tier_holds {
+        for tier in &harness.tiers {
+            tier.store().blocks.lock().unwrap().clear();
+        }
     }
     let pages_before = value("max_pipeline_queued_evicted_pages_total", None);
     let requests_before = value("max_pipeline_queued_evicted_requests_total", None);
@@ -188,6 +191,8 @@ async fn pages_evicted_while_queued_are_counted_at_seating(
         "the blocker in the tail",
     )
     .await;
+    let rounds = || value("max_pipeline_tier_lookup_round_milliseconds_count", None);
+    let rounds_before = rounds();
     let queued = harness
         .engine
         .submit(Submission::text(&prompt, 1, true))
@@ -198,19 +203,32 @@ async fn pages_evicted_while_queued_are_counted_at_seating(
         "the queued request priced at its device hit",
     )
     .await;
+    // Seated before the answer, the request would recompute either way. The
+    // wait ends at the lookup timeout, so that an engine that sends no lookup
+    // fails on the pages it recomputed.
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        while rounds() <= rounds_before {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
     assert!(harness.engine.reset_prefix_cache().unwrap().await.unwrap() > 0);
     harness.tail_hold.store(3, Ordering::Release);
     assert_eq!(tokens(&blocker).await, vec![5]);
     assert_eq!(tokens(&queued).await.len(), 1);
-    assert_eq!(rows_of(&harness, 0, queued.id().0)[0].cached_length, 0);
-    assert!(
-        (value("max_pipeline_queued_evicted_pages_total", None) - pages_before - 2.0).abs()
-            < f64::EPSILON
-    );
-    assert!(
-        (value("max_pipeline_queued_evicted_requests_total", None) - requests_before - 1.0).abs()
-            < f64::EPSILON
-    );
+    let (cached, loads, lost_pages, lost_requests) = if tier_holds {
+        (32, 1, 0.0, 0.0)
+    } else {
+        (0, 0, 2.0, 1.0)
+    };
+    assert_eq!(rows_of(&harness, 0, queued.id().0)[0].cached_length, cached);
+    for tier in &harness.tiers {
+        assert_eq!(tier.store().loads.lock().unwrap().len(), loads);
+    }
+    let pages = value("max_pipeline_queued_evicted_pages_total", None) - pages_before;
+    let requests = value("max_pipeline_queued_evicted_requests_total", None) - requests_before;
+    assert!((pages - lost_pages).abs() < f64::EPSILON);
+    assert!((requests - lost_requests).abs() < f64::EPSILON);
     harness.shutdown().await;
 }
 
@@ -704,6 +722,43 @@ async fn serve(harness: &Harness, prompt: &[i64]) -> u64 {
     stream.id().0
 }
 
+/// A prompt the device covers is seated without asking any stage's dKV when a
+/// seat is free.
+async fn a_prompt_the_device_covers_is_seated_without_a_lookup() {
+    let harness = Harness::start_with_geometry(
+        1,
+        false,
+        false,
+        false,
+        64,
+        vec![9],
+        BatchGeometry {
+            huge_pages: 64,
+            admission_queue: 4,
+            prefill_only: true,
+            prefix_caching: true,
+            full_attention: true,
+            dkv: true,
+            ..BatchGeometry::default()
+        },
+    )
+    .await;
+    let lookups = || -> Vec<usize> {
+        harness
+            .tiers
+            .iter()
+            .map(|tier| tier.store().lookups.lock().unwrap().len())
+            .collect()
+    };
+    let prompt: Vec<i64> = (0..48).map(|i| 10 + i).collect();
+    serve(&harness, &prompt).await;
+    assert_eq!(lookups(), [1, 1], "the cold prompt asks each stage");
+    let warm = serve(&harness, &prompt).await;
+    assert_eq!(rows_of(&harness, 0, warm)[0].cached_length, 32);
+    assert_eq!(lookups(), [1, 1], "the warm one asks none");
+    harness.shutdown().await;
+}
+
 /// A request whose dKV lookup is in flight is priced at what answered lookups
 /// left uncached, not at its device-only tokens. One miss and three tier hits
 /// that left 8 of a 120-token prompt teach a miss share near 0.3, so the next
@@ -855,7 +910,10 @@ async fn pipeline_admission_backlog_telemetry() {
             .sum()
     };
     queued_requests_show_in_the_backlog_gauges(&value).await;
-    pages_evicted_while_queued_are_counted_at_seating(&value).await;
+    for tier_holds in [false, true] {
+        pages_evicted_while_queued_load_or_are_counted_at_seating(&value, tier_holds).await;
+    }
+    a_prompt_the_device_covers_is_seated_without_a_lookup().await;
     loop_refusals_name_their_reason(&value).await;
     a_load_delay_budget_refuses_at_submission_and_after_the_lookup(&value).await;
     a_nominal_drain_rate_prices_a_cold_start(&value).await;

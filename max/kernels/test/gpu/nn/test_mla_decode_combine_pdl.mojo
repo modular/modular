@@ -107,16 +107,18 @@ def late_publish_producer(
 ):
     """Releases dependents immediately, then publishes its output late."""
     if block_idx.x == 0 and thread_idx.x == 0:
-        stamps[2 * Int(iteration)] = UInt64(perf_counter_ns())
+        stamps.unsafe_offset(2 * Int(iteration))[] = UInt64(perf_counter_ns())
     launch_dependent_grids()
     sleep(Float64(delay_ns) * 1e-9)
 
     var tid = Int(block_idx.x * block_dim.x + thread_idx.x)
     var stride = Int(block_dim.x * grid_dim.x)
     for i in range(tid, Int(o_elems), stride):
-        o_accum[i] = Scalar[dtype](_hash01(i, Int(seed)) * 2.0 - 1.0)
+        o_accum.unsafe_offset(i)[] = Scalar[dtype](
+            _hash01(i, Int(seed)) * 2.0 - 1.0
+        )
     for i in range(tid, Int(lse_elems), stride):
-        lse_accum[i] = _hash01(i, Int(seed) + 7) * 8.0 - 4.0
+        lse_accum.unsafe_offset(i)[] = _hash01(i, Int(seed) + 7) * 8.0 - 4.0
 
 
 def pdl_consumer(
@@ -128,13 +130,15 @@ def pdl_consumer(
 ):
     """Copies the combine output once the combine grid has completed."""
     if block_idx.x == 0 and thread_idx.x == 0:
-        stamps[2 * Int(iteration) + 1] = UInt64(perf_counter_ns())
+        stamps.unsafe_offset(2 * Int(iteration) + 1)[] = UInt64(
+            perf_counter_ns()
+        )
     wait_on_dependent_grids()
 
     var tid = Int(block_idx.x * block_dim.x + thread_idx.x)
     var stride = Int(block_dim.x * grid_dim.x)
     for i in range(tid, Int(n), stride):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 def _launch_producer(

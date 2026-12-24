@@ -106,7 +106,7 @@ def hash_output[
     """
     var acc = FNV_OFFSET_BASIS
     for j in range(length):
-        acc = (acc ^ _elem_bits_u64(p[j])) * FNV_PRIME
+        acc = (acc ^ _elem_bits_u64(p.unsafe_offset(j)[])) * FNV_PRIME
     return acc
 
 
@@ -126,10 +126,10 @@ def hash_positive_control() raises -> None:
     # Flip the lowest bit of one element through an integer view (a true
     # single-bit change of the stored float bits), re-hash, then restore.
     var ibuf = buf.unsafe_ptr().unsafe_bitcast[UInt32]()
-    var saved_bits = ibuf[n // 2]
-    ibuf[n // 2] = saved_bits ^ 1
+    var saved_bits = ibuf.unsafe_offset(n // 2)[]
+    ibuf.unsafe_offset(n // 2)[] = saved_bits ^ 1
     var h1 = hash_output(buf.unsafe_ptr(), n)
-    ibuf[n // 2] = saved_bits
+    ibuf.unsafe_offset(n // 2)[] = saved_bits
     var h2 = hash_output(buf.unsafe_ptr(), n)
 
     assert_true(h0 != h1, "positive control FAILED: hash blind to a bit flip")

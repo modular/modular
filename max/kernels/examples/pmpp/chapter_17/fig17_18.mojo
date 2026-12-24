@@ -46,12 +46,12 @@ def spmv_csc_kernel(
 ):
     var col = block_idx.x * block_dim.x + thread_idx.x
     if col < Int(cscMatrix.numCols):
-        var inValue = x[col]
-        var start = cscMatrix.colPtrs[col]
-        var end = cscMatrix.colPtrs[col + 1]
+        var inValue = x.unsafe_offset(col)[]
+        var start = cscMatrix.colPtrs.unsafe_offset(col)[]
+        var end = cscMatrix.colPtrs.unsafe_offset(col + 1)[]
         for i in range(Int(start), Int(end)):
-            var row = cscMatrix.rowIdxs[i]
-            var val = cscMatrix.values[i]
+            var row = cscMatrix.rowIdxs.unsafe_offset(i)[]
+            var val = cscMatrix.values.unsafe_offset(i)[]
             _ = Atomic.fetch_add(y.unsafe_offset(Int(row)), inValue * val)
 
 

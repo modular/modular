@@ -40,6 +40,36 @@ def scrambled_logit(row: Int, col: Int) -> Float64:
     return Float64(h) / 1_000_003.0 * 12.0 - 6.0
 
 
+def steep_head_logit(row: Int, col: Int) -> Float64:
+    """`scrambled_logit` with 64 scattered columns lifted above it.
+
+    The head values step down by 0.125, which is at least one bf16 spacing
+    below 16, so each is a distinct bfloat16 and the row has a strict top-k
+    and top-p ordering. On `scrambled_logit` alone, 200k columns share only
+    a few hundred bfloat16 buckets near the max, so every cutoff would land
+    on one tied plateau.
+    """
+    var off = col - 5 - 11 * row
+    if off >= 0 and off % 3001 == 0 and off // 3001 < 64:
+        return 15.5 - 0.125 * Float64(off // 3001)
+    return scrambled_logit(row, col)
+
+
+def head_col(row: Int, i: Int) -> Int:
+    """Returns the column of head value `i` (the `i`-th largest) in `row`."""
+    return 5 + 11 * row + 3001 * i
+
+
+def bf16_weight(
+    row: Int, col: Int, row_max: Float64, temperature: Float64
+) -> Float64:
+    """Returns the unnormalized softmax weight of `steep_head_logit` in bf16."""
+    return exp(
+        (Float64(steep_head_logit(row, col).cast[DType.bfloat16]()) - row_max)
+        / temperature
+    )
+
+
 def reference_masked_probs(
     logits: List[Float64],
     k: Int,
@@ -549,6 +579,163 @@ def test_empirical_distribution_cluster(
             )
 
 
+def test_partial_neg_inf_tail(
+    ctx: DeviceContext,
+    rows: Int,
+    d: Int,
+    unpadded: Int,
+    *,
+    k: Int,
+    top_p: Float64,
+    temperature: Float64,
+) raises:
+    """Columns `unpadded..d` at `-inf` get zero mass and are never drawn.
+
+    This is the padded-vocabulary shape of Inkling 2's sampled drafts: the
+    head keeps the target's padded width and masks the tail. The same seeds
+    on the logits sliced to `unpadded` columns must give the same
+    distribution on the trained columns. The tokens are not compared: the two
+    widths split the row differently across the cluster, so a draw need not
+    land on the same column.
+
+    The logits are bfloat16, as the draft's head emits them. A restricting
+    top-k or top-p must keep exactly the head columns the definition keeps,
+    which `steep_head_logit` makes strictly ordered.
+    """
+    comptime dtype = DType.bfloat16
+    var padded = ctx.enqueue_create_host_buffer[dtype](rows * d)
+    var sliced = ctx.enqueue_create_host_buffer[dtype](rows * unpadded)
+    for row in range(rows):
+        for col in range(d):
+            if col < unpadded:
+                var v = steep_head_logit(row, col).cast[dtype]()
+                padded[row * d + col] = v
+                sliced[row * unpadded + col] = v
+            else:
+                padded[row * d + col] = neg_inf[dtype]()
+
+    # The unfiltered fast path takes a null min-p array, as the graph op does.
+    var run = run_sampling[dtype](
+        ctx,
+        padded,
+        rows,
+        d,
+        k=k,
+        top_p=top_p,
+        temperature=temperature,
+        seed_base=4321,
+        pass_min_p=False,
+    )
+    var ref_run = run_sampling[dtype](
+        ctx,
+        sliced,
+        rows,
+        unpadded,
+        k=k,
+        top_p=top_p,
+        temperature=temperature,
+        seed_base=4321,
+        pass_min_p=False,
+    )
+
+    for row in range(rows):
+        var token = run.tokens[row]
+        assert_true(
+            token >= 0 and token < unpadded,
+            msg=String(t"row={row}: drew column {token} of the -inf tail"),
+        )
+        assert_true(
+            run.dist[row * d + token] > 0.0,
+            msg=String(t"row={row}: token {token} has no mass"),
+        )
+        var head_sum = 0.0
+        for col in range(unpadded):
+            var got = run.dist[row * d + col]
+            head_sum += got
+            assert_almost_equal(
+                got,
+                ref_run.dist[row * unpadded + col],
+                rtol=1e-3,
+                atol=1e-9,
+                msg=String(t"row={row} col={col}: differs from sliced run"),
+            )
+        assert_almost_equal(
+            head_sum,
+            1.0,
+            rtol=1e-3,
+            msg=String(t"row={row}: trained columns must sum to 1"),
+        )
+        for col in range(unpadded, d):
+            assert_equal(
+                run.dist[row * d + col],
+                0.0,
+                msg=String(t"row={row} col={col}: -inf tail has mass"),
+            )
+
+        var row_max = steep_head_logit(row, 0)
+        for col in range(1, unpadded):
+            row_max = max(row_max, steep_head_logit(row, col))
+        var total = 0.0
+        for col in range(unpadded):
+            total += bf16_weight(row, col, row_max, temperature)
+
+        # A restricting cutoff must keep the smallest top-k / top-p prefix of
+        # the 64 distinct head columns, counted from the unmasked softmax.
+        if k > 0 or top_p < 1.0:
+            var expected_kept = 0
+            var mass = 0.0
+            var mass_before_last = 0.0
+            while expected_kept < 64 and mass < top_p:
+                mass_before_last = mass
+                mass += (
+                    bf16_weight(
+                        row, head_col(row, expected_kept), row_max, temperature
+                    )
+                    / total
+                )
+                expected_kept += 1
+                if k > 0 and expected_kept == k:
+                    break
+            assert_true(
+                expected_kept > 1 and expected_kept < 64,
+                msg=String(
+                    t"row={row}: cutoff {expected_kept} is not interior"
+                ),
+            )
+            # Exactly head columns 0..expected_kept-1 keep mass.
+            var keep = List[Bool](length=unpadded, fill=False)
+            for i in range(expected_kept):
+                keep[head_col(row, i)] = True
+            for col in range(unpadded):
+                assert_equal(
+                    run.dist[row * d + col] > 0.0,
+                    keep[col],
+                    msg=String(t"row={row} col={col}: wrong kept set"),
+                )
+            assert_true(
+                k > 0 or (mass >= top_p and mass_before_last < top_p),
+                msg=String(
+                    t"row={row}: kept mass {mass} / {mass_before_last} does"
+                    t" not straddle top_p={top_p}"
+                ),
+            )
+
+        # Without top-k and top-p the sliced run is a plain softmax, which an
+        # O(d) loop checks independently of the kernel.
+        if k <= 0 and top_p >= 1.0:
+            for col in range(unpadded):
+                var expected = (
+                    bf16_weight(row, col, row_max, temperature) / total
+                )
+                assert_almost_equal(
+                    run.dist[row * d + col],
+                    expected,
+                    rtol=2e-3,
+                    atol=1e-9,
+                    msg=String(t"row={row} col={col}: not the softmax"),
+                )
+
+
 def main() raises:
     with DeviceContext() as ctx:
         test_dist_matches_reference(
@@ -684,6 +871,42 @@ def main() raises:
         # A vocabulary in the two-CTA window: too wide for one CTA's staging
         # budget, narrow enough to split across two.
         test_token_in_its_distribution(ctx, rows=2, d=98304, k=40, top_p=0.95)
+
+        # Inkling 2's padded draft vocabulary: 201,024 columns, the 966 past
+        # the 200,058 trained ones at -inf. The row stages as float32, about
+        # 785 KiB, which fits one CTA's 216 KiB budget only once split four
+        # ways (about 196 KiB each), so this takes the four-CTA cluster
+        # kernel that production reaches. It runs the draft's fast path (no
+        # top-k, top-p 1), then a top-k and a top-p cutoff that each land
+        # inside a staircase of distinct head logits.
+        for temperature in [1.0, 0.5]:
+            test_partial_neg_inf_tail(
+                ctx,
+                rows=4,
+                d=201024,
+                unpadded=200058,
+                k=-1,
+                top_p=1.0,
+                temperature=temperature,
+            )
+            test_partial_neg_inf_tail(
+                ctx,
+                rows=4,
+                d=201024,
+                unpadded=200058,
+                k=40,
+                top_p=1.0,
+                temperature=temperature,
+            )
+            test_partial_neg_inf_tail(
+                ctx,
+                rows=4,
+                d=201024,
+                unpadded=200058,
+                k=-1,
+                top_p=0.3,
+                temperature=temperature,
+            )
 
         test_empirical_distribution(ctx, rows=8192, d=64, k=8, top_p=1.0)
         test_empirical_distribution(ctx, rows=8192, d=128, k=-1, top_p=0.9)

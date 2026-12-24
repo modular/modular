@@ -17,8 +17,8 @@
 //! window pool, sequence-length ceilings, oversize arithmetic, miss
 //! accounting, chunk alignment, placeholder tokens, write-through order,
 //! scratch pages across checkpoints, state pages across forwards that
-//! publish nothing, a cancelled request's rung, and failed or oversized
-//! tier loads.
+//! publish nothing, a cancelled request's rung, failed or oversized tier
+//! loads, and a tier hit whose landing evicts a drafter page it passes.
 #![allow(
     clippy::cast_possible_truncation,
     clippy::many_single_char_names,
@@ -999,5 +999,59 @@ fn a_lone_request_degrades_to_a_shallower_hit_when_the_full_hit_pins_too_much() 
     s.prefill(r(3), 32).unwrap();
     s.release(r(3), Release::Finish);
     s.drop_all_leases();
+    s.check().unwrap();
+}
+
+/// A tier hit whose landing pages evict the drafter page it passes admits.
+/// The prompt's full pages are only in the tier, so the entry the hit passes
+/// holds only its replayed-window page. That page is cached, and the pool is
+/// full enough that landing the tier pages evicts it and prunes its entry,
+/// before the admission demotes the window pages it passes.
+#[test]
+fn a_tier_hit_that_evicts_the_drafter_page_it_passes_admits() {
+    let ts = TestSpec::new()
+        .full("kv", 2)
+        .window("w", 32, 1)
+        .replayed_window()
+        .max_batch(64)
+        .max_seq_len(256);
+    let kv = LeafId(0);
+    let mut s = Sim::new(&ts, 40);
+    s.attach_tier();
+    let t = prompt(21, 10, 0);
+    s.admit(r(1), &t, &[], 16).unwrap();
+    s.prefill(r(1), 16).unwrap();
+    s.release(r(1), Release::Finish);
+    s.drop_all_leases();
+    s.finish_saves(true);
+    let full: Vec<_> = s.eng.pool().evictable_pages(kv).map(|k| k.id).collect();
+    for id in full {
+        s.eng.evict_cached(kv, id);
+    }
+    s.check().unwrap();
+    let keys = s.eng.chain_keys(&t, &[], 10);
+    // A page past the prompt end, the drafter reads from page 9: the hit
+    // passes page 8, whose entry holds the drafter's page alone.
+    let passed = s
+        .eng
+        .chain()
+        .lookup(keys[8])
+        .expect("the drafter keeps page 8");
+    assert_eq!(s.eng.chain().node(passed).local().len(), 1);
+    // Leave the landing pages too little room without the passed page.
+    let mut id = 100;
+    while s.eng.usage().pristine > 10 {
+        let f = prompt(1000 + id, 1, 0);
+        s.admit(r(id), &f, &[], 16).unwrap();
+        s.prefill(r(id), 16).unwrap();
+        id += 1;
+    }
+    let short = [t.clone(), prompt(63, 1, 0)].concat();
+    let adm = s.admit(r(2), &short, &[], short.len() as u32).unwrap();
+    assert_eq!(adm.cached_tokens, 10 * PAGE as u32);
+    assert!(
+        s.eng.chain().lookup(keys[8]).is_none(),
+        "landing evicted the passed page"
+    );
     s.check().unwrap();
 }

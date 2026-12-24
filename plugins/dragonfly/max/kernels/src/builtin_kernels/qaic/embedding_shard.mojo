@@ -128,7 +128,9 @@ def _rows_one_by_one(
     var row_bytes = hidden * size_of[Float16]()
     for i in range(core, n_tokens, cores):
         var dst = output.unsafe_offset(i * hidden)
-        var local = _shard_row(tokens[i], vocab_start, shard_rows)
+        var local = _shard_row(
+            tokens.unsafe_offset(i)[], vocab_start, shard_rows
+        )
         if local < 0:
             _zero_row(dst, hidden, 0, _VEC)
             continue
@@ -217,11 +219,11 @@ def scaled_embedding_shard_kernel(
     if thread_id == 0:
         match _map(handle, 0, shard_rows * row_bytes):
             case .some(mapped):
-                slot[0] = UInt64(Int(mapped))
+                slot[] = UInt64(Int(mapped))
             case .none:
-                slot[0] = 0
+                slot[] = 0
     sync_hvx_threads(UInt32(thread_id))
-    if slot[0] == 0:
+    if slot[] == 0:
         if thread_id == 0:
             _rows_one_by_one(
                 output,
@@ -236,10 +238,12 @@ def scaled_embedding_shard_kernel(
                 cores,
             )
         return
-    var mapped = Pointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(slot[0]))
+    var mapped = Pointer[UInt8, MutAnyOrigin](unsafe_from_address=Int(slot[]))
     for i in range(core, n_tokens, cores):
         var dst = output.unsafe_offset(i * hidden)
-        var local = _shard_row(tokens[i], vocab_start, shard_rows)
+        var local = _shard_row(
+            tokens.unsafe_offset(i)[], vocab_start, shard_rows
+        )
         if local < 0:
             _zero_row(dst, hidden, thread_id * _VEC, _THREADS * _VEC)
         else:

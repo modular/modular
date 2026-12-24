@@ -18,13 +18,11 @@ from std.math.uutils import ufloordiv
 from max.gpu.intrinsics import readfirstlane
 from std.testing import assert_true
 
-comptime MI355X_TARGET = MI355X
-
 
 def readfirstlane_kernel[
     dtype: DType, y_origin: MutOrigin
 ](y: MutPointer[Scalar[dtype], y_origin], x: Scalar[dtype]):
-    y[0] = readfirstlane(x)
+    y[] = readfirstlane(x)
 
 
 def test_readfirstlane_scalar_types() raises:
@@ -33,7 +31,7 @@ def test_readfirstlane_scalar_types() raises:
 
     var ir_f32 = _compile_code[
         readfirstlane_kernel[.float32, MutUnsafeUntrackedOrigin],
-        target=MI355X_TARGET,
+        target=MI355X,
         emission_kind=.llvm,
     ]().asm
     assert_true(
@@ -43,7 +41,7 @@ def test_readfirstlane_scalar_types() raises:
 
     var ir_u32 = _compile_code[
         readfirstlane_kernel[.uint32, MutUnsafeUntrackedOrigin],
-        target=MI355X_TARGET,
+        target=MI355X,
         emission_kind=.llvm,
     ]().asm
     assert_true(
@@ -53,7 +51,7 @@ def test_readfirstlane_scalar_types() raises:
 
     var ir_f16 = _compile_code[
         readfirstlane_kernel[.float16, MutUnsafeUntrackedOrigin],
-        target=MI355X_TARGET,
+        target=MI355X,
         emission_kind=.llvm,
     ]().asm
     assert_true(
@@ -63,7 +61,7 @@ def test_readfirstlane_scalar_types() raises:
 
     var ir_f64 = _compile_code[
         readfirstlane_kernel[.float64, MutUnsafeUntrackedOrigin],
-        target=MI355X_TARGET,
+        target=MI355X,
         emission_kind=.llvm,
     ]().asm
     assert_true(
@@ -79,11 +77,11 @@ def test_readfirstlane_u64() raises:
     def readfirstlane_u64_kernel[
         y_origin: MutOrigin
     ](y: MutPointer[UInt64, y_origin], x: UInt64):
-        y[0] = readfirstlane(x)
+        y[] = readfirstlane(x)
 
     var ir = _compile_code[
         readfirstlane_u64_kernel[MutUnsafeUntrackedOrigin],
-        target=MI355X_TARGET,
+        target=MI355X,
         emission_kind=.llvm,
     ]().asm
     assert_true(
@@ -103,11 +101,11 @@ def test_warp_id_broadcast_single_readfirstlane() raises:
         y_origin: MutOrigin
     ](y: MutPointer[Int, y_origin]):
         var res = ufloordiv(thread_idx.x, WARP_SIZE)
-        y[0] = readfirstlane(res)
+        y[] = readfirstlane(res)
 
     var asm = _compile_code[
         warp_id_broadcast_kernel[MutUnsafeUntrackedOrigin],
-        target=MI355X_TARGET,
+        target=MI355X,
         emission_kind=.asm,
     ]().asm
     var count = asm.count("v_readfirstlane_b32")

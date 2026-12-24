@@ -124,8 +124,8 @@ def corrupt_src_info_kernel[
     var n_rows = Int(n_rows_dev)
     var gid = global_idx.x
     if gid < n_rows:
-        src_info[gid * 2] = bad_src_idx
-        src_info[gid * 2 + 1] = bad_topk_idx
+        src_info.unsafe_offset(gid * 2)[] = bad_src_idx
+        src_info.unsafe_offset(gid * 2 + 1)[] = bad_topk_idx
 
 
 @fieldwise_init
@@ -235,7 +235,7 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
         def dup() {imm} -> Int:
             for i in range(top_k):
                 for j in range(i + 1, top_k):
-                    if base[i] == base[j]:
+                    if base.unsafe_offset(i)[] == base.unsafe_offset(j)[]:
                         return i
             return -1
 

@@ -118,6 +118,7 @@ def run_case[
     var sc_dev = ctx.enqueue_create_buffer[.float16](sc_elems)
     var o_prod_dev = ctx.enqueue_create_buffer[.float16](q_elems)
     var o_dev = ctx.enqueue_create_buffer[.float16](q_elems)
+    var o_def_dev = ctx.enqueue_create_buffer[.float16](q_elems)
     var offsets_dev = ctx.enqueue_create_buffer[.uint32](batch_size + 1)
     var lengths_dev = ctx.enqueue_create_buffer[.uint32](batch_size)
     var lut_dev = ctx.enqueue_create_buffer[.uint32](lut_elems)
@@ -126,6 +127,7 @@ def run_case[
     ctx.enqueue_copy(sc_dev, sc_host)
     ctx.enqueue_copy(o_prod_dev, o_init)
     ctx.enqueue_copy(o_dev, o_init)
+    ctx.enqueue_copy(o_def_dev, o_init)
     ctx.enqueue_copy(offsets_dev, offsets_host)
     ctx.enqueue_copy(lengths_dev, lengths_host)
     ctx.enqueue_copy(lut_dev, lut_host)
@@ -168,14 +170,71 @@ def run_case[
         kv_scales=sc_dev.unsafe_ptr().as_unsafe_any_origin(),
     )
 
+    comptime if not cache_is_int8:
+        # The deferred-KV dispatch: the same launch the deferred op runs,
+        # with the cache passed unmapped and the kernels mapping the runs
+        # they read.
+        flash_attention_ragged_paged_dispatch[
+            num_cores=FA_NUM_CORES,
+            local_window=local_window,
+            deferred_kv=True,
+        ](
+            TileTensor(
+                o_def_dev.unsafe_ptr().as_unsafe_any_origin(),
+                row_major[total_q, H, D](),
+            ),
+            TileTensor(
+                q_dev.unsafe_ptr().as_unsafe_any_origin(),
+                row_major[total_q, H, D](),
+            ),
+            TileTensor(
+                kv_dev.unsafe_ptr().as_unsafe_any_origin(),
+                row_major[total_blocks, 2, num_layers, PS, Hkv, D](),
+            ),
+            TileTensor(
+                offsets_dev.unsafe_ptr().as_unsafe_any_origin(),
+                row_major[batch_size + 1](),
+            ),
+            TileTensor(
+                lengths_dev.unsafe_ptr().as_unsafe_any_origin(),
+                row_major[batch_size](),
+            ),
+            TileTensor(
+                lut_dev.unsafe_ptr().as_unsafe_any_origin(),
+                row_major[batch_size, pages_per_seq](),
+            ),
+            UInt32(layer_idx),
+            scale,
+            ctx,
+            kv_scales=sc_dev.unsafe_ptr().as_unsafe_any_origin(),
+        )
+
     var o_prod = List(length=q_elems, fill=Float16(0))
     var o = List(length=q_elems, fill=Float16(0))
+    var o_def = List(length=q_elems, fill=Float16(0))
     ctx.enqueue_copy(o_prod, o_prod_dev)
+    ctx.enqueue_copy(o_def, o_def_dev)
     ctx.synchronize()
     var prod_bits = o_prod.unsafe_ptr().unsafe_bitcast[UInt16]()
+    var def_bits = o_def.unsafe_ptr().unsafe_bitcast[UInt16]()
     var unwritten_bits = Float16(-7.0).to_bits().cast[.uint16]()
 
     var passed = True
+    comptime if not cache_is_int8:
+        var def_mismatches = 0
+        for i in range(q_elems):
+            if def_bits.unsafe_offset(i)[] != prod_bits.unsafe_offset(i)[]:
+                def_mismatches += 1
+        var def_passed = def_mismatches == 0
+        print(
+            "  ",
+            label,
+            " deferred dispatch mismatches=",
+            def_mismatches,
+            " ->",
+            "PASS" if def_passed else "FAIL",
+        )
+        passed = passed and def_passed
     comptime for variant in range(2):
         comptime static_counts = variant == 1
         comptime kernel = mha_ragged_paged_device[
@@ -240,6 +299,7 @@ def run_case[
     _ = kv_host^
     _ = sc_host^
     _ = o_init^
+    _ = o_def^
     _ = offsets_host^
     _ = lengths_host^
     _ = lut_host^
@@ -248,6 +308,7 @@ def run_case[
     _ = sc_dev^
     _ = o_prod_dev^
     _ = o_dev^
+    _ = o_def_dev^
     _ = offsets_dev^
     _ = lengths_dev^
     _ = lut_dev^

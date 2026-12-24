@@ -163,7 +163,7 @@ def invalid_conversion(a: Int) raises:
   _ = __mlir_type.index(4)
 
   # expected-error @+1 {{cannot construct type 'Never'}}
-  _ = Never()
+  _ = __mlir_type.`!kgen.never`()
 
 struct NotBoolConvertible(Movable where False):
   pass

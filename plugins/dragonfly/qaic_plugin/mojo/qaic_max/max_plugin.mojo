@@ -25,7 +25,6 @@ from qaic_max.target import (
     npu_thread_idx,
     num_hvx_threads,
 )
-from std.builtin.device_passable import DevicePassable
 from std.collections.optional import OptionalReg
 from std.math import ceildiv
 from std.reflection import SourceLocation
@@ -33,7 +32,6 @@ from std.sys.info import CompilationTarget
 from std.utils.coord import Coord
 
 from max.gpu.host import (
-    ConstantMemoryMapping,
     DeviceContext,
     DeviceFunction,
     Dim,
@@ -143,24 +141,6 @@ struct QAICMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
         var result: Config
         comptime if ExecutionConfigType == Config:
             result = rebind[Config](config).copy()
-            # Scratchpad is reserved, and the vector and matrix units enabled,
-            # when the kernel is compiled, so a launch can't change either;
-            # refuse a request rather than drop it.
-            if result.get_near_compute_scratchpad_usage() != 0:
-                raise HALError(
-                    STATUS_UNSUPPORTED,
-                    message="a dragonfly launch doesn't take scratchpad usage",
-                )
-            if not result.get_vector_unit_usage():
-                raise HALError(
-                    STATUS_UNSUPPORTED,
-                    message="a dragonfly launch can't disable the vector units",
-                )
-            if not result.get_matrix_unit_usage():
-                raise HALError(
-                    STATUS_UNSUPPORTED,
-                    message="a dragonfly launch can't disable the matrix units",
-                )
         elif conforms_to(ExecutionConfigType, GridBlockExecutionConfig):
             # The named-kernel form reads only `grid_dim.x`, the core count,
             # and `block_dim.x`, the per-core thread mask, so refuse shared
@@ -242,29 +222,6 @@ struct QAICMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
         )
 
     comptime _handles_elementwise: Bool = True
-
-    @staticmethod
-    def enqueue_function_fn[
-        ctx_target: CompilationTarget,
-        //,
-        *Ts: DevicePassable,
-    ](
-        ctx: DeviceContext[ctx_target],
-        f: DeviceFunction[target=ctx_target, ...],
-        *args: *Ts,
-        grid_dim: Dim,
-        block_dim: Dim,
-        cluster_dim: Optional[Dim],
-        shared_mem_bytes: OptionalReg[Int],
-        var attributes: List[LaunchAttribute],
-        var constant_memory: List[ConstantMemoryMapping],
-        location: SourceLocation,
-    ) raises:
-        comptime assert (
-            False
-        ), "dragonfly function launches are not supported on the legacy backend"
-
-    comptime _handles_enqueue_function: Bool = True
 
     # NPU launches take arguments packed by `DragonflyArgPacker`, which needs a
     # `DeviceFunction`.

@@ -1562,6 +1562,40 @@ def KGEN_StructFieldTypeByNameAttr : KGEN_ExprAttr<"StructFieldTypeByName",
 }
 
 //===----------------------------------------------------------------------===//
+// Struct field default reflection
+//===----------------------------------------------------------------------===//
+
+def KGEN_StructFieldHasDefaultAttr : KGEN_ExprAttr<"StructFieldHasDefault",
+    "struct_field_has_default",
+    [DeclareAttrInterfaceMethods<ContextuallyEvaluatedAttrInterface,
+                                 ["evaluateWithContext"]>]> {
+  let summary = "Check whether a struct field has a declared default.";
+  let parameters = (ins
+    "TypedAttr":$typeValue,
+    "TypedAttr":$fieldIndex,
+    AttributeSelfTypeParameter<"", "IntegerType">:$type
+  );
+  let assemblyFormat = "`<` custom<TypeParamValue>($typeValue) `,` $fieldIndex `>`";
+}
+
+def KGEN_StructFieldDefaultAttr : KGEN_ExprAttr<"StructFieldDefault",
+    "struct_field_default",
+    [DeclareAttrInterfaceMethods<ContextuallyEvaluatedAttrInterface,
+                                 ["evaluateWithContext"]>]> {
+  let summary = "Get a struct field's declared default.";
+  let description = [{
+    The default expression is evaluated with the parameters of the queried
+    struct. The field must have a declared default.
+  }];
+  let parameters = (ins
+    "TypedAttr":$typeValue,
+    "TypedAttr":$fieldIndex,
+    AttributeSelfTypeParameter<"", "Type">:$type
+  );
+  let assemblyFormat = "`<` custom<TypeParamValue>($typeValue) `,` $fieldIndex `>`";
+}
+
+//===----------------------------------------------------------------------===//
 // StructFieldOffsetByIndexAttr
 //===----------------------------------------------------------------------===//
 

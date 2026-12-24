@@ -257,7 +257,7 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         return self._untracked_ptr().unsafe_offset(idx)[]
 
     @inline(.always)
-    def __setitem__(self, idx: Int, val: Scalar[Self.dtype]):
+    def __setitem__(mut self, idx: Int, val: Scalar[Self.dtype]):
         """Sets the element at the specified index in the host buffer.
 
         This operator allows direct modification of individual elements in the

@@ -49,7 +49,7 @@ def kernel_lds[
     var aligned_size = align_down(size, width)
     var buffer = AMDBufferResource(a, size_clip)
     for i in range(size):
-        a_shared[i] = 0
+        a_shared.unsafe_offset(i)[] = 0
     barrier()
 
     for i in range(0, aligned_size, width):
@@ -59,7 +59,7 @@ def kernel_lds[
     barrier()
 
     for i in range(size):
-        a[i] = 2 * a_shared[i]
+        a.unsafe_offset(i)[] = 2 * a_shared.unsafe_offset(i)[]
 
 
 # Assembly test kernels for different cache policies

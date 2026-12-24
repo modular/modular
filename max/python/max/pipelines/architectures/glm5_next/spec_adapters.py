@@ -415,9 +415,10 @@ class Glm5NextTapBlockTarget(
                     PagedCacheValues.from_upstream(indexer_kv, rows),
                     state_inputs,
                     ep,
-                    # The rollback reads what each layer captures,
-                    # which cannot leave a subgraph.
-                    subgraphs=False,
+                    # A DFly2 tap records inside each sparse layer and
+                    # cannot leave a subgraph. The rollback captures
+                    # leave as the layer subgraphs' outputs.
+                    subgraphs=captured is None,
                     boundary=(
                         None
                         if boundary is None
@@ -612,7 +613,7 @@ class Glm5NextMTPProposer(TensorAdapter):
             h, selection = self._decode(
                 batch, embedded, offsets, target_hidden, None
             )
-        self.state.replay_draft_tail()
+        self.state.replay_draft_tail(_state(batch))
         # Every row's hidden state and the logits of each request's last
         # ``return_n_logits`` rows, which the driver gathers at the accepted
         # position. Under data parallelism the hidden states, selection and

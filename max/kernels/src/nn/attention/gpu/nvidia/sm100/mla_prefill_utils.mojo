@@ -595,8 +595,12 @@ struct TMAtoCvtPipeline[
     @inline(.always)
     def init(self):
         comptime for i in range(Self.num_kv_stages):
-            self.consumer_mbars[i].init(Int32(Self.num_consumer))
-            self.producer_mbars[i].init(Int32(Self.num_producer))
+            self.consumer_mbars.unsafe_offset(i)[].init(
+                Int32(Self.num_consumer)
+            )
+            self.producer_mbars.unsafe_offset(i)[].init(
+                Int32(Self.num_producer)
+            )
 
     @inline(.always)
     def producer_mbar(self) -> MBarType:
@@ -652,8 +656,12 @@ struct CvtToMMAPipeline[
     @inline(.always)
     def init(self):
         comptime for i in range(Self.num_stages):
-            self.producer_mbars[i].init(Int32(Self.num_producer))
-            self.consumer_mbars[i].init(Int32(Self.num_consumer))
+            self.producer_mbars.unsafe_offset(i)[].init(
+                Int32(Self.num_producer)
+            )
+            self.consumer_mbars.unsafe_offset(i)[].init(
+                Int32(Self.num_consumer)
+            )
 
     @inline(.always)
     def producer_mbar(self) -> MBarType:

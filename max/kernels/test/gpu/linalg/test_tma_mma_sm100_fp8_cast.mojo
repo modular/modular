@@ -198,8 +198,8 @@ def tma_umma_kernel_sgs[
     var mma_mbar = tma_mbar.unsafe_offset(1)
 
     if thread_idx.x == 0:
-        tma_mbar[0].init()
-        mma_mbar[0].init()
+        tma_mbar[].init()
+        mma_mbar[].init()
 
     var tma_phase: UInt32 = 0
     var mma_phase: UInt32 = 0
@@ -215,7 +215,7 @@ def tma_umma_kernel_sgs[
     # tensor memory allocation
     barrier()
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     comptime if num_threads > 128:
         if thread_idx.x >= 128:
@@ -269,13 +269,13 @@ def tma_umma_kernel_sgs[
     for i in range(num_iters):
         # Load A via TMA
         if elect_one_thread:
-            tma_mbar[0].expect_bytes(Int32(a_expected_bytes))
+            tma_mbar[].expect_bytes(Int32(a_expected_bytes))
 
             var m = block_idx.y * BM
             var k = Int(i) * BK
             a_tma_op.async_copy(
                 a_smem_tile,
-                tma_mbar[0],
+                tma_mbar[],
                 (k, m),
             )
 
@@ -325,7 +325,7 @@ def tma_umma_kernel_sgs[
             b_smem_flat.store[alignment=2 * simd_size]((offset,), bf16_val)
 
         # Sync: wait for TMA to complete and all threads to finish storing to smem
-        tma_mbar[0].wait(tma_phase)
+        tma_mbar[].wait(tma_phase)
         tma_phase ^= 1
         # This fence is needed for correctness!
         fence_async_view_proxy()
@@ -361,7 +361,7 @@ def tma_umma_kernel_sgs[
 
             mma_arrive(mma_mbar)
 
-        mma_mbar[0].wait(mma_phase)
+        mma_mbar[].wait(mma_phase)
         mma_phase ^= 1
 
     c_frag = tcgen05_ld[

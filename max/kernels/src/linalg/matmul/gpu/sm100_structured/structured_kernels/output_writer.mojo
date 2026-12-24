@@ -1780,10 +1780,18 @@ struct TileWriter[
                 if p3_control >= 0 and p3_cfg.n_ranks > 0:
                     if warp_id == 0 and lane == 0:
                         var mbx_off = loop_stage * P5_SEND_MBX_STRIDE
-                        p3_cfg.send_mbx[mbx_off + 0] = Int32(m_abs)
-                        p3_cfg.send_mbx[mbx_off + 1] = Int32(n_abs)
-                        p3_cfg.send_mbx[mbx_off + 2] = Int32(m_end)
-                        p3_cfg.send_mbx[mbx_off + 3] = p3_expert_id
+                        p3_cfg.send_mbx.unsafe_offset(mbx_off + 0)[] = Int32(
+                            m_abs
+                        )
+                        p3_cfg.send_mbx.unsafe_offset(mbx_off + 1)[] = Int32(
+                            n_abs
+                        )
+                        p3_cfg.send_mbx.unsafe_offset(mbx_off + 2)[] = Int32(
+                            m_end
+                        )
+                        p3_cfg.send_mbx.unsafe_offset(
+                            mbx_off + 3
+                        )[] = p3_expert_id
                     Self.P5SendRelease.arrive()
 
             # `-D P3_INLINE_SEND=true` (default OFF): peer scatter-send direct
@@ -2947,7 +2955,7 @@ struct TileWriter[
             lower_frag_casted = _residual_result[1].copy()
             # Release this source stage and advance — every epilogue thread
             # arrives on the consumer mbar (arv_count = 128).
-            _ = src_pipeline[].consumer_mbar(_src_idx)[0].arrive()
+            _ = src_pipeline[].consumer_mbar(_src_idx)[].arrive()
             src_pipeline[].consumer_step()
 
             # 3. Final store. With `has_epilogue_fn` the epilogue owns the
@@ -3415,14 +3423,14 @@ struct TileWriter[
                 comptime if Self.transpose_c:
                     var n_top = local_row + top_u[0]
                     var n_bot = local_row + bot_u[0]
-                    var b_top = epilogue_tile._storage[Int(n_top)].cast[
-                        Self.epilogue_dtype
-                    ]()
+                    var b_top = epilogue_tile._storage.unsafe_offset(
+                        Int(n_top)
+                    )[].cast[Self.epilogue_dtype]()
                     upper_frag_casted[frag_offset] += b_top
                     upper_frag_casted[frag_offset + 1] += b_top
-                    var b_bot = epilogue_tile._storage[Int(n_bot)].cast[
-                        Self.epilogue_dtype
-                    ]()
+                    var b_bot = epilogue_tile._storage.unsafe_offset(
+                        Int(n_bot)
+                    )[].cast[Self.epilogue_dtype]()
                     upper_frag_casted[frag_offset + 2] += b_bot
                     upper_frag_casted[frag_offset + 3] += b_bot
                 else:
@@ -3448,14 +3456,14 @@ struct TileWriter[
                     comptime if Self.transpose_c:
                         var n_top_l = local_row + top_l[0]
                         var n_bot_l = local_row + bot_l[0]
-                        var b_top_l = epilogue_tile._storage[Int(n_top_l)].cast[
-                            Self.epilogue_dtype
-                        ]()
+                        var b_top_l = epilogue_tile._storage.unsafe_offset(
+                            Int(n_top_l)
+                        )[].cast[Self.epilogue_dtype]()
                         lower_frag_casted[frag_offset] += b_top_l
                         lower_frag_casted[frag_offset + 1] += b_top_l
-                        var b_bot_l = epilogue_tile._storage[Int(n_bot_l)].cast[
-                            Self.epilogue_dtype
-                        ]()
+                        var b_bot_l = epilogue_tile._storage.unsafe_offset(
+                            Int(n_bot_l)
+                        )[].cast[Self.epilogue_dtype]()
                         lower_frag_casted[frag_offset + 2] += b_bot_l
                         lower_frag_casted[frag_offset + 3] += b_bot_l
                     else:
@@ -3658,9 +3666,9 @@ struct TileWriter[
                                 3
                             ].cast[Self.epilogue_dtype]()
 
-                _ = epilogue_pipeline.consumer_mbar(UInt32(epi_stage_idx))[
-                    0
-                ].arrive()
+                _ = epilogue_pipeline.consumer_mbar(
+                    UInt32(epi_stage_idx)
+                )[].arrive()
                 epilogue_pipeline.consumer_step()
 
             # 4. Write to output SMEM and TMA store to GMEM

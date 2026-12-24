@@ -249,13 +249,13 @@ struct TestSuiteReport(Copyable, Writable):
     var reports: List[TestReport]
     """The reports for each test in the suite."""
 
-    var total_duration_ns: Int
+    var total_duration_ns: Int = 0
     """The total duration of the suite in nanoseconds."""
 
-    var failures: Int
+    var failures: Int = 0
     """The number of tests that failed."""
 
-    var skipped: Int
+    var skipped: Int = 0
     """The number of tests skipped."""
 
     var passed: Int
@@ -274,10 +274,6 @@ struct TestSuiteReport(Copyable, Writable):
             location: The source location where the test suite is defined.
         """
         self.reports = reports^
-        self.total_duration_ns = 0
-        self.failures = 0
-        self.skipped = 0
-        self.passed = 0
         self.location = location
 
         for ref report in self.reports:

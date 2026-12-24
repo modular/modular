@@ -616,8 +616,8 @@ def init_clc_barriers[
             each CLC empty barrier.
     """
     comptime for i in range(num_clc_stages):
-        clc_full_ptr[i].init(clc_producer_arv_count)
-        clc_empty_ptr[i].init(clc_consumer_arv_count)
+        clc_full_ptr.unsafe_offset(i)[].init(clc_producer_arv_count)
+        clc_empty_ptr.unsafe_offset(i)[].init(clc_consumer_arv_count)
 
 
 # =============================================================================

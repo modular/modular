@@ -788,7 +788,10 @@ struct SparseRowsMHAOperand[
         """
         var stride = Int(self.indices_stride)
         if self.has_topk_lengths:
-            return min(max(Int(self.topk_lengths[Int(batch_idx)]), 0), stride)
+            return min(
+                max(Int(self.topk_lengths.unsafe_offset(Int(batch_idx))[]), 0),
+                stride,
+            )
         return stride
 
     @inline(.always)
@@ -876,7 +879,8 @@ struct SparseRowsMHAOperand[
                 Int(batch_idx) * Int(self.indices_stride)
             )
             debug_assert(
-                (n == 0 or row[n - 1] >= 0) and (n >= topk_len or row[n] < 0),
+                (n == 0 or row.unsafe_offset(n - 1)[] >= 0)
+                and (n >= topk_len or row.unsafe_offset(n)[] < 0),
                 (
                     "AMD sparse MLA decode: the closed-form valid length does"
                     " not match the row's -1 padding"

@@ -615,13 +615,16 @@ def LIT_StructFieldOp : LITOp<"struct.field", [
   ]> {
   let summary = "Struct field declaration.";
   let description = [{
-    The `lit.struct.field` operations declares a named struct field and type.
+    The `lit.struct.field` operation declares a named struct field and type.
+    Its optional initializer is a parameter expression in the enclosing
+    struct's parameter scope.
 
     Example:
 
     ```mlir
     // Declare a field named "foo".
-    lit.struct.field foo : !kgen.scalar<f32>
+    lit.struct.field foo : index
+    lit.struct.field bar : index = 3 : index
     ```
   }];
 
@@ -636,14 +639,18 @@ def LIT_StructFieldOp : LITOp<"struct.field", [
     // Comptime values attached with `@__annotation(...)`, in source order.
     // Read back through `#kgen.get_annotation_value`, which the reflection
     // library wraps as `reflect[T].field_annotation[field, index]`.
-    DefaultValuedAttr<ArrayAttr, "{}">:$annotations
+    DefaultValuedAttr<ArrayAttr, "{}">:$annotations,
+    OptionalAttr<TypedAttrInterface>:$initValue
   );
   let assemblyFormat =
-      "custom<KeywordAsString>($name) `:` $type prop-dict attr-dict";
+      "custom<KeywordAsString>($name) `:` $type (`=` $initValue^)? "
+      "prop-dict attr-dict";
 
   let builders = [
-    OpBuilder<(ins "StringAttr":$name, "Type":$type)>,
-    OpBuilder<(ins "const Twine &":$name, "Type":$type)>,
+    OpBuilder<(ins "StringAttr":$name, "Type":$type,
+                   CArg<"TypedAttr", "{}">:$initValue)>,
+    OpBuilder<(ins "const Twine &":$name, "Type":$type,
+                   CArg<"TypedAttr", "{}">:$initValue)>,
   ];
 
   let extraClassDeclaration = [{

@@ -97,7 +97,7 @@ def check_profile(
     for test in tests:
         test_id = test.test_id
         try:
-            baseline = baseline_of(profile, test_id, test.default, test.pending)
+            baseline = baseline_of(profile, test_id, test.default)
         except BaselineError as error:
             found.problems.append(f"{test_id}: {error}")
             continue
@@ -142,7 +142,15 @@ def check_suite(
     Raises:
         CollectionError: If pytest cannot collect the tests.
     """
-    tests = collect_tests(arguments)
+    return check_profiles(collect_tests(arguments), directories, today)
+
+
+def check_profiles(
+    tests: Sequence[CollectedTest],
+    directories: Sequence[Path],
+    today: date | None = None,
+) -> Consistency:
+    """Checks the full collection against all supplied directories."""
     today = today or datetime.now(timezone.utc).date()
     found = Consistency()
     paths = profile_files(directories)
@@ -151,7 +159,6 @@ def check_suite(
             "The profile directories hold no profile: "
             + ", ".join(map(str, directories))
         )
-    every_file_read = True
     # A run refuses a name that two directories have.
     counts = Counter(path.name for path in paths)
     found.problems.extend(
@@ -161,38 +168,14 @@ def check_suite(
         if count > 1
     )
 
-    profiles: list[Profile] = []
     for path in paths:
         try:
             profile = load_profile(path)
         except ProfileError as error:
             found.problems.append(str(error))
-            every_file_read = False
             continue
-        profiles.append(profile)
         checked = check_profile(profile, tests, today)
         found.problems.extend(checked.problems)
         found.notes.extend(checked.notes)
 
-    # The pending flag of a test is temporary. It can go when every profile
-    # has a row for the test, and a file that was not read can lack the row.
-    for test in tests:
-        if test.pending is None or not profiles:
-            continue
-        without = [
-            profile.name
-            for profile in profiles
-            if test.test_id not in profile.rows
-        ]
-        marked = f"{test.test_id}: the test is marked pending. "
-        if without:
-            found.notes.append(
-                marked
-                + "These profiles have no row for it: "
-                + ", ".join(without)
-            )
-        elif every_file_read:
-            found.notes.append(
-                marked + "Every profile has a row for it, so the flag can go"
-            )
     return found

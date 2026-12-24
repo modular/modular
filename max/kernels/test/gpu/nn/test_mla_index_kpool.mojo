@@ -655,7 +655,7 @@ def _decode_pools_for_request_zero[
     num_requests: Int,
     seq_len: Int,
     start_offsets: List[Int],
-    out_host: HostBuffer[.bfloat16],
+    mut out_host: HostBuffer[.bfloat16],
     ctx: DeviceContext,
 ) raises -> Int:
     """Decode `num_requests` requests, keeping only request 0's pooled keys.
@@ -857,7 +857,7 @@ def _drive_two_requests[
     ape_t: TileTensor[mut=False, .float32, ...],
     seq_len: Int,
     swap_odd: Bool,
-    out_host: HostBuffer[.bfloat16],
+    mut out_host: HostBuffer[.bfloat16],
     ctx: DeviceContext,
 ) raises:
     """Decodes two requests, optionally swapping their rows on odd steps.
@@ -1183,8 +1183,8 @@ def _run_ring[
     ape_t: TileTensor[mut=False, .float32, ...],
     num_requests: Int,
     seq_len: Int,
-    out_host: HostBuffer[.bfloat16],
-    ids_host: HostBuffer[.int32],
+    mut out_host: HostBuffer[.bfloat16],
+    mut ids_host: HostBuffer[.int32],
     ctx: DeviceContext,
 ) raises -> Int:
     """Drives the ring `seq_len // next_n` times, collecting the closed pools.

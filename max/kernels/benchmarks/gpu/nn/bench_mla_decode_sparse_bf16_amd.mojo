@@ -167,7 +167,7 @@ struct Bench:
 
 
 def _fill_indices(
-    host: HostBuffer[.int32], seq_len: Int, hole_period: Int
+    mut host: HostBuffer[.int32], seq_len: Int, hole_period: Int
 ) -> Int:
     """Writes k-pooled physical index rows; returns the total valid slots."""
     var total_valid = 0
@@ -212,8 +212,8 @@ def _make_case(
     ctx: DeviceContext[],
     seq_len: Int,
     hole_period: Int,
-    q_host_out: HostBuffer[dtype],
-    idx_host_out: HostBuffer[.int32],
+    mut q_host_out: HostBuffer[dtype],
+    mut idx_host_out: HostBuffer[.int32],
 ) raises -> ArmBuffers:
     var q_size = seq_len * num_heads * k_cache_dim
     for i in range(q_size):

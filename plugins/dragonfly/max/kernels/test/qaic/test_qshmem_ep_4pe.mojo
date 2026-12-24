@@ -550,9 +550,12 @@ def _check_combine(
         for h in range(HIDDEN):
             var ok: Bool
             if zero:
-                ok = bits[q * HIDDEN + h] == 0
+                ok = bits.unsafe_offset(q * HIDDEN + h)[] == 0
             else:
-                ok = host[q * HIDDEN + h] == _x_value(r, t, h, epoch) + expert
+                ok = (
+                    host.unsafe_offset(q * HIDDEN + h)[]
+                    == _x_value(r, t, h, epoch) + expert
+                )
             if not ok:
                 if errors < 4:
                     print(
@@ -569,7 +572,7 @@ def _check_combine(
                         "col",
                         h,
                         "got",
-                        host[q * HIDDEN + h],
+                        host.unsafe_offset(q * HIDDEN + h)[],
                         "want zero" if zero else "want row + expert",
                     )
                 errors += 1
@@ -708,11 +711,19 @@ def _check_rank(
     var errors = 0
     var row = 0
     for e in range(local):
-        if esi_l[e] != UInt32(min(row, capacity)):
+        if esi_l.unsafe_offset(e)[] != UInt32(min(row, capacity)):
             if errors < 4:
-                print("  MISMATCH rank", r, "esi_l", e, esi_l[e], "want", row)
+                print(
+                    "  MISMATCH rank",
+                    r,
+                    "esi_l",
+                    e,
+                    esi_l.unsafe_offset(e)[],
+                    "want",
+                    row,
+                )
             errors += 1
-        if eids[e] != Int32(e):
+        if eids.unsafe_offset(e)[] != Int32(e):
             errors += 1
         var g = r * local + e
         for s in range(NUM_DEVICES):
@@ -730,7 +741,7 @@ def _check_rank(
                     row += 1
                     continue
                 for h in range(HIDDEN):
-                    var got = tokens[row * HIDDEN + h]
+                    var got = tokens.unsafe_offset(row * HIDDEN + h)[]
                     var want = _x_value(s, t, h, epoch)
                     if got != want:
                         if errors < 4:
@@ -755,12 +766,19 @@ def _check_rank(
                         errors += 1
                         break
                 row += 1
-    if esi_l[local] != UInt32(min(row, capacity)):
-        print("  MISMATCH rank", r, "esi_l[L]", esi_l[local], "want", row)
+    if esi_l.unsafe_offset(local)[] != UInt32(min(row, capacity)):
+        print(
+            "  MISMATCH rank",
+            r,
+            "esi_l[L]",
+            esi_l.unsafe_offset(local)[],
+            "want",
+            row,
+        )
         errors += 1
     var bits = tokens.unsafe_bitcast[UInt16]()
     for i in range(min(row, capacity) * HIDDEN, capacity * HIDDEN):
-        if bits[i] != SENTINEL:
+        if bits.unsafe_offset(i)[] != SENTINEL:
             if errors < 4:
                 print("  rank", r, "wrote past its rows at element", i)
             errors += 1

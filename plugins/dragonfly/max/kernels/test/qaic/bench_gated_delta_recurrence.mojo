@@ -80,32 +80,40 @@ def _column_recurrence[
         var h = idx[0] % NV
         var vd = idx[1]
         var kh = h // (NV // NK)
-        var col = (Int(p_slot[b]) * NV + h) * KD * VD + vd
+        var col = (Int(p_slot.unsafe_offset(b)[]) * NV + h) * KD * VD + vd
         var state = SIMD[DType.float32, KD](0)
         comptime for k in range(KD):
-            state[k] = Float32(p_state[col + k * VD])
-        for t in range(Int(p_roff[b]), Int(p_roff[b + 1])):
+            state[k] = Float32(p_state.unsafe_offset(col + k * VD)[])
+        for t in range(
+            Int(p_roff.unsafe_offset(b)[]), Int(p_roff.unsafe_offset(b + 1)[])
+        ):
             var row = t * CONV_DIM
             var q = SIMD[DType.float32, KD](0)
             var kr = SIMD[DType.float32, KD](0)
             comptime for k in range(KD):
-                q[k] = Float32(p_qkv[row + kh * KD + k])
-                kr[k] = Float32(p_qkv[row + KEY_DIM + kh * KD + k])
+                q[k] = Float32(p_qkv.unsafe_offset(row + kh * KD + k)[])
+                kr[k] = Float32(
+                    p_qkv.unsafe_offset(row + KEY_DIM + kh * KD + k)[]
+                )
             var q_factor = rsqrt((q * q).reduce_add() + 1e-6) * rsqrt(
                 Float32(KD)
             )
             var k_inv = rsqrt((kr * kr).reduce_add() + 1e-6)
-            var decay = Float32(p_decay[t * NV + h])
-            var beta = Float32(p_beta[t * NV + h])
-            var v = Float32(p_qkv[row + 2 * KEY_DIM + h * VD + vd])
+            var decay = Float32(p_decay.unsafe_offset(t * NV + h)[])
+            var beta = Float32(p_beta.unsafe_offset(t * NV + h)[])
+            var v = Float32(
+                p_qkv.unsafe_offset(row + 2 * KEY_DIM + h * VD + vd)[]
+            )
             state = state * decay
             var delta = beta * (v - (state * kr).reduce_add() * k_inv)
             state = state + kr * (delta * k_inv)
-            p_out[t * VALUE_DIM + h * VD + vd] = Scalar[work_dtype](
-                (state * q).reduce_add() * q_factor
-            )
+            p_out.unsafe_offset(t * VALUE_DIM + h * VD + vd)[] = Scalar[
+                work_dtype
+            ]((state * q).reduce_add() * q_factor)
         comptime for k in range(KD):
-            p_state[col + k * VD] = Scalar[state_dtype](state[k])
+            p_state.unsafe_offset(col + k * VD)[] = Scalar[state_dtype](
+                state[k]
+            )
 
     elementwise[simd_width=1](
         body, Coord(IndexList[2](batch_size * NV, VD)), ctx

@@ -247,7 +247,7 @@ def _assert_peer_arrived(
     flag_buf.enqueue_copy_to(host_flag)
     ctx.synchronize()
     assert_true(
-        host_flag.unsafe_ptr()[0] == 1,
+        host_flag.unsafe_ptr()[] == 1,
         (
             "peer never released the spin: its launch was stranded behind a"
             " kernel load parked on its worker"

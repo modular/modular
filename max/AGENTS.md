@@ -147,6 +147,11 @@ every field and carries a worked registration example in its docstring. Check
 `--custom-architectures` is the escape hatch for a package that is not merged
 yet: it imports the module you point at and reads its `ARCHITECTURES` list.
 
+Build new architectures and features on ModuleV3 (`max.nn.Module`), never on
+`max.nn.legacy`. Architectures still on the legacy `Module` are moving to
+`max_private/legacy_architectures/` until production leaves them. Never import
+from that directory or copy code out of it.
+
 ## Testing Guidelines
 
 Invoke the `presubmit-test-policy` skill before adding a test here. Committed

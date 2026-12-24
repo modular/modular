@@ -441,6 +441,7 @@ struct LaunchAttribute(Defaultable, TrivialRegisterPassable):
         )
 
 
+@fieldwise_init
 struct AccessPolicyWindow(
     Defaultable, ImplicitlyCopyable, RegisterPassable, Writable
 ):
@@ -460,31 +461,23 @@ struct AccessPolicyWindow(
         The CUDA driver may align the `base_ptr` and restrict the maximum size.
     """
 
-    var base_ptr: Optional[OpaquePointer[MutUnsafeUntrackedOrigin]]
+    var base_ptr: Optional[OpaquePointer[MutUnsafeUntrackedOrigin]] = None
     """Starting address of the access policy window. Driver may align it."""
 
-    var num_bytes: Int
+    var num_bytes: Int = 0
     """Size in bytes of the window policy. CUDA driver may restrict the
     maximum size and alignment."""
 
-    var hit_ratio: Float32
+    var hit_ratio: Float32 = 0
     """Specifies percentage of lines assigned hit_prop, rest are assigned
     miss_prop. Value should be between 0.0 and 1.0."""
 
-    var hit_prop: AccessProperty
+    var hit_prop: AccessProperty = AccessProperty.NORMAL
     """AccessProperty applied to hit segments within the window."""
 
-    var miss_prop: AccessProperty
+    var miss_prop: AccessProperty = AccessProperty.NORMAL
     """AccessProperty applied to miss segments within the window.
     Must be either NORMAL or STREAMING."""
-
-    def __init__(out self):
-        """Initializes a new AccessPolicyWindow with default values."""
-        self.base_ptr = None
-        self.num_bytes = 0
-        self.hit_ratio = 0
-        self.hit_prop = AccessProperty.NORMAL
-        self.miss_prop = AccessProperty.NORMAL
 
     def __init__[
         T: AnyType

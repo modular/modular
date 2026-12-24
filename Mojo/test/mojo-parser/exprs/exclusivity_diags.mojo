@@ -101,6 +101,26 @@ def test_owned_register_exclusivity(mut resource: RegisterResource):
     borrow_then_take(resource, resource^)
 
 
+# MOCO-5807: Distinct parameter expressions can select the same element.
+def test_symbolic_element_exclusivity[i: Int, j: Int](mut t: Tuple[Int, Int]):
+    # expected-error @below {{aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'mutate_two' call}}
+    # expected-note @below {{value is passed through aliasing 'mut' argument 'b'}}
+    mutate_two(t[i], t[j])
+
+
+def test_disjoint_elements[i: Int, j: Int](
+    mut t: Tuple[Int, Int],
+) where i != j:
+    mutate_two(t[i], t[j])
+
+
+def test_nested_disjoint_elements[i: Int, j: Int, k: Int](
+    mut t: Tuple[Tuple[Int, Int], Tuple[Int, Int]],
+) where i != k or j != 0:
+    read_two(t[i], t[k])
+    mutate_two(t[i][j], t[k][0])
+
+
 def test_argument_exclusivity(mut a: Int, mut b: Int, mut s: MyStruct):
     mutate_two(a, b)
 

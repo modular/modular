@@ -224,12 +224,10 @@ def _ld[
 
 
 @inline(.always)
-def _st[
-    w: SIMDLength
-](
+def _st(
     p: Pointer[Float32, MutUnsafeUntrackedOrigin],
     off: Int,
-    v: SIMD[DType.float32, w],
+    v: SIMD[DType.float32, _],
 ):
     p.unsafe_store[alignment=128](off, v)
 

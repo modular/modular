@@ -32,7 +32,7 @@
     },
     {
       "type": "category",
-      "label": "Value ownership",
+      "label": "Ownership",
       "className": "sidebar-heading",
       "collapsed": false,
       "items": [
@@ -44,7 +44,7 @@
     },
     {
       "type": "category",
-      "label": "Value lifecycle",
+      "label": "Lifecycles",
       "className": "sidebar-heading",
       "collapsed": false,
       "items": [
@@ -54,16 +54,6 @@
         "docs/manual/lifecycle/explicit-destroy",
         "docs/manual/lifecycle/initialization",
         "docs/manual/lifecycle/trivial"
-      ]
-    },
-    {
-      "label": "Handling errors",
-      "type": "category",
-      "className": "sidebar-heading",
-      "collapsed": false,
-      "items": [
-        "docs/manual/errors/index",
-        "docs/manual/errors/context-managers"
       ]
     },
     {
@@ -80,6 +70,16 @@
         "docs/manual/metaprogramming/constraints",
         "docs/manual/metaprogramming/materialization",
         "docs/manual/metaprogramming/reflection"
+      ]
+    },
+    {
+      "label": "Handling errors",
+      "type": "category",
+      "className": "sidebar-heading",
+      "collapsed": false,
+      "items": [
+        "docs/manual/errors/index",
+        "docs/manual/errors/context-managers"
       ]
     },
     {

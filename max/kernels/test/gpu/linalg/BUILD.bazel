@@ -922,6 +922,29 @@ mojo_test(
     ],
 )
 
+# The dispatch cases reach the portable kernel only with this define.
+mojo_test(
+    name = "test_portable_matmul_gpu.mojo.test",
+    size = "large",
+    srcs = ["test_portable_matmul_gpu.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        "-D",
+        "MODULAR_ENABLE_PORTABLE_MATMUL=true",
+    ],
+    exec_properties = {
+        "test.resources:gpu-memory": DEFAULT_GPU_MEMORY,
+    },
+    tags = ["gpu"],
+    target_compatible_with = ["//:has_gpu"],
+    deps = [
+        "//max:internal_utils",
+        "//max:linalg",
+        "//max:structured_kernels",
+        "@mojo//:std",
+        "@mojo//:test_utils",
+    ],
+)
+
 [
     mojo_test(
         name = src + ".test",
@@ -957,6 +980,7 @@ mojo_test(
             "test_w4a8_grouped_shapes.mojo",
             "test_matmul_sm100_bf16_dit_band_dispatch.mojo",
             "test_matmul_pdl_race.mojo",
+            "test_portable_matmul_gpu.mojo",
             "test_grouped_matmul_swiglu_nvfp4_interleave.mojo",
             "test_grouped_matmul_swiglu_nvfp4_dispatch.mojo",
             "test_fused_silu_mxfp8_interleave.mojo",

@@ -80,7 +80,7 @@ def rope_with_position_ids_npu[
         var index = rebind[IndexList[2]](coord_to_index_list(coord))
         var token = index[0]
         var head = index[1]
-        var pos = Int(p_ids[token])
+        var pos = Int(p_ids.unsafe_offset(token)[])
         var input_off = token * (v_heads * v_dim) + head * v_dim
         _rope_one_head[interleaved=interleaved, W=VW](
             p_input,

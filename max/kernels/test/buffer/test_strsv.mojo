@@ -29,9 +29,12 @@ def strsv[
 
     while True:
         for j in range(simd_width):
-            var x_j = x_ptr[j]
+            var x_j = x_ptr.unsafe_offset(j)[]
             for i in range(j + 1, simd_width):
-                x_ptr[i] = x_j.fma(-L_ptr[i + j * size], x_ptr[i])
+                x_ptr.unsafe_offset(i)[] = x_j.fma(
+                    -L_ptr.unsafe_offset(i + j * size)[],
+                    x_ptr.unsafe_offset(i)[],
+                )
 
         n -= simd_width
         if n <= 0:
@@ -42,7 +45,7 @@ def strsv[
         var x_vec: SIMD[.float32, simd_width]
         for i in range(simd_width):
             # Broadcast one solution value to a simd vector.
-            x_vec = x_ptr[i]
+            x_vec = x_ptr.unsafe_offset(i)[]
             x_solved.unsafe_store(i * simd_width, x_vec)
 
         x_ptr = x_ptr.unsafe_offset(simd_width)
@@ -71,24 +74,28 @@ def fill_L[size: Int](L: MutPointer[Float32, _]):
     for j in range(size):
         for i in range(size):
             if i == j:
-                L[i + j * size] = 1.0
+                L.unsafe_offset(i + j * size)[] = 1.0
             else:
-                L[i + j * size] = -2.5 / Float32(size * (size - 1))
+                L.unsafe_offset(i + j * size)[] = -2.5 / Float32(
+                    size * (size - 1)
+                )
 
 
 # Fill the rhs, which is also used to save the solution vector.
 def fill_x[size: Int](x: MutPointer[Float32, _]):
     for i in range(size):
-        x[i] = 1.0
+        x.unsafe_offset(i)[] = 1.0
 
 
 def naive_strsv[
     size: Int
 ](L: ImmPointer[Float32, _], x: MutPointer[Float32, _],):
     for j in range(size):
-        var x_j = x[j]
+        var x_j = x.unsafe_offset(j)[]
         for i in range(j + 1, size):
-            x[i] = x[i] - x_j * L[i + j * size]
+            x.unsafe_offset(i)[] = (
+                x.unsafe_offset(i)[] - x_j * L.unsafe_offset(i + j * size)[]
+            )
 
 
 # CHECK-LABEL: test_strsv
@@ -114,7 +121,7 @@ def test_strsv() raises:
 
     var err: Float32 = 0.0
     for i in range(size):
-        err += abs(x0[i] - x1[i])
+        err += abs(x0.unsafe_offset(i)[] - x1.unsafe_offset(i)[])
 
     # CHECK: 0.0
     print(err)

@@ -288,6 +288,7 @@ struct OpRole(EnumLike, Equatable, ImplicitlyCopyable, Movable):
 # =============================================================================
 
 
+@fieldwise_init
 struct OpCost(ImplicitlyCopyable, Movable):
     """Hardware cost annotation for a single operation kind.
 
@@ -302,35 +303,10 @@ struct OpCost(ImplicitlyCopyable, Movable):
     """Latency in cycles."""
     var role: OpRole
     """Pipeline data-flow role."""
-    var vgpr_def: Int
+    var vgpr_def: Int = 0
     """VGPRs this op brings into scope (new live register values)."""
-    var vgpr_kill: Int
+    var vgpr_kill: Int = 0
     """VGPRs this op releases (last use of some register buffer)."""
-
-    @inline(.always)
-    def __init__(
-        out self,
-        resource: ResourceKind,
-        latency: Int,
-        role: OpRole,
-        *,
-        vgpr_def: Int = 0,
-        vgpr_kill: Int = 0,
-    ):
-        """Constructs an `OpCost`.
-
-        Args:
-            resource: Hardware execution unit.
-            latency: Latency in cycles.
-            role: Pipeline data-flow role.
-            vgpr_def: VGPRs the op brings into scope.
-            vgpr_kill: VGPRs the op releases.
-        """
-        self.resource = resource
-        self.latency = latency
-        self.role = role
-        self.vgpr_def = vgpr_def
-        self.vgpr_kill = vgpr_kill
 
     @staticmethod
     def none() -> OpCost:
@@ -392,68 +368,37 @@ struct TargetCostModel(ImplicitlyCopyable, Movable):
 # =============================================================================
 
 
+@fieldwise_init
 struct OpDesc(ImplicitlyCopyable, Movable):
     """Describes a single operation in the pipeline schedule."""
 
     var tag: Int
     """The type of operation (kernel-specific, used by _emit dispatch)."""
-    var stage: Int
+    var stage: Int = 0
     """Buffer stage index (0 or 1 for double-buffering)."""
-    var subtile: Int
+    var subtile: Int = 0
     """Subtile index within the stage (0 or 1)."""
-    var k_offset: KOffsetKind
+    var k_offset: KOffsetKind = KOffsetKind.NONE
     """How to compute the K dimension offset for loads."""
-    var vm_cost: Int
+    var vm_cost: Int = 0
     """Number of vmcnt (global load) ops this produces."""
-    var lgkm_cost: Int
+    var lgkm_cost: Int = 0
     """Number of lgkmcnt (LDS) ops this produces."""
-    var wait_value: Int
+    var wait_value: Int = 0
     """For WAIT_VM/WAIT_LGKM ops, the count to wait for."""
-    var resource: ResourceKind
+    var resource: ResourceKind = ResourceKind.NONE
     """Hardware execution unit (GLOBAL_MEM, LDS, MMA_UNIT, SCALAR)."""
-    var latency: Int
+    var latency: Int = 0
     """Estimated execution latency in cycles."""
-    var role: OpRole
+    var role: OpRole = OpRole.NONE
     """Pipeline data-flow role (GLOBAL_LOAD, FRAGMENT_LOAD, etc.)."""
-    var channel: Int
+    var channel: Int = -1
     """Data path identifier for edge derivation. Ops on the same channel
     share a buffer (e.g., 0=A matrix, 1=B matrix). -1 = none."""
-    var vgpr_def: Int
+    var vgpr_def: Int = 0
     """VGPRs this op brings into scope (new live register values)."""
-    var vgpr_kill: Int
+    var vgpr_kill: Int = 0
     """VGPRs this op releases (last use of some register buffer)."""
-
-    @inline(.always)
-    def __init__(
-        out self,
-        *,
-        tag: Int,
-        stage: Int = 0,
-        subtile: Int = 0,
-        k_offset: KOffsetKind = KOffsetKind.NONE,
-        vm_cost: Int = 0,
-        lgkm_cost: Int = 0,
-        wait_value: Int = 0,
-        resource: ResourceKind = ResourceKind.NONE,
-        latency: Int = 0,
-        role: OpRole = OpRole.NONE,
-        channel: Int = -1,
-        vgpr_def: Int = 0,
-        vgpr_kill: Int = 0,
-    ):
-        self.tag = tag
-        self.stage = stage
-        self.subtile = subtile
-        self.k_offset = k_offset
-        self.vm_cost = vm_cost
-        self.lgkm_cost = lgkm_cost
-        self.wait_value = wait_value
-        self.resource = resource
-        self.latency = latency
-        self.role = role
-        self.channel = channel
-        self.vgpr_def = vgpr_def
-        self.vgpr_kill = vgpr_kill
 
     @inline(.always)
     def is_present(self) -> Bool:

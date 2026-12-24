@@ -572,7 +572,7 @@ def _standalone_prologue[
                     0,
                 )
         for k in range(K, k_padded):
-            a_f16[k] = 0
+            a_f16.unsafe_offset(k)[] = 0
     return handle
 
 
@@ -707,7 +707,7 @@ def gemv_mxfp8_impl[
             )
             _ = DMAOps.wait(ha)
             for k in range(K, k_padded):
-                a_f16[k] = 0
+                a_f16.unsafe_offset(k)[] = 0
     sync_hvx_threads(UInt32(thread_id))
     var a_pairs = a_vtcm.unsafe_bitcast[Int32]()
 
@@ -782,7 +782,7 @@ def gemv_mxfp8_impl[
             else:
                 for r in range(N - row0):
                     var val = rows[r].cast[.float16]()
-                    C[row0 + r] = epilogue[1, .float16](
+                    C.unsafe_offset(row0 + r)[] = epilogue[1, .float16](
                         0, row0 + r, SIMD[.float16, 1](val)
                     )[0]
     comptime if norm_a:
@@ -1114,7 +1114,7 @@ def gemv_mxfp8_batched_impl[
         _ = DMAOps.wait(ha)
         for m in range(M):
             for k in range(K, k_padded):
-                a_f16[m * row_stride + k] = 0
+                a_f16.unsafe_offset(m * row_stride + k)[] = 0
     sync_hvx_threads(UInt32(thread_id))
     var a_pairs = a_vtcm.unsafe_bitcast[Int32]()
     var a_row_pairs = a_row_bytes // 4
@@ -1187,9 +1187,9 @@ def gemv_mxfp8_batched_impl[
                 else:
                     for r in range(N - row0):
                         var val = rows[r].cast[.float16]()
-                        C[m * N + row0 + r] = epilogue[1, .float16](
-                            m, row0 + r, SIMD[.float16, 1](val)
-                        )[0]
+                        C.unsafe_offset(m * N + row0 + r)[] = epilogue[
+                            1, .float16
+                        ](m, row0 + r, SIMD[.float16, 1](val))[0]
 
 
 @inline(.always)
@@ -1367,7 +1367,7 @@ def _prestaged_store_tile[
             )
         else:
             for r in range(N - row0):
-                C[m * N + row0 + r] = rows[r].cast[.float16]()
+                C.unsafe_offset(m * N + row0 + r)[] = rows[r].cast[.float16]()
 
 
 @inline(.always)

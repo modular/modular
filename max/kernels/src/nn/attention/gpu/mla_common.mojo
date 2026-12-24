@@ -136,10 +136,13 @@ def _sparse_row_packed[
     match d_indices:
         case .some(indices) if n != Int.max:
             var row = indices.unsafe_offset(q_token_idx * indices_stride)
-            if min(n, sparse_topk) > 0 and row[min(n, sparse_topk) - 1] < 0:
+            if (
+                min(n, sparse_topk) > 0
+                and row.unsafe_offset(min(n, sparse_topk) - 1)[] < 0
+            ):
                 return False
             # At or past the slot count, the scan stops before the padding.
-            return n >= sparse_topk or row[n] == -1
+            return n >= sparse_topk or row.unsafe_offset(n)[] == -1
         case _:
             return True
 

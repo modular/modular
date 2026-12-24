@@ -36,11 +36,13 @@ from layout import TileTensor
 from layout.layout import RowMajorLayout
 from layout.coord import ComptimeInt
 
+from qaic_max.mapping import DeferredBuffer
 from qaic_max.target import (
-    npu_arg_kind,
-    npu_slot_count,
+    looks_like_deferred_buffer,
     looks_like_static_tile_tensor,
     looks_like_tile_tensor,
+    npu_arg_kind,
+    npu_slot_count,
 )
 
 
@@ -131,6 +133,14 @@ def run_type_detection() raises:
     assert_true(npu_arg_kind[TT_DYNAMIC]() == .dynamic_tensor)
     assert_true(npu_arg_kind[PTR]() == .pointer_like)
     assert_true(npu_arg_kind[Int32]() == .scalar)
+
+    # A DeferredBuffer takes two slots: its address, recorded as a
+    # deferred-map descriptor, then its bytes inline.
+    comptime DBUF = DeferredBuffer[DType.float32]
+    assert_true(looks_like_deferred_buffer[DBUF]())
+    assert_false(looks_like_deferred_buffer[PTR]())
+    assert_equal(npu_slot_count[DBUF](), 2)
+    assert_true(npu_arg_kind[DBUF]() == .deferred_buffer)
 
 
 def test_qaic_tile_tensor_pack() raises:

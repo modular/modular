@@ -120,9 +120,6 @@ def main() -> None:
     reference = load_module("dsv4_reference", args.encoding)
     vendored = load_module("dsv4_vendored", ARCH / "deepseekV4_modulev3/encoding_dsv4.py")
     max_tokenizer = ARCH / "deepseekV4_modulev3/tokenizer.py"
-    assert ast.dump(render_prompt_source(max_tokenizer)) == ast.dump(
-        render_prompt_source(ARCH / "deepseekV4/tokenizer.py")
-    ), "the two MAX DeepSeek-V4 render_prompt copies differ"
     render = max_render_prompt(max_tokenizer, reference.encode_messages)
     render_vendored = max_render_prompt(max_tokenizer, vendored.encode_messages)
     tok_path = Path(hf_hub_download(REPO, "tokenizer.json", revision=REVISION))

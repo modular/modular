@@ -56,8 +56,8 @@ def fibonacci_topdown_helper(n: Int, hash_table: MutPointer[Int, _]) -> Int:
         The nth Fibonacci number.
     """
     # Check if already calculated (hash_table[n] != -1)
-    if hash_table[n] != -1:
-        return hash_table[n]
+    if hash_table.unsafe_offset(n)[] != -1:
+        return hash_table.unsafe_offset(n)[]
 
     var result: Int
     if n != 0 and n != 1:
@@ -68,7 +68,7 @@ def fibonacci_topdown_helper(n: Int, hash_table: MutPointer[Int, _]) -> Int:
         result = n
 
     # Store in hash_table
-    hash_table[n] = result
+    hash_table.unsafe_offset(n)[] = result
     return result
 
 

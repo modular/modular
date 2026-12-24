@@ -112,7 +112,7 @@ def _exp10(e: Float64) -> Float64:
 
 def _fill_inputs[
     dtype: DType, is_acosh: Bool
-](in_host: HostBuffer[dtype]) raises where dtype.is_floating_point():
+](mut in_host: HostBuffer[dtype]) raises where dtype.is_floating_point():
     """Fills specials, then a linear, a log-scale, and a near-domain sweep."""
     comptime T = Scalar[dtype]
     comptime is_wide = dtype in (DType.float64, DType.float32)

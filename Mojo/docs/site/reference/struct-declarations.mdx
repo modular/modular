@@ -96,8 +96,14 @@ struct Outer:
 
 ## Fields
 
-Declare each field with `var` and a type annotation. Fields can't have
-default values. All fields must be initialized in `__init__()`:
+Declare each field with `var` and a type annotation or a default value.
+If you omit the annotation, Mojo infers the field's type from the default.
+A default is a compile-time expression that can refer to the struct's
+parameters, but not to instance fields or initializer arguments. Mojo
+applies defaults before an ordinary `__init__()` body runs. Copy and move
+initializers do not receive field defaults.
+
+An ordinary initializer must initialize any fields without defaults:
 
 ```mojo
 struct Color:
@@ -109,11 +115,11 @@ struct Color:
         (self.r, self.g, self.b) = (r, g, b)
 ```
 
-Every field requires a type annotation:
+Fields without a default require a type annotation:
 
 ```mojo
 struct Unsound:
-    var x  # Error: struct field declaration must have a type
+    var x  # Error: field has neither a type nor a default value
 ```
 
 Field types must be concrete, not traits. A struct parameter
@@ -132,6 +138,30 @@ def main():
     print(g.item)       # 42
 ```
 
+### Field defaults
+
+A field default must be a parameter expression. It can refer to the struct's
+parameters, but not to other fields or initializer arguments. Mojo inserts
+defaults at the start of manually written ordinary `__init__()` methods.
+Explicit copy and move initializers do not receive field defaults.
+
+With the [`@fieldwise_init`](/docs/reference/decorators/fieldwise-init/)
+decorator, initializer arguments follow field declaration order. If a
+required field follows a defaulted field, the first defaulted field and all
+subsequent fields are keyword-only. Otherwise, all fields are
+positional-or-keyword:
+
+```mojo
+@fieldwise_init
+struct Options:
+    var retries: Int = 3
+    var name: String
+
+def main():
+    var defaults = Options(name="batch")
+    var custom = Options(retries=5, name="batch")
+```
+
 ### Synthesized initializers
 
 The `@fieldwise_init` decorator synthesizes an `__init__()`
@@ -148,6 +178,10 @@ def main():
     var color = Color(255, 0, 0)
     print(color.r, color.g, color.b)  # 255 0 0
 ```
+
+The arguments follow field declaration order. If a required field follows a
+defaulted field, the first defaulted field and all subsequent fields are
+keyword-only. Otherwise, all fields are positional-or-keyword.
 
 Synthesis fails if any field is non-copyable and non-movable:
 

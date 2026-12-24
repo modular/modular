@@ -288,37 +288,37 @@ struct NvidiaMbarBackend[num_stages: Int](PipelineBackend):
             " NvidiaMbarBackend's own num_stages"
         )
         comptime for i in range(Self.num_stages):
-            self.full[i].init(producer_arrive_count)
-            self.empty[i].init(consumer_arrive_count)
+            self.full.unsafe_offset(i)[].init(producer_arrive_count)
+            self.empty.unsafe_offset(i)[].init(consumer_arrive_count)
 
     @inline(.always)
     def wait_full[
         ticks: Optional[UInt32] = None
     ](self, stage: UInt32, phase: UInt32):
         # mbarrier tracks a single parity bit; `& 1` reduces the lap to it.
-        self.full[stage].wait[ticks=ticks](phase & 1)
+        self.full.unsafe_offset(stage)[].wait[ticks=ticks](phase & 1)
 
     @inline(.always)
     def wait_empty[
         ticks: Optional[UInt32] = None
     ](self, stage: UInt32, phase: UInt32):
-        self.empty[stage].wait[ticks=ticks](phase & 1)
+        self.empty.unsafe_offset(stage)[].wait[ticks=ticks](phase & 1)
 
     @inline(.always)
     def try_full(self, stage: UInt32, phase: UInt32) -> Bool:
-        return self.full[stage].try_wait(phase & 1)
+        return self.full.unsafe_offset(stage)[].try_wait(phase & 1)
 
     @inline(.always)
     def try_empty(self, stage: UInt32, phase: UInt32) -> Bool:
-        return self.empty[stage].try_wait(phase & 1)
+        return self.empty.unsafe_offset(stage)[].try_wait(phase & 1)
 
     @inline(.always)
     def arrive_full(self, stage: UInt32):
-        _ = self.full[stage].arrive()
+        _ = self.full.unsafe_offset(stage)[].arrive()
 
     @inline(.always)
     def arrive_empty(self, stage: UInt32):
-        _ = self.empty[stage].arrive()
+        _ = self.empty.unsafe_offset(stage)[].arrive()
 
     @inline(.always)
     def full_handle(self, stage: UInt32) -> Self.Handle:
@@ -499,8 +499,8 @@ struct AmdCounterBackend[
             "AmdCounterBackend arrive counts must match comptime parameters",
         )
         for i in range(num_stages):
-            self.full[i] = Int64(0)
-            self.empty[i] = Int64(0)
+            self.full.unsafe_offset(i)[] = Int64(0)
+            self.empty.unsafe_offset(i)[] = Int64(0)
 
     # --- Threshold derivation (the crux — verify on hardware) ------------------
     # Pipeline inits _consumer_phase=0, _producer_phase=1 (pipeline.mojo:147-148)

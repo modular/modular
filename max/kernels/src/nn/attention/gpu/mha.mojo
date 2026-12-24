@@ -3593,8 +3593,8 @@ def mha_single_batch[
 
     # Apply softmax denumerator.
     comptime for m_mma in range(num_m_mmas):
-        var rowsum_inv0 = recip(rowsum[2 * m_mma])
-        var rowsum_inv1 = recip(rowsum[2 * m_mma + 1])
+        var rowsum_inv0 = recip(rowsum.unsafe_offset(2 * m_mma)[])
+        var rowsum_inv1 = recip(rowsum.unsafe_offset(2 * m_mma + 1)[])
 
         comptime for n_mma in range(num_n_mmas):
             comptime for i in range(p_frag_size // 2):
@@ -4269,8 +4269,8 @@ def mha_single_batch_pipelined[
     tile_and_unswitch[[BN]](0, num_keys, loop_over_kvcache)
 
     comptime for m_mma in range(num_m_mmas):
-        var rowsum_inv0 = recip(rowsum[2 * m_mma])
-        var rowsum_inv1 = recip(rowsum[2 * m_mma + 1])
+        var rowsum_inv0 = recip(rowsum.unsafe_offset(2 * m_mma)[])
+        var rowsum_inv1 = recip(rowsum.unsafe_offset(2 * m_mma + 1)[])
 
         comptime for n_mma in range(num_n_mmas):
             comptime for i in range(p_frag_size // 2):
@@ -4994,14 +4994,14 @@ def mha_decoding_single_batch[
                     ).cast[accum_type]()
                     * log2e
                 )
-                rowmax[i] = sink_logit_log2
+                rowmax.unsafe_offset(i)[] = sink_logit_log2
                 if partition_idx == 0:
-                    rowsum[i] = 1.0
+                    rowsum.unsafe_offset(i)[] = 1.0
                 else:
-                    rowsum[i] = 0.0
+                    rowsum.unsafe_offset(i)[] = 0.0
             else:
-                rowmax[i] = min_or_neg_inf[accum_type]()
-                rowsum[i] = 0.0
+                rowmax.unsafe_offset(i)[] = min_or_neg_inf[accum_type]()
+                rowsum.unsafe_offset(i)[] = 0.0
         else:
             comptime if sink:
                 assert Bool(
@@ -5022,17 +5022,17 @@ def mha_decoding_single_batch[
                         ].cast[accum_type]()
                         * log2e
                     )
-                    rowmax[i] = sink_logit_log2
+                    rowmax.unsafe_offset(i)[] = sink_logit_log2
                     if partition_idx == 0:
-                        rowsum[i] = 1.0
+                        rowsum.unsafe_offset(i)[] = 1.0
                     else:
-                        rowsum[i] = 0.0
+                        rowsum.unsafe_offset(i)[] = 0.0
                 else:
-                    rowmax[i] = min_or_neg_inf[accum_type]()
-                    rowsum[i] = 0.0
+                    rowmax.unsafe_offset(i)[] = min_or_neg_inf[accum_type]()
+                    rowsum.unsafe_offset(i)[] = 0.0
             else:
-                rowmax[i] = min_or_neg_inf[accum_type]()
-                rowsum[i] = 0.0
+                rowmax.unsafe_offset(i)[] = min_or_neg_inf[accum_type]()
+                rowsum.unsafe_offset(i)[] = 0.0
 
     # Shared memory for P = Q * K^t
     # This overlaps key tile but are used at the same time i.e. no race condition.
@@ -5416,14 +5416,14 @@ def mha_decoding_single_batch[
     # Apply softmax denumerator.
     comptime for m_mma in range(num_m_mmas):
         comptime if m_mma * MMA_M < group:
-            var rowsum_inv = recip(rowsum[2 * m_mma])
+            var rowsum_inv = recip(rowsum.unsafe_offset(2 * m_mma)[])
 
             comptime for n_mma in range(num_n_mmas):
                 output_reg_tile[n_mma * num_m_mmas + m_mma, 0] *= rowsum_inv
                 output_reg_tile[n_mma * num_m_mmas + m_mma, 1] *= rowsum_inv
 
         comptime if m_mma * MMA_M + (MMA_M // 2) < group:
-            var rowsum_inv = recip(rowsum[2 * m_mma + 1])
+            var rowsum_inv = recip(rowsum.unsafe_offset(2 * m_mma + 1)[])
 
             comptime for n_mma in range(num_n_mmas):
                 output_reg_tile[n_mma * num_m_mmas + m_mma, 2] *= rowsum_inv
@@ -5441,8 +5441,12 @@ def mha_decoding_single_batch[
                     if ufloordiv(thread_idx.x, 4) == (
                         m_mma * MMA_M + band * (MMA_M // 2) + lane_row
                     ):
-                        exp_sum_ptr[q_head_idx] = rowsum[2 * m_mma + band]
-                        qk_max_ptr[q_head_idx] = rowmax[2 * m_mma + band]
+                        exp_sum_ptr.unsafe_offset(
+                            q_head_idx
+                        )[] = rowsum.unsafe_offset(2 * m_mma + band)[]
+                        qk_max_ptr.unsafe_offset(
+                            q_head_idx
+                        )[] = rowmax.unsafe_offset(2 * m_mma + band)[]
 
     # Pack results in shared memory for wider simd width.
     var accum_smem_warp_ptr = q_smem.unsafe_bitcast[
@@ -5697,14 +5701,14 @@ def mha_decoding_single_batch_pipelined[
                     ).cast[accum_type]()
                     * log2e
                 )
-                rowmax[i] = sink_logit_log2
+                rowmax.unsafe_offset(i)[] = sink_logit_log2
                 if partition_idx == 0:
-                    rowsum[i] = 1.0
+                    rowsum.unsafe_offset(i)[] = 1.0
                 else:
-                    rowsum[i] = 0.0
+                    rowsum.unsafe_offset(i)[] = 0.0
             else:
-                rowmax[i] = min_or_neg_inf[accum_type]()
-                rowsum[i] = 0.0
+                rowmax.unsafe_offset(i)[] = min_or_neg_inf[accum_type]()
+                rowsum.unsafe_offset(i)[] = 0.0
         else:
             comptime if sink:
                 assert Bool(
@@ -5725,17 +5729,17 @@ def mha_decoding_single_batch_pipelined[
                         ].cast[accum_type]()
                         * log2e
                     )
-                    rowmax[i] = sink_logit_log2
+                    rowmax.unsafe_offset(i)[] = sink_logit_log2
                     if partition_idx == 0:
-                        rowsum[i] = 1.0
+                        rowsum.unsafe_offset(i)[] = 1.0
                     else:
-                        rowsum[i] = 0.0
+                        rowsum.unsafe_offset(i)[] = 0.0
                 else:
-                    rowmax[i] = min_or_neg_inf[accum_type]()
-                    rowsum[i] = 0.0
+                    rowmax.unsafe_offset(i)[] = min_or_neg_inf[accum_type]()
+                    rowsum.unsafe_offset(i)[] = 0.0
             else:
-                rowmax[i] = min_or_neg_inf[accum_type]()
-                rowsum[i] = 0.0
+                rowmax.unsafe_offset(i)[] = min_or_neg_inf[accum_type]()
+                rowsum.unsafe_offset(i)[] = 0.0
 
     # Share memory tile for Value, reuse K's shared memory tile.
     comptime v_smem_size = num_pipeline_stages * BN * BK
@@ -5965,7 +5969,7 @@ def mha_decoding_single_batch_pipelined[
     # Apply softmax denumerator.
 
     comptime for m_mma in range(num_m_mmas):
-        var rowsum_inv0 = 1.0 / rowsum[2 * m_mma]
+        var rowsum_inv0 = 1.0 / rowsum.unsafe_offset(2 * m_mma)[]
 
         comptime for n_mma in range(num_n_mmas):
             output_reg_tile[n_mma, 0] *= rowsum_inv0
@@ -5984,8 +5988,12 @@ def mha_decoding_single_batch_pipelined[
                         var q_head_idx = kv_head_idx * group + ufloordiv(
                             thread_idx.x, 4
                         )
-                        exp_sum_ptr[q_head_idx] = rowsum[2 * m_mma + band]
-                        qk_max_ptr[q_head_idx] = rowmax[2 * m_mma + band]
+                        exp_sum_ptr.unsafe_offset(
+                            q_head_idx
+                        )[] = rowsum.unsafe_offset(2 * m_mma + band)[]
+                        qk_max_ptr.unsafe_offset(
+                            q_head_idx
+                        )[] = rowmax.unsafe_offset(2 * m_mma + band)[]
 
     # Pack results in shared memory for wider simd width.
     comptime accum_smem_layout = row_major[WM, WN]()
@@ -6110,7 +6118,7 @@ def mha_splitk_reduce[
     )
     var l = min_or_neg_inf[accum_type]()
     if partition_idx < _num_partitions:
-        l = qk_max_ptr[qk_max_offset]
+        l = qk_max_ptr.unsafe_offset(qk_max_offset)[]
 
     var qk_max = warp.lane_group_max[WARP_SIZE](l)
 
@@ -6140,7 +6148,9 @@ def mha_splitk_reduce[
     var rescaled_exp_sum: Scalar[accum_type] = 0
     comptime exp_fn = _exp2_concrete if use_exp2 else _exp_concrete
     if partition_idx < _num_partitions:
-        rescaled_exp_sum = exp_sum_ptr[qk_max_offset] * exp_fn(l - qk_max)
+        rescaled_exp_sum = exp_sum_ptr.unsafe_offset(qk_max_offset)[] * exp_fn(
+            l - qk_max
+        )
         exp_sums[partition_idx] = rescaled_exp_sum
 
     # ensure exp_sums is written to before reading
@@ -6527,13 +6537,13 @@ def _bmm0_bs[
 
     var score_row = y + cur_cache_len - cur_query_len
     var score_col = x
-    p[y * padded_num_keys + x] = mask_functor.mask(
+    p.unsafe_offset(y * padded_num_keys + x)[] = mask_functor.mask(
         (Int(batch), Int(head), Int(score_row), Int(score_col)),
         accum * scale.cast[p_type](),
     )
 
     if x >= cur_cache_len or y >= cur_query_len:
-        p[y * padded_num_keys + x] = min_or_neg_inf[p_type]()
+        p.unsafe_offset(y * padded_num_keys + x)[] = min_or_neg_inf[p_type]()
 
 
 @inline(.always)
@@ -6625,11 +6635,13 @@ def _bmm1_bs[
             UInt32(batch), UInt32(i), UInt32(kv_head), UInt32(x)
         )
         accum += (
-            p[y * padded_num_keys + i].cast[.float32]()
-            * v_ptr[0].cast[.float32]()
+            p.unsafe_offset(y * padded_num_keys + i)[].cast[.float32]()
+            * v_ptr[].cast[.float32]()
         )
 
-    output[y * _num_heads * _depth + x] = accum.cast[output_type]()
+    output.unsafe_offset(y * _num_heads * _depth + x)[] = accum.cast[
+        output_type
+    ]()
 
 
 # ===-----------------------------------------------------------------------===#

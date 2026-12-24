@@ -49,14 +49,14 @@ def bfs_kernel(
     var vertex = block_idx.x * block_dim.x + thread_idx.x
 
     if vertex < num_vertices:
-        if level[vertex] == UNVISITED:
-            var edge_start = Int(dst_ptrs[vertex])
-            var edge_end = Int(dst_ptrs[vertex + 1])
+        if level.unsafe_offset(vertex)[] == UNVISITED:
+            var edge_start = Int(dst_ptrs.unsafe_offset(vertex)[])
+            var edge_end = Int(dst_ptrs.unsafe_offset(vertex + 1)[])
 
             for edge in range(edge_start, edge_end):
-                var neighbor = Int(src[edge])
-                if level[neighbor] == curr_level - 1:
-                    level[vertex] = curr_level
+                var neighbor = Int(src.unsafe_offset(edge)[])
+                if level.unsafe_offset(neighbor)[] == curr_level - 1:
+                    level.unsafe_offset(vertex)[] = curr_level
                     _ = Atomic.fetch_add(new_vertex_visited, UInt32(1))
                     break
 

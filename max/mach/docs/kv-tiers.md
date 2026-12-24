@@ -32,11 +32,14 @@ A second backend serves the same seam in process: the **host/disk tier**
 (`engine-host-tier` crate, `HostTierStore` under the same `LeafTier`),
 activated by `--host-offload-max-gb` (with prefix caching on, and never
 beside `--dkv-endpoint`: one tier serves a cache). It stages committed pages
-in pinned host memory the engine owns and a disk last level, and reloads them
-on a prefix hit — a hybrid's recurrent state included, every rung as it
-publishes. dKV holds rungs only under `--dkv-recurrent-state`, and then not a
-generated rung a deeper one of the same request supersedes: the pool asks the
-backend which rungs it takes (`LeafTier::rung_saves`) and plans only those.
+in pinned host memory the engine owns, on its GPUs' NUMA nodes when a
+placement applies
+([GPU memory](gpu-memory.md#numa-placement-of-pinned-host-memory)), and a disk
+last level, and reloads them on a prefix hit — a hybrid's recurrent state
+included, every rung as it publishes. dKV holds rungs only under
+`--dkv-recurrent-state`, and then not a generated rung a deeper one of the same
+request supersedes: the pool asks the backend which rungs it takes
+(`LeafTier::rung_saves`) and plans only those.
 No tier gets an exact-end tail's pages: their key hangs off the tail slot,
 which no lookup asks for, so save-before-evict skips them. The disk
 level is on unless `--disk-offload-max-gb 0` turns it

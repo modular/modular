@@ -172,6 +172,72 @@ def test_exp_f16_hvx() raises:
         assert_almost_equal(Float32(out_host[i]), expected, rtol=3e-2)
 
 
+def exp_bf16_kernel[
+    width: Int
+](
+    input: Pointer[BFloat16, MutUnsafeAnyOrigin],
+    output: Pointer[BFloat16, MutUnsafeAnyOrigin],
+):
+    """Runs exp on SIMD[bfloat16, width]."""
+    var (start, end) = npu_work_range(N)
+    for i in range(start, end, width):
+        output.unsafe_store[width=width](
+            i, exp(input.unsafe_load[width=width](i))
+        )
+
+
+def _check_exp_bf16[width: Int]() raises:
+    var ctx = DeviceContext.qaic(device_id=0)
+    var in_dev = ctx.enqueue_create_buffer[.bfloat16](N)
+    var out_dev = ctx.enqueue_create_buffer[.bfloat16](N)
+
+    # Same [-4, 4) spread as the f16 test; exp stays well inside bfloat16.
+    var in_host = List(
+        length=N,
+        fill_with=lambda (i: Int) -> BFloat16: BFloat16(
+            (Float32(i) - Float32(N) / 2.0) / Float32(N) * 8.0
+        ),
+    )
+    ctx.enqueue_copy(in_dev, in_host)
+    ctx.synchronize()
+
+    var func = ctx.compile_function[exp_bf16_kernel[width]]()
+    ctx.enqueue_function(
+        NPUExecutionConfiguration(num_threads=1),
+        func,
+        in_dev,
+        out_dev,
+    )
+    ctx.synchronize()
+
+    var out_host = List(length=N, fill=BFloat16(0))
+    ctx.enqueue_copy(out_host, out_dev)
+    ctx.synchronize()
+
+    for i in range(N):
+        # Same check as torch.allclose(rtol=0.01, atol=0.01) against the
+        # bfloat16-rounded float32 reference.
+        var expected = Float32(BFloat16(exp(Float32(in_host[i]))))
+        assert_almost_equal(
+            Float32(out_host[i]), expected, rtol=0.01, atol=0.01
+        )
+
+
+def test_exp_bf16_hvx() raises:
+    """SIMD[bfloat16, 64]: two registers, split by `_hvx_exp_per_register`."""
+    _check_exp_bf16[64]()
+
+
+def test_exp_bf16_hvx_one_register() raises:
+    """SIMD[bfloat16, 32]: one register, calls `hvx_math.exp` directly."""
+    _check_exp_bf16[32]()
+
+
+def test_exp_bf16_narrow_fallback() raises:
+    """SIMD[bfloat16, 16]: below the HVX width, falls back to `_llvm_exp`."""
+    _check_exp_bf16[16]()
+
+
 # ===-----------------------------------------------------------------------===#
 # tanh
 # ===-----------------------------------------------------------------------===#

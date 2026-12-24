@@ -425,6 +425,12 @@ public:
                     ASTType resultType = {});
   LValue emitLValue(ASTExprAnd<AnyValue> value, ExprDest &dest);
 
+  /// Diagnose attempts to materialize a type object or a value whose type
+  /// contains an origin that cannot exist at runtime, such as a pointer into
+  /// compile-time storage.
+  LogicalResult checkMaterializableValue(ASTExprAnd<PValue> value,
+                                         ExprContext context);
+
   /// Emit a register passable PValue to an SRValue.
   SRValue emitPValueToSRValue(ASTExprAnd<PValue> value, ExprContext context);
 

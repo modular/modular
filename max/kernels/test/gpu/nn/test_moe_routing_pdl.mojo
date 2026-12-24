@@ -87,7 +87,7 @@ def publish_after_delay[
     launch_dependent_grids()
     sleep(0.05)
     for i in range(Int(thread_idx.x), Int(n), _PRODUCER_THREADS):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 def publish[
@@ -159,7 +159,7 @@ def assert_buffers_equal[
     var want_bytes = want_host.unsafe_ptr().unsafe_bitcast[UInt8]()
     var bad = 0
     for i in range(nbytes):
-        if got_bytes[i] != want_bytes[i]:
+        if got_bytes.unsafe_offset(i)[] != want_bytes.unsafe_offset(i)[]:
             bad += 1
     assert_equal(
         bad, 0, msg=String(what, ": ", bad, " of ", nbytes, " bytes differ")
@@ -848,8 +848,8 @@ def stamp_around_wait(times: MutPointer[UInt64, MutUnsafeUntrackedOrigin]):
     var before = global_perf_counter_ns()
     wait_on_dependent_grids()
     var after = global_perf_counter_ns()
-    times[0] = before
-    times[1] = after
+    times[] = before
+    times.unsafe_offset(1)[] = after
 
 
 def _redzone_allocator() -> Bool:

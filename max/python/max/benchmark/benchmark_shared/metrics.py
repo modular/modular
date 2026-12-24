@@ -1144,6 +1144,10 @@ class BenchmarkResult(BaseModel):
         default=None, json_schema_extra={"csv_mode": "opaque"}
     )
     client_warning: str | None = None
+    # The load generator that produced the result, as a pip requirement such
+    # as ``agentx-harness==1.0.15``. ``None`` for MAX's own load generator,
+    # which the result's git commit pins.
+    client_version: str | None = None
 
     # Namespaced presentation groups (summary / gpu / latency / …). Part of
     # the stored result — console, local JSON, and BigQuery all serialize

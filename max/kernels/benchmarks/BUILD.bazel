@@ -407,6 +407,7 @@ mojo_binary(
             "gpu/linalg/bench_grouped_matmul_bf16_tile_n.mojo",
             # Same reason: the MoE decode-shape ablation, timed on remote B200.
             "gpu/linalg/bench_moe_w4a8_decode.mojo",
+            "gpu/linalg/bench_moe_w4a8_decode_ergo.mojo",
             # Same reason: the DeepSeek-V4-Flash decode call of the grouped
             # W4A8 matmul, timed on remote B200.
             "gpu/linalg/bench_grouped_w4a8_deepseekv4_decode.mojo",
@@ -471,6 +472,7 @@ mojo_binary(
             "gpu/linalg/bench_grouped_matmul_bf16_tile_n.mojo",
             # Same reason: the MoE decode-shape ablation, timed on remote B200.
             "gpu/linalg/bench_moe_w4a8_decode.mojo",
+            "gpu/linalg/bench_moe_w4a8_decode_ergo.mojo",
             # Same reason: the DeepSeek-V4-Flash decode call of the grouped
             # W4A8 matmul, timed on remote B200.
             "gpu/linalg/bench_grouped_w4a8_deepseekv4_decode.mojo",
@@ -543,6 +545,39 @@ build_test(
     name = "gpu/linalg/bench_moe_w4a8_decode.mojo.test",
     tags = ["gpu"],
     targets = ["gpu/linalg/bench_moe_w4a8_decode.mojo.run"],
+)
+
+# The same kernel at Ergo's routed-expert decode shapes, called as Ergo calls
+# it (32 groups, most empty; `--test_arg=--counts=...`, `--tokens=...`);
+# timed on B200.
+mojo_test(
+    name = "gpu/linalg/bench_moe_w4a8_decode_ergo.mojo.run",
+    size = "enormous",
+    srcs = ["gpu/linalg/bench_moe_w4a8_decode_ergo.mojo"],
+    enable_assertions = False,
+    exec_properties = {
+        # A whole B200, as for the router bench: its job is timing, and its
+        # one-row calls last 9 to 20 us.
+        "test.resources:gpu-memory": "180",
+    },
+    tags = [
+        "gpu",
+        "manual",
+    ],
+    target_compatible_with = ["//:b200_gpu"],
+    deps = [
+        "//max:internal_utils",
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+)
+
+build_test(
+    name = "gpu/linalg/bench_moe_w4a8_decode_ergo.mojo.test",
+    tags = ["gpu"],
+    targets = ["gpu/linalg/bench_moe_w4a8_decode_ergo.mojo.run"],
 )
 
 # SM100 grouped W4A8 matmul as DeepSeek-V4-Flash calls it at decode under TP2

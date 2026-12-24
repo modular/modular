@@ -953,6 +953,31 @@ modular_cc_library(
     ],
 )
 
+# The MemoryManager over a HAL plugin, for the Mojo HAL DeviceContext.
+modular_cc_library(
+    name = "Driver/HALMemoryManager",
+    srcs = [
+        "lib/Driver/DeviceContext/HAL/HALMemoryManager.cpp",
+        "lib/Driver/DeviceContext/HAL/HALMemoryManagerBindings.cpp",
+    ],
+    hdrs = [
+        "lib/Driver/DeviceContext/HAL/HALMemoryManager.h",
+        "lib/Driver/DeviceContext/HAL/HALMemoryManagerBindings.h",
+    ],
+    tags = ["ci-mojo-hal"],
+    visibility = ["//MLRT:__subpackages__"],
+    deps = [
+        ":Driver/MemoryManager",
+        "//SDK:HAL",
+        "//Support:Base",
+        "//Support:Configuration",
+        "//Support:SymbolExport",
+        "@llvm-project//llvm:Support",
+    ],
+    # Only Mojo calls the bindings, so nothing in the link references them.
+    alwayslink = True,
+)
+
 # The device memory allocator. It includes no driver header, so it compiles the
 # same under --config=hal-device-context. A driver supplies the memory and
 # streams through AllocatorChunks and AllocatorContext, and the device and its

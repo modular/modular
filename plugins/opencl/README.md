@@ -17,8 +17,8 @@ for the hook and plugin APIs. Start at the
 workflow in the main plugin docs, or at [AGENTS.md](AGENTS.md) if you are an
 agent.
 
-`plugins/` is not published. Bundle packaging and `max.sys` are not available
-yet, so each piece is registered separately.
+Bundle packaging and `max.sys` are not available yet, so each piece is
+registered separately.
 
 Paths in these docs are relative to `plugins/opencl/` unless they start
 at the monorepo root.
@@ -54,7 +54,7 @@ The following table lists each piece, its files and its status.
 | Target + stdlib hooks | `max/mojo/max/_plugin/opencl/targets.mojo`, `std_plugin.mojo` | Three targets with `GPUInfo` from device queries; `device_kind` is `gpu` |
 | MAX hooks | `max/mojo/max/_plugin/opencl/__init__.mojo` | `warp_size` per target (32 for `bmg-g21`, 16 for `intel-cpu`, 1 for `pocl-cpu`); `barrier_fn` |
 | Layout hooks (optional, part of MAX hooks) | None | Not shipped |
-| Driver hooks | `max/mojo/max/_plugin/opencl/__init__.mojo` | Use the `MaxPluginHooks` defaults |
+| Driver hooks | `max/mojo/max/_plugin/opencl/__init__.mojo` | `ExecutionConfigType`, `_normalize_config` and `enqueue`; the rest use the `MaxPluginHooks` defaults |
 | Driver plugin | `Target/lib/OpenCLDriver/` | M1 to M4 implemented; exposes only the device the build targets |
 
 The std and MAX hooks ride in each target's `opaque_plugin` payload, the driver

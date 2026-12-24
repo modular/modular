@@ -38,6 +38,7 @@ from .activations import *
 from .fused_post_mha import *
 from .fused_layer import *
 from .fused_attn_mxfp6 import *
+from .gemma4_dense_layer import *
 from .fused_token_sampling import *
 from .fused_token_sampling_with_dist import *
 from .argmax import *

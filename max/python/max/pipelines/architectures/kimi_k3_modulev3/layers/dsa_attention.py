@@ -69,11 +69,11 @@ from max.nn.quant_config import QuantConfig
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMesh, NamedMapping
 
-from ...deepseekV3_2.layers.sparse_mla import sparse_selection_width
 from ...deepseekV3_2_modulev3.layers.indexer import Indexer
 from ...deepseekV3_2_modulev3.layers.sparse_mla import (
     _sparse_prefill_head_count_supported,
 )
+from ...deepseekV3_2_modulev3.model_config import sparse_selection_width
 from .mla_attention import (
     _FUSED_MLA_GATE_ARCH,
     _KIMI_QKV_A_LAYERNORM_EPS,

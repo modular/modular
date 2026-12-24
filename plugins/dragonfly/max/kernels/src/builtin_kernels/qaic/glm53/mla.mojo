@@ -1194,11 +1194,13 @@ def _mla_sparse_attend[
     comptime if pack > 1 and not physical:
         var listed = False
         for b in range(batch):
-            var q_len = Int(row_offsets[b + 1]) - Int(row_offsets[b])
+            var q_len = Int(row_offsets.unsafe_offset(b + 1)[]) - Int(
+                row_offsets.unsafe_offset(b)[]
+            )
             listed = (
                 listed
                 or _token_pack_split[False](
-                    q_len, Int(cache_lengths[b]), width, 1
+                    q_len, Int(cache_lengths.unsafe_offset(b)[]), width, 1
                 )[0]
                 < q_len
             )

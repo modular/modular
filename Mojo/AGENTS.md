@@ -205,6 +205,22 @@ guarantees:
 - MLIR dialects (`pop`, `kgen`, `lit`)
 - Compiler runtime features (prefixed with `KGEN_CompilerRT_`)
 
+## `std.experimental`
+
+`stdlib/std/experimental/` holds standard library APIs whose design isn't
+settled. Its `__init__.mojo` docstring gives the rules: an API there can change
+or be removed in any release without a deprecation cycle, and it stays there for
+a limited time before it moves into the rest of the standard library or is
+removed.
+
+- The rest of the standard library may use `std.experimental` in its
+  implementation, but no public standard library API exposes it: no public
+  signature, field, trait conformance, or re-export uses anything from
+  `std.experimental`. Changing or removing an experimental API then never
+  breaks a stable one.
+- Outside the standard library, only the tests and benchmarks of
+  `std.experimental`'s APIs import from it.
+
 ## Documentation
 
 For how the API docs are generated from Bazel, see

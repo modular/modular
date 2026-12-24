@@ -18,6 +18,9 @@ from max._driver.max_license.hal.device import (
     Device,
 )
 from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
+from max._driver.max_license.hal.plugins import (
+    M_driver_queue_execute_config_gpu,
+)
 from max._driver.max_license.hal.status import HALError
 from max._driver.max_license.hal.plugin import MemoryHandle
 from max.gpu import global_idx
@@ -111,8 +114,10 @@ def do_execute[
 
     queue.execute_raw_grid_block(
         func,
-        grid=(grid_dim, UInt32(1), UInt32(1)),
-        block=(block_dim, UInt32(1), UInt32(1)),
+        config=M_driver_queue_execute_config_gpu(
+            grid=(grid_dim, UInt32(1), UInt32(1)),
+            block=(block_dim, UInt32(1), UInt32(1)),
+        ),
         args=UntypedKernelArgsSpan(
             args.unsafe_ptr(), arg_sizes.unsafe_ptr(), UInt32(4)
         ),

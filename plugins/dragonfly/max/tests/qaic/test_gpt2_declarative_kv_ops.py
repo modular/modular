@@ -61,9 +61,10 @@ _EXPECTED_GREEDY_FP16 = [
     286, 262, 4141, 2066, 318, 262, 3139, 286, 262, 4141,
 ]  # fmt: skip
 
-# `_FA_PAGED_MAX_LUT_PAGES_PER_SEQ` in `mha_ragged_paged.mojo`: the most pages
-# per sequence the attention bodies size their metadata for.
-_MAX_PAGES_PER_SEQ = 1024
+# `_FA_PAGED_MAX_LUT_ENTRIES` in `attention/_mha_per_tile.mojo`: the most
+# entries the attention bodies' VTCM page-table copy holds, the batch x
+# table width product the paged table check bounds.
+_MAX_LUT_ENTRIES = 32 * 1024
 
 
 def _load_state_dict(
@@ -176,10 +177,15 @@ def _kv_inputs(
     cache_len: int,
     total_len: int,
     num_pages: int,
+    num_blocks: int | None = None,
 ) -> KVCacheInputsPerDevice[Buffer, Buffer]:
     """Returns one step's KV cache inputs over `kv_blocks`, with the page
     stride, max lengths, dispatch metadata and mixed-step split record on the
-    host, as the serving pipeline passes them."""
+    host, as the serving pipeline passes them.
+
+    The lookup table is `num_pages` wide; its columns name blocks round-robin
+    over the `num_blocks` blocks `kv_blocks` holds (all `num_pages` when
+    unset)."""
     return KVCacheInputsPerDevice(
         kv_blocks=kv_blocks,
         # The cache length before this step's tokens.
@@ -187,7 +193,10 @@ def _kv_inputs(
             np.array([cache_len], dtype=np.uint32)
         ).to(accel),
         lookup_table=Buffer.from_numpy(
-            np.arange(num_pages, dtype=np.uint32).reshape(1, num_pages)
+            (
+                np.arange(num_pages, dtype=np.uint32)
+                % (num_blocks or num_pages)
+            ).reshape(1, num_pages)
         ).to(accel),
         max_prompt_length=Buffer.from_numpy(
             np.array([total_len], dtype=np.uint32)
@@ -286,16 +295,55 @@ def test_gpt2_dragonfly_greedy_decode(
     assert generated == _EXPECTED_GREEDY_FP16
 
 
+def test_a_wide_table_fits_at_batch_one(tmp_path: Path) -> None:
+    """The bound is the batch x width product, not the width alone: a
+    batch-1 decode over a table past 1024 columns still runs, where a
+    batch-32 table of the same width would not."""
+    if accelerator_count() < 1:
+        pytest.fail("requires a Dragonfly device", pytrace=False)
+    accel = Accelerator(id=0)
+    state, config = _load_state_dict(_GPT2_BIN_PATH, declarative_kv_ops=True)
+    model, _ = _compile(state, config, accel, tmp_path)
+    # A table wider than the per-sequence cap the old check enforced, over
+    # only the blocks the decode writes: a pool of 1025 blocks would not fit
+    # one launch's mapping.
+    num_pages = 1025
+    page_size = config.kv_params.page_size
+    num_blocks = (
+        len(_PROMPT_TOKENS) + len(_EXPECTED_GREEDY_FP16) + page_size - 1
+    ) // page_size
+    kv_blocks = config.kv_params.allocate_buffers(num_blocks)[0].values[0]
+
+    generated: list[int] = []
+    cache_len = 0
+    step_tokens = list(_PROMPT_TOKENS)
+    for _ in range(len(_EXPECTED_GREEDY_FP16)):
+        total_len = cache_len + len(step_tokens)
+        kv_inputs = _kv_inputs(
+            kv_blocks, accel, cache_len, total_len, num_pages, num_blocks
+        )
+        outputs = _step(model, accel, step_tokens, cache_len, kv_inputs)
+        logits = outputs.next_token_logits.driver_tensor.to_numpy().reshape(
+            -1, config.vocab_size
+        )
+        next_token = int(np.argmax(logits[-1]))
+        generated.append(next_token)
+        cache_len = total_len
+        step_tokens = [next_token]
+    assert generated == _EXPECTED_GREEDY_FP16
+
+
 def test_attention_configuration_raises(tmp_path: Path) -> None:
-    """The declarative attention's `execute_configuration` rejects a page table
-    wider than its bodies' cap with an error, before anything launches."""
+    """The declarative attention's `execute_configuration` rejects a page
+    table past its bodies' VTCM copy with an error, before anything
+    launches."""
     if accelerator_count() < 1:
         pytest.fail("requires a Dragonfly device", pytrace=False)
     accel = Accelerator(id=0)
     state, config = _load_state_dict(_GPT2_BIN_PATH, declarative_kv_ops=True)
     model, _ = _compile(state, config, accel, tmp_path)
     kv_blocks = config.kv_params.allocate_buffers(1)[0].values[0]
-    num_pages = _MAX_PAGES_PER_SEQ + 1
+    num_pages = _MAX_LUT_ENTRIES + 1
     kv_inputs = _kv_inputs(kv_blocks, accel, 0, len(_PROMPT_TOKENS), num_pages)
     with pytest.raises(Exception, match="pages per sequence exceed"):
         _step(model, accel, _PROMPT_TOKENS, 0, kv_inputs)

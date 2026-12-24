@@ -167,7 +167,7 @@ def _router_gemv_rows(
                     a_row.unsafe_load[width=_KV](k_off),
                     w_row.unsafe_load[width=_KV](k_off),
                 )
-            logits[m * E + n0 + j] = reduce_add(acc)[0]
+            logits.unsafe_offset(m * E + n0 + j)[] = reduce_add(acc)[0]
 
 
 @inline(.never)
@@ -362,17 +362,17 @@ def _router_row[
 
     var total: Float32 = 0
     for k in range(TOP_K):
-        total += scores[Int(idx[k])]
+        total += scores.unsafe_offset(Int(idx.unsafe_offset(k)[]))[]
     for k in range(TOP_K):
-        var pick = Int(idx[k])
-        picks_row[k] = Int32(pick)
-        groups_row[k] = Int32(pick)
+        var pick = Int(idx.unsafe_offset(k)[])
+        picks_row.unsafe_offset(k)[] = Int32(pick)
+        groups_row.unsafe_offset(k)[] = Int32(pick)
         # The graph's own order: divide by the picks' sum, then scale, in f32;
         # a selection that sums to zero weighs zero rather than 0 / 0.
         var w = Float16(0)
         if total > Float32(0):
-            w = Float16((scores[pick] / total) * scaling)
-        weights_row[k] = w
+            w = Float16((scores.unsafe_offset(pick)[] / total) * scaling)
+        weights_row.unsafe_offset(k)[] = w
 
 
 @inline(.never)

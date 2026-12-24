@@ -197,6 +197,25 @@ TEST_F(DriverPluginDeviceTest, PropertyArch) {
   }
 }
 
+// A plugin that asks for runtime sub-allocation says where blocks start.
+TEST_F(DriverPluginDeviceTest, SuballocationReportsAnAlignment) {
+  for (M_driver_device_t device : devices) {
+    int64_t suballocation = 0;
+    M_driver_status_t suballocationStatus = device_property(
+        device, M_DRIVER_DEVICE_PROPERTY_RUNTIME_SUBALLOCATION, &suballocation);
+    if (suballocationStatus == M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME)
+      continue;
+    ASSERT_SUCCESS(suballocationStatus);
+    if (suballocation == 0)
+      continue;
+    uint64_t alignment = 0;
+    ASSERT_SUCCESS(device_property(
+        device, M_DRIVER_DEVICE_PROPERTY_ALLOCATION_ALIGNMENT, &alignment));
+    EXPECT_NE(alignment, 0u);
+    EXPECT_EQ(alignment & (alignment - 1), 0u) << "got " << alignment;
+  }
+}
+
 TEST_F(DriverPluginContextTest, ContextMemoryInfo) {
   for (M_driver_context_t context : contexts) {
     uint64_t freeBytes = 0;

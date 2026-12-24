@@ -60,10 +60,10 @@ def _coords_kernel[
         return
     for i in range(_NUM_PROBES):
         var tok = UInt32(Int32(i) * tok_stride)
-        flat_out[i] = kv.row_idx(UInt32(0), tok)
+        flat_out.unsafe_offset(i)[] = kv.row_idx(UInt32(0), tok)
         var row, block = kv.kv_tma_coords(UInt32(0), tok)
-        row_out[i] = row
-        block_out[i] = block
+        row_out.unsafe_offset(i)[] = row
+        block_out.unsafe_offset(i)[] = block
 
 
 def _check_decomposition[

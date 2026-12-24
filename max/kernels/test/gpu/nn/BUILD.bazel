@@ -271,10 +271,21 @@ _EXTRA_CONSTRAINTS = {
     }),
     # cp.async.bulk rows and Muse Spark's 8192 channels: sm_10x only
     "test_gated_residual_rms_norm.mojo": ["//:sm10x_gpu"],
+    # Bit identity with `rms_norm_residual_add` is verified on these GPUs only.
+    "test_post_norm_gated_residual_rms_norm.mojo": select({
+        "//:b200_gpu": [],
+        "//:mi355_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     # The SM100 K-streaming scorer only (tcgen05, TMA).
     "test_index_fp8_sm100_kscale_war.mojo": ["//:sm10x_gpu"],
     # cp.async.bulk rows into an mbarrier ring: sm_10x only
     "test_routed_rows_finalize.mojo": ["//:sm10x_gpu"],
+    # Every case is bf16, which the Apple GPU compiler cannot convert.
+    "test_routed_rows_expert_norm_finalize.mojo": select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
     # tcgen05, TMA and a 148-CTA persistent grid: B200 only.
     "test_moe_routed_experts_tp.mojo": ["//:b200_gpu"],
     "test_mla_prefill_blockwise_fp8.mojo": ["//:sm10x_gpu"],
@@ -596,6 +607,7 @@ _EXTRA_DEPS = {
         "//max:builtin_kernels",
         "//max:kv_cache",
     ],
+    "test_post_norm_gated_residual_rms_norm.mojo": ["//max:builtin_kernels"],
     "test_indexer_k_quantize_store.mojo": ["//max:kv_cache"],
     "test_short_conv_ring_checkpoints.mojo": ["//max:kv_cache"],
     "test_indexer_qk_quantize_store.mojo": ["//max:kv_cache"],
@@ -610,6 +622,7 @@ _EXTRA_DEPS = {
     "test_rms_norm_quantize_mxfp8.mojo": ["//max:builtin_kernels"],
     "test_row_mean_of_squares.mojo": ["//max:builtin_kernels"],
     "test_row_mean_of_squares_qk.mojo": ["//max:builtin_kernels"],
+    "test_routed_rows_expert_norm_finalize.mojo": ["//max:builtin_kernels"],
     "test_rowwise_determinism.mojo": [
         "//max:builtin_kernels",
         "//max:builtin_primitives",

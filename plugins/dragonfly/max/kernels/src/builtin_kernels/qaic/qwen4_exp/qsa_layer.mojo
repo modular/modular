@@ -1662,9 +1662,9 @@ def _qsa_mixer[
         # host reads [t, _WIDTH] selection then counts at column _WIDTH.
         if Int(npu_core_idx()) == 0 and Int(npu_thread_idx()) == 0:
             for t in range(rows):
-                _f16(a.out_hs).unsafe_bitcast[Int32]()[
+                _f16(a.out_hs).unsafe_bitcast[Int32]().unsafe_offset(
                     t * (stream // 2) + _WIDTH
-                ] = counts[t]
+                )[] = counts.unsafe_offset(t)[]
         return
     # Rotate q and k, store k and v, then the selected attention.
     comptime if PREFILL:
@@ -2079,24 +2079,9 @@ def _decode_body[
             return
         # 3. Site A write, site B read, the MoE (its own allreduce), site B write.
         prefetch_code_more(1)
-        comptime if wide:
-            var w0a = 0
-            while w0a < rows:
-                var wna = min(MR, rows - w0a)
-                hc_write_body[num_cores](
-                    mid_hs.unsafe_offset(w0a * a.hc * a.hidden),
-                    hs.unsafe_offset(w0a * a.hc * a.hidden),
-                    attn_out.unsafe_offset(w0a * a.hidden),
-                    inject_a.unsafe_offset(w0a * a.hc),
-                    wna,
-                    a.hidden,
-                    a.hc,
-                )
-                w0a += wna
-        else:
-            hc_write_body[num_cores](
-                mid_hs, hs, attn_out, inject_a, rows, a.hidden, a.hc
-            )
+        hc_write_body[num_cores](
+            mid_hs, hs, attn_out, inject_a, rows, a.hidden, a.hc
+        )
         glm53_stamp(ST_QL_HC_A_WRITE)
         global_barrier[num_cores]()
         glm53_stamp(ST_QL_BAR_HC_A_WRITE)
@@ -2179,24 +2164,15 @@ def _decode_body[
     comptime if ar_stage == 0:
         global_barrier[num_cores]()
     glm53_stamp(ST_QL_BAR_MOE)
-    # Groups of at most `MR` rows, as the per-group flow writes them.
-    var w0 = 0
-    while w0 < rows:
-        var wn = min(MR, rows - w0)
-        # Each call carves per-thread VTCM by its row count, so a ragged last
-        # call's slices overlap the previous call's: finish that call first.
-        if w0 > 0:
-            core_barrier()
-        hc_write_body[num_cores](
-            _f16(a.out_hs).unsafe_offset(w0 * a.hc * a.hidden),
-            mid_hs.unsafe_offset(w0 * a.hc * a.hidden),
-            moe_out.unsafe_offset(w0 * a.hidden),
-            inject_b.unsafe_offset(w0 * a.hc),
-            wn,
-            a.hidden,
-            a.hc,
-        )
-        w0 += wn
+    hc_write_body[num_cores](
+        _f16(a.out_hs),
+        mid_hs,
+        moe_out,
+        inject_b,
+        rows,
+        a.hidden,
+        a.hc,
+    )
     glm53_stamp(ST_QL_HC_B_WRITE)
     # The next launch reads the slot without a wait.
     comptime if HCA_NEXT_RESIDENT:

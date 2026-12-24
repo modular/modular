@@ -683,8 +683,8 @@ static FnTypeGeneratorType tryBuildTentativeSig(IREmitter &emitter, SMLoc loc,
 
   auto newMetadata = FnOriginMetadataAttr::get(
       ctx, numImplicitOrigins, metadata.getCaptureOrigins(),
-      metadata.getDefinesInteriorOrigins(), metadata.getNestedOriginAccess(),
-      metadata.getAccessSets());
+      metadata.getDefinesInteriorOrigins(),
+      metadata.getNestedOriginAccessExpr(), metadata.getAccessSets());
   auto newBody = FuncType::get(
       FunctionType::get(ctx, newArgTypes, {abiResultType}), newConventions,
       effects, newMetadata, argListAttrs.cloneWith(newPogs));

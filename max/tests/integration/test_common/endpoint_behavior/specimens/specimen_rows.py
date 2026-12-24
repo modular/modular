@@ -21,11 +21,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from typing import Any
 
 import pytest
-from test_common.endpoint_behavior.gate import ResultType
-from test_common.endpoint_behavior.markers import behavior_test, group
+from test_common.endpoint_behavior.markers import ANY, behavior, group, one_of
 from test_common.endpoint_behavior.plugin import Report
 from test_common.endpoint_behavior.specimens.endpoint_script import (
     REJECTION,
@@ -64,16 +62,13 @@ LEFT_RUNNING: list[asyncio.Task[StreamedChatResponse]] = []
     error=None,
     phase=None,
 )
-@behavior_test(
-    description="The default answer of the stub is ok",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_verdict_that_matches(
     client: EndpointClient, report: Report
 ) -> None:
+    """The default answer of the stub is ok"""
     response = await client.chat(HELLO)
-    report.verdict(response.content == "ok")
+    report(response.content == "ok")
 
 
 @expect_row(
@@ -85,16 +80,13 @@ async def test_verdict_that_matches(
     direction=None,
     message="no tool call in the response",
 )
-@behavior_test(
-    description="An answer without tools has a tool call",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_verdict_that_differs(
     client: EndpointClient, report: Report
 ) -> None:
+    """An answer without tools has a tool call"""
     response = await client.chat(HELLO)
-    report.verdict(bool(response.tool_calls), "no tool call in the response")
+    report(bool(response.tool_calls), "no tool call in the response")
 
 
 @expect_row(
@@ -108,13 +100,10 @@ async def test_verdict_that_differs(
     direction=None,
     message="9 of 10",
 )
-@behavior_test(
-    description="A pass rate inside its interval",
-    result=ResultType.NUMBER,
-    default="[0.8, 1]",
-)
+@behavior.number(default="[0.8, 1]")
 async def test_number_inside_its_interval(report: Report) -> None:
-    report.number(9 / 10, "9 of 10")
+    """A pass rate inside its interval"""
+    report(9 / 10, "9 of 10")
 
 
 @expect_row(
@@ -124,13 +113,10 @@ async def test_number_inside_its_interval(report: Report) -> None:
     outcome="mismatch",
     direction="below",
 )
-@behavior_test(
-    description="A pass rate below its interval",
-    result=ResultType.NUMBER,
-    default="[0.8, 1]",
-)
+@behavior.number(default="[0.8, 1]")
 async def test_number_below_its_interval(report: Report) -> None:
-    report.number(0.5)
+    """A pass rate below its interval"""
+    report(0.5)
 
 
 @expect_row(
@@ -142,13 +128,10 @@ async def test_number_below_its_interval(report: Report) -> None:
     outcome="mismatch",
     direction="above",
 )
-@behavior_test(
-    description="A count at the excluded end of its interval",
-    result=ResultType.NUMBER,
-    default="[0, 10)",
-)
+@behavior.number(default="[0, 10)", unit="tokens")
 async def test_number_above_its_interval(report: Report) -> None:
-    report.number(10, unit="tokens")
+    """A count at the excluded end of its interval"""
+    report(10)
 
 
 @expect_row(
@@ -156,15 +139,12 @@ async def test_number_above_its_interval(report: Report) -> None:
     status="ok",
     value=-3,
     baseline="any",
-    outcome="match",
+    outcome="observe_only",
 )
-@behavior_test(
-    description="A number that no baseline limits",
-    result=ResultType.NUMBER,
-    default="any",
-)
+@behavior.number(default=ANY)
 async def test_number_with_any_baseline(report: Report) -> None:
-    report.number(-3)
+    """A number that no baseline limits"""
+    report(-3)
 
 
 @expect_row(
@@ -175,16 +155,13 @@ async def test_number_with_any_baseline(report: Report) -> None:
     baseline={"one_of": ["rejected"]},
     outcome="match",
 )
-@behavior_test(
-    description="A request that the server rejects with status 400",
-    result=ResultType.CATEGORY,
-    default={"one_of": ["rejected"]},
-)
+@behavior.category(default=one_of("rejected"))
 async def test_rejection_is_a_value(
     client: EndpointClient, report: Report
 ) -> None:
+    """A request that the server rejects with status 400"""
     response = await client.chat(user(REJECTION))
-    report.category("rejected" if response.status == 400 else "accepted")
+    report("rejected" if response.status == 400 else "accepted")
 
 
 @expect_row(
@@ -195,16 +172,13 @@ async def test_rejection_is_a_value(
     outcome="mismatch",
     direction=None,
 )
-@behavior_test(
-    description="An accepted request where the baseline allows two others",
-    result=ResultType.CATEGORY,
-    default={"one_of": ["truncated", "rejected"]},
-)
+@behavior.category(default=one_of("truncated", "rejected"))
 async def test_category_outside_its_set(
     client: EndpointClient, report: Report
 ) -> None:
+    """An accepted request where the baseline allows two others"""
     response = await client.chat(HELLO)
-    report.category("rejected" if response.status == 400 else "accepted")
+    report("rejected" if response.status == 400 else "accepted")
 
 
 @expect_row(
@@ -215,15 +189,12 @@ async def test_category_outside_its_set(
     phase="call",
     error="AssertionError",
 )
-@behavior_test(
-    description="A failed assert is an error and not a false verdict",
-    result=ResultType.VERDICT,
-    default=False,
-)
+@behavior.verdict(default=False)
 async def test_failed_assert(client: EndpointClient, report: Report) -> None:
+    """A failed assert is an error and not a false verdict"""
     response = await client.chat(HELLO)
     assert response.content == "something else"
-    report.verdict(True)
+    report(True)
 
 
 @expect_row(
@@ -234,13 +205,10 @@ async def test_failed_assert(client: EndpointClient, report: Report) -> None:
     phase="call",
     error="RuntimeError: after the report",
 )
-@behavior_test(
-    description="An exception after the report still gives an error",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_exception_after_the_report(report: Report) -> None:
-    report.verdict(True)
+    """An exception after the report still gives an error"""
+    report(True)
     raise RuntimeError("after the report")
 
 
@@ -251,13 +219,9 @@ async def test_exception_after_the_report(report: Report) -> None:
     phase="call",
     error="returned without a report",
 )
-@behavior_test(
-    description="A test that returns without a report",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_no_report(report: Report) -> None:
-    pass
+    """A test that returns without a report"""
 
 
 @expect_row(
@@ -268,14 +232,11 @@ async def test_no_report(report: Report) -> None:
     phase="call",
     error="reported 2 results",
 )
-@behavior_test(
-    description="A test that reports twice",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_two_reports(report: Report) -> None:
-    report.verdict(True)
-    report.verdict(True)
+    """A test that reports twice"""
+    report(True)
+    report(True)
 
 
 @expect_row(
@@ -285,15 +246,12 @@ async def test_two_reports(report: Report) -> None:
     value=None,
     outcome="error",
     phase="call",
-    error="reported a number, and its marker declares a verdict",
+    error="a verdict is True or False",
 )
-@behavior_test(
-    description="A report of a type that the marker does not declare",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_report_of_another_type(report: Report) -> None:
-    report.number(1)
+    """A report of a type that the marker does not declare"""
+    report(1)
 
 
 @expect_row(
@@ -304,13 +262,10 @@ async def test_report_of_another_type(report: Report) -> None:
     phase="call",
     error="a number is finite",
 )
-@behavior_test(
-    description="A number that is not finite",
-    result=ResultType.NUMBER,
-    default="any",
-)
+@behavior.number(default=ANY)
 async def test_value_that_is_not_finite(report: Report) -> None:
-    report.number(float("nan"))
+    """A number that is not finite"""
+    report(float("nan"))
 
 
 @expect_row(
@@ -320,12 +275,9 @@ async def test_value_that_is_not_finite(report: Report) -> None:
     phase="call",
     error="pytest.skip and pytest.xfail are not allowed",
 )
-@behavior_test(
-    description="pytest.skip inside a test",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_skip_inside_the_test(report: Report) -> None:
+    """pytest.skip inside a test"""
     pytest.skip("this model has no tools")
 
 
@@ -336,12 +288,9 @@ async def test_skip_inside_the_test(report: Report) -> None:
     phase="call",
     error="pytest.skip and pytest.xfail are not allowed",
 )
-@behavior_test(
-    description="pytest.xfail inside a test",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_xfail_inside_the_test(report: Report) -> None:
+    """pytest.xfail inside a test"""
     pytest.xfail("known to fail")
 
 
@@ -353,12 +302,9 @@ async def test_xfail_inside_the_test(report: Report) -> None:
     error="pytest.skip and pytest.xfail are not allowed",
 )
 @pytest.mark.xfail(reason="known to fail")
-@behavior_test(
-    description="An xfail marker on a test that fails",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_xfail_marker_on_a_test_that_fails(report: Report) -> None:
+    """An xfail marker on a test that fails"""
     raise RuntimeError("as the marker says")
 
 
@@ -371,15 +317,12 @@ async def test_xfail_marker_on_a_test_that_fails(report: Report) -> None:
     error="XPASS(strict)",
 )
 @pytest.mark.xfail(strict=True, reason="known to fail")
-@behavior_test(
-    description="A strict xfail marker on a test that passes",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_strict_xfail_marker_on_a_test_that_passes(
     report: Report,
 ) -> None:
-    report.verdict(True)
+    """A strict xfail marker on a test that passes"""
+    report(True)
 
 
 @expect_row(
@@ -389,38 +332,15 @@ async def test_strict_xfail_marker_on_a_test_that_passes(
     outcome="match",
     message="POST /v1/chat/completions returned status 500",
 )
-@behavior_test(
-    description="A report whose message is the exception that the test caught",
-    result=ResultType.CATEGORY,
-    default={"one_of": ["failed"]},
-)
+@behavior.category(default=one_of("failed"))
 async def test_message_that_is_an_exception(
     client: EndpointClient, report: Report
 ) -> None:
+    """A report whose message is the exception that the test caught"""
     try:
         await client.chat(user(SERVER_ERROR))
     except EndpointError as error:
-        report.category("failed", error)
-
-
-@expect_row(
-    "specimen_rows/unit_that_is_not_a_string",
-    status="error",
-    value=None,
-    unit=None,
-    outcome="error",
-    phase="call",
-    error="a unit is a string, and not 5",
-)
-@behavior_test(
-    description="A number whose unit is not a string",
-    result=ResultType.NUMBER,
-    default="any",
-)
-async def test_unit_that_is_not_a_string(report: Report) -> None:
-    # The type checker would stop a unit of the wrong type that it can see.
-    fields: dict[str, Any] = {"unit": 5}
-    report.number(1, **fields)
+        report("failed", error)
 
 
 @expect_row(
@@ -431,13 +351,10 @@ async def test_unit_that_is_not_a_string(report: Report) -> None:
     phase="call",
     error="the endpoint behavior plugin failed: AttributeError",
 )
-@behavior_test(
-    description="A fault inside the plugin costs one row and not the run",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_report_that_the_plugin_cannot_read(report: Report) -> None:
-    report.verdict(True)
+    """A fault inside the plugin costs one row and not the run"""
+    report(True)
     vars(report).clear()
 
 
@@ -449,16 +366,13 @@ async def test_report_that_the_plugin_cannot_read(report: Report) -> None:
     phase="call",
     error="ServerError",
 )
-@behavior_test(
-    description="A 5xx response that the test does not catch",
-    result=ResultType.VERDICT,
-    default=False,
-)
+@behavior.verdict(default=False)
 async def test_server_error_is_not_a_value(
     client: EndpointClient, report: Report
 ) -> None:
+    """A 5xx response that the test does not catch"""
     response = await client.chat(user(SERVER_ERROR))
-    report.verdict(response.ok)
+    report(response.ok)
 
 
 @expect_row(
@@ -467,20 +381,17 @@ async def test_server_error_is_not_a_value(
     value="failed",
     outcome="match",
 )
-@behavior_test(
-    description="A 5xx response that the test catches and reports",
-    result=ResultType.CATEGORY,
-    default={"one_of": ["failed"]},
-)
+@behavior.category(default=one_of("failed"))
 async def test_server_error_that_the_test_observes(
     client: EndpointClient, report: Report
 ) -> None:
+    """A 5xx response that the test catches and reports"""
     try:
         await client.chat(user(SERVER_ERROR))
     except EndpointError:
-        report.category("failed")
+        report("failed")
     else:
-        report.category("answered")
+        report("answered")
 
 
 @pytest.fixture
@@ -497,15 +408,32 @@ async def broken_setup() -> None:
     error="RuntimeError: the fixture broke in setup",
     duration_s=None,
 )
-@behavior_test(
-    description="A fixture that raises before the test",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_fixture_that_breaks_in_setup(
     broken_setup: None, report: Report
 ) -> None:
-    report.verdict(True)
+    """A fixture that raises before the test"""
+    report(True)
+
+
+@pytest.fixture
+async def second_report(report: Report) -> AsyncIterator[None]:
+    yield
+    report(False)
+
+
+@expect_row(
+    "specimen_rows/report_in_teardown",
+    status="error",
+    value=None,
+    outcome="error",
+    phase="teardown",
+    error="another result during teardown",
+)
+@behavior.verdict(default=True)
+async def test_report_in_teardown(second_report: None, report: Report) -> None:
+    """A fixture that reports again after the test matched"""
+    report(True)
 
 
 @pytest.fixture
@@ -522,15 +450,12 @@ async def broken_cleanup() -> AsyncIterator[None]:
     phase="teardown",
     error="RuntimeError: the fixture broke in cleanup",
 )
-@behavior_test(
-    description="A fixture that raises after the test reported",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_fixture_that_breaks_in_cleanup(
     broken_cleanup: None, report: Report
 ) -> None:
-    report.verdict(True)
+    """A fixture that raises after the test reported"""
+    report(True)
 
 
 @expect_row(
@@ -541,19 +466,16 @@ async def test_fixture_that_breaks_in_cleanup(
     phase="teardown",
     error="left 1 task(s) running",
 )
-@behavior_test(
-    description="A test that starts a request and does not wait for it",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_task_left_running(
     client: EndpointClient, report: Report
 ) -> None:
+    """A test that starts a request and does not wait for it"""
     LEFT_RUNNING.append(
         asyncio.create_task(client.chat_stream(user(SLOW_STREAM)))
     )
     await asyncio.sleep(0.05)
-    report.verdict(True)
+    report(True)
 
 
 @expect_row(
@@ -566,13 +488,10 @@ async def test_task_left_running(
     direction="above",
 )
 @pytest.mark.parametrize("count", [1, 2])
-@behavior_test(
-    description="A parametrized test gives one row per parameter",
-    result=ResultType.NUMBER,
-    default="[1, 1]",
-)
+@behavior.number(default="[1, 1]")
 async def test_number_of_each_parameter(count: int, report: Report) -> None:
-    report.number(count)
+    """A parametrized test gives one row per parameter"""
+    report(count)
 
 
 @group(
@@ -590,15 +509,12 @@ class TestSharedStream:
         value=True,
         outcome="match",
     )
-    @behavior_test(
-        description="The stream ends with the [DONE] marker",
-        result=ResultType.VERDICT,
-        default=True,
-    )
+    @behavior.verdict(default=True)
     async def test_ends_with_the_marker(
         self, stream: StreamedChatResponse, report: Report
     ) -> None:
-        report.verdict(stream.done)
+        """The stream ends with the [DONE] marker"""
+        report(stream.done)
 
     @expect_row(
         "streaming/content",
@@ -607,15 +523,12 @@ class TestSharedStream:
         value="ab",
         outcome="match",
     )
-    @behavior_test(
-        description="The content of the stream's chunks, joined",
-        result=ResultType.CATEGORY,
-        default={"one_of": ["ab"]},
-    )
+    @behavior.category(default=one_of("ab"))
     async def test_content(
         self, stream: StreamedChatResponse, report: Report
     ) -> None:
-        report.category(stream.content or "empty")
+        """The content of the stream's chunks, joined"""
+        report(stream.content or "empty")
 
 
 @group(description="Tool calling through the chat completions API")
@@ -631,15 +544,12 @@ class TestToolCalling:
         value=True,
         outcome="match",
     )
-    @behavior_test(
-        description="tool_choice=required produces a tool call",
-        result=ResultType.VERDICT,
-        default=True,
-    )
+    @behavior.verdict(default=True)
     async def test_required_produces_call(
         self, answer: ChatResponse, report: Report
     ) -> None:
-        report.verdict(bool(answer.tool_calls), "no tool call in the response")
+        """tool_choice=required produces a tool call"""
+        report(bool(answer.tool_calls), "no tool call in the response")
 
 
 @group(
@@ -659,17 +569,14 @@ class TestExchanges:
         value=1,
         outcome="match",
     )
-    @behavior_test(
-        description="A test reads its own records from the length it noted",
-        result=ResultType.NUMBER,
-        default="[1, 1]",
-    )
+    @behavior.number(default="[1, 1]")
     async def test_own_request_adds_one_record(
         self, prepared: Exchange, client: EndpointClient, report: Report
     ) -> None:
+        """A test reads its own records from the length it noted"""
         before = len(client.exchanges)
         await client.chat(HELLO)
-        report.number(len(client.exchanges[before:]))
+        report(len(client.exchanges[before:]))
 
     @expect_row(
         "exchanges/history_keeps_earlier_requests",
@@ -678,15 +585,12 @@ class TestExchanges:
         value=True,
         outcome="match",
     )
-    @behavior_test(
-        description="A request from before this test is still in the list",
-        result=ResultType.VERDICT,
-        default=True,
-    )
+    @behavior.verdict(default=True)
     async def test_history_keeps_earlier_requests(
         self, prepared: Exchange, client: EndpointClient, report: Report
     ) -> None:
-        report.verdict(any(sent is prepared for sent in client.exchanges))
+        """A request from before this test is still in the list"""
+        report(any(sent is prepared for sent in client.exchanges))
 
 
 class TestJSONOutput:
@@ -696,10 +600,7 @@ class TestJSONOutput:
         status="ok",
         outcome="match",
     )
-    @behavior_test(
-        description="A class without a group marker still names the group",
-        result=ResultType.VERDICT,
-        default=True,
-    )
+    @behavior.verdict(default=True)
     async def test_group_name_from_the_class(self, report: Report) -> None:
-        report.verdict(True)
+        """A class without a group marker still names the group"""
+        report(True)

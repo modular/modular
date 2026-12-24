@@ -32,7 +32,7 @@ def simple_kernel[
     var tid = global_idx.x
     if tid >= len:
         return
-    output[tid] = input[tid] * multiplier
+    output.unsafe_offset(tid)[] = input.unsafe_offset(tid)[] * multiplier
 
 
 def test_stream_priority_range(ctx: DeviceContext) raises:

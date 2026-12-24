@@ -17,6 +17,7 @@ pub mod cpu;
 pub mod digest;
 pub mod gpu;
 pub mod kernel_export;
+mod log_sink;
 pub mod metrics;
 pub mod phase;
 pub mod probe;
@@ -26,6 +27,7 @@ pub mod test_scope;
 pub mod timing;
 pub mod trace_context;
 
+pub use log_sink::flush_logs;
 use opentelemetry::metrics::MeterProvider as _;
 use opentelemetry_sdk::Resource;
 use tracing_subscriber::EnvFilter;
@@ -206,6 +208,12 @@ fn init_logging(default_directive: &str, stage: Option<usize>, otlp_traces: Otlp
     // default human formatter.
     let json = matches!(std::env::var("MACH_LOG_FORMAT").as_deref(), Ok("json"));
 
+    // Each sink writes from a thread of its own, so a blocked stderr or disk
+    // never stalls the thread that logs.
+    let notice = log_sink::Notice { json, stage };
+    let stderr = log_sink::AsyncSink::spawn("engine:log", std::io::stderr(), notice)
+        .expect("engine-telemetry: start the stderr log thread");
+
     // Boxed so the json and human arms unify to one layer type.
     let stderr_layer = if json {
         tracing_subscriber::fmt::layer()
@@ -213,18 +221,20 @@ fn init_logging(default_directive: &str, stage: Option<usize>, otlp_traces: Otlp
             .flatten_event(true)
             .with_current_span(true)
             .with_span_list(true)
-            .with_writer(std::io::stderr)
+            .with_writer(stderr)
             .map_event_format(|inner| StageJsonKey { stage, inner })
             .boxed()
     } else {
         tracing_subscriber::fmt::layer()
-            .with_writer(std::io::stderr)
+            .with_writer(stderr)
             .map_event_format(|inner| StagePrefix { stage, inner })
             .boxed()
     };
 
     // Optional `MACH_ENGINE_LOG_FILE` sink; shares the env filter and format.
-    let file_layer = log_file_from_env().map(|writer| {
+    let file_layer = log_file_from_env().map(|file| {
+        let writer = log_sink::AsyncSink::spawn("engine:log-file", file, notice)
+            .expect("engine-telemetry: start the log file thread");
         if json {
             tracing_subscriber::fmt::layer()
                 .json()
@@ -283,7 +293,7 @@ fn init_logging(default_directive: &str, stage: Option<usize>, otlp_traces: Otlp
 /// open failure — missing parent directory, permissions — logging
 /// proceeds stderr-only with a visible warning rather than silently or
 /// fatally.
-fn log_file_from_env() -> Option<std::sync::Arc<std::fs::File>> {
+fn log_file_from_env() -> Option<std::fs::File> {
     let path = std::path::PathBuf::from(std::env::var_os("MACH_ENGINE_LOG_FILE")?);
     if path.as_os_str().is_empty() {
         return None;
@@ -293,7 +303,7 @@ fn log_file_from_env() -> Option<std::sync::Arc<std::fs::File>> {
         .create(true)
         .open(&path)
     {
-        Ok(file) => Some(std::sync::Arc::new(file)),
+        Ok(file) => Some(file),
         Err(e) => {
             eprintln!(
                 "engine-telemetry: MACH_ENGINE_LOG_FILE={}: {e}; logging to stderr only",
@@ -308,6 +318,7 @@ pub fn shutdown() {
     prometheus::shutdown();
     #[cfg(feature = "otel")]
     otel::shutdown();
+    flush_logs(std::time::Duration::from_secs(2));
 }
 
 #[cfg(feature = "otel")]

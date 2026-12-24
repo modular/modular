@@ -64,7 +64,7 @@ def partial_simd_load[
     # accelerator target, and the bounds only ever clip one partial vector.
     var result = SIMD[dtype, width](pad_value)
     for i in range(max(lbound, 0), min(width, rbound)):
-        result[i] = storage[i]
+        result[i] = storage.unsafe_offset(i)[]
     return result
 
 

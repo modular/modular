@@ -294,8 +294,10 @@ class _ExternalWeight(Tensor):
         """Returns the graph values of the weight, one per shard.
 
         The external constant is added to the current graph the first time
-        the weight is used in it and reused afterwards. Raises ``TypeError``
-        if no graph is being traced or the weight has no name.
+        the weight is used in it and reused afterwards. It goes outside any
+        enclosing ``while_loop`` or ``cond`` body, so its transfer runs once
+        rather than on each iteration. Raises ``TypeError`` if no graph is
+        being traced or the weight has no name.
         """
         # Check the context here rather than in ``Graph.current`` to give a
         # clear error message.
@@ -314,16 +316,19 @@ class _ExternalWeight(Tensor):
             # Strip the graph's prefix so that a shared subgraph resolves a
             # different weight at each call site.
             declared = self.source if self.source is not None else self
-            recorded[self.name] = values = (
-                Tensor._as_constant_external(
-                    declared,
-                    self.name.removeprefix(ctx.prefix),
-                    align=1,
-                    is_placeholder=bool(ctx.prefix),
+            # Add the weight and its transfer outside any loop body that uses
+            # it. Otherwise the transfer runs on every iteration.
+            with ctx.graph._block(ctx.graph._invariant_block()):
+                recorded[self.name] = values = (
+                    Tensor._as_constant_external(
+                        declared,
+                        self.name.removeprefix(ctx.prefix),
+                        align=1,
+                        is_placeholder=bool(ctx.prefix),
+                    )
+                    .to(self._mapping)
+                    .graph_values
                 )
-                .to(self._mapping)
-                .graph_values
-            )
         return values
 
     @property

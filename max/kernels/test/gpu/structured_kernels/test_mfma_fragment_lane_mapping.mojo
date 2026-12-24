@@ -172,7 +172,7 @@ def kernel_bf16_32x32x16[
 
     # Dump per-lane C frag.
     for p in range(C_FRAG):
-        dump_ptr[lid * C_FRAG + p] = c_frag[p]
+        dump_ptr.unsafe_offset(lid * C_FRAG + p)[] = c_frag[p]
 
 
 # ===========================================================================
@@ -203,7 +203,7 @@ def kernel_bf16_32x32x16_col[
     gpu_mma(c_frag, a_frag, b_frag, c_frag)
 
     for p in range(C_FRAG):
-        dump_ptr[lid * C_FRAG + p] = c_frag[p]
+        dump_ptr.unsafe_offset(lid * C_FRAG + p)[] = c_frag[p]
 
 
 def kernel_bf16_32x32x16_row[
@@ -231,7 +231,7 @@ def kernel_bf16_32x32x16_row[
     gpu_mma(c_frag, a_frag, b_frag, c_frag)
 
     for p in range(C_FRAG):
-        dump_ptr[lid * C_FRAG + p] = c_frag[p]
+        dump_ptr.unsafe_offset(lid * C_FRAG + p)[] = c_frag[p]
 
 
 # ===========================================================================
@@ -263,7 +263,7 @@ def kernel_fp8_32x32x64_col[
     gpu_mma(c_frag, a_frag, b_frag, c_frag)
 
     for p in range(C_FRAG):
-        dump_ptr[lid * C_FRAG + p] = c_frag[p]
+        dump_ptr.unsafe_offset(lid * C_FRAG + p)[] = c_frag[p]
 
 
 def kernel_fp8_32x32x64_row[
@@ -288,7 +288,7 @@ def kernel_fp8_32x32x64_row[
     gpu_mma(c_frag, a_frag, b_frag, c_frag)
 
     for p in range(C_FRAG):
-        dump_ptr[lid * C_FRAG + p] = c_frag[p]
+        dump_ptr.unsafe_offset(lid * C_FRAG + p)[] = c_frag[p]
 
 
 # ===========================================================================
@@ -326,7 +326,7 @@ def kernel_bf16_32x32x16_swap[
     gpu_mma(c_frag, b_frag, a_frag, c_frag)
 
     for p in range(C_FRAG):
-        dump_ptr[lid * C_FRAG + p] = c_frag[p]
+        dump_ptr.unsafe_offset(lid * C_FRAG + p)[] = c_frag[p]
 
 
 # ===========================================================================
@@ -363,7 +363,7 @@ def kernel_fp8_32x32x64[
     gpu_mma(c_frag, a_frag, b_frag, c_frag)
 
     for p in range(C_FRAG):
-        dump_ptr[lid * C_FRAG + p] = c_frag[p]
+        dump_ptr.unsafe_offset(lid * C_FRAG + p)[] = c_frag[p]
 
 
 # ===========================================================================
@@ -389,7 +389,7 @@ def kernel_fp8_32x32x64_swap[
     gpu_mma(c_frag, b_frag, a_frag, c_frag)
 
     for p in range(C_FRAG):
-        dump_ptr[lid * C_FRAG + p] = c_frag[p]
+        dump_ptr.unsafe_offset(lid * C_FRAG + p)[] = c_frag[p]
 
 
 # ===========================================================================

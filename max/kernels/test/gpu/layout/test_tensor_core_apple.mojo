@@ -252,11 +252,15 @@ def _check_transpose(
         for j in range(_N):
             var acc = Float32(0)
             for k in range(_N):
-                var av = a[k * _N + i] if ta else a[i * _N + k]
-                var bv = b[j * _N + k] if tb else b[k * _N + j]
+                var av = a.unsafe_offset(
+                    k * _N + i
+                )[] if ta else a.unsafe_offset(i * _N + k)[]
+                var bv = b.unsafe_offset(
+                    j * _N + k
+                )[] if tb else b.unsafe_offset(k * _N + j)[]
                 acc += av * bv
             var idx = i * _N + j
-            var got = d[idx]
+            var got = d.unsafe_offset(idx)[]
             if got != acc:
                 print(t"FAIL {name + ": index"} {idx} got {got} expected {acc}")
                 pass_ = False

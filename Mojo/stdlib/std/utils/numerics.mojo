@@ -542,14 +542,13 @@ def isnan[
         True if val is NaN and False otherwise.
     """
 
-    comptime if not dtype.is_floating_point() or dtype in (
-        DType.float8_e4m3fnuz,
-        DType.float8_e5m2fnuz,
+    comptime if not dtype.is_floating_point() or dtype == .float4_e2m1fn:
         # The OCP MX FP4 (E2M1) format has no NaN encoding; every bit pattern
         # is a finite value.
-        DType.float4_e2m1fn,
-    ):
         return SIMD[.bool, width](fill=False)
+    elif dtype in (DType.float8_e4m3fnuz, DType.float8_e5m2fnuz):
+        # FNUZ formats have no negative zero; 0x80 is the sole NaN encoding.
+        return val.to_bits().eq(0x80)
     elif dtype == .float8_e4m3fn:
         return (val.to_bits() & 0x7F).eq(0x7F)
     elif dtype == .float8_e8m0fnu:
@@ -883,18 +882,32 @@ def isfinite[
         True if val is finite and False otherwise.
     """
 
-    comptime if (not dtype.is_floating_point() or dtype == .float4_e2m1fn):
+    comptime if not dtype.is_floating_point() or dtype == .float4_e2m1fn:
         # The OCP MX FP4 (E2M1) format has no NaN or Inf encodings; every
         # bit pattern is finite.
         return SIMD[.bool, width](fill=True)
-    elif dtype == .float8_e3m4:
-        # `llvm.is.fpclass` has no overload for f8e3m4, so cast up to bf16
-        # (which preserves IEEE-style NaN/Inf) and dispatch there.
-        return isfinite(val.cast[.bfloat16]())
 
-    return llvm_intrinsic[
-        "llvm.is.fpclass", SIMD[.bool, width], has_side_effect=False
-    ](val._mlir_value, UInt32(0x1F8))
+    comptime match dtype:
+        case .float8_e4m3fn:
+            # E4M3FN has no Inf; only 0x7F and 0xFF are NaN.
+            return (val.to_bits() & 0x7F).ne(0x7F)
+        case .float8_e4m3fnuz | .float8_e5m2fnuz:
+            # FNUZ formats have no Inf; only 0x80 is NaN.
+            return val.to_bits().ne(0x80)
+        case .float8_e8m0fnu:
+            # E8M0FNU has no Inf; only 0xFF is NaN.
+            return val.to_bits().ne(0xFF)
+        case .float8_e5m2:
+            # E5M2: 0x7C/0xFC are +/-Inf and 0x7D..0x7F/0xFD..0xFF are NaN.
+            return (val.to_bits() & 0x7F).lt(0x7C)
+        case .float8_e3m4:
+            # `llvm.is.fpclass` has no overload for f8e3m4, so cast up to bf16
+            # (which preserves IEEE-style NaN/Inf) and dispatch there.
+            return isfinite(val.cast[.bfloat16]())
+        case _:
+            return llvm_intrinsic[
+                "llvm.is.fpclass", SIMD[.bool, width], has_side_effect=False
+            ](val._mlir_value, UInt32(0x1F8))
 
 
 # ===----------------------------------------------------------------------=== #

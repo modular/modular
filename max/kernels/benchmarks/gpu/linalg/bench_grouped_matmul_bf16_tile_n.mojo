@@ -53,7 +53,9 @@ def fill_kernel(
         x *= 0x7FEB352D
         x ^= x >> 15
         # [-1, 1) in steps of 1/128: exact in bf16.
-        ptr[i] = Scalar[dtype](Float32(Int32(x >> 24) - 128) / 128.0)
+        ptr.unsafe_offset(i)[] = Scalar[dtype](
+            Float32(Int32(x >> 24) - 128) / 128.0
+        )
         i += stride
 
 

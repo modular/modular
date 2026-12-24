@@ -117,7 +117,7 @@ def _dump(
     ) * c_regs
     comptime for i in range(num_m_mmas * num_n_mmas):
         comptime for j in range(frag[2]):
-            out_ptr[base + i * frag[2] + j] = c[i, j][0]
+            out_ptr.unsafe_offset(base + i * frag[2] + j)[] = c[i, j][0]
 
 
 def global_pipeline_kernel[
@@ -370,7 +370,7 @@ def local_a_kernel(
     var base = thread_idx.x * local_c_regs
     comptime for i in range(p_rows):
         comptime for j in range(frag[2]):
-            out_ptr[base + i * frag[2] + j] = c[i, j][0]
+            out_ptr.unsafe_offset(base + i * frag[2] + j)[] = c[i, j][0]
 
 
 def _check_block[

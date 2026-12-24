@@ -92,7 +92,9 @@ def _assert_bitwise_equal(
     # every NaN as different from itself.
     var mismatches = 0
     for i in range(count):
-        if bitcast[DType.uint16](got[i]) != bitcast[DType.uint16](want[i]):
+        if bitcast[DType.uint16](got.unsafe_offset(i)[]) != bitcast[
+            DType.uint16
+        ](want.unsafe_offset(i)[]):
             mismatches += 1
     if mismatches != 0:
         raise Error(

@@ -97,11 +97,13 @@ def publish_after_delay[
     launch_dependent_grids()
     sleep(0.05)
     for i in range(num_experts + 1):
-        row_offsets[i] = src_row_offsets[i]
+        row_offsets.unsafe_offset(i)[] = src_row_offsets.unsafe_offset(i)[]
     for i in range(num_experts):
-        scales_offsets[i] = src_scales_offsets[i]
-        expert_ids[i] = src_expert_ids[i]
-        sf_tensor[i] = src_sf_tensor[i]
+        scales_offsets.unsafe_offset(i)[] = src_scales_offsets.unsafe_offset(
+            i
+        )[]
+        expert_ids.unsafe_offset(i)[] = src_expert_ids.unsafe_offset(i)[]
+        sf_tensor.unsafe_offset(i)[] = src_sf_tensor.unsafe_offset(i)[]
 
 
 def copy_back_to_front_after_wait(
@@ -128,15 +130,15 @@ def copy_back_to_front_after_wait(
     var stride = Int(grid_dim.x * block_dim.x)
     var i = Int(out_n) - 1 - tid
     while i >= 0:
-        out_dst[i] = out_src[i]
+        out_dst.unsafe_offset(i)[] = out_src.unsafe_offset(i)[]
         i -= stride
     i = Int(scales_n) - 1 - tid
     while i >= 0:
-        scales_dst[i] = scales_src[i]
+        scales_dst.unsafe_offset(i)[] = scales_src.unsafe_offset(i)[]
         i -= stride
     i = Int(rs_n) - 1 - tid
     while i >= 0:
-        rs_dst[i] = rs_src[i]
+        rs_dst.unsafe_offset(i)[] = rs_src.unsafe_offset(i)[]
         i -= stride
 
 
@@ -610,7 +612,7 @@ def stamp_wait_gap(
     """
     var before = _globaltimer()
     wait_on_dependent_grids()
-    gaps[Int(slot)] = _globaltimer() - before
+    gaps.unsafe_offset(Int(slot))[] = _globaltimer() - before
 
 
 def test_dependents_released_after_the_wait[

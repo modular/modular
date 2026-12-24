@@ -39,7 +39,7 @@ def produce(dst: MutPointer[Int32, MutUnsafeUntrackedOrigin], value: Int32):
     # The previous iteration's `consume` reads `dst`, so wait for it.
     wait_on_dependent_grids()
     var i = block_idx.x * BLOCK_SIZE + thread_idx.x
-    dst[i] = value + Int32(i)
+    dst.unsafe_offset(i)[] = value + Int32(i)
     launch_dependent_grids()
 
 
@@ -49,7 +49,7 @@ def consume(
 ):
     wait_on_dependent_grids()
     var i = block_idx.x * BLOCK_SIZE + thread_idx.x
-    dst[i] = 2 * src[i]
+    dst.unsafe_offset(i)[] = 2 * src.unsafe_offset(i)[]
     launch_dependent_grids()
 
 

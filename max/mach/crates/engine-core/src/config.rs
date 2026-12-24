@@ -997,6 +997,7 @@ pub fn check_synthetic_acceptance(
 #[derive(Clone, Debug, PartialEq)]
 pub struct SamplerConfig {
     pub temperature: f32,
+    /// [`Self::NO_TOP_K`] is none.
     pub top_k: i64,
     pub top_p: f32,
     /// Drops every token whose probability is below `min_p` times the top
@@ -1016,7 +1017,7 @@ impl Default for SamplerConfig {
     fn default() -> Self {
         Self {
             temperature: 0.0,
-            top_k: 50_000,
+            top_k: Self::NO_TOP_K,
             top_p: 1.0,
             min_p: 0.0,
             seed: 42,
@@ -1037,12 +1038,15 @@ pub fn entropy_seed() -> u64 {
 }
 
 impl SamplerConfig {
+    /// The `top_k` that keeps every token, as MAX spells it.
+    pub const NO_TOP_K: i64 = -1;
+
     /// Verify the resolved sampling parameters are usable by the sampler.
     ///
     /// The bounds match the eager GPU sampler's contract: `temperature` finite
-    /// and `>= 0` (`0` selects the greedy/argmax fast path), `top_k > 0`,
-    /// `top_p` finite in `(0, 1]`, `min_p` finite in `[0, 1]` (MAX's bound),
-    /// and `repetition_penalty` finite and
+    /// and `>= 0` (`0` selects the greedy/argmax fast path), `top_k > 0` or
+    /// [`Self::NO_TOP_K`], `top_p` finite in `(0, 1]`, `min_p` finite in
+    /// `[0, 1]` (MAX's bound), and `repetition_penalty` finite and
     /// `> 0` (MAX's bound: no upper limit). A boot setting or a
     /// per-request override that resolves outside these bounds is rejected at
     /// the engine boundary rather than faulting deeper in the sampler.
@@ -1063,7 +1067,7 @@ impl SamplerConfig {
                 thinking_temperature: t,
             });
         }
-        if self.top_k <= 0 {
+        if self.top_k <= 0 && self.top_k != Self::NO_TOP_K {
             return Err(SamplerConfigError::InvalidTopK { top_k: self.top_k });
         }
         if !self.top_p.is_finite() || self.top_p <= 0.0 || self.top_p > 1.0 {
@@ -1197,7 +1201,7 @@ pub enum SamplerConfigError {
     InvalidTemperature { temperature: f32 },
     /// `thinking_temperature` was negative or non-finite.
     InvalidThinkingTemperature { thinking_temperature: f32 },
-    /// `top_k` was not strictly positive.
+    /// `top_k` was neither positive nor [`SamplerConfig::NO_TOP_K`].
     InvalidTopK { top_k: i64 },
     /// `top_p` was non-finite or outside `(0, 1]`.
     InvalidTopP { top_p: f32 },
@@ -1221,7 +1225,9 @@ impl std::fmt::Display for SamplerConfigError {
                 f,
                 "thinking_temperature must be finite and >= 0, got {thinking_temperature}"
             ),
-            Self::InvalidTopK { top_k } => write!(f, "top_k must be > 0, got {top_k}"),
+            Self::InvalidTopK { top_k } => {
+                write!(f, "top_k must be > 0, or -1 for no limit, got {top_k}")
+            }
             Self::InvalidTopP { top_p } => {
                 write!(f, "top_p must be finite and in (0, 1], got {top_p}")
             }

@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from enum import Enum
 
-Value = bool | float | str
+Value = bool | int | float | str
 
 ANY = "any"
 PENDING = "pending"
@@ -50,6 +50,7 @@ class Status(str, Enum):
 class Outcome(str, Enum):
     """How one result compares with its baseline."""
 
+    OBSERVE_ONLY = "observe_only"
     MATCH = "match"
     MISMATCH = "mismatch"
     ERROR = "error"
@@ -76,12 +77,20 @@ _INTERVAL = re.compile(
 )
 
 
+def _parse_bound(text: str) -> int | float:
+    # An exact integer pin can round to a neighboring value as a float.
+    try:
+        return int(text) if text.lstrip("+-").isdecimal() else float(text)
+    except ValueError as error:
+        raise BaselineError(str(error)) from error
+
+
 @dataclass(frozen=True)
 class Interval:
     """A range of numbers, with each end included or excluded."""
 
-    low: float
-    high: float
+    low: int | float
+    high: int | float
     includes_low: bool
     includes_high: bool
 
@@ -109,13 +118,13 @@ class Interval:
                 f'{text!r} is not an interval such as "[0.95, 1]" or "[0, 200)"'
             )
         interval = cls(
-            low=float(match[2]),
-            high=float(match[3]),
+            low=_parse_bound(match[2]),
+            high=_parse_bound(match[3]),
             includes_low=match[1] == "[",
             includes_high=match[4] == "]",
         )
-        if (math.isinf(interval.low) and interval.includes_low) or (
-            math.isinf(interval.high) and interval.includes_high
+        if (interval.includes_low and abs(interval.low) == math.inf) or (
+            interval.includes_high and abs(interval.high) == math.inf
         ):
             raise BaselineError(
                 f"{text!r} includes an infinite end; write it with a round"
@@ -157,6 +166,7 @@ class Baseline:
     result_type: ResultType
     expect: bool | Interval | frozenset[str] | None
     written: object
+    exclude: bool = False
 
 
 @dataclass(frozen=True)
@@ -198,8 +208,8 @@ def parse_expect(result_type: ResultType, expect: object) -> Baseline:
     """Reads the baseline of one result type.
 
     A verdict baseline is ``True`` or ``False``. A number baseline is an
-    interval as a string. A category baseline is ``{"one_of": [...]}`` with
-    the allowed labels. The word ``"any"`` accepts every value of the type.
+    interval as a string. A category baseline is ``{"one_of": [...]}`` or
+    ``{"none_of": [...]}`` to exclude labels. The word ``"any"`` accepts every value of the type.
 
     Args:
         result_type: The result type that the baseline is for.
@@ -224,10 +234,15 @@ def parse_expect(result_type: ResultType, expect: object) -> Baseline:
                 ' "[0.95, 1]", or "[41, 41]" for one exact number'
             )
         return Baseline(result_type, Interval.parse(expect), expect.strip())
-    labels = expect.get("one_of") if isinstance(expect, Mapping) else None
+    operator = (
+        "none_of"
+        if isinstance(expect, Mapping) and "none_of" in expect
+        else "one_of"
+    )
+    labels = expect.get(operator) if isinstance(expect, Mapping) else None
     if (
         not isinstance(expect, Mapping)
-        or set(expect) != {"one_of"}
+        or set(expect) != {operator}
         or not isinstance(labels, list | tuple)
         or not labels
         or not all(isinstance(label, str) and label for label in labels)
@@ -236,11 +251,16 @@ def parse_expect(result_type: ResultType, expect: object) -> Baseline:
             f'{expect!r} is not a list of labels such as {{"one_of":'
             ' ["rejected"]}'
         )
-    return Baseline(result_type, frozenset(labels), {"one_of": sorted(labels)})
+    return Baseline(
+        result_type,
+        frozenset(labels),
+        {operator: sorted(labels)},
+        exclude=operator == "none_of",
+    )
 
 
 def parse_deadline(written: object) -> date:
-    """Reads the deadline of a pending test or a pending row.
+    """Reads the deadline of a pending row.
 
     Args:
         written: A date, or a date as text such as ``"2027-01-15"``.
@@ -277,7 +297,7 @@ def check_value(result_type: ResultType, value: object) -> str | None:
     elif result_type is ResultType.NUMBER:
         if isinstance(value, bool) or not isinstance(value, int | float):
             return f"a number is an int or a float, and not {value!r}"
-        if not math.isfinite(value):
+        if isinstance(value, float) and not math.isfinite(value):
             return f"a number is finite, and not {value!r}"
     elif not isinstance(value, str) or not value:
         return f"a category is a label that is not empty, and not {value!r}"
@@ -314,7 +334,7 @@ def judge(
         )
     expect = baseline.expect
     if expect is None:
-        return Judgement(Outcome.MATCH)
+        return Judgement(Outcome.OBSERVE_ONLY)
     if isinstance(expect, Interval):
         assert not isinstance(value, str)
         side = expect.side(value)
@@ -322,7 +342,7 @@ def judge(
             Outcome.MATCH if side is None else Outcome.MISMATCH, side
         )
     if isinstance(expect, frozenset):
-        matches = value in expect
+        matches = (value in expect) != baseline.exclude
     else:
         matches = value is expect
     return Judgement(Outcome.MATCH if matches else Outcome.MISMATCH)

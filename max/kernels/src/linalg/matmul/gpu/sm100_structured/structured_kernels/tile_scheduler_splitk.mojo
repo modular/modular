@@ -859,14 +859,14 @@ struct TileScheduler[
                             var j = col0 + 4 * (p // Self.BM) + e
                             comptime if transpose_c:
                                 if j < rows and i < cols:
-                                    c[j * c_row_stride + i] = sum[e].cast[
-                                        c_type
-                                    ]()
+                                    c.unsafe_offset(
+                                        j * c_row_stride + i
+                                    )[] = sum[e].cast[c_type]()
                             else:
                                 if i < rows and j < cols:
-                                    c[i * c_row_stride + j] = sum[e].cast[
-                                        c_type
-                                    ]()
+                                    c.unsafe_offset(
+                                        i * c_row_stride + j
+                                    )[] = sum[e].cast[c_type]()
 
         # Every thread has read the slots before thread 0 counts this split
         # out; the last split out resets the word.

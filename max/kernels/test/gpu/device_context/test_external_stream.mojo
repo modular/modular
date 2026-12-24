@@ -42,7 +42,7 @@ def scale_kernel[
     var tid = global_idx.x
     if tid >= n:
         return
-    output[tid] = input[tid] * scale
+    output.unsafe_offset(tid)[] = input.unsafe_offset(tid)[] * scale
 
 
 def main() raises:

@@ -87,13 +87,13 @@ def publish_late(
     var tid = block_idx.x * block_dim.x + thread_idx.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, a_len, stride):
-        a_dst[i] = a_src[i]
+        a_dst.unsafe_offset(i)[] = a_src.unsafe_offset(i)[]
     for i in range(tid, num_experts + 1, stride):
-        offsets_dst[i] = offsets_src[i]
+        offsets_dst.unsafe_offset(i)[] = offsets_src.unsafe_offset(i)[]
     for i in range(tid, num_experts, stride):
-        ids_dst[i] = ids_src[i]
+        ids_dst.unsafe_offset(i)[] = ids_src.unsafe_offset(i)[]
     for i in range(tid, 2, stride):
-        stats_dst[i] = stats_src[i]
+        stats_dst.unsafe_offset(i)[] = stats_src.unsafe_offset(i)[]
 
 
 def stamp_around_wait(times: MutPointer[UInt64, MutUnsafeUntrackedOrigin]):
@@ -101,8 +101,8 @@ def stamp_around_wait(times: MutPointer[UInt64, MutUnsafeUntrackedOrigin]):
     var before = global_perf_counter_ns()
     wait_on_dependent_grids()
     var after = global_perf_counter_ns()
-    times[0] = before
-    times[1] = after
+    times[] = before
+    times.unsafe_offset(1)[] = after
 
 
 def _fill_sentinel(ctx: DeviceContext, buf: DeviceBuffer[dtype], n: Int) raises:
@@ -512,7 +512,7 @@ def _offsets_after_wait[
         num_active_experts,
         TileTensor(offsets, row_major(num_active_experts + 1)),
     )
-    first_m[0] = scheduler.fetch_next_work().m
+    first_m[] = scheduler.fetch_next_work().m
 
 
 def _offsets_ptx[

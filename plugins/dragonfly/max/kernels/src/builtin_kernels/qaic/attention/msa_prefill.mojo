@@ -431,45 +431,45 @@ def msa_invert_chunk_selection[
         The number of listed blocks.
     """
     for i in range(num_blocks):
-        cursor[i] = 0
-        last_tok[i] = -1
+        cursor.unsafe_offset(i)[] = 0
+        last_tok.unsafe_offset(i)[] = -1
     for t in range(num_tokens):
         var horizon = (first_qpos + t) // page_size
         for s in range(topk):
-            var id = Int(q2k_rows[t * topk + s])
+            var id = Int(q2k_rows.unsafe_offset(t * topk + s)[])
             if id < 0 or id >= num_blocks or id > horizon:
                 continue
-            if Int(last_tok[id]) == t:
+            if Int(last_tok.unsafe_offset(id)[]) == t:
                 continue
-            last_tok[id] = Int32(t)
-            cursor[id] += 1
+            last_tok.unsafe_offset(id)[] = Int32(t)
+            cursor.unsafe_offset(id)[] += 1
 
     var n_list = 0
     var edges = 0
     for i in range(num_blocks):
-        var count = Int(cursor[i])
-        last_tok[i] = -1
+        var count = Int(cursor.unsafe_offset(i)[])
+        last_tok.unsafe_offset(i)[] = -1
         if count == 0:
             continue
-        blk_list[n_list] = Int32(i)
-        blk_ptr[n_list] = Int32(edges)
-        cursor[i] = Int32(edges)
+        blk_list.unsafe_offset(n_list)[] = Int32(i)
+        blk_ptr.unsafe_offset(n_list)[] = Int32(edges)
+        cursor.unsafe_offset(i)[] = Int32(edges)
         edges += count
         n_list += 1
-    blk_ptr[n_list] = Int32(edges)
+    blk_ptr.unsafe_offset(n_list)[] = Int32(edges)
 
     for t in range(num_tokens):
         var horizon = (first_qpos + t) // page_size
         for s in range(topk):
-            var id = Int(q2k_rows[t * topk + s])
+            var id = Int(q2k_rows.unsafe_offset(t * topk + s)[])
             if id < 0 or id >= num_blocks or id > horizon:
                 continue
-            if Int(last_tok[id]) == t:
+            if Int(last_tok.unsafe_offset(id)[]) == t:
                 continue
-            last_tok[id] = Int32(t)
-            var pos = Int(cursor[id])
-            tok_list[pos] = Int32(t)
-            cursor[id] = Int32(pos + 1)
+            last_tok.unsafe_offset(id)[] = Int32(t)
+            var pos = Int(cursor.unsafe_offset(id)[])
+            tok_list.unsafe_offset(pos)[] = Int32(t)
+            cursor.unsafe_offset(id)[] = Int32(pos + 1)
     return n_list
 
 
@@ -498,18 +498,18 @@ def _msa_invert_count[
     """
     var t_lo, t_hi = _msa_token_range[NT](n_tok, thread_id)
     for i in range(num_blocks):
-        cnt[i] = 0
-        last[i] = -1
+        cnt.unsafe_offset(i)[] = 0
+        last.unsafe_offset(i)[] = -1
     for t in range(t_lo, t_hi):
         var horizon = (first_qpos + t) // page_size
         for s in range(topk):
-            var id = Int(q2k_rows[t * topk + s])
+            var id = Int(q2k_rows.unsafe_offset(t * topk + s)[])
             if id < 0 or id >= num_blocks or id > horizon:
                 continue
-            if Int(last[id]) == t:
+            if Int(last.unsafe_offset(id)[]) == t:
                 continue
-            last[id] = Int32(t)
-            cnt[id] += 1
+            last.unsafe_offset(id)[] = Int32(t)
+            cnt.unsafe_offset(id)[] += 1
 
 
 @inline(.never)
@@ -529,15 +529,15 @@ def _msa_invert_offsets[
     for i in range(num_blocks):
         var start = edges
         comptime for k in range(NT):
-            var c = Int(cnt[k * stride + i])
-            cnt[k * stride + i] = Int32(edges)
+            var c = Int(cnt.unsafe_offset(k * stride + i)[])
+            cnt.unsafe_offset(k * stride + i)[] = Int32(edges)
             edges += c
         if edges == start:
             continue
-        blk_list[n_list] = Int32(i)
-        blk_ptr[n_list] = Int32(start)
+        blk_list.unsafe_offset(n_list)[] = Int32(i)
+        blk_ptr.unsafe_offset(n_list)[] = Int32(start)
         n_list += 1
-    blk_ptr[n_list] = Int32(edges)
+    blk_ptr.unsafe_offset(n_list)[] = Int32(edges)
     return n_list
 
 
@@ -563,15 +563,15 @@ def _msa_invert_scatter[
     for t in range(t_lo, t_hi):
         var horizon = (first_qpos + t) // page_size
         for s in range(topk):
-            var id = Int(q2k_rows[t * topk + s])
+            var id = Int(q2k_rows.unsafe_offset(t * topk + s)[])
             if id < 0 or id >= num_blocks or id > horizon:
                 continue
-            if Int(last[id]) == t + n_tok:
+            if Int(last.unsafe_offset(id)[]) == t + n_tok:
                 continue
-            last[id] = Int32(t + n_tok)
-            var pos = Int(cursor[id])
-            tok_list[pos] = Int32(t)
-            cursor[id] = Int32(pos + 1)
+            last.unsafe_offset(id)[] = Int32(t + n_tok)
+            var pos = Int(cursor.unsafe_offset(id)[])
+            tok_list.unsafe_offset(pos)[] = Int32(t)
+            cursor.unsafe_offset(id)[] = Int32(pos + 1)
 
 
 @inline(.always)
@@ -673,16 +673,20 @@ struct MsaWorkItems[
 
     @inline(.always)
     def _seg_cost(self, b: Int) -> Int64:
-        var c = Int(self.c_lens[b])
-        var q = Int(self.q_offs[b + 1]) - Int(self.q_offs[b])
+        var c = Int(self.c_lens.unsafe_offset(b)[])
+        var q = Int(self.q_offs.unsafe_offset(b + 1)[]) - Int(
+            self.q_offs.unsafe_offset(b)[]
+        )
         return _msa_cost_before[Self.topk, Self.page_size](
             c + q
         ) - _msa_cost_before[Self.topk, Self.page_size](c)
 
     def _token_at(self, b: Int, cost: Int64) -> Int:
         """The first M-tile boundary of batch `b` at or past `cost`."""
-        var c = Int(self.c_lens[b])
-        var q = Int(self.q_offs[b + 1]) - Int(self.q_offs[b])
+        var c = Int(self.c_lens.unsafe_offset(b)[])
+        var q = Int(self.q_offs.unsafe_offset(b + 1)[]) - Int(
+            self.q_offs.unsafe_offset(b)[]
+        )
         var f0 = _msa_cost_before[Self.topk, Self.page_size](c)
 
         return min(
@@ -809,7 +813,7 @@ struct _MsaProf[enabled: Bool](Movable):
                 (core_id * MSA_PROF_THREADS + slot) * MSA_PROF_SLOTS
             )
             comptime for i in range(MSA_PROF_SLOTS):
-                dst[i] = self.acc[i]
+                dst.unsafe_offset(i)[] = self.acc[i]
 
 
 def msa_check_launch_shapes(
@@ -1386,7 +1390,7 @@ def _msa_attention[
         _ = qshim_udma_wait(hq)
         comptime if selected_tokens:
             for b in range(batch_size):
-                c_lens[b] = 0
+                c_lens.unsafe_offset(b)[] = 0
         else:
             var clen_bytes = UInt32(batch_size * 4)
             var hc = DMAOps.submit_2d_unsafe(
@@ -1429,10 +1433,17 @@ def _msa_attention[
         # A selected item is one query token, so a launch holds `total_q *
         # n_kv_heads` items, each within the one-token partial. Every core
         # reads the same counts, so every core decides alike.
-        var items = (Int(q_offs[batch_size]) - Int(q_offs[0])) * HKV
+        var items = (
+            Int(q_offs.unsafe_offset(batch_size)[]) - Int(q_offs[])
+        ) * HKV
         var max_blocks = 0
-        for row in range(Int(q_offs[0]), Int(q_offs[batch_size])):
-            var count = min(max(Int(selection_counts[row]), 0), selection_width)
+        for row in range(
+            Int(q_offs[]), Int(q_offs.unsafe_offset(batch_size)[])
+        ):
+            var count = min(
+                max(Int(selection_counts.unsafe_offset(row)[]), 0),
+                selection_width,
+            )
             max_blocks = max(max_blocks, ceildiv(count, BLK))
         var split_item_limit = (
             n_cores if key_split_max_items == num_cores else key_split_max_items
@@ -1453,7 +1464,11 @@ def _msa_attention[
         # alike, as the tree's barriers require.
         var max_seq_tok = 0
         for b in range(batch_size):
-            max_seq_tok = max(max_seq_tok, Int(q_offs[b + 1]) - Int(q_offs[b]))
+            max_seq_tok = max(
+                max_seq_tok,
+                Int(q_offs.unsafe_offset(b + 1)[])
+                - Int(q_offs.unsafe_offset(b)[]),
+            )
         var split_item_limit = (
             n_cores if key_split_max_items == num_cores else key_split_max_items
         )
@@ -1464,7 +1479,7 @@ def _msa_attention[
             and max_seq_tok <= KS_TOK
         )
     else:
-        var total_tok = Int(q_offs[batch_size]) - Int(q_offs[0])
+        var total_tok = Int(q_offs.unsafe_offset(batch_size)[]) - Int(q_offs[])
         key_split = (
             tree_ok
             and KS_TOK > 0
@@ -1478,10 +1493,10 @@ def _msa_attention[
     var ks_peer = Q_cr.unsafe_offset(KS_HALF)
     if key_split and is_dma:
         for c in range(n_cores):
-            mc_offsets[c] = Pointer[
+            mc_offsets.unsafe_offset(c)[] = Pointer[
                 UInt32, MutUnsafeAnyOrigin
             ].unsafe_dangling()
-        ks_dstoff[0] = UInt32(Int(ks_peer) - Int(vtcm.base))
+        ks_dstoff[] = UInt32(Int(ks_peer) - Int(vtcm.base))
 
     # The softmax scales its probabilities and block maxima by `scale`
     # rounded to fp16, and rounding is a pair of scalar libcalls on this
@@ -1508,10 +1523,10 @@ def _msa_attention[
         var h = items.h
         var tok0 = items.tok0
         var n_tok = items.n_tok
-        var q0 = Int(q_offs[b])
-        var q_len = Int(q_offs[b + 1]) - q0
+        var q0 = Int(q_offs.unsafe_offset(b)[])
+        var q_len = Int(q_offs.unsafe_offset(b + 1)[]) - q0
         var n_rows = n_tok * GP
-        var cache_len = Int(c_lens[b])
+        var cache_len = Int(c_lens.unsafe_offset(b)[])
         var seqlen_k = cache_len + q_len
         # Clamped to the page table's width so a cache longer than the table
         # cannot index the inversion tables or `lut` out of bounds.
@@ -1566,9 +1581,13 @@ def _msa_attention[
                         _ = qshim_udma_wait(lut_pf_h)
                         lut_pf_b = -1
                     if b + 1 < batch_size:
-                        var nq = Int(q_offs[b + 2]) - Int(q_offs[b + 1])
+                        var nq = Int(q_offs.unsafe_offset(b + 2)[]) - Int(
+                            q_offs.unsafe_offset(b + 1)[]
+                        )
                         var nblocks = min(
-                            ceildiv(Int(c_lens[b + 1]) + nq, BLK),
+                            ceildiv(
+                                Int(c_lens.unsafe_offset(b + 1)[]) + nq, BLK
+                            ),
                             max_pages_per_seq,
                         )
                         if nblocks > 0:
@@ -1594,9 +1613,10 @@ def _msa_attention[
             comptime if selected_tokens:
                 offset = (q0 + tok0) * selection_width
                 n_indices = min(
-                    max(Int(selection_counts[q0 + tok0]), 0), selection_width
+                    max(Int(selection_counts.unsafe_offset(q0 + tok0)[]), 0),
+                    selection_width,
                 )
-                n_list_v[3] = Int32(n_indices)
+                n_list_v.unsafe_offset(3)[] = Int32(n_indices)
             comptime if not dense_pages or sub_block_mask:
                 if not selected_tokens or n_indices > 0:
                     var hs = DMAOps.submit_linear_copy(
@@ -1638,17 +1658,17 @@ def _msa_attention[
         comptime if selected_tokens:
             # The selector already applies causality. In packed coordinates
             # every live token is visible, including a short final tile.
-            seqlen_k = Int(n_list_v[3])
+            seqlen_k = Int(n_list_v.unsafe_offset(3)[])
             first_qpos = seqlen_k
         if is_dma:
             var n_listed: Int
             comptime if selected_tokens:
                 n_listed = ceildiv(seqlen_k, BLK)
                 for block in range(n_listed):
-                    blk_list[block] = Int32(block)
-                    blk_ptr[block] = Int32(block)
-                    tok_list[block] = 0
-                blk_ptr[n_listed] = Int32(n_listed)
+                    blk_list.unsafe_offset(block)[] = Int32(block)
+                    blk_ptr.unsafe_offset(block)[] = Int32(block)
+                    tok_list.unsafe_offset(block)[] = 0
+                blk_ptr.unsafe_offset(n_listed)[] = Int32(n_listed)
             elif dense_pages:
                 # Pages 0 through the chunk's last position's page.
                 n_listed = min(ceildiv(first_qpos + n_tok, BLK), num_blocks)
@@ -1656,18 +1676,18 @@ def _msa_attention[
                 n_listed = _msa_invert_offsets[FA_NUM_HVX, MPS](
                     cursor, num_blocks, blk_list, blk_ptr
                 )
-            n_list_v[0] = Int32(n_listed)
+            n_list_v[] = Int32(n_listed)
             var lo_hi = (0, n_listed)
             if key_split:
                 lo_hi = msa_key_split_slice[TPT](
                     blk_ptr, n_listed, core_id, n_cores
                 )
-            n_list_v[1] = Int32(lo_hi[0])
-            n_list_v[2] = Int32(lo_hi[1])
+            n_list_v.unsafe_offset(1)[] = Int32(lo_hi[0])
+            n_list_v.unsafe_offset(2)[] = Int32(lo_hi[1])
             comptime if pipelined:
                 # The slice's first block loads under the Q load.
                 if lo_hi[0] < lo_hi[1]:
-                    var blk0 = Int(blk_list[lo_hi[0]])
+                    var blk0 = Int(blk_list.unsafe_offset(lo_hi[0])[])
                     comptime if dense_pages:
                         blk0 = lo_hi[0]
                     comptime if selected_tokens:
@@ -1699,7 +1719,7 @@ def _msa_attention[
                             thread_id,
                             kv_blocks,
                             kv_scales,
-                            Int(lut[blk0]),
+                            Int(lut.unsafe_offset(blk0)[]),
                             _msa_scale_page[SEP_SC](
                                 scales_lookup_table,
                                 b * scales_lut_stride + blk0,
@@ -1731,8 +1751,8 @@ def _msa_attention[
                 )
         pf.lap[MSA_PROF_PROLOGUE]()
 
-        var li_lo = Int(n_list_v[1])
-        var li_hi = Int(n_list_v[2])
+        var li_lo = Int(n_list_v.unsafe_offset(1)[])
+        var li_hi = Int(n_list_v.unsafe_offset(2)[])
 
         # Q enters through the row-major stage and is croutonized once.
         var q_src = q.unsafe_offset(((q0 + tok0) * H + h * G) * D)
@@ -1781,9 +1801,9 @@ def _msa_attention[
             pf.lap[MSA_PROF_GATHER]()
 
         for li in range(li_lo, li_hi):
-            var blk = Int(blk_list[li])
-            var e0 = Int(blk_ptr[li])
-            var e_end = Int(blk_ptr[li + 1])
+            var blk = Int(blk_list.unsafe_offset(li)[])
+            var e0 = Int(blk_ptr.unsafe_offset(li)[])
+            var e_end = Int(blk_ptr.unsafe_offset(li + 1)[])
             comptime if dense_pages:
                 # Page `li` is seen by the chunk tokens at or past its first
                 # key; they are one contiguous range of the identity list.
@@ -1829,7 +1849,7 @@ def _msa_attention[
                             thread_id,
                             kv_blocks,
                             kv_scales,
-                            Int(lut[blk]),
+                            Int(lut.unsafe_offset(blk)[]),
                             _msa_scale_page[SEP_SC](
                                 scales_lookup_table,
                                 b * scales_lut_stride + blk,
@@ -1938,7 +1958,7 @@ def _msa_attention[
                 # The raw slot just converted is free; fetch the next block
                 # under this one's tiles.
                 if is_dma and li + 1 < li_hi:
-                    var nxt = Int(blk_list[li + 1])
+                    var nxt = Int(blk_list.unsafe_offset(li + 1)[])
                     comptime if dense_pages:
                         nxt = li + 1
                     var nxt_slot = (li + 1 - li_lo) % KV_SLOTS
@@ -1975,7 +1995,7 @@ def _msa_attention[
                             thread_id,
                             kv_blocks,
                             kv_scales,
-                            Int(lut[nxt]),
+                            Int(lut.unsafe_offset(nxt)[]),
                             _msa_scale_page[SEP_SC](
                                 scales_lookup_table,
                                 b * scales_lut_stride + nxt,
@@ -2203,7 +2223,7 @@ def _msa_attention[
                 if is_dma:
                     if is_send:
                         var dest = core_id | bit
-                        mc_offsets[dest] = ks_dstoff
+                        mc_offsets.unsafe_offset(dest)[] = ks_dstoff
                         _ = qshim_multicast_xfer(
                             thread_id,
                             ks_out,
@@ -2426,16 +2446,16 @@ def _msa_submit_selected_tile[
     var row = 0
     var handle = UInt32(0)
     while row < rows:
-        var token = Int(tokens[row])
+        var token = Int(tokens.unsafe_offset(row)[])
         var page, offset = divmod(token, page_size)
         var run = 1
         var run_limit = min(rows - row, page_size - offset)
         while run < run_limit:
-            if Int(tokens[row + run]) != token + run:
+            if Int(tokens.unsafe_offset(row + run)[]) != token + run:
                 break
             run += 1
         var k_src = kv_blocks.unsafe_offset(
-            Int(page_table[page]) * 2 * plane_stride
+            Int(page_table.unsafe_offset(page)[]) * 2 * plane_stride
             + layer_idx * layer_stride
             + (offset * HKV + h) * (STRIDE // size_of[Scalar[kv_dtype]]())
         )
@@ -2467,7 +2487,9 @@ def _msa_submit_selected_tile[
             var scale_layer_stride = page_size * HKV * SB
             var scale_plane_stride = num_layers * scale_layer_stride
             var sk_src = kv_scales.unsafe_offset(
-                Int(scales_page_table[page]) * 2 * scale_plane_stride
+                Int(scales_page_table.unsafe_offset(page)[])
+                * 2
+                * scale_plane_stride
                 + layer_idx * scale_layer_stride
                 + (offset * HKV + h) * SB
             )
@@ -2674,7 +2696,7 @@ def _msa_fill_identity(toks: MutPointer[Int32, _], n: Int, thread_id: UInt32):
     the dense page walk's token list, of which every page's list is a
     contiguous range."""
     for t in range(Int(thread_id), n, FA_NUM_HVX):
-        toks[t] = Int32(t)
+        toks.unsafe_offset(t)[] = Int32(t)
 
 
 @__llvm_metadata(`llvm.hexagon_hvx`)
@@ -2690,8 +2712,8 @@ def _msa_reset_acc[
     """Zeroes the accumulator's 32-row blocks and resets the running state."""
     _msa_zero_vectors(o_acc_h, ceildiv(n_rows, BM) * BM * D // 64, thread_id)
     for r in range(Int(thread_id), n_rows, FA_NUM_HVX):
-        m_run[r] = _MSA_NEG_BIG
-        l_run[r] = 0
+        m_run.unsafe_offset(r)[] = _MSA_NEG_BIG
+        l_run.unsafe_offset(r)[] = 0
 
 
 @__llvm_metadata(`llvm.hexagon_hvx`)
@@ -3048,7 +3070,7 @@ def _msa_gather_q_tile[
     var q_cr_h = Q_cr.unsafe_bitcast[Float16]()
     for cr in range(Int(thread_id), D // 32, FA_NUM_HVX):
         comptime for j in range(TPT):
-            var src_row = Int(toks[min(j, n_tt - 1)]) * GP
+            var src_row = Int(toks.unsafe_offset(min(j, n_tt - 1))[]) * GP
             var src = (
                 (src_row >> BM_SH) * BLOCK_CR_ELEMS
                 + cr * CR_ELEMS
@@ -3211,7 +3233,7 @@ def _msa_block_softmax[
                 )
             continue
         # Both rows of a pair belong to one token, since GP is even.
-        var qpos = first_qpos_local + Int(toks[j])
+        var qpos = first_qpos_local + Int(toks.unsafe_offset(j)[])
         var keep = min(qpos, last_key_local) + 1
         var sv = Array[SIMD[DType.float16, 64], N_COL](
             fill=SIMD[DType.float16, 64](0)
@@ -3286,10 +3308,10 @@ def _msa_block_softmax[
         # them as scalars: widening the 64 lanes to fp32 gives a qfloat
         # register pair on ai200, and the word extracted from its low half
         # is not the max, which breaks every row whose keys span blocks.
-        m_blk[r] = Float32(mx[0]) * scale
-        m_blk[r + 1] = Float32(mx[1]) * scale
-        l_blk[r] = _word0_sf(sum_v)
-        l_blk[r + 1] = _word0_sf(_msa_pair_rot[4](sum_v))
+        m_blk.unsafe_offset(r)[] = Float32(mx[0]) * scale
+        m_blk.unsafe_offset(r + 1)[] = Float32(mx[1]) * scale
+        l_blk.unsafe_offset(r)[] = _word0_sf(sum_v)
+        l_blk.unsafe_offset(r + 1)[] = _word0_sf(_msa_pair_rot[4](sum_v))
 
 
 @inline(.always)
@@ -3349,10 +3371,10 @@ def _msa_block_softmax_sub[
                     _msa_pair_offset[BLK](r, cv), zero_h
                 )
             continue
-        var tok = Int(toks[j])
+        var tok = Int(toks.unsafe_offset(j)[])
         var qpos = first_qpos_local + tok
         var keep = min(qpos, last_key_local) + 1
-        var word = Int(words[tok * words_stride])
+        var word = Int(words.unsafe_offset(tok * words_stride)[])
         var sv = Array[SIMD[DType.float16, 64], N_COL](fill=zero_h)
         comptime for cv in range(N_COL):
             var raw = s_h.unsafe_load[width=64, alignment=HVX_VECTOR_SIZE](
@@ -3380,10 +3402,10 @@ def _msa_block_softmax_sub[
         comptime for k in range(4):
             sum_v += _msa_pair_rot[8 << k](sum_v)
         var mx_f = mx.cast[DType.float32]().slice[32, offset=0]()
-        m_blk[r] = _word0_sf(mx_f) * scale
-        m_blk[r + 1] = _word0_sf(_msa_pair_rot[4](mx_f)) * scale
-        l_blk[r] = _word0_sf(sum_v)
-        l_blk[r + 1] = _word0_sf(_msa_pair_rot[4](sum_v))
+        m_blk.unsafe_offset(r)[] = _word0_sf(mx_f) * scale
+        m_blk.unsafe_offset(r + 1)[] = _word0_sf(_msa_pair_rot[4](mx_f)) * scale
+        l_blk.unsafe_offset(r)[] = _word0_sf(sum_v)
+        l_blk.unsafe_offset(r + 1)[] = _word0_sf(_msa_pair_rot[4](sum_v))
 
 
 @inline(.always)
@@ -3431,7 +3453,7 @@ def _msa_merge_tile[
     var m_old = SIMD[DType.float32, BM](0)
     var l_old = SIMD[DType.float32, BM](0)
     comptime for j in range(TPT):
-        var t = Int(toks[min(j, n_tt - 1)]) * GP
+        var t = Int(toks.unsafe_offset(min(j, n_tt - 1))[]) * GP
         m_old = m_old.insert[offset=j * GP](
             m_run.unsafe_load[width=GP, alignment=GP * 4](t)
         )
@@ -3461,10 +3483,14 @@ def _msa_merge_tile[
         var j = r >> GP_SH
         if j >= n_tt:
             continue
-        var dst_row = Int(toks[j]) * GP + (r & (GP - 1))
+        var dst_row = Int(toks.unsafe_offset(j)[]) * GP + (r & (GP - 1))
         comptime for parity in range(2):
-            m_run[dst_row + parity] = _msa_lane(m_new, r + parity)
-            l_run[dst_row + parity] = _msa_lane(l_new, r + parity)
+            m_run.unsafe_offset(dst_row + parity)[] = _msa_lane(
+                m_new, r + parity
+            )
+            l_run.unsafe_offset(dst_row + parity)[] = _msa_lane(
+                l_new, r + parity
+            )
         var a_v = SIMD[DType.float32, 32](_msa_lane(a, r)).interleave(
             SIMD[DType.float32, 32](_msa_lane(a, r + 1))
         )
@@ -3490,7 +3516,8 @@ def _msa_merge_tile[
 @inline(.always)
 def _msa_ks_block_cost[TPT: Int](blk_ptr: ImmPointer[Int32, _], i: Int) -> Int:
     return _MSA_KS_BLOCK_COST + ceildiv(
-        Int(blk_ptr[i + 1]) - Int(blk_ptr[i]), TPT
+        Int(blk_ptr.unsafe_offset(i + 1)[]) - Int(blk_ptr.unsafe_offset(i)[]),
+        TPT,
     )
 
 
@@ -3605,8 +3632,12 @@ def _msa_merge_partial[
             if r >= n_rows:
                 break
             comptime for parity in range(2):
-                m_run[r + parity] = _msa_lane(mx, 2 * sp + parity)
-                l_run[r + parity] = _msa_lane(lsum, 2 * sp + parity)
+                m_run.unsafe_offset(r + parity)[] = _msa_lane(
+                    mx, 2 * sp + parity
+                )
+                l_run.unsafe_offset(r + parity)[] = _msa_lane(
+                    lsum, 2 * sp + parity
+                )
             var a_v = SIMD[DType.float32, 32](_msa_lane(a, 2 * sp)).interleave(
                 SIMD[DType.float32, 32](_msa_lane(a, 2 * sp + 1))
             )

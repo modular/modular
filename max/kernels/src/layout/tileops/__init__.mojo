@@ -253,10 +253,15 @@ def _plan[
     LM: TensorLayout,
     LR: TensorLayout,
     EM: TensorEngine,
+    AE: TensorEngine,
     eb: Int,
     threads: Int,
 ]() -> _Plan:
-    comptime if is_bit_linear[LM]() and is_bit_linear[LR]():
+    # The atom checks the memory's engine only when it is issued, so refuse
+    # another engine here, where `can_tiled_*` can still answer no.
+    comptime if not same_engine[EM, AE]():
+        return _no_plan()
+    elif is_bit_linear[LM]() and is_bit_linear[LR]():
         return _linear_plan[MemMap, RegMap, LM, LR, EM, eb, threads]()
     else:
         return _no_plan()
@@ -405,13 +410,20 @@ def can_tiled_load[
         threads: The threads that issue together.
 
     Returns:
-        True when both layouts are F2-linear, every index bit `A` fixes is
-        played by a logical bit, `threads` covers the lanes and warps `A`
-        fixes, and the register tile holds exactly the elements left to each
-        thread.
+        True when `EM` is the engine family of `A`'s memory, both layouts
+        are F2-linear, every index bit `A` fixes is played by a logical bit,
+        `threads` covers the lanes and warps `A` fixes, and the register
+        tile holds exactly the elements left to each thread.
     """
     comptime plan = _plan[
-        A.mem_map, A.reg_map, LM, LR, EM, size_of[A.dtype](), threads
+        A.mem_map,
+        A.reg_map,
+        LM,
+        LR,
+        EM,
+        A.Engine,
+        size_of[A.dtype](),
+        threads,
     ]()
     return plan.ok
 
@@ -435,13 +447,20 @@ def can_tiled_store[
         threads: The threads that issue together.
 
     Returns:
-        True when both layouts are F2-linear, every index bit `A` fixes is
-        played by a logical bit, `threads` covers the lanes and warps `A`
-        fixes, and the register tile holds exactly the elements left to each
-        thread.
+        True when `EM` is the engine family of `A`'s memory, both layouts
+        are F2-linear, every index bit `A` fixes is played by a logical bit,
+        `threads` covers the lanes and warps `A` fixes, and the register
+        tile holds exactly the elements left to each thread.
     """
     comptime plan = _plan[
-        A.mem_map, A.reg_map, LM, LR, EM, size_of[A.dtype](), threads
+        A.mem_map,
+        A.reg_map,
+        LM,
+        LR,
+        EM,
+        A.Engine,
+        size_of[A.dtype](),
+        threads,
     ]()
     return plan.ok
 
@@ -584,7 +603,14 @@ def tiled_load[
     comptime assert T == A.dtype, "tiled_load: operand dtype"
     _check_engine[A.AsyncEngine]()
     comptime plan = _plan[
-        A.mem_map, A.reg_map, LM, LR, EM, size_of[A.dtype](), threads
+        A.mem_map,
+        A.reg_map,
+        LM,
+        LR,
+        EM,
+        A.Engine,
+        size_of[A.dtype](),
+        threads,
     ]()
     comptime assert plan.ok, "tiled_load: the atom does not fit the tiles"
     comptime IssueM = _IssueLayout[plan.values, plan.value_stride]
@@ -648,7 +674,14 @@ def tiled_store[
     comptime assert T == A.dtype, "tiled_store: operand dtype"
     _check_engine[A.AsyncEngine]()
     comptime plan = _plan[
-        A.mem_map, A.reg_map, LM, LR, EM, size_of[A.dtype](), threads
+        A.mem_map,
+        A.reg_map,
+        LM,
+        LR,
+        EM,
+        A.Engine,
+        size_of[A.dtype](),
+        threads,
     ]()
     comptime assert plan.ok, "tiled_store: the atom does not fit the tiles"
     comptime IssueM = _IssueLayout[plan.values, plan.value_stride]

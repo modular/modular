@@ -98,7 +98,9 @@ def _host_matmul_nn[
     """
     var acc = Float32(0)
     for k in range(K):
-        acc += Float32(a_ptr[i * K + k]) * Float32(b_ptr[k * N + j])
+        acc += Float32(a_ptr.unsafe_offset(i * K + k)[]) * Float32(
+            b_ptr.unsafe_offset(k * N + j)[]
+        )
     return acc
 
 
@@ -727,7 +729,9 @@ def _host_matmul_nt[
     """
     var acc = Float32(0)
     for k in range(K):
-        acc += Float32(a_ptr[i * K + k]) * Float32(b_ptr[j * K + k])
+        acc += Float32(a_ptr.unsafe_offset(i * K + k)[]) * Float32(
+            b_ptr.unsafe_offset(j * K + k)[]
+        )
     return acc
 
 
@@ -880,7 +884,7 @@ def _check_split_k_result[
             )
             if len(bias) > 0:
                 exp += Float32(bias[j])
-            var got = Float32(d_ptr[i * N + j])
+            var got = Float32(d_ptr.unsafe_offset(i * N + j)[])
             if abs(got - exp) > Float32(1.0):
                 if pass_:
                     print(t"FAIL: {i} {j} got {got} exp {exp}")
@@ -2254,12 +2258,12 @@ comptime _GEMV_SENTINEL = -12345.0
 
 def _gemv_fill_random[
     dtype: DType
-](buf: HostBuffer[dtype], count: Int, scale: Float64 = 1.0):
+](mut buf: HostBuffer[dtype], count: Int, scale: Float64 = 1.0):
     for i in range(count):
         buf[i] = Scalar[dtype]((random_float64() * 2.0 - 1.0) * scale)
 
 
-def _gemv_fill_hash[dtype: DType](buf: HostBuffer[dtype], count: Int):
+def _gemv_fill_hash[dtype: DType](mut buf: HostBuffer[dtype], count: Int):
     """Fills `buf` with values in [-1, 1) that differ from element to element.
 
     Cheaper than `_gemv_fill_random` at billions of elements, and a read from

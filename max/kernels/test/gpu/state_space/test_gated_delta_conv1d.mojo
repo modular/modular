@@ -479,28 +479,28 @@ def run_slot_indexed_gpu[
                     var input_value = Float32(0.0)
                     if lookback >= 0:
                         input_value = Float32(
-                            qkv_input_heap.unsafe_ptr()[
+                            qkv_input_heap.unsafe_ptr().unsafe_offset(
                                 UInt32(seq_start + lookback)
                                 * qkv_input_seqlen_stride
                                 + UInt32(c) * qkv_input_channel_stride
-                            ]
+                            )[]
                         )
                     else:
                         var slot_pos = KERNEL_SIZE_MINUS_ONE + lookback
                         if slot_pos >= 0:
                             input_value = Float32(
-                                pool_ref_heap.unsafe_ptr()[
+                                pool_ref_heap.unsafe_ptr().unsafe_offset(
                                     UInt32(slot) * conv_state_pool_stride
                                     + UInt32(c) * conv_state_channel_stride
                                     + UInt32(slot_pos)
                                     * conv_state_window_stride
-                                ]
+                                )[]
                             )
                     var w = Float32(
-                        conv_weight_heap.unsafe_ptr()[
+                        conv_weight_heap.unsafe_ptr().unsafe_offset(
                             UInt32(c) * conv_weight_channel_stride
                             + UInt32(k) * conv_weight_offset_stride
-                        ]
+                        )[]
                     )
                     conv_sum = conv_sum + input_value * w
 
@@ -519,22 +519,22 @@ def run_slot_indexed_gpu[
                     Scalar[state_dtype], KERNEL_SIZE_MINUS_ONE
                 ](fill=0)
                 comptime for j in range(KERNEL_SIZE_MINUS_ONE):
-                    old_window[j] = pool_ref_heap.unsafe_ptr()[
+                    old_window[j] = pool_ref_heap.unsafe_ptr().unsafe_offset(
                         UInt32(slot) * conv_state_pool_stride
                         + UInt32(c) * conv_state_channel_stride
                         + UInt32(j) * conv_state_window_stride
-                    ]
+                    )[]
 
                 comptime for j in range(KERNEL_SIZE_MINUS_ONE):
                     var src = seq_len - KERNEL_SIZE_MINUS_ONE + j
                     var v: Scalar[state_dtype] = 0
                     if src >= 0:
                         v = Scalar[state_dtype](
-                            qkv_input_heap.unsafe_ptr()[
+                            qkv_input_heap.unsafe_ptr().unsafe_offset(
                                 UInt32(seq_start + src)
                                 * qkv_input_seqlen_stride
                                 + UInt32(c) * qkv_input_channel_stride
-                            ]
+                            )[]
                         )
                     else:
                         var old_slot = KERNEL_SIZE_MINUS_ONE + src

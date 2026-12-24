@@ -450,9 +450,11 @@ fn check_leaf(slot: &Slot, shape: &[Dim], model: &Resources) -> Result<(), Strin
 }
 
 /// How the runtime names a compiled graph's outputs in its output map.
-const OUTPUT_NAMES: [&str; 16] = [
+const OUTPUT_NAMES: [&str; 32] = [
     "output0", "output1", "output2", "output3", "output4", "output5", "output6", "output7",
     "output8", "output9", "output10", "output11", "output12", "output13", "output14", "output15",
+    "output16", "output17", "output18", "output19", "output20", "output21", "output22", "output23",
+    "output24", "output25", "output26", "output27", "output28", "output29", "output30", "output31",
 ];
 
 /// The static depth of a `[rows, depth]` lookback shape.
@@ -585,6 +587,7 @@ pub fn staged_dtype(field: Field) -> Option<Dtype> {
         | Field::VerifyLengths
         | Field::NextDraftProbs
         | Field::NextWatermarkState
+        | Field::DebugOutput
         | Field::BlockDiffusionTokens
         | Field::BlockDiffusionRowOffsets
         | Field::BlockDiffusionScLogits
