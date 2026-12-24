@@ -44,6 +44,7 @@ from max.gpu.host import (
 from max.gpu.host._dump import _dump_launch
 from max.gpu.host.compile import _compile_code
 from max.gpu.host.nvidia import LaunchAttributeHolderExecutionConfig
+from max._driver.max_license.hal.status import STATUS_UNSUPPORTED, HALError
 from max._driver.max_license.hal import (
     Context,
     FunctionHandle,
@@ -615,9 +616,18 @@ struct DeviceFunction[
         ):
             self._check_pdl_wait(execution_config.get_launch_attributes())
         try:
-            var config = Self._MaxPlugin._normalize_config(
-                execution_config, Span(attributes)
-            )
+            var config = Self._MaxPlugin._normalize_config(execution_config)
+            comptime if conforms_to(
+                Self._MaxPlugin.ExecutionConfigType,
+                LaunchAttributeHolderExecutionConfig,
+            ):
+                config.prepend_launch_attributes(Span(attributes))
+            else:
+                if attributes:
+                    raise HALError(
+                        STATUS_UNSUPPORTED,
+                        message="this target doesn't take launch attributes",
+                    )
             stream._pack_and_launch_chained[
                 Self.Wrapper, Self.declared_arg_types
             ](

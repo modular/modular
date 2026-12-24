@@ -56,7 +56,7 @@ from max._driver.max_license.hal.kernel_args import (
 )
 from max._driver.max_license.hal.plugins import FunctionHandle
 from max._driver.max_license.hal.queue import Queue
-from max._driver.max_license.hal.status import HALError, STATUS_UNSUPPORTED
+from max._driver.max_license.hal.status import HALError
 from max._driver.max_license.hal.execution_config.cpu_execution_config import (
     CPUExecutionConfiguration,
 )
@@ -212,40 +212,29 @@ trait MaxPluginHooks:
     @staticmethod
     def _normalize_config[
         ExecutionConfigType: ExecutionConfig,
-        o: ImmOrigin,
         //,
-    ](
-        config: ExecutionConfigType,
-        attributes: Span[LaunchAttribute, o],
-    ) raises HALError -> Self.ExecutionConfigType:
+    ](config: ExecutionConfigType) raises HALError -> Self.ExecutionConfigType:
         """Converts the config of a launch to this target's config type.
 
         The default implementation calls `normalize_to()` on `config` with the
-        target's type, and refuses any launch attributes.
+        target's type.
 
         The default implementation will fail to compile if the config type has
         no default constructor.
 
         Parameters:
             ExecutionConfigType: The type of the config the caller passed.
-            o: The origin of `attributes`.
 
         Args:
             config: The config the caller passed.
-            attributes: Launch attributes to apply.
 
         Returns:
             The same launch, as this target's config type.
 
         Raises:
-            If the target can't launch `config` or `attributes`.
+            If the target can't launch `config`.
         """
         comptime if conforms_to(Self.ExecutionConfigType, Defaultable):
-            if len(attributes) != 0:
-                raise HALError(
-                    STATUS_UNSUPPORTED,
-                    message="this target doesn't take launch attributes",
-                )
             return config.normalize_to[Self.ExecutionConfigType]()
         else:
             comptime assert False, (

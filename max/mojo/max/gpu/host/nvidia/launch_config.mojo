@@ -83,6 +83,19 @@ trait LaunchAttributeHolderExecutionConfig(ExecutionConfig):
         """
         ...
 
+    def prepend_launch_attributes[
+        o: ImmOrigin
+    ](mut self, attributes: Span[LaunchAttribute, o]):
+        """Puts `attributes` before the launch attributes already set.
+
+        Parameters:
+            o: The origin of `attributes`.
+
+        Args:
+            attributes: The attributes to put first.
+        """
+        ...
+
 
 def _holds_cluster_dim_attribute[
     o: ImmOrigin

@@ -181,8 +181,8 @@ The MAX hooks (`max/mojo/max/_plugin/opencl/__init__.mojo`) set `barrier_fn` to
 `_Z7barrierj(3)`, a work-group barrier that also orders global memory, which
 lowers to `OpControlBarrier` with Workgroup scopes and semantics 784. The same
 struct implements the launch hooks. The default `_normalize_config()` converts a
-launch to a grid/block config, and raises for launch attributes and dynamic
-shared memory. `enqueue` passes the config to `Queue.execute_grid_block()`.
+launch to a grid/block config. A launch with launch attributes or dynamic shared
+memory raises. `enqueue` passes the config to `Queue.execute_grid_block()`.
 
 ## Runtime tests
 

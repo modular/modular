@@ -24,7 +24,6 @@ from max.gpu.host import (
     DeviceContext,
     DeviceBuffer,
     DeviceFunction,
-    LaunchAttribute,
 )
 from max.gpu.host._legacy.dim import Dim
 from max.gpu.host import (
@@ -2004,7 +2003,7 @@ def _enqueue_function_non_device_passable[
         api_name="DeviceContext.enqueue_function",
     ]()
     var config = DeviceContext[target].MaxPlugin._normalize_config(
-        launch_config, Span(List[LaunchAttribute]())
+        launch_config
     )
     ctx._hal_stream()[]._pack_and_launch_chained[
         hal_f.Wrapper, hal_f.declared_arg_types

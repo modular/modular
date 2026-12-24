@@ -49,7 +49,6 @@ from max._driver.max_license.hal.status import HALError
 from max.gpu.host import (
     ExecutionConfig,
     GridBlockExecutionConfig,
-    LaunchAttribute,
 )
 
 
@@ -248,12 +247,8 @@ struct CudaMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
     @staticmethod
     def _normalize_config[
         ExecutionConfigType: ExecutionConfig,
-        o: ImmOrigin,
         //,
-    ](
-        config: ExecutionConfigType,
-        attributes: Span[LaunchAttribute, o],
-    ) raises HALError -> Self.ExecutionConfigType:
+    ](config: ExecutionConfigType) raises HALError -> Self.ExecutionConfigType:
         """Converts a grid/block config to this target's config type."""
         comptime assert conforms_to(
             ExecutionConfigType, GridBlockExecutionConfig
@@ -261,7 +256,7 @@ struct CudaMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
         return _to_gpu_execution_config[
             has_cluster_dim=_supports_cluster_launch[Self.hooks_target](),
             has_constant_memory=True,
-        ](config, attributes=Optional(attributes))
+        ](config)
 
     @staticmethod
     def enqueue[

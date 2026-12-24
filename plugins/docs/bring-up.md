@@ -631,10 +631,12 @@ launches typed kernels implements these members of its MAX hooks
   which has no grid or block dimensions. A device that launches a grid of
   blocks names a grid/block config, such as `GPUExecutionConfiguration`
   (`hal/execution_config/gpu_execution_config.mojo`).
-- `_normalize_config`: converts the config and launch attributes the caller
-  passed into your `ExecutionConfigType`. Reject a config type you never
-  launch at compile time, and raise a `HALError` for a value or attribute your
-  device can't launch. The default fails to compile.
+- `_normalize_config`: converts the config the caller passed into your
+  `ExecutionConfigType`. The default makes an empty config of that type and has
+  the caller's config copy its fields onto it with `normalize_to()`, so your
+  config type needs a default constructor. Override it only for a conversion
+  that `normalize_to()` can't express. A launch that carries extra launch
+  attributes raises unless your config type holds launch attributes.
 - `enqueue`: launches the loaded function on the queue with the packed arguments
   and your normalized config. The conversion before it has already rejected grid
   and block dimensions outside `[1, Int32.max]`. `Queue.execute_grid_block()`

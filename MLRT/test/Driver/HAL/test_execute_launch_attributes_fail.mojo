@@ -64,6 +64,14 @@ struct AttributeConfig(
     ) raises HALError:
         self.attributes = attributes^
 
+    def prepend_launch_attributes[
+        o: ImmOrigin
+    ](mut self, attributes: Span[LaunchAttribute, o]):
+        var all_attributes = List[LaunchAttribute]()
+        all_attributes.extend(attributes)
+        all_attributes.extend(Span(self.attributes))
+        self.attributes = all_attributes^
+
 
 def scale(x: Float32, result: MutPointer[Float32, MutUnsafeUntrackedOrigin]):
     result[] = 2 * x
