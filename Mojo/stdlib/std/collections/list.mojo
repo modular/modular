@@ -714,6 +714,31 @@ struct List[T: AnyType, /](
                 return True
         return False
 
+    @stable(since="1.0")
+    @__allow_legacy_custom_self_type
+    def __contains__[
+        dtype: DType, //
+    ](self: List[Scalar[dtype]], value: Scalar[dtype], /) -> Bool:
+        """Verify if a given value is present in the list.
+
+        Parameters:
+            dtype: The DType of the scalars stored in the list.
+
+        Args:
+            value: The value to find.
+
+        Returns:
+            True if the value is contained in the list, False otherwise.
+
+        Examples:
+
+        ```mojo
+        var x: List[Int32] = [1, 2, 3]
+        print("x contains 3" if Int32(3) in x else "x does not contain 3")
+        ```
+        """
+        return value in Span(self)
+
     def __mul__(
         self, x: Int
     ) -> Self where conforms_to(Self.T, Copyable & Deinitable):
