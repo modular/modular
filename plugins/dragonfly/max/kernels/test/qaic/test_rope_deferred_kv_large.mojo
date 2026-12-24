@@ -15,10 +15,14 @@
 # can map: about 4.3 GiB of fp16, with the live pages in the LAST blocks, past
 # the first 4 GiB (element 2^31). The store runs through the production
 # `rope_norm_split_store_paged_ragged_npu[deferred_kv=True]` launch and the
-# deferred device function, and both match a host reference.
+# deferred device function, and both match a host reference. The plain
+# `rope_split_store_paged_ragged_npu[deferred_kv=True]` launch (the
+# `kv_cache.rope_split_store.ragged.paged` op's kernel) runs over the same
+# pool against its own reference.
 #
-# 4-5 GiB of live device allocations: like `test_fa_deferred_kv_large.mojo`,
-# run it by hand on an idle device, not under `//...`.
+# 4-5 GiB of live device allocations and about 9 GiB of host lists (the
+# pool and its reference): like `test_fa_deferred_kv_large.mojo`, run it by
+# hand on an idle device, not under `//...`.
 
 from std.collections import List
 from std.os import getenv
@@ -30,6 +34,7 @@ from std.sys import exit
 from builtin_kernels.qaic.rope_split_store import (
     rope_norm_split_store_paged_ragged_device,
     rope_norm_split_store_paged_ragged_npu,
+    rope_split_store_paged_ragged_npu,
 )
 from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES
 from qaic_max import NPUExecutionConfiguration
@@ -172,6 +177,73 @@ def _store_reference(
                 token * _COMBINED + _Q_DIM + _KV_ROW + kv_head * _D,
                 gamma,
             )
+
+
+def _rope_head(
+    qkv: List[Scalar[DTYPE]],
+    freqs: List[Scalar[DTYPE]],
+    mut dst: List[Scalar[DTYPE]],
+    dst_off: Int,
+    src_off: Int,
+    freq_row: Int,
+):
+    """The plain op's reference for one head: RoPE (`rotate_half`), store."""
+    var half = _D // 2
+    for p in range(half):
+        var c = Float32(freqs[freq_row + 2 * p])
+        var s = Float32(freqs[freq_row + 2 * p + 1])
+        var x0 = Float32(qkv[src_off + p])
+        var x1 = Float32(qkv[src_off + p + half])
+        dst[dst_off + p] = Scalar[DTYPE](x0 * c - x1 * s)
+        dst[dst_off + p + half] = Scalar[DTYPE](x0 * s + x1 * c)
+
+
+def _plain_store_reference(
+    qkv: List[Scalar[DTYPE]],
+    freqs: List[Scalar[DTYPE]],
+    mut q_out: List[Scalar[DTYPE]],
+    mut kv_ref: List[Scalar[DTYPE]],
+    lut: List[UInt32],
+):
+    """The host reference for the plain op: every (token, head) item."""
+    for token in range(_Q_LEN):
+        var pos = _PRIOR + token
+        var freq_row = pos * _D
+        for head in range(_NUM_Q_HEADS):
+            _rope_head(
+                qkv,
+                freqs,
+                q_out,
+                token * _Q_DIM + head * _D,
+                token * _COMBINED + head * _D,
+                freq_row,
+            )
+        for kv_head in range(_HKV):
+            var lut_block, tok_in_block = divmod(pos, _PAGE_SIZE)
+            var block_idx = Int(lut[lut_block])
+            var row_off = (
+                block_idx * 2 * _NUM_LAYERS * _PAGE_SIZE * _KV_ROW
+                + tok_in_block * _KV_ROW
+                + kv_head * _D
+            )
+            var k_off = _LAYER_IDX * _PAGE_SIZE * _KV_ROW + row_off
+            var v_off = (
+                _NUM_LAYERS * _PAGE_SIZE * _KV_ROW
+                + _LAYER_IDX * _PAGE_SIZE * _KV_ROW
+                + row_off
+            )
+            _rope_head(
+                qkv,
+                freqs,
+                kv_ref,
+                k_off,
+                token * _COMBINED + _Q_DIM + kv_head * _D,
+                freq_row,
+            )
+            for i in range(_D):
+                kv_ref[v_off + i] = qkv[
+                    token * _COMBINED + _Q_DIM + _KV_ROW + kv_head * _D + i
+                ]
 
 
 def _max_abs_err(
@@ -346,6 +418,49 @@ def main() raises:
         kv_err = _max_abs_err(kv_h, kv_ref, _KV_ELEMS)
         print("    device function: q_out max_abs_err=", q_err)
         print("    device function: kv max_abs_err=", kv_err)
+        all_ok = all_ok and q_err < _TOL and kv_err < _TOL
+
+        # The plain op (`kv_cache.rope_split_store.ragged.paged`), deferred
+        # over the same pool: no norms, so its own host reference, written
+        # into the zeroed norm references to keep host memory to one pool copy.
+        for i in range(_Q_ELEMS):
+            q_ref[i] = 0
+        for i in range(_KV_ELEMS):
+            kv_ref[i] = 0
+        _plain_store_reference(qkv_h, freqs_h, q_ref, kv_ref, lut_h)
+        ctx.enqueue_copy(q_out_d, q_out_h.unsafe_ptr())
+        ctx.enqueue_copy(kv_d, kv_h.unsafe_ptr())
+        rope_split_store_paged_ragged_npu[interleaved=False, deferred_kv=True](
+            qkv_d.unsafe_ptr().as_unsafe_any_origin(),
+            freqs_d.unsafe_ptr().as_unsafe_any_origin(),
+            q_out_d.unsafe_ptr().as_unsafe_any_origin(),
+            roff_d.unsafe_ptr().as_unsafe_any_origin(),
+            clen_d.unsafe_ptr().as_unsafe_any_origin(),
+            DeferredBuffer[DTYPE](
+                unsafe_device_ptr=kv_d.unsafe_ptr().as_unsafe_any_origin(),
+                count=_KV_ELEMS,
+            ),
+            lut_d.unsafe_ptr().as_unsafe_any_origin(),
+            _Q_LEN,
+            _BATCH,
+            _Q_DIM,
+            _COMBINED,
+            _D,
+            _HKV,
+            _NUM_LAYERS,
+            _PAGE_SIZE,
+            _PAGES_PER_SEQ,
+            _LAYER_IDX,
+            ctx,
+        )
+        ctx.synchronize()
+        ctx.enqueue_copy(q_out_h, q_out_d)
+        ctx.enqueue_copy(kv_h, kv_d)
+        ctx.synchronize()
+        q_err = _max_abs_err(q_out_h, q_ref, _Q_ELEMS)
+        kv_err = _max_abs_err(kv_h, kv_ref, _KV_ELEMS)
+        print("    plain op deferred: q_out max_abs_err=", q_err)
+        print("    plain op deferred: kv max_abs_err=", kv_err)
         all_ok = all_ok and q_err < _TOL and kv_err < _TOL
 
         # The host lists' last use is an async copy; keep them alive past the

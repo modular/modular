@@ -23,6 +23,7 @@ from std.math import abs, ceildiv, floor, max, min
 from std.sys import exit
 
 from qaic_max import NPUExecutionConfiguration
+from qaic_max.mapping import DeferredBuffer
 
 from builtin_kernels.qaic.rope_split_store import (
     mxint8_block,
@@ -88,6 +89,38 @@ def _launch_production[interleaved: Bool](ctx: DeviceContext, a: Args) raises:
         a.row_offsets.as_unsafe_any_origin(),
         a.cache_lengths.as_unsafe_any_origin(),
         a.kv_blocks.as_unsafe_any_origin(),
+        a.lookup_table.as_unsafe_any_origin(),
+        a.total_seq_len,
+        a.batch_size,
+        a.q_dim,
+        a.combined_dim,
+        a.head_size,
+        a.num_kv_heads,
+        a.num_layers,
+        a.page_size,
+        a.lut_stride,
+        a.layer_idx,
+        ctx,
+    )
+
+
+def _launch_deferred[interleaved: Bool](ctx: DeviceContext, a: Args) raises:
+    """The production launch over a cache the launch maps none of."""
+    var num_blocks = a.batch_size * a.lut_stride
+    var kv_row = a.num_kv_heads * a.head_size
+    var kv_elems = num_blocks * 2 * a.num_layers * a.page_size * kv_row
+    rope_split_store_paged_ragged_npu[
+        interleaved=interleaved, deferred_kv=True
+    ](
+        a.qkv.as_unsafe_any_origin(),
+        a.freqs.as_unsafe_any_origin(),
+        a.q_out.as_unsafe_any_origin(),
+        a.row_offsets.as_unsafe_any_origin(),
+        a.cache_lengths.as_unsafe_any_origin(),
+        DeferredBuffer[DTYPE](
+            unsafe_device_ptr=a.kv_blocks.as_unsafe_any_origin(),
+            count=kv_elems,
+        ),
         a.lookup_table.as_unsafe_any_origin(),
         a.total_seq_len,
         a.batch_size,
@@ -277,21 +310,25 @@ def run_case[
         kv_expected,
     )
 
-    for launch in range(3):
+    for launch in range(4):
         ctx.enqueue_copy(q_d, q_init)
         ctx.enqueue_copy(kv_d, kv_init)
         var name: String
-        if launch == 0:
-            name = "all cores, all threads"
-            _launch_device[DRAGONFLY_NUM_CORES, interleaved](
-                ctx, args, NPU_ALL_THREADS
-            )
-        elif launch == 1:
-            name = "3 cores, all threads"
-            _launch_device[3, interleaved](ctx, args, NPU_ALL_THREADS)
-        else:
-            name = "1 core, HVX threads"
-            _launch_device[1, interleaved](ctx, args, hvx_mask())
+        match launch:
+            case 0:
+                name = "all cores, all threads"
+                _launch_device[DRAGONFLY_NUM_CORES, interleaved](
+                    ctx, args, NPU_ALL_THREADS
+                )
+            case 1:
+                name = "3 cores, all threads"
+                _launch_device[3, interleaved](ctx, args, NPU_ALL_THREADS)
+            case 2:
+                name = "1 core, HVX threads"
+                _launch_device[1, interleaved](ctx, args, hvx_mask())
+            case _:
+                name = "deferred-KV production"
+                _launch_deferred[interleaved](ctx, args)
         ctx.enqueue_copy(q_h, q_d)
         ctx.enqueue_copy(kv_h, kv_d)
         ctx.synchronize()
