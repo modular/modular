@@ -62,9 +62,9 @@ def vec_func(
     var val_f16 = Float16(tid) * Float16(7.7)
     var val_f64 = Float64(tid) * Float64(7.7)
     if tid < len:
-        out_bf16[tid] = val_bf16  # breakpoint1
-        out_f16[tid] = val_f16
-        out_f64[tid] = val_f64
+        out_bf16.unsafe_offset(tid)[] = val_bf16  # breakpoint1
+        out_f16.unsafe_offset(tid)[] = val_f16
+        out_f64.unsafe_offset(tid)[] = val_f64
 
 
 def run_vec_func(ctx: DeviceContext) raises:

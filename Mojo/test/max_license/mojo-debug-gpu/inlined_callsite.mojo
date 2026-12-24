@@ -45,7 +45,7 @@ def vec_func(
     var tid = get_tid()
     var tid2 = get_tid()  # breakpoint1
     if tid < len:
-        output[tid] = Float32(tid2)
+        output.unsafe_offset(tid)[] = Float32(tid2)
 
 
 def run_vec_func(ctx: DeviceContext) raises:
