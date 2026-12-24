@@ -170,3 +170,69 @@ struct P[T: Copyable & Deinitable](Copyable):
     var b: Self.T
     # follows by a trivial field
     var c: Int
+
+
+# CHECK-LABEL: lit.struct.decl @TrivialView
+# CHECK: lit.fn @"__deinit__{{[^"]*}}"no_nested_origin_access
+# CHECK-DAG: lit.fn @"__init__(move:trivial_syn::TrivialView{{.*}}no_nested_origin_access
+# CHECK-DAG: lit.fn @"__init__(copy:trivial_syn::TrivialView{{.*}}no_nested_origin_access
+struct TrivialView[origin: MutOrigin](TrivialRegisterPassable):
+    var ptr: Pointer[Int, Self.origin]
+
+
+# CHECK-LABEL: lit.struct.decl @NontrivialView
+# CHECK: lit.fn @"__deinit__{{[^"]*}}"[
+# CHECK: lit.fn @"__init__(move:trivial_syn::NontrivialView
+# CHECK-NOT: no_nested_origin_access
+# CHECK-SAME: attributes
+# CHECK: lit.fn @"__init__(copy:trivial_syn::NontrivialView
+# CHECK-NOT: no_nested_origin_access
+# CHECK-SAME: attributes
+struct NontrivialView[origin: MutOrigin](Copyable):
+    var ptr: Pointer[Int, Self.origin]
+    var value: NotTrivial
+
+
+# CHECK-LABEL: lit.struct.decl @RegisterView
+# CHECK: lit.fn @"__init__(move:trivial_syn::RegisterView{{.*}}no_nested_origin_access
+# CHECK-NEXT: %{{.*}} = lit.load.consume %move
+# CHECK: lit.alias.decl __unsafe_is_trivially_movable: !Bool = <{:scalar<bool> true}>
+struct RegisterView[origin: MutOrigin](Copyable, RegisterPassable):
+    var ptr: Pointer[Int, Self.origin]
+
+    def __init__(out self, *, copy: Self):
+        self.ptr = copy.ptr
+        self.ptr[] = 0
+
+
+# CHECK-LABEL: lit.struct.decl @MemoryView
+# CHECK: lit.fn @"__deinit__{{[^"]*}}"no_nested_origin_access
+# CHECK: lit.fn @"__init__(move:trivial_syn::MemoryView{{.*}}no_nested_origin_access
+# CHECK: lit.fn @"__init__(copy:trivial_syn::MemoryView{{.*}}no_nested_origin_access
+struct MemoryView[origin: MutOrigin](Copyable):
+    var ptr: Pointer[Int, Self.origin]
+
+
+struct CheckedField(Copyable):
+    var value: Int
+
+    def __init__(out self, *, copy: Self) __accesses(nested_origins=.read_only):
+        self.value = copy.value + 1
+
+    def __init__(out self, *, deinit move: Self) __accesses(
+        nested_origins=.read_none
+    ):
+        self.value = move.value + 1
+
+    def __deinit__(deinit self) __accesses(nested_origins=.read_none):
+        pass
+
+
+# CHECK-LABEL: lit.struct.decl @CheckedWrapper
+# CHECK: lit.fn @"__deinit__{{[^"]*}}"no_nested_origin_access
+# CHECK: lit.fn @"__init__(move:trivial_syn::CheckedWrapper{{.*}}no_nested_origin_access
+# CHECK: lit.call {{.*}}@CheckedField::@"__init__(move:
+# CHECK: lit.fn @"__init__(copy:trivial_syn::CheckedWrapper{{.*}}no_nested_origin_exclusivity
+# CHECK: lit.call {{.*}}@CheckedField::@"__init__(copy:
+struct CheckedWrapper(Copyable):
+    var field: CheckedField

@@ -52,19 +52,19 @@ struct S1[X: Int](R1, R1Child, R2, TrivialRegisterPassable):
     def f2(self, x: Int):
         pass
 
-    # CHECK: lit.fn @"__deinit__[[DEL_NAME:.+]]"[
+    # CHECK: lit.fn @"__deinit__[[DEL_NAME:[^"]+]]"no_nested_origin_access[
     # Synthesized function:
-    # CHECK: lit.fn @"__init__[[MOVEINIT_NAME:.+]]"[
+    # CHECK: lit.fn @"__init__[[MOVEINIT_NAME:[^"]+]]"no_nested_origin_access[
 
     # CHECK: kgen.conformance @{{.*}}AnyType
     # CHECK-NEXT: }
 
     # CHECK: kgen.conformance @{{.*}}Deinitable
-    # CHECK-NEXT: kgen.witness "__deinit__{{.*}}" : {{.*}} = {{.*}}@S1::@"__deinit__{{.*}}"<:!Int X>
+    # CHECK-NEXT: kgen.witness "__deinit__{{.*}}" : {{.*}} = rebind({{.*}}no_nested_origin_access{{.*}}@S1::@"__deinit__[[DEL_NAME]]"<:!Int X>>)
     # CHECK-NEXT: kgen.witness "__unsafe_is_trivially_deinitable" : !Bool = {:scalar<bool> true}
 
     # CHECK: kgen.conformance @{{.*}}Movable
-    # CHECK-NEXT: kgen.witness "__init__{{.*}}(*, "move":{{.*}} = {{.*}}@S1::@"__init__{{.*}}"{{.*}}<:!Int X>
+    # CHECK-NEXT: kgen.witness "__init__{{.*}}(*, "move":{{.*}} = rebind({{.*}}no_nested_origin_access{{.*}}@S1::@"__init__[[MOVEINIT_NAME]]"<:!Int X>>)
     # CHECK-NEXT: kgen.witness "__unsafe_is_trivially_movable" : !Bool = {:scalar<bool> true}
 
     # CHECK: kgen.conformance [[R1_REF:@[^ ]*R1]] {

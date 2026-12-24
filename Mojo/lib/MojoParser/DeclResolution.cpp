@@ -4915,12 +4915,18 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
   // If the struct conforms to well-known traits but doesn't have explicit
   // implementations of the corresponding methods, add signatures for them.
   // These can all be synthesized without resolving the members.
+  SmallVector<FnOp, 3> synthesizedSpecialFns;
+  if (synthesizedDtorDecl)
+    synthesizedSpecialFns.push_back(synthesizedDtorDecl->getOp());
+
   if (std::optional<ConstraintAttr> movableConstraint =
           getOp().getConformanceCondition("Movable")) {
     FnOp moveFn = lookupSpecialInit(*this, SpecialFunctionKind::kMoveCtor);
-    if (!moveFn)
+    if (!moveFn) {
       moveFn = StructEmitter(*this).synthesizeEmptyMoveOrCopyInit(
           /*isMove=*/true, *movableConstraint);
+      synthesizedSpecialFns.push_back(moveFn);
+    }
     if (moveFn) {
       synthesizeTrivialFlagIfNeeded(SpecialFunctionKind::kMoveCtor);
       structOp.setMoveInitAttr(
@@ -4930,9 +4936,11 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
   if (std::optional<ConstraintAttr> copyableConstraint =
           getOp().getConformanceCondition("Copyable")) {
     FnOp copyFn = lookupSpecialInit(*this, SpecialFunctionKind::kCopyCtor);
-    if (!copyFn)
+    if (!copyFn) {
       copyFn = StructEmitter(*this).synthesizeEmptyMoveOrCopyInit(
           /*isMove=*/false, *copyableConstraint);
+      synthesizedSpecialFns.push_back(copyFn);
+    }
     if (copyFn) {
       synthesizeTrivialFlagIfNeeded(SpecialFunctionKind::kCopyCtor);
       structOp.setCopyInitAttr(
@@ -5108,6 +5116,24 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
           return failure();
       }
     }
+  }
+
+  // We inject synthesized copy/move ctors and destructor before resolving the
+  // fields within the struct (because doing so can refer back to them).
+  // However, we can't know the accesses() effects of those methods until after
+  // we know the types of the fields.  In particular, if all the fields have no
+  // nested origin access, then we can infer that for the synthesized member as
+  // well.  This is similar to the "is trivial" bits but more limited, and part
+  // of the function signature, not a lazily resolved property of an alias.
+  //
+  // At this point we know the types of the fields, so we can refine the
+  // signatures using the access contracts of the fields' lifecycle methods.
+  if (!hasBadMember) {
+    StructEmitter emitter(*this);
+    for (FnOp fn : synthesizedSpecialFns)
+      if (fn)
+        emitter.refineSynthesizedLifecycleAccess(
+            *resolver.getDeclForFuncSymbol(getFullyResolvedSymbolRef(fn)));
   }
 
   // Decorator expressions can look up the fieldwise initializer, whose typed

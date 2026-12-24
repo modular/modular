@@ -340,7 +340,7 @@ struct StructExample(ImplicitlyCopyable, RegisterPassable):
 
 
 # CHECK-LABEL: lit.struct.decl @ValueMem(!AnyType_Copyable_Deinitable_ImplicitlyCopyable_Movable)
-# CHECK: move :!lit.generator<[2]({{.*}} deinit_mem, ?, {{.*}} byref_result) {{.*}}@ValueMem::@"__init__(move:
+# CHECK: move :!lit.generator<[2]no_nested_origin_access({{.*}} deinit_mem, ?, {{.*}} byref_result) {{.*}}@ValueMem::@"__init__(move:
 @fieldwise_init
 struct ValueMem(ImplicitlyCopyable):
     var a: Int  # Trivial

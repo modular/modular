@@ -180,6 +180,12 @@ NestedOriginAccess FnOriginMetadataAttr::getNestedOriginAccess() const {
   return getEffectiveNestedOriginAccess(getNestedOriginAccessMode());
 }
 
+FnOriginMetadataAttr
+FnOriginMetadataAttr::getWithNestedOriginAccess(NestedOriginAccess mode) const {
+  return get(getContext(), getNumImplicitOriginDecls(), getCaptureOrigins(),
+             getDefinesInteriorOrigins(), mode, getAccessSets());
+}
+
 SmallVector<VariadicKind>
 LIT::getContextualVariadicParams(ArrayRef<Operation *> ops) {
   SmallVector<VariadicKind> variadics;

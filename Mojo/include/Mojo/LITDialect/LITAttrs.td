@@ -155,6 +155,9 @@ def LIT_FnOriginMetadataAttr : LITAttr<"FnOriginMetadata",
     /// Do not use this accessor when rebuilding metadata.
     NestedOriginAccess getNestedOriginAccess() const;
 
+    /// Replace the nested-origin mode without changing any other metadata.
+    FnOriginMetadataAttr getWithNestedOriginAccess(NestedOriginAccess mode) const;
+
     /// Reconstruct the metadata with the union of the current capture origins
     /// with the new capture origins.
     FnOriginMetadataAttr addCaptureOrigins(TypedAttr origins);

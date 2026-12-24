@@ -848,6 +848,11 @@ SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
               return SpecialMemberInfo::available(rebound);
           break;
         }
+        // A thunk can also adapt nested-origin effects for a memory
+        // destructor. Keep its bound callee when the thunk is still needed.
+        if (auto rebound = dyn_cast_if_present<TypedAttr>(
+                evaluator.getReboundAttribute(dtorAttr)))
+          return SpecialMemberInfo::available(rebound);
       }
     }
 
