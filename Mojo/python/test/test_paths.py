@@ -130,3 +130,39 @@ def test_build_mojo_source_package_failure_leaves_no_artifact() -> None:
             f"Failed build left files behind: "
             f"{sorted(p.name for p in cache_dir.iterdir())}"
         )
+
+
+def test_build_mojo_source_package_recompiles_after_source_change() -> None:
+    """Editing a package source must invalidate the shared cache.
+
+    The compiled artifact is cached by a key shared between processes, so a
+    path-only key keeps loading the first build after the source changes.
+    """
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        package_dir = Path(tmp_dir) / "package"
+        package_dir.mkdir()
+        init_file = package_dir / "__init__.mojo"
+        init_file.write_text("fn value() -> Int:\n    return 1\n")
+
+        compile_count = 0
+
+        def fake_precompile(args: list[str], **kwargs: object) -> MagicMock:
+            nonlocal compile_count
+            compile_count += 1
+            Path(args[args.index("-o") + 1]).write_text(init_file.read_text())
+            return MagicMock()
+
+        with (
+            patch(
+                "mojo.paths.subprocess_run_mojo", side_effect=fake_precompile
+            ),
+            patch("mojo.paths.tempfile.gettempdir", return_value=tmp_dir),
+        ):
+            first = _build_mojo_source_package(package_dir)
+
+            init_file.write_text("fn value() -> Int:\n    return 2\n")
+            second = _build_mojo_source_package(package_dir)
+
+        assert compile_count == 2
+        assert first != second
+        assert second.read_text() == "fn value() -> Int:\n    return 2\n"
