@@ -23,9 +23,9 @@ def gpu_kernel[
     rhs: ImmPointer[Float32, rhs_origin],
     lhs: ImmPointer[Float32, lhs_origin],
 ):
-    dst[block_idx.x * 4 + thread_idx.x] = (
-        rhs[block_idx.x * 4 + thread_idx.x]
-        + lhs[block_idx.x * 4 + thread_idx.x]
+    dst.unsafe_offset(block_idx.x * 4 + thread_idx.x)[] = (
+        rhs.unsafe_offset(block_idx.x * 4 + thread_idx.x)[]
+        + lhs.unsafe_offset(block_idx.x * 4 + thread_idx.x)[]
     )
 
     _ = TileTensor(dst, row_major[16, 1]())

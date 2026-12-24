@@ -44,7 +44,7 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 CONV = "conv"
@@ -88,13 +88,13 @@ class Lfm3Config(
     taps: tuple[TapSpec, ...] = ()
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """Returns the text config's decoder layer count."""
         return int(huggingface_config.get_text_config().num_hidden_layers)
 
     @classmethod
     def calculate_max_seq_len(
-        cls, huggingface_config: AutoConfig, model_config: MAXModelConfig
+        cls, huggingface_config: PreTrainedConfig, model_config: MAXModelConfig
     ) -> int:
         """Returns the max sequence length the text config allows."""
         return super().calculate_max_seq_len(
@@ -104,7 +104,7 @@ class Lfm3Config(
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -207,7 +207,7 @@ class Lfm3Config(
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
         outputs: ModelOutputConfig,
     ) -> Self:

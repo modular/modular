@@ -109,7 +109,8 @@ struct GatherSource[
                     + Int(in_page) * self.row_stride_bytes
                 )
             return (
-                Int(self.page_table[page]) * self.page_stride_bytes
+                Int(self.page_table.unsafe_offset(page)[])
+                * self.page_stride_bytes
                 + Int(in_page) * self.row_stride_bytes
             )
         else:
@@ -128,7 +129,7 @@ def _src_offset_bytes[
 ) -> Int:
     if r >= num_rows:
         return fill_off
-    var id = Int(row_ids[r])
+    var id = Int(row_ids.unsafe_offset(r)[])
     return fill_off if id < 0 else src.row_offset_bytes(id)
 
 
@@ -237,7 +238,8 @@ def leading_valid_rows(
     rewrite: a binary search for the first negative id.
     """
     return bisect_left(
-        count, lambda (i: Int) {row_ids} -> Bool: row_ids[i] >= 0
+        count,
+        lambda (i: Int) {row_ids} -> Bool: row_ids.unsafe_offset(i)[] >= 0,
     )
 
 

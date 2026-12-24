@@ -39,14 +39,14 @@ def oob_global_write[
     var thread_id = thread_idx.x
     # In-bounds write first: an observable side effect that guarantees the
     # kernel is launched and not elided.
-    dst[thread_id] = Float32(thread_id)
+    dst.unsafe_offset(thread_id)[] = Float32(thread_id)
     # `dst` holds `n` elements (valid indices 0 .. n-1). Writing at `n +
     # thread_id` is a realistic off-by-one-buffer overflow. It is caught by:
     #   * the redzone debug allocator (MODULAR_DEBUG_DEVICE_ALLOCATOR=
     #     out-of-bounds), which validates guard patterns at free time; and
     #   * compute-sanitizer `memcheck`, but ONLY when the caching allocator is
     #     bypassed so memcheck sees the true 64-byte buffer bound.
-    dst[thread_id + n] = Float32(1.0)
+    dst.unsafe_offset(thread_id + n)[] = Float32(1.0)
 
 
 def main() raises:

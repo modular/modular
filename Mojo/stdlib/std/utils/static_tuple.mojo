@@ -78,11 +78,6 @@ struct StaticTuple[T: _StaticTupleTraits, size: Int](
         size: The size of the tuple.
     """
 
-    @doc_hidden
-    @deprecated(use=T)
-    comptime element_type = Self.T
-    """Alias for `T`."""
-
     comptime _mlir_type = __mlir_type[
         `!pop.array<`, Self.size.__mlir_index__(), `, `, Self.T, `>`
     ]

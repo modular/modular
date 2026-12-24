@@ -25,7 +25,7 @@ from max.pipelines.lib.config import MAXModelConfig, PipelineConfig
 from max.pipelines.lib.interfaces import ArchConfig
 from max.pipelines.modeling.config_enums import SupportedEncoding
 from max.pipelines.modeling.types import InputModality, PipelineTask
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 # Text sequence length for FLUX.2 pipelines.
@@ -59,7 +59,7 @@ class Flux2ArchConfig(ArchConfig):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The fixed text sequence length; the checkpoint does not set it."""

@@ -83,18 +83,6 @@ trait HasherBuilder:
         return hasher.finish()
 
 
-@doc_hidden
-@deprecated(use=DefaultHasher)
-comptime default_hasher = DefaultHasher
-"""Alias for `DefaultHasher`."""
-
-
-@doc_hidden
-@deprecated(use=DefaultComptimeHasher)
-comptime default_comp_time_hasher = DefaultComptimeHasher
-"""Alias for `DefaultComptimeHasher`."""
-
-
 trait Hasher:
     """A trait for types that can incrementally compute hash values.
 

@@ -10,11 +10,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Checks GPT-OSS converts its logits inside the tail's head.
+"""Checks GPT-OSS returns the tail's logits as its head leaves them.
 
 Nothing compiles or runs. The real text-model `forward` runs over a stand-in
-with no layers and a spy for the tail. Main cast the tail's logits after it
-returned; an old post-tail wrapper fails both checks.
+with no layers and a spy for the tail. The head adds no cast, so the logits
+keep the projection's dtype; a post-tail wrapper fails the first check.
 """
 
 from __future__ import annotations
@@ -65,7 +65,7 @@ def _identity(rows: Tensor) -> Tensor:
     return rows
 
 
-def test_the_text_model_returns_the_tail_result_with_the_conversion_in_the_head(
+def test_the_text_model_returns_the_tail_result_in_the_projection_dtype(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     heads: list[LogitsHead] = []
@@ -107,6 +107,6 @@ def test_the_text_model_returns_the_tail_result_with_the_conversion_in_the_head(
         names = [
             op.name for op in graph._mlir_op.regions[0].blocks[0].operations
         ]
-        assert logits.dtype == DType.float32
+        assert logits.dtype == DType.bfloat16
         assert not logits.is_distributed
-    assert len([n for n in names if "cast" in n]) == 1, names
+    assert not [n for n in names if "cast" in n], names

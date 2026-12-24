@@ -77,7 +77,7 @@ struct TmemAllocation[
             smem_addr.ptr, UInt32(Self.max_cols)
         )
         syncwarp()
-        return Self(smem_addr.ptr[0])
+        return Self(smem_addr.ptr[])
 
     @staticmethod
     @inline(.always)
@@ -88,7 +88,7 @@ struct TmemAllocation[
             smem_addr: Shared memory slot holding the TMEM address
                 previously written by `allocate`.
         """
-        return Self(smem_addr.ptr[0])
+        return Self(smem_addr.ptr[])
 
     @inline(.always)
     def release_lock(self):

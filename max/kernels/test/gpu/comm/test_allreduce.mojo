@@ -28,7 +28,7 @@ from max.gpu.host import (
     DeviceBuffer,
     DeviceContext,
     DeviceMulticastBuffer,
-    get_gpu_target,
+    default_accelerator,
 )
 from std.testing import assert_almost_equal, assert_true
 
@@ -389,7 +389,7 @@ def run_allreduce_sweep[use_multimem: Bool]() raises:
         comptime dtype = test_dtypes[dtype_idx]
         comptime length = test_lengths[length_idx]
         comptime use_custom_epilogue = epilogue_idx == 1
-        comptime simd_width = simd_width_of[dtype, get_gpu_target()]()
+        comptime simd_width = simd_width_of[dtype, default_accelerator()]()
         # Multimem needs N % simd_width == 0; non-multimem tests SIMD tail.
         comptime if use_multimem and (length % simd_width != 0):
             continue

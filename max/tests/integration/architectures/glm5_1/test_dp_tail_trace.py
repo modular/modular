@@ -199,7 +199,7 @@ def test_the_last_rows_tail_matches_mains_collectives(
             None,
         )
         main_ops = _names(t.graph)[middle:]
-    assert out.logits.dtype == main.dtype == DType.float32
+    assert out.logits.dtype == main.dtype == DType.bfloat16
     assert not out.logits.is_distributed
     assert _dims(out.logits) == _dims(main)
     assert _collectives(new_ops) == _collectives(main_ops)
@@ -217,7 +217,7 @@ def test_the_all_rows_tail_joins_every_row_and_gathers_the_vocabulary(
         middle = len(_names(t.graph))
         every = t.tail(LogitRows.ALL, AllRows())
         names = _names(t.graph)
-    assert every.logits.dtype == DType.float32
+    assert every.logits.dtype == DType.bfloat16
     assert not every.logits.is_distributed
     assert _dims(every.logits)[-1] == _dims(last.logits)[-1] == str(_VOCAB)
     assert _collectives(names[middle:]) == _collectives(names[before:middle])
@@ -263,6 +263,6 @@ def test_the_verify_scores_each_replicas_rows_with_the_replica_logits(
     assert [_dims(x) for x in out.replica_logits] == [
         _dims(x) for x in expected
     ]
-    assert all(x.dtype == DType.float32 for x in out.replica_logits)
+    assert all(x.dtype == DType.bfloat16 for x in out.replica_logits)
     assert _collectives(names[start:middle]) == _collectives(names[middle:])
     assert sum(_collectives(names[start:middle]).values()) > 0

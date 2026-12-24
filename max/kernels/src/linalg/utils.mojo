@@ -64,7 +64,7 @@ def partial_simd_load[
     # accelerator target, and the bounds only ever clip one partial vector.
     var result = SIMD[dtype, width](pad_value)
     for i in range(max(lbound, 0), min(width, rbound)):
-        result[i] = storage[i]
+        result[i] = storage.unsafe_offset(i)[]
     return result
 
 
@@ -281,7 +281,9 @@ comptime no_compute_fn = _as_compute_fn(identity_compute_fn)
 argument."""
 
 
-trait TileConsumer(DevicePassable, TrivialRegisterPassable):
+trait TileConsumer(
+    Deinitable, DevicePassable, ImplicitlyCopyable, RegisterPassable
+):
     """Trait for an epilogue operation which consumes a tile of data.
 
     The kernel feeds the consumer a tile (in `src_address_space`); the
@@ -330,7 +332,9 @@ trait TileConsumer(DevicePassable, TrivialRegisterPassable):
         ...
 
 
-trait TileOperation(DevicePassable, TrivialRegisterPassable):
+trait TileOperation(
+    Deinitable, DevicePassable, ImplicitlyCopyable, RegisterPassable
+):
     """Non-terminal counterpart to `TileConsumer`: mutates a tile in
     place between MMA and store. Composes additively with capability
     subtraits like `AuxLoading` for ops that need pre-loaded data.

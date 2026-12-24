@@ -20,6 +20,9 @@ from max._driver.max_license.hal.device import (
     Device,
 )
 from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
+from max._driver.max_license.hal.plugins import (
+    M_driver_queue_execute_config_gpu,
+)
 from max.gpu import global_idx
 from std.memory import (
     ArcPointer,
@@ -123,8 +126,10 @@ def test_compile_function_inline_launches[
     var queue = ctx.create_queue()
     queue.execute_raw_grid_block(
         func,
-        grid=(UInt32(1), UInt32(1), UInt32(1)),
-        block=(UInt32(n), UInt32(1), UInt32(1)),
+        config=M_driver_queue_execute_config_gpu(
+            grid=(UInt32(1), UInt32(1), UInt32(1)),
+            block=(UInt32(n), UInt32(1), UInt32(1)),
+        ),
         args=UntypedKernelArgsSpan(args.as_imm(), arg_sizes, 2),
     )
     queue.synchronize()

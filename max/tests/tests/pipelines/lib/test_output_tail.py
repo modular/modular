@@ -1003,28 +1003,34 @@ def test_logits_head_applies_norm_then_project() -> None:
     assert _dims(logits) == ["tokens", "4"]
 
 
-def test_the_default_head_converts_to_float32_after_the_row_selection() -> None:
-    """The cast runs on the selected rows, and only when it changes a dtype."""
+def test_the_default_head_keeps_the_projection_dtype() -> None:
+    """The head adds no cast, so the samplers read the projection's dtype.
 
-    def tail_ops(dtype: DType) -> tuple[list[str], DType]:
-        with _trace(TensorType(dtype, ["tokens", 4], _CPU), _ROWS) as (
+    Scaling divides in float32, casting the selected rows.
+    """
+
+    def tail_ops(scaling: float) -> tuple[list[str], DType]:
+        with _trace(TensorType(DType.bfloat16, ["tokens", 4], _CPU), _ROWS) as (
             graph,
             (h, rows),
         ):
             outputs = unified_tail(
-                h, rows, TapRecorder(()), LogitsHead(None, no_norm)
+                h,
+                rows,
+                TapRecorder(()),
+                LogitsHead(None, no_norm, scaling=scaling),
             )
             return _ops(graph), outputs.logits.dtype
 
-    narrow, narrow_dtype = tail_ops(DType.bfloat16)
-    casts = [i for i, name in enumerate(narrow) if "cast" in name]
-    gathers = [i for i, name in enumerate(narrow) if "gather" in name]
-    assert narrow_dtype == DType.float32
-    assert len(casts) == 1 and gathers and gathers[-1] < casts[0], narrow
+    unscaled, unscaled_dtype = tail_ops(1.0)
+    assert unscaled_dtype == DType.bfloat16
+    assert not [name for name in unscaled if "cast" in name], unscaled
 
-    wide, wide_dtype = tail_ops(DType.float32)
-    assert wide_dtype == DType.float32
-    assert not [name for name in wide if "cast" in name], wide
+    scaled, scaled_dtype = tail_ops(2.0)
+    casts = [i for i, name in enumerate(scaled) if "cast" in name]
+    gathers = [i for i, name in enumerate(scaled) if "gather" in name]
+    assert scaled_dtype == DType.float32
+    assert len(casts) == 1 and gathers and gathers[-1] < casts[0], scaled
 
 
 def test_head_built_in_forward_projects_with_the_copies_weights() -> None:
@@ -2035,7 +2041,9 @@ def test_no_norm_and_masked_logits_add_only_what_they_name() -> None:
         assert no_norm(x) is x
         before = _ops(graph)
         plain = masked_logits(x, 8, None)
-        assert plain.dtype == DType.float32
+        assert plain.dtype == DType.bfloat16
+        assert _ops(graph) == before
+        assert masked_logits(x, 8, None, DType.float32).dtype == DType.float32
         masked = masked_logits(x, 8, 6)
         assert _dims(masked) == ["rows", "8"]
         assert len(_ops(graph)) > len(before)

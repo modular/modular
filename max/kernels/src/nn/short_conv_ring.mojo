@@ -52,7 +52,7 @@ from std.sys.info import align_of, simd_width_of
 from std.utils.numerics import get_accum_type
 
 from max.gpu import WARP_SIZE, block_dim, block_idx, grid_dim, thread_idx
-from max.gpu.host import DeviceContext, get_gpu_target
+from max.gpu.host import DeviceContext, default_accelerator
 from max.gpu.host.info import is_gpu
 from max.gpu.memory import AddressSpace
 from max.gpu.primitives.grid_controls import (
@@ -180,7 +180,7 @@ def checkpoint_tokens_ok(
     var prev = 0
     var ended = False
     for c in range(slots):
-        var t = Int(tokens[unsafe_offset=row * slots + c])
+        var t = Int(tokens.unsafe_offset(row * slots + c)[])
         if t == -1:
             ended = True
             continue
@@ -210,7 +210,7 @@ def checkpoint_trap(
         " tokens asks for a checkpoint it cannot take (each t: 0 < t < ",
         length,
         ", ascending, -1 trailing); first t = ",
-        tokens[unsafe_offset=row * slots],
+        tokens.unsafe_offset(row * slots)[],
         sep="",
     )
     abort()
@@ -238,12 +238,12 @@ def check_checkpoint_row[
     carry no check. (A launch with no tokens checks in
     `enqueue_checkpoints_none`.)
     """
-    var start = Int(row_offsets[unsafe_offset=row])
-    var end = Int(row_offsets[unsafe_offset=row + 1])
+    var start = Int(row_offsets.unsafe_offset(row)[])
+    var end = Int(row_offsets.unsafe_offset(row + 1)[])
     if not checkpoint_tokens_ok(tokens, row, slots, end - start):
         checkpoint_trap(op, tokens, row, slots, end - start)
     var k = row - 1
-    while k >= 0 and Int(row_offsets[unsafe_offset=k]) == start:
+    while k >= 0 and Int(row_offsets.unsafe_offset(k)[]) == start:
         if not checkpoint_tokens_ok(tokens, k, slots, 0):
             checkpoint_trap(op, tokens, k, slots, 0)
         k -= 1
@@ -261,13 +261,13 @@ def _checkpoints_none_kernel[
     none."""
     var i = block_idx.x * block_dim.x + thread_idx.x
     while i < Int(count):
-        if tokens[unsafe_offset=i] != -1:
+        if tokens.unsafe_offset(i)[] != -1:
             print(
                 op,
                 ": checkpoint entry ",
                 i,
                 " asks for t = ",
-                tokens[unsafe_offset=i],
+                tokens.unsafe_offset(i)[],
                 " in a batch of no tokens",
                 sep="",
             )
@@ -296,7 +296,7 @@ def enqueue_checkpoints_none[
 def _vector_width[dtype: DType, a: Int, b: Int]() -> Int:
     """The GPU vector width when `a` and `b` are static and divide by it,
     else 1."""
-    comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, target=default_accelerator()]()
     if a == -1 or b == -1 or a % simd_width != 0 or b % simd_width != 0:
         return 1
     return simd_width
@@ -447,10 +447,10 @@ def _write_sequence_checkpoints[
 
     var length = end - first_token
     for c in range(slots):
-        var t = Int(tokens[unsafe_offset=batch_idx * slots + c])
+        var t = Int(tokens.unsafe_offset(batch_idx * slots + c)[])
         if t <= 0 or t >= length:
             continue
-        var dst = Int(rows[unsafe_offset=batch_idx * slots + c])
+        var dst = Int(rows.unsafe_offset(batch_idx * slots + c)[])
         var stop = chunk_start + t
         for position in range(max(0, stop - ring_len), stop):
             var value: SIMD[ring.dtype, simd_width]

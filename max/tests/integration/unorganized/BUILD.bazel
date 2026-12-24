@@ -62,6 +62,8 @@ modular_py_test(
     deps = [
         "//max/python/max/driver",
         "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
         "//max/python/max/nn/legacy",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/kv_cache",
@@ -162,9 +164,9 @@ modular_py_test(
 # it builds a module, so the tests that route a target need its package.
 _SPEC_TARGET_ARCHITECTURES = [
     "//max/python/max/pipelines/architectures/gemma4",
-    "//max/python/max/pipelines/architectures/kimik2_5",
     "//max/python/max/pipelines/architectures/llama3",
     "//max/python/max/pipelines/architectures/llama3_modulev3",
+    "//max/python/max/pipelines/architectures/mimo_v2_modulev3",
     "//max/python/max/pipelines/architectures/nemotron_h_modulev3",
 ]
 
@@ -665,10 +667,7 @@ modular_py_test(
         "test.resources:gpu-memory": "2",
     },
     # The oracle replays the SM100 kernel's own noise.
-    gpu_constraints = select({
-        "//:b200_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    gpu_constraints = ["//:b200_gpu"],
     precompile_mefs = True,
     tags = [
         "gpu",

@@ -1744,9 +1744,9 @@ struct IO(TrivialRegisterPassable):
 struct IOSpec[input: IO](TrivialRegisterPassable):
     pass
 @fieldwise_init
-struct ManagedTensorSlice[input: IO, //, io_spec: IOSpec[input]](TrivialRegisterPassable):
+struct TensorSlice[input: IO, //, io_spec: IOSpec[input]](TrivialRegisterPassable):
     pass
-comptime InputTensor = ManagedTensorSlice[IOSpec[IO()]()]
+comptime InputTensor = TensorSlice[IOSpec[IO()]()]
 
 
 # We should be able to infer parameter from generator type.

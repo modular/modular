@@ -16,7 +16,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from typing import Any, Generic, cast
@@ -261,7 +261,7 @@ class BasePipeline(Generic[BaseContextType, RequestType, PipelineOutputType]):
 @asynccontextmanager
 async def _awaiting_admission(
     model_worker: ModelWorkerProxy[Any, Any],
-) -> AsyncIterator[None]:
+) -> AsyncGenerator[None]:
     """Counts a request as awaiting admission to the model worker.
 
     The request has been accepted by the API server but is still API-side

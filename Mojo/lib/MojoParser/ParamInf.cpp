@@ -1309,6 +1309,10 @@ static void collectEqualityPropositions(TypedAttr prop,
       op && op.getOpcode() == POC::And)
     for (TypedAttr operand : op.getOperands())
       collectEqualityPropositions(operand, out);
+  if (auto chain = sugarDynCast<PropositionChainAttr>(prop);
+      chain && chain.getKind() == PropositionChainKind::And)
+    for (TypedAttr operand : chain.getOperands())
+      collectEqualityPropositions(operand, out);
 }
 
 void ParamInf::inferOriginParams() {

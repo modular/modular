@@ -210,7 +210,7 @@ class Lfm2VlTextModel(
             else self.lm_head.weight
         )
         logits_t = w @ F.transpose(h, 1, 0)
-        return F.cast(F.transpose(logits_t, 1, 0), DType.float32)
+        return F.transpose(logits_t, 1, 0)
 
     def forward(
         self,

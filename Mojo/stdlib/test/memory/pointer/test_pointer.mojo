@@ -13,7 +13,7 @@
 
 from std.compile import compile_info
 from std.ffi import external_call
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import MI355X
 from std.memory import Allocation, Layout, MaybeUninit, alloc, dealloc
 from std.memory.pointer import pointer_to_int
 from std.sys import align_of, bit_width_of, size_of
@@ -786,7 +786,7 @@ def test_unsafe_from_address_pointer_width() raises:
     # `debug_assert` is only compiled in when the pointer is narrower than
     # `Int`. On an AMDGPU target, GENERIC pointers are 64-bit (as wide as
     # `Int`, so the check is elided) while SHARED pointers are 32-bit.
-    comptime AMD_TARGET = get_gpu_target["mi355x"]()
+    comptime AMD_TARGET = MI355X
 
     comptime GenericPtr = Pointer[Int, MutUnsafeUntrackedOrigin]
     comptime SharedPtr = Pointer[

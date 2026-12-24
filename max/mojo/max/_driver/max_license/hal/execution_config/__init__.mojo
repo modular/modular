@@ -277,25 +277,3 @@ trait ThreadMaskExecutionConfig(
         var thread_mask = BitSet[Int(Self.MAX_THREAD_COUNT)]()
         thread_mask.set_all()
         self.set_thread_mask(thread_mask^)
-
-
-trait OptionalMatrixUnitExecutionConfig(ExecutionConfig):
-    """An `ExecutionConfig` which has the ability to specify whether enable
-    matrix units (e.g. Intel AMX) before or during kernel launch.
-    """
-
-    def get_matrix_unit_usage(self) -> Bool:
-        """Gets the matrix unit usage configuration.
-
-        Returns:
-            Whether to use matrix units.
-        """
-        ...
-
-    def set_matrix_unit_usage(mut self, var usage: Bool):
-        """Sets the matrix unit usage configuration.
-
-        Args:
-            usage: Whether to use matrix units.
-        """
-        ...

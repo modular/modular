@@ -206,7 +206,7 @@ def _convert_row(
         width=8, alignment=8
     ]()
     var scale = bitcast[DType.float8_e4m3fn, 1](
-        SIMD[DType.uint8, 1](scale_row[lane])
+        SIMD[DType.uint8, 1](scale_row.unsafe_offset(lane)[])
     ).cast[DType.float32]()[0]
     fp8_row.unsafe_offset(lane * 16).unsafe_bitcast[
         Scalar[DType.uint32]
@@ -237,7 +237,8 @@ def _convert_pages_kernel[
 
     with PDL():
         var context = cache.cache_length(b) + Int(
-            input_row_offsets[b + 1] - input_row_offsets[b]
+            input_row_offsets.unsafe_offset(b + 1)[]
+            - input_row_offsets.unsafe_offset(b)[]
         )
         if page * page_size >= context:
             return
@@ -247,7 +248,7 @@ def _convert_pages_kernel[
         if thread_idx.x == 0:
             # `get_tma_row(page_size)` is the distance between blocks in rows.
             var block_rows = Int(cache.get_tma_row(Int32(page_size)))
-            page_slots[value_base // block_rows] = UInt32(slot)
+            page_slots.unsafe_offset(value_base // block_rows)[] = UInt32(slot)
         var values = cache.blocks_raw_ptr().unsafe_bitcast[
             Scalar[DType.uint8]
         ]()
@@ -301,13 +302,15 @@ def _remap_kernel[
             else:
                 comptime for j in range(_REMAP_WIDTH):
                     if slot + j < Int(top_k):
-                        rows[j] = indices[tok * Int(src_stride) + slot + j]
+                        rows[j] = indices.unsafe_offset(
+                            tok * Int(src_stride) + slot + j
+                        )[]
             comptime for j in range(_REMAP_WIDTH):
                 var row = Int(rows[j])
                 if row >= 0:
                     var block, offset = divmod(row, page_size)
                     if block < Int(num_blocks):
-                        var page = page_slots[block]
+                        var page = page_slots.unsafe_offset(block)[]
                         if page != _NO_PAGE:
                             out[j] = Int32(Int(page) * page_size + offset)
         dense.unsafe_offset(i).unsafe_store[alignment=16](out)

@@ -15,7 +15,7 @@
 //! selects (a label-scoring sampler when it records `label_scores`), or the
 //! fused speculative-decoding graph, which samples itself.
 
-use engine_batch::{Device, Field, plan::parse_device};
+use engine_batch::{Device, plan::parse_device};
 use engine_core::{
     CompiledModelHandle, ModelHandle, RuntimeBridge, Sampler, SamplerConfig, TensorSide,
     pipeline_artifact::{ArtifactDecoder, CheckpointRole, GraphRole},
@@ -27,7 +27,7 @@ use engine_rt::{
 };
 use tracing::info;
 
-use crate::artifact::{decoder_plan::DecoderPlan, spec_decode::SpecDecoder};
+use crate::artifact::{debug_outputs, decoder_plan::DecoderPlan, spec_decode::SpecDecoder};
 
 /// The decoder, and how each row's next tokens come out of its forward.
 pub struct Model {
@@ -103,6 +103,9 @@ impl Model {
         plan: &DecoderPlan,
         load: &Load<'_>,
     ) -> Result<(Self, Tokens), String> {
+        if decoder.role() != GraphRole::SpecDecoder {
+            debug_outputs::refuse()?;
+        }
         let tokens = match decoder.role() {
             GraphRole::SpecDecoder => {
                 Tokens::Speculative(Box::new(SpecDecoder::new(decoder, plan)?))
@@ -243,7 +246,7 @@ fn sampler(
         .graph(role)
         .ok_or_else(|| format!("it has no {} graph", role.as_str()))?;
     let logits = plan
-        .output(Field::Logits)
+        .logits_slot()
         .ok_or("its decoder names no logits output")?;
     let vocab_size = graph.outputs[logits]
         .shape

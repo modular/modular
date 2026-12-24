@@ -25,7 +25,7 @@ from max.gpu.host import (
     DeviceBuffer,
     DeviceContext,
     GridBlockLaunchConfig,
-    get_gpu_target,
+    default_accelerator,
 )
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu.host.info import H100, _is_sm10x_gpu, _is_sm12x_gpu, is_gpu
@@ -1391,8 +1391,8 @@ def _stage_usage_stats_kernel[
         # when it is removed, so no test pins it.
         launch_dependent_grids()
         wait_on_dependent_grids()
-    stats[0] = max_num_tokens_per_expert
-    stats[1] = num_active_experts
+    stats[] = max_num_tokens_per_expert
+    stats.unsafe_offset(1)[] = num_active_experts
 
 
 # Tile geometry of the tiled CUDA-core rowwise FP8 grouped matmul (the
@@ -1565,7 +1565,7 @@ def grouped_matmul_rowwise_scaled_fp8_kernel[
         # is a compile-time fact -- a contiguous view can begin one byte into a
         # larger buffer -- so the base is checked at runtime. Both terms are
         # uniform over the grid, so this branch is not divergent.
-        comptime k_tile = simd_width_of[a_type, target=get_gpu_target()]()
+        comptime k_tile = simd_width_of[a_type, target=default_accelerator()]()
         var base_aligned = (
             Int(a_flat.unsafe_ptr()) % k_tile == 0
             and Int(b_flat.unsafe_ptr()) % k_tile == 0

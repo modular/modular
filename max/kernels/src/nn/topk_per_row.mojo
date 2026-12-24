@@ -72,11 +72,11 @@ struct _PerRowSink[dtype: DType, with_values: Bool](TopkSink):
         var val = min_or_neg_inf[Self.dtype]()
         var out_col = Int64(-1)
         if idx - self.row_base < self.picks and col >= 0:
-            val = self.scores[Int(col)]
+            val = self.scores.unsafe_offset(Int(col))[]
             out_col = Int64(col)
         comptime if Self.with_values:
-            self.out_vals[idx] = val
-        self.out_idxs[idx] = out_col
+            self.out_vals.unsafe_offset(idx)[] = val
+        self.out_idxs.unsafe_offset(idx)[] = out_col
 
 
 @fieldwise_init
@@ -112,7 +112,7 @@ struct _PerRowBound[dtype: DType, with_values: Bool, scalar_k: Bool](RowBound):
 
     @inline(.always)
     def row(
-        self, row: Int, out_idxs: MutPointer[Int32, MutAnyOrigin]
+        self, row: Int, out_idxs: MutPointer[Int32, _]
     ) -> Tuple[Int, Self.Sink]:
         """Returns the row's column count and its sink.
 
@@ -129,7 +129,7 @@ struct _PerRowBound[dtype: DType, with_values: Bool, scalar_k: Bool](RowBound):
         var max_k = Int(self.max_k)
         var picks = max_k
         comptime if not Self.scalar_k:
-            picks = min(Int(self.k[row]), max_k)
+            picks = min(Int(self.k.unsafe_offset(row)[]), max_k)
         return (
             n if picks > 0 else 0,
             Self.Sink(
@@ -151,10 +151,10 @@ def topk_per_row_gpu[
     dtype: DType, //
 ](
     ctx: DeviceContext,
-    scores: ImmPointer[Scalar[dtype], ImmAnyOrigin],
-    k: ImmPointer[Int64, ImmAnyOrigin],
-    out_vals: MutPointer[Scalar[dtype], MutAnyOrigin],
-    out_idxs: MutPointer[Int64, MutAnyOrigin],
+    scores: ImmPointer[Scalar[dtype], _],
+    k: ImmPointer[Int64, _],
+    out_vals: MutPointer[Scalar[dtype], _],
+    out_idxs: MutPointer[Int64, _],
     rows: Int,
     n: Int,
     max_k: Int,
@@ -199,10 +199,12 @@ def topk_per_row_gpu[
     )
 
 
-def topk_row_ids_gpu(
+def topk_row_ids_gpu[
+    dtype: DType, //
+](
     ctx: DeviceContext,
-    scores: ImmPointer[Scalar[DType.float32], ImmAnyOrigin],
-    out_idxs: MutPointer[Scalar[DType.int64], MutAnyOrigin],
+    scores: ImmPointer[Scalar[dtype], _],
+    out_idxs: MutPointer[Scalar[DType.int64], _],
     rows: Int,
     n: Int,
     k: Int,
@@ -214,9 +216,12 @@ def topk_row_ids_gpu(
     `-inf` by the caller before this runs: the select's key transform
     orders NaN above `+inf`, the opposite of the staged contract.
 
+    Parameters:
+        dtype: Score dtype, float32 or bfloat16.
+
     Args:
         ctx: Device context.
-        scores: Flat `[rows, n]` fp32 scores.
+        scores: Flat `[rows, n]` scores.
         out_idxs: Flat `[rows, k]` int64 output columns.
         rows: Score rows.
         n: Columns per row.
@@ -224,11 +229,11 @@ def topk_row_ids_gpu(
     """
     if rows == 0:
         return
-    var bound = _PerRowBound[DType.float32, with_values=False, scalar_k=True](
+    var bound = _PerRowBound[dtype, with_values=False, scalar_k=True](
         scores.unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
         Pointer[Int64, ImmUnsafeUntrackedOrigin].unsafe_dangling(),
         out_idxs.unsafe_origin_cast[MutUnsafeUntrackedOrigin]().unsafe_bitcast[
-            Scalar[DType.float32]
+            Scalar[dtype]
         ](),
         out_idxs.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         Int32(n),

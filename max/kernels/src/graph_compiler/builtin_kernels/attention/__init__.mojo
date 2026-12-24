@@ -683,7 +683,7 @@ struct MLAKPoolRingClose:
         # leaves pending), so it must stay a `MutableInput` argument to get
         # correct ordering against that writer -- mirroring how
         # `MLAIndexerRaggedFloat8Paged` above reads `k_blocks`/`k_scales`
-        # through `MutableInputTensor` even though it never writes them,
+        # as `MutableInput` arguments even though it never writes them,
         # because `kv_cache.store.paged.ragged` does.
         tail: Some[MutableInput & Tensor],
         k: Some[Input & Tensor],
@@ -3506,7 +3506,7 @@ struct PaddedFlashAttentionGPU:
                 mask,
                 scale,
                 ctx,
-                valid_length=OptionalReg[valid_length_t](_valid_length),
+                valid_length=Optional[valid_length_t](_valid_length),
             )
 
         dispatch_mask[mask_str, local_window_size](_dispatch_flash_attention)
@@ -3529,7 +3529,7 @@ def _execute_mha_ragged_no_cache[
     scale: Float32,
     mask_operands: TensorTuple[*MaskIns],
     ctx: DeviceContext,
-    sink_weights: OptionalReg[ImmutTileTensor1D[type_of(q).dtype]],
+    sink_weights: Optional[ImmutTileTensor1D[type_of(q).dtype]],
 ) raises:
     """Runs ragged MHA without a KV cache, with or without a per-head sink."""
     comptime assert conforms_to(type_of(output), TileTensorable)
@@ -3722,7 +3722,7 @@ struct RaggedFlashAttentionSinkGPU:
             scale,
             mask_operands,
             ctx,
-            OptionalReg[type_of(sink_weights_tt)](sink_weights_tt),
+            Optional[type_of(sink_weights_tt)](sink_weights_tt),
         )
 
 
@@ -5093,7 +5093,7 @@ struct Struct_fused_qkv_matmul_padded_ragged_scale_bias:
             layer_idx,
             output.to_tile_tensor(),
             ctx,
-            OptionalReg[ExpectedBiasType](rebound_bias),
+            Optional[ExpectedBiasType](rebound_bias),
         )
 
 
@@ -5516,7 +5516,7 @@ def _execute_mha_ragged_paged[
     ],
     mask_operands: TensorTuple[*MaskIns],
     context: DeviceContext,
-    sink_weights: OptionalReg[
+    sink_weights: Optional[
         TileTensor[
             q_dtype, SinkLayoutType, ImmUnsafeUntrackedOrigin, Engine=SinkEngine
         ]
@@ -5624,7 +5624,7 @@ def _mha_ragged_mixed_step_split[
     scale: Float32,
     mask_operands: TensorTuple[*MaskIns],
     context: DeviceContext,
-    sink_weights: OptionalReg[
+    sink_weights: Optional[
         TileTensor[
             q_dtype, SinkLayoutType, ImmUnsafeUntrackedOrigin, Engine=SinkEngine
         ]
@@ -5753,7 +5753,7 @@ def _mha_ragged_mixed_step_split[
                     scale,
                     output_view,
                     context,
-                    sink_weights.value(),
+                    sink_weights.unsafe_value(),
                     decode_metadata,
                 )
             else:
@@ -5862,7 +5862,7 @@ struct Struct_mha_ragged_paged_sink_weights_scalar_args:
             mixed_step_split.to_tile_tensor[.uint32](),
             TensorTuple(),
             context,
-            OptionalReg[type_of(sink_weights_tt)](sink_weights_tt),
+            Optional[type_of(sink_weights_tt)](sink_weights_tt),
         )
 
 
@@ -7102,7 +7102,7 @@ trait _MLADecodeGraphPagedFP8SparseOp:
         # `selection_lag` bounds, and the fold does not launch.
         var logical_indices_ptr = OptionalReg[MutPointer[Int32, MutAnyOrigin]]()
         comptime if index_share:
-            if max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[0] > 1:
+            if max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[] > 1:
                 logical_indices_ptr = (
                     sparse_indices.to_tile_tensor[.int32]()
                     .unsafe_ptr()
@@ -9062,9 +9062,7 @@ trait _MLAPrefillGraphDecodePagedFP8SparseOp:
                 Int(topk_lengths.shape()[0].value()),
                 Int(input_row_offsets.shape()[0].value()) - 1,
                 num_tokens,
-                Int(
-                    max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[0]
-                ),
+                Int(max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[]),
             )
 
         var topk_lengths_ptr = maybe_null_pointer[has_topk_lengths](
@@ -9990,9 +9988,7 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
                 Int(topk_lengths.shape()[0].value()),
                 Int(input_row_offsets.shape()[0].value()) - 1,
                 num_tokens,
-                Int(
-                    max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[0]
-                ),
+                Int(max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[]),
             )
 
         var topk_lengths_ptr = maybe_null_pointer[has_topk_lengths](
@@ -10315,9 +10311,7 @@ trait _MLAPrefillGraphDecodePagedSparseNVFP4Op:
                 Int(topk_lengths.shape()[0].value()),
                 Int(input_row_offsets.shape()[0].value()) - 1,
                 num_tokens,
-                Int(
-                    max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[0]
-                ),
+                Int(max_prompt_length.to_tile_tensor[.uint32]().unsafe_ptr()[]),
             )
 
         var topk_lengths_ptr = maybe_null_pointer[has_topk_lengths](

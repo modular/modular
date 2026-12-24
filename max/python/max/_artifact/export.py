@@ -22,7 +22,14 @@ import os
 import signal
 import tempfile
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Generator,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import contextmanager
 from dataclasses import dataclass
 from multiprocessing.context import SpawnProcess
@@ -68,7 +75,11 @@ from max.pipelines.lib.graph_specs import (
     compile_and_init_graphs,
     compile_roles_separately,
 )
-from max.pipelines.lib.interfaces import PipelineModel, PipelineModelWithKVCache
+from max.pipelines.lib.interfaces import (
+    PipelineModel,
+    PipelineModelWithKVCache,
+)
+from max.pipelines.lib.interfaces.pipeline_model import _deployment_config
 from max.pipelines.lib.memory_plan import MemoryPlan
 from max.pipelines.lib.pipeline_args import PipelineArgs
 from max.pipelines.lib.pipeline_parallel.build import (
@@ -90,6 +101,7 @@ from max.pipelines.lib.pipeline_variants.text_generation import (
 from max.pipelines.lib.registration_draft import (
     method_has_separate_checkpoint_drafter,
 )
+from max.pipelines.lib.registration_runtime import DeploymentConfig
 from max.pipelines.lib.registry import PIPELINE_REGISTRY
 from max.pipelines.lib.shape_dispatch import StepLimits
 from max.pipelines.lib.tokenizer import resolve_token_id_bound
@@ -162,6 +174,7 @@ from .overlap_helpers import (
     artifact_helper_builds,
     attention_cache_count,
     compile_helpers,
+    feed_signal_bytes,
 )
 from .pipeline_modules import PipelineModules
 from .sampling_defaults import SamplingDefaults
@@ -542,8 +555,9 @@ def pipeline_overlap_helpers(
     """Compiles the overlap feed a serving engine loads, by role.
 
     The feed is sized from the pipeline's devices, its data-parallel
-    degree, the attention caches in its KV tree, and whether its forward
-    takes 3-axis positions. A speculative pipeline's feed also lands the
+    degree, the attention caches in its KV tree, whether its forward
+    takes 3-axis positions, and the signal buffers its ``spec_decoder``
+    graph takes, which the feed broadcasts over. A speculative pipeline's feed also lands the
     int32 drafts its ``spec_decoder`` graph returns and, when it verifies a
     per-row prefix, their scores; a sampled decoder's lands tokens only.
 
@@ -580,6 +594,11 @@ def pipeline_overlap_helpers(
         dp=pipeline_config.model.data_parallel_degree,
         positions=_takes_mrope_positions(forward),
         drafts=spec_decoder is not None,
+        signal_bytes=feed_signal_bytes(
+            spec_decoder, len(pipeline_model.devices)
+        )
+        if spec_decoder is not None
+        else 0,
     )
     return compile_helpers(
         pipeline_model.devices,
@@ -905,6 +924,32 @@ def _whole_page_prefill_tokens(prefill_tokens: int, page_size: int) -> int:
     return rounded
 
 
+def exchanges_experts(
+    config: PipelineConfig, arch: SupportedArchitecture | None
+) -> bool:
+    """Returns whether *arch*'s expert parallelism exchanges tokens.
+
+    The exchange dispatches tokens between devices at run time. A
+    deployment config that turns ``expert_parallel_communication`` off
+    keeps every token on every device and holds whole experts on each, so
+    no step dispatches tokens. A speculative pairing runs its target's
+    expert parallelism.
+
+    Args:
+        config: The config *arch* is built with.
+        arch: The architecture built, or ``None`` when unknown, which counts
+            as exchanging.
+    """
+    if arch is None:
+        return True
+    model_config = _deployment_config(config, arch)
+    return not (
+        isinstance(model_config, type)
+        and issubclass(model_config, DeploymentConfig)
+        and not model_config.expert_parallel_communication
+    )
+
+
 def pipeline_engine_config(
     pipeline_config: PipelineConfig,
     memory_plan: MemoryPlan,
@@ -920,6 +965,7 @@ def pipeline_engine_config(
     step_limits: StepLimits | None = None,
     label_scores: bool = False,
     prefill_chunks_start_on_pages: bool = False,
+    expert_exchange: bool = True,
 ) -> EngineConfig:
     """Returns the settings a pipeline is built with, for its artifact.
 
@@ -942,8 +988,9 @@ def pipeline_engine_config(
         prefill_token_budget: The scheduler's prefill tokens per replica,
             excluding draft rows; ``None`` derives them from the compiled
             input capacity: all of it, or for a speculative expert-parallel
-            pipeline what :func:`verify_step_prefill_budget` leaves. It
-            doesn't change that capacity.
+            pipeline with an expert exchange what
+            :func:`verify_step_prefill_budget` leaves. It doesn't change that
+            capacity.
         prefill_capture_tokens: The most tokens a captured prefill step
             holds, capped at the prefill tokens a step takes; 0 captures
             no prefill step.
@@ -966,6 +1013,9 @@ def pipeline_engine_config(
             every prefill chunk on a KV page. The prefill tokens a step
             takes are then rounded down to whole pages and recorded as the
             budget.
+        expert_exchange: Whether expert parallelism exchanges tokens
+            between devices at run time (:func:`exchanges_experts`). Only
+            an exchange sizes its dispatch at the compiled capacity.
 
     Returns:
         The artifact's ``engine_config`` component.
@@ -993,6 +1043,7 @@ def pipeline_engine_config(
         and speculative is not None
         and speculative.speculative_method is not None
         and parallel.ep > 1
+        and expert_exchange
     ):
         prefill_token_budget = verify_step_prefill_budget(
             capacity, max_batch_size, speculative.draft_width
@@ -2379,6 +2430,7 @@ def _assemble(
             if role in (GraphRole.DECODER.value, GraphRole.SPEC_DECODER.value)
         ),
         pipeline_partition=partition,
+        expert_exchange=exchanges_experts(last.config, last.arch),
         step_limits=None
         if last.pipeline_model is None
         else last.pipeline_model.step_limits,
@@ -2454,7 +2506,7 @@ def _compile_stage(
 @contextmanager
 def _compiling_stages_alongside(
     configs: Iterable[PipelineConfig],
-) -> Iterator[tuple[list[PipelineConfig], Path]]:
+) -> Generator[tuple[list[PipelineConfig], Path]]:
     """Compiles pipeline stages in helper processes while this one builds them.
 
     Each stage gets a helper process that builds it, started as soon as the

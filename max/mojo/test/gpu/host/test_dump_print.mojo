@@ -21,9 +21,9 @@ from std.sys import stderr
 from max.gpu import thread_idx
 from max.gpu.host._dump import _dump_launch
 from max.gpu.host._launch_args import _IdentityWrapper
-from max.gpu.host.info import get_gpu_target
+from max.gpu.host.info import MI300X
 
-comptime _AMD = get_gpu_target["gfx942"]()
+comptime _AMD = MI300X
 
 
 def print_kernel(x: Pointer[Int, MutUnsafeUntrackedOrigin]):

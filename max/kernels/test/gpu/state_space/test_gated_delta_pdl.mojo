@@ -101,13 +101,13 @@ def delayed_publish[
     var stride = Int(grid_dim.x * block_dim.x)
     for j in range(min(Int(count), max_copies)):
         var dst = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
-            unsafe_from_address=Int(table[3 * j])
+            unsafe_from_address=Int(table.unsafe_offset(3 * j)[])
         )
         var src = MutPointer[UInt8, MutUnsafeUntrackedOrigin](
-            unsafe_from_address=Int(table[3 * j + 1])
+            unsafe_from_address=Int(table.unsafe_offset(3 * j + 1)[])
         )
-        for i in range(tid, Int(table[3 * j + 2]), stride):
-            dst[i] = src[i]
+        for i in range(tid, Int(table.unsafe_offset(3 * j + 2)[]), stride):
+            dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 def publish(ctx: DeviceContext, pdl_level: PDLLevel, *copies: Copy) raises:

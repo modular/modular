@@ -83,7 +83,7 @@ def mha_operand_tma_copy_kernel[
         SharedMemBarrier,
         address_space=.shared,
         alignment=8,
-    ]()[0]
+    ]()[]
 
     if thread_idx.x == 0:
         mbar.init()
@@ -219,8 +219,8 @@ def test_mha_host_operand[
                 for tok in range(actual_tokens):
                     for hd in range(kv_params.head_size):
                         var offset = tok * kv_row_stride + hd
-                        var src_val = src_ptr[offset]
-                        var dst_val = dst_ptr[offset]
+                        var src_val = src_ptr.unsafe_offset(offset)[]
+                        var dst_val = dst_ptr.unsafe_offset(offset)[]
                         if src_val != dst_val:
                             print(b, s, h, tok, hd, src_val, dst_val)
                         assert_equal(src_val, dst_val)

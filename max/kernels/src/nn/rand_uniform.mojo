@@ -67,7 +67,7 @@ def random_uniform[
 
         var offset = Int(layout(idx))
 
-        var seed_value = seed_ptr[0]
+        var seed_value = seed_ptr[]
 
         var generator = Random(seed=seed_value, offset=UInt64(offset))
 

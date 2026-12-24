@@ -89,10 +89,7 @@ modular_py_test(
     exec_properties = {
         "test.resources:gpu-memory": "16",
     },
-    gpu_constraints = ["//:has_gpu"] + select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    gpu_constraints = ["//:mi355_gpu"],
     # The pair's architectures are imported by the pipeline registry at
     # runtime, not by the test, so pydeps must not flag them as unused.
     ignore_extra_deps = [
@@ -155,10 +152,7 @@ modular_py_test(
     exec_properties = {
         "test.resources:gpu-memory": "16",
     },
-    gpu_constraints = ["//:has_gpu"] + select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    gpu_constraints = ["//:mi355_gpu"],
     # The pair's architectures are imported by the pipeline registry at
     # runtime, not by the test, so pydeps must not flag them as unused.
     ignore_extra_deps = [
@@ -193,10 +187,7 @@ modular_py_test(
     },
     # MI355-only: the tiny pair's 4 MLA heads are not bound in the NVIDIA
     # SM100 dispatch table (compute_mla_dispatch_scalars_runtime).
-    gpu_constraints = ["//:has_gpu"] + select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    gpu_constraints = ["//:mi355_gpu"],
     # The pair's architectures are imported by the pipeline registry at
     # runtime, not by the test, so pydeps must not flag them as unused.
     ignore_extra_deps = [

@@ -62,9 +62,12 @@ use max_sys_internal::{
     m_ext_model_spec_input_info, m_ext_model_tensor_decls, m_ext_tensor_create_view,
     m_ext_tensor_create_view_at,
 };
-use tracing::{error, warn};
+use tracing::{error, info, warn};
 
-use crate::driver::{self, Buffer, DriverDevices, DriverError, DriverView, Event, tensor_view};
+use crate::{
+    driver::{self, Buffer, DriverDevices, DriverError, DriverView, Event, tensor_view},
+    numa,
+};
 
 /// Free thunk for [`AsyncExecToken`]: the engine-core token's `Drop` calls this
 /// through a function pointer, so engine-core never references the shim symbol
@@ -1492,15 +1495,29 @@ impl engine_core::traits::RuntimeBridge for RuntimeBridge {
         if self.inner.runtime.driver.is_none() {
             return Err("the runtime is not initialized".to_owned());
         }
-        capi::alloc_host_region(
-            self.inner.runtime.devices.ordinals[device_index],
-            byte_size,
-            row_bytes,
-            chunk_bytes,
-            alloc,
-            mlock,
-        )
-        .map_err(|err| err.to_string())
+        let ordinal = self.inner.runtime.devices.ordinals[device_index];
+        // Every GPU of this runtime copies through the region, so its pages
+        // go on their NUMA nodes. The driver's touch threads inherit the
+        // policy from this thread.
+        let placement =
+            numa::placement_for_pci_devices(self.device_pci_bus_ids(), byte_size as u64);
+        let placed = numa::allocate_placed(placement, || {
+            capi::alloc_host_region(ordinal, byte_size, row_bytes, chunk_bytes, alloc, mlock)
+                .map_err(|err| err.to_string())
+        })?;
+        match &placed.placement {
+            Ok(placement) => info!(
+                ?placement,
+                bytes = byte_size,
+                "host region placed on its GPUs' NUMA nodes"
+            ),
+            Err(reason) => warn!(
+                %reason,
+                bytes = byte_size,
+                "host region keeps the thread's existing NUMA policy"
+            ),
+        }
+        Ok(placed.value)
     }
 
     fn copy_tensor_to_host_pad_async(&mut self, tensor: &TensorHandle, pad: &HostPadToken) -> bool {

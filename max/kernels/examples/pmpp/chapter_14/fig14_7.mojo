@@ -28,8 +28,8 @@ def grid_exclusive_scan(bits: MutPointer[UInt32, _], N: Int):
     """
     var sum = UInt32(0)
     for i in range(N):
-        var tmp = bits[i]
-        bits[i] = sum
+        var tmp = bits.unsafe_offset(i)[]
+        bits.unsafe_offset(i)[] = sum
         sum += tmp
 
 
@@ -58,9 +58,9 @@ def radix_sort_iter(
     var i = block_idx.x * block_dim_x + thread_idx.x
 
     if i < N:
-        var key = input[i]
+        var key = input.unsafe_offset(i)[]
         var bit = (key >> UInt32(iter)) & 1
-        bits[i] = bit
+        bits.unsafe_offset(i)[] = bit
 
 
 def radix_scatter(
@@ -90,14 +90,14 @@ def radix_scatter(
     var i = block_idx.x * block_dim_x + thread_idx.x
 
     if i < N:
-        var key = input[i]
+        var key = input.unsafe_offset(i)[]
         var bit = (key >> UInt32(iter)) & 1
-        var numOnesBefore = scanResult[i]
-        var numOnesTotal = scanResult[N]
+        var numOnesBefore = scanResult.unsafe_offset(i)[]
+        var numOnesTotal = scanResult.unsafe_offset(N)[]
         var dst = (i - Int(numOnesBefore)) if bit == 0 else (
             N - Int(numOnesTotal) + Int(numOnesBefore)
         )
-        output[dst] = key
+        output.unsafe_offset(dst)[] = key
 
 
 def cpu_radix_sort(data: MutPointer[UInt32, _], N: Int, num_bits: Int):
@@ -117,18 +117,18 @@ def cpu_radix_sort(data: MutPointer[UInt32, _], N: Int, num_bits: Int):
 
         # Count 0s and 1s
         for i in range(N):
-            if ((data[i] >> UInt32(bit)) & 1) == 0:
-                count0[zeros] = data[i]
+            if ((data.unsafe_offset(i)[] >> UInt32(bit)) & 1) == 0:
+                count0[zeros] = data.unsafe_offset(i)[]
                 zeros += 1
             else:
-                count1[ones] = data[i]
+                count1[ones] = data.unsafe_offset(i)[]
                 ones += 1
 
         # Place back: 0s first, then 1s
         for i in range(zeros):
-            data[i] = count0[i]
+            data.unsafe_offset(i)[] = count0[i]
         for i in range(ones):
-            data[zeros + i] = count1[i]
+            data.unsafe_offset(zeros + i)[] = count1[i]
 
 
 def find_max(data: Pointer[UInt32, _], N: Int) -> UInt32:
@@ -143,8 +143,8 @@ def find_max(data: Pointer[UInt32, _], N: Int) -> UInt32:
     """
     var max_val = UInt32(0)
     for i in range(N):
-        if data[i] > max_val:
-            max_val = data[i]
+        if data.unsafe_offset(i)[] > max_val:
+            max_val = data.unsafe_offset(i)[]
     return max_val
 
 

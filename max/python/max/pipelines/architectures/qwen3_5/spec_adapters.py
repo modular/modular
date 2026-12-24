@@ -37,7 +37,7 @@ verify reads from the batch's ``passthrough_kv``.
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from functools import partial
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
@@ -183,7 +183,7 @@ class Qwen3_5RecurrentState:
         self,
         n_devs: int,
         num_draft_tokens: Dim,
-    ) -> Iterator[None]:
+    ) -> Generator[None]:
         """Binds the linear blocks' replay capture for the verify inside.
 
         The binding is unwound on the way out so the capture cannot leak into

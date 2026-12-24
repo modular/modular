@@ -28,12 +28,12 @@ This version is still a work in progress.
   ModuleV3 target and draft. No user action is needed.
 
 - Removed the legacy implementations that have no replacement:
-  `qwen_image_edit`, and the DeepSeek-V3 MTP and EAGLE3, DeepSeek-V4 DSpark,
-  and Kimi K2.5/K2.6 EAGLE3 draft models. The supporting `Qwen/Qwen-Image-Edit*`
-  pipelines and the DeepSeek-V3 MTP and EAGLE3, DeepSeek-V4 DSpark, and Kimi
-  K2.5/K2.6 EAGLE3 recipes and draft pairings are removed with them; their
-  recipe configs no longer exist. Where a target has a DFlash draft, use it
-  instead.
+  `qwen_image`, `qwen_image_edit`, and the DeepSeek-V3 MTP and EAGLE3,
+  DeepSeek-V4 DSpark, and Kimi K2.5/K2.6 EAGLE3 draft models. The supporting
+  `Qwen/Qwen-Image*` pipelines and the DeepSeek-V3 MTP and EAGLE3,
+  DeepSeek-V4 DSpark, and Kimi K2.5/K2.6 EAGLE3 recipes and draft pairings are
+  removed with them; their recipe configs no longer exist. Where a target has
+  a DFlash draft, use it instead.
 
 - Removed the legacy implementations of `bert`, `hy_v3`, `internvl`, `lfm2`,
   `llama4`, `mistral`, `mistral3`, `mpnet`, `nemotron_h`, `olmo2`, `step3p5`,
@@ -70,13 +70,10 @@ This version is still a work in progress.
   configuration if needed.
 
 - **Breaking change.** `max serve --model <artifact>.m` refuses an artifact
-  exported by an earlier version: its decoder now returns one `logits`
-  tensor, in place of `next_token_logits` and `logit_offsets`. Re-export the
-  artifact with this version. The engine plans only the `logits` output.
-  Gemma 4's graph-API decoder names its last-token output `logits`, so
-  `max serve` serves it. Other decoders built on the graph API still return
-  `next_token_logits` and `logit_offsets`, so `max serve` refuses their
-  artifacts as well.
+  exported by an earlier version, so re-export it with this version. A
+  ModuleV3 decoder now returns one `logits` tensor, in place of
+  `next_token_logits` and `logit_offsets`. A decoder built on the graph API
+  still returns both, and `max serve` serves it.
 
 ### Server metrics
 
@@ -132,6 +129,14 @@ This version is still a work in progress.
   hidden-state tap. `ReturnLogits` and `ReturnHiddenStates` moved to
   `max.nn.legacy.outputs`; custom model code that imports them from
   `max.nn.outputs` must update its import.
+
+- Models hand the sampler logits in the dtype of their LM head, so a bfloat16
+  checkpoint returns bfloat16 logits instead of float32. A head that runs
+  float32 math after its matmul, such as a softcap or a logits scale, still
+  returns float32. The samplers compute in float32 for every logits dtype.
+  A custom logits processor can now receive bfloat16 logits.
+  `token_sampler()`, `TopKSampler` and `TokenSampler` take a `logits_dtype`
+  argument, and `SamplingConfig` no longer has `in_dtype` and `out_dtype`.
 
 ## C API
 
@@ -196,6 +201,19 @@ This version is still a work in progress.
   | `_ptxas_info_verbose` parameter      | `cuda.ptxas_info` | Not needed | Not needed  |
 
   Apple GPUs have no `asm` form, so they skip it.
+
+- **Breaking change.** Removed `ManagedTensorSlice` from `extensibility`,
+  along with its aliases (`InputTensor`, `OutputTensor`, `DynamicTensor` and
+  their fused and mutable variants), the `VariadicTensors` types,
+  `InputVariadicTensors` and `OutputVariadicTensors`, `IOSpec` and the
+  `InputFusion`, `OutputFusion` and `ComputeOutputFusion` traits. Declare a
+  custom op's tensor arguments with tensor traits instead, for example
+  `Some[Input & Tensor]` or `Some[Output & TileTensorable]`, and use
+  `TensorTuple` for variadic operands. Use `TileTensor` for a tensor built by
+  hand.
+
+- **Breaking change.** Removed the deprecated `TileTensor.ptr`. Use
+  `TileTensor.unsafe_ptr()` instead.
 
 ## Tools
 

@@ -55,6 +55,9 @@ pub enum Kind {
     TokenBitmask,
     /// A speculative step's accepted counts, next tokens and next drafts.
     SpecDecodeOutputs,
+    /// Tensors a debug export returns for a tool to read from a dump. The
+    /// engine knows nothing else about them.
+    DebugOutputs,
     /// Graph inputs declared by a text watermark profile.
     Watermark,
     VisionSelfIndex,
@@ -77,7 +80,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    const ALL: [Self; 29] = [
+    const ALL: [Self; 30] = [
         Self::RaggedBatch,
         Self::TpSignals,
         Self::CollectiveRegions,
@@ -104,6 +107,7 @@ impl Kind {
         Self::SpecDecode,
         Self::TokenBitmask,
         Self::SpecDecodeOutputs,
+        Self::DebugOutputs,
         Self::Watermark,
         Self::BlockDiffusionInputs,
         Self::StageBoundary,
@@ -139,6 +143,7 @@ impl Kind {
             Self::SpecDecode => "spec_decode",
             Self::TokenBitmask => "token_bitmask",
             Self::SpecDecodeOutputs => "spec_decode_outputs",
+            Self::DebugOutputs => "debug_outputs",
             Self::Watermark => "watermark",
             Self::BlockDiffusionInputs => "block_diffusion_inputs",
             Self::StageBoundary => "stage_boundary",
@@ -156,6 +161,7 @@ impl Kind {
                 | Self::SparseIndices
                 | Self::VisionEmbeddings
                 | Self::SpecDecodeOutputs
+                | Self::DebugOutputs
         )
     }
 
@@ -168,6 +174,7 @@ impl Kind {
         matches!(
             self,
             Self::StaticBuffers
+                | Self::DebugOutputs
                 | Self::Watermark
                 | Self::VisionRows
                 | Self::VisionSegments
@@ -316,9 +323,21 @@ pub enum Field {
     /// The EPLB expert-load tally, one running `[layers, local slots]` count
     /// per GPU.
     EplbExpertLoad,
+    /// A legacy decoder's last-token logits, which the sampler reads in place
+    /// of `Logits` when a graph returns both.
+    NextTokenLogits,
     /// The decoder's logits. A graph whose device cannot cut them to the
     /// step's rows returns them on the host.
     Logits,
+    /// Where each sequence's rows start in a legacy decoder's `Logits`.
+    LogitOffsets,
+    /// A legacy decoder's hidden states, one field per `ReturnHiddenStates`
+    /// mode.
+    LastHiddenState,
+    LastHiddenStatePerDevice,
+    AllHiddenStates,
+    AllNormalizedHiddenStates,
+    SelectedLayerHiddenStates,
     /// One hidden-state tap, named by the declaration its export wrote.
     HiddenStateTap,
     /// On a pipeline stage before the last, the tensors the stage hands the
@@ -386,6 +405,8 @@ pub enum Field {
     /// Each row's watermark state after the step, which the executor feeds
     /// back as the request's state on its next step.
     NextWatermarkState,
+    /// A tensor of a debug export, which only the debug dump reads.
+    DebugOutput,
     /// The canvases' token ids a block-diffusion denoiser step reads.
     BlockDiffusionTokens,
     /// Each canvas's start in the canvases' tokens.
@@ -503,7 +524,14 @@ const FIELDS: &[Row] = {
         row(K::EpPayload, F::RecvBufPtrs, "recv_buf_ptrs", Host, true, true),
         row(K::EpPayload, F::RecvCountPtrs, "recv_count_ptrs", Host, true, true),
         row(K::EpPayload, F::EplbExpertLoad, "eplb_expert_load", Device, true, false),
+        row(K::Logits, F::NextTokenLogits, "next_token_logits", Either, false, false),
         row(K::Logits, F::Logits, "logits", Either, false, false),
+        row(K::Logits, F::LogitOffsets, "logit_offsets", Device, false, false),
+        row(K::HiddenStates, F::LastHiddenState, "last", Device, false, false),
+        row(K::HiddenStates, F::LastHiddenStatePerDevice, "last_per_device", Device, false, false),
+        row(K::HiddenStates, F::AllHiddenStates, "all", Device, false, false),
+        row(K::HiddenStates, F::AllNormalizedHiddenStates, "all_normalized", Device, false, false),
+        row(K::HiddenStates, F::SelectedLayerHiddenStates, "selected_layers", Device, false, false),
         row(K::HiddenStates, F::StageBoundaryOutputs, "stage_boundary", Device, false, false),
         row(K::HiddenStates, F::HiddenStateTap, "tap", Device, false, false),
         row(K::StageBoundary, F::StageBoundaryInputs, OPEN, Device, false, true),
@@ -543,6 +571,7 @@ const FIELDS: &[Row] = {
         row(K::SpecDecodeOutputs, F::NextDraftProbs, "next_draft_probs", Device, false, false),
         // Device only, carried as the draft distributions are.
         row(K::SpecDecodeOutputs, F::NextWatermarkState, "next_watermark_state", Device, false, false),
+        row(K::DebugOutputs, F::DebugOutput, OPEN, Either, false, true),
         row(K::BlockDiffusionInputs, F::BlockDiffusionTokens, "tokens", Device, false, true),
         row(K::BlockDiffusionInputs, F::BlockDiffusionRowOffsets, "input_row_offsets", Device, false, true),
         row(K::BlockDiffusionInputs, F::BlockDiffusionScLogits, "sc_logits", Device, false, true),
@@ -603,16 +632,13 @@ impl Field {
     /// The field of `kind` named `name`, if the engine can feed one.
     #[must_use]
     pub fn parse(kind: Kind, name: &str) -> Option<Self> {
-        if kind == Kind::HiddenStates {
-            // A stage's cut keeps its fixed name; every other leaf is a tap
-            // whose name is its declaration.
-            return match name {
-                "stage_boundary" => Some(Self::StageBoundaryOutputs),
-                _ => is_tap_declaration(name).then_some(Self::HiddenStateTap),
-            };
+        // A tap is named by its declaration, never by its row's placeholder.
+        if kind == Kind::HiddenStates && is_tap_declaration(name) {
+            return Some(Self::HiddenStateTap);
         }
         FIELDS
             .iter()
+            .filter(|row| row.field != Self::HiddenStateTap)
             .find(|row| row.kind == kind && (row.name == name || kind.is_open()))
             .map(|row| row.field)
             .or_else(|| {

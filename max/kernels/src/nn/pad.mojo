@@ -405,8 +405,8 @@ struct _PadAxis[rank: Int, paddings_type: DType](TrivialRegisterPassable):
         paddings: Pointer[Scalar[Self.paddings_type], _],
         axis_dim: Int,
     ):
-        var pre_pad = Int(paddings[2 * axis])
-        var post_pad = Int(paddings[2 * axis + 1])
+        var pre_pad = Int(paddings.unsafe_offset(2 * axis)[])
+        var post_pad = Int(paddings.unsafe_offset(2 * axis + 1)[])
         var non_pad = axis_dim - pre_pad - post_pad
 
         self.pre_pad = pre_pad
@@ -558,8 +558,8 @@ def _pad_constant_axis[
     comptime if axis == (rank - 1):
         axis_params[axis].base(output, input, constant, Int(output_shape[axis]))
     else:
-        var output_axis_stride = Int(output_strides[axis])
-        var input_axis_stride = Int(input_strides[axis])
+        var output_axis_stride = Int(output_strides.unsafe_offset(axis)[])
+        var input_axis_stride = Int(input_strides.unsafe_offset(axis)[])
         for i in range(Int(output_shape[axis])):
             axis_params[axis].pre_check(i)
 
@@ -783,7 +783,7 @@ def _pad_reflect_axis[
         _AxisParamsReflect[rank, dtype, paddings_type], rank
     ],
 ):
-    var output_axis_stride = Int(output_strides[axis])
+    var output_axis_stride = Int(output_strides.unsafe_offset(axis)[])
     var input_offset: Int
     var output_offset: Int
 
@@ -803,8 +803,10 @@ def _pad_reflect_axis[
     comptime if axis == rank - 1:
         axis_params[axis].base(output_offset, input_offset, output, input)
     else:
-        var output_axis_stride_next = Int(output_strides[axis + 1])
-        var input_axis_stride = Int(input_strides[axis])
+        var output_axis_stride_next = Int(
+            output_strides.unsafe_offset(axis + 1)[]
+        )
+        var input_axis_stride = Int(input_strides.unsafe_offset(axis)[])
         for _ in range(
             axis_params[axis].pre_pad(),
             axis_params[axis].pre_pad() + axis_params[axis].non_pad(),

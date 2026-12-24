@@ -32,7 +32,7 @@ from .ffn_vector import (
     _ffn_crouton_to_rm_hvx,
 )
 from ..matmul.epilogue import matmul_no_epilogue
-from qaic_max.dma import DMAOps
+from qaic_max.dma import DMAOps, DMAPointer
 from ..matmul.matmul_universal_impl import (
     _dma_a_tile_generic,
     _dma_b,
@@ -301,7 +301,7 @@ def _ffn_issue_bgu[
     INTERLEAVED: Bool = False,
 ](
     thread_id: UInt32,
-    Wgu: ImmPointer[UInt8, _],
+    Wgu: DMAPointer[UInt8, _],
     dst: MutPointer[UInt8, _],
     n1: Int,
     k: Int,
@@ -407,7 +407,7 @@ def _ffn_issue_bd[
     B_MXFP8: Bool = False,
 ](
     thread_id: UInt32,
-    Wd: ImmPointer[UInt8, _],
+    Wd: DMAPointer[UInt8, _],
     dst: MutPointer[UInt8, _],
     n3: Int,
     hidden: Int,
@@ -436,7 +436,7 @@ def _ffn_issue_bgu_slice[
     B_MXFP8: Bool = False,
 ](
     thread_id: UInt32,
-    Wgu: Pointer[UInt8, MutUnsafeAnyOrigin],
+    Wgu: DMAPointer[UInt8, _],
     dst: Pointer[UInt8, MutUnsafeAnyOrigin],
     n1: Int,
     k: Int,
@@ -512,7 +512,7 @@ def _ffn_issue_bd_slice[
     B_MXFP8: Bool = False,
 ](
     thread_id: UInt32,
-    Wd: Pointer[UInt8, MutUnsafeAnyOrigin],
+    Wd: DMAPointer[UInt8, _],
     dst: Pointer[UInt8, MutUnsafeAnyOrigin],
     n3: Int,
     hidden: Int,

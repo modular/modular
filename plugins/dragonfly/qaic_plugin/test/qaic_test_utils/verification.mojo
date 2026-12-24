@@ -36,7 +36,9 @@ def verify_buffer_almost_equal(
         If any element pair differs by more than `atol`.
     """
     for i in range(n):
-        assert_almost_equal(output[i], expected[i], atol=atol)
+        assert_almost_equal(
+            output.unsafe_offset(i)[], expected.unsafe_offset(i)[], atol=atol
+        )
 
 
 def verify_scalar_almost_equal(
@@ -57,4 +59,4 @@ def verify_scalar_almost_equal(
     Raises:
         If ``output[0]`` differs from `expected` by more than `atol`.
     """
-    assert_almost_equal(output[0], expected, atol=atol)
+    assert_almost_equal(output[], expected, atol=atol)

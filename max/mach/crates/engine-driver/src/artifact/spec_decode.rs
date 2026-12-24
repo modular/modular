@@ -34,7 +34,9 @@ use engine_spec_step::{DraftScoreRows, SpecMetrics, SpecStepOutputs, assemble_co
 use smallvec::SmallVec;
 use tracing::warn;
 
-use crate::artifact::{decoder_plan::DecoderPlan, planned_input_set::PlannedInputSet};
+use crate::artifact::{
+    debug_outputs::DebugOutputs, decoder_plan::DecoderPlan, planned_input_set::PlannedInputSet,
+};
 
 /// The fused speculative-decoding graph: the outputs each step reads, named
 /// as the runtime names graph outputs, and what a step carries to the next.
@@ -59,6 +61,8 @@ pub(crate) struct SpecDecoder {
     /// replica. Empty when the draft proposes by argmax, which a watermark
     /// cannot use.
     carried: Vec<Carried>,
+    /// The dump of the graph's debug outputs, when it is on.
+    debug: Option<DebugOutputs>,
     /// What the steps verified and accepted.
     metrics: SpecMetrics,
 }
@@ -148,6 +152,7 @@ impl SpecDecoder {
             grammar: plan.input(Field::PinnedBitmask).is_some(),
             samples_rows: speculative.samples_rows(),
             carried,
+            debug: DebugOutputs::from_env(plan)?,
             metrics: SpecMetrics::default(),
         })
     }
@@ -178,13 +183,18 @@ impl SpecDecoder {
     /// Keeps what a step of `batch` launched on the context chain carries,
     /// one output per store in store order, so the steps behind it read it
     /// while it is still in flight. `next` is empty when the graph proposes
-    /// by argmax, which a watermark cannot use.
+    /// by argmax, which a watermark cannot use. The debug outputs follow the
+    /// stores' while the dump is on.
     pub(crate) fn keep_launched(
         &mut self,
         rt: &mut dyn RuntimeBridge,
         batch: &ReadyBatch,
-        next: Vec<TensorHandle>,
+        mut next: Vec<TensorHandle>,
     ) {
+        if let Some(debug) = &mut self.debug {
+            let tensors = next.split_off(next.len().saturating_sub(debug.names().len()));
+            debug.write(rt, batch, None, batch.batch_size(), &tensors);
+        }
         assert_eq!(
             next.len(),
             self.carried.len(),
@@ -246,6 +256,9 @@ impl SpecDecoder {
     ) -> ExecutionResult {
         phase!(Phase::ExecSample);
         let outputs = self.readback(rt, output, &batch, real_rows, rows);
+        if let Some(debug) = &mut self.debug {
+            debug.read(rt, output, &batch, real_rows, rows);
+        }
         self.commit(batch, outputs)
     }
 
@@ -377,8 +390,13 @@ impl SpecDecoder {
             num_accepted: self.num_accepted.to_owned(),
             next_tokens: self.next_tokens.to_owned(),
             next_draft_tokens: self.next_draft_tokens.to_owned(),
-            carried: (self.carried.iter())
-                .map(|store| store.next.to_owned())
+            carried: (self.carried.iter().map(|store| store.next))
+                .chain(
+                    self.debug
+                        .iter()
+                        .flat_map(|debug| debug.names().iter().copied()),
+                )
+                .map(str::to_owned)
                 .collect(),
             // The confidence outputs stay unnamed until the boot arms the
             // score-on graph's readback.
@@ -419,6 +437,7 @@ impl SpecDecoder {
             grammar: false,
             samples_rows: true,
             carried: Vec::new(),
+            debug: None,
             metrics: SpecMetrics::default(),
         }
     }
@@ -1350,6 +1369,49 @@ mod tests {
         );
     }
 
+    /// While the dump is on, a chained step also hands over the graph's debug
+    /// outputs, behind the stores', and no store keeps them.
+    #[test]
+    fn a_chained_step_hands_its_debug_outputs_to_the_dump() {
+        let mut rt = engine_core::test_util::FakeBridge::new();
+        for id in [1, 2] {
+            rt.set_tensor_meta(
+                id,
+                engine_core::test_util::FakeTensorMeta {
+                    dtype: Dtype::Uint8,
+                    num_elements: 2 * ROW,
+                    data: vec![0; 2 * ROW],
+                },
+            );
+        }
+        let path = std::env::temp_dir().join(format!("spec-debug-dump-{}", std::process::id()));
+        let mut spec = SpecDecoder::fake_sampled(3, ROW);
+        let stores = spec.context_outputs().carried;
+        spec.debug = Some(DebugOutputs::fake(
+            std::fs::File::create(&path).expect("create the dump"),
+            &[("debug.x.0", "output9")],
+        ));
+        assert_eq!(
+            spec.context_outputs().carried,
+            [stores, vec!["output9".to_owned()]].concat()
+        );
+        let batch = ReadyBatch {
+            sequences: rows(&[1, 2]).into_iter().collect(),
+            ..ReadyBatch::default()
+        };
+        spec.keep_launched(&mut rt, &batch, vec![output(1), output(2)]);
+        assert_eq!(
+            kept(&spec.carried[0])
+                .into_iter()
+                .map(|(_, rows)| rows)
+                .collect::<Vec<_>>(),
+            [vec![Some(1), Some(2)]]
+        );
+        let dump = std::fs::read(&path).expect("read the dump");
+        assert!(dump.starts_with(br#"{"batch":0,"splits":[0,2],"requests":[1,2],"#));
+        std::fs::remove_file(&path).expect("remove the dump");
+    }
+
     /// The kept outputs never hold more rows than the widest step, the bound
     /// the KV memory plan counts: past it the oldest goes, and its rows read
     /// zeros.
@@ -1978,6 +2040,31 @@ mod tests {
             Some(&[1_u32, 3][..]),
             "the lengths slice with the same rows the drafts do"
         );
+    }
+
+    /// A step off the chain finds the dump's tensors in its own output, and
+    /// a padded one names its real rows where they launched.
+    #[test]
+    fn a_padded_step_reads_its_debug_outputs_for_the_dump() {
+        let (artifact, plan) = spec_plan(&PER_ROW);
+        let mut decoder =
+            SpecDecoder::new(artifact.decoder(), &plan).expect("the per-row plan builds");
+        let path = std::env::temp_dir().join(format!("spec-debug-read-{}", std::process::id()));
+        decoder.debug = Some(DebugOutputs::fake(
+            std::fs::File::create(&path).expect("create the dump"),
+            &[("debug.x.0", "output9")],
+        ));
+        let mut rt = FakeBridge::new();
+        script_outputs(&mut rt, 4, 3);
+        script_confidence_outputs(&mut rt, 4, 3);
+        let bytes = vec![5, 6, 7, 8];
+        script(&mut rt, "output9", 9010, Dtype::Uint8, vec![4], bytes);
+        let mut output = TensorMapHandle::default();
+        decoder.finish_padded(&mut rt, &mut output, verify_batch(2, 3), &[0, 2], 4);
+        let dump = std::fs::read(&path).expect("read the dump");
+        assert!(dump.starts_with(br#"{"batch":0,"splits":[0,4],"requests":[1,null,2,null],"#));
+        assert!(dump.ends_with(&[b'\n', 5, 6, 7, 8]));
+        std::fs::remove_file(&path).expect("remove the dump");
     }
 
     /// A context step reads the scores its drafts carry but no lengths: it

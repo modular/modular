@@ -107,11 +107,13 @@ def cpu_matmul_f16(
         var accum = List(length=M * N, fill=Float32(0))
         for i in range(M):
             for k_idx in range(K):
-                var a_val = Float32(A[i * K + k_idx])
+                var a_val = Float32(A.unsafe_offset(i * K + k_idx)[])
                 for j in range(N):
-                    accum[i * N + j] += a_val * Float32(B[k_idx * N + j])
+                    accum[i * N + j] += a_val * Float32(
+                        B.unsafe_offset(k_idx * N + j)[]
+                    )
         for idx in range(M * N):
-            C[idx] = Float16(accum[idx])
+            C.unsafe_offset(idx)[] = Float16(accum[idx])
         return
 
     var C_f32 = List(length=M * N, fill=Float32(0))
@@ -189,8 +191,8 @@ def verify_matmul[
     var max_err: Float32 = 0.0
     var sum_err: Float32 = 0.0
     for idx in range(size):
-        var exp = Float32(expected[idx])
-        var act = Float32(actual[idx])
+        var exp = Float32(expected.unsafe_offset(idx)[])
+        var act = Float32(actual.unsafe_offset(idx)[])
         var err = abs(act - exp)
         sum_err += err
         var ref_val = max(abs(exp), Float32(1.0))

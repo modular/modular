@@ -76,11 +76,12 @@ def swiglu_bias_reference(
     for m in range(M):
         for h in range(H):
             var gate = (
-                full_ptr[m * N + 2 * h] + bias_ptr[2 * h].cast[.float32]()
+                full_ptr.unsafe_offset(m * N + 2 * h)[]
+                + bias_ptr.unsafe_offset(2 * h)[].cast[.float32]()
             )
             var up = (
-                full_ptr[m * N + 2 * h + 1]
-                + bias_ptr[2 * h + 1].cast[.float32]()
+                full_ptr.unsafe_offset(m * N + 2 * h + 1)[]
+                + bias_ptr.unsafe_offset(2 * h + 1)[].cast[.float32]()
             )
             var sigmoid = recip(Float32(1.0) + exp(-gate))
             ref_ptr.unsafe_store(

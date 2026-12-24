@@ -3646,7 +3646,9 @@ def _skip_zero_ab_body[
         for t in range(num_tokens):
             var weights = Array[Scalar[_COMBINE_ACC], TOP_K](uninitialized=True)
             comptime for k in range(TOP_K):
-                weights[k] = w_ddr[t * TOP_K + k].cast[_COMBINE_ACC]()
+                weights[k] = w_ddr.unsafe_offset(t * TOP_K + k)[].cast[
+                    _COMBINE_ACC
+                ]()
             var src = pb_v.unsafe_bitcast[Float16]().unsafe_offset(
                 t * TOP_K * hidden
             )

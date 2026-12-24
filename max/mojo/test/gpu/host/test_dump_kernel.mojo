@@ -32,9 +32,9 @@ from max.gpu import thread_idx
 from max.gpu.host import dump_kernel
 from max.gpu.host._dump import _dump_launch, _dump_tag, _symbol_name
 from max.gpu.host._launch_args import _IdentityWrapper
-from max.gpu.host.info import get_gpu_target
+from max.gpu.host.info import MI300X, MetalM4
 
-comptime _AMD = get_gpu_target["gfx942"]()
+comptime _AMD = MI300X
 
 
 def _check_defines():
@@ -206,7 +206,7 @@ def test_a_form_the_target_lacks_is_skipped() raises:
 
     # Apple GPUs have no assembly.
     var stem = String(_stem("apple"))
-    dump_kernel[kernel, target=get_gpu_target["apple-m4"]()](stem)
+    dump_kernel[kernel, target=MetalM4](stem)
     _assert_contains(stem + ".ll", "define ")
     assert_false(Path(stem + ".s").exists())
 

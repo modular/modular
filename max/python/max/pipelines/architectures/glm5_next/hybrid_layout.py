@@ -36,7 +36,7 @@ from max.nn.kv_cache.cache_params import (
 )
 from max.pipelines.lib import KVCacheConfig, PipelineConfig
 from max.pipelines.lib.pipeline_stage import PipelineStage
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from .layers.indexer_inputs import indexer_selection_width
 from .ring import ring_len_for_window
@@ -82,7 +82,7 @@ SPARSE_ATTENTION = "deepseek_sparse_attention"
 MLA_KERNEL_LATENT_WIDTH = 576
 
 
-def _resolve_mla_latent_width(text_config: AutoConfig) -> int:
+def _resolve_mla_latent_width(text_config: PreTrainedConfig) -> int:
     native = text_config.kv_lora_rank + text_config.qk_rope_head_dim
     return max(native, MLA_KERNEL_LATENT_WIDTH)
 
@@ -222,12 +222,12 @@ def recurrent_state_bytes(
     return state.bytes_per_state * num_devices
 
 
-def get_text_config(huggingface_config: AutoConfig) -> AutoConfig:
+def get_text_config(huggingface_config: PreTrainedConfig) -> PreTrainedConfig:
     """Extracts the text sub-config, tolerating a flat text-only config."""
     return getattr(huggingface_config, "text_config", huggingface_config)
 
 
-def resolve_layer_types(text_config: AutoConfig) -> list[str]:
+def resolve_layer_types(text_config: PreTrainedConfig) -> list[str]:
     """Returns the per-layer attention family list.
 
     Prefers the checkpoint's explicit ``layer_types``. Falls back to
@@ -277,7 +277,7 @@ def declared_state_dtype(kv_cache_config: KVCacheConfig) -> DType:
     return _POOL_DTYPE_MAP[override]
 
 
-def declared_kda_dims(text_config: AutoConfig) -> _KdaDims:
+def declared_kda_dims(text_config: PreTrainedConfig) -> _KdaDims:
     """Returns the KDA dimensions, keyed by the names HF's config uses.
 
     The state leaves are declared before an instance exists, so the pools
@@ -294,7 +294,7 @@ def declared_kda_dims(text_config: AutoConfig) -> _KdaDims:
 
 
 def kda_in_forward_checkpoints(
-    text_config: AutoConfig,
+    text_config: PreTrainedConfig,
     kv_cache_config: KVCacheConfig,
     num_devices: int,
     page_size: int,
@@ -347,7 +347,9 @@ def kda_in_forward_checkpoints(
     )
 
 
-def linear_attn_field(text_config: AutoConfig, name: str, default: Any) -> Any:
+def linear_attn_field(
+    text_config: PreTrainedConfig, name: str, default: Any
+) -> Any:
     """Reads one field out of the nested ``linear_attn_config``."""
     linear_attn_config = getattr(text_config, "linear_attn_config", None) or {}
     if not isinstance(linear_attn_config, Mapping):
@@ -355,14 +357,14 @@ def linear_attn_field(text_config: AutoConfig, name: str, default: Any) -> Any:
     return linear_attn_config.get(name, default)
 
 
-def get_num_layers(huggingface_config: AutoConfig) -> int:
+def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
     """The text config's hidden layer count."""
     text_config = get_text_config(huggingface_config)
     return text_config.num_hidden_layers
 
 
 def construct_kv_params(
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
     pipeline_config: PipelineConfig,
     devices: list[DeviceRef],
     kv_cache_config: KVCacheConfig,

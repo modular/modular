@@ -2152,7 +2152,7 @@ mod tests {
     fn mimo_v26_pro_renders_its_own_template_as_flash_renders_the_vendored_one() {
         use serde_json::{Map as JsonMap, Value as JsonValue, json};
 
-        use crate::chat_message::{FunctionCallInput, Message, ToolCallInput};
+        use crate::mimo_v2::{FunctionCallInput, Message, ToolCallInput};
 
         const PRO: &str = include_str!("../testdata/checkpoint_templates/mimo-v2.6-pro.jinja");
         let (spec, label) = Flavored::MimoV2.template().expect("mimo has a template");

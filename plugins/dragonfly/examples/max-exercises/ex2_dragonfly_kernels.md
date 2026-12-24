@@ -34,10 +34,10 @@ struct Softmax:
 ```
 
 That excerpt is the dragonfly softmax registration in
-`plugins/dragonfly/max/kernels/src/qaic/softmax/softmax.mojo`. `DRAGONFLY`,
-from `qaic/_device.mojo`, limits the registration to dragonfly devices. The
-built-in library registers its own kernels under the same names, written for
-CPUs and GPUs.
+`plugins/dragonfly/max/kernels/src/builtin_kernels/qaic/softmax/softmax.mojo`.
+`DRAGONFLY`, from `qaic/_device.mojo`, limits the registration to dragonfly
+devices. The built-in library registers its own kernels under the same names,
+written for CPUs and GPUs.
 
 The dragonfly library is the package `builtin_kernels.qaic`. The graph compiler
 loads every package under `builtin_kernels` that is on the Mojo import path, so
@@ -86,16 +86,18 @@ rest of the library is written and tuned for fp16.
 
 ## What runs on the device
 
-Open `plugins/dragonfly/max/kernels/src/qaic/matmul/registrations.mojo` and
-read `Matmul.execute()`. Two of its parameters come straight from your graph:
+Open `plugins/dragonfly/max/kernels/src/builtin_kernels/qaic/declarative.mojo`
+and read `MatmulOp`, which runs every `mo.matmul`. Two things in it come
+straight from your graph:
 
 - `transpose_b` is how `x @ weight.T` reaches the kernel. `MatmulTranspBPattern`
   in `GraphCompiler/lib/MODialect/Patterns/Fusion.cpp` rewrites
   `matmul(A, transpose(B))` into one matmul with `transpose_b` set, so the
   transpose never runs as a separate op.
-- `has_epilogue_fusion` is how the bias add, and in task 2 the GELU, reach the
+- The fused output `c` is how the bias add, and in task 2 the GELU, reach the
   kernel. The graph compiler fuses trailing elementwise ops into the matmul's
-  output stage, so `c_fc` + bias + GELU is one launch.
+  output, and the kernel writes each result through `c.store`, which runs
+  them, so `c_fc` + bias + GELU is one launch.
 
 Every dragonfly kernel decides its own work split. The matmul spreads over
 `DRAGONFLY_NUM_CORES` NSPs; the softmax launches with `grid_dim=num_cores,
@@ -105,11 +107,12 @@ reinterpretation of the GPU launch API: NSP count and a thread bitmask.
 ## Questions
 
 - Find every `@extensibility.register("mo.` line under
-  `plugins/dragonfly/max/kernels/src/qaic/`. Which of them did your two
-  graphs use?
+  `plugins/dragonfly/max/kernels/src/builtin_kernels/qaic/`. Which of them did
+  your two graphs use?
 - In task 2, how many kernel launches would you expect per `execute()`? Count
   the ops that can't fuse into a neighbor.
-- `test_linear` runs the same compiled model with 1, 5, and 64 tokens. Read the
-  `matmul` dispatch in
-  `plugins/dragonfly/max/kernels/src/qaic/matmul/adapter.mojo`: which path
-  does the 1-token (decode) case take, and why does it avoid the matrix engine?
+- `test_linear` runs the same compiled model with 1, 5, and 64 tokens. Read
+  `matmul_device` in
+  `plugins/dragonfly/max/kernels/src/builtin_kernels/qaic/matmul/adapter.mojo`:
+  which path does the 1-token (decode) case take, and why does it avoid the
+  matrix engine?

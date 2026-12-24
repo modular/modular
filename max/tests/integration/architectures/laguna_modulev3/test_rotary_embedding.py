@@ -10,12 +10,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Tests the ModuleV3 Laguna RoPE tables match the graph architecture's.
+"""Tests the ModuleV3 Laguna RoPE tables against the transformers reference.
 
-The graph tables are verified against the transformers reference in
-``laguna/test_rotary_embedding.py``; matching them here carries that check
-over. The full-attention table is where the two could drift: YaRN over a
-partial rotary dim, widened with identity pairs.
+The reference is the pinned transformers' own ``laguna`` rotary embedding,
+driven from the committed ``testdata/s21_config.json`` -- not a hand port,
+which would only prove the port and the architecture agree. The full-attention
+table is where a value check matters: YaRN over a partial rotary dim, widened
+with identity pairs. A wrong theta, YaRN ramp, attention factor or partial
+rotary split moves the real lanes; the identity check alone catches none of
+it.
 """
 
 from __future__ import annotations
@@ -27,26 +30,27 @@ from typing import Any
 from unittest.mock import Mock
 
 import numpy as np
-import pytest
 import torch
 from max.driver import CPU
-from max.engine import InferenceSession
-from max.graph import Graph
 from max.nn import Module
 from max.nn.common_layers.rotary_embedding import RotaryEmbedding
-from max.nn.legacy.rotary_embedding import (
-    RotaryEmbedding as GraphRotaryEmbedding,
-)
 from max.pipelines.architectures.hf_config_shims import LagunaHFConfig
-from max.pipelines.architectures.laguna import laguna as graph_laguna
-from max.pipelines.architectures.laguna.model_config import LagunaConfig
 from max.pipelines.architectures.laguna_modulev3.laguna import build_rope
 from max.pipelines.architectures.laguna_modulev3.layers.rotary_embedding import (
     LagunaYarnPartialRotaryEmbedding,
 )
+from max.pipelines.architectures.laguna_modulev3.model_config import (
+    read_layer_schedule,
+)
 from max.tensor import Tensor
+from transformers.models.laguna.configuration_laguna import (
+    LagunaConfig as HFLagunaConfig,
+)
+from transformers.models.laguna.modeling_laguna import (
+    LagunaRotaryEmbedding as HFLagunaRotaryEmbedding,
+)
 
-TESTDATA = Path(__file__).parents[1] / "laguna" / "testdata"
+TESTDATA = Path(__file__).parent / "testdata"
 HEAD_DIM = 128
 MAX_SEQ_LEN = 64
 
@@ -62,7 +66,7 @@ class _V3Table(Module[[], Tensor]):
 def _config(layer_type: str) -> tuple[Any, dict[str, Any]]:
     with (TESTDATA / "s21_config.json").open() as f:
         hf_config = LagunaHFConfig(**json.load(f))
-    schedule = LagunaConfig.read_layer_schedule(hf_config)
+    schedule = read_layer_schedule(hf_config)
     params = (
         schedule.full_rope
         if layer_type == "full_attention"
@@ -77,14 +81,6 @@ def _config(layer_type: str) -> tuple[Any, dict[str, Any]]:
     return config, dict(params)
 
 
-def _graph_table(rope: GraphRotaryEmbedding) -> np.ndarray:
-    session = InferenceSession(devices=[CPU()])
-    with Graph("laguna_freqs_cis", input_types=[]) as graph:
-        graph.output(rope.freqs_cis)
-    (buf,) = session.load(graph, weights_registry={}).execute()
-    return torch.from_dlpack(buf).float().numpy()
-
-
 @functools.cache
 def _v3_table(layer_type: str) -> tuple[RotaryEmbedding, np.ndarray]:
     config, params = _config(layer_type)
@@ -95,15 +91,33 @@ def _v3_table(layer_type: str) -> tuple[RotaryEmbedding, np.ndarray]:
     return rope, table
 
 
-@pytest.mark.parametrize("layer_type", ["full_attention", "sliding_attention"])
-def test_table_matches_the_graph_architecture(layer_type: str) -> None:
-    config, params = _config(layer_type)
-    graph_rope = graph_laguna.Laguna._build_rope(config, params, HEAD_DIM)
-    _, actual = _v3_table(layer_type)
+def _hf_table(layer_type: str) -> tuple[np.ndarray, np.ndarray]:
+    """Returns the reference cos/sin at positions ``[0, MAX_SEQ_LEN)``."""
+    with (TESTDATA / "s21_config.json").open() as f:
+        hf_config = HFLagunaConfig(**json.load(f))
+    rotary = HFLagunaRotaryEmbedding(hf_config)
+    positions = torch.arange(MAX_SEQ_LEN, dtype=torch.long)[None, :]
+    activations = torch.zeros(
+        (1, 1, MAX_SEQ_LEN, HEAD_DIM), dtype=torch.float32
+    )
+    cos, sin = rotary(activations, positions, layer_type=layer_type)
+    return cos[0].float().numpy(), sin[0].float().numpy()
 
-    expected = _graph_table(graph_rope)
-    assert actual.shape == expected.shape
-    np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-6)
+
+def test_full_attention_table_matches_the_reference() -> None:
+    rope, table = _v3_table("full_attention")
+    assert isinstance(rope, LagunaYarnPartialRotaryEmbedding)
+    assert rope.rope_dim == HEAD_DIM // 2
+
+    table = table.reshape(MAX_SEQ_LEN, HEAD_DIM // 2, 2)
+    cos, sin = _hf_table("full_attention")
+    real = rope.rope_dim // 2
+    np.testing.assert_allclose(
+        table[:MAX_SEQ_LEN, :real, 0], cos[:MAX_SEQ_LEN, :real], atol=1e-4
+    )
+    np.testing.assert_allclose(
+        table[:MAX_SEQ_LEN, :real, 1], sin[:MAX_SEQ_LEN, :real], atol=1e-4
+    )
 
 
 def test_full_attention_table_is_partial_rotary_yarn() -> None:
@@ -116,3 +130,16 @@ def test_full_attention_table_is_partial_rotary_yarn() -> None:
     passed = table[:, rope.rope_dim // 2 :, :]
     np.testing.assert_array_equal(passed[..., 0], 1.0)
     np.testing.assert_array_equal(passed[..., 1], 0.0)
+
+
+def test_sliding_table_matches_the_reference() -> None:
+    _, table = _v3_table("sliding_attention")
+    # The plain table spans 2 * max_seq_len positions, so the first
+    # max_seq_len rows are what a sliding layer reads.
+    cos, sin = _hf_table("sliding_attention")
+    np.testing.assert_allclose(
+        table[:MAX_SEQ_LEN, 0::2], cos[:MAX_SEQ_LEN, : HEAD_DIM // 2], atol=1e-4
+    )
+    np.testing.assert_allclose(
+        table[:MAX_SEQ_LEN, 1::2], sin[:MAX_SEQ_LEN, : HEAD_DIM // 2], atol=1e-4
+    )

@@ -249,7 +249,7 @@ def find_interleaved_scales[
     ), "K_D32 must be a multiple of 32"
 
     for i in range(num_scales_per_k_d32):
-        scales[i] = MIN_SCALE
+        scales.unsafe_offset(i)[] = MIN_SCALE
 
     for k in range(0, K_D32 / MXFP6_BLOCK_SIZE, NUM_INTERLEAVED_BLOCKS):
         for n in range(MXFP6_BLOCK_SIZE):
@@ -260,7 +260,7 @@ def find_interleaved_scales[
                 if i >= K_D32:
                     break
 
-                var weight: Float16 = weights[i]
+                var weight: Float16 = weights.unsafe_offset(i)[]
                 var scale: Float8_e8m0fnu = get_scale(weight)
                 var scale_idx: Int = n + align_down(k, MXFP6_BLOCK_SIZE)
                 if scale_idx > num_scales_per_k_d32:
@@ -270,8 +270,10 @@ def find_interleaved_scales[
                 # e.g. `if scale > scales[scale_idx]`
                 # "Invalid operand types for FCmp instruction"
                 # "%131 = fcmp contract ogt i8 %126, %130"
-                if bitcast[.uint8](scale) > bitcast[.uint8](scales[scale_idx]):
-                    scales[scale_idx] = scale
+                if bitcast[.uint8](scale) > bitcast[.uint8](
+                    scales.unsafe_offset(scale_idx)[]
+                ):
+                    scales.unsafe_offset(scale_idx)[] = scale
 
 
 def process_elements[
@@ -306,12 +308,16 @@ def process_elements[
                 var weight_idx: Int = (
                     k * MXFP6_BLOCK_SIZE + n * NUM_INTERLEAVED_BLOCKS + k2
                 )
-                var fp16_weight: Float16 = fp16_weights[weight_idx]
+                var fp16_weight: Float16 = fp16_weights.unsafe_offset(
+                    weight_idx
+                )[]
 
                 var scale_idx: Int = n + align_down(k, MXFP6_BLOCK_SIZE)
-                var scale: Float8_e8m0fnu = scales[scale_idx]
+                var scale: Float8_e8m0fnu = scales.unsafe_offset(scale_idx)[]
 
-                e2m3_weights[weight_idx] = fp16_to_e2m3(fp16_weight, scale)
+                e2m3_weights.unsafe_offset(weight_idx)[] = fp16_to_e2m3(
+                    fp16_weight, scale
+                )
 
 
 def pack_mxfp6_elements[
@@ -381,54 +387,78 @@ def pack_mxfp6_elements[
 
         for j in range(num_lanes):
             var elem: UInt16 = map_to_fp16(
-                e2m3_elems[MXFP6_NUM_ELEMENTS_PER_PACK * i + num_lanes * 0 + j]
+                e2m3_elems.unsafe_offset(
+                    MXFP6_NUM_ELEMENTS_PER_PACK * i + num_lanes * 0 + j
+                )[]
             )
-            packed_0[j] = elem
+            packed_0.unsafe_offset(j)[] = elem
 
         for j in range(num_lanes):
             var elem: UInt16 = map_to_fp16(
-                e2m3_elems[MXFP6_NUM_ELEMENTS_PER_PACK * i + num_lanes * 1 + j]
+                e2m3_elems.unsafe_offset(
+                    MXFP6_NUM_ELEMENTS_PER_PACK * i + num_lanes * 1 + j
+                )[]
             )
-            packed_1[j] = elem
+            packed_1.unsafe_offset(j)[] = elem
 
         for j in range(num_lanes):
             var elem: UInt16 = map_to_fp16(
-                e2m3_elems[MXFP6_NUM_ELEMENTS_PER_PACK * i + num_lanes * 2 + j]
+                e2m3_elems.unsafe_offset(
+                    MXFP6_NUM_ELEMENTS_PER_PACK * i + num_lanes * 2 + j
+                )[]
             )
-            packed_2[j] = elem
+            packed_2.unsafe_offset(j)[] = elem
 
         for j in range(num_lanes):
             var elem: UInt16 = map_to_fp16(
-                e2m3_elems[MXFP6_NUM_ELEMENTS_PER_PACK * i + num_lanes * 3 + j]
+                e2m3_elems.unsafe_offset(
+                    MXFP6_NUM_ELEMENTS_PER_PACK * i + num_lanes * 3 + j
+                )[]
             )
-            packed_0[j] |= ((elem & sign_mask) >> 14) | ((elem & em_mask) >> 5)
+            packed_0.unsafe_offset(j)[] |= ((elem & sign_mask) >> 14) | (
+                (elem & em_mask) >> 5
+            )
 
         for j in range(num_lanes):
             var elem: UInt16 = map_to_fp16(
-                e2m3_elems[MXFP6_NUM_ELEMENTS_PER_PACK * i + num_lanes * 4 + j]
+                e2m3_elems.unsafe_offset(
+                    MXFP6_NUM_ELEMENTS_PER_PACK * i + num_lanes * 4 + j
+                )[]
             )
-            packed_0[j] |= (elem & sign_mask) >> 15
-            packed_1[j] |= (elem & em_mask) >> 5
+            packed_0.unsafe_offset(j)[] |= (elem & sign_mask) >> 15
+            packed_1.unsafe_offset(j)[] |= (elem & em_mask) >> 5
 
         for j in range(num_lanes):
             var elem: UInt16 = map_to_fp16(
-                e2m3_elems[MXFP6_NUM_ELEMENTS_PER_PACK * i + num_lanes * 5 + j]
+                e2m3_elems.unsafe_offset(
+                    MXFP6_NUM_ELEMENTS_PER_PACK * i + num_lanes * 5 + j
+                )[]
             )
-            packed_2[j] |= ((elem & sign_mask) >> 3) | ((elem & em_mask) >> 5)
+            packed_2.unsafe_offset(j)[] |= ((elem & sign_mask) >> 3) | (
+                (elem & em_mask) >> 5
+            )
 
         for j in range(num_lanes):
             var elem: UInt16 = map_to_fp16(
-                e2m3_elems[MXFP6_NUM_ELEMENTS_PER_PACK * i + num_lanes * 6 + j]
+                e2m3_elems.unsafe_offset(
+                    MXFP6_NUM_ELEMENTS_PER_PACK * i + num_lanes * 6 + j
+                )[]
             )
-            packed_2[j] |= ((elem & sign_mask) >> 14) | ((elem & e_mask) << 3)
-            packed_0[j] |= (elem & m_mask) << 5
+            packed_2.unsafe_offset(j)[] |= ((elem & sign_mask) >> 14) | (
+                (elem & e_mask) << 3
+            )
+            packed_0.unsafe_offset(j)[] |= (elem & m_mask) << 5
 
         for j in range(num_lanes):
             var elem: UInt16 = map_to_fp16(
-                e2m3_elems[MXFP6_NUM_ELEMENTS_PER_PACK * i + num_lanes * 7 + j]
+                e2m3_elems.unsafe_offset(
+                    MXFP6_NUM_ELEMENTS_PER_PACK * i + num_lanes * 7 + j
+                )[]
             )
-            packed_2[j] |= (elem & sign_mask) >> 15
-            packed_1[j] |= ((elem & e_mask) >> 10) | ((elem & m_mask) << 5)
+            packed_2.unsafe_offset(j)[] |= (elem & sign_mask) >> 15
+            packed_1.unsafe_offset(j)[] |= ((elem & e_mask) >> 10) | (
+                (elem & m_mask) << 5
+            )
 
 
 # ===-----------------------------------------------------------------------===#
@@ -554,7 +584,7 @@ def compress_slice[
         # any tensor whose `num_scales_per_k_d32` isn't a multiple of 128).
         for s in range(MXFP6_NUM_SCALES_PER_CHUNK):
             var scale_idx = c * MXFP6_NUM_SCALES_PER_CHUNK + s
-            dst_mxfp6[dst_idx] = (
+            dst_mxfp6.unsafe_offset(dst_idx)[] = (
                 bitcast[.uint8](scales[scale_idx]) if scale_idx
                 < num_scales_per_k_d32 else MXFP6_CHUNK_FILLER_SCALE_BYTE
             )
@@ -571,7 +601,7 @@ def compress_slice[
         # decode (unlike the scale region), so a plain 0 filler is fine here.
         for e in range(MXFP6_NUM_ELEMENT_BYTES_PER_CHUNK):
             var elem_idx = c * MXFP6_NUM_ELEMENT_BYTES_PER_CHUNK + e
-            dst_mxfp6[dst_idx] = (
+            dst_mxfp6.unsafe_offset(dst_idx)[] = (
                 packed_e2m3_elems[elem_idx] if elem_idx
                 < num_packed_bytes else 0
             )

@@ -228,9 +228,16 @@ def _check_attn[
     k_eq_v: Bool,
     local_window: Int,
     cache_is_int8: Bool,
+    ranks: Int = NUM_DEVICES,
 ](
-    name: String, cache_len: Int, seq_len: Int, dev_ctxs: DeviceContextArray
+    name: String,
+    cache_len: Int,
+    seq_len: Int,
+    dev_ctxs: DeviceContextArray,
+    batch: Int = 1,
 ) raises:
+    """`attn_mxfp6_decode_norm` against `attn_mxfp6_decode` plus the norm
+    launch, over `batch` sequences of `seq_len` new tokens each."""
     comptime q_dim = n_heads * head_dim
     comptime kv_dim = n_kv_heads * head_dim
     comptime combined = q_dim + kv_dim if k_eq_v else q_dim + 2 * kv_dim
@@ -241,7 +248,8 @@ def _check_attn[
         q_dim, CHUNK_K
     ) * CHUNK_BYTES
 
-    var batch_size = 1
+    var batch_size = batch
+    var rows = batch * seq_len
     var num_layers = 1
     var layer_idx = 0
     var max_pos = cache_len + seq_len
@@ -257,8 +265,8 @@ def _check_attn[
     var scale = Float16(1.0)
 
     var rng = UInt32(0x5EED1234)
-    var normed_host = List(length=seq_len * e, fill=Float16(0))
-    var res_host = List(length=seq_len * e, fill=Float16(0))
+    var normed_host = List(length=rows * e, fill=Float16(0))
+    var res_host = List(length=rows * e, fill=Float16(0))
     var g1_host = List(length=e, fill=Float16(0))
     var g2_host = List(length=e, fill=Float16(0))
     var ls_host = List(length=1, fill=Float16(0))
@@ -269,7 +277,7 @@ def _check_attn[
     var scales_host = List(length=scale_elems, fill=Float16(0))
     var qkv_grid = List(length=QKV_BYTES, fill=UInt8(0))
     var o_grid = List(length=O_BYTES, fill=UInt8(0))
-    for k in range(seq_len * e):
+    for k in range(rows * e):
         normed_host[k] = _small_f16(rng)
         res_host[k] = _small_f16(rng)
     for k in range(e):
@@ -291,15 +299,18 @@ def _check_attn[
     _fill_grid(qkv_grid.unsafe_ptr(), e, combined, rng)
     _fill_grid(o_grid.unsafe_ptr(), q_dim, e, rng)
 
-    var roff_host: List[UInt32] = [0, UInt32(seq_len)]
-    var clen_host: List[UInt32] = [UInt32(cache_len)]
+    var roff_host = List(
+        length=batch_size + 1,
+        fill_with=lambda (i: Int) {imm} -> UInt32: UInt32(i * seq_len),
+    )
+    var clen_host = List(length=batch_size, fill=UInt32(cache_len))
     var lut_host = List(
         length=batch_size * pages_per_seq,
         fill_with=lambda (i: Int) -> UInt32: UInt32(i),
     )
 
-    var normed_bufs = _f16_bufs(dev_ctxs, seq_len * e, normed_host.unsafe_ptr())
-    var res_bufs = _f16_bufs(dev_ctxs, seq_len * e, res_host.unsafe_ptr())
+    var normed_bufs = _f16_bufs(dev_ctxs, rows * e, normed_host.unsafe_ptr())
+    var res_bufs = _f16_bufs(dev_ctxs, rows * e, res_host.unsafe_ptr())
     var g1_bufs = _f16_bufs(dev_ctxs, e, g1_host.unsafe_ptr())
     var g2_bufs = _f16_bufs(dev_ctxs, e, g2_host.unsafe_ptr())
     var ls_bufs = _f16_bufs(dev_ctxs, 1, ls_host.unsafe_ptr())
@@ -346,18 +357,18 @@ def _check_attn[
 
     # Per-arm state, including separate KV caches and scales, so the paged
     # store is compared rather than idempotently overwritten.
-    var out_f_bufs = _f16_out_bufs(dev_ctxs, seq_len * e)
-    var out_r_bufs = _f16_out_bufs(dev_ctxs, seq_len * e)
-    var ro_f_bufs = _f16_out_bufs(dev_ctxs, seq_len * e)
-    var ro_r_bufs = _f16_out_bufs(dev_ctxs, seq_len * e)
-    var fi_f_bufs = _f16_out_bufs(dev_ctxs, seq_len * e)
-    var fi_r_bufs = _f16_out_bufs(dev_ctxs, seq_len * e)
-    var qkv_f_bufs = _f16_out_bufs(dev_ctxs, seq_len * combined)
-    var qkv_r_bufs = _f16_out_bufs(dev_ctxs, seq_len * combined)
-    var xq_f_bufs = _f16_out_bufs(dev_ctxs, seq_len * q_dim)
-    var xq_r_bufs = _f16_out_bufs(dev_ctxs, seq_len * q_dim)
-    var ho_f_bufs = _f16_out_bufs(dev_ctxs, seq_len * q_dim)
-    var ho_r_bufs = _f16_out_bufs(dev_ctxs, seq_len * q_dim)
+    var out_f_bufs = _f16_out_bufs(dev_ctxs, rows * e)
+    var out_r_bufs = _f16_out_bufs(dev_ctxs, rows * e)
+    var ro_f_bufs = _f16_out_bufs(dev_ctxs, rows * e)
+    var ro_r_bufs = _f16_out_bufs(dev_ctxs, rows * e)
+    var fi_f_bufs = _f16_out_bufs(dev_ctxs, rows * e)
+    var fi_r_bufs = _f16_out_bufs(dev_ctxs, rows * e)
+    var qkv_f_bufs = _f16_out_bufs(dev_ctxs, rows * combined)
+    var qkv_r_bufs = _f16_out_bufs(dev_ctxs, rows * combined)
+    var xq_f_bufs = _f16_out_bufs(dev_ctxs, rows * q_dim)
+    var xq_r_bufs = _f16_out_bufs(dev_ctxs, rows * q_dim)
+    var ho_f_bufs = _f16_out_bufs(dev_ctxs, rows * q_dim)
+    var ho_r_bufs = _f16_out_bufs(dev_ctxs, rows * q_dim)
     var kv_f_bufs = _f16_bufs(dev_ctxs, cache_words, cache_host.unsafe_ptr())
     var kv_r_bufs = _f16_bufs(dev_ctxs, cache_words, cache_host.unsafe_ptr())
     var sc_f_bufs = _f16_bufs(dev_ctxs, scale_elems, scales_host.unsafe_ptr())
@@ -441,7 +452,7 @@ def _check_attn[
         imm g2_p,
         imm ls_p,
         imm dev_ctxs,
-        imm seq_len,
+        imm rows,
         imm pages_per_seq,
         imm batch_size,
         imm num_layers,
@@ -480,7 +491,7 @@ def _check_attn[
             g1_p[index],
             g2_p[index],
             ls_p[index],
-            seq_len,
+            rows,
             e,
             batch_size,
             num_layers,
@@ -491,8 +502,8 @@ def _check_attn[
             EPS,
             EPS,
             dev_ctxs[index],
-            UInt32(index),
-            UInt32(NUM_DEVICES),
+            UInt32(index % ranks),
+            UInt32(ranks),
         )
 
     _launch_per_device[NUM_DEVICES](launch_folded, dev_ctxs, "launch_folded")
@@ -528,7 +539,7 @@ def _check_attn[
         imm g2_p,
         imm ls_p,
         imm dev_ctxs,
-        imm seq_len,
+        imm rows,
         imm pages_per_seq,
         imm batch_size,
         imm num_layers,
@@ -561,7 +572,7 @@ def _check_attn[
             qg_p[index],
             kg_p[index],
             sc_r_p[index],
-            seq_len,
+            rows,
             e,
             batch_size,
             num_layers,
@@ -570,8 +581,8 @@ def _check_attn[
             EPS,
             scale,
             dev_ctxs[index],
-            UInt32(index),
-            UInt32(NUM_DEVICES),
+            UInt32(index % ranks),
+            UInt32(ranks),
         )
         rms_norm_fused_residual_scale_norm[num_cores=NUM_CORES](
             fi_r_p[index],
@@ -581,7 +592,7 @@ def _check_attn[
             g1_p[index],
             g2_p[index],
             ls_p[index],
-            seq_len,
+            rows,
             e,
             EPS,
             EPS,
@@ -597,12 +608,10 @@ def _check_attn[
         dev_ctxs[i].synchronize()
 
     _compare(
-        name, "attention output", dev_ctxs, out_f_bufs, out_r_bufs, seq_len * e
+        name, "attention output", dev_ctxs, out_f_bufs, out_r_bufs, rows * e
     )
-    _compare(name, "residual", dev_ctxs, ro_f_bufs, ro_r_bufs, seq_len * e)
-    _compare(
-        name, "normed FFN input", dev_ctxs, fi_f_bufs, fi_r_bufs, seq_len * e
-    )
+    _compare(name, "residual", dev_ctxs, ro_f_bufs, ro_r_bufs, rows * e)
+    _compare(name, "normed FFN input", dev_ctxs, fi_f_bufs, fi_r_bufs, rows * e)
     _compare(name, "KV cache", dev_ctxs, kv_f_bufs, kv_r_bufs, cache_words)
     comptime if cache_is_int8:
         _compare(name, "KV scales", dev_ctxs, sc_f_bufs, sc_r_bufs, scale_elems)
@@ -669,7 +678,7 @@ def _row(
 
 
 def _check_ffn[
-    hidden: Int, ffl: Int, with_norm: Bool, ROWS: Int
+    hidden: Int, ffl: Int, with_norm: Bool, ROWS: Int, ranks: Int = NUM_DEVICES
 ](name: String, dev_ctxs: DeviceContextArray) raises:
     """The fused FFN rank launcher against its separate-stage reference.
 
@@ -816,8 +825,8 @@ def _check_ffn[
                 DN_BYTES,
                 EPS,
                 EPS,
-                UInt32(index),
-                UInt32(NUM_DEVICES),
+                UInt32(index % ranks),
+                UInt32(ranks),
                 dev_ctxs[index],
                 ROWS,
                 workspace_v[index],
@@ -846,8 +855,8 @@ def _check_ffn[
                     DN_BYTES,
                     EPS,
                     EPS,
-                    UInt32(index),
-                    UInt32(NUM_DEVICES),
+                    UInt32(index % ranks),
+                    UInt32(ranks),
                     dev_ctxs[index],
                 )
 
@@ -900,8 +909,8 @@ def _check_ffn[
                 ffl,
                 hidden,
                 DN_BYTES,
-                UInt32(index),
-                UInt32(NUM_DEVICES),
+                UInt32(index % ranks),
+                UInt32(ranks),
                 dev_ctxs[index],
             )
         comptime if with_norm:
@@ -1132,4 +1141,24 @@ def main() raises:
     _check_ffn[5376, 2688, True, 1]("ffn_allreduce_norm_tp8", dev_ctxs)
     _check_ffn[5376, 2688, False, 1]("ffn_allreduce_tp8", dev_ctxs)
     _check_ffn_no_collective[5376, 2688]("ffn_no_collective_tp8", dev_ctxs)
+    # Gemma4-31B at TP=1: each device is its own one-rank group, so the
+    # launches take their no-collective kernels.
+    _check_attn[5376, 32, 256, 16, False, 1024, False, ranks=1](
+        "attn_sliding_fp16kv_decode_tp1", 128, 1, dev_ctxs
+    )
+    _check_attn[5376, 32, 512, 4, True, 0, False, ranks=1](
+        "attn_global_fp16kv_decode_tp1", 128, 1, dev_ctxs
+    )
+    _check_attn[5376, 32, 256, 16, False, 1024, True, ranks=1](
+        "attn_sliding_int8kv_batch8_tp1", 128, 1, dev_ctxs, batch=8
+    )
+    _check_attn[5376, 32, 512, 4, True, 0, False, ranks=1](
+        "attn_global_fp16kv_batch32_tp1", 1, 1, dev_ctxs, batch=32
+    )
+    _check_attn[5376, 8, 256, 4, False, 1024, False](
+        "attn_sliding_fp16kv_batch4", 128, 1, dev_ctxs, batch=4
+    )
+    _check_ffn[5376, 21504, True, 1, ranks=1]("ffn_norm_decode_tp1", dev_ctxs)
+    _check_ffn[5376, 21504, True, 8, ranks=1]("ffn_norm_rows8_tp1", dev_ctxs)
+    _check_ffn[5376, 21504, False, 1, ranks=1]("ffn_decode_tp1", dev_ctxs)
     print("\nALL CASES PASS")

@@ -2125,21 +2125,21 @@ struct AppleM5MatMul[
         var acc = Float32(0)
         var mn = m * n
         for s in range(_num_splits):
-            acc += partials_ptr[s * mn + idx]
+            acc += partials_ptr.unsafe_offset(s * mn + idx)[]
 
         var y = acc.cast[Self.c_type]()
         comptime if has_compute_fn:
             var row, col = divmod(idx, n)
-            c_ptr[idx] = compute_fn[Self.c_type, 1, alignment=1](
-                (row, col), SIMD[Self.c_type, 1](y)
-            )
+            c_ptr.unsafe_offset(idx)[] = compute_fn[
+                Self.c_type, 1, alignment=1
+            ]((row, col), SIMD[Self.c_type, 1](y))
         elif has_epilogue_fn:
             var row, col = divmod(idx, n)
             epilogue_fn[Self.c_type, 1, alignment=1](
                 (row, col), SIMD[Self.c_type, 1](y)
             )
         else:
-            c_ptr[idx] = y
+            c_ptr.unsafe_offset(idx)[] = y
 
 
 # === Host-side launchers (standalone for testing) ========================== #

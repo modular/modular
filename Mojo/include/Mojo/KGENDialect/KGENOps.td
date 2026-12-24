@@ -363,7 +363,9 @@ def KGEN_StructGeneratorOp : KGENOp<"struct.generator", [SymbolName, SymbolVisib
                        TypeAttr:$valueDomainType,
                        TypeAttr:$metaType,
                        // `@__annotation` on the struct decl.
-                       OptionalAttr<ArrayAttr>:$annotations);
+                       OptionalAttr<ArrayAttr>:$annotations,
+                       // Declared defaults keyed by field name, before binding.
+                       OptionalAttr<DictionaryAttr>:$fieldDefaults);
   let regions = (region SizedRegion<1>:$body);
 
   let assemblyFormat = [{

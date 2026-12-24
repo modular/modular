@@ -140,7 +140,7 @@ def test_distribute() raises:
 
     var expected = [0, 4, 1, 5, 8, 12, 9, 13, 2, 6, 3, 7, 10, 14, 11, 15]
     for i in range(16):
-        assert_equal(ptr[i], UInt32(expected[i]))
+        assert_equal(ptr.unsafe_offset(i)[], UInt32(expected[i]))
 
 
 def test_distribute_with_swizzle() raises:
@@ -192,16 +192,16 @@ def test_distribute_with_swizzle() raises:
 
     # Verify that thread assignments are swizzled correctly
     # Thread 0 writes starting at offset 0
-    assert_equal(ptr[0], 0)
+    assert_equal(ptr[], 0)
 
     # Thread 1 writes starting at offset 1
-    assert_equal(ptr[1], 1)
+    assert_equal(ptr.unsafe_offset(1)[], 1)
 
     # Thread 2 writes starting at swizzled offset 5 (from base 4)
-    assert_equal(ptr[5], 2)
+    assert_equal(ptr.unsafe_offset(5)[], 2)
 
     # Thread 3 writes starting at swizzled offset 4 (from base 5)
-    assert_equal(ptr[4], 3)
+    assert_equal(ptr.unsafe_offset(4)[], 3)
 
 
 def test_distribute_swizzle_vs_no_swizzle() raises:
@@ -261,7 +261,10 @@ def test_distribute_swizzle_vs_no_swizzle() raises:
     # Verify that the two arrays are different (swizzle changes layout)
     var differ = False
     for i in range(16):
-        if ptr_no_swizzle[i] != ptr_with_swizzle[i]:
+        if (
+            ptr_no_swizzle.unsafe_offset(i)[]
+            != ptr_with_swizzle.unsafe_offset(i)[]
+        ):
             differ = True
             break
     assert_true(differ, "Swizzle should produce different memory layout")
@@ -798,7 +801,7 @@ def test_distribute_runtime_dims() raises:
     # Same expected layout as the all-static test.
     var expected = [0, 4, 1, 5, 8, 12, 9, 13, 2, 6, 3, 7, 10, 14, 11, 15]
     for i in range(16):
-        assert_equal(ptr[i], UInt32(expected[i]))
+        assert_equal(ptr.unsafe_offset(i)[], UInt32(expected[i]))
 
 
 def test_distribute_with_offset_runtime_dims() raises:
@@ -832,7 +835,7 @@ def test_distribute_with_offset_runtime_dims() raises:
 
     var expected = [0, 4, 1, 5, 8, 12, 9, 13, 2, 6, 3, 7, 10, 14, 11, 15]
     for i in range(16):
-        assert_equal(ptr[i], UInt32(expected[i]))
+        assert_equal(ptr.unsafe_offset(i)[], UInt32(expected[i]))
 
 
 def test_indexing() raises:

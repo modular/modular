@@ -38,7 +38,7 @@ from max.pipelines.lib.utils import upper_bounded_default
 from max.pipelines.modeling.config_enums import SupportedEncoding
 from max.pipelines.speculative.config import SpeculativeConfig
 from max.pipelines.weights.quant import parse_quant_config
-from transformers import AutoConfig, PretrainedConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self
 
 from .state_cache import CONV_CHECKPOINT_SLOTS, conv_state_regions
@@ -222,7 +222,7 @@ class InklingTextConfig:
         return self.num_kv_heads(is_local) * self.head_dim_for(is_local)
 
     @classmethod
-    def from_hf(cls, text_config: PretrainedConfig) -> InklingTextConfig:
+    def from_hf(cls, text_config: PreTrainedConfig) -> InklingTextConfig:
         """Every field reads the identically-named ``text_config`` attribute."""
         if missing := [
             field.name
@@ -267,7 +267,7 @@ class InklingVisionConfig:
             )
 
     @classmethod
-    def from_hf(cls, vision_config: PretrainedConfig) -> InklingVisionConfig:
+    def from_hf(cls, vision_config: PreTrainedConfig) -> InklingVisionConfig:
         """Builds the vision config from its HuggingFace section."""
         return cls(
             vision_encoder_type=vision_config.vision_encoder_type,
@@ -389,7 +389,7 @@ class InklingArchConfig(ArchConfigWithKVCache):
 
     @staticmethod
     def calculate_max_seq_len(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The checkpoint's context length, bounded by the config's."""
@@ -417,7 +417,7 @@ class InklingArchConfig(ArchConfigWithKVCache):
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -541,7 +541,7 @@ class InklingArchConfig(ArchConfigWithKVCache):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
     ) -> None:
         """Sets :attr:`quant_config` from the shipped block scales.

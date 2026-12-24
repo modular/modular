@@ -14,21 +14,17 @@
 
 from __future__ import annotations
 
-from test_common.endpoint_behavior.gate import ResultType
-from test_common.endpoint_behavior.markers import behavior_test, group
+from test_common.endpoint_behavior.markers import behavior, group
 from test_common.endpoint_behavior.plugin import Report
 from test_common.endpoint_client.client import EndpointClient
 
 pytestmark = group(description="An example group")
 
 
-@behavior_test(
-    description="A chat completion has status 200",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_chat_answers(client: EndpointClient, report: Report) -> None:
+    """A chat completion has status 200"""
     response = await client.chat(
         [{"role": "user", "content": "Say hello."}], max_tokens=8
     )
-    report.verdict(response.status == 200, f"status {response.status}")
+    report(response.status == 200, f"status {response.status}")

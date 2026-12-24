@@ -19,24 +19,15 @@ import pytest
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import MLAKVCacheParams, MultiKVCacheParams
-from max.pipelines.architectures.deepseekV3_2.model_config import (
-    DeepseekV3_2Config,
-)
 from max.pipelines.architectures.deepseekV3_2_modulev3.model_config import (
-    DeepseekV3_2Config as DeepseekV3_2ModuleV3Config,
+    DeepseekV3_2Config,
 )
 from max.pipelines.lib import KVCacheConfig
 from transformers import DeepseekV32Config
 
 
-@pytest.mark.parametrize(
-    "config_cls",
-    [DeepseekV3_2Config, DeepseekV3_2ModuleV3Config],
-    ids=["legacy", "modulev3"],
-)
 @pytest.mark.parametrize("cache_dtype", [DType.float8_e4m3fn, DType.uint8])
 def test_indexer_capture_identity_matches_physical_mla(
-    config_cls: type[DeepseekV3_2Config | DeepseekV3_2ModuleV3Config],
     cache_dtype: DType,
 ) -> None:
     """Preserves the MLA dispatch form in the narrower indexer cache leaf."""
@@ -53,7 +44,7 @@ def test_indexer_capture_identity_matches_physical_mla(
     pipeline_config.model.decode_context_parallel_degree = 1
     pipeline_config.model.pipeline_stage = None
     pipeline_config.speculative = None
-    params = config_cls.construct_kv_params(
+    params = DeepseekV3_2Config.construct_kv_params(
         huggingface_config=huggingface_config,
         pipeline_config=pipeline_config,
         devices=[DeviceRef.CPU()],

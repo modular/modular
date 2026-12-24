@@ -36,7 +36,7 @@ from max.pipelines.lib import (
 from max.pipelines.lib.log_probabilities import LogProbabilitiesMixin
 from max.pipelines.lib.memory_plan import MemoryPlan
 from max.pipelines.lib.output_tail import rows_arguments
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import override
 
 from .batch_processor import DeepseekV2ModuleV3BatchProcessor
@@ -104,7 +104,7 @@ class DeepseekV2Model(
     @classmethod
     def get_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

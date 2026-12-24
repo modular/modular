@@ -281,8 +281,14 @@ def main() raises:
             var first = UInt64.max
             var last = UInt64(0)
             for slot in range(GLM53_TRACE_SLOTS):
-                first = min(first, slots[slot * GLM53_TRACE_SLOT_WORDS + 5])
-                last = max(last, slots[slot * GLM53_TRACE_SLOT_WORDS + 6])
+                first = min(
+                    first,
+                    slots.unsafe_offset(slot * GLM53_TRACE_SLOT_WORDS + 5)[],
+                )
+                last = max(
+                    last,
+                    slots.unsafe_offset(slot * GLM53_TRACE_SLOT_WORDS + 6)[],
+                )
             var span_us = Float64(Int(last - first)) / 19.2
             spans.append(span_us)
             print("SPAN launch=", i, " rank0_us=", span_us, sep="")

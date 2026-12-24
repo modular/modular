@@ -104,7 +104,7 @@ def _scalar(value: float, like: TensorValue) -> TensorValue:
 
 def _softplus(x: TensorValue) -> TensorValue:
     # MAX has no softplus op; this is the stable form the DeepSeek-V4 router
-    # uses (``deepseekV4/layers/moe.py``).
+    # uses (``deepseekV4_modulev3/layers/moe.py``).
     zero, one = _scalar(0.0, x), _scalar(1.0, x)
     return ops.max(x, zero) + ops.log(one + ops.exp(-ops.abs(x)))
 

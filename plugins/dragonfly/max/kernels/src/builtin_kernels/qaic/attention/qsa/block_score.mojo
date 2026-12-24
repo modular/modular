@@ -124,7 +124,7 @@ def _qsa_tile_visible_max[
     var visible_max = 0
     for row in range(row_begin, row_end):
         var visible = _qsa_visible_blocks[ratio](
-            Int(query_positions[row]), max_blocks
+            Int(query_positions.unsafe_offset(row)[]), max_blocks
         )
         if visible > visible_max:
             visible_max = visible
@@ -153,11 +153,11 @@ def _qsa_mask_tail_row[
     if local_row < row_count:
         var global_row = row_begin + local_row
         var visible = _qsa_visible_blocks[ratio](
-            Int(query_positions[global_row]), max_blocks
+            Int(query_positions.unsafe_offset(global_row)[]), max_blocks
         )
         var output_row = scores.unsafe_offset(global_row * out_cols)
         for col in range(visible, out_cols):
-            output_row[col] = QSA_SCORE_NEG_INF
+            output_row.unsafe_offset(col)[] = QSA_SCORE_NEG_INF
 
 
 @inline(.always)
@@ -181,11 +181,11 @@ def _qsa_mask_cols_row[
     if local_row < row_count:
         var global_row = row_begin + local_row
         var visible = _qsa_visible_blocks[ratio](
-            Int(query_positions[global_row]), max_blocks
+            Int(query_positions.unsafe_offset(global_row)[]), max_blocks
         )
         var output_row = scores.unsafe_offset(global_row * out_cols)
         for col in range(max(visible, col_begin), col_end):
-            output_row[col] = QSA_SCORE_NEG_INF
+            output_row.unsafe_offset(col)[] = QSA_SCORE_NEG_INF
 
 
 @inline(.always)
@@ -199,8 +199,8 @@ def _qsa_find_work_tile[
     """Maps a flattened work tile to `(sequence, first_row, row_count)`."""
     var remaining = work_id
     for seq in range(batch_size):
-        var begin = Int(input_row_offsets[seq])
-        var end = Int(input_row_offsets[seq + 1])
+        var begin = Int(input_row_offsets.unsafe_offset(seq)[])
+        var end = Int(input_row_offsets.unsafe_offset(seq + 1)[])
         var rows = end - begin
         var tiles = ceildiv(rows, tile_rows)
         if remaining < tiles:
@@ -219,7 +219,9 @@ def _qsa_count_work_tiles[
 ) -> Int:
     var total = 0
     for seq in range(batch_size):
-        var rows = Int(input_row_offsets[seq + 1]) - Int(input_row_offsets[seq])
+        var rows = Int(input_row_offsets.unsafe_offset(seq + 1)[]) - Int(
+            input_row_offsets.unsafe_offset(seq)[]
+        )
         total += ceildiv(rows, tile_rows)
     return total
 
@@ -268,7 +270,7 @@ def _qsa_score_row[
             var head_score = dot.reduce_add()[0]
             if head_score > Float32(0):
                 score += head_score
-        output_row[key_begin + col] = score * inv_scale
+        output_row.unsafe_offset(key_begin + col)[] = score * inv_scale
 
 
 @inline(.never)
@@ -449,7 +451,8 @@ def qsa_block_score_npu[
                 if local_row < row_count:
                     var global_row = row_begin + local_row
                     var visible = _qsa_visible_blocks[ratio](
-                        Int(query_positions[global_row]), max_blocks
+                        Int(query_positions.unsafe_offset(global_row)[]),
+                        max_blocks,
                     )
                     var row_key_count = max(
                         0, min(visible - current_begin, current_count)
@@ -613,12 +616,12 @@ def _qsa_hmx_score_row(
     for col in range(n_vec * vec_width, key_count):
         var score = Float32(0)
         for head in range(num_heads):
-            var head_score = output_base[head * key_count + col].cast[
-                .float32
-            ]()
+            var head_score = output_base.unsafe_offset(
+                head * key_count + col
+            )[].cast[.float32]()
             if head_score > Float32(0):
                 score += head_score
-        output_row[key_begin + col] = score * inv_scale
+        output_row.unsafe_offset(key_begin + col)[] = score * inv_scale
 
 
 @inline(.always)
@@ -731,7 +734,7 @@ def _qsa_block_score_hmx_impl[
         var tail_group = 0 if key_tiles == 0 else (key_tiles - 1) % groups
         var key_row = seq
         comptime if POOLED:
-            key_row = Int(key_rows[seq])
+            key_row = Int(key_rows.unsafe_offset(seq)[])
         # Every thread of a core reads the same work item, so a core takes or
         # skips the staging and the tile loop (and their syncs) as a whole.
         if group < key_tiles:
@@ -1093,7 +1096,7 @@ def _qsa_decode_score_tile[
             var head_score = dot.reduce_add()[0]
             if head_score > Float32(0):
                 score += head_score
-        out_row[first_block + b] = score * inv_scale
+        out_row.unsafe_offset(first_block + b)[] = score * inv_scale
 
 
 @fieldwise_init
@@ -1129,11 +1132,11 @@ def _qsa_next_score_unit[
     while cur.row < rows:
         if not cur.loaded:
             while cur.seq + 1 < batch_size and cur.row >= Int(
-                input_row_offsets[cur.seq + 1]
+                input_row_offsets.unsafe_offset(cur.seq + 1)[]
             ):
                 cur.seq += 1
             cur.visible = _qsa_visible_blocks[ratio](
-                Int(query_positions[cur.row]), max_blocks
+                Int(query_positions.unsafe_offset(cur.row)[]), max_blocks
             )
             cur.tiles = ceildiv(cur.visible, QSA_SCORE_DECODE_TILE)
             cur.tile = 0
@@ -1172,7 +1175,7 @@ def _qsa_submit_score_unit[
     comptime q_row_bytes = num_heads * head_dim * size_of[Float16]()
     comptime key_row_bytes = head_dim * size_of[Float16]()
     var keys_src = pool.unsafe_offset(
-        (Int(pool_rows[unit.seq]) * pool_stride) * head_dim
+        (Int(pool_rows.unsafe_offset(unit.seq)[]) * pool_stride) * head_dim
     )
     h_q = DMAOps.submit_2d_region(
         thread_id,
@@ -1252,7 +1255,7 @@ def qsa_block_score_decode_hvx[
     var q_base = Int(q_ptr)
     var ring_base = Int(ring_ptr)
 
-    var rows = Int(input_row_offsets[batch_size])
+    var rows = Int(input_row_offsets.unsafe_offset(batch_size)[])
     var core = Int(npu_core_idx())
     var cur = _ScoreUnit(0, 0, 0, 0, 0, 0, False)
     var unit = cur

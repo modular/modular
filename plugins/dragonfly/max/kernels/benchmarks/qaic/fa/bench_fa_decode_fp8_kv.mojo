@@ -141,7 +141,7 @@ def _gen_mxint8_kv[
     comptime nblk = D // mx_block
     var mxmax = List(length=nblk, fill=Float32(1.0e-12))
     for i in range(base):
-        var v = Float32(kv16_h[i])
+        var v = Float32(kv16_h.unsafe_offset(i)[])
         var db = (i % D) // mx_block
         var av = abs_f32(v)
         if av > mxmax[db]:
@@ -154,13 +154,15 @@ def _gen_mxint8_kv[
     )
     var scale_elems = num_blocks * 2 * num_layers * page_size * Hkv * nblk
     for i in range(scale_elems):
-        scale_paged_out[i] = mx_scale_h[i % nblk]
+        scale_paged_out.unsafe_offset(i)[] = mx_scale_h[i % nblk]
     for i in range(base):
-        var v = Float32(kv16_h[i])
+        var v = Float32(kv16_h.unsafe_offset(i)[])
         var db = (i % D) // mx_block
-        kv8_out[i] = quant_int8_scaled(v, Float32(mx_scale_h[db]))
+        kv8_out.unsafe_offset(i)[] = quant_int8_scaled(
+            v, Float32(mx_scale_h[db])
+        )
     for i in range(base, kv_elems):
-        kv8_out[i] = kv8_out[i - base]
+        kv8_out.unsafe_offset(i)[] = kv8_out.unsafe_offset(i - base)[]
 
 
 # ===----------------------------------------------------------------------=== #
@@ -496,16 +498,18 @@ def _print_tiles(
         var nc: Int = 0
         for c in range(NUM_CORES):
             var base = c * TILE_TS_SLOTS_PER_CORE
-            var s0 = tile_ts[base + t * TILE_TS_STAMPS_F16 + 0]
+            var s0 = tile_ts.unsafe_offset(base + t * TILE_TS_STAMPS_F16 + 0)[]
             if s0 == 0:
                 continue
             nc += 1
-            var s1 = tile_ts[base + t * TILE_TS_STAMPS_F16 + 1]
-            var s2 = tile_ts[base + t * TILE_TS_STAMPS_F16 + 2]
-            var s3 = tile_ts[base + t * TILE_TS_STAMPS_F16 + 3]
+            var s1 = tile_ts.unsafe_offset(base + t * TILE_TS_STAMPS_F16 + 1)[]
+            var s2 = tile_ts.unsafe_offset(base + t * TILE_TS_STAMPS_F16 + 2)[]
+            var s3 = tile_ts.unsafe_offset(base + t * TILE_TS_STAMPS_F16 + 3)[]
             var nxt: UInt64 = s3
             if t + 1 < num_tiles:
-                nxt = tile_ts[base + (t + 1) * TILE_TS_STAMPS_F16 + 0]
+                nxt = tile_ts.unsafe_offset(
+                    base + (t + 1) * TILE_TS_STAMPS_F16 + 0
+                )[]
             sw += Int(s1 - s0)
             sq += Int(s2 - s1)
             sp += Int(s3 - s2)
@@ -555,19 +559,19 @@ def _print_tiles_fp8(
         var nc: Int = 0
         for c in range(NUM_CORES):
             var base = c * TILE_TS_SLOTS_FP8
-            var s0 = tile_ts[base + t * 7 + 0]
+            var s0 = tile_ts.unsafe_offset(base + t * 7 + 0)[]
             if s0 == 0:
                 continue
             nc += 1
-            var s1 = tile_ts[base + t * 7 + 1]
-            var s2 = tile_ts[base + t * 7 + 2]
-            var s3 = tile_ts[base + t * 7 + 3]
-            var s4 = tile_ts[base + t * 7 + 4]
-            var s5 = tile_ts[base + t * 7 + 5]
-            var s6 = tile_ts[base + t * 7 + 6]
+            var s1 = tile_ts.unsafe_offset(base + t * 7 + 1)[]
+            var s2 = tile_ts.unsafe_offset(base + t * 7 + 2)[]
+            var s3 = tile_ts.unsafe_offset(base + t * 7 + 3)[]
+            var s4 = tile_ts.unsafe_offset(base + t * 7 + 4)[]
+            var s5 = tile_ts.unsafe_offset(base + t * 7 + 5)[]
+            var s6 = tile_ts.unsafe_offset(base + t * 7 + 6)[]
             var nxt: UInt64 = s6
             if t + 1 < num_tiles:
-                nxt = tile_ts[base + (t + 1) * 7 + 0]
+                nxt = tile_ts.unsafe_offset(base + (t + 1) * 7 + 0)[]
             sw += Int(s1 - s0)
             sv += Int(s2 - s1)
             sq += Int(s3 - s2)
@@ -607,11 +611,12 @@ def _convert_cost(tile_ts: ImmPointer[UInt64, _], tile_idx: Int) -> Int:
     var nc: Int = 0
     for c in range(NUM_CORES):
         var base = c * TILE_TS_SLOTS_FP8
-        if tile_ts[base + tile_idx * 7 + 0] == 0:
+        if tile_ts.unsafe_offset(base + tile_idx * 7 + 0)[] == 0:
             continue
         nc += 1
         s += Int(
-            tile_ts[base + tile_idx * 7 + 2] - tile_ts[base + tile_idx * 7 + 1]
+            tile_ts.unsafe_offset(base + tile_idx * 7 + 2)[]
+            - tile_ts.unsafe_offset(base + tile_idx * 7 + 1)[]
         )
     if nc == 0:
         nc = 1

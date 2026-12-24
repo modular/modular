@@ -70,9 +70,9 @@ def dot_product_QK_K[
     var sum: Int32 = 0
     for i in range(_block_QK_K.quantized_k):
         sum += (
-            a_quant_data[i].cast[.int32]()
-            * (b_quant_data[i].cast[.int32]() - b_zero_point)
-            * b_scales[i // group_size].cast[.int32]()
+            a_quant_data.unsafe_offset(i)[].cast[.int32]()
+            * (b_quant_data.unsafe_offset(i)[].cast[.int32]() - b_zero_point)
+            * b_scales.unsafe_offset(i // group_size)[].cast[.int32]()
         )
     return sum
 

@@ -44,11 +44,11 @@ from max.gpu.host._dump import (
     _plugin_name,
 )
 from max.gpu.host._launch_args import _IdentityWrapper
-from max.gpu.host.info import get_gpu_target
+from max.gpu.host.info import H100, MI300X, MetalM4
 
-comptime _NVIDIA = get_gpu_target["sm_90a"]()
-comptime _AMD = get_gpu_target["gfx942"]()
-comptime _APPLE = get_gpu_target["apple-m4"]()
+comptime _NVIDIA = H100
+comptime _AMD = MI300X
+comptime _APPLE = MetalM4
 comptime _Default = DefaultMaxPluginHooks
 comptime _Cuda = MaxPluginForTarget[_NVIDIA]
 comptime _Hip = MaxPluginForTarget[_AMD]

@@ -1565,6 +1565,7 @@ struct TestRaiseFromInit(Movable where False):
         # CHECK-NEXT: lit.call {{.*}}String::@"__init__{{.*}}(%0)
         # CHECK-NEXT: lit.call {{.*}}String::@"__deinit__{{.*}}(%0)
         # CHECK-NEXT: kgen.param.constant: !alias_Int1 = <rebind(:!Int {:scalar<index> 42})>
+        # expected-warning @+1 {{assignment to 'self.y' was never used}}
         self.y = String()
         raise 42
 

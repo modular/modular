@@ -57,8 +57,7 @@ from max.nn.quant_config import QuantConfig
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, NamedMapping, Sharded, Unknown
 
-from ...deepseekV3_2.layers.sparse_mla import sparse_selection_width
-from ..model_config import HiSparseInputs
+from ..model_config import HiSparseInputs, sparse_selection_width
 from .indexer import Indexer
 from .prefill_context_parallel import (
     PrefillContextParallel,

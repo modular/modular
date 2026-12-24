@@ -90,8 +90,8 @@ def _host_dequant_weight(
 
 
 def _fill_random_fp4_weight(
-    packed: HostBuffer[.uint8],
-    scales: HostBuffer[.float8_e4m3fn],
+    mut packed: HostBuffer[.uint8],
+    mut scales: HostBuffer[.float8_e4m3fn],
     N: Int,
     K: Int,
 ):
@@ -543,7 +543,9 @@ def _parity_and_hostref[
 
     seed(0xF4F4)
     for i in range(M * K):
-        a_host.unsafe_ptr()[i] = (random_float64() * 2.0 - 1.0).cast[a_type]()
+        a_host.unsafe_ptr().unsafe_offset(i)[] = (
+            random_float64() * 2.0 - 1.0
+        ).cast[a_type]()
     _fill_random_fp4_weight(packed_host, scale_host, N, K)
 
     var a_dev = ctx.enqueue_create_buffer[a_type](M * K)
@@ -603,8 +605,8 @@ def _parity_and_hostref[
     var maxabs = Float32(0.0)
     var maxrel = Float32(0.0)
     for i in range(M * N):
-        var f = Float32(cf_host.unsafe_ptr()[i])
-        var o = Float32(co_host.unsafe_ptr()[i])
+        var f = Float32(cf_host.unsafe_ptr().unsafe_offset(i)[])
+        var o = Float32(co_host.unsafe_ptr().unsafe_offset(i)[])
         var d = abs(f - o)
         var rel = d / (abs(o) + Float32(1e-6))
         if d > maxabs:
@@ -651,13 +653,19 @@ def _parity_and_hostref[
             for j in range(N):
                 var acc = Float32(0)
                 for k in range(K):
-                    var av = Float32(a_host.unsafe_ptr()[i * K + k])
-                    var byte = packed_host.unsafe_ptr()[j * packed_k + (k // 2)]
-                    var sc = scale_host.unsafe_ptr()[
+                    var av = Float32(
+                        a_host.unsafe_ptr().unsafe_offset(i * K + k)[]
+                    )
+                    var byte = packed_host.unsafe_ptr().unsafe_offset(
+                        j * packed_k + (k // 2)
+                    )[]
+                    var sc = scale_host.unsafe_ptr().unsafe_offset(
                         j * scale_k + (k // NVFP4_SF_VECTOR_SIZE)
-                    ]
+                    )[]
                     acc += av * _host_dequant_weight(byte, (k % 2) == 1, sc)
-                var got = Float32(cf_host.unsafe_ptr()[i * N + j])
+                var got = Float32(
+                    cf_host.unsafe_ptr().unsafe_offset(i * N + j)[]
+                )
                 var d = abs(got - acc)
                 var rel = d / (abs(acc) + Float32(1e-6))
                 if rel > hmaxrel:

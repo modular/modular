@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import B200
 from max.gpu.host.compile import _compile_code
 from max.gpu.compute.arch.mma_nvidia_sm100 import MMASmemDescriptor
 from max.gpu.compute.arch.tcgen05 import (
@@ -40,11 +40,11 @@ def alloc_test_fn[cta_group: Int32]():
 def test_tcgen05_alloc() raises:
     var asm1 = _compile_code[
         alloc_test_fn[1],
-        target=get_gpu_target["sm_100a"](),
+        target=B200,
     ]().asm
     var asm2 = _compile_code[
         alloc_test_fn[2],
-        target=get_gpu_target["sm_100a"](),
+        target=B200,
     ]().asm
     assert_true(
         "tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32" in asm1
@@ -68,7 +68,7 @@ def alloc_dealloc_test_fn():
 def test_tcgen05_dealloc() raises:
     var asm = _compile_code[
         alloc_dealloc_test_fn,
-        target=get_gpu_target["sm_100a"](),
+        target=B200,
     ]().asm
     assert_true(
         "tcgen05.relinquish_alloc_permit.cta_group::1.sync.aligned;" in asm
@@ -82,7 +82,7 @@ def ld_test_fn[repeat: Int]():
     ].unsafe_dangling()
     var num_cols: UInt32 = 32
     tcgen05_alloc[1](ptr_tmem_addr, num_cols)
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
     _ = tcgen05_ld[
         datapaths=32,
         bits=32,
@@ -98,14 +98,14 @@ def ld_test_fn[repeat: Int]():
 def test_tcgen05_ld() raises:
     var asm_64 = _compile_code[
         ld_test_fn[64],
-        target=get_gpu_target["sm_100a"](),
+        target=B200,
     ]().asm
     assert_true("tcgen05.ld.sync.aligned.32x32b.x64.b32" in asm_64)
     assert_true("tcgen05.wait::ld.sync.aligned;" in asm_64)
 
     var asm_1 = _compile_code[
         ld_test_fn[1],
-        target=get_gpu_target["sm_100a"](),
+        target=B200,
     ]().asm
     assert_true("tcgen05.ld.sync.aligned.32x32b.x1.b32" in asm_1)
     assert_true("tcgen05.wait::ld.sync.aligned;" in asm_1)
@@ -117,7 +117,7 @@ def st_test_fn():
     ].unsafe_dangling()
     var num_cols: UInt32 = 32
     tcgen05_alloc[1](ptr_tmem_addr, num_cols)
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
     var data = Array[Float32, 64](fill={})
     tcgen05_st[
         datapaths=32,
@@ -132,7 +132,7 @@ def st_test_fn():
 def test_tcgen05_st() raises:
     var asm = _compile_code[
         st_test_fn,
-        target=get_gpu_target["sm_100a"](),
+        target=B200,
     ]().asm
     assert_true("tcgen05.st.sync.aligned.32x32b.x64.b32" in asm)
     assert_true("tcgen05.wait::st.sync.aligned;" in asm)
@@ -144,7 +144,7 @@ def cp_test_fn():
     ].unsafe_dangling()
     var num_cols: UInt32 = 32
     tcgen05_alloc[1](ptr_tmem_addr, num_cols)
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     var smem_tile = TileTensor(
         unsafe_stack_allocation[
@@ -168,7 +168,7 @@ def cp_test_fn():
 def test_tcgen05_cp() raises:
     var asm = _compile_code[
         cp_test_fn,
-        target=get_gpu_target["sm_100a"](),
+        target=B200,
     ]().asm
     assert_true(
         "tcgen05.cp.cta_group::1.128x256b.warpx2::01_23.b8x16.b6x16_p32" in asm

@@ -22,16 +22,25 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Mapping
 from typing import ClassVar
+from weakref import WeakKeyDictionary
 
 from max import tree
-from max.graph import BufferType, TensorType
+from max.graph import BufferType, Graph, TensorType, TensorValue
 from typing_extensions import Self, TypeVar
 
-__all__ = ["CollectiveRegions", "EPPayload", "GraphGroup"]
+__all__ = [
+    "CollectiveRegions",
+    "DebugOutputs",
+    "EPPayload",
+    "GraphGroup",
+    "add_debug_output",
+    "debug_outputs",
+]
 
 _K = TypeVar("_K", bound=str)
 _V = TypeVar("_V")
 _RegionT = TypeVar("_RegionT", default=BufferType)
+_TensorT = TypeVar("_TensorT", default=TensorValue)
 
 
 class GraphGroup(OrderedDict[_K, _V]):
@@ -90,3 +99,38 @@ class CollectiveRegions(GraphGroup[str, tuple[_RegionT, ...]]):
     """
 
     kind = "collective_regions"
+
+
+class DebugOutputs(GraphGroup[str, tuple[_TensorT, ...]]):
+    """Tensors a debug export returns beside its graph's own outputs.
+
+    A field holds one tensor for the whole batch, or one per data-parallel
+    replica. The serving engine doesn't know what the tensors mean. It can
+    only write them to a file, for a tool that does. Code that builds a graph
+    adds to the group with :func:`add_debug_output`.
+    """
+
+    kind = "debug_outputs"
+
+
+_DEBUG_OUTPUTS: WeakKeyDictionary[Graph, DebugOutputs] = WeakKeyDictionary()
+
+
+def add_debug_output(name: str, value: TensorValue) -> None:
+    """Returns ``value`` from the graph being built as a debug output.
+
+    A debug build of one part of a graph can then return what that part saw,
+    and the code around it passes nothing along.
+
+    Args:
+        name: The field of :class:`DebugOutputs` that holds the value. A field
+            returns the values added to it in the order they were added.
+        value: The tensor to return.
+    """
+    outputs = _DEBUG_OUTPUTS.setdefault(Graph.current, DebugOutputs())
+    outputs[name] = (*outputs.get(name, ()), value)
+
+
+def debug_outputs() -> DebugOutputs | None:
+    """Returns the debug outputs of the graph being built, if it has any."""
+    return _DEBUG_OUTPUTS.get(Graph.current)

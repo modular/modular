@@ -62,7 +62,7 @@ from max.pipelines.modeling.config_enums import (
 )
 from max.pipelines.speculative.config import SpeculativeMethod
 from max.pipelines.speculative.spec_adapters import served_spec_methods
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from . import interface
@@ -746,7 +746,7 @@ class DeepseekV41Config(LogitRowsConfig, ArchConfigWithKVCache):
 
     @classmethod
     def estimate_vision_cache_entry_bytes(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> int:
         """Returns the bytes of one largest image span's bf16 embeddings.
 
@@ -761,7 +761,7 @@ class DeepseekV41Config(LogitRowsConfig, ArchConfigWithKVCache):
 
     @classmethod
     def get_vision_cache_row_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> tuple[int, DType] | None:
         """Returns the row of one image span position: text width, bf16.
 
@@ -774,7 +774,7 @@ class DeepseekV41Config(LogitRowsConfig, ArchConfigWithKVCache):
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -789,7 +789,7 @@ class DeepseekV41Config(LogitRowsConfig, ArchConfigWithKVCache):
         this re-reads them into the interface's ``V41Config`` view.
         ``V41Config.from_hf`` takes a JSON mapping (the shape
         ``to_dict`` produces, with registered sub-configs serialized back
-        to nested dicts), so the live ``PretrainedConfig`` is normalized
+        to nested dicts), so the live ``PreTrainedConfig`` is normalized
         with ``to_dict`` first.
 
         A speculative configuration resolves to its method and draft width,
@@ -837,7 +837,7 @@ class DeepseekV41Config(LogitRowsConfig, ArchConfigWithKVCache):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The longest sequence that fits the KV cache."""
@@ -848,7 +848,9 @@ class DeepseekV41Config(LogitRowsConfig, ArchConfigWithKVCache):
         )
 
     @classmethod
-    def resolve_text_fields(cls, text_config: AutoConfig) -> dict[str, Any]:
+    def resolve_text_fields(
+        cls, text_config: PreTrainedConfig
+    ) -> dict[str, Any]:
         """Flattens the ``text_config`` fields this config resolves, verbatim.
 
         Returns the kwargs :meth:`initialize` merges with the fields it

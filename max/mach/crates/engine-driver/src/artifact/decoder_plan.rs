@@ -322,11 +322,21 @@ impl DecoderPlan {
             .map(|(_, tensor)| tensor.shape.len())
     }
 
+    /// The slot of the logits the sampler reads, or `None` when the graph
+    /// names no logits output. A legacy graph that returns both reads its
+    /// last-token logits.
+    #[must_use]
+    pub fn logits_slot(&self) -> Option<usize> {
+        self.output(Field::NextTokenLogits)
+            .or_else(|| self.output(Field::Logits))
+    }
+
     /// The runtime name of the forward's logits output, `output{slot}`, or
     /// `None` when the graph names no logits output.
     #[must_use]
     pub fn logits_output(&self) -> Option<&'static str> {
-        self.output_name(Field::Logits)
+        self.logits_slot()
+            .and_then(|i| OUTPUT_NAMES.get(i).copied())
     }
 
     /// The forward's output of `field`, named as the runtime names graph
@@ -341,7 +351,7 @@ impl DecoderPlan {
         for (slot, shape) in self.inputs.iter().zip(&self.shapes) {
             check_leaf(slot, shape, model)?;
         }
-        if let Some(i) = self.output(Field::Logits)
+        if let Some(i) = self.logits_slot()
             && i >= OUTPUT_NAMES.len()
         {
             return Err(format!(
@@ -440,9 +450,11 @@ fn check_leaf(slot: &Slot, shape: &[Dim], model: &Resources) -> Result<(), Strin
 }
 
 /// How the runtime names a compiled graph's outputs in its output map.
-const OUTPUT_NAMES: [&str; 16] = [
+const OUTPUT_NAMES: [&str; 32] = [
     "output0", "output1", "output2", "output3", "output4", "output5", "output6", "output7",
     "output8", "output9", "output10", "output11", "output12", "output13", "output14", "output15",
+    "output16", "output17", "output18", "output19", "output20", "output21", "output22", "output23",
+    "output24", "output25", "output26", "output27", "output28", "output29", "output30", "output31",
 ];
 
 /// The static depth of a `[rows, depth]` lookback shape.
@@ -547,7 +559,14 @@ pub fn staged_dtype(field: Field) -> Option<Dtype> {
         | Field::HiSparseHostMirror
         | Field::AtomicCounters
         | Field::EplbExpertLoad
+        | Field::NextTokenLogits
         | Field::Logits
+        | Field::LogitOffsets
+        | Field::LastHiddenState
+        | Field::LastHiddenStatePerDevice
+        | Field::AllHiddenStates
+        | Field::AllNormalizedHiddenStates
+        | Field::SelectedLayerHiddenStates
         | Field::HiddenStateTap
         | Field::StageBoundaryOutputs
         | Field::StageBoundaryInputs
@@ -568,6 +587,7 @@ pub fn staged_dtype(field: Field) -> Option<Dtype> {
         | Field::VerifyLengths
         | Field::NextDraftProbs
         | Field::NextWatermarkState
+        | Field::DebugOutput
         | Field::BlockDiffusionTokens
         | Field::BlockDiffusionRowOffsets
         | Field::BlockDiffusionScLogits
@@ -690,6 +710,39 @@ mod tests {
             ]}
         ]);
         assert_eq!(llama_plan(reordered).logits_output(), Some("output1"));
+    }
+
+    /// A graph-API decoder takes `return_n_logits` and returns its last-token
+    /// logits before its row logits, their offsets and a mode's hidden state;
+    /// the sampler reads the last-token logits.
+    #[test]
+    fn a_legacy_decoder_samples_its_last_token_logits() {
+        let inputs: Node = serde_json::from_value(serde_json::json!([
+            {"name": "batch", "kind": "ragged_batch", "children": [
+                {"name": "tokens", "dtype": "int64", "shape": ["total_seq_len"], "device": "gpu:0"},
+                {"name": "input_row_offsets", "dtype": "uint32", "shape": ["rows"], "device": "gpu:0"},
+                {"name": "return_n_logits", "dtype": "int64", "shape": [1], "device": "cpu:0"}
+            ]}
+        ]))
+        .expect("inputs");
+        let outputs: Node = serde_json::from_value(serde_json::json!([
+            {"name": "logits", "kind": "logits", "children": [
+                {"name": "next_token_logits", "dtype": "float32", "shape": [4, 16], "device": "gpu:0"},
+                {"name": "logits", "dtype": "float32", "shape": [6, 16], "device": "gpu:0"},
+                {"name": "logit_offsets", "dtype": "uint32", "shape": [5], "device": "gpu:0"}
+            ]},
+            {"name": "hidden_states", "kind": "hidden_states", "children": [
+                {"name": "last", "dtype": "bfloat16", "shape": [4, 8], "device": "gpu:0"}
+            ]}
+        ]))
+        .expect("outputs");
+        let dims = BTreeMap::from([("total_seq_len".to_string(), 8), ("rows".to_string(), 3)]);
+        let plan = DecoderPlan::new(&inputs, Some(&outputs), &dims, &one_gpu())
+            .expect("a graph-API decoder plans");
+        assert_eq!(plan.input(Field::ReturnNLogits), Some(2));
+        assert_eq!(plan.logits_slot(), Some(0));
+        assert_eq!(plan.logits_output(), Some("output0"));
+        assert_eq!(plan.output(Field::LastHiddenState), Some(3));
     }
 
     #[test]

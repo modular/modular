@@ -754,10 +754,7 @@ modular_py_test(
         "test.resources:gpu-memory": "2",
     },
     # A split KV cache's attention is the SM100 FA4 K-tail tile.
-    gpu_constraints = select({
-        "//:b200_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    gpu_constraints = ["//:b200_gpu"],
     precompile_mefs = True,
     tags = [
         "gpu",
@@ -786,10 +783,7 @@ modular_py_test(
     },
     # Building a split cache's inputs resolves its decode partition count,
     # which is modeled only for the B200 and B300 SM counts.
-    gpu_constraints = select({
-        "//:b200_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    gpu_constraints = ["//:b200_gpu"],
     precompile_mefs = True,
     tags = [
         "gpu",

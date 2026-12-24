@@ -27,7 +27,7 @@ import importlib
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -190,7 +190,7 @@ class MAXModelWorker(ModelWorker):
         ) = None
 
     @contextlib.asynccontextmanager
-    async def open(self) -> AsyncIterator[MAXModelWorker]:
+    async def open(self) -> AsyncGenerator[MAXModelWorker]:
         """Bring up the model-worker subprocess and proxy.
 
         Mirrors ``max.serve.api_server``: the config was already resolved and

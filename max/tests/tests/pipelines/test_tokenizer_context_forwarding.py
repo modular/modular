@@ -183,7 +183,6 @@ def test_discovery_finds_the_known_tokenizers() -> None:
     assert {
         "gemma4_modulev3",
         "idefics3_modulev3",
-        "kimik2_5",
         "kimik2_5_modulev3",
         "qwen2_5vl",
         "qwen3vl_moe",

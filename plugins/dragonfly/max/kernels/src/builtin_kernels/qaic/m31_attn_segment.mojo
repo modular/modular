@@ -294,7 +294,7 @@ def _m31attn_ar2_chunks(
     if tid >= _AR_NUM_COMPUTE_THREADS:
         return
     var header2 = qsh_data2.unsafe_bitcast[UInt32]()
-    var chunk = Int(header2[1]) // 2
+    var chunk = Int(header2.unsafe_offset(1)[]) // 2
     var done = 0
     while done < payload:
         var cnt = payload - done

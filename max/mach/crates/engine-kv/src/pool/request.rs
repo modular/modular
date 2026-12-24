@@ -1134,8 +1134,38 @@ impl Engine {
     /// restored. Nothing publishes a rung for a depth the transfer wrote: a
     /// rung comes only from a forward or a release of this request, as for
     /// an import without reuse.
+    pub fn try_admit(&mut self, a: &Admit<'_>, ctx: AdmitCtx<'_>) -> Result<Admitted, Refusal> {
+        self.try_admit_inner(a, ctx, None)
+    }
+
+    /// Admits a computed prompt while reserving its peak and the remaining
+    /// demand of seated requests. The peak already includes future decode,
+    /// and `held_tokens` is the length it was sized for.
+    ///
+    /// # Errors
+    /// The same refusals as [`Self::try_admit`], including [`Refusal::NoRoom`]
+    /// when claiming the prefix would leave too little room for growth.
+    pub fn try_admit_with_peak(
+        &mut self,
+        a: &Admit<'_>,
+        peak: &Demand,
+        outstanding: &Demand,
+        held_tokens: u32,
+    ) -> Result<Admitted, Refusal> {
+        self.try_admit_inner(
+            a,
+            AdmitCtx::default(),
+            Some((peak, outstanding, held_tokens)),
+        )
+    }
+
     #[allow(clippy::too_many_lines)]
-    pub fn try_admit(&mut self, a: &Admit<'_>, mut ctx: AdmitCtx<'_>) -> Result<Admitted, Refusal> {
+    fn try_admit_inner(
+        &mut self,
+        a: &Admit<'_>,
+        mut ctx: AdmitCtx<'_>,
+        reservation: Option<(&Demand, &Demand, u32)>,
+    ) -> Result<Admitted, Refusal> {
         let page = self.plan.page_size;
         let fresh = ctx.import.is_some();
         if self.reqs.contains_key(&a.id) {
@@ -1215,6 +1245,57 @@ impl Engine {
                 Refusal::NoRoom
             });
         };
+        // Local hits count toward the peak but pin their huge pages. Tier
+        // hits still need landing pages. Allocate under the combined grant
+        // so the first chunk cannot spend another leaf's growth budget.
+        let demand = if let Some((peak, outstanding, held_tokens)) = reservation {
+            let mut all = outstanding.clone();
+            for leaf in &self.plan.leaves {
+                let id = leaf.id;
+                let local = entries[id.index()]
+                    .iter()
+                    .filter(|(_, src)| match src {
+                        // Outstanding demand already credits a live window
+                        // page to its existing readers.
+                        HitSrc::Local(page)
+                            if matches!(leaf.class.kind(), LeafKind::Window { .. }) =>
+                        {
+                            let meta = self.pool.meta(id, *page);
+                            meta.refcnt == 0 && meta.pins == 0
+                        }
+                        HitSrc::Local(_) => true,
+                        _ => false,
+                    })
+                    .count();
+                // A window page that its sole reader will slide past counts
+                // toward that reader only while it is private. Sharing it, when
+                // this request will not keep it either, takes that credit back.
+                let debit = match leaf.class.kind() {
+                    LeafKind::Window { tokens } => {
+                        let keep_from =
+                            window_start_page(tokens, held_tokens.saturating_sub(1), page);
+                        entries[id.index()]
+                            .iter()
+                            .filter(|(p, src)| match src {
+                                HitSrc::Local(little) => {
+                                    *p < keep_from && self.pool.meta(id, *little).refcnt == 1
+                                }
+                                _ => false,
+                            })
+                            .count()
+                    }
+                    _ => 0,
+                };
+                let remaining = peak
+                    .get(id)
+                    .saturating_sub(u32::try_from(local).expect("entries"))
+                    + u32::try_from(debit).expect("entries");
+                all.add(id, remaining.max(demand.get(id)));
+            }
+            all
+        } else {
+            demand
+        };
         // The plan counted the prompt-checkpoint holds as dropped: drop what
         // the allocation needs of them now, before anything is claimed.
         let Ok(mut grant) = self.room_for(&demand, &own_hit) else {
@@ -1232,6 +1313,9 @@ impl Engine {
         }
         let rules = self.rules.clone();
         let branch = self.branch_point(&path, t_pages, cap);
+        // The allocations below can evict and prune entries on `path`, and a
+        // pruned entry's slot can be reused: nothing past here may read it.
+        drop(path);
 
         let mut req = RequestKv::new(
             a.id,
@@ -1489,7 +1573,7 @@ impl Engine {
         }
 
         if !fresh {
-            self.demote_passed_windows(&path, t_pages, len);
+            self.demote_passed_windows(&keys, t_pages, len);
         }
 
         // Reused window pages can be prompt-end anchors for this request even
@@ -1670,6 +1754,30 @@ impl Engine {
     /// `min_q`. Reclaims out-of-window pages first, then allocates missing
     /// slots, all or nothing.
     pub fn grow(&mut self, id: ReqId, through_token: u32, min_q: u32) -> Result<(), GrowError> {
+        self.grow_inner(id, through_token, min_q, false)
+    }
+
+    /// Grows a pipeline row without spending shared pages reserved for
+    /// later chunks. Only the pages this chunk needs are priced here.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::grow`].
+    pub fn grow_reserved(
+        &mut self,
+        id: ReqId,
+        through_token: u32,
+        min_q: u32,
+    ) -> Result<(), GrowError> {
+        self.grow_inner(id, through_token, min_q, true)
+    }
+
+    fn grow_inner(
+        &mut self,
+        id: ReqId,
+        through_token: u32,
+        min_q: u32,
+        reserved: bool,
+    ) -> Result<(), GrowError> {
         let Some(mut req) = self.reqs.remove(&id) else {
             return Err(GrowError::Unknown(id));
         };
@@ -1677,7 +1785,7 @@ impl Engine {
             self.reqs.insert(id, req);
             return Err(GrowError::Loading(id));
         }
-        let out = self.grow_req(&mut req, through_token, min_q);
+        let out = self.grow_req(&mut req, through_token, min_q, reserved);
         self.reqs.insert(id, req);
         out.map_err(GrowError::Oom)
     }
@@ -1724,7 +1832,13 @@ impl Engine {
         Some(reach)
     }
 
-    fn grow_req(&mut self, req: &mut RequestKv, through_token: u32, min_q: u32) -> Result<(), Oom> {
+    fn grow_req(
+        &mut self,
+        req: &mut RequestKv,
+        through_token: u32,
+        min_q: u32,
+        reserved: bool,
+    ) -> Result<(), Oom> {
         let page = self.plan.page_size;
         self.reclaim_windows(req, min_q);
         let tp = through_token.min(self.plan.max_seq_len).div_ceil(page);
@@ -1770,6 +1884,16 @@ impl Engine {
                     });
                 }
             };
+            if reserved {
+                // The ordinary grant can spend slack to preserve cached pages.
+                // A later chunk may need that slack for a different leaf.
+                for (leaf, _) in &need {
+                    let missing =
+                        u64::from(demand.get(*leaf)).saturating_sub(self.pool.active_supply(*leaf));
+                    let units = missing.div_ceil(u64::from(self.pool.ratio(*leaf)));
+                    grant.budget[leaf.index()] = u32::try_from(units).expect("bounded by demand");
+                }
+            }
             let out = self.alloc_holes(&need, &mut grant, req.prompt_len, req.branch_pages);
             debug_assert!(out.is_ok(), "the exact plan promised this allocation");
             out?
@@ -2456,15 +2580,19 @@ impl Engine {
         Some(self.detach_request(req, why == Release::Finish))
     }
 
-    /// Demotes the cached pages of each replayed window, on `path`, that a hit
-    /// of `hit` pages on a `len`-token request passes: the pages of the window
-    /// ending at the hit below the ones the request reads from its prompt end
-    /// ([`RuleKind::PromptEndWindow`]). No forward of the request reads them,
-    /// so they rank as the pages of a window it slid out of
-    /// (`reclaim_windows`), and an unclaimed prompt-end window does not stay
-    /// `Default` turn after turn. The pass costs O(window pages) per replayed
-    /// leaf and admission, never O(pool).
-    fn demote_passed_windows(&mut self, path: &[Option<NodeIdx>], hit: u32, len: u32) {
+    /// Demotes the cached pages of each replayed window, on the chain of
+    /// `keys`, that a hit of `hit` pages on a `len`-token request passes: the
+    /// pages of the window ending at the hit below the ones the request reads
+    /// from its prompt end ([`RuleKind::PromptEndWindow`]). No forward of the
+    /// request reads them, so they rank as the pages of a window it slid out
+    /// of (`reclaim_windows`), and an unclaimed prompt-end window does not
+    /// stay `Default` turn after turn. The pass costs O(window pages) per
+    /// replayed leaf and admission, never O(pool).
+    ///
+    /// It runs after the admission's allocations, which can evict a passed
+    /// page and prune its entry, so it looks each entry up by key rather than
+    /// through a path resolved before them.
+    fn demote_passed_windows(&mut self, keys: &[PageKey], hit: u32, len: u32) {
         let page = self.plan.page_size;
         for i in 0..self.rules.len() {
             let rule = self.rules[i];
@@ -2474,7 +2602,7 @@ impl Engine {
             let passed = hit.saturating_sub(window_pages(tokens, page))
                 ..hit::needed_range(rule.kind, hit, len).start;
             for p in passed {
-                let Some(n) = path.get(p as usize).copied().flatten() else {
+                let Some(n) = keys.get(p as usize).and_then(|k| self.chain.lookup(*k)) else {
                     continue;
                 };
                 let Some(id) = self.chain.node(n).local_page(rule.leaf) else {

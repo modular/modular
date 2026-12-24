@@ -40,7 +40,7 @@ from std.utils.coord import DynamicCoord
 from layout import MutTileTensor, TensorLayout, TileTensor
 from layout.tile_io import TileCopier
 
-from .managed_tensor_slice import ComputeOutputFusionTile, OutputFusionTile
+from .tile_fusion_traits import ComputeOutputFusionTile, OutputFusionTile
 from .tensor_arg_traits import Tensor
 
 

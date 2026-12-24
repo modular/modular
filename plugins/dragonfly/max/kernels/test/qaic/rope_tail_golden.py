@@ -12,10 +12,10 @@
 # ===----------------------------------------------------------------------=== #
 """Numpy goldens for `rope_tail.mojo` (`rope.tail`).
 
-The table is the schedule `deepseekV4.layers.rope.DeepseekV4RotaryEmbedding`
-builds (YaRN without mscale on compressed layers, plain on the others), as
-`freqs_cis_base()` lays it out, viewed `[positions, 64]`; the rotation is
-`apply_rope_tail` in float64.
+The table is the schedule
+`deepseekV4_modulev3.layers.rope.DeepseekV4RotaryEmbedding` builds (YaRN without
+mscale on compressed layers, plain on the others), as `freqs_cis_base()` lays
+it out, viewed `[positions, 64]`; the rotation is `apply_rope_tail` in float64.
 """
 
 from __future__ import annotations

@@ -1093,6 +1093,25 @@ class KVLeafRegion:
         """
         raise NotImplementedError("Subclasses must implement this method.")
 
+    def blocks_to_reserve_during_prefill(
+        self,
+        num_blocks: int,
+        *,
+        enable_prefix_caching: bool,
+        max_num_input_tokens: int | None,
+    ) -> int:
+        """Returns the most blocks one request draws at once, chunks included.
+
+        A leaf that frees pages as the request grows reaches, while a prefill
+        chunk runs, more than :meth:`blocks_to_reserve` counts: the chunk's
+        pages are drawn before the pages it slides past are freed. Leaves
+        that never free mid-request draw no more mid-chunk, so the default
+        is :meth:`blocks_to_reserve`.
+        """
+        return self.blocks_to_reserve(
+            num_blocks, enable_prefix_caching=enable_prefix_caching
+        )
+
     def staged_input_shapes(
         self, batch_size: int, num_blocks: int
     ) -> Mapping[str, tuple[tuple[int, ...], DType]]:
@@ -1173,6 +1192,34 @@ class PagedKVLeafRegion(KVLeafRegion):
             return num_blocks
         window = self.group_id.blocks_in_window(self.page_size) + 1
         return min(num_blocks, window + int(enable_prefix_caching))
+
+    def blocks_to_reserve_during_prefill(
+        self,
+        num_blocks: int,
+        *,
+        enable_prefix_caching: bool,
+        max_num_input_tokens: int | None,
+    ) -> int:
+        """Returns the window's pages plus the prefill forward's, its peak.
+
+        The coordinator frees the pages a chunk slides past only once the
+        chunk's forward has run, so while it runs the leaf holds the window
+        plus every page the chunk writes. A chunk long enough to cover the
+        request holds all of it, hence the cap at ``num_blocks``; a prompt
+        encoded whole (``max_num_input_tokens is None``) is one such
+        forward, holding every page it writes.
+        """
+        reserved = self.blocks_to_reserve(
+            num_blocks, enable_prefix_caching=enable_prefix_caching
+        )
+        if not self.group_id.is_sliding_window():
+            return reserved
+        if max_num_input_tokens is None:
+            return num_blocks
+        return min(
+            num_blocks,
+            reserved + ceildiv(max_num_input_tokens, self.page_size),
+        )
 
     def staged_input_shapes(
         self, batch_size: int, num_blocks: int
@@ -1657,6 +1704,17 @@ class KVCacheParamInterface(CacheLeafParamInterface, Protocol):
             )
 
     @property
+    def maps_pages_on_demand(self) -> bool:
+        """Whether the cache's kernels map only the pages they touch.
+
+        Such a cache is exempt from the
+        :attr:`max.driver.Device.max_single_alloc_size` cap. Set it only on
+        devices whose largest reported allocation is a per-launch mapping
+        budget.
+        """
+        ...
+
+    @property
     def kv_hash_algo(self) -> KVHashAlgo:
         """Hash algorithm used for KV-cache block identity."""
         ...
@@ -1855,6 +1913,10 @@ class KVCacheParams(KVCacheParamInterface):
     ``create_gather4_tma_tile`` descriptors, whose row coordinate is ``Int32``.
     ``test_mla_index_kpool_past_int32_rows.mojo`` runs the Hy4-flash indexer
     past 2^31 rows."""
+
+    maps_pages_on_demand: bool = False
+    """See :attr:`KVCacheParamInterface.maps_pages_on_demand`."""
+
     scratch: bool = False
     """Whether the cache is one block a request, kept until release and never
     published. Excludes :attr:`window_size`."""
@@ -4206,6 +4268,14 @@ class MultiKVCacheParams(KVCacheParamInterface):
                 raise ValueError("Unable to flatten nested KV tree")
             out.append(tree.leaves(child, leaf=KVCacheInputsPerDevice))
         return tuple(out)
+
+    @property
+    def maps_pages_on_demand(self) -> bool:
+        """Whether every child is an attention cache that maps on demand."""
+        return all(
+            _is_attention(child) and child.maps_pages_on_demand
+            for child in self.children.values()
+        )
 
     @property
     def replicates_kv_across_tp(self) -> bool:

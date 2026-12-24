@@ -28,9 +28,11 @@
 
 #include <cstdint>
 #include <cstring>
+#include <set>
 
 using namespace M::Driver;
 using M::ErrorOr;
+using M::ErrorOrSuccess;
 
 namespace {
 
@@ -764,6 +766,225 @@ TEST(DeviceGraphBuilderTest, SharedPoolReissuesFreedTransientAcrossBuilders) {
 
   for (size_t i : llvm::seq(byteSize))
     EXPECT_EQ(hostBuf[i], 0x22u) << "at index " << i;
+}
+
+// Writes each block's SM id to out[blockIdx.x]. The spin keeps blocks resident
+// so the grid spreads over every SM it may use.
+constexpr llvm::StringLiteral recordSmidPtx = R"PTX(
+.version 6.3
+.target sm_75
+.address_size 64
+
+.visible .entry record_smid(
+	.param .u64 record_smid_param_0
+)
+{
+	.reg .pred 	%p<3>;
+	.reg .b32 	%r<4>;
+	.reg .b64 	%rd<8>;
+
+	mov.u32 	%r1, %tid.x;
+	setp.ne.u32 	%p1, %r1, 0;
+	@%p1 bra 	SPIN;
+	ld.param.u64 	%rd1, [record_smid_param_0];
+	cvta.to.global.u64 	%rd2, %rd1;
+	mov.u32 	%r2, %ctaid.x;
+	mul.wide.u32 	%rd3, %r2, 4;
+	add.s64 	%rd4, %rd2, %rd3;
+	mov.u32 	%r3, %smid;
+	st.global.u32 	[%rd4], %r3;
+SPIN:
+	mov.u64 	%rd5, %clock64;
+LOOP:
+	mov.u64 	%rd6, %clock64;
+	sub.s64 	%rd7, %rd6, %rd5;
+	setp.lt.s64 	%p2, %rd7, 20000;
+	@%p2 bra 	LOOP;
+	ret;
+}
+)PTX";
+
+constexpr uint32_t kSmidBlocks = 4096;
+
+TEST(DeviceGraphBuilderTest, SMPartitionsUnsupportedOffCUDA) {
+  ASSIGN_NO_ERR(DeviceContextRef, ctx,
+                DeviceContext::create(Device::gpuAPI, /*id=*/0));
+  if (ctx->device().api() == Device::cudaAPI)
+    GTEST_SKIP() << "covered by SMPartitionTest";
+  ASSIGN_NO_ERR(DeviceGraphBuilderRef, builder, ctx->createGraphBuilder());
+  EXPECT_FALSE(builder->supportsSMPartitions());
+  EXPECT_ERR(builder->splitSMs(/*smCount=*/1));
+}
+
+class SMPartitionTest : public ::testing::Test {
+protected:
+  void SetUp() override {
+    ASSIGN_NO_ERR(DeviceContextRef, created,
+                  DeviceContext::create(Device::gpuAPI, /*id=*/0));
+    ctx = std::move(created);
+    if (ctx->device().api() != Device::cudaAPI)
+      GTEST_SKIP() << "SM partitions are implemented for CUDA only";
+    ASSIGN_NO_ERR(
+        DeviceFunctionRef, func,
+        ctx->loadFunction("record_smid_module", "record_smid", recordSmidPtx));
+    recordSmid = std::move(func);
+  }
+
+  ErrorOr<DeviceGraphNode> addRecordSmid(DeviceGraphBuilder &builder,
+                                         DeviceBuffer &out) {
+    void *outPtr = out.ptr();
+    void *args[] = {&outPtr};
+    DeviceFunctionLaunchParams params;
+    params.gridX = kSmidBlocks;
+    params.gridY = 1;
+    params.gridZ = 1;
+    params.blockX = 128;
+    params.blockY = 1;
+    params.blockZ = 1;
+    params.args = args;
+    params.argCount = 1;
+    return builder.addFunctionDirect(*recordSmid, params, /*dependencies=*/{});
+  }
+
+  ErrorOrSuccess launchRecordSmid(DeviceStream &stream, DeviceBuffer &out) {
+    void *outPtr = out.ptr();
+    void *args[] = {&outPtr};
+    return stream.enqueueFunctionExecDirect(
+        *recordSmid, kSmidBlocks, 1, 1, 128, 1, 1, /*sharedMemBytes=*/0,
+        /*attrs=*/nullptr, /*numAttrs=*/0, args, /*argCount=*/1);
+  }
+
+  std::set<uint32_t> smsIn(DeviceBuffer &out) {
+    llvm::SmallVector<uint32_t> host(kSmidBlocks, 0);
+    EXPECT_NO_ERR(out.copyTo(host.data()));
+    EXPECT_NO_ERR(ctx->synchronize());
+    return std::set<uint32_t>(host.begin(), host.end());
+  }
+
+  DeviceContextRef ctx;
+  DeviceFunctionRef recordSmid;
+};
+
+TEST_F(SMPartitionTest, KernelNodesRunOnTheirPartition) {
+  ASSIGN_NO_ERR(DeviceGraphBuilderRef, builder, ctx->createGraphBuilder());
+  ASSIGN_NO_ERR(SMPartitionSplit, split, builder->splitSMs(/*smCount=*/16));
+  ASSERT_TRUE(split.partition);
+  ASSERT_TRUE(split.remainder);
+  const uint32_t partitionSMs = split.partition->smCount();
+  const uint32_t remainderSMs = split.remainder->smCount();
+  EXPECT_GE(partitionSMs, 16u);
+
+  const size_t bytes = kSmidBlocks * sizeof(uint32_t);
+  ASSIGN_NO_ERR(DeviceBufferRef, outA, ctx->enqueueCreateBuffer(bytes));
+  ASSIGN_NO_ERR(DeviceBufferRef, outB, ctx->enqueueCreateBuffer(bytes));
+  ASSIGN_NO_ERR(DeviceBufferRef, outAll, ctx->enqueueCreateBuffer(bytes));
+
+  EXPECT_NO_ERR(builder->setPartition(split.partition.copy()));
+  EXPECT_NO_ERR(addRecordSmid(*builder, *outA));
+  EXPECT_NO_ERR(builder->setPartition(split.remainder.copy()));
+  EXPECT_NO_ERR(addRecordSmid(*builder, *outB));
+  EXPECT_NO_ERR(builder->setPartition(SMPartitionRef()));
+  EXPECT_NO_ERR(addRecordSmid(*builder, *outAll));
+
+  ASSIGN_NO_ERR(DeviceGraphRef, graph, builder->instantiate());
+  EXPECT_NO_ERR(graph->replay());
+  EXPECT_NO_ERR(ctx->synchronize());
+
+  std::set<uint32_t> smsA = smsIn(*outA);
+  std::set<uint32_t> smsB = smsIn(*outB);
+  std::set<uint32_t> smsAll = smsIn(*outAll);
+  EXPECT_LE(smsA.size(), partitionSMs);
+  EXPECT_LE(smsB.size(), remainderSMs);
+  for (uint32_t sm : smsA)
+    EXPECT_EQ(smsB.count(sm), 0u) << "SM " << sm << " ran both partitions";
+  EXPECT_GT(smsAll.size(), partitionSMs);
+}
+
+TEST_F(SMPartitionTest, MemsetAndCopyNodesRunInPartition) {
+  ASSIGN_NO_ERR(DeviceGraphBuilderRef, builder, ctx->createGraphBuilder());
+  ASSIGN_NO_ERR(SMPartitionSplit, split, builder->splitSMs(/*smCount=*/16));
+  EXPECT_NO_ERR(builder->setPartition(split.partition.copy()));
+
+  const size_t byteSize = 256;
+  ASSIGN_NO_ERR(DeviceBufferRef, devBuf, ctx->enqueueCreateBuffer(byteSize));
+  llvm::SmallVector<uint8_t> hostBuf(byteSize, 0);
+  ASSIGN_NO_ERR(DeviceGraphNode, memset,
+                builder->addSetMemory(*devBuf, /*val=*/0x5au, /*valSize=*/1,
+                                      /*dependencies=*/{}));
+  EXPECT_NO_ERR(builder->addCopyDeviceToHost(
+      hostBuf.data(), *devBuf, llvm::ArrayRef<DeviceGraphNode>(memset)));
+  ASSIGN_NO_ERR(DeviceGraphRef, graph, builder->instantiate());
+  EXPECT_NO_ERR(graph->replay());
+  EXPECT_NO_ERR(ctx->synchronize());
+
+  for (size_t i : llvm::seq(byteSize))
+    EXPECT_EQ(hostBuf[i], 0x5au) << "at index " << i;
+}
+
+TEST_F(SMPartitionTest, GraphKeepsPartitionAlive) {
+  const size_t bytes = kSmidBlocks * sizeof(uint32_t);
+  ASSIGN_NO_ERR(DeviceBufferRef, out, ctx->enqueueCreateBuffer(bytes));
+  uint32_t partitionSMs = 0;
+  DeviceGraphRef graph;
+  {
+    ASSIGN_NO_ERR(DeviceGraphBuilderRef, builder, ctx->createGraphBuilder());
+    ASSIGN_NO_ERR(SMPartitionSplit, split, builder->splitSMs(/*smCount=*/16));
+    partitionSMs = split.partition->smCount();
+    EXPECT_NO_ERR(builder->setPartition(std::move(split.partition)));
+    EXPECT_NO_ERR(addRecordSmid(*builder, *out));
+    ASSIGN_NO_ERR(DeviceGraphRef, instantiated, builder->instantiate());
+    graph = std::move(instantiated);
+  }
+
+  for (int replay = 0; replay < 2; ++replay)
+    EXPECT_NO_ERR(graph->replay());
+  EXPECT_NO_ERR(ctx->synchronize());
+  EXPECT_LE(smsIn(*out).size(), partitionSMs);
+}
+
+TEST_F(SMPartitionTest, RecordingStreamCapturesIntoPartition) {
+  ASSIGN_NO_ERR(DeviceGraphBuilderRef, builder, ctx->createGraphBuilder());
+  ASSIGN_NO_ERR(SMPartitionSplit, split, builder->splitSMs(/*smCount=*/16));
+  const uint32_t partitionSMs = split.partition->smCount();
+  const size_t bytes = kSmidBlocks * sizeof(uint32_t);
+  ASSIGN_NO_ERR(DeviceBufferRef, out, ctx->enqueueCreateBuffer(bytes));
+
+  EXPECT_NO_ERR(builder->setPartition(split.partition.copy()));
+  ASSIGN_NO_ERR(DeviceStreamRef, stream, builder->recordingStream());
+  ASSIGN_NO_ERR(DeviceStreamRef, again, builder->recordingStream());
+  EXPECT_EQ(again.getPointer(), stream.getPointer());
+  EXPECT_NO_ERR(launchRecordSmid(*stream, *out));
+  EXPECT_ERR_MSG(builder->setPartition(split.remainder.copy()),
+                 "finalizeRecordingStream");
+  EXPECT_NO_ERR(builder->finalizeRecordingStream(/*dependencies=*/{}));
+  EXPECT_NO_ERR(builder->setPartition(split.remainder.copy()));
+  ASSIGN_NO_ERR(DeviceStreamRef, other, builder->recordingStream());
+  EXPECT_NE(other.getPointer(), stream.getPointer());
+
+  ASSIGN_NO_ERR(DeviceGraphRef, graph, builder->instantiate());
+  EXPECT_NO_ERR(graph->replay());
+  EXPECT_NO_ERR(ctx->synchronize());
+  EXPECT_LE(smsIn(*out).size(), partitionSMs);
+}
+
+TEST_F(SMPartitionTest, InstantiateRejectsWorkLeftOnAnotherPartitionsStream) {
+  ASSIGN_NO_ERR(DeviceGraphBuilderRef, builder, ctx->createGraphBuilder());
+  ASSIGN_NO_ERR(SMPartitionSplit, split, builder->splitSMs(/*smCount=*/16));
+  const size_t bytes = kSmidBlocks * sizeof(uint32_t);
+  ASSIGN_NO_ERR(DeviceBufferRef, out, ctx->enqueueCreateBuffer(bytes));
+
+  EXPECT_NO_ERR(builder->setPartition(split.partition.copy()));
+  ASSIGN_NO_ERR(DeviceStreamRef, held, builder->recordingStream());
+  EXPECT_NO_ERR(builder->setPartition(SMPartitionRef()));
+  EXPECT_NO_ERR(launchRecordSmid(*held, *out));
+  EXPECT_ERR_MSG(builder->instantiate(), "another partition");
+}
+
+TEST_F(SMPartitionTest, SplitRejectsInvalidCounts) {
+  ASSIGN_NO_ERR(DeviceGraphBuilderRef, builder, ctx->createGraphBuilder());
+  EXPECT_TRUE(builder->supportsSMPartitions());
+  EXPECT_ERR_MSG(builder->splitSMs(/*smCount=*/0), "at least one SM");
+  EXPECT_ERR_MSG(builder->splitSMs(/*smCount=*/1u << 20), "exceeds");
 }
 
 } // namespace

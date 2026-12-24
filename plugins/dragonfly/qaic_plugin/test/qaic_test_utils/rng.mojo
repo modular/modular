@@ -80,4 +80,4 @@ struct Xorshift32:
             scale: Maximum value for the random numbers (default 1.0).
         """
         for i in range(count):
-            ptr[i] = Float16(self.next_float() * scale)
+            ptr.unsafe_offset(i)[] = Float16(self.next_float() * scale)

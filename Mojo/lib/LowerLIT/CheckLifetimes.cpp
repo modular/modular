@@ -1088,7 +1088,8 @@ struct ValueInfo {
   ValueRef getFullValueRef(unsigned valueId) const;
 
   /// Return true if this value should emit a warning on unused assignment.
-  bool shouldWarnOnUnusedAssignment(Operation &assignment) const;
+  bool shouldWarnOnUnusedAssignment(Operation &assignment,
+                                    bool isSubfield) const;
 
   /// Emit a new diagnostic error if this value has not yet been diagnosed.
   template <typename... Args>
@@ -1200,8 +1201,22 @@ ValueRef ValueInfo::getFullValueRef(unsigned valueId) const {
 }
 
 /// Return true if this value should emit a warning on unused assignment.
-bool ValueInfo::shouldWarnOnUnusedAssignment(Operation &assignment) const {
+bool ValueInfo::shouldWarnOnUnusedAssignment(Operation &assignment,
+                                             bool isSubfield) const {
   if (auto varDecl = value.getDefiningOp<VarDeclOp>()) {
+    if (isSubfield) {
+      // Initializer field defaults may be materialized by the frontend and
+      // overwritten by the initializer body.
+      if (varDecl.getKind() == VarDeclKind::InitOutArg)
+        return !isa<MaterializeIntoOp>(assignment);
+      // Register-passed named results are local shadows, not block arguments.
+      if (varDecl.getKind() == VarDeclKind::Arg) {
+        auto fn = varDecl->getParentOfType<FnOp>();
+        if (fn && fn.getNamedResultAttr() == varDecl.getNameAttr())
+          return true;
+      }
+    }
+
     // A `var` register-passable argument is passed by reference then stored
     // into a local VarDecl so it is mutable. We want to warn on user
     // assignments to that slot, but not on the compiler's entry store, so see
@@ -1228,6 +1243,28 @@ bool ValueInfo::shouldWarnOnUnusedAssignment(Operation &assignment) const {
   if (isa<BlockArgument>(value) &&
       endInitState == OriginTrackable::ExitInitState::EndsUninit)
     return true;
+
+  // Warn on overwritten field assignments in `out` and `mut` arguments, such
+  // as the first assignment in:
+  //
+  //   self.x = 1
+  //   self.x = 2
+  if (isSubfield) {
+    if (auto arg = dyn_cast<BlockArgument>(value)) {
+      if (auto fn = dyn_cast<FnOp>(arg.getOwner()->getParentOp())) {
+        auto convention =
+            fn.getFuncTypeGenerator().getArgConvention(arg.getArgNumber());
+        if (convention == ArgConvention::ByRefResult) {
+          if (fn.getSpecialFunctionInfo().isInitializer() &&
+              isa<MaterializeIntoOp>(assignment))
+            return false;
+          return true;
+        }
+        if (convention == ArgConvention::Mut)
+          return true;
+      }
+    }
+  }
 
   return false;
 }
@@ -4059,6 +4096,7 @@ private:
                             ImplicitLocOpBuilder &builder);
   void emitDestructorCall(Value value, ValueRef valueRef, bool endsLifetime,
                           ImplicitLocOpBuilder &builder);
+  DtorEmissionResult optimizeMaterializeDestroy(Operation *opWithUse);
   DtorEmissionResult optimizeCopyDestroys(Operation *opWithUse);
 
   enum class CopyInitSuccess {
@@ -4090,9 +4128,9 @@ DestructorInserter::emitDestructors(Operation *opWithUse) {
   if (valuesToDestroy.empty())
     return DtorEmissionResult::KeepOp;
 
-  // If this is a copy ctor call, we can do elision, which may subsume
-  // one of our dtors that we need to emit.
-  DtorEmissionResult removedOp = optimizeCopyDestroys(opWithUse);
+  DtorEmissionResult removedOp = optimizeMaterializeDestroy(opWithUse);
+  if (removedOp == DtorEmissionResult::KeepOp)
+    removedOp = optimizeCopyDestroys(opWithUse);
 
   // There can be dependencies between dtor calls (e.g. an array of references
   // needs to be destroyed before the elements it references). However, values
@@ -4114,6 +4152,36 @@ DestructorInserter::emitDestructors(Operation *opWithUse) {
   // Now that we're done, recycle our space for the next iteration.
   valuesToDestroy.clear();
   return removedOp;
+}
+
+/// Elide a materialization whose value would be immediately destroyed. This
+/// occurs when an initializer overwrites a generated struct field default:
+///
+///   lit.materialize_into %field[%default] : ...
+///   lit.call @T::__deinit__(%field)  // Would be inserted.
+///   lit.call @T::__init__(%field)
+///
+/// Remove the materialization and do not insert the destructor. This also
+/// works for linear types: if the value is never materialized, there is
+/// nothing to consume.
+DestructorInserter::DtorEmissionResult
+DestructorInserter::optimizeMaterializeDestroy(Operation *opWithUse) {
+  auto materialize = dyn_cast_if_present<MaterializeIntoOp>(opWithUse);
+  if (!materialize)
+    return DtorEmissionResult::KeepOp;
+
+  Value dest = materialize.getDest();
+  for (auto [i, elt] : llvm::enumerate(valuesToDestroy)) {
+    if (elt.value != dest || !elt.valueRef.isIndirect ||
+        !elt.fieldsToDestroy.empty() || !elt.endsLifetime)
+      continue;
+
+    materialize->dropAllReferences();
+    emitLifetimeEndAfter(dest, materialize);
+    valuesToDestroy.erase(valuesToDestroy.begin() + i);
+    return DtorEmissionResult::RemoveOpWithUse;
+  }
+  return DtorEmissionResult::KeepOp;
 }
 
 /// We need to destroy the specified value, which could destroyed as a single
@@ -6086,7 +6154,9 @@ void DestructorInsertion::checkDef(Value value, Operation &op, bool isDeref,
     if (!dryRun && isFullUseDestroy) {
       ValueInfo &valueEntry = valueSet.getValueInfo(direct.valueId);
 
-      if (valueEntry.shouldWarnOnUnusedAssignment(op)) {
+      bool isSubfield = direct.startBit != valueEntry.startValueBit ||
+                        direct.endBit != valueEntry.endValueBit;
+      if (valueEntry.shouldWarnOnUnusedAssignment(op, isSubfield)) {
         // Specialize the message for 'ref' values.
         auto varDecl = valueEntry.value.getDefiningOp<VarDeclOp>();
         if (varDecl && varDecl.getKind() == VarDeclKind::Ref) {

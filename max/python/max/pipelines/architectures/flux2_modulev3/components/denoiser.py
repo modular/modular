@@ -26,9 +26,8 @@ from max.pipelines.modeling.config_enums import SupportedEncoding
 from max.tensor import Tensor
 
 from ..model_config import Flux2Config
-from ..nvfp4_weight_adapter import convert_nvfp4_state_dict
 from ..transformer import Flux2Transformer2DModel
-from ..weight_adapters import _split_stacked_qkv
+from ..weight_adapters import _split_stacked_qkv, rename_bfl_state_dict
 
 
 class Denoiser(Module[..., Tensor]):
@@ -43,9 +42,11 @@ class Denoiser(Module[..., Tensor]):
     enclosing :class:`FLUXModule` drives the per-step ``timestep`` / ``dt``
     gather and ``ops.while_loop`` carry.
 
-    Single-device only; multi-device (``Allreduce`` / ``Signals``) is a
-    follow-up (HWB-967).  The NVFP4 quantization-aware Linear path is
-    wired through ``Flux2BlockQuant.resolve`` in the transformer.
+    With more than one device in ``device_specs``, the transformer is
+    tensor parallel over them, and the first holds the inputs, the
+    output and the Euler step. The NVFP4 quantization-aware Linear path
+    is wired through ``Flux2BlockQuant.resolve`` in the transformer and
+    runs on one device only.
     """
 
     def __init__(
@@ -67,8 +68,8 @@ class Denoiser(Module[..., Tensor]):
             )
 
         self._dtype: DType = flux2_config.dtype
+        # The transformer places its own weights.
         self.transformer = Flux2Transformer2DModel(flux2_config)
-        self.to(devices[0])
 
     def forward(
         self,
@@ -143,8 +144,8 @@ class Denoiser(Module[..., Tensor]):
     def adapt_loader(loader: WeightLoader) -> WeightLoader:
         """Resolve this Module's queries to HF FLUX.2 transformer keys.
 
-        Reuses the legacy :func:`adapt_weights` logic (NVFP4 layout
-        conversion + stacked-QKV split), expressed as an eager loader
+        Reuses the legacy :func:`adapt_weights` logic (BFL NVFP4 renames
+        + stacked-QKV split), expressed as an eager loader
         transform: the source transformer checkpoint is materialised as
         a group and translated up front, because both transforms reshape
         the namespace (weight + ``weight_scale`` pairing, fused-QKV
@@ -164,7 +165,7 @@ class Denoiser(Module[..., Tensor]):
             state_dict: dict[str, WeightData],
         ) -> dict[str, WeightData]:
             if any(k.endswith(".weight_scale") for k in state_dict):
-                state_dict = convert_nvfp4_state_dict(state_dict)
+                state_dict = rename_bfl_state_dict(state_dict)
             if any(
                 ".attn.qkv_proj." in k or ".attn.add_qkv_proj." in k
                 for k in state_dict

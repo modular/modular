@@ -283,8 +283,8 @@ public:
     } else if (isa<MGP::DeviceContextType, ContextType>(mlirType)) {
       return kStructDeviceContext;
     } else if (isa<PointerType>(mlirType)) {
-      // A raw data pointer at the MOGG-ABI stub boundary.
-      return kComptimeOpaquePointer;
+      // A tensor's bytes at the MOGG-ABI stub boundary.
+      return kComptimeMutByteBuffer;
     } else if (isa<DimType>(mlirType)) {
       // A runtime dynamic dimension is passed as a plain `Int`.
       return kStructInt;

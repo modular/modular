@@ -46,7 +46,7 @@ def missing_conformance[T: AnyType]():
 
 # expected-note @below {{cannot prove constraint for candidate}}
 def needs_chain[A: AnyType, B: AnyType, C: AnyType]()
-    # expected-note @below {{constraint declared here needs evidence for 'Bool(identical(B, C)) if Bool(identical(A, C)) else Bool(identical(A, C))'}}
+    # expected-note @below {{constraint declared here needs evidence for 'Bool(identical(A, C)) and Bool(identical(B, C))'}}
     where A == C and B == C:
     pass
 

@@ -75,7 +75,9 @@ def _hash_value(i: Int, salt: Int) -> Float32:
     return Float32((h >> 9) % 5 - 2)
 
 
-def _fill[dt: DType](buf: HostBuffer[dt], n: Int, salt: Int, scale: Int = 1):
+def _fill[
+    dt: DType
+](mut buf: HostBuffer[dt], n: Int, salt: Int, scale: Int = 1):
     for i in range(n):
         buf[i] = (_hash_value(i, salt) * Float32(scale)).cast[dt]()
 

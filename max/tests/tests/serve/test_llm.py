@@ -571,7 +571,7 @@ async def _run_reasoning_pipeline(
     reasoning_parser: ReasoningParser | None = None,
 ) -> list[TokenGeneratorOutput]:
     """Build a mock TokenGeneratorPipeline with reasoning and collect all chunks."""
-    from max.pipelines.architectures.kimik2_5.reasoning import (
+    from max.pipelines.architectures.kimik2_5_modulev3.reasoning import (
         KimiK2_5ReasoningParser,
     )
 

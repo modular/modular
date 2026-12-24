@@ -19,7 +19,7 @@ from std.testing import assert_equal, assert_true
 
 from max.gpu import block_idx, thread_idx
 from max.gpu.host import DeviceContext, GridBlockLaunchConfig, LaunchAttributeID
-from max.gpu.host.info import H100, get_gpu_target
+from max.gpu.host.info import A100, B200, H100, MI355X
 from max.gpu.host.nvidia import GridBlockAttributeLaunchConfig
 from max.gpu.primitives.grid_controls import (
     PDLLaunchConfig,
@@ -39,7 +39,7 @@ def produce(dst: MutPointer[Int32, MutUnsafeUntrackedOrigin], value: Int32):
     # The previous iteration's `consume` reads `dst`, so wait for it.
     wait_on_dependent_grids()
     var i = block_idx.x * BLOCK_SIZE + thread_idx.x
-    dst[i] = value + Int32(i)
+    dst.unsafe_offset(i)[] = value + Int32(i)
     launch_dependent_grids()
 
 
@@ -49,7 +49,7 @@ def consume(
 ):
     wait_on_dependent_grids()
     var i = block_idx.x * BLOCK_SIZE + thread_idx.x
-    dst[i] = 2 * src[i]
+    dst.unsafe_offset(i)[] = 2 * src.unsafe_offset(i)[]
     launch_dependent_grids()
 
 
@@ -114,7 +114,7 @@ def test_other_target() raises:
     # A target other than the default accelerator gets the configuration and
     # the PDL decision of its own MAX plugin, not the default's.
     comptime if DeviceContext[].target.is_nvidia_gpu():
-        comptime other = get_gpu_target["gfx950"]()
+        comptime other = MI355X
         comptime assert (
             PDLLaunchConfig[other] == GridBlockLaunchConfig
         ), "an AMD target must use the portable configuration"
@@ -124,13 +124,13 @@ def test_other_target() raises:
         assert_equal(config.get_grid_dim().x(), NUM_BLOCKS)
         assert_equal(len(pdl_launch_attributes[other](PDLLevel.ON)), 0)
         # An NVIDIA target older than sm_90 has no PDL either.
-        comptime sm_80 = get_gpu_target["sm_80"]()
+        comptime sm_80 = A100
         comptime assert (
             PDLLaunchConfig[sm_80] == GridBlockLaunchConfig
         ), "sm_80 must use the portable configuration"
         assert_equal(len(pdl_launch_attributes[sm_80](PDLLevel.ON)), 0)
     elif DeviceContext[].target.is_amd_gpu():
-        comptime other = get_gpu_target["sm_100a"]()
+        comptime other = B200
         comptime assert (
             PDLLaunchConfig[other] == GridBlockAttributeLaunchConfig
         ), "an NVIDIA target must carry launch attributes"

@@ -83,7 +83,7 @@ from max.pipelines.lib.weight_transform import CheckpointRole
 from max.pipelines.speculative import SpeculativeConfig
 from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig, PretrainedConfig
+from transformers import AutoConfig, PreTrainedConfig
 
 _SAFETENSORS_DTYPES = {
     "BF16": DType.bfloat16,
@@ -110,7 +110,7 @@ _DRAFT: _Manifest = json.loads(
 
 
 def _transform(
-    arch: SupportedArchitecture, huggingface_config: PretrainedConfig
+    arch: SupportedArchitecture, huggingface_config: PreTrainedConfig
 ) -> WeightTransform:
     """The arch's safetensors adapter, as serving builds it from the rules."""
     adapters = arch.checkpoint_adapters(
@@ -174,7 +174,7 @@ def _draft_pipeline_config() -> Mock:
 
 
 def _target_config(
-    monkeypatch: pytest.MonkeyPatch, huggingface_config: PretrainedConfig
+    monkeypatch: pytest.MonkeyPatch, huggingface_config: PreTrainedConfig
 ) -> MuseSparkConfig:
     # The tokenizer bound of the vocab tail mask needs the hub; the manifest
     # test only needs the config's geometry.
@@ -399,7 +399,7 @@ def test_the_fused_graph_names_the_drafter_checkpoint(
 
 
 def _exclude_expert_layers(
-    huggingface_config: PretrainedConfig, layers: Iterable[int]
+    huggingface_config: PreTrainedConfig, layers: Iterable[int]
 ) -> None:
     """Marks each layer's routed experts bfloat16 in both config lists."""
     quantization_config = huggingface_config.quantization_config

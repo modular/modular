@@ -83,9 +83,6 @@ from .string_span import (
     BytesIter,
     CodepointsIter,
     GraphemeSliceIter,
-    ImmStringSpan,
-    ImmStringSlice,
     StaticString,
     StringSpan,
-    StringSlice,
 )

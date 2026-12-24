@@ -64,13 +64,13 @@ def cluster_launch_control[
     var bx = UInt32(block_idx.x)
     var tidx = bx * UInt32(block_dim.x) + UInt32(thread_idx.x)
     if tidx < UInt32(n):
-        data[tidx] = 1.0
+        data.unsafe_offset(tidx)[] = 1.0
 
     var phase: UInt32 = 0
 
     # Single thread barrier.
     if thread_idx.x == 0:
-        mbar[0].init(1)
+        mbar[].init(1)
 
     var alpha = Int64(thread_idx.x)
 
@@ -90,13 +90,13 @@ def cluster_launch_control[
                 )
 
             # Matches `ptx::mbarrier_arrive_expect_tx`.
-            _ = mbar[0].expect_bytes_relaxed(Int32(2 * size_of[UInt64]()))
+            _ = mbar[].expect_bytes_relaxed(Int32(2 * size_of[UInt64]()))
 
         if tidx < UInt32(n):
-            data[tidx] *= Float32(alpha)
+            data.unsafe_offset(tidx)[] *= Float32(alpha)
 
         # Cancellation request synchronization:
-        mbar[0].wait_acquire[Scope.BLOCK](phase)
+        mbar[].wait_acquire[Scope.BLOCK](phase)
         phase ^= 1
 
         # Cancellation request decoding.
@@ -160,8 +160,8 @@ def pipeline_test_kernel[
 
     if elect_one_sync():
         comptime for i in range(num_stages):
-            full_mbar[i].init(producer_arv_count)
-            empty_mbar[i].init(Int32(consumer_arv_count))
+            full_mbar.unsafe_offset(i)[].init(producer_arv_count)
+            empty_mbar.unsafe_offset(i)[].init(Int32(consumer_arv_count))
 
     fence_mbarrier_init()
     cluster_sync()
@@ -173,9 +173,11 @@ def pipeline_test_kernel[
     while True:
         if is_producer:
             var write_idx = pipeline_state_write.index()
-            empty_mbar[write_idx].wait(pipeline_state_write.phase())
+            empty_mbar.unsafe_offset(write_idx)[].wait(
+                pipeline_state_write.phase()
+            )
             var pred: UInt32 = UInt32(1 if lane_id() < Int(CLUSTER_SIZE) else 0)
-            full_mbar[write_idx].arrive_and_expect_bytes(
+            full_mbar.unsafe_offset(write_idx)[].arrive_and_expect_bytes(
                 Int32(2 * size_of[UInt64]()), UInt32(lane_id()), pred
             )
             # The warp sync ensures expect_tx is completed.
@@ -189,13 +191,13 @@ def pipeline_test_kernel[
 
         if is_producer or is_consumer:
             var full_idx = pipeline_state.index()
-            full_mbar[full_idx].wait(pipeline_state.phase())
+            full_mbar.unsafe_offset(full_idx)[].wait(pipeline_state.phase())
             is_valid = Bool(
                 clusterlaunchcontrol_query_cancel_is_canceled(
                     clc_response.unsafe_offset(full_idx)
                 )
             )
-            empty_mbar[full_idx].arrive_cluster(0)
+            empty_mbar.unsafe_offset(full_idx)[].arrive_cluster(0)
 
             pipeline_state.step()
 

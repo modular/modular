@@ -2017,6 +2017,7 @@ pub(crate) mod tests {
             FeedLayout::Packed {
                 replicas,
                 draft_scores: scores,
+                signals: 0,
             },
         )
     }

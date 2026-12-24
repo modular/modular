@@ -100,6 +100,7 @@ struct DragonflyMatmulUniversal[
     b_mxfp6_fixed_grid: Bool = False,
     b_mxfp4: Bool = False,
     b_mxfp8: Bool = False,
+    b_packed_2d_dma: Bool = False,
 ]:
     """Generic per-NSP tile matmul controller.
 
@@ -119,8 +120,9 @@ struct DragonflyMatmulUniversal[
     MXFP4 counterpart (`qaic.mxfp4`'s fixed grid, the M3.1 experts' format;
     also requires `b_mxfp6_fixed_grid=True`, whose CHUNK_K-alignment
     constraint the two formats share), and `b_mxfp8` the MXFP8 one
-    (`qaic.mxfp8`'s fixed grid, the M3.1 linears' format). M/N tails are
-    handled by per-tile bounds clamping.
+    (`qaic.mxfp8`'s fixed grid, the M3.1 linears' format). With `b_packed`,
+    `b_packed_2d_dma` reads each B tile with one native 2-D DMA descriptor
+    (see `_dma_b`). M/N tails are handled by per-tile bounds clamping.
 
     The controller writes no output itself. HVX threads hand each finished
     output vector to `C_dev`, as `C_dev.store[w](Coord(row, col), vals)` for
@@ -218,6 +220,9 @@ struct DragonflyMatmulUniversal[
         # All flags False (production / default) leaves B_dev and the
         # original per-tile-croutonize path untouched. The three flags are
         # mutually exclusive (each names a different B-tile source format).
+        comptime assert (
+            Self.b_packed or not Self.b_packed_2d_dma
+        ), "b_packed_2d_dma reads the caller-packed grid (b_packed = True)"
         comptime assert not (Self.b_packed and Self.b_auto_prepack), (
             "b_packed (caller already packed B) and b_auto_prepack"
             " (in-kernel prepack of raw B) are mutually exclusive"
@@ -339,7 +344,12 @@ struct DragonflyMatmulUniversal[
             comptime packed_read = Self.b_packed or Self.b_auto_prepack
             comptime mx_read = Self.b_mxfp6 or Self.b_mxfp4 or Self.b_mxfp8
             comptime if packed_read:
-                run_matmul_generic_batch[Self.dtype, Self.b_transposed, True](
+                run_matmul_generic_batch[
+                    Self.dtype,
+                    Self.b_transposed,
+                    True,
+                    b_packed_2d_dma=Self.b_packed_2d_dma,
+                ](
                     vtcm,
                     A_dev,
                     B_dev,

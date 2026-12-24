@@ -27,6 +27,7 @@ mod block_diffusion;
 mod boot;
 mod capture;
 mod checkpoint;
+mod debug_outputs;
 mod decoder_plan;
 mod ep_ready;
 mod executor;

@@ -44,7 +44,6 @@ from layout import (
     stack_allocation as tt_stack_allocation,
 )
 from layout.layout import TensorLayout
-from std.collections import OptionalReg
 from std.logger import Logger
 import max.gpu.primitives.block as block
 from max.gpu.primitives import warp
@@ -75,7 +74,12 @@ from .fp4_utils import (
     get_scale_factor,
     get_scaling_kind,
 )
-from max.gpu.host.info import B200, MI355X, _is_sm10x_gpu, _is_sm12x_gpu
+from max.gpu.host.info import (
+    MI355X,
+    Rubin,
+    _is_sm10x_gpu,
+    _is_sm12x_gpu,
+)
 from std.utils import StaticTuple
 from linalg.utils import (
     ElementwiseComputeFn,
@@ -183,10 +187,10 @@ def quantize_dynamic_scaled_fp4fp8[
     num_cols: Int,
     num_cols_padded: Int,
     tensor_sf: Float32 = 1.0,  # tensor-wise scale factor
-    rope_freqs: OptionalReg[
+    rope_freqs: Optional[
         TileTensor[.float32, rope_layout, ImmUnsafeAnyOrigin]
     ] = None,
-    block_amax: OptionalReg[
+    block_amax: Optional[
         TileTensor[.float32, block_amax_layout, ImmUnsafeAnyOrigin]
     ] = None,
 ) raises:
@@ -283,7 +287,8 @@ def quantize_dynamic_scaled_fp4fp8[
         ), "N must be a multiple of 8"
 
     comptime ELEMENTS_PER_THREAD = 8
-    comptime num_SMs = B200.gpu_info().sm_count
+    comptime hw_info = ctx.default_device_info
+    comptime num_SMs = hw_info.sm_count
 
     var num_rows = Int(input_tile.dim[0]())
     if num_rows == 0 or num_cols == 0:
@@ -316,7 +321,7 @@ def quantize_dynamic_scaled_fp4fp8[
         1,
     )
     var num_blocks_per_SM = max(
-        1, B200.gpu_info().threads_per_multiprocessor // block_dim[0]
+        1, hw_info.threads_per_multiprocessor // block_dim[0]
     )
     comptime if grid_by_occupancy:
         # One resident wave: a second, partial wave of blocks waits for the
@@ -396,10 +401,10 @@ def quantize_dynamic_scaled_fp4fp8_kernel[
     num_cols: Int32,
     num_cols_padded: Int32,
     tensor_sf: Float32,
-    rope_freqs: OptionalReg[
+    rope_freqs: Optional[
         TileTensor[.float32, rope_layout, ImmUnsafeAnyOrigin]
     ] = None,
-    block_amax: OptionalReg[
+    block_amax: Optional[
         TileTensor[.float32, block_amax_layout, ImmUnsafeAnyOrigin]
     ] = None,
 ):
@@ -517,14 +522,14 @@ def quantize_dynamic_scaled_fp4fp8_kernel[
                                     inverse=rope_inverse
                                 ](
                                     input_vector,
-                                    rope_freqs.value().load[
+                                    rope_freqs.unsafe_value().load[
                                         width=ELEMENTS_PER_THREAD
                                     ]((Int(row), Int(head_col - rope_start))),
                                 )
 
                     var group_max: Float32
                     comptime if given_block_amax:
-                        group_max = block_amax.value().load[width=1](
+                        group_max = block_amax.unsafe_value().load[width=1](
                             (Int(row), Int(col // UInt32(SF_VECTOR_SIZE)))
                         )
                     else:
@@ -643,7 +648,8 @@ def block_scales_interleave_fp4[
     ):
         return
 
-    comptime num_SMs = B200.gpu_info().sm_count
+    comptime hw_info = ctx.default_device_info
+    comptime num_SMs = hw_info.sm_count
 
     var num_rows = Int(input_scales_tile.dim[0]())
     var num_rows_padded = align_up(num_rows, SF_MN_GROUP_SIZE)
@@ -653,7 +659,7 @@ def block_scales_interleave_fp4[
     # each thread handle just one scale factor for SF_VECTOR_SIZE of elements
     var block_dim = (min(num_col_padded, num_max_threads), 1, 1)
     var num_blocks_per_SM = max(
-        1, 2 * B200.gpu_info().threads_per_multiprocessor // block_dim[0]
+        1, 2 * hw_info.threads_per_multiprocessor // block_dim[0]
     )
     var grid_dim = (min(num_rows_padded, num_SMs * num_blocks_per_SM), 1, 1)
 
@@ -1177,7 +1183,7 @@ def quantize_dynamic_scaled_async_kernel[
 
     if thread_idx.x == 0:
         comptime for idx in range(NUM_PIPELINES_STAGES):
-            tma_mbar[idx].init()
+            tma_mbar.unsafe_offset(idx)[].init()
 
     var tma_phase = SIMD[.uint32, NUM_PIPELINES_STAGES](0)
 
@@ -1200,10 +1206,12 @@ def quantize_dynamic_scaled_async_kernel[
                 )
 
                 if lane_id() == 0:
-                    tma_mbar[iter_idx].expect_bytes(Int32(expected_bytes))
+                    tma_mbar.unsafe_offset(iter_idx)[].expect_bytes(
+                        Int32(expected_bytes)
+                    )
                     input_tma_op.async_copy(
                         smem_tile,
-                        tma_mbar[iter_idx],
+                        tma_mbar.unsafe_offset(iter_idx)[],
                         (
                             (block_idx.y * SF_K_GROUP_SIZE)
                             + (iter_idx * STAGE_GROUP_SIZE),
@@ -1226,7 +1234,7 @@ def quantize_dynamic_scaled_async_kernel[
                     row_major[input_stage_tile_size]()
                 )
 
-                tma_mbar[iter_idx].wait(tma_phase[iter_idx])
+                tma_mbar.unsafe_offset(iter_idx)[].wait(tma_phase[iter_idx])
                 var quantized_elements = SIMD[output_dtype, STAGE_OUT_ELEMS]()
 
                 comptime for group_idx in range(GROUPS_PER_STAGE):
@@ -1725,7 +1733,7 @@ def grouped_quantize_dynamic_scaled_fp4_async_kernel[
     sf_tensor: TileTensor[
         .float32, sf_layout, ImmAnyOrigin, Engine=SfEngine
     ],  # tensor-wise scale factor
-    row_indices: OptionalReg[
+    row_indices: Optional[
         TileTensor[
             row_indices_dtype,
             row_indices_layout,
@@ -2078,7 +2086,7 @@ def grouped_quantize_dynamic_scaled_fp4_async[
         mut=False, .float32, address_space=.generic, ..., Engine=SfEngine
     ],
     ctx: DeviceContext,
-    row_indices: OptionalReg[
+    row_indices: Optional[
         TileTensor[
             mut=False,
             row_indices_dtype,
@@ -2620,10 +2628,10 @@ def grouped_quantize_dynamic_scaled_fp4_from_sources_kernel[
             expert_ids.unsafe_ptr(),
             sf_tensor.unsafe_ptr(),
         )
-        dest_data[tid] = slot.data
-        dest_scale[tid] = slot.scale
-        dest_sf[tid] = slot.input_sf
-        dest_inv[tid] = recip(slot.input_sf)
+        dest_data.unsafe_offset(tid)[] = slot.data
+        dest_scale.unsafe_offset(tid)[] = slot.scale
+        dest_sf.unsafe_offset(tid)[] = slot.input_sf
+        dest_inv.unsafe_offset(tid)[] = recip(slot.input_sf)
     barrier()
 
     # Four consecutive lanes hold one 64-column scale tile's four groups; the
@@ -2647,13 +2655,16 @@ def grouped_quantize_dynamic_scaled_fp4_from_sources_kernel[
             var output_vector = SIMD[DType.uint8, GROUP // 2](0)
             var factors = UInt32(0)
             comptime for k in range(top_k):
-                var data = Int(dest_data[k])
-                var input_sf = dest_sf[k]
+                var data = Int(dest_data.unsafe_offset(k)[])
+                var input_sf = dest_sf.unsafe_offset(k)[]
                 # The condition reads only shared values, so every lane takes
                 # the branch, and its shuffles, together.
                 if data >= 0 and (not quantized or input_sf != quantized_sf):
                     var group = nvfp4_group_codes[scales_dtype](
-                        input_f32, group_max, input_sf, dest_inv[k]
+                        input_f32,
+                        group_max,
+                        input_sf,
+                        dest_inv.unsafe_offset(k)[],
                     )
                     output_vector = group.codes
                     # Lanes 4g..4g + 3 hold one tile's groups; the lead lane
@@ -2671,7 +2682,7 @@ def grouped_quantize_dynamic_scaled_fp4_from_sources_kernel[
                     )
                     if lead:
                         scales_tensor.unsafe_ptr().unsafe_offset(
-                            Int(dest_scale[k]) + scale_col
+                            Int(dest_scale.unsafe_offset(k)[]) + scale_col
                         ).unsafe_store[alignment=SF_ATOM_K](
                             bitcast[scales_dtype, SF_ATOM_K](factors)
                         )
@@ -2918,7 +2929,7 @@ def grouped_quantize_nvfp4_row_amax_kernel[
         ImmAnyOrigin,
         Engine=ScalesOffsetsEngine,
     ],
-    row_indices: OptionalReg[
+    row_indices: Optional[
         TileTensor[
             row_indices_dtype,
             row_indices_layout,
@@ -3302,7 +3313,7 @@ def grouped_quantize_nvfp4_row_amax[
         Engine=ScalesOffsetsEngine,
     ],
     ctx: DeviceContext,
-    row_indices: OptionalReg[
+    row_indices: Optional[
         TileTensor[
             mut=False,
             row_indices_dtype,
@@ -4149,9 +4160,13 @@ def quantize_dynamic_block_scaled[
         comptime if (is_nvfp4 or is_fp8) and static_input_N % 32 == 0:
             # One block a row keeps every SM busy at small M, where 128-row
             # TMA tiles leave most SMs idle. Past this size the TMA kernel
-            # streams faster.
-            comptime if is_fp8 and static_input_N <= 8192:
-                if num_rows * num_cols <= 3 * 2**23:
+            # streams faster. Rubin's 212 SMs reach that crossover at a
+            # smaller problem than the 148-SM B200 the old limit was tuned on.
+            comptime rubin = ctx.default_device_info == Rubin.gpu_info()
+            comptime sync_limit = (9 * 2**18) if rubin else (3 * 2**23)
+            comptime sync_width_ok = rubin or static_input_N <= 8192
+            comptime if is_fp8 and sync_width_ok:
+                if Int(num_rows) * Int(num_cols) <= sync_limit:
                     quantize_dynamic_scaled_fp4fp8[
                         SF_VECTOR_SIZE=SF_VECTOR_SIZE,
                         num_max_threads=1024,
@@ -4803,15 +4818,15 @@ def rms_norm_quantize_mxfp8_q_kv_kernel[
             var warp_sums = warp_sums_storage.unsafe_ptr()
             var warp_ssq = warp.sum((x * x).reduce_add())
             if lane_id() == 0:
-                warp_sums[warp_id()] = warp_ssq
+                warp_sums.unsafe_offset(warp_id())[] = warp_ssq
             barrier()
             var ssq = Float32(0)
             if is_q:
                 comptime for w in range(q_warps):
-                    ssq += warp_sums[w]
+                    ssq += warp_sums.unsafe_offset(w)[]
             else:
                 comptime for w in range(q_warps, num_warps):
-                    ssq += warp_sums[w]
+                    ssq += warp_sums.unsafe_offset(w)[]
             var inv_rms = rsqrt(
                 ssq / Float32(q_cols if is_q else kv_cols) + epsilon
             )

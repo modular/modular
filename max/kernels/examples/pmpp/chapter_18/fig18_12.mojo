@@ -54,20 +54,20 @@ def bfs_kernel(
     var i = block_idx.x * block_dim.x + thread_idx.x
 
     if i < num_prev_frontier:
-        var vertex = Int(prev_frontier[i])
+        var vertex = Int(prev_frontier.unsafe_offset(i)[])
 
-        var edge_start = Int(src_ptrs[vertex])
-        var edge_end = Int(src_ptrs[vertex + 1])
+        var edge_start = Int(src_ptrs.unsafe_offset(vertex)[])
+        var edge_end = Int(src_ptrs.unsafe_offset(vertex + 1)[])
 
         for edge in range(edge_start, edge_end):
-            var neighbor = Int(dst[edge])
+            var neighbor = Int(dst.unsafe_offset(edge)[])
             # Check if unvisited - simple read first (race is okay)
-            if level[neighbor] == UNVISITED:
+            if level.unsafe_offset(neighbor)[] == UNVISITED:
                 # Mark as visited at current level
-                level[neighbor] = curr_level
+                level.unsafe_offset(neighbor)[] = curr_level
                 # Add to frontier (may add duplicates, but that's okay for correctness)
                 var idx = Int(Atomic.fetch_add(num_curr_frontier, UInt32(1)))
-                curr_frontier[idx] = UInt32(neighbor)
+                curr_frontier.unsafe_offset(idx)[] = UInt32(neighbor)
 
 
 def main() raises:

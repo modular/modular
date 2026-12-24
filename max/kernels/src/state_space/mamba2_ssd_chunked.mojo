@@ -337,20 +337,20 @@ def ssd_chunk_cumsum[
             dt_fn[1, 1](start + i, h).cast[.float32]()
         )
         a = head.A * delta
-    scan[i] = a
+    scan.unsafe_offset(i)[] = a
     barrier()
     # Hillis-Steele inclusive scan over the chunk.
     var off = 1
     while off < CHUNK:
-        var v = scan[i]
+        var v = scan.unsafe_offset(i)[]
         if i >= off:
-            v += scan[i - off]
+            v += scan.unsafe_offset(i - off)[]
         barrier()
-        scan[i] = v
+        scan.unsafe_offset(i)[] = v
         barrier()
         off *= 2
     var base = (h * slots + slot) * CHUNK + i
-    cs.store((base,), scan[i])
+    cs.store((base,), scan.unsafe_offset(i)[])
     delta_out.store((base,), delta)
 
 
@@ -433,9 +433,9 @@ def ssd_chunk_state[
     ]()
     comptime for r in range(CHUNK // OUT_THREADS):
         var k = tid + r * OUT_THREADS
-        scale_s[k] = exp2(cs_last - cs.load[width=1]((sbase + k,))) * (
-            delta_in.load[width=1]((sbase + k,))
-        )
+        scale_s.unsafe_offset(k)[] = exp2(
+            cs_last - cs.load[width=1]((sbase + k,))
+        ) * (delta_in.load[width=1]((sbase + k,)))
     barrier()
 
     var acc = Array[SIMD[.float32, FRAG_C], NT](fill=0)
@@ -451,7 +451,7 @@ def ssd_chunk_state[
                     x_fn[VEC, 1](start + t0 + t, h, p_base + p8).cast[
                         .float32
                     ]()
-                    * scale_s[t0 + t]
+                    * scale_s.unsafe_offset(t0 + t)[]
                 )
             Xs.unsafe_store[alignment=16](t * LDX + p8, v.cast[.bfloat16]())
         comptime for r in range(TT * DSTATE // VEC // OUT_THREADS):
@@ -685,7 +685,7 @@ def ssd_state_passing[
             if tid < n_here:
                 var slot = first + c0 + tid
                 var length = Int(info[slots + slot])
-                decay_s[tid] = exp2(
+                decay_s.unsafe_offset(tid)[] = exp2(
                     cs.load[width=1](((h * slots + slot) * CHUNK + length - 1,))
                 )
             barrier()
@@ -704,7 +704,9 @@ def ssd_state_passing[
                 comptime for u in range(PASS_U):
                     if c + u < n_here:
                         var off = (first + c0 + c + u) * slot_stride + base
-                        var d = SIMD[.float32, F32_VEC](decay_s[c + u])
+                        var d = SIMD[.float32, F32_VEC](
+                            decay_s.unsafe_offset(c + u)[]
+                        )
                         comptime for v in range(VPT):
                             var e = e0 + v * VS
                             if e < pn:
@@ -1021,8 +1023,8 @@ def ssd_chunk_output[
     # Per-chunk decay vectors, the C tile and the carry-in state tile.
     comptime for r in range(CHUNK // OUT_THREADS):
         var k = tid + r * OUT_THREADS
-        cs_s[k] = cs.load[width=1]((sbase + k,))
-        dl_s[k] = delta_in.load[width=1]((sbase + k,))
+        cs_s.unsafe_offset(k)[] = cs.load[width=1]((sbase + k,))
+        dl_s.unsafe_offset(k)[] = delta_in.load[width=1]((sbase + k,))
     comptime for r in range(TILE * DSTATE // VEC // OUT_THREADS):
         var e = tid + r * OUT_THREADS
         var i = e // (DSTATE // VEC)
@@ -1049,8 +1051,8 @@ def ssd_chunk_output[
         comptime for nt in range(TILE // MMA_N):
             var bf = _frag_b(SBs, nt * MMA_N + g, ks * MMA_K + t4 * 2, LDK)
             mma(acc[nt], a_frag[ks], bf, acc[nt])
-    var cs_lo = cs_s[i0 + r0 + g]
-    var cs_hi = cs_s[i0 + r0 + g + HALF]
+    var cs_lo = cs_s.unsafe_offset(i0 + r0 + g)[]
+    var cs_hi = cs_s.unsafe_offset(i0 + r0 + g + HALF)[]
     var sc_lo = exp2(cs_lo)
     var sc_hi = exp2(cs_hi)
     comptime for nt in range(TILE // MMA_N):
@@ -1083,7 +1085,7 @@ def ssd_chunk_output[
             if j0 + j < length:
                 v = x_fn[VEC, 1](start + j0 + j, h, p_base + p8)
             comptime for q in range(VEC):
-                Xt[(p8 + q) * LDX + j] = v[q].cast[.bfloat16]()
+                Xt.unsafe_offset((p8 + q) * LDX + j)[] = v[q].cast[.bfloat16]()
         barrier()
         comptime for sub in range(TILE // MMA_K):
             # Columns past this warp's last row are fully masked.
@@ -1124,8 +1126,11 @@ def ssd_chunk_output[
                         if j_loc <= i_loc:
                             v = (
                                 cb[n8][e]
-                                * exp2(cs_s[i_loc] - cs_s[j_loc])
-                                * dl_s[j_loc]
+                                * exp2(
+                                    cs_s.unsafe_offset(i_loc)[]
+                                    - cs_s.unsafe_offset(j_loc)[]
+                                )
+                                * dl_s.unsafe_offset(j_loc)[]
                             )
                         m[n8 * 4 + e] = v.cast[.bfloat16]()
                 comptime for nt in range(TILE // MMA_N):
@@ -1385,6 +1390,7 @@ def mamba2_ssd_chunked_fwd_inplace_gpu[
             and (
                 ctx.target.is_nvidia_gpu["sm_100"]()
                 or ctx.target.is_nvidia_gpu["sm_100a"]()
+                or ctx.target.is_nvidia_gpu["sm_107a"]()
             )
         ):
             uses_entry = _use_sm100(
@@ -1611,6 +1617,7 @@ def mamba2_ssd_chunked_fwd_inplace_gpu[
             and (
                 ctx.target.is_nvidia_gpu["sm_100"]()
                 or ctx.target.is_nvidia_gpu["sm_100a"]()
+                or ctx.target.is_nvidia_gpu["sm_107a"]()
             )
         ):
             if uses_entry:
@@ -1784,6 +1791,7 @@ def mamba2_ssd_chunked_fwd_inplace_gpu[
                 and (
                     ctx.target.is_nvidia_gpu["sm_100"]()
                     or ctx.target.is_nvidia_gpu["sm_100a"]()
+                    or ctx.target.is_nvidia_gpu["sm_107a"]()
                 )
             ):
                 if (

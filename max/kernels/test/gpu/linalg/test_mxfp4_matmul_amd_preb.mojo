@@ -98,8 +98,8 @@ def block_scaled_matmul_ref[
     var accum = SIMD[.float32, 2](0)
 
     for ko in range(k_groups):
-        var a_scale = am_scales_ptr[ko].cast[.float32]()
-        var b_scale = bn_scales_ptr[ko].cast[.float32]()
+        var a_scale = am_scales_ptr.unsafe_offset(ko)[].cast[.float32]()
+        var b_scale = bn_scales_ptr.unsafe_offset(ko)[].cast[.float32]()
 
         for ki in range(0, MXFP4_SF_VECTOR_SIZE // 2, 4):
             var a_data = bitcast[.int32, 1](am_ptr.unsafe_load[width=4](ki))
@@ -113,7 +113,7 @@ def block_scaled_matmul_ref[
         am_ptr = am_ptr.unsafe_offset(MXFP4_SF_VECTOR_SIZE // 2)
         bn_ptr = bn_ptr.unsafe_offset(MXFP4_SF_VECTOR_SIZE // 2)
 
-    c_ptr[m * N + n] = accum.reduce_add()
+    c_ptr.unsafe_offset(m * N + n)[] = accum.reduce_add()
 
 
 # ===----------------------------------------------------------------------=== #

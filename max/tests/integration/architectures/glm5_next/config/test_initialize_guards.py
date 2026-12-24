@@ -38,7 +38,7 @@ from max.nn.kv_cache import MLAKVCacheParams, MultiKVCacheParams
 from max.pipelines.architectures.glm5_next import model_config
 from max.pipelines.architectures.glm5_next.model_config import Glm5NextConfig
 from max.pipelines.lib import KVCacheConfig, PipelineConfig
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 NUM_LAYERS = 2
 HIDDEN = 256
@@ -125,9 +125,9 @@ def _initialize(
     enable_chunked_prefill: bool = False,
     enable_prefix_caching: bool = False,
 ) -> Glm5NextConfig:
-    hf_config = PretrainedConfig(
-        text_config=PretrainedConfig(**TEXT_CONFIG),
-        vision_config=PretrainedConfig(**VISION_CONFIG) if vision else None,
+    hf_config = PreTrainedConfig(
+        text_config=PreTrainedConfig(**TEXT_CONFIG),
+        vision_config=PreTrainedConfig(**VISION_CONFIG) if vision else None,
     )
     model = SimpleNamespace(
         huggingface_config=hf_config,

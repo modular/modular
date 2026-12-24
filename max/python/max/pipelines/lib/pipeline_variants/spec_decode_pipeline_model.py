@@ -60,6 +60,7 @@ from max.graph.weights import (
     weights_format,
 )
 from max.nn import Module as ModuleV3
+from max.nn._graph_group import DebugOutputs, debug_outputs
 from max.nn._graph_ops.sampling import LogitPenalties
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import (
@@ -113,7 +114,7 @@ from max.tensor import Tensor
 from max.tensor.compilation import CompiledCallable
 from max.tensor.realization_context import current_realization_context
 from max.tensor.sharding import DeviceMesh
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from ..arch_lookup import ARCH_LOOKUP, SupportedArchitecture
 from ..graph_specs import (
@@ -1194,7 +1195,7 @@ class SpecDecodeArchConfig:
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -1249,7 +1250,7 @@ class _SpecDecodeVisionArchConfig(SpecDecodeArchConfig):
 
     @classmethod
     def estimate_vision_cache_entry_bytes(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> int:
         """Returns the target's vision cache entry size, or ``0`` if none."""
         target = _target_config_cls(huggingface_config)
@@ -1259,7 +1260,7 @@ class _SpecDecodeVisionArchConfig(SpecDecodeArchConfig):
 
     @classmethod
     def get_vision_cache_row_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> tuple[int, DType] | None:
         """Returns the target's vision cache row, or ``None`` if none."""
         target = _target_config_cls(huggingface_config)
@@ -2669,21 +2670,28 @@ class _DriverCall:
 
     def named_outputs(
         self, outputs: Sequence[TensorValue]
-    ) -> OrderedDict[str, SpecDecodeOutputs[TensorValue]]:
-        """Names the driver's outputs in one ``spec`` group.
+    ) -> OrderedDict[
+        str, SpecDecodeOutputs[TensorValue] | DebugOutputs[TensorValue]
+    ]:
+        """Names the driver's outputs in a ``spec`` group.
 
         A per-row verify's driver emits the drafts' scores and each row's
         verify length after the drafts, and a watermark its state last. The
-        drivers emit the drafts as int32.
+        drivers emit the drafts as int32. A ``debug`` group follows when debug
+        outputs were added while the graph was built.
         """
         per_row = self.driver.input_spec.include_per_row_verify
-        return spec_decode_outputs(
+        named = spec_decode_outputs(
             outputs,
             scores=per_row,
             verify_lengths=per_row,
             watermark_states=self.driver.watermark_states
             if isinstance(self.driver, BlockDriver)
             else 0,
+        )
+        debug = debug_outputs()
+        return OrderedDict(
+            [*named.items(), *([] if debug is None else [("debug", debug)])]
         )
 
     def __call__(
@@ -2789,7 +2797,7 @@ def _proposer(
     draft: Any,
     draft_config: Any,
     speculative: SpeculativeConfig,
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Any:
     """Returns what drives the draft, one token a step or a block at a time.
 

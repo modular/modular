@@ -23,10 +23,12 @@ from extensibility import (
     TileTensorable,
 )
 
-from std.math import ceildiv
+from std.math import align_up, ceildiv
 from std.utils import StaticTuple
 
 from max.gpu.host import DeviceContext
+from qaic_max.dma import DMAOps
+from qaic_max.target import npu_core_idx, npu_num_cores, npu_thread_idx
 
 from .._device import DRAGONFLY
 from ..glm53.layer_common import (
@@ -38,6 +40,7 @@ from ..glm53.layer_common import (
     allreduce_end,
     core_barrier,
     enqueue_layer,
+    layer_ptr,
     gemm_fp16_stage,
     gemm_mxfp8_stage,
     max_b_scratch_bytes,
@@ -170,6 +173,7 @@ from .sp_hc import (
     sp_hc_slice,
 )
 from .launch_slice import (
+    QWEN4_EXP_PACK_LAYERS,
     enqueue_layer_extents,
     pools_fit_whole,
     row_window,
@@ -182,6 +186,7 @@ from .moe_layer import (
     moe_half_body,
     moe_router_prefetch_begin,
     moe_router_prefetch_wait,
+    SharedHandles,
     moe_shared_prefetch_begin,
     moe_shared_prefetch_wait,
     prefetch_shared_gate_up_begin,
@@ -201,11 +206,22 @@ from .moe_prefill import (
     qwen4_exp_moe_prefill_mega_body,
     qwen_mega_plan,
 )
+from .decode_dispatch import (
+    ARM_HMX,
+    HVX_GROUP_ROWS,
+    STAGE_OUT_PROJ,
+    STAGE_QKVZ,
+    any_hmx_arm,
+    dense_arm,
+    decode_hmx_mx8,
+    decode_hmx_qkvz,
+)
 from .vtcm_map import (
     HCB_DOWN_SLOT,
     HCB_DOWN_SLOT_BYTES,
     NEXT_HCA_DOWN_SLOT,
     RESIDENT_BASE,
+    ROUTER_SLOT_BYTES,
     WIN_SLOT,
     WIN_SLOT_BYTES,
     resident_slot,
@@ -238,10 +254,31 @@ comptime _P_A: Int = 1
 comptime _P_MIX: Int = 2
 comptime _P_TAIL: Int = 4
 comptime _P_ALL: Int = 7
+comptime _P_PROJ: Int = 8
+comptime _P_T4: Int = 16
+comptime _P_OUT: Int = 32
 """Parts of `_gdn_decode_group`: site A's read, the mixer through site A's
-write, and site B's read, the MoE and site B's write."""
+write, and site B's read, the MoE and site B's write. A wide launch splits the
+mixer into `_P_PROJ`, `_P_T4` (per row group) and `_P_OUT`."""
 comptime _NINT_DECODE: Int = _NINT + 2
 """The decode kernel's ints: the prefill kernels' plus the two pool bases."""
+
+
+@inline(.never)
+def _publish_x_slot(dst: F16Ptr, rows: Int, k: Int):
+    """Core 0's `X_SLOT[rows, k]` to the DDR rows `dst`, for a stage that
+    reads its activation from DDR. Thread 0 of core 0 copies and waits."""
+    if Int(npu_core_idx()) != 0 or Int(npu_thread_idx()) != 0:
+        return
+    _ = DMAOps.wait(
+        DMAOps.submit_linear_copy(
+            UInt32(0),
+            _x_slot().unsafe_bitcast[UInt8](),
+            rows * k * 2,
+            dst.unsafe_bitcast[UInt8](),
+            0,
+        )
+    )
 
 
 @always_inline
@@ -299,6 +336,7 @@ struct GdnDecodeScratch:
         shared_mxfp6: Bool = False,
         moe_impl1: Bool = False,
         all_rows: Int = 0,
+        wide: Bool = False,
     ):
         self.hc_a = MoeLayerScratch(
             rows_cap,
@@ -309,17 +347,22 @@ struct GdnDecodeScratch:
             shared_dim,
             shared_mxfp6,
             moe_impl1,
+            wide,
         ).total
         var s = Scratch()
         s.bytes = HcSiteScratch(self.hc_a, rows_cap, hidden, hc, lowrank).total
-        self.qkv = s.take(rows_cap * conv_dim, 2)
-        self.z = s.take(rows_cap * value_dim, 2)
-        self.a = s.take(rows_cap * nv, 2)
-        self.b = s.take(rows_cap * nv, 2)
+        # Wide: the mixer's regions hold every row, plus the HMX stores' 32
+        # padded rows.
+        var mix = max(all_rows, rows_cap) if wide else rows_cap
+        var pad = 32 if wide else 0
+        self.qkv = s.take((mix + pad) * conv_dim, 2)
+        self.z = s.take((mix + pad) * value_dim, 2)
+        self.a = s.take(mix * nv, 2)
+        self.b = s.take(mix * nv, 2)
         # fp32: the column-split T4 core's recurrence output before the
         # gated norm.
-        self.core = s.take(rows_cap * value_dim, 4)
-        self.attn_out = s.take(rows_cap * hidden, 2)
+        self.core = s.take(mix * value_dim, 4)
+        self.attn_out = s.take((mix + pad) * hidden, 2)
         # With `all_rows`, the regions the HC sites read and write over every
         # row of the launch are sized for all of them.
         var site_rows = max(all_rows, rows_cap)
@@ -508,6 +551,7 @@ def _gdn_decode_group[
     w_e: Int = FFN_W_MXFP6,
     lwf: Int = 0,
     hc_once: Bool = False,
+    wide: Bool = False,
 ](
     out_hs: F16Ptr,
     hs: F16Ptr,
@@ -565,6 +609,7 @@ def _gdn_decode_group[
     last: Bool,
     part: Int,
     row0: Int,
+    next_rows: Int,
 ):
     """One row group of the decode kernel; `part` masks `_P_A`, `_P_MIX` and
     `_P_TAIL`. With `hc_once` they are three calls: the sites over all rows,
@@ -596,6 +641,7 @@ def _gdn_decode_group[
         moe_impl == 1 or shared_mx8,
         moe_impl == 1,
         QWEN4_EXP_MOE_MAX_ROWS if hc_once else 0,
+        wide,
     )
     var sa = HcSiteScratch(sc.hc_a, MR, hidden, hc, lowrank)
     var sb = HcSiteScratch(sc.hc_b, MR, hidden, hc, lowrank)
@@ -622,6 +668,14 @@ def _gdn_decode_group[
     var router_idx = region[Int32](arena, sc.router_idx)
     var do_a = (part & _P_A) != 0
     var do_mix = (part & _P_MIX) != 0
+    var do_proj = do_mix
+    var do_t4 = do_mix
+    var do_out = do_mix
+    comptime if wide:
+        do_proj = (part & (_P_MIX | _P_PROJ)) != 0
+        do_t4 = (part & (_P_MIX | _P_T4)) != 0
+        do_out = (part & (_P_MIX | _P_OUT)) != 0
+    comptime hoist_ok = wide and hc_once and dense_mx
     if first and do_a:
         glm53_stamp_open(arena.unsafe_offset(sc.total))
     if do_a:
@@ -629,22 +683,47 @@ def _gdn_decode_group[
     # G2: the T4 core's state, conv taps and windows, `dt_bias` and `A_log` do
     # not depend on the projections: the DMA thread starts them now into
     # `HCB_DOWN_SLOT` (unused by the MXFP8 kernel) and `_stage_load_cols2`...
+    var t4_base = resident_slot[UInt8, HCB_DOWN_SLOT]()
+    var t4_half = 0
+    var t4_pp = False
     comptime if dense_mx:
         comptime assert (
             decode_core2_resident_bytes[_HEAD_DIM, _HEAD_DIM](8, 5, 6)
             <= HCB_DOWN_SLOT_BYTES
         ), "the T4 core's prefetch region does not fit HCB_DOWN_SLOT"
-        # The first group's state starts under site A's read.
-        if do_a or (do_mix and not first):
+        # The first group's state starts under site A's read; a hoisted flow
+        # starts each group's at its T4 part (the HMX stages own VTCM before).
+        var hoisted_a = False
+        var t4_pre = False
+        comptime if hoist_ok:
+            hoisted_a = rows > MR and any_hmx_arm(rows)
+            t4_pre = (part & _P_T4) != 0
+            # Two state buffers (HCB_DOWN_SLOT, then ROUTER_SLOT, free since
+            # wide skips the router prefetch) let a hoisted T4 step prefetch
+            # the next group under its compute.
+            if t4_pre:
+                var bnd = decode_core_cols_bounds[_HEAD_DIM, num_cores](MR, nv)
+                t4_half = align_up(
+                    decode_core2_resident_bytes[_HEAD_DIM, _HEAD_DIM](
+                        bnd[0], bnd[1], bnd[2]
+                    ),
+                    128,
+                )
+                t4_pp = 2 * t4_half <= HCB_DOWN_SLOT_BYTES + ROUTER_SLOT_BYTES
+                if t4_pp and ((row0 // MR) & 1) == 1:
+                    t4_base = t4_base.unsafe_offset(t4_half)
+                if t4_pp and row0 > 0:
+                    t4_pre = False
+        if (do_a and not hoisted_a) or (do_mix and not first) or t4_pre:
             _prefetch_cols2[_HEAD_DIM, _HEAD_DIM](
                 _col_plan2[_HEAD_DIM, _HEAD_DIM, num_cores](
                     batch,
                     nv,
                     nk,
-                    resident_slot[UInt8, HCB_DOWN_SLOT](),
+                    t4_base,
                     conv_pool_channels(conv_dim),
                 ),
-                resident_slot[UInt8, HCB_DOWN_SLOT](),
+                t4_base,
                 conv_w,
                 conv_rel,
                 conv_rows,
@@ -689,125 +768,221 @@ def _gdn_decode_group[
         prefetch_code_rest()
     var hcb_handle: UInt32 = 0
     var hcb_pending = False
-    comptime hcs_pf_on = dense_mx and ar_stage != 0
+    # The wide flavor prefetches nothing across the layer's stages.
+    comptime hcs_pf_on = dense_mx and ar_stage != 0 and not wide
     var pf = last or not hc_once
-    if do_mix:
+    if do_proj or do_t4 or do_out:
         # 2. The four projections, one region each, all reading `x` from this
         # core's `X_SLOT`, staged once: no barrier between them. `a` and `b`
         # (nv rows each) run side by side on the two halves of the cores.
-        _stage_x[MR](x_a, rows, hidden)
-        glm53_stamp(ST_GL_STAGE_X)
         var xs = _x_slot()
-        comptime if dense_mx:
-            # the prestaged-A path: one prestaged-A call for qkv and z (their 64
-            # row-tiles are one list dealt over every core and thread, 4 tiles a
-            # core, split at chunk granularity across a core's threads), reading `x`...
-            gdn_gemv_mxfp8_prestaged[num_cores, MR](
-                qkv,
-                w_qkv.unsafe_bitcast[UInt8](),
-                conv_dim,
-                z,
-                w_z.unsafe_bitcast[UInt8](),
-                value_dim,
-                xs,
-                rows,
-                hidden,
-            )
-            glm53_stamp(ST_GL_GEMV_QKV)
-            glm53_stamp(ST_GL_GEMV_Z)
-        else:
-            _gemv_rows_prestaged[num_cores, MR](
-                qkv, xs, w_qkv, rows, hidden, conv_dim
-            )
-            glm53_stamp(ST_GL_GEMV_QKV)
-            _gemv_rows_prestaged[num_cores, MR](
-                z, xs, w_z, rows, hidden, value_dim
-            )
-            glm53_stamp(ST_GL_GEMV_Z)
-        _gemv_pair_prestaged[num_cores, MR](
-            a, w_a, b, w_b, xs, rows, hidden, nv
-        )
-        glm53_stamp(ST_GL_GEMV_AB)
-        global_barrier[num_cores]()
-        glm53_stamp(ST_GL_BAR_PROJ)
-        prefetch_code_more(0)
+        if do_proj:
+            if wide and rows > MR:
+                # Past `MR` rows the projections run once over all rows: HMX
+                # above the crossover (`x` from DDR), else GEMV groups of
+                # `MR`; `a` and `b` always run in groups on the staged slot.
+                comptime if hoist_ok:
+                    var qkvz_hmx = dense_arm(STAGE_QKVZ, rows) == ARM_HMX
+                    if qkvz_hmx:
+                        decode_hmx_qkvz[num_cores](
+                            qkv,
+                            z,
+                            x_a,
+                            w_qkv.unsafe_bitcast[UInt8](),
+                            w_z.unsafe_bitcast[UInt8](),
+                            rows,
+                            hidden,
+                            conv_dim,
+                            value_dim,
+                        )
+                        glm53_stamp(ST_GL_GEMV_QKV)
+                        glm53_stamp(ST_GL_GEMV_Z)
+                    var r0p = 0
+                    while r0p < rows:
+                        var np = min(MR, rows - r0p)
+                        _stage_x[MR](
+                            x_a.unsafe_offset(r0p * hidden), np, hidden
+                        )
+                        var xg = _x_slot()
+                        if not qkvz_hmx:
+                            gdn_gemv_mxfp8_prestaged[num_cores, MR](
+                                qkv.unsafe_offset(r0p * conv_dim),
+                                w_qkv.unsafe_bitcast[UInt8](),
+                                conv_dim,
+                                z.unsafe_offset(r0p * value_dim),
+                                w_z.unsafe_bitcast[UInt8](),
+                                value_dim,
+                                xg,
+                                np,
+                                hidden,
+                            )
+                        _gemv_pair_prestaged[num_cores, MR](
+                            a.unsafe_offset(r0p * nv),
+                            w_a,
+                            b.unsafe_offset(r0p * nv),
+                            w_b,
+                            xg,
+                            np,
+                            hidden,
+                            nv,
+                        )
+                        core_barrier()
+                        r0p += np
+                    glm53_stamp(ST_GL_GEMV_AB)
+            else:
+                _stage_x[MR](x_a, rows, hidden)
+                glm53_stamp(ST_GL_STAGE_X)
+                comptime if dense_mx:
+                    # One prestaged-A call for qkv and z, their row-tiles dealt
+                    # over every core and thread.
+                    gdn_gemv_mxfp8_prestaged[num_cores, MR](
+                        qkv,
+                        w_qkv.unsafe_bitcast[UInt8](),
+                        conv_dim,
+                        z,
+                        w_z.unsafe_bitcast[UInt8](),
+                        value_dim,
+                        xs,
+                        rows,
+                        hidden,
+                    )
+                    glm53_stamp(ST_GL_GEMV_QKV)
+                    glm53_stamp(ST_GL_GEMV_Z)
+                else:
+                    _gemv_rows_prestaged[num_cores, MR](
+                        qkv, xs, w_qkv, rows, hidden, conv_dim
+                    )
+                    glm53_stamp(ST_GL_GEMV_QKV)
+                    _gemv_rows_prestaged[num_cores, MR](
+                        z, xs, w_z, rows, hidden, value_dim
+                    )
+                    glm53_stamp(ST_GL_GEMV_Z)
+                _gemv_pair_prestaged[num_cores, MR](
+                    a, w_a, b, w_b, xs, rows, hidden, nv
+                )
+                glm53_stamp(ST_GL_GEMV_AB)
+            global_barrier[num_cores]()
+            glm53_stamp(ST_GL_BAR_PROJ)
+            prefetch_code_more(0)
+        if not (do_t4 or do_out):
+            return
         # 3. The T4 core, then `out_proj`. Every core runs every stage, with or
         # without work.
-        comptime if dense_mx:
-            var cplan2 = _col_plan2[_HEAD_DIM, _HEAD_DIM, num_cores](
-                batch,
-                nv,
-                nk,
-                resident_slot[UInt8, HCB_DOWN_SLOT](),
-                conv_pool_channels(conv_dim),
-            )
-            var res_base = resident_slot[UInt8, HCB_DOWN_SLOT]()
-            _stage_load_cols2[_HEAD_DIM, _HEAD_DIM](
-                cplan2, res_base, qkv, a, b, row_offsets
-            )
-            glm53_stamp(ST_GL_LOAD)
-            # No barrier: the stamp stays, an empty stage, so trace tables
-            # keep their ids.
-            glm53_stamp(ST_GL_BAR_LOAD)
-            _stage_conv_cols2[_HEAD_DIM, _HEAD_DIM](cplan2, res_base)
-            glm53_stamp(ST_GL_CONV)
-            _stage_prep_cols2[_HEAD_DIM, _HEAD_DIM](cplan2)
-            glm53_stamp(ST_GL_PREP)
-            _stage_recurrence_cols2[_HEAD_DIM, _HEAD_DIM](cplan2, res_base)
-            glm53_stamp(ST_GL_RECUR)
-            _stage_store_cols2[_HEAD_DIM, _HEAD_DIM](
-                cplan2, core32, row_offsets
-            )
-            glm53_stamp(ST_GL_STORE)
-            global_barrier[num_cores]()
-            glm53_stamp(ST_GL_BAR_T4)
-            _stage_store_state_cols2[_HEAD_DIM, _HEAD_DIM](
-                cplan2, conv_rel, conv_rows, rec_rel, rec_rows
-            )
-        else:
-            var cplan = _col_plan[_HEAD_DIM, _HEAD_DIM, num_cores](
-                batch,
-                nv,
-                nk,
-                resident_slot[Float32, WIN_SLOT](),
-                conv_pool_channels(conv_dim),
-            )
-            debug_assert(
-                cplan.pairs() * _window_floats(2 * _HEAD_DIM) * 4
-                <= WIN_SLOT_BYTES,
-                "the key heads' windows do not fit WIN_SLOT",
-            )
-            _stage_load_cols[_HEAD_DIM, _HEAD_DIM](
-                cplan,
-                qkv,
-                conv_w,
-                conv_rel,
-                conv_rows,
-                rec_rel,
-                rec_rows,
-                row_offsets,
-            )
-            glm53_stamp(ST_GL_LOAD)
-            # No barrier: the stamp stays, an empty stage, so trace tables keep
-            # their ids.
-            glm53_stamp(ST_GL_BAR_LOAD)
-            _stage_conv_cols[_HEAD_DIM, _HEAD_DIM](
-                cplan, a, b, dt_bias, a_log, row_offsets
-            )
-            glm53_stamp(ST_GL_CONV)
-            _stage_prep_cols[_HEAD_DIM, _HEAD_DIM](cplan, conv_rel, conv_rows)
-            glm53_stamp(ST_GL_PREP)
-            _stage_recurrence_cols[_HEAD_DIM, _HEAD_DIM](cplan)
-            glm53_stamp(ST_GL_RECUR)
-            _stage_store_cols[_HEAD_DIM, _HEAD_DIM](
-                cplan, core32, rec_rel, rec_rows, row_offsets
-            )
-            glm53_stamp(ST_GL_STORE)
-            global_barrier[num_cores]()
-            glm53_stamp(ST_GL_BAR_T4)
-            _stage_store_windows_cols[_HEAD_DIM, _HEAD_DIM](
-                cplan, conv_rel, conv_rows
-            )
+        if do_t4:
+            comptime if dense_mx:
+                # A hoisted group's T4 core reads its rows of the all-row
+                # regions.
+                var arow = 0
+                comptime if hoist_ok:
+                    arow = row0 if (part & _P_T4) != 0 else 0
+                var qkv_t4 = qkv.unsafe_offset(arow * conv_dim)
+                var a_t4 = a.unsafe_offset(arow * nv)
+                var b_t4 = b.unsafe_offset(arow * nv)
+                var core32_t4 = core32.unsafe_offset(arow * value_dim)
+                var res_base = t4_base
+                var cplan2 = _col_plan2[_HEAD_DIM, _HEAD_DIM, num_cores](
+                    batch,
+                    nv,
+                    nk,
+                    res_base,
+                    conv_pool_channels(conv_dim),
+                )
+                _stage_load_cols2[_HEAD_DIM, _HEAD_DIM](
+                    cplan2, res_base, qkv_t4, a_t4, b_t4, row_offsets
+                )
+                glm53_stamp(ST_GL_LOAD)
+                # The next group's state, windows and taps start into the
+                # other buffer under this group's compute; its waits, and
+                # those of this group's stores, are the next load stage's.
+                var defer = t4_pp and next_rows > 0
+                if defer:
+                    var nbase = t4_base.unsafe_offset(t4_half) if (
+                        (row0 // MR) & 1
+                    ) == 0 else t4_base.unsafe_offset(-t4_half)
+                    _prefetch_cols2[_HEAD_DIM, _HEAD_DIM](
+                        _col_plan2[_HEAD_DIM, _HEAD_DIM, num_cores](
+                            next_rows,
+                            nv,
+                            nk,
+                            nbase,
+                            conv_pool_channels(conv_dim),
+                        ),
+                        nbase,
+                        conv_w,
+                        conv_rel,
+                        conv_rows.unsafe_offset(MR),
+                        rec_rel,
+                        rec_rows.unsafe_offset(MR),
+                        row_offsets,
+                        dt_bias,
+                        a_log,
+                    )
+                # No barrier: the stamp stays, an empty stage, so trace tables
+                # keep their ids.
+                glm53_stamp(ST_GL_BAR_LOAD)
+                _stage_conv_cols2[_HEAD_DIM, _HEAD_DIM](cplan2, res_base)
+                glm53_stamp(ST_GL_CONV)
+                _stage_prep_cols2[_HEAD_DIM, _HEAD_DIM](cplan2)
+                glm53_stamp(ST_GL_PREP)
+                _stage_recurrence_cols2[_HEAD_DIM, _HEAD_DIM](cplan2, res_base)
+                glm53_stamp(ST_GL_RECUR)
+                _stage_store_cols2[_HEAD_DIM, _HEAD_DIM](
+                    cplan2, core32_t4, row_offsets, not defer
+                )
+                glm53_stamp(ST_GL_STORE)
+                global_barrier[num_cores]()
+                glm53_stamp(ST_GL_BAR_T4)
+                _stage_store_state_cols2[_HEAD_DIM, _HEAD_DIM](
+                    cplan2, conv_rel, conv_rows, rec_rel, rec_rows, not defer
+                )
+            else:
+                var cplan = _col_plan[_HEAD_DIM, _HEAD_DIM, num_cores](
+                    batch,
+                    nv,
+                    nk,
+                    resident_slot[Float32, WIN_SLOT](),
+                    conv_pool_channels(conv_dim),
+                )
+                debug_assert(
+                    cplan.pairs() * _window_floats(2 * _HEAD_DIM) * 4
+                    <= WIN_SLOT_BYTES,
+                    "the key heads' windows do not fit WIN_SLOT",
+                )
+                _stage_load_cols[_HEAD_DIM, _HEAD_DIM](
+                    cplan,
+                    qkv,
+                    conv_w,
+                    conv_rel,
+                    conv_rows,
+                    rec_rel,
+                    rec_rows,
+                    row_offsets,
+                )
+                glm53_stamp(ST_GL_LOAD)
+                # No barrier: the stamp stays, an empty stage, so trace tables
+                # keep their ids.
+                glm53_stamp(ST_GL_BAR_LOAD)
+                _stage_conv_cols[_HEAD_DIM, _HEAD_DIM](
+                    cplan, a, b, dt_bias, a_log, row_offsets
+                )
+                glm53_stamp(ST_GL_CONV)
+                _stage_prep_cols[_HEAD_DIM, _HEAD_DIM](
+                    cplan, conv_rel, conv_rows
+                )
+                glm53_stamp(ST_GL_PREP)
+                _stage_recurrence_cols[_HEAD_DIM, _HEAD_DIM](cplan)
+                glm53_stamp(ST_GL_RECUR)
+                _stage_store_cols[_HEAD_DIM, _HEAD_DIM](
+                    cplan, core32, rec_rel, rec_rows, row_offsets
+                )
+                glm53_stamp(ST_GL_STORE)
+                global_barrier[num_cores]()
+                glm53_stamp(ST_GL_BAR_T4)
+                _stage_store_windows_cols[_HEAD_DIM, _HEAD_DIM](
+                    cplan, conv_rel, conv_rows
+                )
+        if not do_out:
+            return
         # 4. The gated norm of every row on every core into `X_SLOT` (free
         # since `BAR_PROJ`), the `out_proj` GEMV on it, then the mixer's
         # allreduce, in place. The GEMV's stamp covers the norm.
@@ -815,19 +990,51 @@ def _gdn_decode_group[
             xs, core32, z, norm_w, rows * nv, norm_eps
         )
         comptime if dense_mx:
-            # the prestaged-A path: the prestaged-A MXFP8 GEMV reads the gated rows in place,
-            # so there is no publish and no barrier before it.
-            gdn_gemv_mxfp8_prestaged[num_cores, MR](
-                attn_out,
-                w_out.unsafe_bitcast[UInt8](),
-                hidden,
-                attn_out,
-                w_out.unsafe_bitcast[UInt8](),
-                0,
-                xs,
-                rows,
-                value_dim,
-            )
+            comptime if wide:
+                # The prestaged-A MXFP8 GEMV reads the gated rows in place.
+                # Above its crossover the HMX arm reads them from DDR: core 0
+                # publishes `X_SLOT` into `x_a` and one barrier orders it.
+                if dense_arm(STAGE_OUT_PROJ, rows) == ARM_HMX:
+                    _publish_x_slot(x_a, rows, value_dim)
+                    global_barrier[num_cores]()
+                    decode_hmx_mx8[num_cores](
+                        attn_out,
+                        x_a,
+                        w_out.unsafe_bitcast[UInt8](),
+                        rows,
+                        value_dim,
+                        hidden,
+                    )
+                else:
+                    var o0 = 0
+                    while o0 < rows:
+                        var on = min(HVX_GROUP_ROWS, rows - o0)
+                        gdn_gemv_mxfp8_prestaged[num_cores, HVX_GROUP_ROWS](
+                            attn_out.unsafe_offset(o0 * hidden),
+                            w_out.unsafe_bitcast[UInt8](),
+                            hidden,
+                            attn_out.unsafe_offset(o0 * hidden),
+                            w_out.unsafe_bitcast[UInt8](),
+                            0,
+                            xs.unsafe_offset(o0 * value_dim),
+                            on,
+                            value_dim,
+                        )
+                        o0 += on
+            else:
+                # The prestaged-A MXFP8 GEMV reads the gated rows in place, so
+                # there is no publish and no barrier before it.
+                gdn_gemv_mxfp8_prestaged[num_cores, MR](
+                    attn_out,
+                    w_out.unsafe_bitcast[UInt8](),
+                    hidden,
+                    attn_out,
+                    w_out.unsafe_bitcast[UInt8](),
+                    0,
+                    xs,
+                    rows,
+                    value_dim,
+                )
         else:
             _gemv_rows_prestaged[num_cores, MR](
                 attn_out, xs, w_out, rows, value_dim, hidden
@@ -837,7 +1044,7 @@ def _gdn_decode_group[
         # the DMA thread of every core starts its rows of site B's `W_down` (409,600
         # B at 16 cores) into its own `HCB_DOWN_SLOT`.
         var router_handle: UInt32 = 0
-        var shared_handles = Array[UInt32, 5](fill=0)
+        var shared_handles = SharedHandles(fill=0)
         var hcs_pf = HcsPrefetch.none()
         comptime if ar_stage != 0:
             qwen4_exp_allreduce_begin[num_cores, ST_GL_AR](
@@ -846,7 +1053,7 @@ def _gdn_decode_group[
             # moe_impl=1 streams the packed shared grids itself in phase 1; the
             # prefetch sizes its DMA by the fp16 footprint (2x the packed grid), so
             # running it there would read past the grids.
-            comptime if moe_impl == 0 and not shared_mx8:
+            comptime if moe_impl == 0 and not shared_mx8 and not wide:
                 if pf:
                     var prefetch_handles = prefetch_shared_gate_up_begin[
                         num_cores
@@ -867,12 +1074,12 @@ def _gdn_decode_group[
             # The MoE's router slice (164 KB at 16 cores) streams into
             # `ROUTER_SLOT` on the DMA thread while core 0 runs the collective;
             # the (deferred) wait follows the allreduce's closing barrier.
-            comptime if moe_impl == 1:
+            comptime if moe_impl == 1 and not wide:
                 if pf:
                     router_handle = moe_router_prefetch_begin[num_cores](
                         gate_w, E, hidden
                     )
-            comptime if moe_impl == 1 and shared_mx8:
+            comptime if moe_impl == 1 and shared_mx8 and not wide:
                 # The shared expert's tiles (0.85 MB a SoC at MXFP8) the same way.
                 if pf:
                     shared_handles = moe_shared_prefetch_begin[
@@ -896,10 +1103,10 @@ def _gdn_decode_group[
             allreduce_end[num_cores, ST_GL_AR](n_ranks)
             comptime if hcs_pf_on:
                 hcs_prefetch_wait(hcs_pf)
-            comptime if moe_impl == 1:
+            comptime if moe_impl == 1 and not wide:
                 if pf:
                     moe_router_prefetch_wait[num_cores](router_handle, E)
-            comptime if moe_impl == 1 and shared_mx8:
+            comptime if moe_impl == 1 and shared_mx8 and not wide:
                 if pf:
                     moe_shared_prefetch_wait[FFN_W_MXFP8, num_cores](
                         shared_handles, hidden, shared_dim
@@ -961,13 +1168,20 @@ def _gdn_decode_group[
         TOP_K,
         shared_mxfp6=moe_impl == 1 or shared_mx8,
         own_trace=False,
-        shared_prefetched=ar_stage != 0 and moe_impl == 0 and not shared_mx8,
+        shared_prefetched=ar_stage != 0
+        and moe_impl == 0
+        and not shared_mx8
+        and not wide,
         moe_impl=moe_impl,
         split_ar=HCA_NEXT_RESIDENT,
         w_e=w_e,
         shared_mx8=shared_mx8,
-        router_prefetched=moe_impl == 1 and ar_stage != 0,
-        shared_resident=moe_impl == 1 and shared_mx8 and ar_stage != 0,
+        router_prefetched=moe_impl == 1 and ar_stage != 0 and not wide,
+        shared_resident=moe_impl == 1
+        and shared_mx8
+        and ar_stage != 0
+        and not wide,
+        router_wide=wide,
     ](
         moe_out,
         router_idx,
@@ -1006,24 +1220,9 @@ def _gdn_decode_group[
     comptime if ar_stage == 0:
         global_barrier[num_cores]()
     glm53_stamp(ST_GL_BAR_MOE)
-    # Groups of at most `MR` rows, as the per-group flow writes them.
-    var w0 = 0
-    while w0 < rows:
-        var wn = min(MR, rows - w0)
-        # Each call carves per-thread VTCM by its row count, so a ragged last
-        # call's slices overlap the previous call's: finish that call first.
-        if w0 > 0:
-            core_barrier()
-        hc_write_body[num_cores](
-            out_hs.unsafe_offset(w0 * hc * hidden),
-            mid_hs.unsafe_offset(w0 * hc * hidden),
-            moe_out.unsafe_offset(w0 * hidden),
-            inject_b.unsafe_offset(w0 * hc),
-            wn,
-            hidden,
-            hc,
-        )
-        w0 += wn
+    hc_write_body[num_cores](
+        out_hs, mid_hs, moe_out, inject_b, rows, hidden, hc
+    )
     glm53_stamp(ST_GL_HC_B_WRITE)
     # The slot must be whole before the launch ends: the next layer's kernel
     # reads it without a wait. Only the DMA thread waits; the HVX threads'
@@ -1048,6 +1247,7 @@ def qwen4_exp_gdn_layer_kernel[
     moe_impl: Int = 0,
     w_e: Int = FFN_W_MXFP6,
     lwf: Int = 0,
+    wide: Bool = False,
 ](
     out_hs: F16Ptr,
     hs: F16Ptr,
@@ -1105,10 +1305,22 @@ def qwen4_exp_gdn_layer_kernel[
     """Decode entry point (`tokens == batch`): the layer body per group of at
     most `qwen4_exp_moe_max_rows` rows, barriers between groups. With
     `hc_once_for[lwf]` the HC sites and the MoE run once over all rows."""
+    comptime assert not wide or (
+        (lwf & WF_DENSE_MX8) != 0
+    ), "wide needs WF_DENSE_MX8 in lwf and the decode phase"
     comptime MR = qwen4_exp_moe_max_rows[TOP_K]
     comptime hc_once = hc_once_for[lwf]
+    comptime dense_mx = (lwf & WF_DENSE_MX8) != 0
     var groups = ceildiv(tokens, MR)
+    comptime hoist_ok = wide and hc_once and dense_mx
+    # Hoisted: site A, the projections over all rows, one T4 step per row
+    # group, `out_proj` + allreduce + site A's write over all rows, the tail.
+    var hoist = False
+    comptime if hoist_ok:
+        hoist = tokens > MR and any_hmx_arm(tokens)
     var steps = groups + 2 if hc_once else groups
+    if hoist:
+        steps = groups + 4
     var row_ids = region[UInt32](
         arena,
         GdnDecodeScratch(
@@ -1126,6 +1338,7 @@ def qwen4_exp_gdn_layer_kernel[
             moe_impl == 1 or (lwf & WF_SHARED_MX8) != 0,
             moe_impl == 1,
             QWEN4_EXP_MOE_MAX_ROWS if hc_once else 0,
+            wide,
         ).row_ids,
     )
     for step in range(steps):
@@ -1139,6 +1352,19 @@ def qwen4_exp_gdn_layer_kernel[
             elif step == groups + 1:
                 part = _P_TAIL
                 g = 0
+            if hoist:
+                g = 0
+                if step == 0:
+                    part = _P_A
+                elif step == 1:
+                    part = _P_PROJ
+                elif step == groups + 2:
+                    part = _P_OUT
+                elif step == groups + 3:
+                    part = _P_TAIL
+                else:
+                    part = _P_T4
+                    g = step - 2
         var r0 = g * MR
         var n = min(MR, tokens - r0)
         var rows_arg = n
@@ -1154,12 +1380,21 @@ def qwen4_exp_gdn_layer_kernel[
                 batch_arg = tokens
                 first = False
                 last = True
+            if hoist:
+                if part == _P_PROJ or part == _P_OUT:
+                    rows_arg = tokens
+                    batch_arg = tokens
+                    first = False
+                    last = part == _P_OUT
+                elif part == _P_T4:
+                    first = False
+                    last = False
         var flags = hca_flags
         var rows_at = row_offsets
         if g > 0:
             flags &= ~HCA_RESIDENT_VALID
             comptime if hc_once:
-                if g == 1:
+                if g == 1 and not hoist:
                     qwen4_exp_write_row_ids(row_ids, MR)
                     global_barrier[num_cores]()
             else:
@@ -1169,8 +1404,19 @@ def qwen4_exp_gdn_layer_kernel[
                     qwen4_exp_write_row_ids(row_ids, MR)
                     global_barrier[num_cores]()
             rows_at = row_ids
+        if hoist:
+            flags &= ~HCA_RESIDENT_VALID
+            if step == 1:
+                qwen4_exp_write_row_ids(row_ids, MR)
+                global_barrier[num_cores]()
+            if part == _P_T4:
+                rows_at = row_ids
         if g + 1 < groups:
             flags &= ~HCA_PREFETCH_NEXT
+        var next_rows = 0
+        comptime if hoist_ok:
+            if hoist and part == _P_T4 and g + 1 < groups:
+                next_rows = min(MR, tokens - (g + 1) * MR)
         _gdn_decode_group[
             num_cores,
             TOP_K,
@@ -1181,6 +1427,7 @@ def qwen4_exp_gdn_layer_kernel[
             w_e,
             lwf,
             hc_once,
+            wide,
         ](
             out_hs.unsafe_offset(r0 * hc * hidden),
             hs.unsafe_offset(r0 * hc * hidden),
@@ -1237,8 +1484,181 @@ def qwen4_exp_gdn_layer_kernel[
             first,
             last,
             part,
-            r0 if part == _P_MIX else 0,
+            r0 if (part == _P_MIX or (hoist_ok and part == _P_T4)) else 0,
+            next_rows,
         )
+
+
+@inline(.never)
+def qwen4_exp_gdn_layer_kernel_packed[
+    num_cores: Int,
+    TOP_K: Int,
+    hc_eps: Float32,
+    norm_eps: Float32,
+    ar_stage: Int,
+    moe_impl: Int = 0,
+    w_e: Int = FFN_W_MXFP6,
+    lwf: Int = 0,
+    wide: Bool = False,
+](
+    out_hs: F16Ptr,
+    hs: F16Ptr,
+    arena: U8Ptr,
+    hca_norm: F16Ptr,
+    hca_down: F16Ptr,
+    hca_up: F16Ptr,
+    hca_inject: F16Ptr,
+    w_qkv: F16Ptr,
+    w_z: F16Ptr,
+    w_a: F16Ptr,
+    w_b: F16Ptr,
+    conv_w: F16Ptr,
+    dt_bias: F16Ptr,
+    a_log: F16Ptr,
+    norm_w: F16Ptr,
+    conv_pool: F32Ptr,
+    conv_rows: U32Ptr,
+    rec_pool: F32Ptr,
+    rec_rows: U32Ptr,
+    row_offsets: U32Ptr,
+    w_out: F16Ptr,
+    hcb_norm: F16Ptr,
+    hcb_down: F16Ptr,
+    hcb_up: F16Ptr,
+    hcb_inject: F16Ptr,
+    gate_w: F16Ptr,
+    sh_gate: F16Ptr,
+    sh_up: F16Ptr,
+    sh_down: F16Ptr,
+    sh_scale: F16Ptr,
+    w_gate_up: U8Ptr,
+    w_down: U8Ptr,
+    w_sh_gate_up: U8Ptr,
+    next_hca_down: F16Ptr,
+    hidden: Int,
+    hc: Int,
+    lowrank: Int,
+    nv: Int,
+    nk: Int,
+    E: Int,
+    moe_dim: Int,
+    shared_dim: Int,
+    n_ranks: Int,
+    tokens: Int,
+    batch: Int,
+    rows_cap: Int,
+    hca_flags: Int,
+    conv_base: Int,
+    rec_base: Int,
+    fix: U32Ptr,
+    data: U8Ptr,
+    tcm: U8Ptr,
+    signals: U32Ptr,
+):
+    """Packed-launch entry: `fix` rebases the pointer arguments."""
+    comptime assert not wide or (
+        (lwf & WF_DENSE_MX8) != 0
+    ), "wide needs WF_DENSE_MX8 in lwf and the decode phase"
+    var raw = StaticTuple[Int, 34](
+        Int(out_hs),
+        Int(hs),
+        Int(arena),
+        Int(hca_norm),
+        Int(hca_down),
+        Int(hca_up),
+        Int(hca_inject),
+        Int(w_qkv),
+        Int(w_z),
+        Int(w_a),
+        Int(w_b),
+        Int(conv_w),
+        Int(dt_bias),
+        Int(a_log),
+        Int(norm_w),
+        Int(conv_pool),
+        Int(conv_rows),
+        Int(rec_pool),
+        Int(rec_rows),
+        Int(row_offsets),
+        Int(w_out),
+        Int(hcb_norm),
+        Int(hcb_down),
+        Int(hcb_up),
+        Int(hcb_inject),
+        Int(gate_w),
+        Int(sh_gate),
+        Int(sh_up),
+        Int(sh_down),
+        Int(sh_scale),
+        Int(w_gate_up),
+        Int(w_down),
+        Int(w_sh_gate_up),
+        Int(next_hca_down),
+    )
+    qwen4_exp_gdn_layer_kernel[
+        num_cores,
+        TOP_K,
+        hc_eps,
+        norm_eps,
+        ar_stage,
+        moe_impl,
+        w_e,
+        lwf,
+        wide,
+    ](
+        layer_ptr[Float16](raw, fix, 0),
+        layer_ptr[Float16](raw, fix, 1),
+        layer_ptr[UInt8](raw, fix, 2),
+        layer_ptr[Float16](raw, fix, 3),
+        layer_ptr[Float16](raw, fix, 4),
+        layer_ptr[Float16](raw, fix, 5),
+        layer_ptr[Float16](raw, fix, 6),
+        layer_ptr[Float16](raw, fix, 7),
+        layer_ptr[Float16](raw, fix, 8),
+        layer_ptr[Float16](raw, fix, 9),
+        layer_ptr[Float16](raw, fix, 10),
+        layer_ptr[Float16](raw, fix, 11),
+        layer_ptr[Float16](raw, fix, 12),
+        layer_ptr[Float16](raw, fix, 13),
+        layer_ptr[Float16](raw, fix, 14),
+        layer_ptr[Float32](raw, fix, 15),
+        layer_ptr[UInt32](raw, fix, 16),
+        layer_ptr[Float32](raw, fix, 17),
+        layer_ptr[UInt32](raw, fix, 18),
+        layer_ptr[UInt32](raw, fix, 19),
+        layer_ptr[Float16](raw, fix, 20),
+        layer_ptr[Float16](raw, fix, 21),
+        layer_ptr[Float16](raw, fix, 22),
+        layer_ptr[Float16](raw, fix, 23),
+        layer_ptr[Float16](raw, fix, 24),
+        layer_ptr[Float16](raw, fix, 25),
+        layer_ptr[Float16](raw, fix, 26),
+        layer_ptr[Float16](raw, fix, 27),
+        layer_ptr[Float16](raw, fix, 28),
+        layer_ptr[Float16](raw, fix, 29),
+        layer_ptr[UInt8](raw, fix, 30),
+        layer_ptr[UInt8](raw, fix, 31),
+        layer_ptr[UInt8](raw, fix, 32),
+        layer_ptr[Float16](raw, fix, 33),
+        hidden,
+        hc,
+        lowrank,
+        nv,
+        nk,
+        E,
+        moe_dim,
+        shared_dim,
+        n_ranks,
+        tokens,
+        batch,
+        rows_cap,
+        hca_flags,
+        conv_base,
+        rec_base,
+        data,
+        tcm,
+        signals,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1498,6 +1918,167 @@ def qwen4_exp_gdn_layer_prefill_a_kernel[
 
 
 @inline(.never)
+def qwen4_exp_gdn_layer_prefill_a_kernel_packed[
+    num_cores: Int,
+    TOP_K: Int,
+    hc_eps: Float32,
+    norm_eps: Float32,
+    lwf: Int = 0,
+](
+    out_hs: F16Ptr,
+    hs: F16Ptr,
+    arena: U8Ptr,
+    hca_norm: F16Ptr,
+    hca_down: F16Ptr,
+    hca_up: F16Ptr,
+    hca_inject: F16Ptr,
+    w_qkv: F16Ptr,
+    w_z: F16Ptr,
+    w_a: F16Ptr,
+    w_b: F16Ptr,
+    conv_w: F16Ptr,
+    dt_bias: F16Ptr,
+    a_log: F16Ptr,
+    norm_w: F16Ptr,
+    conv_pool: F32Ptr,
+    conv_rows: U32Ptr,
+    rec_pool: F32Ptr,
+    rec_rows: U32Ptr,
+    row_offsets: U32Ptr,
+    w_out: F16Ptr,
+    hcb_norm: F16Ptr,
+    hcb_down: F16Ptr,
+    hcb_up: F16Ptr,
+    hcb_inject: F16Ptr,
+    gate_w: F16Ptr,
+    sh_gate: F16Ptr,
+    sh_up: F16Ptr,
+    sh_down: F16Ptr,
+    sh_scale: F16Ptr,
+    w_gate_up: U8Ptr,
+    w_down: U8Ptr,
+    w_sh_gate_up: U8Ptr,
+    next_hca_down: F16Ptr,
+    hidden: Int,
+    hc: Int,
+    lowrank: Int,
+    nv: Int,
+    nk: Int,
+    E: Int,
+    moe_dim: Int,
+    shared_dim: Int,
+    n_ranks: Int,
+    tokens: Int,
+    batch: Int,
+    rows_cap: Int,
+    hca_flags: Int,
+    conv_base: Int,
+    rec_base: Int,
+    fix: U32Ptr,
+    data: U8Ptr,
+    tcm: U8Ptr,
+    signals: U32Ptr,
+):
+    """Packed-launch entry: `fix` rebases the pointer arguments."""
+    var raw = StaticTuple[Int, 34](
+        Int(out_hs),
+        Int(hs),
+        Int(arena),
+        Int(hca_norm),
+        Int(hca_down),
+        Int(hca_up),
+        Int(hca_inject),
+        Int(w_qkv),
+        Int(w_z),
+        Int(w_a),
+        Int(w_b),
+        Int(conv_w),
+        Int(dt_bias),
+        Int(a_log),
+        Int(norm_w),
+        Int(conv_pool),
+        Int(conv_rows),
+        Int(rec_pool),
+        Int(rec_rows),
+        Int(row_offsets),
+        Int(w_out),
+        Int(hcb_norm),
+        Int(hcb_down),
+        Int(hcb_up),
+        Int(hcb_inject),
+        Int(gate_w),
+        Int(sh_gate),
+        Int(sh_up),
+        Int(sh_down),
+        Int(sh_scale),
+        Int(w_gate_up),
+        Int(w_down),
+        Int(w_sh_gate_up),
+        Int(next_hca_down),
+    )
+    qwen4_exp_gdn_layer_prefill_a_kernel[
+        num_cores,
+        TOP_K,
+        hc_eps,
+        norm_eps,
+        lwf,
+    ](
+        layer_ptr[Float16](raw, fix, 0),
+        layer_ptr[Float16](raw, fix, 1),
+        layer_ptr[UInt8](raw, fix, 2),
+        layer_ptr[Float16](raw, fix, 3),
+        layer_ptr[Float16](raw, fix, 4),
+        layer_ptr[Float16](raw, fix, 5),
+        layer_ptr[Float16](raw, fix, 6),
+        layer_ptr[Float16](raw, fix, 7),
+        layer_ptr[Float16](raw, fix, 8),
+        layer_ptr[Float16](raw, fix, 9),
+        layer_ptr[Float16](raw, fix, 10),
+        layer_ptr[Float16](raw, fix, 11),
+        layer_ptr[Float16](raw, fix, 12),
+        layer_ptr[Float16](raw, fix, 13),
+        layer_ptr[Float16](raw, fix, 14),
+        layer_ptr[Float32](raw, fix, 15),
+        layer_ptr[UInt32](raw, fix, 16),
+        layer_ptr[Float32](raw, fix, 17),
+        layer_ptr[UInt32](raw, fix, 18),
+        layer_ptr[UInt32](raw, fix, 19),
+        layer_ptr[Float16](raw, fix, 20),
+        layer_ptr[Float16](raw, fix, 21),
+        layer_ptr[Float16](raw, fix, 22),
+        layer_ptr[Float16](raw, fix, 23),
+        layer_ptr[Float16](raw, fix, 24),
+        layer_ptr[Float16](raw, fix, 25),
+        layer_ptr[Float16](raw, fix, 26),
+        layer_ptr[Float16](raw, fix, 27),
+        layer_ptr[Float16](raw, fix, 28),
+        layer_ptr[Float16](raw, fix, 29),
+        layer_ptr[UInt8](raw, fix, 30),
+        layer_ptr[UInt8](raw, fix, 31),
+        layer_ptr[UInt8](raw, fix, 32),
+        layer_ptr[Float16](raw, fix, 33),
+        hidden,
+        hc,
+        lowrank,
+        nv,
+        nk,
+        E,
+        moe_dim,
+        shared_dim,
+        n_ranks,
+        tokens,
+        batch,
+        rows_cap,
+        hca_flags,
+        conv_base,
+        rec_base,
+        data,
+        tcm,
+        signals,
+    )
+
+
+@inline(.never)
 def qwen4_exp_gdn_layer_prefill_b_kernel[
     num_cores: Int,
     TOP_K: Int,
@@ -1703,6 +2284,177 @@ def qwen4_exp_gdn_layer_prefill_b_kernel[
 
 
 @inline(.never)
+def qwen4_exp_gdn_layer_prefill_b_kernel_packed[
+    num_cores: Int,
+    TOP_K: Int,
+    hc_eps: Float32,
+    norm_eps: Float32,
+    skip_moe: Bool = False,
+    moe_stop: Int = 6,
+    w_e: Int = FFN_W_MXFP6,
+    lwf: Int = 0,
+](
+    out_hs: F16Ptr,
+    hs: F16Ptr,
+    arena: U8Ptr,
+    hca_norm: F16Ptr,
+    hca_down: F16Ptr,
+    hca_up: F16Ptr,
+    hca_inject: F16Ptr,
+    w_qkv: F16Ptr,
+    w_z: F16Ptr,
+    w_a: F16Ptr,
+    w_b: F16Ptr,
+    conv_w: F16Ptr,
+    dt_bias: F16Ptr,
+    a_log: F16Ptr,
+    norm_w: F16Ptr,
+    conv_pool: F32Ptr,
+    conv_rows: U32Ptr,
+    rec_pool: F32Ptr,
+    rec_rows: U32Ptr,
+    row_offsets: U32Ptr,
+    w_out: F16Ptr,
+    hcb_norm: F16Ptr,
+    hcb_down: F16Ptr,
+    hcb_up: F16Ptr,
+    hcb_inject: F16Ptr,
+    gate_w: F16Ptr,
+    sh_gate: F16Ptr,
+    sh_up: F16Ptr,
+    sh_down: F16Ptr,
+    sh_scale: F16Ptr,
+    w_gate_up: U8Ptr,
+    w_down: U8Ptr,
+    w_sh_gate_up: U8Ptr,
+    next_hca_down: F16Ptr,
+    hidden: Int,
+    hc: Int,
+    lowrank: Int,
+    nv: Int,
+    nk: Int,
+    E: Int,
+    moe_dim: Int,
+    shared_dim: Int,
+    n_ranks: Int,
+    tokens: Int,
+    batch: Int,
+    rows_cap: Int,
+    prefill_flags: Int,
+    moe_plan0: Int,
+    moe_plan1: Int,
+    moe_plan2: Int,
+    moe_plan3: Int,
+    fix: U32Ptr,
+    data: U8Ptr,
+    tcm: U8Ptr,
+    signals: U32Ptr,
+):
+    """Packed-launch entry: `fix` rebases the pointer arguments."""
+    var raw = StaticTuple[Int, 34](
+        Int(out_hs),
+        Int(hs),
+        Int(arena),
+        Int(hca_norm),
+        Int(hca_down),
+        Int(hca_up),
+        Int(hca_inject),
+        Int(w_qkv),
+        Int(w_z),
+        Int(w_a),
+        Int(w_b),
+        Int(conv_w),
+        Int(dt_bias),
+        Int(a_log),
+        Int(norm_w),
+        Int(conv_pool),
+        Int(conv_rows),
+        Int(rec_pool),
+        Int(rec_rows),
+        Int(row_offsets),
+        Int(w_out),
+        Int(hcb_norm),
+        Int(hcb_down),
+        Int(hcb_up),
+        Int(hcb_inject),
+        Int(gate_w),
+        Int(sh_gate),
+        Int(sh_up),
+        Int(sh_down),
+        Int(sh_scale),
+        Int(w_gate_up),
+        Int(w_down),
+        Int(w_sh_gate_up),
+        Int(next_hca_down),
+    )
+    qwen4_exp_gdn_layer_prefill_b_kernel[
+        num_cores,
+        TOP_K,
+        hc_eps,
+        norm_eps,
+        skip_moe,
+        moe_stop,
+        w_e,
+        lwf,
+    ](
+        layer_ptr[Float16](raw, fix, 0),
+        layer_ptr[Float16](raw, fix, 1),
+        layer_ptr[UInt8](raw, fix, 2),
+        layer_ptr[Float16](raw, fix, 3),
+        layer_ptr[Float16](raw, fix, 4),
+        layer_ptr[Float16](raw, fix, 5),
+        layer_ptr[Float16](raw, fix, 6),
+        layer_ptr[Float16](raw, fix, 7),
+        layer_ptr[Float16](raw, fix, 8),
+        layer_ptr[Float16](raw, fix, 9),
+        layer_ptr[Float16](raw, fix, 10),
+        layer_ptr[Float16](raw, fix, 11),
+        layer_ptr[Float16](raw, fix, 12),
+        layer_ptr[Float16](raw, fix, 13),
+        layer_ptr[Float16](raw, fix, 14),
+        layer_ptr[Float32](raw, fix, 15),
+        layer_ptr[UInt32](raw, fix, 16),
+        layer_ptr[Float32](raw, fix, 17),
+        layer_ptr[UInt32](raw, fix, 18),
+        layer_ptr[UInt32](raw, fix, 19),
+        layer_ptr[Float16](raw, fix, 20),
+        layer_ptr[Float16](raw, fix, 21),
+        layer_ptr[Float16](raw, fix, 22),
+        layer_ptr[Float16](raw, fix, 23),
+        layer_ptr[Float16](raw, fix, 24),
+        layer_ptr[Float16](raw, fix, 25),
+        layer_ptr[Float16](raw, fix, 26),
+        layer_ptr[Float16](raw, fix, 27),
+        layer_ptr[Float16](raw, fix, 28),
+        layer_ptr[Float16](raw, fix, 29),
+        layer_ptr[UInt8](raw, fix, 30),
+        layer_ptr[UInt8](raw, fix, 31),
+        layer_ptr[UInt8](raw, fix, 32),
+        layer_ptr[Float16](raw, fix, 33),
+        hidden,
+        hc,
+        lowrank,
+        nv,
+        nk,
+        E,
+        moe_dim,
+        shared_dim,
+        n_ranks,
+        tokens,
+        batch,
+        rows_cap,
+        prefill_flags,
+        moe_plan0,
+        moe_plan1,
+        moe_plan2,
+        moe_plan3,
+        data,
+        tcm,
+        signals,
+    )
+
+
+@inline(.never)
 def qwen4_exp_gdn_layer_prefill_c_kernel[
     num_cores: Int,
     TOP_K: Int,
@@ -1824,6 +2576,163 @@ def qwen4_exp_gdn_layer_prefill_c_kernel[
         )
 
 
+@inline(.never)
+def qwen4_exp_gdn_layer_prefill_c_kernel_packed[
+    num_cores: Int,
+    TOP_K: Int,
+    hc_eps: Float32,
+    norm_eps: Float32,
+    skip_moe: Bool = False,
+](
+    out_hs: F16Ptr,
+    hs: F16Ptr,
+    arena: U8Ptr,
+    hca_norm: F16Ptr,
+    hca_down: F16Ptr,
+    hca_up: F16Ptr,
+    hca_inject: F16Ptr,
+    w_qkv: F16Ptr,
+    w_z: F16Ptr,
+    w_a: F16Ptr,
+    w_b: F16Ptr,
+    conv_w: F16Ptr,
+    dt_bias: F16Ptr,
+    a_log: F16Ptr,
+    norm_w: F16Ptr,
+    conv_pool: F32Ptr,
+    conv_rows: U32Ptr,
+    rec_pool: F32Ptr,
+    rec_rows: U32Ptr,
+    row_offsets: U32Ptr,
+    w_out: F16Ptr,
+    hcb_norm: F16Ptr,
+    hcb_down: F16Ptr,
+    hcb_up: F16Ptr,
+    hcb_inject: F16Ptr,
+    gate_w: F16Ptr,
+    sh_gate: F16Ptr,
+    sh_up: F16Ptr,
+    sh_down: F16Ptr,
+    sh_scale: F16Ptr,
+    w_gate_up: U8Ptr,
+    w_down: U8Ptr,
+    w_sh_gate_up: U8Ptr,
+    next_hca_down: F16Ptr,
+    hidden: Int,
+    hc: Int,
+    lowrank: Int,
+    nv: Int,
+    nk: Int,
+    E: Int,
+    moe_dim: Int,
+    shared_dim: Int,
+    n_ranks: Int,
+    tokens: Int,
+    batch: Int,
+    rows_cap: Int,
+    hca_flags: Int,
+    fix: U32Ptr,
+    data: U8Ptr,
+    tcm: U8Ptr,
+    signals: U32Ptr,
+):
+    """Packed-launch entry: `fix` rebases the pointer arguments."""
+    var raw = StaticTuple[Int, 34](
+        Int(out_hs),
+        Int(hs),
+        Int(arena),
+        Int(hca_norm),
+        Int(hca_down),
+        Int(hca_up),
+        Int(hca_inject),
+        Int(w_qkv),
+        Int(w_z),
+        Int(w_a),
+        Int(w_b),
+        Int(conv_w),
+        Int(dt_bias),
+        Int(a_log),
+        Int(norm_w),
+        Int(conv_pool),
+        Int(conv_rows),
+        Int(rec_pool),
+        Int(rec_rows),
+        Int(row_offsets),
+        Int(w_out),
+        Int(hcb_norm),
+        Int(hcb_down),
+        Int(hcb_up),
+        Int(hcb_inject),
+        Int(gate_w),
+        Int(sh_gate),
+        Int(sh_up),
+        Int(sh_down),
+        Int(sh_scale),
+        Int(w_gate_up),
+        Int(w_down),
+        Int(w_sh_gate_up),
+        Int(next_hca_down),
+    )
+    qwen4_exp_gdn_layer_prefill_c_kernel[
+        num_cores,
+        TOP_K,
+        hc_eps,
+        norm_eps,
+        skip_moe,
+    ](
+        layer_ptr[Float16](raw, fix, 0),
+        layer_ptr[Float16](raw, fix, 1),
+        layer_ptr[UInt8](raw, fix, 2),
+        layer_ptr[Float16](raw, fix, 3),
+        layer_ptr[Float16](raw, fix, 4),
+        layer_ptr[Float16](raw, fix, 5),
+        layer_ptr[Float16](raw, fix, 6),
+        layer_ptr[Float16](raw, fix, 7),
+        layer_ptr[Float16](raw, fix, 8),
+        layer_ptr[Float16](raw, fix, 9),
+        layer_ptr[Float16](raw, fix, 10),
+        layer_ptr[Float16](raw, fix, 11),
+        layer_ptr[Float16](raw, fix, 12),
+        layer_ptr[Float16](raw, fix, 13),
+        layer_ptr[Float16](raw, fix, 14),
+        layer_ptr[Float32](raw, fix, 15),
+        layer_ptr[UInt32](raw, fix, 16),
+        layer_ptr[Float32](raw, fix, 17),
+        layer_ptr[UInt32](raw, fix, 18),
+        layer_ptr[UInt32](raw, fix, 19),
+        layer_ptr[Float16](raw, fix, 20),
+        layer_ptr[Float16](raw, fix, 21),
+        layer_ptr[Float16](raw, fix, 22),
+        layer_ptr[Float16](raw, fix, 23),
+        layer_ptr[Float16](raw, fix, 24),
+        layer_ptr[Float16](raw, fix, 25),
+        layer_ptr[Float16](raw, fix, 26),
+        layer_ptr[Float16](raw, fix, 27),
+        layer_ptr[Float16](raw, fix, 28),
+        layer_ptr[Float16](raw, fix, 29),
+        layer_ptr[UInt8](raw, fix, 30),
+        layer_ptr[UInt8](raw, fix, 31),
+        layer_ptr[UInt8](raw, fix, 32),
+        layer_ptr[Float16](raw, fix, 33),
+        hidden,
+        hc,
+        lowrank,
+        nv,
+        nk,
+        E,
+        moe_dim,
+        shared_dim,
+        n_ranks,
+        tokens,
+        batch,
+        rows_cap,
+        hca_flags,
+        data,
+        tcm,
+        signals,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Host side.
 
@@ -1894,8 +2803,10 @@ def _check_gdn_layer[
 
 def _gdn_enqueue[
     declared_arg_types: TypeList[Trait=AnyType, ...],
+    packed_arg_types: TypeList[Trait=AnyType, ...],
     //,
     kernel: def(*args: *declared_arg_types) thin -> None,
+    packed_kernel: def(*args: *packed_arg_types) thin -> None,
     num_ints: Int,
 ](
     ctx: DeviceContext,
@@ -1908,13 +2819,131 @@ def _gdn_enqueue[
     lengths: StaticTuple[UInt64, _NPTR],
 ) raises:
     """One launch: through `enqueue_layer_extents` with the windows, else
-    `enqueue_layer` as before."""
-    if windowed:
-        enqueue_layer_extents[kernel](
-            ctx, ptrs, ints, UInt32(rank), UInt32(n_ranks), deltas, lengths
-        )
+    `enqueue_layer`; `packed_kernel` per `QWEN4_EXP_PACK_LAYERS`."""
+    comptime if QWEN4_EXP_PACK_LAYERS:
+        if windowed:
+            enqueue_layer_extents[packed_kernel, packed=True](
+                ctx, ptrs, ints, UInt32(rank), UInt32(n_ranks), deltas, lengths
+            )
+        else:
+            enqueue_layer[packed_kernel, packed=True](
+                ctx, ptrs, ints, UInt32(rank), UInt32(n_ranks)
+            )
     else:
-        enqueue_layer[kernel](ctx, ptrs, ints, UInt32(rank), UInt32(n_ranks))
+        if windowed:
+            enqueue_layer_extents[kernel](
+                ctx, ptrs, ints, UInt32(rank), UInt32(n_ranks), deltas, lengths
+            )
+        else:
+            enqueue_layer[kernel](
+                ctx, ptrs, ints, UInt32(rank), UInt32(n_ranks)
+            )
+
+
+def _gdn_decode_launch[
+    TOP_K: Int,
+    hc_eps: Float32,
+    norm_eps: Float32,
+    ar_stage: Int,
+    moe_impl: Int,
+    w_e: Int,
+    lwf: Int,
+    wide: Bool,
+](
+    ctx: DeviceContext,
+    mut all_ptrs: StaticTuple[Pointer[NoneType, MutUnsafeAnyOrigin], _NPTR],
+    deltas: StaticTuple[UInt64, _NPTR],
+    lengths: StaticTuple[UInt64, _NPTR],
+    windowed: Bool,
+    conv_bias: Int,
+    rec_bias: Int,
+    hidden: Int,
+    hc: Int,
+    lowrank: Int,
+    nv: Int,
+    nk: Int,
+    E: Int,
+    moe_dim: Int,
+    shared_dim: Int,
+    rank: Int,
+    n_ranks: Int,
+    tokens: Int,
+    batch: Int,
+    hca_flags: Int,
+) raises:
+    """The decode launch of `_gdn_layer_launch`: the arena (the row-wide
+    layout with `wide`), the ints and the kernel."""
+    var conv_dim = 2 * nk * _HEAD_DIM + nv * _HEAD_DIM
+    var value_dim = nv * _HEAD_DIM
+    var arena = dragonfly_layer_decode_arena(
+        ctx,
+        "GDN",
+        GdnDecodeScratch(
+            qwen4_exp_moe_max_rows[TOP_K],
+            TOP_K,
+            hidden,
+            hc,
+            lowrank,
+            E,
+            moe_dim,
+            shared_dim,
+            conv_dim,
+            value_dim,
+            nv,
+            moe_impl == 1 or (lwf & WF_SHARED_MX8) != 0,
+            moe_impl == 1,
+            QWEN4_EXP_MOE_MAX_ROWS if hc_once_for[lwf] else 0,
+            wide,
+        ).total
+        # The stamps' slot region follows the scratch (decode kernel only).
+        + (GLM53_TRACE_BYTES if DRAGONFLY_LAYER_STAMP else 0),
+    )
+    all_ptrs[_ARENA_PTR] = (
+        arena.unsafe_ptr().as_unsafe_any_origin().unsafe_bitcast[NoneType]()
+    )
+    var ints = StaticTuple[Int, _NINT_DECODE](
+        hidden,
+        hc,
+        lowrank,
+        nv,
+        nk,
+        E,
+        moe_dim,
+        shared_dim,
+        n_ranks,
+        tokens,
+        batch,
+        qwen4_exp_moe_max_rows[TOP_K],
+        hca_flags,
+        conv_bias,
+        rec_bias,
+    )
+    comptime kernel = qwen4_exp_gdn_layer_kernel[
+        _LAYER_CORES,
+        TOP_K,
+        hc_eps,
+        norm_eps,
+        ar_stage,
+        moe_impl,
+        w_e,
+        lwf,
+        wide,
+    ]
+    comptime kernel_p = qwen4_exp_gdn_layer_kernel_packed[
+        _LAYER_CORES,
+        TOP_K,
+        hc_eps,
+        norm_eps,
+        ar_stage,
+        moe_impl,
+        w_e,
+        lwf,
+        wide,
+    ]
+    _gdn_enqueue[kernel, kernel_p](
+        ctx, all_ptrs, ints, rank, n_ranks, windowed, deltas, lengths
+    )
+    _ = arena^
 
 
 def _gdn_layer_launch[
@@ -1982,55 +3011,70 @@ def _gdn_layer_launch[
     var conv_bias = Int(deltas[_CONV_POOL_PTR])
     var rec_bias = Int(deltas[_REC_POOL_PTR])
     if tokens == batch and tokens <= QWEN4_EXP_MOE_MAX_ROWS:
-        var arena = dragonfly_layer_decode_arena(
-            ctx,
-            "GDN",
-            GdnDecodeScratch(
-                qwen4_exp_moe_max_rows[TOP_K],
+        # Past one row group, with an HMX arm, the row-wide kernel (its own
+        # arena layout); the narrow kernel is the unchanged group flow.
+        var wide = False
+        comptime if hc_once_for[lwf]:
+            wide = tokens > qwen4_exp_moe_max_rows[TOP_K] and any_hmx_arm(
+                tokens
+            )
+        if wide:
+            _gdn_decode_launch[
                 TOP_K,
+                hc_eps,
+                norm_eps,
+                ar_stage,
+                moe_impl,
+                w_e,
+                lwf,
+                hc_once_for[lwf],
+            ](
+                ctx,
+                all_ptrs,
+                deltas,
+                lengths,
+                windowed,
+                conv_bias,
+                rec_bias,
                 hidden,
                 hc,
                 lowrank,
+                nv,
+                nk,
                 E,
                 moe_dim,
                 shared_dim,
-                conv_dim,
-                value_dim,
+                rank,
+                n_ranks,
+                tokens,
+                batch,
+                hca_flags,
+            )
+        else:
+            _gdn_decode_launch[
+                TOP_K, hc_eps, norm_eps, ar_stage, moe_impl, w_e, lwf, False
+            ](
+                ctx,
+                all_ptrs,
+                deltas,
+                lengths,
+                windowed,
+                conv_bias,
+                rec_bias,
+                hidden,
+                hc,
+                lowrank,
                 nv,
-                moe_impl == 1 or (lwf & WF_SHARED_MX8) != 0,
-                moe_impl == 1,
-                QWEN4_EXP_MOE_MAX_ROWS if hc_once_for[lwf] else 0,
-            ).total
-            # The stamps' slot region follows the scratch (decode kernel only).
-            + (GLM53_TRACE_BYTES if DRAGONFLY_LAYER_STAMP else 0),
-        )
-        all_ptrs[_ARENA_PTR] = (
-            arena.unsafe_ptr().as_unsafe_any_origin().unsafe_bitcast[NoneType]()
-        )
-        var ints = StaticTuple[Int, _NINT_DECODE](
-            hidden,
-            hc,
-            lowrank,
-            nv,
-            nk,
-            E,
-            moe_dim,
-            shared_dim,
-            n_ranks,
-            tokens,
-            batch,
-            qwen4_exp_moe_max_rows[TOP_K],
-            hca_flags,
-            conv_bias,
-            rec_bias,
-        )
-        comptime kernel = qwen4_exp_gdn_layer_kernel[
-            _LAYER_CORES, TOP_K, hc_eps, norm_eps, ar_stage, moe_impl, w_e, lwf
-        ]
-        _gdn_enqueue[kernel](
-            ctx, all_ptrs, ints, rank, n_ranks, windowed, deltas, lengths
-        )
-        _ = arena^
+                nk,
+                E,
+                moe_dim,
+                shared_dim,
+                rank,
+                n_ranks,
+                tokens,
+                batch,
+                hca_flags,
+            )
         return
 
     # Power-of-two row classes from PREFILL_ROWS up: one arena per class is
@@ -2147,6 +3191,22 @@ def _gdn_layer_launch[
     comptime kernel_c = qwen4_exp_gdn_layer_prefill_c_kernel[
         _LAYER_CORES, TOP_K, hc_eps, norm_eps, ar_stage == 2
     ]
+    comptime kernel_a_p = qwen4_exp_gdn_layer_prefill_a_kernel_packed[
+        _LAYER_CORES, TOP_K, hc_eps, norm_eps, lwf
+    ]
+    comptime kernel_b_p = qwen4_exp_gdn_layer_prefill_b_kernel_packed[
+        _LAYER_CORES,
+        TOP_K,
+        hc_eps,
+        norm_eps,
+        ar_stage == 2,
+        (ar_stage - 10) if (ar_stage >= 12 and ar_stage <= 14) else 6,
+        w_e,
+        lwf,
+    ]
+    comptime kernel_c_p = qwen4_exp_gdn_layer_prefill_c_kernel_packed[
+        _LAYER_CORES, TOP_K, hc_eps, norm_eps, ar_stage == 2
+    ]
     var count = tokens * hidden
     # Passed to both reduces.
     var ar_balance = qwen4_exp_ar_balanced()
@@ -2167,11 +3227,11 @@ def _gdn_layer_launch[
         c_sp[flag_i] = ints[flag_i] | sp_hc_flags(False, sp_last, rank)
         var p_x = base.unsafe_offset(sc.x).unsafe_bitcast[NoneType]()
         var p_slice = base.unsafe_offset(sc.moe_out).unsafe_bitcast[NoneType]()
-        _gdn_enqueue[kernel_a](
+        _gdn_enqueue[kernel_a, kernel_a_p](
             ctx, all_ptrs, a_pre, rank, n_ranks, windowed, deltas, lengths
         )
         qwen4_exp_sp_allgather(ctx, rank, n_ranks, p_x, p_slice, tokens, hidden)
-        _gdn_enqueue[kernel_a](
+        _gdn_enqueue[kernel_a, kernel_a_p](
             ctx, all_ptrs, a_mix, rank, n_ranks, windowed, deltas, lengths
         )
         qwen4_exp_sp_reduce_scatter(
@@ -2183,11 +3243,11 @@ def _gdn_layer_launch[
             tokens,
             hidden,
         )
-        _gdn_enqueue[kernel_b](
+        _gdn_enqueue[kernel_b, kernel_b_p](
             ctx, all_ptrs, b_pre, rank, n_ranks, windowed, deltas, lengths
         )
         qwen4_exp_sp_allgather(ctx, rank, n_ranks, p_x, p_slice, tokens, hidden)
-        _gdn_enqueue[kernel_b](
+        _gdn_enqueue[kernel_b, kernel_b_p](
             ctx, all_ptrs, b_moe, rank, n_ranks, windowed, deltas, lengths
         )
         qwen4_exp_sp_reduce_scatter(
@@ -2199,7 +3259,7 @@ def _gdn_layer_launch[
             tokens,
             hidden,
         )
-        _gdn_enqueue[kernel_c](
+        _gdn_enqueue[kernel_c, kernel_c_p](
             ctx, all_ptrs, c_sp, rank, n_ranks, windowed, deltas, lengths
         )
         if sp_last:
@@ -2224,7 +3284,7 @@ def _gdn_layer_launch[
             )
         _ = arena^
         return
-    _gdn_enqueue[kernel_a](
+    _gdn_enqueue[kernel_a, kernel_a_p](
         ctx, all_ptrs, ints_a, rank, n_ranks, windowed, deltas, lengths
     )
     qwen4_exp_allreduce_2stage[_AR_DTYPE](
@@ -2238,7 +3298,7 @@ def _gdn_layer_launch[
         rows_cap * hidden,
         ar_balance,
     )
-    _gdn_enqueue[kernel_b](
+    _gdn_enqueue[kernel_b, kernel_b_p](
         ctx, all_ptrs, ints_b, rank, n_ranks, windowed, deltas, lengths
     )
     comptime if ar_stage != 2:
@@ -2253,7 +3313,7 @@ def _gdn_layer_launch[
             rows_cap * hidden,
             ar_balance,
         )
-    _gdn_enqueue[kernel_c](
+    _gdn_enqueue[kernel_c, kernel_c_p](
         ctx, all_ptrs, ints, rank, n_ranks, windowed, deltas, lengths
     )
     _ = arena^

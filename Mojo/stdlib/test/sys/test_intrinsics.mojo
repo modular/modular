@@ -11,6 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.compile import compile_info
 from std.math import gcd
 from std.sys import (
     compressed_store,
@@ -18,6 +19,8 @@ from std.sys import (
     llvm_intrinsic,
     masked_load,
     masked_store,
+    prefetch,
+    PrefetchOptions,
     strided_load,
     strided_store,
 )
@@ -173,6 +176,31 @@ def test_inlined_assembly_move_only_result() raises:
     ](Int64(3), Int64(4))
     assert_equal(pair.first, 3)
     assert_equal(pair.second, 4)
+
+
+def _assert_prefetch_operands[
+    options: PrefetchOptions
+](expected: StaticString) raises:
+    def do_prefetch(ptr: MutPointer[Float32, MutUnsafeUntrackedOrigin]):
+        prefetch[options](ptr)
+
+    var ir = String(compile_info[do_prefetch, emission_kind=.llvm]())
+    var call = String(t"@llvm.prefetch.p0(ptr %0, {expected}")
+    assert_true(call in ir, String(t"{call} not found in:\n{ir}"))
+
+
+def test_prefetch_operands() raises:
+    # Operands after the pointer: rw, locality, cache.
+    _assert_prefetch_operands[PrefetchOptions()]("i32 0, i32 3, i32 1)")
+    _assert_prefetch_operands[
+        PrefetchOptions().for_write().no_locality().to_instruction_cache()
+    ]("i32 1, i32 0, i32 0)")
+    _assert_prefetch_operands[PrefetchOptions().low_locality()](
+        "i32 0, i32 1, i32 1)"
+    )
+    _assert_prefetch_operands[PrefetchOptions().medium_locality()](
+        "i32 0, i32 2, i32 1)"
+    )
 
 
 def main() raises:

@@ -235,12 +235,6 @@ comptime default_rtld = RTLD.NOW | RTLD.GLOBAL
 """Default runtime linker flags for dynamic library loading."""
 
 
-@doc_hidden
-@deprecated(use=default_rtld)
-comptime DEFAULT_RTLD = default_rtld
-"""Alias for `default_rtld`."""
-
-
 @fieldwise_init
 struct _DLCallable[
     ReturnType: RegisterPassable,

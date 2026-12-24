@@ -17,7 +17,7 @@ access has a compile-time offset, LLVM should promote the whole tensor to
 registers and leave no `.local` traffic behind.
 """
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import A100
 from max.gpu.host.compile import _compile_code
 from std.testing import assert_false, assert_true, TestSuite
 
@@ -26,7 +26,6 @@ from layout.owned_tensor import OwnedGPUTensor
 
 # Target SM80 (Ampere) explicitly so the test cross-compiles to NVIDIA PTX
 # regardless of the host GPU.
-comptime _SM80 = get_gpu_target["sm_80"]()
 
 comptime _ROWS = 4
 comptime _COLS = 4
@@ -63,7 +62,7 @@ def dynamic_index_kernel(
 
 
 def test_local_tensor_lowers_to_registers() raises:
-    var asm = _compile_code[static_index_kernel, target=_SM80]()
+    var asm = _compile_code[static_index_kernel, target=A100]()
     assert_false(
         "__local_depot" in asm, "local OwnedGPUTensor kept a local-memory depot"
     )
@@ -78,7 +77,7 @@ def test_dynamic_index_keeps_local_memory() raises:
     the tensor in local memory at all, or against PTX whose spelling of local
     memory the checks no longer match.
     """
-    var asm = _compile_code[dynamic_index_kernel, target=_SM80]()
+    var asm = _compile_code[dynamic_index_kernel, target=A100]()
     assert_true(
         "__local_depot" in asm,
         "expected a local-memory depot for a dynamically indexed tensor",

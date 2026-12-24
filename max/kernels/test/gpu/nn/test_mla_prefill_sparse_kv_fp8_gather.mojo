@@ -481,9 +481,9 @@ def _run_case[
     ctx.enqueue_copy(out_red_host_buf, out_red_device)
     ctx.synchronize()
     for i in range(out_size):
-        out_host[i] = out_host_buf[i]
+        out_host.unsafe_offset(i)[] = out_host_buf[i]
     for i in range(out_red_size):
-        out_red_host[i] = out_red_host_buf[i]
+        out_red_host.unsafe_offset(i)[] = out_red_host_buf[i]
 
     _ = blocks_device
     _ = cache_lengths_device
@@ -553,7 +553,7 @@ def _oracle[
                                 _real_k_pattern(bi, toks[i], vd)
                             )
                         )
-                    out_ref[o_base + vd] = acc
+                    out_ref.unsafe_offset(o_base + vd)[] = acc
                 _ = logits
                 _ = toks
 

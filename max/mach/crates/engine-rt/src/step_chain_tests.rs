@@ -30,6 +30,8 @@ struct FakeForward {
     stages: usize,
     /// The buffers its feed writes, when it can be fed.
     feed: Vec<TensorHandle>,
+    /// Its signal buffers, one per device.
+    signals: Vec<TensorHandle>,
 }
 
 impl FakeForward {
@@ -39,6 +41,7 @@ impl FakeForward {
             map: TensorMapHandle::test_sentinel(1),
             stages: 0,
             feed: Vec::new(),
+            signals: Vec::new(),
         }
     }
 
@@ -50,6 +53,17 @@ impl FakeForward {
                 .map(|&id| TensorHandle::test_sentinel(id))
                 .collect(),
             ..Self::new()
+        }
+    }
+
+    /// This forward, taking signal buffers that are sentinel tensors `ids`.
+    fn with_signals(self, ids: &[u32]) -> Self {
+        Self {
+            signals: ids
+                .iter()
+                .map(|&id| TensorHandle::test_sentinel(id))
+                .collect(),
+            ..self
         }
     }
 }
@@ -71,6 +85,10 @@ impl CaptureTarget for FakeForward {
 impl OverlapForward for FakeForward {
     fn feed_destinations(&self) -> Option<Vec<&TensorHandle>> {
         (!self.feed.is_empty()).then(|| self.feed.iter().collect())
+    }
+
+    fn feed_signals(&self) -> Vec<&TensorHandle> {
+        self.signals.iter().collect()
     }
 
     fn launch(
@@ -103,12 +121,23 @@ fn fused<'a>(
 /// An artifact's packed feed for `replicas` replicas, with the `_scores`
 /// scatter when `draft_scores`.
 fn packed(rt: &mut FakeBridge, replicas: usize, draft_scores: bool) -> FeedModel {
+    broadcasting(rt, replicas, draft_scores, 0)
+}
+
+/// [`packed`], broadcasting over the forward's `signals` signal buffers.
+fn broadcasting(
+    rt: &mut FakeBridge,
+    replicas: usize,
+    draft_scores: bool,
+    signals: usize,
+) -> FeedModel {
     FeedModel::load(
         rt,
         "feed.mef",
         FeedLayout::Packed {
             replicas,
             draft_scores,
+            signals,
         },
     )
 }
@@ -668,6 +697,107 @@ fn a_data_parallel_verify_step_is_fed_its_replica_bounds_after_the_row_map() {
         "the launched batch's bounds, not the step in flight's"
     );
 
+    chain.retire_spec(&mut rt, first, 3, 3).expect("parses");
+    chain.retire_spec(&mut rt, second, 3, 3).expect("parses");
+}
+
+/// A feed that broadcasts the cache-length bump takes the forward's signal
+/// buffers right after the replica bounds, in device order, and refuses a
+/// forward with another count.
+#[test]
+fn a_broadcasting_feed_takes_the_forwards_signal_buffers_after_the_bounds() {
+    let mut rt = bridge().with_scalar_recording();
+    let names = named();
+    let feed = broadcasting(&mut rt, 2, false, 2);
+    let mut chain = StepChain::new();
+    let mut forward = FakeForward::fed(&[601, 602, 603, 604]).with_signals(&[701, 702]);
+
+    serve_verify(&rt, &names, 8_800, &[1, 0, 2], 3);
+    let first = chain
+        .launch(
+            &mut rt,
+            &replica_batch(&[10, 11, 12], 3, &[0, 2, 3]),
+            None,
+            fused(&mut forward, &names, Some(&feed)),
+        )
+        .expect("launches unfed");
+
+    serve_verify(&rt, &names, 8_810, &[0, 3, 1], 3);
+    let second = chain
+        .launch(
+            &mut rt,
+            &replica_batch(&[10, 12, 13], 3, &[0, 1, 3]),
+            Some(&first),
+            fused(&mut forward, &names, Some(&feed)),
+        )
+        .expect("launches fed");
+    let wired = rt.wire_slot_calls();
+    assert_eq!(
+        wired.iter().map(|call| call.slot_idx).collect::<Vec<_>>(),
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11],
+        "the bounds are slot 9, on the host"
+    );
+    assert_eq!(
+        wired[9..]
+            .iter()
+            .map(|call| call.tensor_id)
+            .collect::<Vec<_>>(),
+        [Some(701), Some(702)]
+    );
+    chain.retire_spec(&mut rt, first, 3, 3).expect("parses");
+
+    serve_verify(&rt, &names, 8_820, &[1, 1, 1], 3);
+    let mut short = FakeForward::fed(&[601, 602, 603, 604]).with_signals(&[701]);
+    let refused = chain.launch(
+        &mut rt,
+        &replica_batch(&[10, 12, 13], 3, &[0, 1, 3]),
+        Some(&second),
+        fused(&mut short, &names, Some(&feed)),
+    );
+    assert!(
+        matches!(&refused, Err(OverlapError(why)) if why.contains("signal buffers")),
+        "one signal buffer short"
+    );
+    chain.retire_spec(&mut rt, second, 3, 3).expect("parses");
+}
+
+/// A feed that broadcasts nothing takes no signal buffers, so a one-device
+/// forward that holds one is fed as if it held none.
+#[test]
+fn a_feed_without_signals_ignores_the_forwards_signal_buffer() {
+    let mut rt = bridge();
+    let names = named();
+    let feed = packed(&mut rt, 1, false);
+    let mut chain = StepChain::new();
+    let mut forward = FakeForward::fed(&[601, 602, 603]).with_signals(&[701]);
+
+    serve_verify(&rt, &names, 8_800, &[1, 0, 2], 3);
+    let first = chain
+        .launch(
+            &mut rt,
+            &verify_batch(&[10, 11, 12], 3),
+            None,
+            fused(&mut forward, &names, Some(&feed)),
+        )
+        .expect("launches unfed");
+    serve_verify(&rt, &names, 8_810, &[0, 3, 1], 3);
+    let second = chain
+        .launch(
+            &mut rt,
+            &verify_batch(&[10, 11, 12], 3),
+            Some(&first),
+            fused(&mut forward, &names, Some(&feed)),
+        )
+        .expect("launches fed");
+    let wired = rt.wire_slot_calls();
+    assert_eq!(
+        wired.iter().map(|call| call.slot_idx).collect::<Vec<_>>(),
+        [0, 1, 2, 3, 4, 5, 6, 7]
+    );
+    assert!(
+        wired.iter().all(|call| call.tensor_id != Some(701)),
+        "no signal buffer is wired"
+    );
     chain.retire_spec(&mut rt, first, 3, 3).expect("parses");
     chain.retire_spec(&mut rt, second, 3, 3).expect("parses");
 }

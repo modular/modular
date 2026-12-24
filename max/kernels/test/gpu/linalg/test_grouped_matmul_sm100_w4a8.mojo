@@ -30,13 +30,15 @@ tuned one.
 
 Exactness holds while `K <= 10922`: the largest achievable partial sum is
 `384 * K`, and FP32 represents every multiple of 0.25 up to 2**24, i.e. while
-`1536 * K <= 2**24`. The shapes below sit 2.5x or more inside that, but a larger
-K would silently make the reference wrong rather than merely imprecise.
+`1536 * K <= 2**24`. The largest K below, 8192, sits 1.3x inside that, and a
+larger K would silently make the reference wrong rather than merely imprecise.
 """
 
 from std.math import ceildiv
+from std.memory import bitcast
 from std.random import random_ui64, seed
 
+from max.gpu.compute.arch.mma_nvidia_sm100 import UMMAKind
 from max.gpu.host import DeviceContext
 from std.simd import _convert_f32_to_float8_ue8m0
 from layout import Idx, TileTensor, row_major
@@ -56,10 +58,14 @@ from linalg.fp4_utils import (
 )
 from linalg.matmul.gpu.sm100_structured.grouped_block_scaled_1d1d import (
     grouped_matmul_block_scaled_sm100_dispatch,
-    grouped_matmul_mxfp8_dispatch,
 )
 from linalg.matmul.gpu.sm100_structured.grouped_block_scaled_1d1d.dispatch import (
     _decode_k_group,
+    _launch_grouped_block_scaled,
+    _w4a8_decode_k_group,
+)
+from linalg.matmul.gpu.sm100_structured.grouped_block_scaled_1d1d.grouped_1d1d_matmul_kernel import (
+    NullSwiGLUOutput,
 )
 
 comptime SF_VECTOR_SIZE = MXFP8_SF_VECTOR_SIZE
@@ -87,14 +93,22 @@ def _test_w4a8_grouped[
     num_tokens_by_expert: List[Int],
     expert_ids: List[Int],
     ctx: DeviceContext,
+    uncovered_rows: Int = 0,
 ) raises:
     """Runs one W4A8 grouped matmul shape and checks it against the host.
 
-    With `pin_schedule`, the launch repeats through the ablation entry point
-    at one k-tile per pipeline stage and must reproduce the production bytes
-    exactly. That is what keeps a decode schedule change from moving the
-    arithmetic: the two runs differ only in TMA and mbarrier granularity, so
-    any byte that differs is a real defect in the schedule.
+    `uncovered_rows` rows follow the groups' rows in A and C. They count
+    toward the estimated M, but no group covers them, so the kernel must leave
+    their output alone.
+
+    With `pin_schedule`, the launch repeats at one k-tile per pipeline stage,
+    with the production decode tile and first-tile scheduler, and must
+    reproduce the production bits exactly. That guards a decode schedule
+    change: the two runs differ only in TMA and mbarrier granularity, so any
+    bit that differs is a defect in the schedule. Exact operands sum to the
+    same bits in any order, so this catches a schedule that reads the wrong
+    k-tiles or scales, not one that reorders the k-loop; the k order is fixed
+    by construction.
     """
     seed(1234)
     comptime a_type = W4A8_A_DTYPE
@@ -109,7 +123,7 @@ def _test_w4a8_grouped[
     comptime b_scale_elems = num_experts * b_scales_expert_stride
 
     var num_active_experts = len(expert_ids)
-    var M = 0
+    var M = uncovered_rows
     for i in range(len(num_tokens_by_expert)):
         M += num_tokens_by_expert[i]
 
@@ -349,60 +363,93 @@ def _test_w4a8_grouped[
                 )
 
     # The schedule is not allowed to move a byte. Run the same launch at one
-    # k-tile per pipeline stage through the ablation entry and compare.
+    # k-tile per pipeline stage and compare.
     comptime if pin_schedule:
+        comptime assert c_type == .bfloat16, "the comparison reads BF16 bits"
+        comptime NullMX = NullSwiGLUOutput[MXFP8_SF_DTYPE, MXFP8_SF_VECTOR_SIZE]
         var c_pinned_dev = ctx.enqueue_create_buffer[c_type](M * N)
         ctx.enqueue_memset(c_pinned_dev, Scalar[c_type](0))
-        grouped_matmul_mxfp8_dispatch[
-            transpose_b=True,
-            override=True,
-            mma_bn=8,
-            cta_group=1,
-            num_pipeline_stages=-1,
-            k_group_size=1,
-        ](
-            TileTensor(c_pinned_dev, row_major(M, Idx[N])),
-            TileTensor(a_dev, row_major(M, Idx[K])),
-            TileTensor(
-                b_dev, row_major(Idx[num_experts], Idx[N], Idx[K_PACKED])
-            ),
-            TileTensor(a_scales_dev, a_scales_shape),
-            TileTensor(
-                b_scales_dev,
-                row_major(
-                    Idx[num_experts],
-                    Idx[n_groups],
-                    Idx[k_groups],
-                    Idx[SF_ATOM_M[0]],
-                    Idx[SF_ATOM_M[1]],
-                    Idx[SF_ATOM_K],
-                ),
-            ),
-            TileTensor(a_offsets_dev, row_major(num_active_experts + 1)),
-            TileTensor(a_scale_offsets_dev, row_major(num_active_experts)),
-            TileTensor(expert_ids_dev, row_major(num_active_experts)),
-            TileTensor(expert_scales_dev, row_major(Idx[num_experts])),
-            num_active_experts,
-            M,
-            ctx,
+
+        var c_pinned = TileTensor(c_pinned_dev, row_major(M, Idx[N]))
+        var a_tt = TileTensor(a_dev, row_major(M, Idx[K]))
+        var b_tt = TileTensor(
+            b_dev, row_major(Idx[num_experts], Idx[N], Idx[K_PACKED])
         )
+        var a_scales_tt = TileTensor(a_scales_dev, a_scales_shape)
+        var b_scales_tt = TileTensor(
+            b_scales_dev,
+            row_major(
+                Idx[num_experts],
+                Idx[n_groups],
+                Idx[k_groups],
+                Idx[SF_ATOM_M[0]],
+                Idx[SF_ATOM_M[1]],
+                Idx[SF_ATOM_K],
+            ),
+        )
+        var a_offsets_tt = TileTensor(
+            a_offsets_dev, row_major(num_active_experts + 1)
+        )
+        var a_scale_offsets_tt = TileTensor(
+            a_scale_offsets_dev, row_major(num_active_experts)
+        )
+        var expert_ids_tt = TileTensor(
+            expert_ids_dev, row_major(num_active_experts)
+        )
+        var expert_scales_tt = TileTensor(
+            expert_scales_dev, row_major(Idx[num_experts])
+        )
+
+        @inline(.always)
+        def pinned[scan: Bool]() raises {imm}:
+            _launch_grouped_block_scaled[
+                transpose_b=True,
+                AB_swapped=True,
+                mma_bn=8,
+                cta_group=1,
+                k_group_size=1,
+                scaling_kind=UMMAKind.KIND_MXF8F6F4,
+                SwiGLUOutputT=NullMX,
+                first_tile_scan=scan,
+            ](
+                c_pinned,
+                a_tt,
+                b_tt,
+                a_scales_tt,
+                b_scales_tt,
+                a_offsets_tt,
+                a_scale_offsets_tt,
+                expert_ids_tt,
+                expert_scales_tt,
+                num_active_experts,
+                ctx,
+                NullMX(),
+            )
+
+        # The production decode row takes the warp scan below one row a group.
+        if M < num_active_experts:
+            pinned[True]()
+        else:
+            pinned[False]()
         var pinned_host = ctx.enqueue_create_host_buffer[c_type](M * N)
         ctx.enqueue_copy(pinned_host, c_pinned_dev)
         ctx.synchronize()
+        # Compare bits, so a sign flip on a zero counts as a change.
         var moved = 0
         for i in range(M * N):
-            if pinned_host[i] != c_host_ptr[i]:
+            if bitcast[.uint16](pinned_host[i]) != bitcast[.uint16](
+                c_host_ptr[i]
+            ):
                 moved += 1
         print(t"  one-k-tile schedule diff={moved} of {M * N}")
         assert_equal(moved, 0)
         _ = c_pinned_dev^
         _ = pinned_host^
 
-    # With no active experts the kernel returns early; the output must be
-    # untouched rather than partially written.
-    if num_active_experts == 0:
-        for i in range(M * N):
-            assert_equal(Float32(c_host_ptr[i]), Float32(0.0))
+    # The output outside every group must be untouched. With no active experts
+    # that is all of it.
+    for i in range(Int(a_offsets_host[num_active_experts]) * N, M * N):
+        assert_equal(Float32(c_host_ptr[i]), Float32(0.0))
 
     print("=== W4A8 TEST PASSED ===")
 
@@ -462,11 +509,58 @@ def main() raises:
         )
 
         # Decode shapes the dispatch runs with four k-tiles per stage.
+        comptime assert _w4a8_decode_k_group[4096, 4096, False]() == 4
+        comptime assert _w4a8_decode_k_group[4096, 2048, False]() == 4
         _test_w4a8_grouped[N=4096, K=4096, num_experts=4](
             [1, 2, 1, 3], [3, 0, 2, 1], ctx
         )
         _test_w4a8_grouped[N=4096, K=2048, num_experts=4](
             [2, 1, 3, 1], [1, 3, 0, 2], ctx
+        )
+        # Ergo's routed-expert shapes, held to the one-k-tile schedule byte
+        # for byte; the fused epilogue keeps one k-tile.
+        comptime assert _w4a8_decode_k_group[4096, 8192, False]() == 4
+        comptime assert _w4a8_decode_k_group[8192, 4096, False]() == 4
+        comptime assert _w4a8_decode_k_group[4096, 8192, True]() == 1
+        # At least one row a group takes lane 0's walk. A group is 32 up tiles
+        # or 64 down tiles, so five and three groups overrun the 148-CTA grid
+        # and some CTAs carry their pipelines into a second tile, of the other
+        # expert.
+        _test_w4a8_grouped[N=4096, K=8192, num_experts=2, pin_schedule=True](
+            [1, 2, 1, 1, 1], [1, 0, 1, 0, 0], ctx
+        )
+        _test_w4a8_grouped[N=8192, K=4096, num_experts=2, pin_schedule=True](
+            [1, 2, 1], [1, 0, 0], ctx
+        )
+        # One token as Ergo passes it: 32 slots, mostly empty, and all eight
+        # routed rows in A, so M is below the slot count and the warp scan
+        # runs. Ergo lists its active slots first; the last slot is active here
+        # too, so the scan must reach it. Up leaves CTAs idle, and down gives
+        # some a second tile.
+        var slot_rows = List[Int](length=32, fill=0)
+        var slot_ids: List[Int] = [slot % 2 for slot in range(32)]
+        slot_rows[0] = 1
+        slot_rows[31] = 1
+        _test_w4a8_grouped[N=4096, K=8192, num_experts=2, pin_schedule=True](
+            slot_rows, slot_ids, ctx, uncovered_rows=6
+        )
+        slot_rows[1] = 1
+        _test_w4a8_grouped[N=8192, K=4096, num_experts=2, pin_schedule=True](
+            slot_rows, slot_ids, ctx, uncovered_rows=5
+        )
+        # Four tokens: M reaches the slot count, so lane 0 walks the slots, and
+        # a CTA's second tile lies past empty ones.
+        var walk_rows = List[Int](length=32, fill=0)
+        walk_rows[0] = 1
+        walk_rows[13] = 1
+        walk_rows[31] = 1
+        _test_w4a8_grouped[N=8192, K=4096, num_experts=2, pin_schedule=True](
+            walk_rows, slot_ids, ctx, uncovered_rows=29
+        )
+        walk_rows[6] = 1
+        walk_rows[22] = 1
+        _test_w4a8_grouped[N=4096, K=8192, num_experts=2, pin_schedule=True](
+            walk_rows, slot_ids, ctx, uncovered_rows=27
         )
 
         # K3's routed-expert shapes.

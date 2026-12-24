@@ -31,7 +31,8 @@ class AdaLayerNormContinuous(Module[..., Tensor]):
     ``Linear(cond_dim -> 2 * embed_dim)`` projection.  The result is
     chunked into ``(scale, shift)`` which modulate the LayerNorm-ed
     input as ``x_norm * (1 + scale) + shift`` (broadcast over the
-    sequence dimension).
+    sequence dimension). With ``shift_first``, the projection's output is
+    ``(shift, scale)``, as BFL checkpoints store it.
     """
 
     def __init__(
@@ -42,7 +43,9 @@ class AdaLayerNormContinuous(Module[..., Tensor]):
         *,
         eps: float = 1e-5,
         bias: bool = True,
+        shift_first: bool = False,
     ) -> None:
+        self.shift_first = shift_first
         self.linear = Linear(
             conditioning_embedding_dim, embedding_dim * 2, bias=bias
         )
@@ -70,5 +73,6 @@ class AdaLayerNormContinuous(Module[..., Tensor]):
         """
         conditioning_embedding = conditioning_embedding.cast(x.dtype)
         emb = self.linear(F.silu(conditioning_embedding))
-        scale, shift = F.chunk(emb, chunks=2, axis=1)
+        first, second = F.chunk(emb, chunks=2, axis=1)
+        scale, shift = (second, first) if self.shift_first else (first, second)
         return self.norm(x) * (1 + scale)[:, None, :] + shift[:, None, :]

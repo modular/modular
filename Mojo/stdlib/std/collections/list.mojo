@@ -451,7 +451,15 @@ struct List[T: AnyType, /](
         Args:
             length: The requested length of the list.
             fill: The element to fill each element of the list.
+
+        Preconditions:
+            `length` must be non-negative.
         """
+        if length < 0:
+            abort(
+                t"You are calling List.__init__ with a negative length:"
+                t" {length}. The length must be >= 0."
+            )
         self = Self()
         self._unchecked_grow(length, fill)
 

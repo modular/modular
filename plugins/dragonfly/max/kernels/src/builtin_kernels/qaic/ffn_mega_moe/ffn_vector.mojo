@@ -185,11 +185,11 @@ def _ffn_activation_gu_crouton[
                     var g: Scalar[dtype]
                     var u: Scalar[dtype]
                     comptime if BIAS_INTERLEAVED:
-                        g = bias[unsafe_offset=2 * col]
-                        u = bias[unsafe_offset=2 * col + 1]
+                        g = bias.unsafe_offset(2 * col)[]
+                        u = bias.unsafe_offset(2 * col + 1)[]
                     else:
-                        g = bias[unsafe_offset=col]
-                        u = bias[unsafe_offset=moe_dim + col]
+                        g = bias.unsafe_offset(col)[]
+                        u = bias.unsafe_offset(moe_dim + col)[]
                     gate_b[2 * i] = g
                     gate_b[2 * i + 1] = g
                     up_b[2 * i] = u
@@ -284,13 +284,13 @@ def _ffn_zero_fill_run[
     var tail_start = head + body_vecs * VEC_ELEMS
     var zero = SIMD[dtype, VEC_ELEMS](0)
     for i in range(Int(lane), head, NUM_LANES):
-        ptr[i] = Scalar[dtype](0)
+        ptr.unsafe_offset(i)[] = Scalar[dtype](0)
     for v in range(Int(lane), body_vecs, NUM_LANES):
         ptr.unsafe_offset(head + v * VEC_ELEMS).unsafe_store[
             alignment=_VEC_ALIGN
         ](zero)
     for i in range(tail_start + Int(lane), count, NUM_LANES):
-        ptr[i] = Scalar[dtype](0)
+        ptr.unsafe_offset(i)[] = Scalar[dtype](0)
 
 
 @inline(.never)
@@ -406,7 +406,7 @@ def _ffn_zero_fill_bd_pad[
             off += 2
             remaining -= 2
         if remaining >= 1:
-            ptr[base + off] = Scalar[dtype](0)
+            ptr.unsafe_offset(base + off)[] = Scalar[dtype](0)
 
 
 @inline(.never)
@@ -437,7 +437,7 @@ def _ffn_zero_fill_mxfp6_ktail[
     for rt in range(Int(lane), num_row_tiles, NUM_LANES):
         var base = rt * tile_stride + pad_start
         for off in range(pad_bytes):
-            bgu_raw[base + off] = UInt8(0)
+            bgu_raw.unsafe_offset(base + off)[] = UInt8(0)
 
 
 @inline(.never)
@@ -568,7 +568,9 @@ def _ffn_combine_rows_rm[
         var weights = Array[Scalar[_COMBINE_ACC], TOP_K](uninitialized=True)
         var all_live = True
         comptime for k in range(TOP_K):
-            weights[k] = w_ptr[t * TOP_K + k].cast[_COMBINE_ACC]()
+            weights[k] = w_ptr.unsafe_offset(t * TOP_K + k)[].cast[
+                _COMBINE_ACC
+            ]()
             all_live = all_live & (weights[k] != 0)
         var src = pb_ptr.unsafe_offset(t * TOP_K * hidden)
         var row = out_ptr.unsafe_offset(t * hidden)
@@ -625,8 +627,12 @@ def _ffn_combine_token_rm[
             comptime if SKIP_ZERO:
                 if weights[k] == 0:
                     continue
-            acc = acc + weights[k] * src[k * hidden + c].cast[_COMBINE_ACC]()
-        row[c] = acc.cast[out_dtype]()
+            acc = (
+                acc
+                + weights[k]
+                * src.unsafe_offset(k * hidden + c)[].cast[_COMBINE_ACC]()
+            )
+        row.unsafe_offset(c)[] = acc.cast[out_dtype]()
 
 
 @inline(.never)
@@ -691,7 +697,9 @@ def _ffn_combine_rows_rm_sliced[
     for t in range(t_start, t_end):
         var weights = Array[Scalar[_COMBINE_ACC], TOP_K](uninitialized=True)
         comptime for k in range(TOP_K):
-            weights[k] = w_ptr[t * TOP_K + k].cast[_COMBINE_ACC]()
+            weights[k] = w_ptr.unsafe_offset(t * TOP_K + k)[].cast[
+                _COMBINE_ACC
+            ]()
         var src = pb_ptr.unsafe_offset(t * slices * TOP_K * hidden)
         var row = out_ptr.unsafe_offset(t * hidden)
         for j in range(n_vec):
@@ -723,9 +731,11 @@ def _ffn_combine_rows_rm_sliced[
                     acc = (
                         acc
                         + w
-                        * src[(s * TOP_K + k) * hidden + c].cast[_COMBINE_ACC]()
+                        * src.unsafe_offset(
+                            (s * TOP_K + k) * hidden + c
+                        )[].cast[_COMBINE_ACC]()
                     )
-            row[c] = acc.cast[out_dtype]()
+            row.unsafe_offset(c)[] = acc.cast[out_dtype]()
 
 
 @inline(.never)
@@ -1179,7 +1189,7 @@ def _ffn_zero_fill_rows[
     for r in range(Int(lane), rows, NUM_LANES):
         var row_base = r * kc
         for c in range(kc_valid, aligned_start):
-            ptr[row_base + c] = Scalar[dtype](0)
+            ptr.unsafe_offset(row_base + c)[] = Scalar[dtype](0)
         for c in range(aligned_start, kc, PAD_W):
             ptr.unsafe_offset(row_base).unsafe_offset(c).unsafe_store[
                 alignment=PAD_ALIGN

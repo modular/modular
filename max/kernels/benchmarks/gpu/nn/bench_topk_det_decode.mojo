@@ -126,16 +126,12 @@ def _run(
             b[r] = Int32(bound)
     ctx.synchronize()
 
-    var scores = rebind[ImmPointer[BFloat16, ImmAnyOrigin]](
-        scores_buf.unsafe_ptr()
-    )
-    var ref_idxs = rebind[MutPointer[Int32, MutAnyOrigin]](ref_buf.unsafe_ptr())
-    var out_idxs = rebind[MutPointer[Int32, MutAnyOrigin]](out_buf.unsafe_ptr())
-    var dsp_idxs = rebind[MutPointer[Int32, MutAnyOrigin]](dsp_buf.unsafe_ptr())
-    var col_idxs = rebind[MutPointer[Int32, MutAnyOrigin]](col_buf.unsafe_ptr())
-    var bounds = RowBoundsPtr(
-        rebind[ImmPointer[Int32, ImmAnyOrigin]](bounds_buf.unsafe_ptr())
-    )
+    var scores = scores_buf.unsafe_ptr()
+    var ref_idxs = ref_buf.unsafe_ptr()
+    var out_idxs = out_buf.unsafe_ptr()
+    var dsp_idxs = dsp_buf.unsafe_ptr()
+    var col_idxs = col_buf.unsafe_ptr()
+    var bounds = RowBoundsPtr(bounds_buf.unsafe_ptr())
     var cs = cs_arg if cs_arg > 0 else topk_cluster_det_cluster_size[
         B200.gpu_info()
     ](rows)
@@ -155,8 +151,8 @@ def _run(
                 in_dtype=.bfloat16,
             ]
         ](
-            scores,
-            ref_idxs,
+            scores.as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+            ref_idxs.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
             Int32(N),
             Int32(K),
             bounds,
@@ -174,8 +170,8 @@ def _run(
     def cluster() raises {imm}:
         topk_cluster_det(
             ctx,
-            rebind[ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin]](scores),
-            rebind[MutPointer[Int32, MutUnsafeUntrackedOrigin]](out_idxs),
+            scores,
+            out_idxs,
             N,
             K,
             rows,
@@ -188,8 +184,8 @@ def _run(
     def cluster_col() raises {imm}:
         topk_cluster_det(
             ctx,
-            rebind[ImmPointer[BFloat16, ImmUnsafeUntrackedOrigin]](scores),
-            rebind[MutPointer[Int32, MutUnsafeUntrackedOrigin]](col_idxs),
+            scores,
+            col_idxs,
             N,
             K,
             rows,

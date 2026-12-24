@@ -37,8 +37,8 @@ use engine_core::{
     request::{EmbeddingSource, RequestImage, media_hash_spans},
 };
 use engine_kv::pool::{
-    Admit, AdmitCtx, Demand, Engine, EngineConfig, Event, LeafId, LeafKind, LittleId, LoadId,
-    LoadOutcome, Plan, Refusal, Release, ReqId, RungSaves, SaveId, TierPresence,
+    Admit, Demand, Engine, EngineConfig, Event, LeafId, LeafKind, LittleId, LoadId, LoadOutcome,
+    Oom, Plan, Refusal, Release, ReqId, RungSaves, SaveId, TierPresence,
     accounting::huge_pages_needed,
     ops::Op,
     recurrent::{Phase, Stamp},
@@ -335,6 +335,10 @@ struct Submission {
     /// when no rate priced it.
     predicted: Option<Duration>,
     key: u64,
+    /// The prompt token where a test makes this request's `grow` come up
+    /// short ([`PipelineEngine::short_grow_next_for_test`]).
+    #[cfg(any(test, feature = "test-util"))]
+    short_grow_at: Option<usize>,
     /// The prompt and then each generated token, checked against the
     /// vocabulary and converted once at submission: the pool keys its prefix
     /// chain on them, and stage 0 embeds them.
@@ -343,6 +347,9 @@ struct Submission {
     /// that is more than the pool holds; sized once, on arrival.
     peak: Demand,
     never_fits: bool,
+    /// The most tokens it can hold KV for, which sized `peak`: a window
+    /// leaf keeps every page its last query reads until the request ends.
+    held_tokens: u32,
     max_new_tokens: usize,
     ignore_eos: bool,
     /// Resolved base parameters; each sampled step advances the seed.
@@ -351,22 +358,20 @@ struct Submission {
     stream: Arc<AsyncTokenStream>,
     /// Every stage's answer to the tier lookup, once it arrived.
     presence: Option<TierPresence>,
-    /// The answer holds pages the device does not, so admission plans a
-    /// tier load from it. Without any, admission takes the device alone: a
-    /// presence makes the pool skip the exact-end tail a hybrid's next turn
-    /// resumes from, and a tier that adds nothing is not worth that.
-    tier_adds: bool,
     /// The request exports its prompt's pages instead of sampling.
     export: Option<Arc<KvExport>>,
     /// Its share of the queue gauges until it is seated.
     queued: Option<QueueSlot>,
-    /// With a tier: the device-resident prefix the arrival lookup skipped,
+    /// With a tier: the device-resident prefix when the request arrived,
     /// in pages. Any of it outside the hit at seating lost a page to eviction
     /// while the request waited.
     arrival_device_pages: Option<u32>,
-    /// The lookup's chain keys, kept while it is in flight to price the
-    /// presence it returns.
+    /// The lookup's chain keys, kept to price the presence it returns and to
+    /// measure it against the device again at seating.
     lookup_keys: Option<Arc<[PageKey]>>,
+    /// The tier could add nothing on arrival, so the request queued without a
+    /// lookup. [`admit_waiting`] sends one if the request has to wait.
+    lookup_deferred: bool,
     /// The router's dKV cache hint, which every stage's tier lookup and load
     /// reads to find pages its own dKV lacks.
     dkv_cache_hint: Option<Arc<[u8]>>,
@@ -379,6 +384,21 @@ struct Submission {
 }
 
 impl Submission {
+    /// The tier's answer, when it reaches past what the device holds now, so
+    /// admission plans a load from it. Asked at seating, because a page the
+    /// device held at arrival may have been evicted since. Otherwise admission
+    /// takes the device alone: a presence makes the pool skip the exact-end
+    /// tail a hybrid's next turn resumes from, and a tier that adds nothing is
+    /// not worth that.
+    fn useful_presence(&self, pool: &KvPool) -> Option<&TierPresence> {
+        let presence = self.presence.as_ref()?;
+        let keys = self.lookup_keys.as_deref()?;
+        let len = self.tokens.len();
+        let device = pool.engine.resident_prefix_pages(keys, len);
+        let joint = pool.engine.joint_hit_pages(keys, len, Some(presence));
+        (pool.resume_at(joint) > pool.resume_at(device)).then_some(presence)
+    }
+
     /// Its uncached prompt tokens, as its queue slot last priced them.
     fn uncached(&self) -> u64 {
         self.queued
@@ -489,6 +509,39 @@ struct PrefillTiming {
 }
 
 impl RequestState {
+    /// Returns false if this row failed and dispatch should skip it.
+    fn grow(&mut self, pool: &mut KvPool, end: usize, oldest_query: usize) -> Result<bool, String> {
+        #[cfg(any(test, feature = "test-util"))]
+        let forced_short = self.submission.short_grow_at == Some(self.next_start());
+        #[cfg(not(any(test, feature = "test-util")))]
+        let forced_short = false;
+        let grown = if forced_short {
+            Err(GrowError::Oom(Oom {
+                leaf: LeafId(0),
+                deficit: 1,
+            }))
+        } else {
+            pool.engine.grow_reserved(
+                ReqId(self.submission.key),
+                u32::try_from(end).map_err(|e| e.to_string())?,
+                u32::try_from(oldest_query).map_err(|e| e.to_string())?,
+            )
+        };
+        match grown {
+            Ok(()) => Ok(true),
+            Err(GrowError::Oom(short)) => {
+                tracing::error!(request = self.submission.key, %short, "pipeline KV reservation exhausted");
+                record_pipeline_admission_refusal(PipelineRefusal::GrowShortfall);
+                // Earlier chunks may still be running. Normal retirement waits
+                // until every stage has stopped using the request's pages.
+                self.done = true;
+                self.submission.fail(StreamError::KvAdmissionExhausted);
+                Ok(false)
+            }
+            Err(error) => Err(format!("reserved KV pages were not available: {error}")),
+        }
+    }
+
     /// Where its next chunk starts: past its tickets in flight, or at the
     /// committed length.
     fn next_start(&self) -> usize {
@@ -677,15 +730,59 @@ impl KvPool {
     /// they hold now.
     fn outstanding(&self, requests: &BTreeMap<u64, RequestState>) -> Demand {
         let mut out = Demand::zeros(self.plan().leaves.len());
+        let page = self.plan().page_size;
         for (key, request) in requests {
             let held = self.engine.request(ReqId(*key));
+            let held_tokens = request.submission.held_tokens;
             for leaf in &self.plan().leaves {
-                let have = held.map_or(0, |r| r.slots[leaf.id.index()].held().count());
-                let left = request
+                // A window releases the pages behind its last query's window as
+                // it slides, and a released page frees a slot only when no
+                // other request reads it. Pages it keeps to the end free
+                // nothing before it finishes, so they count for every reader.
+                let have = held.map_or(0, |r| {
+                    let slots = &r.slots[leaf.id.index()];
+                    let LeafKind::Window { tokens: window } = leaf.class.kind() else {
+                        return slots.held().count();
+                    };
+                    let keep_from = if request.next_start() >= held_tokens as usize {
+                        // Every chunk is dispatched, so no grow slides it.
+                        0
+                    } else {
+                        window_start_page(window, held_tokens.saturating_sub(1), page)
+                    };
+                    // Slots below `reclaimed` are null.
+                    slots
+                        .pages
+                        .iter()
+                        .enumerate()
+                        .skip(slots.reclaimed as usize)
+                        .filter(|&(p, id)| {
+                            !id.is_null()
+                                && (p >= keep_from as usize
+                                    || self.engine.pool().meta(leaf.id, *id).refcnt == 1)
+                        })
+                        .count()
+                });
+                let mut left = request
                     .submission
                     .peak
                     .get(leaf.id)
                     .saturating_sub(u32::try_from(have).unwrap_or(u32::MAX));
+                if matches!(leaf.class.kind(), LeafKind::Window { .. }) {
+                    // A window allocates only the holes it may still fill and
+                    // the pages past its top.
+                    let (top, holes) = held.map_or((0, 0), |r| {
+                        let slots = &r.slots[leaf.id.index()];
+                        let from = slots.lo.max(slots.reclaimed) as usize;
+                        let holes = slots.pages.iter().skip(from).filter(|id| id.is_null());
+                        (slots.pages.len(), holes.count())
+                    });
+                    let to_reach = usize::try_from(held_tokens.div_ceil(page))
+                        .unwrap_or(usize::MAX)
+                        .saturating_sub(top)
+                        + holes;
+                    left = left.min(u32::try_from(to_reach).unwrap_or(u32::MAX));
+                }
                 out.add(leaf.id, left);
             }
         }
@@ -799,6 +896,10 @@ pub struct PipelineEngine {
     canceled: Arc<Mutex<CancelState>>,
     live: Arc<AtomicBool>,
     next_request: AtomicU64,
+    /// Where the next submitted request's `grow` comes up short, armed by a
+    /// test; `usize::MAX` when unarmed.
+    #[cfg(any(test, feature = "test-util"))]
+    next_short_grow: std::sync::atomic::AtomicUsize,
     shutdown: Arc<ShutdownState>,
     vocab_size: usize,
     max_context: usize,
@@ -1013,20 +1114,24 @@ impl PipelineEngine {
             submitted_at: Instant::now(),
             predicted: None,
             key: id,
+            #[cfg(any(test, feature = "test-util"))]
+            short_grow_at: Some(self.next_short_grow.swap(usize::MAX, Ordering::Relaxed))
+                .filter(|&start| start != usize::MAX),
             tokens: converted,
             peak: Demand::default(),
             never_fits: false,
+            held_tokens: 0,
             max_new_tokens: budget,
             ignore_eos,
             sampling: parameters,
             tracker,
             stream: stream.clone(),
             presence: None,
-            tier_adds: false,
             export,
             queued: Some(queued),
             arrival_device_pages: None,
             lookup_keys: None,
+            lookup_deferred: false,
             dkv_cache_hint,
             media,
             images,
@@ -1237,6 +1342,8 @@ impl PipelineEngine {
             canceled: Arc::new(Mutex::new(CancelState::default())),
             live: Arc::new(AtomicBool::new(true)),
             next_request: AtomicU64::new(1),
+            #[cfg(any(test, feature = "test-util"))]
+            next_short_grow: std::sync::atomic::AtomicUsize::new(usize::MAX),
             shutdown: Arc::new(ShutdownState::default()),
             vocab_size: config.vocab_size,
             max_context: config.shape.max_context,
@@ -1335,6 +1442,15 @@ impl EngineHandle for PipelineEngine {
 }
 
 impl PipelineEngine {
+    /// Makes the next request the engine accepts come up short when it grows
+    /// the chunk starting at prompt token `start`, as if admission had
+    /// under-reserved, so a test reaches the shortfall path without packing
+    /// the pool. A submission refused at validation leaves it armed.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn short_grow_next_for_test(&self, start: usize) {
+        self.next_short_grow.store(start, Ordering::Relaxed);
+    }
+
     /// The export role this coordinator serves, for the service; `None` when
     /// it was booted without `--disagg-export`.
     #[must_use]
@@ -1503,7 +1619,7 @@ async fn run(
                     match event {
                         TierEvent::Presence { request, presence } => {
                             if let Some(mut submission) = looking_up.remove(&request) {
-                                let keys = submission.lookup_keys.take().unwrap_or_default();
+                                let keys = submission.lookup_keys.clone().unwrap_or_default();
                                 let local = submission.arrival_device_pages.unwrap_or(0);
                                 // Its device-only price, which the answer is measured against.
                                 let device = submission.uncached_past(pool.resume_at(local));
@@ -1512,9 +1628,12 @@ async fn run(
                                 let joint = submission.uncached();
                                 lookup_misses.observe(device, joint);
                                 engine_telemetry::metrics::record_pipeline_lookup_uncached_tokens(device, joint);
-                                submission.tier_adds = joint < device;
                                 submission.presence = Some(presence);
                                 enqueue(&gauges, &mut waiting, &canceled, submission)?;
+                            } else if let Some(submission) = waiting.iter_mut().find(|s| s.key == request) {
+                                // A deferred lookup. The price stays: the
+                                // device covered what the tier could add.
+                                submission.presence = Some(presence);
                             }
                         }
                         TierEvent::Done(done) if done.load => {
@@ -1859,7 +1978,8 @@ fn admit(
     let admitted = if requests.len() >= config.seats() || !gauges.below_cap() {
         None
     } else {
-        let mut need = pool.outstanding(requests);
+        let outstanding = pool.outstanding(requests);
+        let mut need = outstanding.clone();
         need.merge(&submission.peak);
         if pool.engine.can_satisfy(&need) {
             let first_chunk = u32::try_from(submission.tokens.len().min(config.chunk()))
@@ -1869,13 +1989,15 @@ fn admit(
                 tokens: &submission.tokens,
                 media: &submission.media,
                 through: first_chunk,
-                presence: submission
-                    .presence
-                    .as_ref()
-                    .filter(|_| submission.tier_adds),
+                presence: submission.useful_presence(pool),
                 peer: None,
             };
-            match pool.engine.try_admit(&adm, AdmitCtx::default()) {
+            match pool.engine.try_admit_with_peak(
+                &adm,
+                &submission.peak,
+                &outstanding,
+                submission.held_tokens,
+            ) {
                 Ok(admitted) => Some(admitted),
                 Err(Refusal::NoRoom | Refusal::Seats) => None,
                 Err(error) => {
@@ -2042,8 +2164,8 @@ fn loaded(
 }
 
 /// Sizes `submission`'s worst case, then parks it until every stage answered
-/// its tier lookup, or queues it at once when there is no tier or nothing to
-/// ask.
+/// its tier lookup, or queues it at once when there is no tier or the tier
+/// could add nothing to what the device holds.
 #[allow(clippy::too_many_arguments, reason = "the loop's request state")]
 fn arrive(
     config: &PipelineServingConfig,
@@ -2068,6 +2190,7 @@ fn arrive(
         })
     .min(config.shape.max_context);
     submission.peak = pool.peak(held_tokens, pool.in_flight_span(config));
+    submission.held_tokens = u32::try_from(held_tokens).map_err(|e| e.to_string())?;
     submission.never_fits =
         huge_pages_needed(pool.plan(), &submission.peak) > u64::from(pool.plan().huge_pages);
     if let Some(tier) = tier {
@@ -2083,19 +2206,24 @@ fn arrive(
                 u32::try_from(cap).unwrap_or(u32::MAX),
             )
             .into();
-        let query = pool.engine.tier_query(&keys, len);
         let device = pool.engine.resident_prefix_pages(&keys, len);
         submission.price_from(pool.resume_at(device));
         submission.arrival_device_pages = Some(device);
-        if !query.asks.is_empty() {
-            // The stages may hold pages the device does not: until they
-            // answer, the queue counts what such lookups have left uncached.
+        if !pool.engine.tier_query(&keys, len).asks.is_empty() {
+            // Device pages are asked for too: one may be evicted while the
+            // request waits for a seat, and a hit ends at its first missing
+            // page.
+            let query = pool.engine.tier_query_whole(&keys, len);
+            // Until the stages answer, the queue counts what such lookups
+            // have left uncached.
             submission.price(lookup_misses.expected(submission.uncached()));
             submission.lookup_keys = Some(keys);
             tier.lookup(submission.key, query, submission.dkv_cache_hint.clone());
             looking_up.insert(submission.key, submission);
             return Ok(());
         }
+        submission.lookup_keys = Some(keys);
+        submission.lookup_deferred = true;
     }
     enqueue(gauges, waiting, canceled, submission)
 }
@@ -2142,7 +2270,8 @@ fn enqueue(
     Ok(())
 }
 
-/// Admits waiting requests oldest first, until one has to keep waiting.
+/// Admits waiting requests oldest first, until one has to keep waiting, then
+/// sends the deferred lookups of those left.
 #[allow(clippy::too_many_arguments, reason = "the loop's request state")]
 fn admit_waiting(
     config: &PipelineServingConfig,
@@ -2177,6 +2306,22 @@ fn admit_waiting(
             .map_err(|e| e.to_string())?
             .active
             .remove(&submission.key);
+    }
+    let Some(tier) = tier else {
+        return Ok(());
+    };
+    // A page the device held on arrival may be evicted before these are seated.
+    // None waits for the answer: seated before it, a request recomputes what it
+    // lost.
+    for submission in waiting.iter_mut().filter(|s| s.lookup_deferred) {
+        submission.lookup_deferred = false;
+        let Some(keys) = &submission.lookup_keys else {
+            continue;
+        };
+        let query = pool.engine.tier_query_whole(keys, submission.tokens.len());
+        if !query.asks.is_empty() {
+            tier.lookup(submission.key, query, submission.dkv_cache_hint.clone());
+        }
     }
     Ok(())
 }
@@ -2288,22 +2433,8 @@ fn dispatch(
         } else {
             start
         };
-        match pool.engine.grow(
-            ReqId(key),
-            u32::try_from(end).map_err(|e| e.to_string())?,
-            u32::try_from(oldest_query).map_err(|e| e.to_string())?,
-        ) {
-            Ok(()) => {}
-            Err(GrowError::Oom(short)) => {
-                tracing::error!(request = key, %short, "pipeline KV reservation exhausted");
-                record_pipeline_admission_refusal(PipelineRefusal::GrowShortfall);
-                // Earlier chunks may still be running. Normal retirement waits
-                // until every stage has stopped using the request's pages.
-                request.done = true;
-                request.submission.fail(StreamError::KvAdmissionExhausted);
-                continue;
-            }
-            Err(error) => return Err(format!("reserved KV pages were not available: {error}")),
+        if !request.grow(pool, end, oldest_query)? {
+            continue;
         }
         verifies = Some(verify);
         budget -= count;
@@ -2808,20 +2939,22 @@ mod prefill_timing_tests {
                 submitted_at,
                 predicted: None,
                 key: 1,
+                short_grow_at: None,
                 tokens: vec![1, 2],
                 peak: Demand::default(),
                 never_fits: false,
+                held_tokens: 2,
                 max_new_tokens: 1,
                 ignore_eos: true,
                 sampling: SamplerConfig::default(),
                 tracker,
                 stream: Arc::new(AsyncTokenStream::new(RequestId(1))),
                 presence: None,
-                tier_adds: false,
                 export: Some(Arc::new(KvExport::new(None))),
                 queued: None,
                 arrival_device_pages: None,
                 lookup_keys: None,
+                lookup_deferred: false,
                 dkv_cache_hint: None,
                 media: Vec::new(),
                 images: None,
@@ -2950,6 +3083,8 @@ mod prefill_timing_tests {
 
 #[cfg(test)]
 mod kv_pool_tests {
+    use engine_kv::pool::AdmitCtx;
+
     use super::*;
     use crate::pipeline::agreement::{
         PoolShape, ProposalLeaf, ProposalRows, StageProposal, agree_stages,
@@ -2976,6 +3111,37 @@ mod kv_pool_tests {
             prefix_caching: true,
         };
         agree_stages(&[proposal], &shape).unwrap().1
+    }
+
+    #[test]
+    fn a_short_grow_keeps_the_failed_rows_pages_until_retirement() {
+        let mut plan = plan();
+        plan.huge_pages = 9;
+        let mut pool = KvPool::with_env(plan, &EngineConfig::default());
+        let mut request = prefill_timing_tests::request(Instant::now(), None);
+        request.submission.tokens = vec![1; 128];
+        // Bypass coordinator admission to force a shortfall even when
+        // reservations are correct. Only eight pages are usable.
+        for id in [1, 2] {
+            let adm = Admit {
+                id: ReqId(id),
+                tokens: &request.submission.tokens,
+                media: &[],
+                through: 16,
+                presence: None,
+                peer: None,
+            };
+            pool.engine.try_admit(&adm, AdmitCtx::default()).unwrap();
+        }
+        request.in_flight = 1;
+        assert!(!request.grow(&mut pool, 128, 0).unwrap());
+        assert!(request.done);
+        assert!(matches!(
+            request.submission.stream.error(),
+            Some(StreamError::KvAdmissionExhausted)
+        ));
+        assert_eq!(pool.engine.seated(), 2);
+        assert!(pool.engine.request(ReqId(1)).is_some());
     }
 
     /// Finishes a 53-token request, then admits a 70-token continuation of
@@ -3048,5 +3214,219 @@ mod kv_pool_tests {
         };
         let pool = KvPool::with_env(plan(), &env);
         assert_eq!(pool.engine.config().max_huge_blocks_compacted_per_step, 0);
+    }
+}
+
+/// Seeded admission and growth over the coordinator's own pool, peak and
+/// outstanding demand, with the leaf ratios of a 16-stage prefill whose last
+/// stage holds a one-page-per-huge-page draft window. Each case checks that
+/// no grow comes up short and that the seated requests' remaining demand
+/// still fits after every admission and grow.
+#[cfg(test)]
+mod reservation_pressure_tests {
+    use super::{
+        agreement::{PoolShape, ProposalLeaf, ProposalRows, StageProposal, agree_stages},
+        *,
+    };
+
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct Outcome {
+        admitted: usize,
+        /// Admissions after which the seated requests' demand no longer fits.
+        broken: usize,
+        /// Successful non-final grows after which it no longer fits.
+        lost: usize,
+        /// Grows that came up short.
+        short: usize,
+    }
+
+    #[derive(Clone, Copy)]
+    enum Window {
+        Shared,
+        Replayed,
+        Private,
+    }
+
+    fn pool(window: Window, window_tokens: u32, huge_pages: u32) -> KvPool {
+        let leaves: Vec<_> = [5, 80, 640, 40, 2560, 1]
+            .into_iter()
+            .enumerate()
+            .map(|(i, ratio)| ProposalLeaf {
+                name: format!("g{i}.leaf"),
+                ratio,
+                window_tokens: (i == 5).then_some(window_tokens),
+                replayed_window: i == 5 && matches!(window, Window::Replayed),
+                private_pages: i == 5 && matches!(window, Window::Private),
+                rows: if i == 3 || i == 4 {
+                    ProposalRows::Scratch { zeroed: false }
+                } else {
+                    ProposalRows::Paged
+                },
+            })
+            .collect();
+        let stages: Vec<_> = (0..16)
+            .map(|i| StageProposal {
+                leaves: leaves[..if i == 15 { 6 } else { 5 }].to_vec(),
+                huge_bytes: 655_360,
+                huge_pages,
+            })
+            .collect();
+        let shape = PoolShape {
+            page_size: 128,
+            max_seq_len: 20_480,
+            max_batch_size: 32,
+            prefix_caching: true,
+        };
+        KvPool::with_env(
+            agree_stages(&stages, &shape).unwrap().1,
+            &EngineConfig::default(),
+        )
+    }
+
+    /// Admits prompts from 12 shared-prefix families while seats and pages
+    /// allow, and grows a random seated request by one chunk each tick.
+    fn run(
+        window: Window,
+        seed: u64,
+        chunk: usize,
+        window_tokens: u32,
+        huge_pages: u32,
+        ticks: u64,
+    ) -> Outcome {
+        let mut pool = pool(window, window_tokens, huge_pages);
+        let mut rng = seed;
+        let mut rand = || {
+            rng = rng.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            usize::try_from(rng >> 32).unwrap()
+        };
+        let mut live = BTreeMap::new();
+        let mut out = Outcome::default();
+        for tick in 1..=ticks {
+            let family = u32::try_from(rand() % 12 + 1).unwrap();
+            let n = 128 * (1 + rand() % 144) + rand() % 128;
+            let shared = (rand() % 130 + 1) * 128;
+            let mut tokens = vec![family; n];
+            if shared < n {
+                tokens[shared..].fill(u32::try_from(tick).unwrap() + 100);
+            }
+            if live.len() < 32 {
+                let peak = pool.peak(n, chunk);
+                let outstanding = pool.outstanding(&live);
+                let mut need = outstanding.clone();
+                need.merge(&peak);
+                if pool.engine.can_satisfy(&need) {
+                    let adm = Admit {
+                        id: ReqId(tick),
+                        tokens: &tokens,
+                        media: &[],
+                        through: u32::try_from(n.min(chunk)).unwrap(),
+                        presence: None,
+                        peer: None,
+                    };
+                    let held = u32::try_from(n).unwrap();
+                    match pool
+                        .engine
+                        .try_admit_with_peak(&adm, &peak, &outstanding, held)
+                    {
+                        Ok(admitted) => {
+                            out.admitted += 1;
+                            let mut request = prefill_timing_tests::request(Instant::now(), None);
+                            request.submission.key = tick;
+                            request.submission.tokens = tokens;
+                            request.submission.peak = peak;
+                            request.submission.held_tokens = held;
+                            let hit = admitted.cached_tokens as usize;
+                            request.cached = if admitted.replays_window {
+                                replay_floor(pool.plan(), hit)
+                            } else {
+                                hit
+                            };
+                            live.insert(tick, request);
+                            if !pool.engine.can_satisfy(&pool.outstanding(&live)) {
+                                out.broken += 1;
+                            }
+                        }
+                        Err(Refusal::NoRoom) => {}
+                        Err(error) => panic!("{error:?}"),
+                    }
+                    pool.engine.take_ops();
+                }
+            }
+            if live.is_empty() {
+                continue;
+            }
+            let key = *live.keys().nth(rand() % live.len()).unwrap();
+            let request = live.get_mut(&key).unwrap();
+            let end = (request.cached + chunk).min(request.submission.tokens.len());
+            match pool.engine.grow_reserved(
+                ReqId(key),
+                u32::try_from(end).unwrap(),
+                u32::try_from(request.cached).unwrap(),
+            ) {
+                Ok(()) => {
+                    pool.engine.commit(
+                        ReqId(key),
+                        &request.submission.tokens,
+                        u32::try_from(end).unwrap(),
+                    );
+                    request.cached = end;
+                    if end < request.submission.tokens.len() {
+                        if !pool.engine.can_satisfy(&pool.outstanding(&live)) {
+                            out.lost += 1;
+                        }
+                        continue;
+                    }
+                }
+                Err(GrowError::Oom(_)) => out.short += 1,
+                Err(error) => panic!("{error:?}"),
+            }
+            live.remove(&key);
+            if let Some(lease) = pool.engine.release(ReqId(key), Release::Finish) {
+                pool.engine.drop_lease(lease);
+            }
+            pool.engine.take_ops();
+        }
+        out
+    }
+
+    /// A chunk's grow leaves the shared huge pages that other seated requests'
+    /// later chunks need for the draft window.
+    #[test]
+    fn a_grow_leaves_the_pages_later_chunks_reserved() {
+        let out = run(Window::Private, 8, 511, 8192, 145, 200);
+        assert!(out.admitted > 0);
+        assert_eq!((out.broken, out.lost, out.short), (0, 0, 0), "{out:?}");
+    }
+
+    /// The same pressure on a draft window that a prefix hit rebuilds by
+    /// replay.
+    #[test]
+    fn a_replayed_window_keeps_its_reservation() {
+        let out = run(Window::Replayed, 8, 511, 8192, 145, 200);
+        assert!(out.admitted > 0);
+        assert_eq!((out.broken, out.lost, out.short), (0, 0, 0), "{out:?}");
+    }
+
+    /// A shared window page counts for every reader that keeps it to the end,
+    /// and a newcomer pays for the page it takes from a reader that would
+    /// have slid past it. These seeds broke the reservation or came up short
+    /// when either rule was missing.
+    #[test]
+    fn a_shared_window_page_counts_for_every_reader_that_keeps_it() {
+        for (seed, chunk, huge_pages) in [
+            (1, 1024, 180),
+            (17, 1024, 180),
+            (89, 511, 180),
+            (218, 1024, 150),
+            (218, 511, 180),
+        ] {
+            let out = run(Window::Shared, seed, chunk, 4096, huge_pages, 400);
+            assert!(out.admitted > 0);
+            assert_eq!(
+                (out.broken, out.lost, out.short),
+                (0, 0, 0),
+                "seed {seed}: {out:?}"
+            );
+        }
     }
 }

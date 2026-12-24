@@ -295,7 +295,11 @@ class DFlashProposer:
     def _logits(
         self, batch: BlockBatch, drafted: list[TensorValue]
     ) -> TensorValue:
-        """Returns the target head's float32 logits at each drafted slot."""
+        """Returns the target head's logits at each drafted slot.
+
+        The logits stay in the head's dtype unless a logits scale or a
+        softcap applies, which run in float32.
+        """
         lm_head = self.draft.lm_head
         if isinstance(lm_head, ColumnParallelLinear):
             logits = lm_head(drafted, batch.signal_buffers)[0]
@@ -303,10 +307,11 @@ class DFlashProposer:
             assert isinstance(lm_head, Linear)
             (only,) = drafted
             logits = lm_head(only)
-        logits = ops.cast(logits, DType.float32)
+        cap = self.final_logit_softcapping
+        if self.logits_scaling != 1.0 or cap is not None:
+            logits = ops.cast(logits, DType.float32)
         if self.logits_scaling != 1.0:
             logits = logits / self.logits_scaling
-        cap = self.final_logit_softcapping
         if cap is not None:
             logits = ops.tanh(logits / cap) * cap
         vocab = logits.shape[-1]
@@ -362,8 +367,8 @@ def _sample_all(logits: TensorValue, *, sampler: DraftSampler) -> TensorValue:
 class DFlashModuleV3Target:
     """The target calls a single-device DFlash step needs.
 
-    The head takes already normalized draft rows and returns float32 logits
-    with the target's scaling and softcapping applied.
+    The head takes already normalized draft rows and returns logits with the
+    target's scaling and softcapping applied.
     """
 
     verify: VerifyFn

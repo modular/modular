@@ -62,16 +62,17 @@ def _collection(suite: Suite) -> list[str]:
     return [str(suite.tests), *isolation_arguments(suite)]
 
 
-def check_profiles(suite: Suite) -> list[str]:
+def check_profiles(suite: Suite, arguments: Sequence[str] = ()) -> list[str]:
     """Compares every profile file of the suite with its tests.
 
     Args:
         suite: The suite to check.
+        arguments: Additional arguments for collection.
 
     Returns:
         The problems. The notes go to the output.
     """
-    found = check_suite(_collection(suite), list(suite.profiles))
+    found = check_suite([*_collection(suite), *arguments], list(suite.profiles))
     print(found.report())
     return list(found.problems)
 
@@ -127,8 +128,7 @@ def _run(suite: Suite, caller: Path, *arguments: str) -> list[str]:
     found = []
     if records[0].get("partial") is not False:
         found.append("the run record says that the run is partial")
-    # One row for each test of the suite, and not for each row of the
-    # profile: a test that is marked pending needs no row.
+    # A sparse profile cannot tell us how many tests should run.
     expected = sorted(
         test.test_id for test in collect_tests(_collection(suite))
     )
@@ -219,7 +219,7 @@ def main(arguments: Sequence[str]) -> int:
         print(f"{error}\n{parser.format_usage()}", file=sys.stderr)
         return EXIT_USAGE
     if known.check == "profiles":
-        problems = check_profiles(suite)
+        problems = check_profiles(suite, rest)
     else:
         problems = check_run(suite, rest)
         print("\n".join(problems) or "The suite starts a run.")

@@ -18,8 +18,8 @@ same values to a separate output and leaves the input unchanged.
 Target: dragonfly (AI100 aic100 and AI200 aic200); core and thread counts come from
 the target.
 
-The GPU form is `deepseekV4.layers.rope.apply_rope_tail`: the query heads'
-tails rotate after `wq_b`, and the attention output's tails rotate back
+The GPU form is `deepseekV4_modulev3.layers.rope.apply_rope_tail`: the query
+heads' tails rotate after `wq_b`, and the attention output's tails rotate back
 (`inverse`) before the grouped output projection. The table is the layer's
 `freqs_cis_base()`, `[positions, 32, 2]` fp32 `(cos, sin)` pairs viewed as
 `[positions, 64]`: a YaRN table on compressed layers, a plain one on the

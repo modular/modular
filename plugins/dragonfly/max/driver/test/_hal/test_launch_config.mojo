@@ -204,20 +204,5 @@ def main() raises:
     comptime gaps = "counted up from core 0, without gaps"
     _check_refused(ctx, Config(thread_mask=_thread_mask(0, 2 * TPC)), gaps)
     _check_refused(ctx, Config(thread_mask=_thread_mask(TPC)), gaps)
-    _check_refused(
-        ctx,
-        Config(_thread_mask(0), enable_vector_unit=False),
-        "can't disable the vector units",
-    )
-    _check_refused(
-        ctx,
-        Config(_thread_mask(0), enable_matrix_unit=False),
-        "can't disable the matrix units",
-    )
-    _check_refused(
-        ctx,
-        Config(_thread_mask(0), scratchpad_usage=1),
-        "doesn't take scratchpad usage",
-    )
     _check_grid_block_refused(ctx)
     _check_dynamic_tile_tensor(ctx)

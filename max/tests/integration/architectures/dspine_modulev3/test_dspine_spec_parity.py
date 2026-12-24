@@ -107,7 +107,11 @@ def _host(values: np.ndarray) -> Buffer:
 
 
 def _row(buffer: Buffer) -> np.ndarray:
-    return np.array(buffer.to(CPU()).to_numpy())
+    host = buffer.to(CPU())
+    if host.dtype == DType.bfloat16:
+        # NumPy reads no bfloat16.
+        return bfloat16_as_uint16_to_float32(host.view(DType.uint16).to_numpy())
+    return np.array(host.to_numpy())
 
 
 def _seeded_weights(

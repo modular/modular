@@ -69,16 +69,16 @@ def test_tma_load_kernel[
     ]()
 
     if thread_idx.x == 0:
-        mbar[0].init()
-        mbar[0].expect_bytes(Int32(expected_bytes))
+        mbar[].init()
+        mbar[].expect_bytes(Int32(expected_bytes))
         tma_tile.async_copy(
             tile,
-            mbar[0],
+            mbar[],
             (block_idx.x * tileN, block_idx.y * tileM),
         )
     # Ensure all threads sees initialized mbarrier
     barrier()
-    mbar[0].wait()
+    mbar[].wait()
 
     var dst_tile = dst.tile[tileM, tileN](Coord(block_idx.y, block_idx.x))
     copy_sram_to_dram[thread_layout](dst_tile, tile)
@@ -120,21 +120,21 @@ def test_tma_multiple_loads_kernel[
     ]()
 
     if thread_idx.x == 0:
-        mbar[0].init()
+        mbar[].init()
 
     var phase: UInt32 = 0
 
     for i in range(num_iters):
         if thread_idx.x == 0:
-            mbar[0].expect_bytes(Int32(expected_bytes))
+            mbar[].expect_bytes(Int32(expected_bytes))
             tma_tile.async_copy(
                 tile,
-                mbar[0],
+                mbar[],
                 (i * tileN, block_idx.y * tileM),
             )
         # Ensure all threads sees initialized mbarrier
         barrier()
-        mbar[0].wait(phase)
+        mbar[].wait(phase)
         phase ^= 1
 
         var dst_tile = dst.tile[tileM, tileN](Coord(block_idx.y, i))
@@ -457,28 +457,28 @@ def test_tma_loads_two_buffers_kernel[
     ]()
 
     if thread_idx.x == 0:
-        mbar[0].init()
+        mbar[].init()
 
     var phase: UInt32 = 0
 
     for i in range(num_iters):
         if thread_idx.x == 0:
-            mbar[0].expect_bytes(Int32(expected_bytes * 2))
+            mbar[].expect_bytes(Int32(expected_bytes * 2))
             a_tma_tile.async_copy(
                 a_tile,
-                mbar[0],
+                mbar[],
                 (i * tileN, block_idx.y * tileM),
             )
             b_tma_tile.async_copy(
                 b_tile,
-                mbar[0],
+                mbar[],
                 (i * tileN, block_idx.y * tileM),
             )
 
         # Ensure all threads sees initialized mbarrier
         barrier()
 
-        mbar[0].wait(phase)
+        mbar[].wait(phase)
         phase ^= 1
 
         var a_dst_tile = a_dst.tile[tileM, tileN](Coord(block_idx.y, i))
@@ -645,28 +645,28 @@ def test_tma_loads_and_store_two_buffers_kernel[
     ]()
 
     if thread_idx.x == 0:
-        mbar[0].init()
+        mbar[].init()
 
     var phase: UInt32 = 0
 
     for i in range(num_iters):
         if thread_idx.x == 0:
-            mbar[0].expect_bytes(Int32(expected_bytes * 2))
+            mbar[].expect_bytes(Int32(expected_bytes * 2))
             a_tma_src_tile.async_copy(
                 a_tile,
-                mbar[0],
+                mbar[],
                 (i * tileN, block_idx.y * tileM),
             )
             b_tma_src_tile.async_copy(
                 b_tile,
-                mbar[0],
+                mbar[],
                 (i * tileN, block_idx.y * tileM),
             )
 
         # Ensure all threads sees initialized mbarrier
         barrier()
 
-        mbar[0].wait(phase)
+        mbar[].wait(phase)
         phase ^= 1
 
         fence_async_view_proxy()

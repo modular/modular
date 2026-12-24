@@ -21,7 +21,7 @@ from max.pipelines.architectures.llama3_modulev3.model_config import (
     Llama3Config,
 )
 from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 
 @dataclass(kw_only=True)
@@ -30,7 +30,7 @@ class Qwen2Config(Llama3Config):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: dict[str, WeightData],
         outputs: ModelOutputConfig,
         norm_method: Literal["rms_norm", "layer_norm"] = "rms_norm",

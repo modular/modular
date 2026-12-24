@@ -67,7 +67,7 @@ def _fill(dst: U8P, count: Int, seed: Int, tid: Int):
         x ^= x >> 15
         x *= 2246822519
         x ^= x >> 13
-        p[i] = UInt16(x & 0xFFFF)
+        p.unsafe_offset(i)[] = UInt16(x & 0xFFFF)
 
 
 def _diff(a: U8P, b: U8P, count: Int) -> Int:
@@ -75,7 +75,7 @@ def _diff(a: U8P, b: U8P, count: Int) -> Int:
     var pb = b.unsafe_bitcast[UInt16]()
     var bad = 0
     for i in range(count):
-        if pa[i] != pb[i]:
+        if pa.unsafe_offset(i)[] != pb.unsafe_offset(i)[]:
             bad += 1
     return bad
 
@@ -133,8 +133,8 @@ def _body(
         _cm_rhs_f16_to_crouton(b_own, b_raw, kc, nc, Int(tid))
     sync_threads(tid)
     if tid == UInt32(0):
-        res[0] = Int64(_diff(a_ref, a_own, a_elems))
-        res[1] = Int64(_diff(b_ref, b_own, b_elems))
+        res[] = Int64(_diff(a_ref, a_own, a_elems))
+        res.unsafe_offset(1)[] = Int64(_diff(b_ref, b_own, b_elems))
     sync_threads(tid)
 
 

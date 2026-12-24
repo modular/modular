@@ -33,7 +33,7 @@ from max.pipelines.lib.module_registration import finalize_config
 from max.pipelines.lib.registration_graph_api import decoder_outputs
 from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
 from max.pipelines.lib.utils import parse_state_dict_from_weights
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from .data_parallel_llama import DataParallelLlama
 from .distributed_llama import DistributedLlama3
@@ -54,7 +54,7 @@ class Llama3DecoderConfig(Llama3Config):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
         return_logits: ReturnLogits | ModelOutputConfig,
         return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,

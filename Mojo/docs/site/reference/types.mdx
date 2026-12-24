@@ -78,9 +78,7 @@ caller to guarantee validity.
 
 A string literal in source is a `StringLiteral`. It materializes to a
 `String` at runtime, or to a `StringSpan` when the context requires a view.
-`StringSlice`, the former name of `StringSpan`, is a deprecated alias.
-For details, see [String
-literals](/docs/reference/literals/#string-literals).
+For details, see [String literals](/docs/reference/literals/#string-literals).
 
 Length has three measurements, and they disagree for non-ASCII text:
 
@@ -217,7 +215,7 @@ categories but are still fundamental to the language:
 |---------------------------------------------------|-----------------------------------------------------------|
 | [`Bool`](/docs/std/builtin/bool/Bool/)            | Boolean value, `True` or `False`.                         |
 | [`Error`](/docs/std/builtin/error/Error/)         | A runtime error raised by a `raises` function.            |
-| [`Never`](/docs/std/builtin/type_aliases/#never)  | The type of an expression that never produces a value.    |
+| [`Never`](/docs/std/builtin/never/Never/)         | The type of an expression that never produces a value.    |
 | [`NoneType`](/docs/std/builtin/none/NoneType/)    | The type whose only value is `None`.                      |
 | [`Slice`](/docs/std/builtin/builtin_slice/Slice/) | The `start:end:step` descriptor a subscript produces.     |
 
@@ -250,7 +248,7 @@ def parse(s: String) raises -> Int:
 `Never` is the type of an expression that never produces a value, such as a
 call that always aborts or a loop that never terminates. Values of type
 `Never` can't exist. The compiler treats any code that follows as
-unreachable. `Never` is a compiler type (`!kgen.never`), not a `struct`.
+unreachable.
 
 ```mojo
 from std.os import abort

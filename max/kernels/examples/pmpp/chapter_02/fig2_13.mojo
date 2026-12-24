@@ -37,7 +37,7 @@ def vec_add_kernel(
     """
     var i = global_idx.x
     if i < n:
-        c[i] = a[i] + b[i]
+        c.unsafe_offset(i)[] = a.unsafe_offset(i)[] + b.unsafe_offset(i)[]
 
 
 # ========================== TEST CODE ==========================

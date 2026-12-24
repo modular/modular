@@ -43,7 +43,7 @@ def copy_via_shared[
     async_copy_commit_group()
     async_copy_wait_group(0)
 
-    dst[thread_id] = mem_buff[thread_id]
+    dst.unsafe_offset(thread_id)[] = mem_buff.unsafe_offset(thread_id)[]
 
 
 def run_copy_via_shared(ctx: DeviceContext) raises:
@@ -94,7 +94,7 @@ def copy_with_src_size[
     var smem = smem_storage.unsafe_ptr()
 
     for i in range(8):
-        smem[i] = -1.0
+        smem.unsafe_offset(i)[] = -1.0
 
     # src[0: 4] are valid addresses, this copies `src_size` elements.
     async_copy[16, fill=Float32(0)](
@@ -112,7 +112,7 @@ def copy_with_src_size[
     async_copy_wait_all()
 
     for i in range(8):
-        dst[i] = smem[i]
+        dst.unsafe_offset(i)[] = smem.unsafe_offset(i)[]
 
 
 def copy_with_non_zero_fill[
@@ -126,7 +126,7 @@ def copy_with_non_zero_fill[
     var smem = smem_storage.unsafe_ptr()
 
     for i in range(smem_size):
-        smem[i] = 0
+        smem.unsafe_offset(i)[] = 0
 
     var offset = smem_size // 2
 
@@ -142,7 +142,7 @@ def copy_with_non_zero_fill[
     async_copy_wait_all()
 
     for i in range(smem_size):
-        dst[i] = smem[i]
+        dst.unsafe_offset(i)[] = smem.unsafe_offset(i)[]
 
 
 def test_copy_with_src_size(ctx: DeviceContext) raises:

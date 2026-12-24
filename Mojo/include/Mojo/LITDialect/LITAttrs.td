@@ -118,14 +118,14 @@ def LIT_FnOriginMetadataAttr : LITAttr<"FnOriginMetadata",
     "size_t":$numImplicitOriginDecls,
     "TypedAttr":$captureOrigins,
     OptionalParameter<"bool">:$definesInteriorOrigins,
-    OptionalParameter<"NestedOriginAccess">:$nestedOriginAccess,
+    OptionalParameter<"TypedAttr">:$nestedOriginAccessExpr,
     OptionalArrayRefParameter<"OriginAccessSetAttr">:$accessSets
   );
   let assemblyFormat = [{
     `<` $numImplicitOriginDecls
     `` custom<CaptureOrigins>($captureOrigins)
-    (`,` $definesInteriorOrigins^
-      (`,` $nestedOriginAccess^)? )?
+    (`,` $definesInteriorOrigins^)?
+    (`nested_origin_access` `=` $nestedOriginAccessExpr^)?
     (`:` `accesses` `=` `[` $accessSets^ `]`)?
     `>`
   }];
@@ -136,15 +136,25 @@ def LIT_FnOriginMetadataAttr : LITAttr<"FnOriginMetadata",
     AttrBuilder<(ins "size_t":$numImplicitOriginDecls,
                      "TypedAttr":$captureOrigins,
                      "bool":$definesInteriorOrigins,
+                     "TypedAttr":$nestedOriginAccessExpr,
+                     CArg<"ArrayRef<OriginAccessSetAttr>", "{}">:$accessSets)>,
+    AttrBuilder<(ins "size_t":$numImplicitOriginDecls,
+                     "TypedAttr":$captureOrigins,
+                     "bool":$definesInteriorOrigins,
                      "NestedOriginAccess":$nestedOriginAccess,
                      CArg<"ArrayRef<OriginAccessSetAttr>", "{}">:$accessSets)>,
   ];
 
   let extraClassDeclaration = [{
+    /// Return the concrete mode, or Unrestricted if it is not yet known.
+    /// Do not use this accessor when rebuilding metadata.
+    NestedOriginAccess getNestedOriginAccess() const;
+
     /// Reconstruct the metadata with the union of the current capture origins
     /// with the new capture origins.
     FnOriginMetadataAttr addCaptureOrigins(TypedAttr origins);
   }];
+  let genVerifyDecl = 1;
 }
 
 //===----------------------------------------------------------------------===//

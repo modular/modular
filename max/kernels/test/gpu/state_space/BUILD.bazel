@@ -5,8 +5,11 @@ package(default_visibility = ["//max:consumers"])
 
 # TODO(GEX-3342): Metal GPU execution not supported for state_space kernels
 _EXTRA_CONSTRAINTS = {
-    # The sm100 SSD kernels (tcgen05, TMA) run on B200 only.
-    "test_mamba2_ssd_sm100.mojo": ["//:b200_gpu"],
+    # The sm100 SSD kernels (tcgen05, TMA) run on SM10x datacenter GPUs.
+    "test_mamba2_ssd_sm100.mojo": select({
+        "//:sm10x_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     # Covers the serial scan and the chunked scans of B200 and MI355.
     "test_mamba2_ssd_checkpoints.mojo": select({
         "//:b200_gpu": [],

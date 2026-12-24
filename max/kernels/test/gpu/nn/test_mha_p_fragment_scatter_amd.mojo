@@ -92,13 +92,13 @@ def _scatter[dtype: DType](output: MutPointer[Scalar[dtype], MutAnyOrigin]):
     )
     barrier()
     for i in range(lane, RING_SIZE + 2 * GUARD, 64):
-        output[i] = storage[i]
-    output[RING_SIZE + 2 * GUARD + 2 * lane] = registers_storage[0].cast[
-        dtype
-    ]()
-    output[RING_SIZE + 2 * GUARD + 2 * lane + 1] = registers_storage[
-        REG_ROWS * FRAGMENT + 1
-    ].cast[dtype]()
+        output.unsafe_offset(i)[] = storage[i]
+    output.unsafe_offset(
+        RING_SIZE + 2 * GUARD + 2 * lane
+    )[] = registers_storage[0].cast[dtype]()
+    output.unsafe_offset(
+        RING_SIZE + 2 * GUARD + 2 * lane + 1
+    )[] = registers_storage[REG_ROWS * FRAGMENT + 1].cast[dtype]()
 
 
 def _check_scatter[dtype: DType](ctx: DeviceContext) raises:

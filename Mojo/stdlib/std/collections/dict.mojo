@@ -22,9 +22,9 @@ It uses a SwissTable implementation with SIMD group probing for fast lookups:
 - Insertion order is implicitly preserved. Iteration over keys, values, and
   items have a deterministic order based on insertion.
 
-- For more information on the Mojo `Dict` type, see the
-  [Mojo `Dict` manual](/docs/manual/types/#dict). To learn more about using
-  Python dictionaries from Mojo, see
+- For the full `Dict` API, see the
+  [`Dict` API reference](/docs/std/collections/dict/Dict/). To learn more about
+  using Python dictionaries from Mojo, see
   [Python types in Mojo](/docs/manual/python/types/#python-types-in-mojo).
 
 Key elements only need to be `Movable & Hashable & Equatable`. Methods that
@@ -383,12 +383,12 @@ struct _DictKeyIter[
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = Self
-    comptime dict_entry_iter = _DictEntryIter[
+    comptime DictEntryIter = _DictEntryIter[
         Self.K, Self.V, Self.S, Self.origin, Self.forward
     ]
     comptime Element = Self.K
 
-    var iter: Self.dict_entry_iter
+    var iter: Self.DictEntryIter
 
     @inline(.always)
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
@@ -2124,13 +2124,18 @@ struct StringDict[V: Movable](
     """
 
     # Fields
-    comptime key_type = String
+    comptime KeyType = String
     """The key type for this dictionary (always String)."""
+
+    @doc_hidden
+    @deprecated(use=KeyType)
+    comptime key_type = Self.KeyType
+    """Alias for `KeyType`."""
 
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
     ]: Iterator = _DictKeyIter[
-        Self.key_type,
+        Self.KeyType,
         downcast[Self.V, Copyable],
         DefaultHashBuilder[DefaultComptimeHasher],
         iterable_origin,
@@ -2143,7 +2148,7 @@ struct StringDict[V: Movable](
     """
 
     var _dict: Dict[
-        Self.key_type, Self.V, DefaultHashBuilder[DefaultComptimeHasher]
+        Self.KeyType, Self.V, DefaultHashBuilder[DefaultComptimeHasher]
     ]
 
     # ===-------------------------------------------------------------------===#
@@ -2153,7 +2158,7 @@ struct StringDict[V: Movable](
     def __init__(out self):
         """Initializes an empty keyword dictionary."""
         self._dict = Dict[
-            Self.key_type, Self.V, DefaultHashBuilder[DefaultComptimeHasher]
+            Self.KeyType, Self.V, DefaultHashBuilder[DefaultComptimeHasher]
         ]()
 
     def deinit_with(
@@ -2177,8 +2182,8 @@ struct StringDict[V: Movable](
 
     @inline(.always)
     def __getitem__(
-        ref self, ref key: Self.key_type
-    ) raises DictKeyError[Self.key_type] -> ref[self._dict[key]] Self.V:
+        ref self, ref key: Self.KeyType
+    ) raises DictKeyError[Self.KeyType] -> ref[self._dict[key]] Self.V:
         """Retrieves a value out of the keyword dictionary.
 
         Args:
@@ -2195,7 +2200,7 @@ struct StringDict[V: Movable](
     @inline(.always)
     def __getitem__(
         ref self, key: StringSpan
-    ) raises DictKeyError[Self.key_type] -> ref[
+    ) raises DictKeyError[Self.KeyType] -> ref[
         origin_of(self._dict)._get_owned_interior["value"]
     ] Self.V:
         """Retrieves a value by string view, without allocating a `String`.
@@ -2218,7 +2223,7 @@ struct StringDict[V: Movable](
     @__unsafe_nested_origins_read_only
     @inline(.always)
     def __setitem__(
-        mut self, key: Self.key_type, var value: Self.V
+        mut self, key: Self.KeyType, var value: Self.V
     ) where conforms_to(Self.V, Deinitable):
         """Sets a value in the keyword dictionary by key.
 
@@ -2238,7 +2243,7 @@ struct StringDict[V: Movable](
     # ===-------------------------------------------------------------------===#
 
     @inline(.always)
-    def __contains__(self, key: Self.key_type) -> Bool:
+    def __contains__(self, key: Self.KeyType) -> Bool:
         """Checks if a given key is in the keyword dictionary or not.
 
         Args:
@@ -2284,7 +2289,7 @@ struct StringDict[V: Movable](
 
         def write_fields(mut w: Some[Writer]) {self_ptr}:
             self_ptr[]._dict._write_dict_body[
-                f_key=fmt.write_repr_to[Self.key_type],
+                f_key=fmt.write_repr_to[Self.KeyType],
                 f_val=fmt.write_repr_to[Self.V],
             ](w)
 
@@ -2298,7 +2303,7 @@ struct StringDict[V: Movable](
 
     @inline(.always)
     def find(
-        self, key: Self.key_type
+        self, key: Self.KeyType
     ) -> Optional[Self.V] where conforms_to(Self.V, Copyable):
         """Finds a value in the keyword dictionary by key.
 
@@ -2314,8 +2319,8 @@ struct StringDict[V: Movable](
     @__unsafe_nested_origins_read_only
     @inline(.always)
     def insert(
-        mut self, var key: Self.key_type, var value: Self.V
-    ) -> Optional[DictEntry[Self.key_type, Self.V]]:
+        mut self, var key: Self.KeyType, var value: Self.V
+    ) -> Optional[DictEntry[Self.KeyType, Self.V]]:
         """Inserts a key/value pair, returning the displaced entry if the key was
         already present.
 
@@ -2337,7 +2342,7 @@ struct StringDict[V: Movable](
     @inline(.always)
     def popitem(
         mut self,
-    ) raises EmptyDictError -> DictEntry[Self.key_type, Self.V]:
+    ) raises EmptyDictError -> DictEntry[Self.KeyType, Self.V]:
         """Remove and return a (key, value) pair from the dictionary.
 
         The entry is moved out whole (nothing is destroyed in place), so this
@@ -2354,7 +2359,7 @@ struct StringDict[V: Movable](
 
     @inline(.always)
     def pop(
-        mut self, key: self.key_type, /, var default: Self.V
+        mut self, key: Self.KeyType, /, var default: Self.V
     ) -> Self.V where conforms_to(Self.V, Deinitable):
         """Removes a value from the dictionary by key.
 
@@ -2376,8 +2381,8 @@ struct StringDict[V: Movable](
 
     @inline(.always)
     def pop(
-        mut self, ref key: self.key_type, /
-    ) raises DictKeyError[Self.key_type] -> Self.V:
+        mut self, ref key: Self.KeyType, /
+    ) raises DictKeyError[Self.KeyType] -> Self.V:
         """Removes a value from the dictionary by key.
 
         Args:
@@ -2405,7 +2410,7 @@ struct StringDict[V: Movable](
     def keys(
         ref self,
     ) -> _DictKeyIter[
-        Self.key_type,
+        Self.KeyType,
         downcast[Self.V, Copyable],
         DefaultHashBuilder[DefaultComptimeHasher],
         origin_of(self._dict),
@@ -2420,7 +2425,7 @@ struct StringDict[V: Movable](
     def values(
         ref self,
     ) -> _DictValueIter[
-        Self.key_type,
+        Self.KeyType,
         Self.V,
         DefaultHashBuilder[DefaultComptimeHasher],
         origin_of(self._dict),
@@ -2435,7 +2440,7 @@ struct StringDict[V: Movable](
     def items(
         ref self,
     ) -> _DictEntryIter[
-        Self.key_type,
+        Self.KeyType,
         Self.V,
         DefaultHashBuilder[DefaultComptimeHasher],
         origin_of(self._dict),
@@ -2468,7 +2473,7 @@ struct StringDict[V: Movable](
 
     @inline(.always)
     def _insert(
-        mut self, var key: Self.key_type, var value: Self.V
+        mut self, var key: Self.KeyType, var value: Self.V
     ) where conforms_to(Self.V, Deinitable):
         self._dict._insert(key^, value^)
 

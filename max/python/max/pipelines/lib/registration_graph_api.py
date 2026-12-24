@@ -81,7 +81,7 @@ from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import TextContext
 from max.pipelines.kv_cache.config import KVCacheConfig
 from max.pipelines.modeling.types import PipelineTask
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from .graph_specs import GraphRole, GraphSpec
 from .input_binding import _flatten_role_inputs
@@ -703,7 +703,7 @@ class GraphApiDecoderPipelineModel(
         """The compiled and initialized decoder."""
         return self._models[GraphRole.DECODER]
 
-    def _hf_config_for_weights(self) -> AutoConfig | None:
+    def _hf_config_for_weights(self) -> PreTrainedConfig | None:
         return self.huggingface_config
 
     @classmethod

@@ -247,7 +247,7 @@ class Lfm3Base(Module[..., TailReads]):
         self.model = Lfm3TextModel(config)
 
     def _logits(self, h: Tensor) -> Tensor:
-        return F.cast(h @ self.model.embed_tokens.weight.T, DType.float32)
+        return h @ self.model.embed_tokens.weight.T
 
     def unpack_kv(
         self, kv_inputs: tuple[Tensor, ...], mapping: DeviceMapping

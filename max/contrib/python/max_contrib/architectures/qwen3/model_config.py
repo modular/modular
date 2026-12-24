@@ -64,7 +64,7 @@ from max.pipelines.modeling.config_enums import (
     supported_encoding_quantization,
 )
 from max.pipelines.weights import gptq_quant_config
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 
@@ -127,7 +127,7 @@ class _Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
 
     @staticmethod
     def calculate_attention_multiplier(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
     ) -> float:
         """The attention multiplier is a scalar that scales the attention scores.
 
@@ -152,7 +152,7 @@ class _Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -185,7 +185,7 @@ class _Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         )
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """The checkpoint's hidden layer count."""
         return huggingface_config.num_hidden_layers
 
@@ -217,7 +217,7 @@ class _Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig | None = None,
         *,
         max_seq_len: int,
@@ -360,7 +360,7 @@ class _Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
 
     def _parse_quant_config(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
     ) -> QuantConfig | None:
         """Parses the checkpoint's quantization config during ``finalize``.
@@ -375,7 +375,7 @@ class _Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: dict[str, WeightData],
         outputs: ModelOutputConfig,
         norm_method: Literal["rms_norm", "layer_norm"] = "rms_norm",
@@ -494,7 +494,9 @@ class Qwen3Config(_Llama3Config, DeploymentConfig):
     """The decoder shards its experts tensor-parallel and takes no exchange."""
 
     @staticmethod
-    def calculate_attention_multiplier(huggingface_config: AutoConfig) -> float:
+    def calculate_attention_multiplier(
+        huggingface_config: PreTrainedConfig,
+    ) -> float:
         """The attention multiplier for Qwen3 models.
 
         Uses the explicit head_dim from the config instead of calculating it.
@@ -548,7 +550,7 @@ class Qwen3Config(_Llama3Config, DeploymentConfig):
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig | None = None,
         *,
         max_seq_len: int,
@@ -659,7 +661,7 @@ class Qwen3Config(_Llama3Config, DeploymentConfig):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, WeightData],
         outputs: ModelOutputConfig,
         norm_method: Literal["rms_norm", "layer_norm"] = "rms_norm",

@@ -44,7 +44,7 @@ boot's prefill budget is that less a full batch of K + 1 verify tokens.
   `static_init` static buffers on the NUMA nodes of the engine's GPUs, and
   refuses to start when the host or the container's memory limit lacks room
   for them
-  ([NUMA placement](../gpu-memory.md#numa-placement-of-static-buffers)).
+  ([NUMA placement](../gpu-memory.md#numa-placement-of-pinned-host-memory)).
   A cold boot takes tens of minutes before the pool is sized.
 - Prefix caching is on: the window leaf is request-private, and a hit
   rebuilds the request's own window ([prefix caching](#prefix-caching)). The

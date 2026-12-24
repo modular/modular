@@ -864,7 +864,7 @@ struct MlaPrefillV2Core[config: MlaConfigV2]:
             comptime k_in_base = k_local % 16
             comptime d_within_4 = (k_in_base // 4) * 8 + (k_in_base % 4)
             var output_col = i * 32 + d_within_4 + d_extra
-            var v_fp32 = Float32(o_reg_t.unsafe_ptr()[k_local])
+            var v_fp32 = Float32(o_reg_t.unsafe_ptr().unsafe_offset(k_local)[])
             if q_in_bounds:
                 comptime if output_dtype == .float32:
                     epilogue_writer.store(
@@ -889,7 +889,7 @@ struct _MlaKDmaPair[
     k_t: MHAOperand,
     //,
     config: MlaConfigV2,
-](TrivialRegisterPassable):
+](ImplicitlyCopyable, RegisterPassable):
     """One buffer-resource pair for both K-segments: mirrors the
     reference's single-base K pattern.
 

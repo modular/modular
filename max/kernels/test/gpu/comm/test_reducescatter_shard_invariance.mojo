@@ -52,7 +52,12 @@ from std.collections import Array, Optional
 from comm import Signal, MAX_GPUS
 from comm.sync import enable_p2p, init_signal_buffer
 from comm.reducescatter import reducescatter, ReduceScatterConfig
-from max.gpu.host import DeviceBuffer, DeviceContext, HostBuffer, get_gpu_target
+from max.gpu.host import (
+    DeviceBuffer,
+    DeviceContext,
+    HostBuffer,
+    default_accelerator,
+)
 from std.testing import assert_true
 from std.utils.numerics import get_accum_type
 
@@ -95,7 +100,7 @@ def shard_invariance_test[
     cols: Int,
 ](list_of_ctx: List[DeviceContext[]]) raises:
     """Runs the collective and gates the bit-exactness oracle."""
-    comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, target=default_accelerator()]()
     comptime accum_t = get_accum_type[dtype]()
 
     print(

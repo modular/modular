@@ -97,6 +97,7 @@ void KGENDialect::registerAttributes() {
       ParamListGetAttr, ParamListConcatAttr, TypeTreeRecAttr, GetTypeNameAttr,
       GetBaseTypeNameAttr, StructFieldTypesAttr, StructFieldNamesAttr,
       StructFieldIndexByNameAttr, StructFieldTypeByNameAttr,
+      StructFieldHasDefaultAttr, StructFieldDefaultAttr,
       StructFieldOffsetByIndexAttr, StructFieldOffsetByNameAttr,
       GetNumAnnotationsAttr, GetAnnotationValueAttr, GetAnnotationTypeAttr,
       StructAttr, VariantAttr>();
@@ -1099,6 +1100,12 @@ bool StructFieldIndexByNameAttr::isConstant() const { return false; }
 //===----------------------------------------------------------------------===//
 
 bool StructFieldTypeByNameAttr::isConstant() const { return false; }
+
+// Neither query is constant until the evaluation context can find the struct
+// declaration, even when the type and index are already concrete.
+bool StructFieldDefaultAttr::isConstant() const { return false; }
+
+bool StructFieldHasDefaultAttr::isConstant() const { return false; }
 
 //===----------------------------------------------------------------------===//
 // StructFieldOffsetByIndexAttr
@@ -4341,13 +4348,35 @@ static TypedAttr simplifyCond(MutableArrayRef<TypedAttr> operands) {
     if (isAllIntLikeZero(then) && condAttr == elseAttr)
       return thenAttr;
 
-  auto c = sugarDynCast<SIMDAttr>(condAttr);
-  if (!c)
+  if (auto c = sugarDynCast<SIMDAttr>(condAttr)) {
+    if (isAllIntLikeOne(c))
+      return thenAttr;
+    if (isAllIntLikeZero(c))
+      return elseAttr;
     return {};
-  if (isAllIntLikeOne(c))
-    return thenAttr;
-  if (isAllIntLikeZero(c))
-    return elseAttr;
+  }
+
+  // Some scalar Boolean conditionals fold into a `prop_chain`.
+  if (!isScalarOf<KGENDType::kBool>(thenAttr.getType()))
+    return {};
+  auto isBool = [](TypedAttr attr, bool value) {
+    auto simd = sugarDynCast<SIMDAttr>(attr);
+    return simd && (value == simd.getAsBool());
+  };
+  if (isBool(elseAttr, false) || isEqualCanon(elseAttr, condAttr))
+    return PropositionChainAttr::get(PropositionChainKind::And,
+                                     {condAttr, thenAttr});
+  if (isBool(thenAttr, true) || isEqualCanon(thenAttr, condAttr))
+    return PropositionChainAttr::get(PropositionChainKind::Or,
+                                     {condAttr, elseAttr});
+  if (isBool(thenAttr, false))
+    return PropositionChainAttr::get(
+        PropositionChainKind::And,
+        {ParamOperatorAttr::getNot(condAttr), elseAttr});
+  if (isBool(elseAttr, true))
+    return PropositionChainAttr::get(
+        PropositionChainKind::Or,
+        {ParamOperatorAttr::getNot(condAttr), thenAttr});
   return {};
 }
 
@@ -5090,6 +5119,26 @@ bool ParamIdenticalAttr::isConstant() const { return false; }
 //===----------------------------------------------------------------------===//
 // PropositionChainAttr
 //===----------------------------------------------------------------------===//
+
+/// Rewrite a canonical proposition into value-level `and`/`or` operators,
+/// recursing through chains and negation.
+static TypedAttr toLogicalForm(TypedAttr prop) {
+  if (auto chain = dyn_cast<PropositionChainAttr>(prop)) {
+    auto opcode =
+        chain.getKind() == PropositionChainKind::And ? POC::And : POC::Or;
+    return ParamOperatorAttr::get(
+        opcode, llvm::map_to_vector(chain.getOperands(), toLogicalForm));
+  }
+  if (auto op = dyn_cast<ParamOperatorAttr>(prop);
+      op && op.getOpcode() == POC::Xor)
+    return ParamOperatorAttr::get(
+        POC::Xor, llvm::map_to_vector(op.getOperands(), toLogicalForm));
+  return prop;
+}
+
+TypedAttr PropositionChainAttr::getLogicalForm(TypedAttr prop) {
+  return toLogicalForm(getCanonicalAttr(prop));
+}
 
 Type PropositionChainAttr::getType() const {
   return SIMDType::getScalarBoolType(getContext());
@@ -6121,6 +6170,19 @@ LogicalResult SIMDAttr::verify(function_ref<InFlightDiagnostic()> emitError,
 
 /// Value is a constant by definition.
 bool SIMDAttr::isConstant() const { return true; }
+
+bool SIMDAttr::isLessThan(Attribute rhs) const {
+  auto other = ::cast<SIMDAttr>(rhs);
+  if (getType() != other.getType())
+    return ParameterAttr::compareSubElements(getType(), other.getType());
+
+  // Lane data isn't an MLIR sub-element. Compare it with the same width
+  // independence as DTypeValue equality, including for target-sized indices.
+  for (auto [a, b] : llvm::zip_equal(getValues(), other.getValues()))
+    if (int cmp = APSInt::compareValues(a.getData(), b.getData()))
+      return cmp < 0;
+  return false;
+}
 
 /// Returns `intVal` as a value of the dtype of `type`.
 static DTypeValue getIntScalar(uint64_t intVal, SIMDType type) {

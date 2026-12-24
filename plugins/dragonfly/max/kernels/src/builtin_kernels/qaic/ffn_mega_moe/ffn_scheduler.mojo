@@ -141,13 +141,14 @@ struct FFNScheduler[
     def m_of(self, e: Int) -> Int:
         """Real (unrounded) row count of slot `e`."""
         return Int(
-            self.expert_start_indices[e + 1] - self.expert_start_indices[e]
+            self.expert_start_indices.unsafe_offset(e + 1)[]
+            - self.expert_start_indices.unsafe_offset(e)[]
         )
 
     @inline(.always)
     def tiles_of(self, e: Int) -> Int:
         var M_e = self.m_of(e)
-        if M_e <= 0 or Int(self.expert_ids[e]) < 0:
+        if M_e <= 0 or Int(self.expert_ids.unsafe_offset(e)[]) < 0:
             return 0
         return ceildiv(M_e, self.mc)
 
@@ -209,8 +210,8 @@ struct FFNScheduler[
             if g == core_idx:
                 break
 
-        var row_base = Int(self.expert_start_indices[e])
-        var expert_id = Int(self.expert_ids[e])
+        var row_base = Int(self.expert_start_indices.unsafe_offset(e)[])
+        var expert_id = Int(self.expert_ids.unsafe_offset(e)[])
 
         var w = FFNWorkInfo()
         w.expert_id = expert_id

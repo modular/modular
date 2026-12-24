@@ -468,7 +468,7 @@ struct InitFieldsDestroyedInThrowingConstructor(Movable where False):
             raise Error()
 
 
-# CHECK-LABEL: lit.fn @"doesnt_actually_raise{{.*}}%__error__: !lit.ref<:non_struct_type #alias_Never
+# CHECK-LABEL: lit.fn @"doesnt_actually_raise{{.*}}%__error__: !lit.ref<!Never
 def doesnt_actually_raise() raises Never:
     pass
 

@@ -14,65 +14,53 @@
 
 from __future__ import annotations
 
-from datetime import date
+from typing import Literal
 
 import pytest
+from test_common.endpoint_behavior.gate import ANY as ANY
 from test_common.endpoint_behavior.gate import ResultType
 
 TEST_MARKER = "behavior_test"
 GROUP_MARKER = "behavior_group"
 
 
-def behavior_test(
-    *,
-    description: str,
-    result: ResultType,
-    default: object,
-    pending: bool = False,
-    deadline: date | str | None = None,
-) -> pytest.MarkDecorator:
-    """Declares an endpoint behavior test.
+def one_of(*labels: str) -> dict[str, list[str]]:
+    """Accepts any of the given category labels."""
+    return {"one_of": list(labels)}
 
-    The test is an ``async def`` that takes the ``report`` fixture and
-    reports exactly one result of the declared type. It observes and does
-    not judge: the baseline says which result is correct.
 
-    .. code-block:: python
+def none_of(*labels: str) -> dict[str, list[str]]:
+    """Excludes the given category labels."""
+    return {"none_of": list(labels)}
 
-        @behavior_test(
-            description="tool_choice=required produces a tool call",
-            result=ResultType.VERDICT,
-            default=True,
+
+class behavior:
+    """Declares a scalar observation and its inherited baseline."""
+
+    @staticmethod
+    def verdict(*, default: bool | Literal["any"]) -> pytest.MarkDecorator:
+        """Declares a boolean observation."""
+        return pytest.mark.behavior_test(
+            result=ResultType.VERDICT, default=default
         )
-        async def test_required_produces_call(client, report):
-            response = await client.chat(QUESTION, tool_choice="required")
-            report.verdict(bool(response.tool_calls))
 
-    Args:
-        description: What the test observes, in one sentence.
-        result: The type of the result.
-        default: The baseline that judges the result in a run without a
-            model profile. It has the form of the result type: ``True`` or
-            ``False`` for a verdict, an interval such as ``"[0.95, 1]"`` for
-            a number, and ``{"one_of": [...]}`` for a category.
-        pending: Whether the result is recorded and does not gate. Use it
-            for a new test while its values are collected. It applies to a
-            run without a profile and to each profile that has no row for
-            the test. A row in a profile takes precedence.
-        deadline: The last day on which the pending result is not overdue,
-            as a date or as text such as ``"2027-01-15"``. An overdue
-            result fails the run. Only a pending test has a deadline.
+    @staticmethod
+    def number(
+        *, default: str, unit: str | None = None
+    ) -> pytest.MarkDecorator:
+        """Declares a finite measurement and an interval or ANY."""
+        return pytest.mark.behavior_test(
+            result=ResultType.NUMBER, default=default, unit=unit
+        )
 
-    Returns:
-        The decorator.
-    """
-    return pytest.mark.behavior_test(
-        description=description,
-        result=result,
-        default=default,
-        pending=pending,
-        deadline=deadline,
-    )
+    @staticmethod
+    def category(
+        *, default: dict[str, list[str]] | Literal["any"]
+    ) -> pytest.MarkDecorator:
+        """Declares a single label with an inclusion or exclusion rule."""
+        return pytest.mark.behavior_test(
+            result=ResultType.CATEGORY, default=default
+        )
 
 
 def group(*, description: str, name: str | None = None) -> pytest.MarkDecorator:

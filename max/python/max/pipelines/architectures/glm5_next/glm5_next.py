@@ -26,7 +26,9 @@ scores.
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable, Sequence
+from typing import TypeVar
 
 from max import functional as F
 from max import tree
@@ -38,6 +40,7 @@ from max.nn.common_layers.embedding import VocabParallelEmbedding
 from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
 from max.nn.common_layers.linear import ColumnParallelLinear
 from max.nn.common_layers.mesh_axis import DP, TP
+from max.nn.common_layers.moe_exchange import SupportsInputMapping
 from max.nn.common_layers.rotary_embedding import RotaryEmbedding
 from max.nn.ep import EPBuffers
 from max.nn.ep_config import EPConfig
@@ -75,6 +78,13 @@ from .layers.kda import KdaStateAccess, KimiDeltaAttention
 from .layers.mlp import build_mlp
 from .layers.norm import MultiplyBeforeCastRMSNorm
 from .layers.sparse_mla import Glm5NextSparseMLA
+from .layers.verify_capture import (
+    KdaVerifyOperands,
+    VerifyOperands,
+    append_captures,
+    bound_verify,
+    verify_operands,
+)
 from .logits import glm_logits_head
 from .model_config import Glm5NextConfig
 from .state_cache import (
@@ -488,11 +498,13 @@ class Glm5NextTextModel(Module[..., TailOutputs | tuple[Tensor, ...]]):
         recurrent_pool, recurrent_rows = state_leaf(
             state, RECURRENT_LEAF_ID, mapping, head_sharded=True
         )
-        if not subgraphs:
-            # The recurrence reads int32 rows. Cast once here, every layer's
-            # row is a static slice of the table, which costs no kernel; a
-            # per-layer cast costs one each.
-            recurrent_rows = cast_per_device(recurrent_rows, DType.int32)
+        # The recurrence reads int32 rows, so cast the table once here. A
+        # static slice of the cast table costs no kernel. A cast in each
+        # layer costs one kernel per layer.
+        recurrent_rows = cast_per_device(recurrent_rows, DType.int32)
+        if subgraphs:
+            # Each layer gets its own row of this table, so cast it once too.
+            conv_rows = cast_per_device(conv_rows, DType.uint32)
         tail_pool, tail_rows = state_leaf(
             state, TAIL_RING_LEAF_ID, mapping, head_sharded=False
         )
@@ -539,18 +551,19 @@ class Glm5NextTextModel(Module[..., TailOutputs | tuple[Tensor, ...]]):
             else:
                 position = kda_position
                 kda_position += 1
+                access = KdaStateAccess(
+                    conv_pool=conv_pool,
+                    conv_rows=conv_rows,
+                    recurrent_pool=recurrent_pool,
+                    recurrent_rows=recurrent_rows,
+                    layer=F.constant(position, DType.int64, device=CPU()),
+                    position=position,
+                    checkpoint_tokens=ckpt_tokens,
+                    conv_checkpoint_rows=conv_ckpt_rows,
+                    recurrent_checkpoint_rows=recurrent_ckpt_rows,
+                )
                 attn_args = (
-                    KdaStateAccess(
-                        conv_pool=conv_pool,
-                        conv_rows=conv_rows,
-                        recurrent_pool=recurrent_pool,
-                        recurrent_rows=recurrent_rows,
-                        layer=F.constant(position, DType.int64, device=CPU()),
-                        position=None if subgraphs else position,
-                        checkpoint_tokens=ckpt_tokens,
-                        conv_checkpoint_rows=conv_ckpt_rows,
-                        recurrent_checkpoint_rows=recurrent_ckpt_rows,
-                    ),
+                    _own_rows(access, position) if subgraphs else access,
                     input_row_offsets,
                 )
             # Layers of one kind share a subgraph: the schedule fixes both the
@@ -563,7 +576,11 @@ class Glm5NextTextModel(Module[..., TailOutputs | tuple[Tensor, ...]]):
             # subgraph of its own.
             first = "_first" if pending is None else ""
             call = (
-                as_subgraph(layer, name=f"glm5_next_{layer_type}_{moe}{first}")
+                _layer_call(
+                    layer,
+                    f"glm5_next_{layer_type}_{moe}{first}",
+                    None if layer_type == SPARSE_ATTENTION else position,
+                )
                 if subgraphs
                 else layer
             )
@@ -571,6 +588,123 @@ class Glm5NextTextModel(Module[..., TailOutputs | tuple[Tensor, ...]]):
 
         assert pending is not None
         return write_back(streams, *pending)
+
+
+_MLP = TypeVar("_MLP", bound=SupportsInputMapping)
+
+
+def _layer_slice(table: Tensor, position: int) -> Tensor:
+    """Returns row ``position`` of each device's table, as a one-row table."""
+    return F.call_on_mesh(
+        lambda shard: shard[position : position + 1],
+        table.mesh,
+        out_specs=table.mapping,
+    )(table)
+
+
+def _own_rows(access: KdaStateAccess, position: int) -> KdaStateAccess:
+    """Returns ``access`` with only the rows of the layer at ``position``.
+
+    A shared layer body would gather and cast its rows of each table on
+    every call. A static slice in the caller costs no kernel, and the body
+    reads row 0.
+
+    Raises:
+        ValueError: If a ``*_rows`` table still holds more than one row.
+    """
+
+    def own(table: Tensor | None) -> Tensor | None:
+        return None if table is None else _layer_slice(table, position)
+
+    sliced = dataclasses.replace(
+        access,
+        conv_rows=_layer_slice(access.conv_rows, position),
+        recurrent_rows=_layer_slice(access.recurrent_rows, position),
+        layer=F.constant(0, DType.int64, device=CPU()),
+        position=0,
+        conv_checkpoint_rows=own(access.conv_checkpoint_rows),
+        recurrent_checkpoint_rows=own(access.recurrent_checkpoint_rows),
+    )
+    # Every layer would read layer 0's row of a table left whole.
+    for field in dataclasses.fields(sliced):
+        table = getattr(sliced, field.name)
+        if (
+            field.name.endswith("_rows")
+            and table is not None
+            and table.shape[0] != 1
+        ):
+            raise ValueError(
+                f"KdaStateAccess.{field.name} needs one row in a shared "
+                f"layer body, got shape {table.shape}"
+            )
+    return sliced
+
+
+def _layer_call(
+    layer: Glm5NextDecoderLayer[_MLP], name: str, kda_position: int | None
+) -> Callable[
+    [Tensor, tuple[object, ...], EPBuffers | None, Pending | None],
+    tuple[Tensor, Pending],
+]:
+    """Returns ``layer`` as a call of the subgraph ``name``.
+
+    A KDA layer at ``kda_position`` gets its own rows of the verify ring
+    table, as it does for the state pools. Under a verify, the call passes
+    the binding's tensors into the body. The body returns its captures, and
+    the call appends them to the binding's lists. A value that the body
+    appends itself cannot leave the body.
+    """
+    attention = layer.self_attn
+    assert isinstance(attention, KimiDeltaAttention | Glm5NextSparseMLA)
+    binding = bound_verify(attention)
+    if binding is None:
+        return as_subgraph(layer, name=name)
+    operands = verify_operands(binding)
+    if isinstance(operands, KdaVerifyOperands):
+        assert kda_position is not None
+        operands = operands._replace(
+            ring_rows=_layer_slice(operands.ring_rows, kda_position)
+        )
+    # The layer's own type gives the two-value return. With ``verify`` it
+    # also returns its captures, so the result is narrowed below.
+    call: Callable[
+        [
+            Tensor,
+            tuple[object, ...],
+            EPBuffers | None,
+            Pending | None,
+            VerifyOperands,
+        ],
+        object,
+    ] = as_subgraph(layer, name=name)
+
+    def verified(
+        streams: Tensor,
+        attn_args: tuple[object, ...],
+        ep: EPBuffers | None,
+        pending: Pending | None,
+    ) -> tuple[Tensor, Pending]:
+        out, out_pending, captures = _verified_result(
+            call(streams, attn_args, ep, pending, operands)
+        )
+        append_captures(binding, captures)
+        return out, out_pending
+
+    return verified
+
+
+def _verified_result(result: object) -> tuple[Tensor, Pending, object]:
+    """Narrows a verified layer call's result to its declared types.
+
+    The captures stay untyped: ``append_captures`` narrows them.
+    """
+    assert isinstance(result, tuple) and len(result) == 3
+    out, (y, post, comb), captures = result
+    assert isinstance(out, Tensor)
+    assert isinstance(y, Tensor)
+    assert isinstance(post, Tensor)
+    assert isinstance(comb, Tensor)
+    return out, (y, post, comb), captures
 
 
 class Glm5Next(Module[..., TailOutputs | tuple[Tensor, ...]]):

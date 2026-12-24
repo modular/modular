@@ -2060,14 +2060,23 @@ struct MlaPrefillV2[config: MlaConfigV2]:
             # direct final write); split shapes (small seq) need the reduce
             # kernel (S3) and are out of scope here.
             var cu = Int(readfirstlane(Int32(block_idx.x)))
-            var w_start = Int(readfirstlane(work_indptr_ptr[cu]))
-            var w_end = Int(readfirstlane(work_indptr_ptr[cu + 1]))
+            var w_start = Int(
+                readfirstlane(work_indptr_ptr.unsafe_offset(cu)[])
+            )
+            var w_end = Int(
+                readfirstlane(work_indptr_ptr.unsafe_offset(cu + 1)[])
+            )
             for work_idx in range(w_start, w_end):
                 var wbase = work_idx * 8
-                var w_batch = Int(readfirstlane(work_info_ptr[wbase + 0]))
-                var w_qo_start = Int(readfirstlane(work_info_ptr[wbase + 2]))
+                var w_batch = Int(
+                    readfirstlane(work_info_ptr.unsafe_offset(wbase + 0)[])
+                )
+                var w_qo_start = Int(
+                    readfirstlane(work_info_ptr.unsafe_offset(wbase + 2)[])
+                )
                 var w_head = (
-                    Int(readfirstlane(work_info_ptr[wbase + 7])) & 0xFFFF
+                    Int(readfirstlane(work_info_ptr.unsafe_offset(wbase + 7)[]))
+                    & 0xFFFF
                 )
                 # `is_first` (work_idx == w_start) applies the +4 prologue
                 # stagger ONCE per CU; later work-items conserve the offset.
@@ -2174,8 +2183,10 @@ struct MlaPrefillV2[config: MlaConfigV2]:
                 offset prefix-sum `[batch_size+1]` `uint32` array.
         """
         var batch_idx = block_idx.z
-        var start_of_seq = Int(input_row_offsets_ptr[batch_idx])
-        var end_of_seq = Int(input_row_offsets_ptr[batch_idx + 1])
+        var start_of_seq = Int(input_row_offsets_ptr.unsafe_offset(batch_idx)[])
+        var end_of_seq = Int(
+            input_row_offsets_ptr.unsafe_offset(batch_idx + 1)[]
+        )
         var seq_len = end_of_seq - start_of_seq
 
         if block_idx.y * Self.BM >= seq_len:

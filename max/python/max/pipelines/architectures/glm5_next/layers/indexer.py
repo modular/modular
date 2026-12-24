@@ -225,7 +225,6 @@ def select_pooled(
             KpoolTailReplayInputs(
                 k=k,
                 gate=gate,
-                tail=tail,
                 slot_idx=slot_idx,
                 cache_lengths=cache_lengths,
                 kpool=kpool,

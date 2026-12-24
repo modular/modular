@@ -24,7 +24,7 @@ from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.lib.registration_draft import DraftRegistration
 from max.pipelines.speculative import SpeculativeConfig
 from max.pipelines.speculative.eagle import EagleDraftAdapter
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from ..llama3.model_config import Llama3Config
 
@@ -64,7 +64,7 @@ def eagle_proposer(
     *,
     speculative: SpeculativeConfig,
     takes_distributed_inputs: bool,
-    target_text_config: AutoConfig,
+    target_text_config: PreTrainedConfig,
 ) -> EagleDraftAdapter:
     """Binds the registered computation to EAGLE's existing sequential driver.
 

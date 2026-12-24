@@ -81,13 +81,13 @@ def publish_late(
     var tid = block_idx.x * block_dim.x + thread_idx.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, Int(a_len_i), stride):
-        a_dst[i] = a_src[i]
+        a_dst.unsafe_offset(i)[] = a_src.unsafe_offset(i)[]
     for i in range(tid, Int(scales_len_i), stride):
-        scales_dst[i] = scales_src[i]
+        scales_dst.unsafe_offset(i)[] = scales_src.unsafe_offset(i)[]
     for i in range(tid, num_groups + 1, stride):
-        offsets_dst[i] = offsets_src[i]
+        offsets_dst.unsafe_offset(i)[] = offsets_src.unsafe_offset(i)[]
     for i in range(tid, num_groups, stride):
-        ids_dst[i] = ids_src[i]
+        ids_dst.unsafe_offset(i)[] = ids_src.unsafe_offset(i)[]
 
 
 def stamp_around_wait(times: MutPointer[UInt64, MutUnsafeUntrackedOrigin]):
@@ -95,8 +95,8 @@ def stamp_around_wait(times: MutPointer[UInt64, MutUnsafeUntrackedOrigin]):
     var before = global_perf_counter_ns()
     wait_on_dependent_grids()
     var after = global_perf_counter_ns()
-    times[0] = before
-    times[1] = after
+    times[] = before
+    times.unsafe_offset(1)[] = after
 
 
 def _random_buffer[

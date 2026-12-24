@@ -399,9 +399,8 @@ class _MiMoV2(Module[..., TailOutputs]):
         self._layer_groups = list(config.layer_types)
 
     def _project(self, rows: Tensor) -> Tensor:
-        """Projects normed rows to float32 logits over the whole vocabulary."""
-        logits = F.allgather(self.lm_head(rows), tensor_axis=-1)
-        return logits.cast(DType.float32)
+        """Projects normed rows to logits over the whole vocabulary."""
+        return F.allgather(self.lm_head(rows), tensor_axis=-1)
 
     def _head(self) -> LogitsHead:
         return LogitsHead(

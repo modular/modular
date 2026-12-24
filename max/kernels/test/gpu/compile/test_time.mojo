@@ -19,6 +19,7 @@ from std.time import (
 )
 
 from max.gpu.host import get_gpu_target
+from max.gpu.host.info import A100, H100
 from max.gpu.host.compile import _compile_code
 from max.gpu.intrinsics import *
 from std.testing import *
@@ -47,16 +48,12 @@ def _verify_clock_functions_nvidia(asm: StringSpan) raises -> None:
 
 
 def test_clock_functions_sm80() raises:
-    var asm = _compile_code[
-        clock_functions, target=get_gpu_target["sm_80"]()
-    ]().asm
+    var asm = _compile_code[clock_functions, target=A100]().asm
     _verify_clock_functions_nvidia(asm)
 
 
 def test_clock_functions_sm90() raises:
-    var asm = _compile_code[
-        clock_functions, target=get_gpu_target["sm_90"]()
-    ]().asm
+    var asm = _compile_code[clock_functions, target=H100]().asm
     _verify_clock_functions_nvidia(asm)
 
 
@@ -87,16 +84,12 @@ def _verify_global_clock_functions_nvidia(asm: StringSpan) raises -> None:
 
 
 def test_global_clock_functions_sm80() raises:
-    var asm = _compile_code[
-        global_clock_functions, target=get_gpu_target["sm_80"]()
-    ]().asm
+    var asm = _compile_code[global_clock_functions, target=A100]().asm
     _verify_global_clock_functions_nvidia(asm)
 
 
 def test_global_clock_functions_sm90() raises:
-    var asm = _compile_code[
-        global_clock_functions, target=get_gpu_target["sm_90"]()
-    ]().asm
+    var asm = _compile_code[global_clock_functions, target=H100]().asm
     _verify_global_clock_functions_nvidia(asm)
 
 
@@ -136,16 +129,12 @@ def _verify_time_functions(asm: StringSpan) raises -> None:
 
 
 def test_time_functions_sm80() raises:
-    var asm = _compile_code[
-        time_functions, target=get_gpu_target["sm_80"]()
-    ]().asm
+    var asm = _compile_code[time_functions, target=A100]().asm
     _verify_time_functions(asm)
 
 
 def test_time_functions_sm90() raises:
-    var asm = _compile_code[
-        time_functions, target=get_gpu_target["sm_90"]()
-    ]().asm
+    var asm = _compile_code[time_functions, target=H100]().asm
     _verify_time_functions(asm)
 
 
@@ -172,16 +161,12 @@ def _verify_sleep_function_nvidia(asm: StringSpan) raises -> None:
 
 
 def test_sleep_function_sm80() raises:
-    var asm = _compile_code[
-        sleep_function, target=get_gpu_target["sm_80"]()
-    ]().asm
+    var asm = _compile_code[sleep_function, target=A100]().asm
     _verify_sleep_function_nvidia(asm)
 
 
 def test_sleep_function_sm90() raises:
-    var asm = _compile_code[
-        sleep_function, target=get_gpu_target["sm_90"]()
-    ]().asm
+    var asm = _compile_code[sleep_function, target=H100]().asm
     _verify_sleep_function_nvidia(asm)
 
 

@@ -29,6 +29,50 @@ to this file.
 - List the models that use the kernel in the PR, and run them before and
   after the change.
 
+## Kernels over a deferred KV cache
+
+A launch maps every pointer argument for its whole life, so a paged KV pool
+larger than a launch can map reaches the kernels as a `DeferredBuffer`, and
+the kernels map only the blocks they touch. The plugin `AGENTS.md` covers the
+launch side ("Deferred buffer arguments"); the API is in
+`plugins/dragonfly/qaic_plugin/mojo/qaic_max/mapping.mojo`.
+
+- Add the mode as a `deferred_kv: Bool = False` comptime parameter on the
+  kernel, its host wrapper and its op registration, so pointer mode compiles
+  to the same code. The graph selects it with `deferred_kv=True` on the op.
+  The deferred ops serve fp16 caches; an int8 cache stays in pointer mode.
+- Build on `src/builtin_kernels/qaic/kv_cache/deferred.mojo` rather than on
+  raw maps. `KVCacheArg[dtype, deferred_kv]` is the pool parameter's type in
+  either mode, `deferred_kv_blocks` wraps the rank-6 pool on the host,
+  `KVBlockMapping` maps the block a storing thread writes, one at a time, and
+  `KVPageMap` maps runs of consecutive blocks for the load thread.
+- Give `KVPageMap` more slots than the body has K/V tiles in flight, so an
+  evicted run has no DMA pending. Its defaults fill the kernels' share of the
+  window, `KV_PAGE_MAP_WINDOW_BYTES`.
+- For other buffers, `DeferredBuffer.map` gives one thread a `MappedSpan`
+  that unmaps at the end of its scope, and `core_map` maps one region for a
+  group of threads on one core inside a `with` block. Every thread in the
+  mask enters and leaves the same block. Each thread set, and each kernel
+  compiled into one program, uses its own `name`.
+- One mapped region holds fewer than 2^31 elements and less than 4 GiB; the
+  offset is a 64-bit element count. A map that fails aborts the kernel, and a
+  thread that aborts inside a `core_map` block leaves the other threads
+  waiting at its exit barrier.
+- Pass a `DeferredBuffer` as a typed kernel parameter through
+  `enqueue_function`, or `_enqueue_function_non_device_passable` when other
+  arguments are descriptor lists. `qaic_launch`, an untyped launch and a
+  closure capture cannot carry it.
+- Test each deferred mode against its pointer mode, bit for bit, on the same
+  inputs (`test_fused_attn_mxfp6_deferred.mojo`); the pointer mode's own
+  tests cover the numerics.
+- Add a case over a pool larger than a pointer-mode launch can map, with the
+  live blocks past element 2^31 and more live pages than the page map has
+  slots. Check it against a host reference, or against pointer mode over a
+  small pool that holds the same live pages. A case that allocates several
+  GiB goes in the BUILD file's `_MANUAL_TESTS` and runs by hand on an idle
+  device (`test_fa_deferred_kv_large.mojo`,
+  `test_rope_deferred_kv_large.mojo`).
+
 ## Tests and benchmarks
 
 - A new kernel gets a new test file in `test/qaic/` and a new benchmark file

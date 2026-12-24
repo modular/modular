@@ -284,26 +284,26 @@ def ss_qk_partial_kernel[
     var elect_one_thread = tid == 0
 
     if elect_one_thread:
-        a_mbar[0].init()
-        b_mbar[0].init()
-        mma_mbar[0].init()
+        a_mbar[].init()
+        b_mbar[].init()
+        mma_mbar[].init()
 
     if wid == 0:
         tcgen05_alloc[1](ptr_tmem_addr, MAX_TMEM_COLS)
     barrier()
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     if elect_one_thread:
-        a_mbar[0].expect_bytes(Int32(QK_A_BYTES))
-        a_tma_op.async_copy(a_smem_tile, a_mbar[0], (0, 0))
+        a_mbar[].expect_bytes(Int32(QK_A_BYTES))
+        a_tma_op.async_copy(a_smem_tile, a_mbar[], (0, 0))
 
-        b_mbar[0].expect_bytes(Int32(QK_B_BYTES))
-        b_tma_op.async_copy(b_smem_tile, b_mbar[0], (0, 0))
+        b_mbar[].expect_bytes(Int32(QK_B_BYTES))
+        b_tma_op.async_copy(b_smem_tile, b_mbar[], (0, 0))
     barrier()
 
-    a_mbar[0].wait()
-    b_mbar[0].wait()
+    a_mbar[].wait()
+    b_mbar[].wait()
     barrier()
 
     # ---- SMEM descriptors (k-major for both A and B) ----
@@ -411,7 +411,7 @@ def ss_qk_partial_kernel[
     if elect_one_thread:
         mma_arrive(mma_mbar)
 
-    mma_mbar[0].wait(0)
+    mma_mbar[].wait(0)
     tcgen05_fence_after()
 
     # ---- Read C from TMEM (M=32 .ws cta_group::1: each warp owns N/4 cols
@@ -499,26 +499,26 @@ def ss_qk_multistage_kernel[
     var elect_one_thread = tid == 0
 
     if elect_one_thread:
-        a_mbar[0].init()
-        b_mbar[0].init()
-        mma_mbar[0].init()
+        a_mbar[].init()
+        b_mbar[].init()
+        mma_mbar[].init()
 
     if wid == 0:
         tcgen05_alloc[1](ptr_tmem_addr, MAX_TMEM_COLS)
     barrier()
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     if elect_one_thread:
-        a_mbar[0].expect_bytes(Int32(QK_A_BYTES))
-        a_tma_op.async_copy(a_smem_tile, a_mbar[0], (0, 0))
+        a_mbar[].expect_bytes(Int32(QK_A_BYTES))
+        a_tma_op.async_copy(a_smem_tile, a_mbar[], (0, 0))
 
-        b_mbar[0].expect_bytes(Int32(QK_B_BYTES))
-        b_tma_op.async_copy(b_smem_tile, b_mbar[0], (0, 0))
+        b_mbar[].expect_bytes(Int32(QK_B_BYTES))
+        b_tma_op.async_copy(b_smem_tile, b_mbar[], (0, 0))
     barrier()
 
-    a_mbar[0].wait()
-    b_mbar[0].wait()
+    a_mbar[].wait()
+    b_mbar[].wait()
     barrier()
 
     var a_desc = smem_descriptor[
@@ -596,7 +596,7 @@ def ss_qk_multistage_kernel[
     if elect_one_thread:
         mma_arrive(mma_mbar)
 
-    mma_mbar[0].wait(0)
+    mma_mbar[].wait(0)
     tcgen05_fence_after()
 
     comptime QK_COLS_PER_WARP = QK_N // 4  # 16
@@ -648,7 +648,7 @@ def dequant_fp8_to_bf16[
     n: Int,
 ):
     for i in range(n):
-        dst[i] = src[i].cast[dst_dtype]()
+        dst.unsafe_offset(i)[] = src[i].cast[dst_dtype]()
 
 
 def fp8_nan() -> Scalar[FP8_TYPE]:
@@ -736,7 +736,7 @@ def _ss_compare[
     for r in range(M):
         for c in range(QK_N):
             var idx = r * QK_N + c
-            var ref_val = c_ref_host[idx]
+            var ref_val = c_ref_host.unsafe_offset(idx)[]
             var gpu_val = c_out[r, c]
             if not isfinite(gpu_val):
                 num_nonfinite += 1
@@ -1299,26 +1299,26 @@ def ss_nonws_partial_kernel[
     var elect_one_thread = tid == 0
 
     if elect_one_thread:
-        a_mbar[0].init()
-        b_mbar[0].init()
-        mma_mbar[0].init()
+        a_mbar[].init()
+        b_mbar[].init()
+        mma_mbar[].init()
 
     if wid == 0:
         tcgen05_alloc[1](ptr_tmem_addr, MAX_TMEM_COLS)
     barrier()
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     if elect_one_thread:
-        a_mbar[0].expect_bytes(Int32(NW_A_BYTES))
-        a_tma_op.async_copy(a_smem_tile, a_mbar[0], (0, 0))
+        a_mbar[].expect_bytes(Int32(NW_A_BYTES))
+        a_tma_op.async_copy(a_smem_tile, a_mbar[], (0, 0))
 
-        b_mbar[0].expect_bytes(Int32(QK_B_BYTES))
-        b_tma_op.async_copy(b_smem_tile, b_mbar[0], (0, 0))
+        b_mbar[].expect_bytes(Int32(QK_B_BYTES))
+        b_tma_op.async_copy(b_smem_tile, b_mbar[], (0, 0))
     barrier()
 
-    a_mbar[0].wait()
-    b_mbar[0].wait()
+    a_mbar[].wait()
+    b_mbar[].wait()
     barrier()
 
     # ---- SMEM descriptors (k-major for both A and B) ----
@@ -1406,7 +1406,7 @@ def ss_nonws_partial_kernel[
     if elect_one_thread:
         mma_arrive(mma_mbar)
 
-    mma_mbar[0].wait(0)
+    mma_mbar[].wait(0)
     tcgen05_fence_after()
 
     # ---- Read C from TMEM (M=128 non-ws cta_group::1: standard layout,
@@ -1879,25 +1879,25 @@ def ts_partial_kernel[
     var elect_one_thread = tid == 0
 
     if elect_one_thread:
-        q_mbar[0].init()
-        k_mbar[0].init()
-        mma_mbar[0].init()
+        q_mbar[].init()
+        k_mbar[].init()
+        mma_mbar[].init()
 
     if wid == 0:
         tcgen05_alloc[1](ptr_tmem_addr, TS_MAX_TMEM_COLS)
     barrier()
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     if elect_one_thread:
-        q_mbar[0].expect_bytes(Int32(TS_Q_TMA_EXPECTED_BYTES))
-        q_tma_op.async_copy(q_smem_tile, q_mbar[0], (0, 0))
+        q_mbar[].expect_bytes(Int32(TS_Q_TMA_EXPECTED_BYTES))
+        q_tma_op.async_copy(q_smem_tile, q_mbar[], (0, 0))
 
-        k_mbar[0].expect_bytes(Int32(TS_K_TMA_EXPECTED_BYTES))
-        k_tma_op.async_copy(k_smem_tile, k_mbar[0], (0, 0))
+        k_mbar[].expect_bytes(Int32(TS_K_TMA_EXPECTED_BYTES))
+        k_tma_op.async_copy(k_smem_tile, k_mbar[], (0, 0))
     barrier()
 
-    q_mbar[0].wait()
+    q_mbar[].wait()
 
     # ---- tcgen05_cp: Q swizzled SMEM -> TMEM (16 strips) ----
     var base_desc = MMASmemDescriptor.create[
@@ -1919,7 +1919,7 @@ def ts_partial_kernel[
 
     barrier()
 
-    k_mbar[0].wait()
+    k_mbar[].wait()
     barrier()
 
     # ---- Folded B descriptor for K: [64,512] -> [128,256] ----
@@ -2009,7 +2009,7 @@ def ts_partial_kernel[
     if elect_one_thread:
         mma_arrive(mma_mbar)
 
-    mma_mbar[0].wait(0)
+    mma_mbar[].wait(0)
     tcgen05_fence_after()
 
     var c_frag = tcgen05_ld[
@@ -2092,7 +2092,7 @@ def _ts_foldsum_compare(
     var max_err: Float32 = 0.0
     for r in range(TS_P_REF_ROWS):
         for c in range(TS_P_REF_COLS):
-            var ref_val = ref_ptr[r * TS_P_REF_COLS + c]
+            var ref_val = ref_ptr.unsafe_offset(r * TS_P_REF_COLS + c)[]
             var gpu_val = Float32(p[r, c]) + Float32(p[r, c + TS_P_ROWS])
             var err = abs(gpu_val - ref_val) / max(abs(ref_val), Float32(1.0))
             if err > max_err:

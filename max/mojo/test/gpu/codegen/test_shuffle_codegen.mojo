@@ -16,7 +16,7 @@ from std.compile import compile_info
 from std.sys.info import CompilationTarget
 from std.testing import TestSuite, assert_equal, assert_true
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import A100, MI300X, MetalM4
 from max.gpu.primitives.warp import (
     shuffle_down,
     shuffle_idx,
@@ -61,9 +61,7 @@ def _assert_nvidia_shuffles(llvm: String) raises:
 
 
 def test_nvidia() raises:
-    _assert_nvidia_shuffles(
-        _compile_shuffle_kernel[get_gpu_target["sm_80"]()]()
-    )
+    _assert_nvidia_shuffles(_compile_shuffle_kernel[A100]())
 
 
 def test_nvidia_bare_triple() raises:
@@ -84,7 +82,7 @@ def test_nvidia_bare_triple() raises:
 
 
 def test_amd() raises:
-    var llvm = _compile_shuffle_kernel[get_gpu_target["mi300x"]()]()
+    var llvm = _compile_shuffle_kernel[MI300X]()
     assert_equal(llvm.count("call i32 @llvm.amdgcn.ds.bpermute("), 4)
 
 
@@ -103,13 +101,13 @@ def _count_word_shuffles[
 def _count_nvidia_word_shuffles[
     dtype: DType, width: SIMDLength
 ]() raises -> Int:
-    return _count_word_shuffles[dtype, width, get_gpu_target["sm_80"]()](
+    return _count_word_shuffles[dtype, width, A100](
         "call i32 @llvm.nvvm.shfl.sync.idx.i32("
     )
 
 
 def _count_amd_word_shuffles[dtype: DType, width: SIMDLength]() raises -> Int:
-    return _count_word_shuffles[dtype, width, get_gpu_target["mi300x"]()](
+    return _count_word_shuffles[dtype, width, MI300X](
         "call i32 @llvm.amdgcn.ds.bpermute("
     )
 
@@ -138,7 +136,7 @@ def test_amd_legalizes_every_width() raises:
 
 
 def test_apple() raises:
-    var llvm = _compile_shuffle_kernel[get_gpu_target["apple-m4"]()]()
+    var llvm = _compile_shuffle_kernel[MetalM4]()
     assert_true("call float @air.simd_shuffle.f32.i16(float" in llvm)
     assert_true("call float @air.simd_shuffle_up.f32.i16(float" in llvm)
     assert_true("call float @air.simd_shuffle_down.f32.i16(float" in llvm)

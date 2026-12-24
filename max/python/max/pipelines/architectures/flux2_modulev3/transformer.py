@@ -16,9 +16,11 @@ from __future__ import annotations
 
 from max import functional as F
 from max.nn import Module
+from max.nn.common_layers.mesh_axis import TP
 from max.nn.linear import Linear
 from max.nn.sequential import ModuleList
-from max.tensor import Tensor
+from max.tensor import Tensor, default_device, default_dtype, defaults
+from max.tensor.sharding import DeviceMesh
 
 from .layers import (
     AdaLayerNormContinuous,
@@ -26,6 +28,7 @@ from .layers import (
     Flux2PosEmbed,
     Flux2TimestepGuidanceEmbeddings,
 )
+from .layers.attention import flux2_rope_freqs_cis
 from .model_config import Flux2BlockQuant, Flux2Config
 from .transformer_blocks import (
     Flux2SingleTransformerBlock,
@@ -36,45 +39,64 @@ from .transformer_blocks import (
 class Flux2Transformer2DModel(Module[..., Tensor]):
     """FLUX.2 transformer (8 dual-stream + 48 single-stream blocks).
 
-    Mirrors :class:`max.pipelines.architectures.flux2.flux2.Flux2Transformer2DModel`
-    single-device path: the legacy ``Allreduce`` / ``Signals`` plumbing
-    and per-device stream replication are out of scope for the
-    single-GPU port.  Unlike the legacy model, the per-Linear NVFP4
-    quantization plan (``Flux2BlockQuant.resolve``) is honored here:
-    where the plan says quantized, the Linear is a
-    :class:`~max.nn.common_layers.quant_linear.QuantizedLinear` whose
-    ``NVFP4Tensor`` weight binds the checkpoint's packed uint8 weights
-    plus ``weight_scale`` / ``weight_scale_2`` / ``input_scale`` leaves.
+    Mirrors :class:`max.pipelines.architectures.flux2.flux2.Flux2Transformer2DModel`.
+    With more than one device in ``config.devices``, the blocks are tensor
+    parallel: the attention is split by heads and each MLP by its hidden
+    width, and each block sums the parts with an allreduce. The embedders,
+    the modulation, ``norm_out`` and ``proj_out`` run on the first device,
+    which also holds the input and the output.
+
+    Unlike the legacy model, the per-Linear NVFP4 quantization plan
+    (``Flux2BlockQuant.resolve``) is honored: where the plan says
+    quantized, the Linear is a
+    :class:`~max.nn.common_layers.quant_linear.QuantizedLinear`. NVFP4
+    has no tensor-parallel path yet, so it needs a single device.
     """
 
     def __init__(self, config: Flux2Config) -> None:
+        num_attention_heads = config.num_attention_heads
+
+        # A device holds whole attention heads, so the device count must
+        # divide the head count: 1, 2, 4 or 8 devices for FLUX.2-dev's 48.
+        num_devices = len(config.devices)
+        if num_attention_heads % num_devices:
+            raise ValueError(
+                "The transformer splits its attention heads over its devices,"
+                f" so the device count ({num_devices}) must divide the"
+                f" attention heads ({num_attention_heads})."
+            )
+        if config.quant_config is not None and num_devices > 1:
+            raise ValueError(
+                "NVFP4 FLUX.2 runs on one device, but the config has"
+                f" {num_devices}."
+            )
+        devices = tuple(ref.to_device() for ref in config.devices)
+        self.mesh = DeviceMesh(devices, (num_devices,), (TP,))
+        # A device scope also sets the default dtype from its first device,
+        # so keep the dtype of the caller's context for the weights.
+        dtype, _ = defaults()
+
+        self.patch_size = config.patch_size
+        self.out_channels = config.out_channels or config.in_channels
+        self.inner_dim = num_attention_heads * config.attention_head_dim
+        self.in_channels = config.in_channels
+        self.joint_attention_dim = config.joint_attention_dim
+
+        with default_device(devices[0]), default_dtype(dtype):
+            self._init_head_and_tail(config)
+        with default_device(self.mesh), default_dtype(dtype):
+            self._init_blocks(config)
+
+    def _init_head_and_tail(self, config: Flux2Config) -> None:
         patch_size = config.patch_size
         in_channels = config.in_channels
-        out_channels = config.out_channels
-        num_layers = config.num_layers
-        num_single_layers = config.num_single_layers
-        attention_head_dim = config.attention_head_dim
-        num_attention_heads = config.num_attention_heads
         joint_attention_dim = config.joint_attention_dim
-        timestep_guidance_channels = config.timestep_guidance_channels
-        mlp_ratio = config.mlp_ratio
-        axes_dims_rope = config.axes_dims_rope
-        rope_theta = config.rope_theta
         eps = config.eps
-        quant_config = config.quant_config
-        nvfp4_layers_bfl = config.nvfp4_layers_bfl
-
-        self.patch_size = patch_size
-        self.out_channels = out_channels or in_channels
-        self.inner_dim = num_attention_heads * attention_head_dim
-        self.in_channels = in_channels
-        self.joint_attention_dim = joint_attention_dim
-
         self.pos_embed = Flux2PosEmbed(
-            theta=rope_theta, axes_dim=axes_dims_rope
+            theta=config.rope_theta, axes_dim=config.axes_dims_rope
         )
         self.time_guidance_embed = Flux2TimestepGuidanceEmbeddings(
-            in_channels=timestep_guidance_channels,
+            in_channels=config.timestep_guidance_channels,
             embedding_dim=self.inner_dim,
             bias=False,
             guidance_embeds=config.guidance_embeds,
@@ -92,6 +114,29 @@ class Flux2Transformer2DModel(Module[..., Tensor]):
         self.context_embedder = Linear(
             joint_attention_dim, self.inner_dim, bias=False
         )
+        self.norm_out = AdaLayerNormContinuous(
+            embedding_dim=self.inner_dim,
+            conditioning_embedding_dim=self.inner_dim,
+            elementwise_affine=False,
+            eps=eps,
+            bias=False,
+            # Only NVFP4 runs load BFL's single-file layout, whose final
+            # modulation is ordered (shift, scale).
+            shift_first=config.quant_config is not None,
+        )
+        self.proj_out = Linear(
+            self.inner_dim,
+            patch_size * patch_size * self.out_channels,
+            bias=False,
+        )
+
+    def _init_blocks(self, config: Flux2Config) -> None:
+        num_attention_heads = config.num_attention_heads
+        attention_head_dim = config.attention_head_dim
+        mlp_ratio = config.mlp_ratio
+        eps = config.eps
+        quant_config = config.quant_config
+        nvfp4_layers_bfl = config.nvfp4_layers_bfl
         self.transformer_blocks = ModuleList[Flux2TransformerBlock](
             [
                 Flux2TransformerBlock(
@@ -105,7 +150,7 @@ class Flux2Transformer2DModel(Module[..., Tensor]):
                         i, quant_config, nvfp4_layers_bfl
                     ),
                 )
-                for i in range(num_layers)
+                for i in range(config.num_layers)
             ]
         )
         self.single_transformer_blocks = ModuleList[
@@ -121,21 +166,12 @@ class Flux2Transformer2DModel(Module[..., Tensor]):
                     bias=False,
                     quant_config=quant_config,
                 )
-                for _ in range(num_single_layers)
+                for _ in range(config.num_single_layers)
             ]
         )
-        self.norm_out = AdaLayerNormContinuous(
-            embedding_dim=self.inner_dim,
-            conditioning_embedding_dim=self.inner_dim,
-            elementwise_affine=False,
-            eps=eps,
-            bias=False,
-        )
-        self.proj_out = Linear(
-            self.inner_dim,
-            patch_size * patch_size * self.out_channels,
-            bias=False,
-        )
+
+    def _to_blocks(self, x: Tensor) -> Tensor:
+        return F.distributed_broadcast(x, self.mesh)
 
     def forward(
         self,
@@ -177,23 +213,30 @@ class Flux2Transformer2DModel(Module[..., Tensor]):
         guidance = (guidance * 1000.0).cast(hidden_states.dtype)
         temb = self.time_guidance_embed(timestep, guidance)
 
-        double_stream_mod_img_tuple = self.double_stream_modulation_img(temb)
-        double_stream_mod_txt_tuple = self.double_stream_modulation_txt(temb)
-        single_stream_mod_tuple = self.single_stream_modulation(temb)
-        double_stream_mod_img = (
-            double_stream_mod_img_tuple[0],
-            double_stream_mod_img_tuple[1],
+        # The modulation projections run on the first device. Each fused
+        # output goes to the blocks' devices as one tensor, before the split.
+        mod_img = self.double_stream_modulation_img.split(
+            self._to_blocks(self.double_stream_modulation_img.project(temb))
         )
-        double_stream_mod_txt = (
-            double_stream_mod_txt_tuple[0],
-            double_stream_mod_txt_tuple[1],
+        mod_txt = self.double_stream_modulation_txt.split(
+            self._to_blocks(self.double_stream_modulation_txt.project(temb))
         )
-        single_stream_mod = single_stream_mod_tuple[0]
+        double_stream_mod_img = (mod_img[0], mod_img[1])
+        double_stream_mod_txt = (mod_txt[0], mod_txt[1])
+        single_stream_mod = self.single_stream_modulation.split(
+            self._to_blocks(self.single_stream_modulation.project(temb))
+        )[0]
 
-        hidden_states = self.x_embedder(hidden_states)
-        encoder_hidden_states = self.context_embedder(encoder_hidden_states)
+        hidden_states = self._to_blocks(self.x_embedder(hidden_states))
+        encoder_hidden_states = self._to_blocks(
+            self.context_embedder(encoder_hidden_states)
+        )
         ids = F.concat([txt_ids, img_ids], axis=0)
-        image_rotary_emb = self.pos_embed(ids)
+        # Every attention layer reads the same packed table, so it is built
+        # once and sent to the blocks' devices as one tensor.
+        image_rotary_emb = self._to_blocks(
+            flux2_rope_freqs_cis(*self.pos_embed(ids))
+        )
 
         for block in self.transformer_blocks:
             encoder_hidden_states, hidden_states = block(
@@ -213,6 +256,8 @@ class Flux2Transformer2DModel(Module[..., Tensor]):
                 image_rotary_emb=image_rotary_emb,
             )
 
-        hidden_states = hidden_states[:, num_txt_tokens:, :]
+        # Every device holds the full state after the last block's
+        # allreduce. The tail runs on the first device's copy.
+        hidden_states = hidden_states.local_shards[0][:, num_txt_tokens:, :]
         hidden_states = self.norm_out(hidden_states, temb)
         return self.proj_out(hidden_states)

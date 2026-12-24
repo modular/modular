@@ -43,7 +43,7 @@ REPO_ROOT = Path(
 )
 ARCH_BASE = REPO_ROOT / "max" / "python" / "max" / "pipelines" / "architectures"
 DOCS_DIR = REPO_ROOT / "max" / "python" / "docs"
-SIDEBARS_JSON = REPO_ROOT / "max" / "docs" / "site" / "sidebars.json"
+SIDEBARS_JSON = REPO_ROOT / "max" / "docs" / "site" / "docs" / "sidebars.json"
 
 # Maps PipelineTask enum values to human-readable category headings.
 # Ordered by display priority on the index page.

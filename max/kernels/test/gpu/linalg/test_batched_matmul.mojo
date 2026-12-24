@@ -678,7 +678,7 @@ def late_fill_kernel(
     var tid = Int(thread_idx.x + block_idx.x * block_dim.x)
     var stride = Int(grid_dim.x * block_dim.x)
     for i in range(tid, Int(n), stride):
-        dst[i] = Scalar[DType.bfloat16](1)
+        dst.unsafe_offset(i)[] = Scalar[DType.bfloat16](1)
 
 
 def copy_without_wait_kernel(
@@ -691,7 +691,7 @@ def copy_without_wait_kernel(
     var tid = Int(thread_idx.x + block_idx.x * block_dim.x)
     var stride = Int(grid_dim.x * block_dim.x)
     for i in range(tid, Int(n), stride):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 # Long enough to dwarf the host-side cost of enqueueing the consumer, so the

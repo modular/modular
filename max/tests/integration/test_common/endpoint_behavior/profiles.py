@@ -13,7 +13,7 @@
 """Reads model profile files and finds the baseline of each test.
 
 A model profile is one YAML file. It holds the profile's name, the
-parameters that tests read as inputs, and one baseline row per test:
+parameters that tests read as inputs, and optional baseline overrides:
 
 .. code-block:: yaml
 
@@ -236,11 +236,14 @@ def _read_row(test_id: str, written: object, problems: list[str]) -> Row | None:
             f"`expect` is the list {expect!r}. Write an interval in quotes,"
             ' such as "[0.95, 1]", and a category as {one_of: [...]}'
         )
-    elif isinstance(expect, Mapping) and isinstance(expect.get("one_of"), list):
+    elif isinstance(expect, Mapping):
         # YAML reads an unquoted yes, no, on, off or 1 as another type.
-        not_text = [
-            label for label in expect["one_of"] if not isinstance(label, str)
-        ]
+        labels = expect.get("one_of", expect.get("none_of"))
+        not_text = (
+            [label for label in labels if not isinstance(label, str)]
+            if isinstance(labels, list)
+            else []
+        )
         if not_text:
             found.append(
                 "`expect` has labels that are not text:"
@@ -290,8 +293,18 @@ def load_profile(path: Path) -> Profile:
     """
     try:
         with path.open(encoding="utf-8") as file:
-            written = yaml.load(file, Loader=_UniqueKeyLoader)
-    except (OSError, yaml.YAMLError) as error:
+            return parse_profile(path, file.read())
+    except OSError as error:
+        raise ProfileError(
+            f"The profile file {path} cannot be read: {error}"
+        ) from error
+
+
+def parse_profile(path: Path, text: str) -> Profile:
+    """Validates a proposed file before writing it."""
+    try:
+        written = yaml.load(text, Loader=_UniqueKeyLoader)
+    except yaml.YAMLError as error:
         raise ProfileError(
             f"The profile file {path} cannot be read: {error}"
         ) from error
@@ -424,48 +437,37 @@ def find_profile(name: str, directories: Sequence[Path]) -> Path:
     )
 
 
+def baseline_source(profile: Profile | None, test_id: str) -> str:
+    """Identifies an explicit pin even when it equals the default."""
+    return (
+        "profile"
+        if profile is not None and test_id in profile.rows
+        else "default"
+    )
+
+
 def baseline_of(
     profile: Profile | None,
     test_id: str,
     default: Baseline,
-    pending: Pending | None,
 ) -> Baseline | Pending:
-    """Finds the baseline that judges one test in a run.
-
-    The most specific setting wins. A row with a value gates, also when
-    the test is marked pending. A pending row does not gate. Without a row,
-    a test that is marked pending does not gate. Without a profile, every
-    other test is judged against its default.
-
-    A row gates with its own value also when it differs from the default
-    and gives no reason, so a change of a default breaks no profile.
-    ``lacks_reason`` finds such a row.
+    """Resolves a profile override or inherits the test default.
 
     Args:
-        profile: The profile of the run, or ``None`` for a run without one.
-        test_id: The id of the test.
-        default: The default baseline from the test's marker.
-        pending: The pending baseline from the test's marker, or ``None``
-            for a test that is not marked pending.
+        profile: The selected profile, or ``None`` to use test defaults.
+        test_id: The test's full ID, including any parameter ID.
+        default: The test's declared baseline and result type.
 
     Returns:
-        The baseline of the test.
+        The default for an absent row, or the row's baseline or deferral.
 
     Raises:
-        BaselineError: If the profile has no row for a test that is not
-            marked pending, or if the value of the row does not have the
-            form of the test's result type.
+        BaselineError: If the override is invalid for the result type.
+            An invalid row never inherits the default.
     """
-    row = profile.rows.get(test_id) if profile is not None else None
-    if profile is None or row is None:
-        if pending is not None:
-            return pending
-        if profile is None:
-            return default
-        raise BaselineError(
-            f"the profile {profile.name} has no row for this test, and the"
-            " test is not marked pending"
-        )
+    if profile is None or test_id not in profile.rows:
+        return default
+    row = profile.rows[test_id]
     if row.pending:
         return Pending(row.deadline)
     kind = default.result_type.value
@@ -504,5 +506,6 @@ def lacks_reason(
         row is not None
         and row.reason is None
         and isinstance(baseline, Baseline)
-        and baseline.expect != default.expect
+        and (baseline.expect, baseline.exclude)
+        != (default.expect, default.exclude)
     )

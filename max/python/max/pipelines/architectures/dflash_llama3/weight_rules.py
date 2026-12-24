@@ -22,13 +22,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from max.pipelines.lib import WeightRule
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 __all__ = ["dflash_llama3_weight_rules"]
 
 
 def dflash_llama3_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns no rules: the draft takes the checkpoint's names as stored.
 

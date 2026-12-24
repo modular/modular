@@ -30,7 +30,7 @@ from linalg.fp4_utils import (
     MXFP8_SF_VECTOR_SIZE,
     get_scaling_kind,
 )
-from max.gpu.host.info import B200, _is_sm10x_gpu
+from max.gpu.host.info import _is_sm10x_gpu
 from std.collections import Optional
 from linalg.utils import (
     ElementwiseComputeFn,
@@ -437,11 +437,11 @@ def _heuristic_and_outliers_dispatch_impl[
     # launched twice. When that exceeds one wave of SMs (N >= ~9.5K, e.g. the
     # fused M3.1 QKV projection), the heuristic config wins: 14us vs 22us at
     # M=16, N=9856, K=6144 on B200. FP4 formats keep the small-BN kernel.
-    # The wave estimate uses B200's SM count; revisit for other SM10x parts.
+    # Size the wave estimate from the active SM10x part's SM count.
     # Skipping small-BN exposes heuristic misses to the vendor fallback.
     comptime two_m_tiles_fit_one_wave = (
         scaling_kind != UMMAKind.KIND_MXF8F6F4
-        or ceildiv(static_N, 128) * 2 <= B200.gpu_info().sm_count
+        or ceildiv(static_N, 128) * 2 <= ctx.default_device_info.sm_count
     )
     if m <= 8 or (m <= 16 and two_m_tiles_fit_one_wave):
         # Larger k-groups shorten the mainloop for this latency-bound skinny

@@ -307,7 +307,7 @@ struct Context[params: ContextParams](TrivialRegisterPassable):
         Returns:
             The alignment in elements -- matches `element_alignment` in
             `graph_compiler/extensibility/tensor_arg_traits.mojo` and
-            `managed_tensor_slice.mojo`, which multiply this by
+            `tile_load_store.mojo`, which multiply this by
             `align_of[dtype]()` to get the byte alignment passed to the
             backend. Named to match that convention explicitly, since a
             caller that instead hands this straight to a raw byte-level

@@ -47,3 +47,8 @@ measured a different population, or cannot be compared with earlier runs.
   file and the workload YAML.
 - A doc example with a flag spelling the parser rejects, such as a negated
   nested flag (`--load.no-steady-state-filtering`).
+
+## Never a finding
+
+- A metric definition that departs from vLLM's, when the PR says so and
+  updates `metrics_invariants.md` to match.

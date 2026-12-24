@@ -224,10 +224,12 @@ custom messages. See the
 
 ## Step 6: driver hooks and the first kernel
 
-Unchanged: `OpenCLMaxPluginHooks` (`max/mojo/max/_plugin/opencl/__init__.mojo`)
-overrides none of the driver hooks, because the driver takes only the grid and
-block of a launch. The first kernels (M4) run on every device:
-`max/test/opencl_vector_add.mojo`, `opencl_block_reduce.mojo`,
+`OpenCLMaxPluginHooks` (`max/mojo/max/_plugin/opencl/__init__.mojo`) implements
+the three launch members that
+[execution config](../../docs/bring-up.md#execution-config) describes. The
+driver takes only the grid and block of a launch, so `_normalize_config` raises
+for launch attributes and for dynamic shared memory. The first kernels (M4) run
+on every device: `max/test/opencl_vector_add.mojo`, `opencl_block_reduce.mojo`,
 `opencl_kernel_args.mojo` and `opencl_struct_args.mojo`, except
 `opencl_struct_args.mojo` on the Intel CPU (see the
 [known issues section in the SPIR-V doc](spirv.md#known-issues)). On macOS they
@@ -250,7 +252,7 @@ As in the
 [hardware tests of the bring-up workflow](../../docs/bring-up.md#hardware-tests),
 with these differences:
 
-- The eight Mojo device tests (`max/test/BUILD.bazel`) are tagged `local`,
+- The Mojo device tests (`max/test/BUILD.bazel`) are tagged `local`,
   `no-remote`, `no-sandbox` and `manual`, and so are the C++ tests that reach
   a runtime.
 - The [negative control](../README.md#negative-control) must fail on every

@@ -375,9 +375,9 @@ def _row_scan_body[
         # skips the handoff and its two barriers.
         if tile < chunk_len:
             if tid == threads - 1:
-                tile_total[0] = offset + thread_sum
+                tile_total[] = offset + thread_sum
             barrier()
-            carry_in = tile_total[0]
+            carry_in = tile_total[]
             # The last thread rewrites `tile_total` on the next trip.
             barrier()
 
@@ -569,9 +569,9 @@ def _row_chain_body[
             # flight at once rather than one wait at a time.
             for earlier in range(chunk):
                 carry += totals[row, earlier]
-        carry_box[0] = carry
+        carry_box[] = carry
     barrier()
-    var carry_in = carry_box[0]
+    var carry_in = carry_box[]
 
     comptime if reverse:
         comptime for k in range(items):

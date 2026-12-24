@@ -604,6 +604,28 @@ bool ASTType::isEqualCanon(ASTType other) const {
 /// Return true if this is a None type.
 bool ASTType::isNoneType() const { return sugarIsa<KGEN::NoneType>(mlirType); }
 
+/// Return true if this type has no values: an `enum` or `union` without
+/// cases, such as the standard library's `Never`, or `!kgen.never`.
+bool ASTType::isUninhabited(SharedState &shared) const {
+  if (sugarIsa<KGEN::NeverType>(mlirType))
+    return true;
+  if (!sugarIsa<LIT::StructType>(mlirType))
+    return false;
+  auto *decl = dyn_cast_if_present<StructASTDecl>(getDecl(shared));
+  if (!decl || !decl->getOp().isEnumOrUnion())
+    return false;
+  // The cases are parsed with the body. While the type's own signature
+  // resolves, they are not parsed yet, and resolving the body would report a
+  // cycle.
+  DeclResolver &resolver = shared.getDeclResolver();
+  if (decl->resolvedness < DeclResolvedness::body &&
+      resolver.isAlreadyProcessing(*decl))
+    return false;
+  if (failed(resolver.resolveBody(*decl, decl->getLoc())))
+    return false;
+  return decl->getOp().getFields().getOps<EnumCaseOp>().empty();
+}
+
 /// Return true if this is a TypeCheckError type.
 bool ASTType::isTypeCheckErrorType() const {
   return sugarIsa<TypeCheckErrorType>(mlirType);
@@ -828,7 +850,7 @@ TriBool ASTType::isSpecialFunctionTrivial(llvm::SMLoc loc,
       fieldIsTrivial, StringAttr::get(ctx, "_mlir_value"),
       SIMDAttr::getScalarBool(ctx, true).getType());
 
-  TypedAttr proposition = getCanonicalAttr(deShortCircuitCond(isTrivialValue));
+  TypedAttr proposition = getCanonicalAttr(isTrivialValue);
   return isPropositionImplied(proposition, assumptions);
 }
 

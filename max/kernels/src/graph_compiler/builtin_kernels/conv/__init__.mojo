@@ -554,7 +554,9 @@ struct ConvCPU:
 
         # The epilogue closure copies its capture into the kernel's loops, so
         # refine the output to the register-passable value it arrives as.
-        comptime assert conforms_to(type_of(output), TrivialRegisterPassable)
+        comptime assert conforms_to(
+            type_of(output), Deinitable & ImplicitlyCopyable & RegisterPassable
+        )
 
         @inline(.always)
         def output_fn[
@@ -1125,7 +1127,9 @@ struct ConvTransposeCPU:
 
         # The epilogue closure copies its capture into the kernel's loops, so
         # refine the output to the register-passable value it arrives as.
-        comptime assert conforms_to(type_of(output), TrivialRegisterPassable)
+        comptime assert conforms_to(
+            type_of(output), Deinitable & ImplicitlyCopyable & RegisterPassable
+        )
 
         @inline(.always)
         def output_fn[

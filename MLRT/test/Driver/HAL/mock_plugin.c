@@ -28,6 +28,11 @@
 ///     M_DRIVER_STATUS_UNSUPPORTED
 ///   - MOCK_MAX_CONTEXTS_PER_DEVICE caps the live contexts on each device and
 ///     reports the cap as `max_contexts_per_device`
+///   - MOCK_RUNTIME_SUBALLOCATION=1 reports `runtime_suballocation` and an
+///     `allocation_alignment` of 256 bytes, or of MOCK_ALLOCATION_ALIGNMENT
+///     when that is set (=none leaves the alignment out); =0 reports
+///     `runtime_suballocation` as 0; =error refuses both with
+///     M_DRIVER_STATUS_UNKNOWN_ERROR
 
 #include "HAL/M_driver_api.h"
 
@@ -369,6 +374,26 @@ M_driver_status_t M_driver_device_property(M_driver_device_t device,
           0) {
     *(int64_t *)value = max_contexts;
     return M_DRIVER_STATUS_SUCCESS;
+  }
+  const char *suballocation = getenv("MOCK_RUNTIME_SUBALLOCATION");
+  const bool is_suballocation =
+      strcmp(property_name, M_DRIVER_DEVICE_PROPERTY_RUNTIME_SUBALLOCATION) ==
+      0;
+  const bool is_alignment =
+      strcmp(property_name, M_DRIVER_DEVICE_PROPERTY_ALLOCATION_ALIGNMENT) == 0;
+  if (suballocation && (is_suballocation || is_alignment)) {
+    if (strcmp(suballocation, "error") == 0)
+      return M_DRIVER_STATUS_UNKNOWN_ERROR;
+    const bool on = strcmp(suballocation, "1") == 0;
+    if (is_suballocation) {
+      *(int64_t *)value = on ? 1 : 0;
+      return M_DRIVER_STATUS_SUCCESS;
+    }
+    const char *alignment = getenv("MOCK_ALLOCATION_ALIGNMENT");
+    if (on && !(alignment && strcmp(alignment, "none") == 0)) {
+      *(uint64_t *)value = alignment ? strtoull(alignment, NULL, 10) : 256;
+      return M_DRIVER_STATUS_SUCCESS;
+    }
   }
   // Opt-in, so tests that expect no arch from the mock keep getting none.
   const char *arch = getenv("MOCK_DEVICE_ARCH");

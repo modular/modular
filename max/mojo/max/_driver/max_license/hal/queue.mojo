@@ -18,7 +18,7 @@ from .plugin import (
     FunctionHandle,
     ContextHandle,
 )
-from .plugins import M_driver_queue_execute_config_gpu
+from .plugins import M_driver_dim, M_driver_queue_execute_config_gpu
 from max._plugin import MaxPluginForTarget
 from .buffer import Buffer, BufferView
 from .context import Context
@@ -314,18 +314,11 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         )
 
     # TODO: revisit all of these when we get to queue dependency ordering
-    def execute_raw_grid_block[
-        attributes_origin: ImmOrigin
-    ](
+    def execute_raw_grid_block(
         self,
         func: FunctionHandle,
-        grid: Tuple[UInt32, UInt32, UInt32],
-        block: Tuple[UInt32, UInt32, UInt32],
+        config: M_driver_queue_execute_config_gpu[_],
         args: UntypedKernelArgsSpan,
-        shared_mem_bytes: UInt32 = 0,
-        attributes: Optional[
-            ImmSpan[LaunchAttribute, attributes_origin]
-        ] = Optional[ImmSpan[LaunchAttribute, ImmUnsafeUntrackedOrigin]](),
     ) raises HALError:
         """
         Enqueues an execution of the passed function as a kernel on this queue.
@@ -333,17 +326,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         Totally ordered with respect to other operations within this queue
         if backed by a stream.
         """
-        self._raw[].execute_function(
-            self._handle,
-            func,
-            M_driver_queue_execute_config_gpu(
-                grid=grid,
-                block=block,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes,
-            ),
-            args,
-        )
+        self._raw[].execute_function(self._handle, func, config, args)
 
     def execute_grid_block(
         self,
@@ -387,14 +370,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             )
 
         var gpu_config = M_driver_queue_execute_config_gpu(
-            grid=Tuple(
-                UInt32(grid_dim.x()), UInt32(grid_dim.y()), UInt32(grid_dim.z())
-            ),
-            block=Tuple(
-                UInt32(block_dim.x()),
-                UInt32(block_dim.y()),
-                UInt32(block_dim.z()),
-            ),
+            grid=M_driver_dim(unchecked=grid_dim),
+            block=M_driver_dim(unchecked=block_dim),
             shared_mem_bytes=UInt32(
                 execution_config.get_near_compute_scratchpad_usage()
             ),

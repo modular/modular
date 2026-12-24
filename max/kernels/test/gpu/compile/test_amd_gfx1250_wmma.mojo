@@ -34,13 +34,12 @@ int32 bit lanes, the format's own element dtype, and 4-bit data packed into
 
 from max.gpu.compute.arch.mma_amd import wmma_cdna, wmma_scale_cdna
 from max.gpu.compute.mma import mma
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import MI455X
 from max.gpu.host.compile import _compile_code
 from std.sys import align_of, get_defined_string
 from std.sys._build import is_debug_build
 from std.testing import assert_equal, assert_true
 
-comptime MI455X_TARGET = get_gpu_target["mi455x"]()
 
 comptime ASSERT_MODE = get_defined_string["ASSERT", "safe"]()
 """The `-D ASSERT=` level this test was compiled with; `safe` when unset."""
@@ -538,17 +537,13 @@ def _check_combo[
     ]
     var label = String(t"{opcode} with a_reuse={a_reuse}, b_reuse={b_reuse}")
 
-    var ir = _compile_code[
-        kernel, target=MI455X_TARGET, emission_kind=.llvm
-    ]().asm
+    var ir = _compile_code[kernel, target=MI455X, emission_kind=.llvm]().asm
     assert_true(
         intrinsic_name in ir,
         String(t"expected {intrinsic_name} for {label}"),
     )
 
-    var asm = _compile_code[
-        kernel, target=MI455X_TARGET, emission_kind=.asm
-    ]().asm
+    var asm = _compile_code[kernel, target=MI455X, emission_kind=.asm]().asm
     var count = asm.count(opcode)
     assert_true(
         count == 1,
@@ -848,17 +843,13 @@ def _check_scale_combo[
         t" a_dtype {a_dtype}, b_dtype {b_dtype}"
     )
 
-    var ir = _compile_code[
-        kernel, target=MI455X_TARGET, emission_kind=.llvm
-    ]().asm
+    var ir = _compile_code[kernel, target=MI455X, emission_kind=.llvm]().asm
     assert_true(
         intrinsic_name in ir,
         String(t"expected {intrinsic_name} for {label}"),
     )
 
-    var asm = _compile_code[
-        kernel, target=MI455X_TARGET, emission_kind=.asm
-    ]().asm
+    var asm = _compile_code[kernel, target=MI455X, emission_kind=.asm]().asm
     var count = asm.count(opcode)
     assert_true(
         count == 1,
@@ -1092,7 +1083,7 @@ def test_generic_mma_lowers_to_wmma() raises:
     comptime ASM_OPCODE = "v_wmma_f32_16x16x32_bf16"
 
     var ir = _compile_code[
-        _mma_kernel, target=MI455X_TARGET, emission_kind=.llvm
+        _mma_kernel, target=MI455X, emission_kind=.llvm
     ]().asm
     assert_true(
         INTRINSIC_NAME in ir,
@@ -1100,7 +1091,7 @@ def test_generic_mma_lowers_to_wmma() raises:
     )
 
     var asm = _compile_code[
-        _mma_kernel, target=MI455X_TARGET, emission_kind=.asm
+        _mma_kernel, target=MI455X, emission_kind=.asm
     ]().asm
     assert_true(
         asm.count(ASM_OPCODE) == 1,

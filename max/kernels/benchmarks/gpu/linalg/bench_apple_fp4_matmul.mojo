@@ -62,13 +62,15 @@ def _fill_packed(
         state ^= state << UInt64(13)
         state ^= state >> UInt64(7)
         state ^= state << UInt64(17)
-        packed[i] = UInt8(state & UInt64(0xFF))
+        packed.unsafe_offset(i)[] = UInt8(state & UInt64(0xFF))
     for i in range(nscale):
         state ^= state << UInt64(13)
         state ^= state >> UInt64(7)
         state ^= state << UInt64(17)
         var v = Int(state % UInt64(4)) + 1
-        scales[i] = (Float32(v) * Float32(0.5)).cast[.float8_e4m3fn]()
+        scales.unsafe_offset(i)[] = (Float32(v) * Float32(0.5)).cast[
+            .float8_e4m3fn
+        ]()
 
 
 def _bench_fp4_shape(

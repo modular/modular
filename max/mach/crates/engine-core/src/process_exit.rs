@@ -18,9 +18,11 @@
 /// `std::process::exit` runs both while other threads still hold the GPU and
 /// NCCL, and MLRT's handlers (for example `CUFile`'s driver close) can then
 /// hang the process instead of ending it. `_exit` ends every thread at once,
-/// so concurrent calls from several replica threads are safe. Buffered
+/// so concurrent calls from several replica threads are safe. It waits up
+/// to 2 s for the log sinks to write the lines logged so far. Other buffered
 /// output and telemetry are not flushed: flush first if they matter.
 pub fn exit_now(code: i32) -> ! {
+    engine_telemetry::flush_logs(std::time::Duration::from_secs(2));
     // SAFETY: `_exit` takes no pointers and does not return.
     unsafe { libc::_exit(code) }
 }

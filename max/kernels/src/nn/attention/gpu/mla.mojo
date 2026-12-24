@@ -332,7 +332,7 @@ trait MLAKernels:
         scalar_args_buf: NullableTileTensor[
             DType.int64, address_space=.generic, ...
         ],
-        kv_input_row_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
+        kv_input_row_offsets: Optional[ImmutTileTensor1D[.uint32]] = None,
         num_partitions: Optional[Int] = None,
         q_scale_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]] = None,
         d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
@@ -340,7 +340,7 @@ trait MLAKernels:
         topk_lengths: TopkLengthsPtrType = null_pointer[TopkLengthsPtrType](),
         attn_sink_ptr: AttnSinkPtrType = null_pointer[AttnSinkPtrType](),
         # Extra KV: separate always-attend cache operand.
-        extra_k: OptionalReg[k_t] = None,
+        extra_k: Optional[k_t] = None,
         extra_d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
         extra_indices_stride: Int = 0,
         extra_topk_lengths: TopkLengthsPtrType = unread_pointer[
@@ -527,7 +527,7 @@ trait MLAKernels:
         max_prompt_len: Int,
         scale: Float32,
         ctx: DeviceContext,
-        cache_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
+        cache_offsets: Optional[ImmutTileTensor1D[.uint32]] = None,
     ) raises:
         """Dispatches an MLA prefill request to the vendor's kernels.
 
@@ -634,7 +634,7 @@ struct AMDMLA(MLAKernels):
         scalar_args_buf: NullableTileTensor[
             DType.int64, address_space=.generic, ...
         ],
-        kv_input_row_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
+        kv_input_row_offsets: Optional[ImmutTileTensor1D[.uint32]] = None,
         num_partitions: Optional[Int] = None,
         q_scale_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]] = None,
         d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
@@ -642,7 +642,7 @@ struct AMDMLA(MLAKernels):
         topk_lengths: TopkLengthsPtrType = null_pointer[TopkLengthsPtrType](),
         attn_sink_ptr: AttnSinkPtrType = null_pointer[AttnSinkPtrType](),
         # Extra KV: separate always-attend cache operand.
-        extra_k: OptionalReg[k_t] = None,
+        extra_k: Optional[k_t] = None,
         extra_d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
         extra_indices_stride: Int = 0,
         extra_topk_lengths: TopkLengthsPtrType = unread_pointer[
@@ -1391,7 +1391,7 @@ struct AMDMLA(MLAKernels):
         max_prompt_len: Int,
         scale: Float32,
         ctx: DeviceContext,
-        cache_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
+        cache_offsets: Optional[ImmutTileTensor1D[.uint32]] = None,
     ) raises:
         """Dispatches an MLA prefill request to the AMD kernels."""
         comptime num_heads = config.num_heads
@@ -1616,7 +1616,7 @@ struct SM100MLA(MLAKernels):
         scalar_args_buf: NullableTileTensor[
             DType.int64, address_space=.generic, ...
         ],
-        kv_input_row_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
+        kv_input_row_offsets: Optional[ImmutTileTensor1D[.uint32]] = None,
         num_partitions: Optional[Int] = None,
         q_scale_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]] = None,
         d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
@@ -1624,7 +1624,7 @@ struct SM100MLA(MLAKernels):
         topk_lengths: TopkLengthsPtrType = null_pointer[TopkLengthsPtrType](),
         attn_sink_ptr: AttnSinkPtrType = null_pointer[AttnSinkPtrType](),
         # Extra KV: separate always-attend cache operand.
-        extra_k: OptionalReg[k_t] = None,
+        extra_k: Optional[k_t] = None,
         extra_d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
         extra_indices_stride: Int = 0,
         extra_topk_lengths: TopkLengthsPtrType = unread_pointer[
@@ -1860,7 +1860,7 @@ struct SM100MLA(MLAKernels):
         max_prompt_len: Int,
         scale: Float32,
         ctx: DeviceContext,
-        cache_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
+        cache_offsets: Optional[ImmutTileTensor1D[.uint32]] = None,
     ) raises:
         """Dispatches an MLA prefill request to the SM100 kernels."""
         comptime num_heads = config.num_heads
@@ -1963,7 +1963,7 @@ struct LegacyNVMLA(MLAKernels):
         scalar_args_buf: NullableTileTensor[
             DType.int64, address_space=.generic, ...
         ],
-        kv_input_row_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
+        kv_input_row_offsets: Optional[ImmutTileTensor1D[.uint32]] = None,
         num_partitions: Optional[Int] = None,
         q_scale_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]] = None,
         d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
@@ -1971,7 +1971,7 @@ struct LegacyNVMLA(MLAKernels):
         topk_lengths: TopkLengthsPtrType = null_pointer[TopkLengthsPtrType](),
         attn_sink_ptr: AttnSinkPtrType = null_pointer[AttnSinkPtrType](),
         # Extra KV: separate always-attend cache operand.
-        extra_k: OptionalReg[k_t] = None,
+        extra_k: Optional[k_t] = None,
         extra_d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
         extra_indices_stride: Int = 0,
         extra_topk_lengths: TopkLengthsPtrType = unread_pointer[
@@ -2308,7 +2308,7 @@ struct LegacyNVMLA(MLAKernels):
         max_prompt_len: Int,
         scale: Float32,
         ctx: DeviceContext,
-        cache_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
+        cache_offsets: Optional[ImmutTileTensor1D[.uint32]] = None,
     ) raises:
         """Dispatches an MLA prefill to the pre-Blackwell NVIDIA kernels."""
         comptime num_heads = config.num_heads
@@ -2438,7 +2438,7 @@ def flare_mla_decoding[
         DType.int64, address_space=.generic, ...
     ],
     q_max_seq_len: OptionalReg[Int] = None,
-    kv_input_row_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
+    kv_input_row_offsets: Optional[ImmutTileTensor1D[.uint32]] = None,
     num_partitions: Optional[Int] = None,
     # Per-token Q scale pointer: float32 array with one scale per Q token.
     # sigma_Q[q_token_idx] is folded into scale_log2e inside the Softmax function.
@@ -2455,7 +2455,7 @@ def flare_mla_decoding[
     attn_sink_ptr: AttnSinkPtrType = null_pointer[AttnSinkPtrType](),
     # Extra KV: separate always-attend cache. Tokens from extra_k are
     # appended after the topk tokens in a unified attention loop.
-    extra_k: OptionalReg[cache_t] = None,
+    extra_k: Optional[cache_t] = None,
     extra_d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
     extra_indices_stride: Int = 0,
     extra_topk_lengths: TopkLengthsPtrType = unread_pointer[
@@ -2675,7 +2675,7 @@ def flare_mla_decoding[
         comptime if per_token_scale_rope_aware:
             comptime rope_aware_config = MHAConfig[dtype](config.num_heads, 576)
             # Build extra_k_operand when extra_k is provided.
-            var extra_k_operand: OptionalReg[type_of(k_operand)] = None
+            var extra_k_operand: Optional[type_of(k_operand)] = None
             if case .some(extra_k) = extra_k:
                 extra_k_operand = KVCacheMHAOperand(extra_k)
 
@@ -2723,7 +2723,7 @@ def flare_mla_decoding[
             )
         else:
             # Build extra_k_operand when extra_k is provided.
-            var extra_k_operand: OptionalReg[type_of(k_operand)] = None
+            var extra_k_operand: Optional[type_of(k_operand)] = None
             if case .some(extra_k) = extra_k:
                 extra_k_operand = KVCacheMHAOperand(extra_k)
 
@@ -3130,7 +3130,7 @@ def mla_splitk_reduce[
                     var lse = rebind[MutPointer[Float32, MutAnyOrigin]](
                         lse_out.value()
                     )
-                    lse[out_row] = row_lse(
+                    lse.unsafe_offset(out_row)[] = row_lse(
                         Float32(exp_sum), Float32(qk_max_global)
                     )
             var inv_global_exp_sum: Scalar[accum_type] = 0
@@ -3868,8 +3868,8 @@ def mla_decoding_single_batch[
     ]()
 
     comptime for i in range(WM):
-        rowmax[i] = min_or_neg_inf[accum_type]()
-        rowsum[i] = 0.0
+        rowmax.unsafe_offset(i)[] = min_or_neg_inf[accum_type]()
+        rowsum.unsafe_offset(i)[] = 0.0
 
     # Shared memory for P = Q * K^t
     var p_smem = k_smem.unsafe_offset(kv_smem_size).unsafe_bitcast[
@@ -4030,7 +4030,7 @@ def mla_decoding_single_batch[
         ](
             p_reg_tile,
             q_smem_iter.next_unsafe(ufloordiv(nope_dim, BK)),
-            k_rope_smem_iter,
+            k_rope_smem_iter.copy(),
             q_smem_iter.next_unsafe(ufloordiv(nope_dim, BK)),
             k_rope_smem_iter,
             ufloordiv(nope_dim, BK),
@@ -4173,7 +4173,7 @@ def mla_decoding_single_batch[
         ](
             output_reg_tile,
             p_smem_iter,
-            v_smem_iter,
+            v_smem_iter.copy(),
             p_smem_iter,
             v_smem_iter,
             ufloordiv(BN, BK),
@@ -4185,8 +4185,8 @@ def mla_decoding_single_batch[
 
     # Apply softmax denumerator.
     comptime for m_mma in range(num_m_mmas):
-        var rowsum_inv0 = recip(rowsum[2 * m_mma])
-        var rowsum_inv1 = recip(rowsum[2 * m_mma + 1])
+        var rowsum_inv0 = recip(rowsum.unsafe_offset(2 * m_mma)[])
+        var rowsum_inv1 = recip(rowsum.unsafe_offset(2 * m_mma + 1)[])
 
         comptime for n_mma in range(WN_O // 8):
             comptime for i in range(p_frag_size // 2):
@@ -4334,7 +4334,7 @@ def flare_mla_prefill[
     scale: Float32,
     ctx: DeviceContext,
     q_max_seq_len: OptionalReg[Int] = None,
-    cache_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
+    cache_offsets: Optional[ImmutTileTensor1D[.uint32]] = None,
 ) raises:
     """MLA prefill kernel that would only be called in the optimized compute
     graph. Only supports ragged Q/K/V inputs.
@@ -4524,7 +4524,7 @@ def flare_mla_prefill[
     scale: Float32,
     ctx: DeviceContext,
     q_max_seq_len: OptionalReg[Int] = None,
-    cache_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
+    cache_offsets: Optional[ImmutTileTensor1D[.uint32]] = None,
 ) raises:
     comptime assert rank == 3, "only support ragged inputs"
 
@@ -4648,7 +4648,7 @@ def flare_mla_prefill[
     scale: Float32,
     ctx: DeviceContext,
     q_max_seq_len: OptionalReg[Int] = None,
-    cache_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
+    cache_offsets: Optional[ImmutTileTensor1D[.uint32]] = None,
 ) raises:
     comptime assert rank == 3, "only support ragged inputs"
     comptime assert (
@@ -4766,7 +4766,7 @@ def flare_mla_prefill[
     scale: Float32,
     ctx: DeviceContext,
     q_max_seq_len: OptionalReg[Int] = None,
-    cache_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
+    cache_offsets: Optional[ImmutTileTensor1D[.uint32]] = None,
 ) raises:
     @inline(.always)
     def description_fn() {imm} -> String:
@@ -4902,7 +4902,7 @@ def flare_mla_prefill[
     scale: Float32,
     ctx: DeviceContext,
     q_max_seq_len: OptionalReg[Int] = None,
-    cache_offsets: OptionalReg[ImmutTileTensor1D[.uint32]] = None,
+    cache_offsets: Optional[ImmutTileTensor1D[.uint32]] = None,
 ) raises:
     @inline(.always)
     def description_fn() {imm} -> String:
@@ -5042,7 +5042,7 @@ def mla_prefill_amd[
     batch_size: Int32,
     seq_len_arg: Int32,
     valid_length_tt: TileTensor[.uint32, valid_layout, ImmAnyOrigin],
-    cache_offsets: OptionalReg[ImmutTileTensor1D[.uint32]],
+    cache_offsets: Optional[ImmutTileTensor1D[.uint32]],
     mask: mask_t,
     num_splits: Int32 = 1,
     lse_ptr: OptionalReg[MutPointer[Float32, MutUnsafeUntrackedOrigin]] = None,
@@ -5305,7 +5305,7 @@ def mla_prefill_legacy[
     batch_size: Int32,
     seq_len_arg: Int32,
     valid_length_tt: TileTensor[.uint32, valid_layout, ImmAnyOrigin],
-    cache_offsets: OptionalReg[ImmutTileTensor1D[.uint32]],
+    cache_offsets: Optional[ImmutTileTensor1D[.uint32]],
     mask: mask_t,
 ):
     var _batch_size = Int(batch_size)
@@ -5806,7 +5806,7 @@ def mla_prefill_single_batch[
         ](
             p_reg_tile,
             q_smem_iter,
-            k_smem_iter,
+            k_smem_iter.copy(),
             q_smem_iter,
             k_smem_iter,
             q_depth // BK,
@@ -5984,7 +5984,7 @@ def mla_prefill_single_batch[
             ](
                 output_reg_tile,
                 p_smem_iter,
-                v_smem_iter,
+                v_smem_iter.copy(),
                 p_smem_iter,
                 v_smem_iter,
                 ufloordiv(BN, BK),
@@ -6026,7 +6026,7 @@ def mla_prefill_single_batch[
             ](
                 output_reg_tile,
                 p_reg_iter,
-                v_smem_iter,
+                v_smem_iter.copy(),
                 p_smem_iter,
                 v_smem_iter,
                 ufloordiv(BN, BK),
@@ -6052,8 +6052,8 @@ def mla_prefill_single_batch[
 
     # Apply softmax denumerator.
     comptime for m_mma in range(num_m_mmas):
-        var rowsum_inv0 = recip(rowsum[2 * m_mma])
-        var rowsum_inv1 = recip(rowsum[2 * m_mma + 1])
+        var rowsum_inv0 = recip(rowsum.unsafe_offset(2 * m_mma)[])
+        var rowsum_inv1 = recip(rowsum.unsafe_offset(2 * m_mma + 1)[])
 
         comptime for n_mma in range(num_n_mmas_output):
             comptime for i in range(p_frag_size // 2):

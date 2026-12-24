@@ -97,7 +97,7 @@ def _scale_byte(token: Int, k: Int) -> UInt8:
 
 
 def _build_routing(
-    a_offsets_host: HostBuffer[.uint32],
+    mut a_offsets_host: HostBuffer[.uint32],
     num_tokens_by_expert: List[Int],
 ):
     """Fills `a_offsets_host` with the ragged per-expert prefix sums: [0] is 0

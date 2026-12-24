@@ -13,8 +13,8 @@
 """Pins the order of DeepSeek V3.2's wide data-parallel logits head.
 
 The tail is traced, not compiled or run, so this checks the ops and their
-order: the TP vocabulary gathers, then the replica join, then the float32
-cast and the padding mask on the joined logits.
+order: the TP vocabulary gathers, then the replica join, then the padding
+mask on the joined logits, which keep the head's dtype.
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ def _first(names: list[str], part: str) -> int:
     raise AssertionError(f"no {part} op in {names}")
 
 
-def test_the_wide_head_gathers_tp_then_joins_then_converts_and_masks() -> None:
+def test_the_wide_head_gathers_tp_then_joins_then_masks() -> None:
     mesh = DeviceMesh((CPU(),) * 4, (2, 2), ("dp", "tp"))
     mapping = DeviceMapping(mesh, (Sharded(0), Replicated()))
     types = [
@@ -84,12 +84,12 @@ def test_the_wide_head_gathers_tp_then_joins_then_converts_and_masks() -> None:
         names = _names(graph)
 
     assert not out.logits.is_distributed
-    assert out.logits.dtype == DType.float32
+    assert out.logits.dtype == DType.bfloat16
     assert str(out.logits.shape[1]) == str(_VOCAB)
     # On CPU a TP all-gather lowers to a concat: one per replica, then the
-    # replica join, all before the cast. The mask is a concat and add after.
-    cast = _first(names, "cast")
-    assert [name for name in names[:cast] if "concat" in name] == [
+    # replica join. The mask builds its own concat, then adds it to the
+    # joined logits.
+    add = _first(names, "rmo.add")
+    assert [name for name in names[:add] if "concat" in name] == [
         "rmo.concat"
-    ] * 3
-    assert "rmo.add" in names[cast:]
+    ] * 4

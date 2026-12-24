@@ -42,7 +42,7 @@ from max.pipelines.weights import (
     read_modelopt_quantized_layers,
     resolve_hf_quant_config,
 )
-from transformers.configuration_utils import PretrainedConfig
+from transformers import PreTrainedConfig
 
 from .interface import has_vision_tower
 from .model_config import (
@@ -170,7 +170,7 @@ class V41QuantizationInfo:
 
 
 def resolve_quantization_info(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
     state_dict: Mapping[str, object],
     num_hidden_layers: int,
 ) -> V41QuantizationInfo | None:
@@ -1455,7 +1455,7 @@ def dspark_v41_weight_rules(huggingface_config: object) -> Sequence[WeightRule]:
 
 
 def deepseek_v41_dfly_weight_rules(
-    huggingface_config: PretrainedConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> Sequence[WeightRule]:
     """Returns the rules that name the DFly2 drafter as its module does.
 

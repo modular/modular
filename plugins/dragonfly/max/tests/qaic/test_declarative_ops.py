@@ -418,7 +418,7 @@ def test_declarative_graph_blob_elementwise(
 
 @pytest.mark.parametrize("static_m", [True, False])
 def test_declarative_matmul_static_m(static_m: bool) -> None:
-    """`matmul.declarative` computes `a @ b^T` with a static M, which chooses
+    """`mo.matmul` computes `a @ b^T` with a static M, which chooses
     the body at compile time, and with a dynamic M, which chooses it on the
     device. K and N are static in both cases, as a model's weight dims are. A
     static dim that differs from the run-time one fails the kernel's shape
@@ -434,16 +434,8 @@ def test_declarative_matmul_static_m(static_m: bool) -> None:
             TensorType(DType.float16, [n, k], dev_ref),
         ],
     ) as graph:
-        a, b = graph.inputs
-        graph.output(
-            ops.custom(
-                "matmul.declarative",
-                device=dev_ref,
-                values=[a, b],
-                out_types=[TensorType(DType.float16, [m_dim, n], dev_ref)],
-                parameters={"transpose_b": True},
-            )[0]
-        )
+        a, b = (x.tensor for x in graph.inputs)
+        graph.output(a @ b.T)
 
     model = InferenceSession(devices=[dev]).load(graph)
 

@@ -104,7 +104,7 @@ struct Agent(TrivialRegisterPassable):
                 var pos_x = Int(sensor_center_x + Float32(offset_x))
                 var pos_y = Int(sensor_center_y + Float32(offset_y))
                 if 0 <= pos_x < width and 0 <= pos_y < height:
-                    sum += trail_map[pos_x * height + pos_y]
+                    sum += trail_map.unsafe_offset(pos_x * height + pos_y)[]
         return sum
 
 
@@ -132,14 +132,16 @@ def process_trail_map_kernel(
         var i, j = divmod(idx, height)
 
         # 3x3 blur - identical to GPU version
-        var original_value = trail_map[idx]
+        var original_value = trail_map.unsafe_offset(idx)[]
         var sum = Float32(0)
         for offset_x in range(-1, 2):
             for offset_y in range(-1, 2):
                 var sample_x = i + offset_x
                 var sample_y = j + offset_y
                 if 0 <= sample_x < width and 0 <= sample_y < height:
-                    sum += trail_map[sample_x * height + sample_y]
+                    sum += trail_map.unsafe_offset(
+                        sample_x * height + sample_y
+                    )[]
         var blur_result = sum / 9
 
         var diffused_value = lerp(
@@ -148,7 +150,7 @@ def process_trail_map_kernel(
         var diffuse_and_evaporated_value = max(
             Float32(0), diffused_value - evaporate_speed * delta_time
         )
-        processed_trail_map[idx] = diffuse_and_evaporated_value
+        processed_trail_map.unsafe_offset(idx)[] = diffuse_and_evaporated_value
 
 
 def render_kernel(
@@ -166,7 +168,7 @@ def render_kernel(
     var (start, end) = npu_work_range(N_AGENTS)
 
     for i in range(start, end):
-        var agent = agents[i]
+        var agent = agents.unsafe_offset(i)[]
 
         # Same RNG as GPU version (physarum.mojo)
         var rng = Random(
@@ -183,15 +185,19 @@ def render_kernel(
 
         # Steering logic - identical to GPU version
         if weight_forward > weight_left and weight_forward > weight_right:
-            agents[i].angle += 0
+            agents.unsafe_offset(i)[].angle += 0
         elif weight_forward < weight_left and weight_forward < weight_right:
-            agents[i].angle += (
+            agents.unsafe_offset(i)[].angle += (
                 (random_steer_strength - 0.5) * 2 * turn_speed * delta_time
             )
         elif weight_right > weight_left:
-            agents[i].angle -= random_steer_strength * turn_speed * delta_time
+            agents.unsafe_offset(i)[].angle -= (
+                random_steer_strength * turn_speed * delta_time
+            )
         elif weight_left > weight_right:
-            agents[i].angle += random_steer_strength * turn_speed * delta_time
+            agents.unsafe_offset(i)[].angle += (
+                random_steer_strength * turn_speed * delta_time
+            )
 
         # Movement - identical to GPU version
         var direction_x = cos(agent.angle)
@@ -208,11 +214,11 @@ def render_kernel(
         ):
             new_pos_x = clamp(new_pos_x, 0, Float32(width) - 0.1)
             new_pos_y = clamp(new_pos_y, 0, Float32(height) - 0.1)
-            agents[i].angle = rng.step_uniform()[0] * 2 * pi
+            agents.unsafe_offset(i)[].angle = rng.step_uniform()[0] * 2 * pi
 
-        agents[i].position_x = new_pos_x
-        agents[i].position_y = new_pos_y
-        trail_map[Int(new_pos_x) * height + Int(new_pos_y)] = 1
+        agents.unsafe_offset(i)[].position_x = new_pos_x
+        agents.unsafe_offset(i)[].position_y = new_pos_y
+        trail_map.unsafe_offset(Int(new_pos_x) * height + Int(new_pos_y))[] = 1
 
 
 # ===----------------------------------------------------------------------=== #

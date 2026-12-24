@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from tests.util import assert_mojo_format
+from tests.util import assert_mojo_format, mojo_format_str
 
 
 def test_functype_no_space_before_parens():
@@ -116,3 +116,23 @@ def test_accesses_clause_on_function_type():
         '    pass\n'
     )
     assert_mojo_format(source, expected)
+
+
+def test_nested_origin_access_mode():
+    """Formats enum-valued access specifiers in signatures and types."""
+    source = (
+        "def f(mut x: Int) __accesses(imm x,nested_origins = .read_none): pass\n"
+        "comptime F[T: Sized] = def() thin __accesses("
+        "nested_origins = T.len_nested_access)\n"
+    )
+    expected = (
+        "def f(mut x: Int) __accesses(imm x, nested_origins=.read_none):\n"
+        "    pass\n"
+        "\n"
+        "\n"
+        "comptime F[T: Sized] = def() thin __accesses("
+        "nested_origins=T.len_nested_access)\n"
+    )
+    # NestedOriginAccess is only available in the parser test stubs.
+    assert mojo_format_str(source) == expected
+    assert mojo_format_str(expected) == expected

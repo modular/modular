@@ -799,7 +799,7 @@ struct Shuffler[E: Int]:
                     .unsafe_offset(cell_byte_off)
                     .unsafe_bitcast[Int32]()
                 )
-                dst_ptr[0] = bitcast[.int32, 1](cell_bytes)[0]
+                dst_ptr[] = bitcast[.int32, 1](cell_bytes)[0]
 
                 target_tile += _total_wg
 

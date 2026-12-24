@@ -25,7 +25,7 @@ return.
 
 from qaic_max.target import npu_thread_idx
 
-from ._mha_per_tile import _sparse_launch_fatal
+from ._mha_per_tile import _launch_fatal, fa_paged_table_fits
 from ..rope_split_store import mxint8_block
 from .fa_decode_hvx_ragged_paged import (
     FA_DECODE_LOAD_THREAD_ID,
@@ -304,12 +304,10 @@ def mha_ragged_paged_device[
     comptime assert not cache_is_int8 or not (
         _INT8_KV_PERHEAD or _INT8_KV_PERCHAN or _INT8_KV_PERTOKEN
     ), "mha ragged paged: an int8 cache must use the per-block MXINT8 format"
-    # Both bodies return without writing `output` past these caps.
-    if (
-        batch_size > _FA_PAGED_MAX_BATCH
-        or max_pages_per_seq > _FA_PAGED_MAX_LUT_PAGES_PER_SEQ
-    ):
-        _sparse_launch_fatal[
+    # Both bodies abort past these caps; the device-side check protects
+    # the offsets DMAs below from overflowing their VTCM regions.
+    if not fa_paged_table_fits(batch_size, max_pages_per_seq):
+        _launch_fatal[
             "mha ragged paged: batch size or page table beyond the kernel"
             " limits\n"
         ]()

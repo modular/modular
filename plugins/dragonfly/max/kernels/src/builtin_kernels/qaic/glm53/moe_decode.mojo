@@ -436,10 +436,14 @@ def _router_phase[
     _router_tile(x32, w32, logits, hidden, width, mine[0], mine[1])
     comptime if sqrt_softplus:
         for pair in range(mine[0], mine[1]):
-            logits[pair] = sqrt_softplus_fp32(logits[pair])
+            logits.unsafe_offset(pair)[] = sqrt_softplus_fp32(
+                logits.unsafe_offset(pair)[]
+            )
     elif not softmax:
         for pair in range(mine[0], mine[1]):
-            logits[pair] = _sigmoid(logits[pair])
+            logits.unsafe_offset(pair)[] = _sigmoid(
+                logits.unsafe_offset(pair)[]
+            )
     sync_hvx_threads(UInt32(tid))
 
     if tid == 0:
@@ -551,10 +555,10 @@ def _router_phase_pipelined[
                     x_row, w16.unsafe_offset(r0 * hidden), hidden
                 )
                 comptime for r in range(_ROUTER_CHUNK_ROWS):
-                    logits[t * width + r0 + r] = score(dots[r])
+                    logits.unsafe_offset(t * width + r0 + r)[] = score(dots[r])
             else:
                 for j in range(r0, r0 + n):
-                    logits[t * width + j] = score(
+                    logits.unsafe_offset(t * width + j)[] = score(
                         _router_dots[1](
                             x_row, w16.unsafe_offset(j * hidden), hidden
                         )[0]
@@ -592,15 +596,17 @@ def _bias_keys(
         var s = StaticTuple[Float32, U]()
         var b = StaticTuple[Float32, U]()
         comptime for j in range(U):
-            s[j] = scores[e + j]
-            b[j] = bias[e + j]
+            s[j] = scores.unsafe_offset(e + j)[]
+            b[j] = bias.unsafe_offset(e + j)[]
         comptime for j in range(U):
             var bits = bitcast[DType.int32](s[j] + b[j])
-            keys[e + j] = bits ^ ((bits >> 31) & 0x7FFFFFFF)
+            keys.unsafe_offset(e + j)[] = bits ^ ((bits >> 31) & 0x7FFFFFFF)
         e += U
     while e < end:
-        var bits = bitcast[DType.int32](scores[e] + bias[e])
-        keys[e] = bits ^ ((bits >> 31) & 0x7FFFFFFF)
+        var bits = bitcast[DType.int32](
+            scores.unsafe_offset(e)[] + bias.unsafe_offset(e)[]
+        )
+        keys.unsafe_offset(e)[] = bits ^ ((bits >> 31) & 0x7FFFFFFF)
         e += 1
 
 
@@ -666,9 +672,9 @@ def _route_row[
     var picked = StaticTuple[Float32, TOP_K]()
     comptime for k in range(TOP_K):
         var best_e = _first_max_index(keys, E)
-        keys[best_e] = min_or_neg_inf[DType.int32]()
-        idx[k] = Int32(best_e)
-        picked[k] = scores[best_e]
+        keys.unsafe_offset(best_e)[] = min_or_neg_inf[DType.int32]()
+        idx.unsafe_offset(k)[] = Int32(best_e)
+        picked[k] = scores.unsafe_offset(best_e)[]
     comptime if softmax:
         var top = picked[0]
         comptime for k in range(TOP_K):
@@ -679,10 +685,14 @@ def _route_row[
     comptime if guard_zero_sum:
         var denom = total if total > 0 else Float32(1)
         comptime for k in range(TOP_K):
-            weight[k] = ((picked[k] / denom) * scaling).cast[DType.float16]()
+            weight.unsafe_offset(k)[] = ((picked[k] / denom) * scaling).cast[
+                DType.float16
+            ]()
     else:
         comptime for k in range(TOP_K):
-            weight[k] = ((picked[k] / total) * scaling).cast[DType.float16]()
+            weight.unsafe_offset(k)[] = ((picked[k] / total) * scaling).cast[
+                DType.float16
+            ]()
 
 
 @inline(.never)
@@ -846,7 +856,7 @@ def _route_phase[
 
     var workers = effective_num_cores * NUM_COMPUTE_THREADS
     for p in range(nsp_id + effective_num_cores * tid, total, workers):
-        var t = Int(teo[p]) // TOP_K
+        var t = Int(teo.unsafe_offset(p)[]) // TOP_K
         _ = DMAOps.wait(
             DMAOps.submit_linear(
                 UInt32(tid),
@@ -949,8 +959,10 @@ def _combine_phase[
                 var slot = t * TOP_K + k
                 routed = (
                     routed
-                    + SIMD[DType.float32, _SUM_LANES](Float32(w_v[slot]))
-                    * p_v.unsafe_offset(Int(r_v[slot]) * cols)
+                    + SIMD[DType.float32, _SUM_LANES](
+                        Float32(w_v.unsafe_offset(slot)[])
+                    )
+                    * p_v.unsafe_offset(Int(r_v.unsafe_offset(slot)[]) * cols)
                     .unsafe_load[width=_SUM_LANES](c)
                     .cast[DType.float32]()
                 )

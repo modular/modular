@@ -165,62 +165,6 @@ Parameters:
 """
 
 
-@deprecated("Use `Optional[Pointer[T, origin]]` instead.")
-comptime OptionalPointer[
-    mut: Bool,
-    //,
-    T: AnyType,
-    origin: Origin[mut=mut],
-    *,
-    address_space: AddressSpace = .generic,
-] = Optional[Pointer[T, origin, address_space=address_space]]
-"""Deprecated: An optional (nullable) `Pointer`.
-
-Use `Optional[Pointer[T, origin]]` instead.
-
-Parameters:
-    mut: The mutability of the pointer.
-    T: The type of the pointee.
-    origin: The origin of the pointer.
-    address_space: The address space of the pointer.
-"""
-
-
-@deprecated("Use `Optional[MutPointer[T, origin]]` instead.")
-comptime OptionalMutPointer[
-    T: AnyType,
-    origin: MutOrigin,
-    *,
-    address_space: AddressSpace = .generic,
-] = Optional[MutPointer[T, origin, address_space=address_space]]
-"""Deprecated: An optional (nullable) mutable `Pointer`.
-
-Use `Optional[MutPointer[T, origin]]` instead.
-
-Parameters:
-    T: The pointee type.
-    origin: The origin of the pointer.
-    address_space: The address space of the pointer.
-"""
-
-
-@deprecated("Use `Optional[ImmPointer[T, origin]]` instead.")
-comptime OptionalImmPointer[
-    T: AnyType,
-    origin: ImmOrigin,
-    *,
-    address_space: AddressSpace = .generic,
-] = Optional[ImmPointer[T, origin, address_space=address_space]]
-"""Deprecated: An optional (nullable) immutable `Pointer`.
-
-Use `Optional[ImmPointer[T, origin]]` instead.
-
-Parameters:
-    T: The pointee type.
-    origin: The origin of the pointer.
-    address_space: The address space of the pointer.
-"""
-
 comptime OpaquePointer[
     mut: Bool,
     //,
@@ -710,6 +654,10 @@ struct Pointer[
         return __get_litref_as_mvalue(self._mlir_value)
 
     @inline(.nodebug)
+    @deprecated(
+        "`ptr[unsafe_offset=i]` is deprecated, use `ptr.unsafe_offset(i)[]`"
+        " instead"
+    )
     def __getitem__(
         self, *, unsafe_offset: Int
     ) -> ref[Self.origin, Self.address_space] Self.T __accesses(
@@ -734,6 +682,10 @@ struct Pointer[
         return self.unsafe_offset(unsafe_offset)[]
 
     @inline(.nodebug)
+    @deprecated(
+        "`ptr[unsafe_offset=i]` is deprecated, use `ptr.unsafe_offset(i)[]`"
+        " instead"
+    )
     def __getitem__[
         I: Indexer
     ](self, *, unsafe_offset: I) -> ref[
@@ -763,7 +715,12 @@ struct Pointer[
     @doc_hidden
     @inline(.nodebug)
     @deprecated(
-        "positional `__getitem__` is deprecated, use `unsafe_offset=` instead"
+        "indexing a `Pointer` like `ptr[i]` is deprecated. A pointer refers to"
+        " one value, not an array, and does not know how many values follow"
+        " it, so it cannot check `i` against any bounds. Use"
+        " `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and"
+        " dereference the result, or use a `Span` over the memory, which knows"
+        " its length and can check indices against it."
     )
     def __getitem__[
         I: Indexer, //
@@ -1231,7 +1188,20 @@ struct Pointer[
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         """Device dtype mapping from DeviceBuffer to the device's Pointer."""
-        encoder.encode(self, target)
+        comptime device_size = size_of[Self, target=type_of(encoder).target()]()
+        comptime if device_size == size_of[Self]():
+            encoder.encode(self, target)
+        else:
+            # A device with narrower pointers than the host, such as a 32-bit
+            # accelerator, holds its addresses in the low bits.
+            comptime pointer_32bits = UInt32
+            comptime assert (
+                device_size == size_of[pointer_32bits]()
+            ), "device pointers must be 4 bytes or the host's size"
+            var address = Int(self)
+            if not (address >= 0 and address <= Int(UInt32.max)):
+                abort(t"address {self} does not fit in a 32-bit device pointer")
+            encoder.encode(pointer_32bits(address), target)
 
     @staticmethod
     def get_type_name() -> String:

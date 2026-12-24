@@ -68,7 +68,7 @@ from max.pipelines.lib.interfaces.batch_processor import BatchProcessorRuntime
 from max.pipelines.lib.module_registration import finalize_config
 from max.pipelines.lib.role_contracts import DecoderInputs
 from max.pipelines.lib.weight_transform import WeightTransform
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 
 def _config(
@@ -413,7 +413,7 @@ def test_only_an_artifact_export_loads_raw_weights_and_artifact_inputs(
     so a bare export declares the inputs Mach's bare contract checks.
     """
     adapter = deepseekV41_arch.checkpoint_adapters(
-        PretrainedConfig(), artifact_export=artifact_export
+        PreTrainedConfig(), artifact_export=artifact_export
     )[WeightsFormat.safetensors]
     if artifact_export:
         assert isinstance(adapter, WeightTransform)

@@ -120,10 +120,10 @@ def _span_us(
     var last = UInt64(0)
     for s in range(GLM53_TRACE_BYTES // 8 // GLM53_TRACE_SLOT_WORDS):
         var slot = host.unsafe_offset(s * GLM53_TRACE_SLOT_WORDS)
-        if slot[4] != GLM53_TRACE_MAGIC:
+        if slot.unsafe_offset(4)[] != GLM53_TRACE_MAGIC:
             continue
-        first = min(first, slot[5])
-        last = max(last, slot[6])
+        first = min(first, slot.unsafe_offset(5)[])
+        last = max(last, slot.unsafe_offset(6)[])
     return Float64(last - first) / _UTIMER_MHZ
 
 
@@ -139,7 +139,7 @@ def _same(
     ctx.enqueue_copy(hy, y)
     ctx.synchronize()
     for i in range(n):
-        if hx[i].to_bits() != hy[i].to_bits():
+        if hx.unsafe_offset(i)[].to_bits() != hy.unsafe_offset(i)[].to_bits():
             return False
     return True
 

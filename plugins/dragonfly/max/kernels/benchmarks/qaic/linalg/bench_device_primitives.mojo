@@ -81,7 +81,7 @@ def _kern(
         global_barrier[DRAGONFLY_NUM_CORES]()
     var t1 = read_cycle_counter()
     if core == 0 and th == 0:
-        stats[0] = (t1 - t0) // UInt64(REPS)
+        stats[] = (t1 - t0) // UInt64(REPS)
 
     if th < NUM_COMPUTE_THREADS:
         sync_hvx_threads(UInt32(th))
@@ -90,7 +90,7 @@ def _kern(
             sync_hvx_threads(UInt32(th))
         var s1 = read_cycle_counter()
         if core == 0 and th == 0:
-            stats[1] = (s1 - s0) // UInt64(REPS)
+            stats.unsafe_offset(1)[] = (s1 - s0) // UInt64(REPS)
 
     if core == 0 and th == 0:
         var a = read_cycle_counter()
@@ -107,8 +107,8 @@ def _kern(
         var h = DMAOps.submit_linear(0, src, UInt32(ROW), buf, True, 1)
         _ = DMAOps.wait(h)
         var c = read_cycle_counter()
-        stats[2] = (b - a) // UInt64(N)
-        stats[3] = c - b
+        stats.unsafe_offset(2)[] = (b - a) // UInt64(N)
+        stats.unsafe_offset(3)[] = c - b
 
         a = read_cycle_counter()
         for i in range(N):
@@ -122,7 +122,7 @@ def _kern(
             )
             _ = DMAOps.wait(h)
         b = read_cycle_counter()
-        stats[4] = (b - a) // UInt64(N)
+        stats.unsafe_offset(4)[] = (b - a) // UInt64(N)
 
         a = read_cycle_counter()
         for i in range(6):
@@ -136,7 +136,7 @@ def _kern(
             )
         _ = DMAOps.wait(h)
         b = read_cycle_counter()
-        stats[5] = b - a
+        stats.unsafe_offset(5)[] = b - a
 
         var hs = StaticTuple[UInt32, 6]()
         a = read_cycle_counter()
@@ -152,7 +152,7 @@ def _kern(
         for i in range(6):
             _ = DMAOps.wait(hs[i])
         b = read_cycle_counter()
-        stats[6] = b - a
+        stats.unsafe_offset(6)[] = b - a
 
         a = read_cycle_counter()
         h = DMAOps.submit_linear(
@@ -160,21 +160,21 @@ def _kern(
         )
         _ = DMAOps.wait(h)
         b = read_cycle_counter()
-        stats[7] = b - a
+        stats.unsafe_offset(7)[] = b - a
 
         a = read_cycle_counter()
         for i in range(CHAIN):
-            scratch[i * STRIDE_WORDS] = UInt64(i)
+            scratch.unsafe_offset(i * STRIDE_WORDS)[] = UInt64(i)
         b = read_cycle_counter()
-        stats[8] = (b - a) // UInt64(CHAIN)
+        stats.unsafe_offset(8)[] = (b - a) // UInt64(CHAIN)
 
         var idx = 0
         a = read_cycle_counter()
         for _ in range(CHAIN):
-            idx = Int(chain[idx * STRIDE_WORDS])
+            idx = Int(chain.unsafe_offset(idx * STRIDE_WORDS)[])
         b = read_cycle_counter()
-        stats[9] = (b - a) // UInt64(CHAIN)
-        stats[10] = UInt64(idx)
+        stats.unsafe_offset(9)[] = (b - a) // UInt64(CHAIN)
+        stats.unsafe_offset(10)[] = UInt64(idx)
 
         var row = src.unsafe_bitcast[Float16]()
         var acc = SIMD[DType.float16, 64](0)
@@ -182,8 +182,10 @@ def _kern(
         for v in range(ROW // 128):
             acc += row.unsafe_load[width=64](v * 64)
         b = read_cycle_counter()
-        stats[11] = b - a
-        stats[12] = UInt64(Int(acc.reduce_add().cast[DType.float32]()) & 1)
+        stats.unsafe_offset(11)[] = b - a
+        stats.unsafe_offset(12)[] = UInt64(
+            Int(acc.reduce_add().cast[DType.float32]()) & 1
+        )
     global_barrier[DRAGONFLY_NUM_CORES]()
 
     if core == 0 and th < NUM_COMPUTE_THREADS:
@@ -202,7 +204,7 @@ def _kern(
         var b = read_cycle_counter()
         _ = DMAOps.wait(h)
         if th == 0:
-            stats[13] = (b - a) // 4
+            stats.unsafe_offset(13)[] = (b - a) // 4
     global_barrier[DRAGONFLY_NUM_CORES]()
 
 

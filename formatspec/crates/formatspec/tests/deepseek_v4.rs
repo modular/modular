@@ -19,8 +19,7 @@
 //! Provenance: the vectors are `encoding/tests/test_{input,output}_N` of
 //! `deepseek-ai/DeepSeek-V4-Flash-0731` at revision
 //! `7872f01b1d1fe23eabc4c98b48bffcef5a386062`, copied unedited into
-//! `testdata/deepseek_v4/`, byte-identical to the vendored copy under
-//! `max/tests/integration/architectures/deepseekV4/testdata/`. The turns are
+//! `testdata/deepseek_v4/`. The turns are
 //! cut from the prompt the way the checkpoint's own `test_encoding_dsv4.py`
 //! cuts them for `parse_message_from_completion_text`. The hand-rendered
 //! rows below follow `encoding_dsv4.py`'s `tool_call_template`,

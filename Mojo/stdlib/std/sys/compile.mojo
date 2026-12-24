@@ -74,11 +74,6 @@ comptime optimization_level = _OptimizationLevel()
 """Represents the optimization level used during compilation."""
 
 
-@doc_hidden
-@deprecated(use=optimization_level)
-comptime OptimizationLevel = optimization_level
-"""Alias for `optimization_level`."""
-
 # ===----------------------------------------------------------------------=== #
 # debug_level
 # ===----------------------------------------------------------------------=== #
@@ -107,11 +102,6 @@ comptime debug_level = _DebugLevel()
 """Represents the debug level used during compilation."""
 
 
-@doc_hidden
-@deprecated(use=debug_level)
-comptime DebugLevel = debug_level
-"""Alias for `debug_level`."""
-
 # ===----------------------------------------------------------------------=== #
 # sanitize_address
 # ===----------------------------------------------------------------------=== #
@@ -120,9 +110,3 @@ comptime sanitize_address = is_defined[
     "__SANITIZE_ADDRESS"
 ]() and get_defined_int["__SANITIZE_ADDRESS"]() == 1
 """True if address sanitizer is enabled at compile-time."""
-
-
-@doc_hidden
-@deprecated(use=sanitize_address)
-comptime SanitizeAddress = sanitize_address
-"""Alias for `sanitize_address`."""

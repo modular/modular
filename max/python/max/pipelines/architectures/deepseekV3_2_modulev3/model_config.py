@@ -60,15 +60,14 @@ from max.pipelines.speculative.config import SpeculativeMethod
 from max.pipelines.weights.quant import parse_quant_config
 from max.tensor import Tensor
 from max.tree import dataclass as tree_dataclass
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
-from ..deepseekV3_2.layers.sparse_mla import sparse_selection_width
 from ..deepseekV3_modulev3.model_config import DeepseekV3Config
 
 
 def resolve_indexer_types(
-    huggingface_config: AutoConfig, num_hidden_layers: int
+    huggingface_config: PreTrainedConfig, num_hidden_layers: int
 ) -> list[str]:
     """Resolve the per-layer indexer schedule for DeepSeek Sparse Attention.
 
@@ -375,7 +374,7 @@ def hisparse_params_for(
     *,
     pipeline_config: PipelineConfig,
     model_config: MAXModelConfig,
-    huggingface_config: AutoConfig,
+    huggingface_config: PreTrainedConfig,
 ) -> HiSparseParams | None:
     """The Hybrid HiSparse sizes a ``--hisparse-offload`` export compiles in.
 
@@ -414,6 +413,15 @@ def hisparse_params_for(
             indexer_types, huggingface_config.num_hidden_layers
         ),
     )
+
+
+def sparse_selection_width(kv_params: KVCacheParams, index_topk: int) -> int:
+    """Returns the width of one token's selected cache rows.
+
+    An NVFP4 cache pages its scales apart from its values, so the indexer
+    follows each token's value rows with the matching scale-pool rows.
+    """
+    return 2 * index_topk if kv_params.is_nvfp4_kv_cache else index_topk
 
 
 @dataclass(kw_only=True)
@@ -609,7 +617,7 @@ class DeepseekV3_2Config(DeepseekV3Config, ExpertParallelDeploymentConfig):
 
     @classmethod
     def construct_partition_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> PartitionSpec:
         """Returns where the decoder may be cut into pipeline stages.
 
@@ -694,7 +702,7 @@ class DeepseekV3_2Config(DeepseekV3Config, ExpertParallelDeploymentConfig):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> Self:
@@ -800,7 +808,7 @@ class DeepseekV3_2Config(DeepseekV3Config, ExpertParallelDeploymentConfig):
 
     @staticmethod
     def construct_kv_params(  # type: ignore[override]
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

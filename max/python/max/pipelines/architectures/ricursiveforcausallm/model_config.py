@@ -36,7 +36,7 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 from .layers.hybrid_kv_cache import (
@@ -107,7 +107,7 @@ class RicursiveConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """Clamps the model length to the checkpoint's position budget."""
@@ -117,7 +117,7 @@ class RicursiveConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         )
 
     @staticmethod
-    def effective_n_kv_heads(huggingface_config: AutoConfig) -> int:
+    def effective_n_kv_heads(huggingface_config: PreTrainedConfig) -> int:
         """Picks a KV head count the engine's replication supports."""
         n_heads = huggingface_config.num_attention_heads
         n_kv = huggingface_config.num_key_value_heads
@@ -131,7 +131,7 @@ class RicursiveConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -153,12 +153,12 @@ class RicursiveConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         )
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """Returns the decoder's layer count."""
         return huggingface_config.num_hidden_layers
 
     @staticmethod
-    def get_head_dim(huggingface_config: AutoConfig) -> int:
+    def get_head_dim(huggingface_config: PreTrainedConfig) -> int:
         """Returns the attention head width."""
         return huggingface_config.head_dim
 
@@ -226,7 +226,7 @@ class RicursiveConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: dict[str, WeightData],
         outputs: ModelOutputConfig,
     ) -> None:

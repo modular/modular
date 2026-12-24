@@ -70,7 +70,7 @@ def host_cast_fp8_to_bf16[
     """Cast fp8 → bf16 element-by-element on the host. Lossless: every
     fp8 e4m3 value is exactly representable in bf16."""
     for i in range(size):
-        dst[i] = src[i].cast[bf16_t]()
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[].cast[bf16_t]()
 
 
 # ===-----------------------------------------------------------------------===#

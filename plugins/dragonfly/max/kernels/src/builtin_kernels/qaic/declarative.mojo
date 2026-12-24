@@ -58,6 +58,7 @@ from extensibility import (
 )
 from max.gpu.host import Dim, GridBlockExecutionConfig
 from std.math import align_up
+from std.utils.coord import Coord
 
 from qaic_max import NPUExecutionConfiguration
 
@@ -67,14 +68,10 @@ from qaic_max.target import (
 )
 
 from ._device import DRAGONFLY
-from .attention._mha_per_tile import FA_NUM_CORES
+from .attention._mha_per_tile import FA_NUM_CORES, check_fa_paged_table
 from .attention.mha_ragged_no_cache import (
     flash_attention_ragged_device,
     ragged_no_cache_workspace_bytes,
-)
-from .attention.mha_ragged_paged import (
-    _FA_PAGED_MAX_BATCH,
-    _FA_PAGED_MAX_LUT_PAGES_PER_SEQ,
 )
 from .attention.mha_ragged_paged_device import mha_ragged_paged_device
 from .elemwise import (
@@ -893,8 +890,8 @@ struct GeluGateUpProdOp:
 
     It is the activation half of `matmul.gelu_gate_up_down_gemv`, which also
     runs the down projection and, for one row, folds the activation into its
-    GEMV. A model calls this op and `matmul.declarative` in its place, so that
-    a graph blob can launch both.
+    GEMV. A model calls this op and `mo.matmul` in its place, so that a graph
+    blob can launch both.
     """
 
     @staticmethod
@@ -1061,27 +1058,21 @@ struct SwigluOp:
         )
 
 
-# TODO(GEX-4446): `matmul.declarative` is temporary. Register this struct as
-# `mo.matmul` in place of `Matmul`, and remove `matmul.declarative` and its
-# callers, once choosing the body on the device no longer slows a launch. A
-# static M, as in a decode bucket's graph (GEX-4575), chooses it at compile
-# time. With a dynamic M the larger kernel image still makes each GEMV call
-# slower. Until then a model calls `matmul.declarative` by name only where a
-# graph blob pays for the slower launch.
 # TODO(HWB-1195): Every body writes each output vector to DDR through
 # `c.store`; aic200 needs a DMA store form. Replace it with a tile-level
 # store form that the kernel writes by DMA.
-@extensibility.register("matmul.declarative", DRAGONFLY)
+# TODO(GEX-4532): With a dynamic M the image holds every body, and each
+# launch costs about 100 us more than one that holds only the chosen body.
+# Decode buckets make M static only up to the largest bucket. Remove this
+# note when the launch cost no longer grows with the bodies that do not run.
+@extensibility.register("mo.matmul", DRAGONFLY)
 struct MatmulOp:
-    """Computes `c = a @ b`, or `a @ b^T` with `transpose_b`, in fp16:
-    `mo.matmul` as an op of its own.
+    """Computes `mo.matmul`: `c = a @ b`, or `a @ b^T` with `transpose_b`, in
+    fp16, for an unpacked `b`.
 
-    A model calls it by name in place of `mo.matmul`, so that the matmul can
-    join a graph blob.
-
-    When the graph gives `a` and `b` static shapes, such as a decode bucket's,
-    the kernel holds only the body that runs; otherwise it holds every body
-    and chooses on the device.
+    When the graph gives `a` and `b` static dims, such as a decode bucket's
+    shape or the weights' K and N, the kernel holds only the bodies that those
+    dims let run, and chooses among them on the device.
 
     At large M, the cores pack B once into the workspace, a grid they all read,
     in place of croutonizing B for every output tile. The graph compiler plans
@@ -1098,7 +1089,7 @@ struct MatmulOp:
 
     @staticmethod
     def execute_configuration[
-        transpose_b: Bool
+        transpose_b: Bool, packed_b: Bool
     ](c: Some[Tensor], a: Some[Tensor], b: Some[Tensor]) raises -> LaunchConfig:
         """Returns a launch on every thread of every core; the device body
         splits the output among them.
@@ -1106,6 +1097,7 @@ struct MatmulOp:
         Raises:
             If `c`, `a` and `b` don't have the shapes of a matmul.
         """
+        comptime assert not packed_b, "mo.matmul: packed_b not supported"
         var m, k = _rows_and_length(a)
         var c_rows, n = _rows_and_length(c)
         var b_rows, b_length = _rows_and_length(b)
@@ -1113,7 +1105,7 @@ struct MatmulOp:
         var b_n = b_rows if transpose_b else b_length
         if c_rows != m or b_k != k or b_n != n:
             raise Error(
-                "matmul.declarative: c must be [M, N] for a [M, K] a and a ",
+                "mo.matmul: c must be [M, N] for a [M, K] a and a ",
                 "[N, K]" if transpose_b else "[K, N]",
                 " b",
             )
@@ -1132,42 +1124,35 @@ struct MatmulOp:
 
     @staticmethod
     def execute_device[
-        transpose_b: Bool
+        transpose_b: Bool, packed_b: Bool
     ](
         c: Some[Output & Fused & Storable & Tensor],
         a: Some[Input & TileTensorable],
         b: Some[Input & TileTensorable],
         workspace: Some[Workspace],
     ):
+        comptime assert not packed_b, "mo.matmul: packed_b not supported"
         comptime dtype = type_of(c).dtype
         comptime assert (
             type_of(a).dtype == dtype and type_of(b).dtype == dtype
-        ), "matmul.declarative: dtype mismatch"
-        comptime assert dtype == .float16, "matmul.declarative: fp16 only"
+        ), "mo.matmul: dtype mismatch"
+        comptime assert dtype == .float16, "mo.matmul: fp16 only"
         comptime assert (
             type_of(c).rank == 2
             and type_of(a).rank == 2
             and type_of(b).rank == 2
-        ), "matmul.declarative: rank 2 only"
-        var m, k = _rows_and_length(a)
-        var _, n = _rows_and_length(c)
-        # A dynamic dim reads as -1 and an empty one as 0; neither picks a body.
-        comptime A = type_of(a).LayoutType
-        comptime B = type_of(b).LayoutType
-        comptime static_m = A.static_shape[0]
-        comptime static_k = A.static_shape[1]
-        comptime static_n = B.static_shape[0 if transpose_b else 1]
+        ), "mo.matmul: rank 2 only"
+        # A static dim of the graph reaches `matmul_device` as a `ComptimeInt`.
+        # With all three static the body is chosen at compile time; otherwise
+        # the constants only let the compiler prune the bodies it holds.
+        var a_shape = a.shape()
+        comptime n_axis = 0 if transpose_b else 1
+        var shape = Coord(a_shape[0], a_shape[1], b.shape()[n_axis])
         comptime T = Pointer[Scalar[dtype], MutUnsafeAnyOrigin]
         # TODO(HWB-505): Drop the mutable casts of `a` and `b` and the unsafe
         # origins once `matmul_device` takes untracked-origin pointers,
         # immutable for its inputs and mutable for `workspace`.
-        matmul_device[
-            num_cores=DRAGONFLY_NUM_CORES,
-            b_transposed=transpose_b,
-            static_M=static_m if static_m > 0 else -1,
-            static_K=static_k if static_k > 0 else -1,
-            static_N=static_n if static_n > 0 else -1,
-        ](
+        matmul_device[num_cores=DRAGONFLY_NUM_CORES, b_transposed=transpose_b](
             c,
             rebind[T](
                 a.to_tile_tensor()
@@ -1181,9 +1166,7 @@ struct MatmulOp:
                 .unsafe_mut_cast[True]()
                 .as_unsafe_any_origin()
             ),
-            m,
-            k,
-            n,
+            shape,
             workspace_to_tile_tensor[DType.uint8](workspace, workspace.size())
             .unsafe_ptr()
             .as_unsafe_any_origin(),
@@ -1391,23 +1374,13 @@ def _mha_ragged_paged_launch_config[
     own threads, as `QaicMhaRaggedPaged`'s dispatcher launches it.
 
     Raises:
-        If the batch or the pages per sequence exceed the caps the bodies size
-        their per-sequence metadata for.
+        If the batch or the page table exceed the caps the bodies size their
+        per-sequence metadata for: the batch cap alone, and the batch * table
+        width product against the VTCM table copy's total.
     """
     var batch_size = _dim[0](input_row_offsets) - 1
-    if batch_size > _FA_PAGED_MAX_BATCH:
-        raise Error(
-            op_name, ": batch ", batch_size, " exceeds ", _FA_PAGED_MAX_BATCH
-        )
     var pages_per_seq = _dim[1](kv_lookup_table)
-    if pages_per_seq > _FA_PAGED_MAX_LUT_PAGES_PER_SEQ:
-        raise Error(
-            op_name,
-            ": ",
-            pages_per_seq,
-            " pages per sequence exceed ",
-            _FA_PAGED_MAX_LUT_PAGES_PER_SEQ,
-        )
+    check_fa_paged_table(op_name, batch_size, pages_per_seq)
     return LaunchConfig(num_cores=FA_NUM_CORES)
 
 
@@ -1587,8 +1560,8 @@ struct MhaRaggedPagedDeclarativeOp:
         `QaicMhaRaggedPaged`'s dispatcher launches it.
 
         Raises:
-            If the batch or the pages per sequence exceed the caps the bodies
-            size their per-sequence metadata for.
+            ValueError: If the batch or the pages per sequence exceed the
+                caps the bodies size their per-sequence metadata for.
         """
         return _mha_ragged_paged_launch_config[
             "attention.mha.ragged.paged.declarative"
@@ -1892,9 +1865,10 @@ struct MhaRaggedPagedMxint8Op:
         `MhaRaggedPagedDeclarativeOp` does.
 
         Raises:
-            If `kv_scales` isn't `kv_blocks`'s shape with one scale per MXINT8
-            block of the head dim, or the batch or the pages per sequence
-            exceed the caps the bodies size their per-sequence metadata for.
+            ValueError: If `kv_scales` isn't `kv_blocks`'s shape with one
+                scale per MXINT8 block of the head dim, or the batch or the
+                pages per sequence exceed the caps the bodies size their
+                per-sequence metadata for.
         """
         # The bodies address the scales through the values' page lookup table,
         # so a mismatched scales pool is read out of bounds.

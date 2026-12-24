@@ -22,6 +22,7 @@
 #include "QAICDriver.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -87,6 +88,8 @@ struct M_driver_queue {
 
   // Command-buffer batches submitted by every queue in the process.
   static uint64_t kernelLaunchCount();
+  // In-band host copies submitted by every queue in the process.
+  static uint64_t inBandCopyCount();
   // Submissions the device has finished, as `submitCounter` reads now.
   uint64_t completedCount();
 
@@ -106,6 +109,23 @@ struct M_driver_queue {
 
   // Whether host copies are stream-ordered. On unless QAIC_ASYNC_D2H is 0.
   static bool asyncHostCopies();
+
+  // Whether a copy between pinned host memory and a device buffer is a copy
+  // command on the queue's stream. Follows `asyncHostCopies`.
+  static bool inBandHostCopies();
+  // Enqueues a copy of `size` bytes between the pinned memory at `host` and
+  // `offset` in `buf`, in direction `dir`, after the work submitted so far.
+  // The queue's later submissions start after it, and it counts as a
+  // submission that uses `buf`, so syncs and events cover it. Nothing waits
+  // on the host. The device reads or writes `host` until the copy finishes.
+  M_driver_status_t submitHostCopy(QAicBuf *buf, uint64_t offset, void *host,
+                                   uint64_t size, QDirection dir);
+  // Blocks until the in-band host copies submitted so far have finished.
+  M_driver_status_t waitForInBandCopies();
+  // The in-band host copies each live queue hasn't finished, as the queue and
+  // the submission count that covers them.
+  static std::vector<std::pair<M_driver_queue *, uint64_t>>
+  unfinishedInBandCopies();
 
   // Copies `size` bytes at `offset` in `buf` into the pinned memory at `dst`
   // after the work submitted so far. The copy lands by the next `synchronize`,
@@ -171,12 +191,12 @@ private:
   // Submits on `stream`; on completion the device increments `done`, then
   // `submitCounter`. On success `completion`, which waits on `done`, joins
   // `pending` under the same lock as the submit, so `pending` stays in
-  // submission order across threads.
+  // submission order across threads. `hostCopy` marks an in-band host copy.
   M_driver_status_t
   submit(uint32_t numCommandBuffers, QAicCommandBuffer *const *commandBuffers,
          QAicSemaphore *done,
          std::shared_ptr<const DragonflyCompletion> completion,
-         const std::vector<QAicBuf *> &used);
+         const std::vector<QAicBuf *> &used, bool hostCopy = false);
 
   // Blocks until the first `n` submissions have finished.
   M_driver_status_t waitForSubmission(uint64_t n);
@@ -191,6 +211,9 @@ private:
   uint64_t numSubmitted = 0;
   // The last submission that maps each buffer. Guarded by `submitMutex`.
   std::unordered_map<QAicBuf *, uint64_t> lastUse;
+  // The submission count at the latest in-band host copy. Written under
+  // `submitMutex`.
+  std::atomic<uint64_t> lastInBandCopy{0};
   // The copy between SoCs the next submission waits for, so that it can't
   // finish, and bump `submitCounter`, ahead of the copy. Guarded by
   // `submitMutex`.

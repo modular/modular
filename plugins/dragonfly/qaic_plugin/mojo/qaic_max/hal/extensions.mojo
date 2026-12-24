@@ -483,6 +483,9 @@ struct DragonflyArgKind(TrivialRegisterPassable):
     """Like `BUFFER`, for an argument the kernel only reads."""
     comptime DMA_BUFFER = Self(value=5)
     """Like `BUFFER`, for a `DMAPointer`: HSV39 where supported."""
+    comptime BUFFER_DEFERRED = Self(value=6)
+    """Like `BUFFER`, for a buffer the launch does not map; the kernel maps
+    regions of it itself."""
 
 
 struct DragonflyLaunch[

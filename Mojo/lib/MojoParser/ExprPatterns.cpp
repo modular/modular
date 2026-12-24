@@ -2273,11 +2273,13 @@ namespace {
 /// Cap on flattened product cells. Larger products become TooComplex.
 constexpr size_t kMaxProductCells = 1024;
 
-/// One EnumLike dimension in a flattened FiniteCtors product (tuple leaves).
+/// One finite constructor set or opaque value space in a product.
 struct MatchCoveringDim {
   const PatternPath *path = nullptr;
   size_t numCtors = 0;
   ArrayRef<TypedAttr> caseNames;
+
+  bool isOpaque() const { return caseNames.empty(); }
 };
 
 /// One covered Equal-literal spelling in a LiteralSet space (bump-linked).
@@ -2289,10 +2291,10 @@ struct CoveredLiteralNode {
 /// Lazy covering model for one `match`.
 /// Bump-allocated so nested / product spaces can share the builder's arena.
 ///
-/// Product of EnumLike leaves is flattened into a cell bitset so correlated
-/// patterns (`True, True` / `_, False`) cover the right combinations —
-/// independent per-field bitsets would wrongly treat `True,True` +
-/// `False,False` as total. Applies to tuples and structs of EnumLike fields.
+/// Product of finite and opaque leaves is flattened into a cell bitset so
+/// correlated patterns (`True, True` / `_, False`) cover the right combinations
+/// — independent per-field bitsets would wrongly treat `True,True` +
+/// `False,False` as total. An opaque leaf has one cell for all its values.
 ///
 /// LiteralSet tracks root Equal spellings (`4`, `"foo"`) for duplicate /
 /// unreachability. The domain is open, so covering literals never proves
@@ -2304,7 +2306,7 @@ struct MatchCoveringSpace {
     /// EnumLike root with known constructors but an open value universe.
     OpenCtors,
     Product,
-    /// Tuple/struct of EnumLike leaves whose flattened cell count exceeds
+    /// Tuple/struct whose flattened cell count exceeds
     /// `kMaxProductCells`. Not tracked cell-by-cell; requires a catch-all.
     TooComplex,
     /// Open universe of root Equal literals (Int, String, …).
@@ -2319,7 +2321,7 @@ struct MatchCoveringSpace {
   ArrayRef<TypedAttr> caseNames;
   bool openUniverseCovered = false;
 
-  // Product (tuple/struct of EnumLike leaves, flattened):
+  // Product (tuple/struct of finite and opaque leaves, flattened):
   size_t numDims = 0;
   MatchCoveringDim *dims = nullptr;
   size_t numCells = 0;
@@ -2410,14 +2412,15 @@ static bool isTupleType(PatternMatchBuilder &builder, ASTType type, SMLoc loc) {
   return tupleDecl && tupleDecl == type.getDecl(builder.shared);
 }
 
-/// Append EnumLike leaf dimensions under `path`. Returns false if any leaf is
-/// not a known FiniteCtors type (caller falls back to Opaque).
-///
-/// Walks `Tuple` elements and struct stored fields; the Product covering logic
-/// is path-kind agnostic (`TupleElement` vs `StructField`).
-static bool collectFiniteDims(PatternMatchBuilder &builder,
-                              const PatternPath *path, SMLoc loc,
-                              SmallVectorImpl<MatchCoveringDim> &dims) {
+/// Collect finite constructor dimensions and opaque subtrees under `path`.
+static bool collectProductDims(PatternMatchBuilder &builder,
+                               const PatternPath *path, SMLoc loc,
+                               SmallVectorImpl<MatchCoveringDim> &dims,
+                               SmallVectorImpl<Type> &activeTypes) {
+  auto appendOpaque = [&] {
+    dims.push_back({path, 1, {}});
+    return true;
+  };
   ASTType type = path->type;
   if (isEnumLikeType(builder.shared, type, loc,
                      builder.declScope.getScopeAssumptions())) {
@@ -2432,44 +2435,55 @@ static bool collectFiniteDims(PatternMatchBuilder &builder,
       return false;
     }
     if (failed(names) || !*names || (*names)->empty() || isExhaustive.isFalse())
-      return false;
+      return appendOpaque();
     dims.push_back({path, (*names)->size(), **names});
     return true;
   }
 
+  // Recursive or very deep value types must not make coverage unbounded.
+  if (activeTypes.size() >= 32 ||
+      llvm::is_contained(activeTypes, type.mlirType))
+    return appendOpaque();
+
+  size_t firstDim = dims.size();
+  activeTypes.push_back(type.mlirType);
   if (isTupleType(builder, type, loc)) {
     assert(type.getParamBindings().size() == 2 && "Tuple has two parameters");
     // An unresolved parameter pack has no known arity: treat it as opaque.
     auto vaAttr = sugarDynCast<ParamListAttr>(
         UpcastAttr::strip(type.getParamBindings()[0]));
-    if (!vaAttr)
-      return false;
-    for (unsigned i = 0, e = vaAttr.getValues().size(); i != e; ++i) {
-      ASTType eltType = ASTType(vaAttr.getValues()[i]);
-      const PatternPath *eltPath = builder.getTupleElement(path, i, eltType);
-      if (!collectFiniteDims(builder, eltPath, loc, dims))
-        return false;
+    if (vaAttr) {
+      for (unsigned i = 0, e = vaAttr.getValues().size(); i != e; ++i) {
+        ASTType eltType = ASTType(vaAttr.getValues()[i]);
+        const PatternPath *eltPath = builder.getTupleElement(path, i, eltType);
+        if (!collectProductDims(builder, eltPath, loc, dims, activeTypes))
+          return false;
+      }
     }
-    return true;
+  } else {
+    auto structType =
+        dyn_cast<LIT::StructType>(SugarAttr::strip(type.mlirType));
+    auto *structDecl =
+        dyn_cast_if_present<LIT::StructASTDecl>(type.getDecl(builder.shared));
+    if (structType && structDecl) {
+      for (LIT::StructFieldOp fieldOp : structDecl->getOp().getFieldDecls()) {
+        ASTType fieldType = fieldOp.getReboundType(
+            structType, &builder.shared.getEvaluationContext());
+        const PatternPath *fieldPath =
+            builder.getStructField(path, fieldOp.getNameAttr(), fieldType);
+        if (!collectProductDims(builder, fieldPath, loc, dims, activeTypes))
+          return false;
+      }
+    }
   }
+  activeTypes.pop_back();
 
-  // Struct of EnumLike (or nested tuple/struct) fields — same product model.
-  auto structType = dyn_cast<LIT::StructType>(SugarAttr::strip(type.mlirType));
-  ASTDecl *typeDecl = type.getDecl(builder.shared);
-  if (!structType || !typeDecl)
-    return false;
-  auto *structDecl = dyn_cast<LIT::StructASTDecl>(typeDecl);
-  if (!structDecl)
-    return false;
-  LIT::StructDeclOp structDeclOp = structDecl->getOp();
-
-  for (LIT::StructFieldOp fieldOp : structDeclOp.getFieldDecls()) {
-    ASTType fieldType = fieldOp.getReboundType(
-        structType, &builder.shared.getEvaluationContext());
-    const PatternPath *fieldPath =
-        builder.getStructField(path, fieldOp.getNameAttr(), fieldType);
-    if (!collectFiniteDims(builder, fieldPath, loc, dims))
-      return false;
+  // Keep opaque subtrees as one dimension, including empty aggregates.
+  if (llvm::none_of(
+          ArrayRef(dims).drop_front(firstDim),
+          [](const MatchCoveringDim &dim) { return !dim.isOpaque(); })) {
+    dims.truncate(firstDim);
+    return appendOpaque();
   }
   return true;
 }
@@ -2506,9 +2520,12 @@ static MatchCoveringSpace *createRootCoveringSpace(PatternMatchBuilder &builder,
     return space;
   }
 
-  // Tuple / struct of EnumLike leaves → flattened Product cell bitset.
+  // Preserve the root LiteralSet model when there are no finite dimensions.
   SmallVector<MatchCoveringDim, 4> dims;
-  if (collectFiniteDims(builder, rootPath, matchLoc, dims) && !dims.empty()) {
+  SmallVector<Type, 8> activeTypes;
+  if (collectProductDims(builder, rootPath, matchLoc, dims, activeTypes) &&
+      llvm::any_of(
+          dims, [](const MatchCoveringDim &dim) { return !dim.isOpaque(); })) {
     size_t numCells = 1;
     bool tooLarge = false;
     for (const MatchCoveringDim &dim : dims) {
@@ -2629,9 +2646,8 @@ expandOrCommands(PatternCommandList commands,
   out.emplace_back(commands.begin(), commands.end());
 }
 
-/// If `path` is exactly one flattened product dimension (an EnumLike leaf
-/// under the match root), return its index in `space.dims`. Commands that
-/// `Equal`/`EnumTag`/`Bind` that leaf constrain or wildcard that dimension.
+/// If `path` is exactly one flattened product dimension, return its index.
+/// `Equal`/`EnumTag`/`Bind` commands on that leaf constrain or wildcard it.
 static std::optional<size_t> findDimIndex(const MatchCoveringSpace &space,
                                           const PatternPath *path) {
   for (size_t i = 0; i < space.numDims; ++i)
@@ -2687,7 +2703,9 @@ static std::string formatProductWitness(const MatchCoveringSpace &space,
   for (size_t i = 0; i < space.numDims; ++i) {
     if (i)
       os << ", ";
-    os << caseNameSpelling(space.dims[i].caseNames, indices[i]);
+    os << (space.dims[i].isOpaque()
+               ? StringRef("_")
+               : caseNameSpelling(space.dims[i].caseNames, indices[i]));
   }
   return result;
 }
@@ -2833,6 +2851,10 @@ static bool coverProductCommands(MatchCoveringSpace &space,
     }
 
     if (auto dim = findDimIndex(space, cmd->path)) {
+      if (space.dims[*dim].isOpaque()) {
+        hasRefinement = true;
+        continue;
+      }
       auto ctor = ctorIndexForCommand(cmd, space.dims[*dim]);
       if (!ctor || constraints[*dim])
         return false;
@@ -2906,6 +2928,8 @@ static bool coverCommands(MatchCoveringSpace &space,
 
   bool anyInterpreted = false;
   for (ArrayRef<const PatternCommand *> alt : alts) {
+    if (space.isFullyCovered())
+      break;
     bool altHit = false;
     bool ok = false;
     if (space.kind == MatchCoveringSpace::Kind::FiniteCtors ||
@@ -2970,8 +2994,11 @@ static void spellProductCell(PatternMatchBuilder &builder,
                              SMLoc loc, bool parenthesize, raw_ostream &os) {
   for (size_t d = 0; d < space.numDims; ++d) {
     if (space.dims[d].path == path) {
-      os << spellCasePattern(builder, path, space.dims[d].caseNames, indices[d],
-                             loc);
+      if (space.dims[d].isOpaque())
+        os << "_";
+      else
+        os << spellCasePattern(builder, path, space.dims[d].caseNames,
+                               indices[d], loc);
       return;
     }
   }
@@ -3087,7 +3114,8 @@ std::string PatternMatchBuilder::checkCaseExhaustivityAndUnreachability(
   //   - Closed EnumLike root → FiniteCtors bitset.
   //   - Open EnumLike root → OpenCtors bitset for duplicate detection and
   //     require a catch-all because additional constructors may exist.
-  //   - Tuple/struct of EnumLike leaves → flattened Product cell bitset.
+  //   - Tuple/struct with finite leaves → flattened Product cell bitset;
+  //     non-finite leaves are opaque dimensions.
   //   - Product larger than kMaxProductCells → TooComplex (needs `_`).
   //   - Else LiteralSet: track root Equal spellings for duplicates and require
   //     a catch-all because Int/String/… are open universes.
@@ -3115,20 +3143,34 @@ std::string PatternMatchBuilder::checkCaseExhaustivityAndUnreachability(
       continue;
     }
 
-    // Guards never shrink the remaining space.
-    if (entry.guardExpr)
-      continue;
-
     if (space->kind != MatchCoveringSpace::Kind::FiniteCtors &&
         space->kind != MatchCoveringSpace::Kind::OpenCtors &&
         space->kind != MatchCoveringSpace::Kind::Product &&
         space->kind != MatchCoveringSpace::Kind::LiteralSet)
       continue;
 
+    // A guarded pattern can be unreachable, but cannot cover later cases.
+    MatchCoveringSpace guardedSpace = *space;
+    SmallVector<bool, 8> guardedCtors;
+    SmallVector<bool, 8> guardedCells;
+    MatchCoveringSpace *caseSpace = space;
+    if (entry.guardExpr) {
+      if (space->remaining) {
+        guardedCtors.assign(space->remaining,
+                            space->remaining + space->numCtors);
+        guardedSpace.remaining = guardedCtors.data();
+      }
+      if (space->cells) {
+        guardedCells.assign(space->cells, space->cells + space->numCells);
+        guardedSpace.cells = guardedCells.data();
+      }
+      caseSpace = &guardedSpace;
+    }
+
     bool hitOpen = false;
     bool allAltsInterpreted = false;
-    if (!coverCommands(*space, entry.commandList, rootPath, allocator, hitOpen,
-                       allAltsInterpreted))
+    if (!coverCommands(*caseSpace, entry.commandList, rootPath, allocator,
+                       hitOpen, allAltsInterpreted))
       continue;
 
     if (!hitOpen && allAltsInterpreted) {
@@ -3160,10 +3202,10 @@ std::string PatternMatchBuilder::checkCaseExhaustivityAndUnreachability(
         }
       }
       emitWarning(entry.patternExpr->getLoc(),
-                  "case is unreachable; previous cases cover every "
-                  "value of the match subject")
+                  "case is unreachable; previous cases cover all "
+                  "values matched by this case")
           << entry.patternExpr->getRange();
-    } else if (hitOpen && space->isFullyCovered()) {
+    } else if (!entry.guardExpr && hitOpen && space->isFullyCovered()) {
       entry.isConcluding = true;
     }
   }

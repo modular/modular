@@ -138,9 +138,12 @@ def _launch_device[
     )
 
 
-def _count_diff(
+def _count_diff_elems(
     a: ImmPointer[Scalar[DTYPE], _], b: ImmPointer[Scalar[DTYPE], _], n: Int
 ) -> Int:
+    """How many fp16 elements differ in their bits, for the production sanity
+    checks: a written element can share a byte with the fill pattern, so the
+    byte count would undercount there."""
     var a_bits = a.unsafe_bitcast[UInt16]()
     var b_bits = b.unsafe_bitcast[UInt16]()
     var diff = 0
@@ -165,8 +168,9 @@ def run_case[
     seed: UInt32,
 ) raises -> Bool:
     """Stores one step of `batch_size` sequences, each with `q_len` new tokens
-    after `prior_len` cached ones, with the production launch and with the
-    device function on three other launch shapes, and compares the bits."""
+    after `prior_len` cached ones, with the production launch, with the device
+    function on three other launch shapes, and with the deferred-KV rows
+    device, and compares the bits."""
     var total_seq_len = batch_size * q_len
     var q_dim = num_q_heads * head_size
     var kv_row = num_kv_heads * head_size
@@ -254,10 +258,10 @@ def run_case[
 
     # The production launch must write all of `q_out` and the K and V rows of
     # every token, or the comparisons below prove little.
-    var q_unwritten = q_elems - _count_diff(
+    var q_unwritten = q_elems - _count_diff_elems(
         q_ref.unsafe_ptr(), q_init.unsafe_ptr(), q_elems
     )
-    var kv_written = _count_diff(
+    var kv_written = _count_diff_elems(
         kv_ref.unsafe_ptr(), kv_init.unsafe_ptr(), kv_elems
     )
     var kv_expected = 2 * total_seq_len * kv_row
@@ -291,8 +295,10 @@ def run_case[
         ctx.enqueue_copy(q_h, q_d)
         ctx.enqueue_copy(kv_h, kv_d)
         ctx.synchronize()
-        var q_diff = _count_diff(q_h.unsafe_ptr(), q_ref.unsafe_ptr(), q_elems)
-        var kv_diff = _count_diff(
+        var q_diff = _count_diff_elems(
+            q_h.unsafe_ptr(), q_ref.unsafe_ptr(), q_elems
+        )
+        var kv_diff = _count_diff_elems(
             kv_h.unsafe_ptr(), kv_ref.unsafe_ptr(), kv_elems
         )
         var ok = q_diff == 0 and kv_diff == 0
@@ -530,12 +536,17 @@ def run_fused_case[
                                 max(Float32(-127), _round_even(x * inv)),
                             )
                             var dq = abs(
-                                Int(codes[dst + blk * BLOCK + i]) - Int(q)
+                                Int(
+                                    codes.unsafe_offset(dst + blk * BLOCK + i)[]
+                                )
+                                - Int(q)
                             )
                             worst_code = max(worst_code, dq)
                             if dq > 1:
                                 bad += 1
-                        var got = scales[(dst + head_size) // 2 + blk]
+                        var got = scales.unsafe_offset(
+                            (dst + head_size) // 2 + blk
+                        )[]
                         var want = Int(scale.to_bits())
                         if abs(Int(got) - want) > 1:
                             bad += 1

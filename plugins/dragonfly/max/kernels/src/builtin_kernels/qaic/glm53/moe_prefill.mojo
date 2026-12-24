@@ -622,8 +622,8 @@ def moe_sort_gather_body[
         # Vector stores and the scalar accesses after them are not ordered.
         _syncht()
         for i in range(n):
-            var e = Int(idx[i])
-            cursor[e] = cursor[e] + 1
+            var e = Int(idx.unsafe_offset(i)[])
+            cursor.unsafe_offset(e)[] = cursor.unsafe_offset(e)[] + 1
         # The transfers read VTCM the scalar stores above may not have
         # reached yet.
         _syncht()
@@ -661,10 +661,10 @@ def moe_sort_gather_body[
         _syncht()
         var start: UInt32 = 0
         for e in range(E):
-            var c = esi[e]
-            esi[e] = start
+            var c = esi.unsafe_offset(e)[]
+            esi.unsafe_offset(e)[] = start
             start += c
-        esi[E] = start
+        esi.unsafe_offset(E)[] = start
         _syncht()
     sync_hvx_threads(UInt32(tid))
 
@@ -695,10 +695,10 @@ def moe_sort_gather_body[
         cursor.unsafe_store[width=_COUNT_LANES](j, before)
     _syncht()
     for i in range(n):
-        var e = Int(idx[i])
-        var p = cursor[e]
-        cursor[e] = p + 1
-        pos[i] = p
+        var e = Int(idx.unsafe_offset(i)[])
+        var p = cursor.unsafe_offset(e)[]
+        cursor.unsafe_offset(e)[] = p + 1
+        pos.unsafe_offset(i)[] = p
     _syncht()
     var h_restore = DMAOps.submit_linear_copy(
         UInt32(tid),
@@ -754,7 +754,8 @@ def moe_sort_gather_body[
                     src.unsafe_offset(r * hidden * 2),
                     UInt32(hidden * 2),
                     expert_in.unsafe_offset(
-                        Int(pos[(t - t0 + r) * TOP_K + k]) * hidden
+                        Int(pos.unsafe_offset((t - t0 + r) * TOP_K + k)[])
+                        * hidden
                     ).unsafe_bitcast[UInt8](),
                     True,
                     0,
@@ -1112,14 +1113,17 @@ def _work_at(
         var r0 = tile * MOE_TILE_M
         return _Work(True, r0, min(MOE_TILE_M, rows - r0), 0)
     var routed = tile - shared_tiles
-    var m_e = Int(esi[e + 1] - esi[e])
+    var m_e = Int(esi.unsafe_offset(e + 1)[] - esi.unsafe_offset(e)[])
     while routed >= before + ceildiv(m_e, MOE_TILE_M):
         before += ceildiv(m_e, MOE_TILE_M)
         e += 1
-        m_e = Int(esi[e + 1] - esi[e])
+        m_e = Int(esi.unsafe_offset(e + 1)[] - esi.unsafe_offset(e)[])
     var local = (routed - before) * MOE_TILE_M
     return _Work(
-        False, Int(esi[e]) + local, min(MOE_TILE_M, m_e - local), Int(eid[e])
+        False,
+        Int(esi.unsafe_offset(e)[]) + local,
+        min(MOE_TILE_M, m_e - local),
+        Int(eid.unsafe_offset(e)[]),
     )
 
 
@@ -1954,7 +1958,9 @@ def moe_ffn_body[
     var shared_tiles = ceildiv(rows, MOE_TILE_M)
     var tiles = shared_tiles
     for e in range(E):
-        tiles += ceildiv(Int(esi[e + 1] - esi[e]), MOE_TILE_M)
+        tiles += ceildiv(
+            Int(esi.unsafe_offset(e + 1)[] - esi.unsafe_offset(e)[]), MOE_TILE_M
+        )
 
     var gu_e_bytes = (
         ceildiv(moe_dim, _TILE_ROWS)
@@ -2017,14 +2023,14 @@ def moe_ffn_body[
             )
         else:
             var routed = tile - shared_tiles
-            var m_e = Int(esi[e + 1] - esi[e])
+            var m_e = Int(esi.unsafe_offset(e + 1)[] - esi.unsafe_offset(e)[])
             while routed >= before + ceildiv(m_e, MOE_TILE_M):
                 before += ceildiv(m_e, MOE_TILE_M)
                 e += 1
-                m_e = Int(esi[e + 1] - esi[e])
+                m_e = Int(esi.unsafe_offset(e + 1)[] - esi.unsafe_offset(e)[])
             var local = (routed - before) * MOE_TILE_M
-            var r0 = Int(esi[e]) + local
-            var expert = Int(eid[e])
+            var r0 = Int(esi.unsafe_offset(e)[]) + local
+            var expert = Int(eid.unsafe_offset(e)[])
             _ffn_tile[False, limit](
                 partials.unsafe_offset(r0 * hidden).unsafe_bitcast[UInt8](),
                 act.unsafe_offset(r0 * moe_dim).unsafe_bitcast[UInt8](),
@@ -2209,8 +2215,12 @@ def moe_combine_body[
             var p_row = StaticTuple[F16Ptr, TOP_K]()
             comptime for k in range(TOP_K):
                 var slot = t * TOP_K + k
-                w_row[k] = SIMD[DType.float32, _SUM_LANES](Float32(w_v[slot]))
-                p_row[k] = p_v.unsafe_offset(Int(r_v[slot]) * cols)
+                w_row[k] = SIMD[DType.float32, _SUM_LANES](
+                    Float32(w_v.unsafe_offset(slot)[])
+                )
+                p_row[k] = p_v.unsafe_offset(
+                    Int(r_v.unsafe_offset(slot)[]) * cols
+                )
             for c in range(0, cols, _SUM_LANES):
                 var routed = SIMD[DType.float32, _SUM_LANES](0)
                 comptime for k in range(TOP_K):

@@ -66,11 +66,17 @@ def init_atoms(
 
     for i in range(num_atoms):
         # Position within grid volume
-        atoms[i * 4 + 0] = Float32(random_float64() * Float64(max_x))
-        atoms[i * 4 + 1] = Float32(random_float64() * Float64(max_y))
-        atoms[i * 4 + 2] = Float32(random_float64() * Float64(max_z))
+        atoms.unsafe_offset(i * 4 + 0)[] = Float32(
+            random_float64() * Float64(max_x)
+        )
+        atoms.unsafe_offset(i * 4 + 1)[] = Float32(
+            random_float64() * Float64(max_y)
+        )
+        atoms.unsafe_offset(i * 4 + 2)[] = Float32(
+            random_float64() * Float64(max_z)
+        )
         # Charge between 1.0 and 10.0
-        atoms[i * 4 + 3] = Float32(1.0 + random_float64() * 9.0)
+        atoms.unsafe_offset(i * 4 + 3)[] = Float32(1.0 + random_float64() * 9.0)
 
 
 def verify_grid(
@@ -92,8 +98,8 @@ def verify_grid(
     comptime epsilon: Float32 = 1e-2  # Atomic adds order can cause deviation
 
     for i in range(size):
-        var ref_val = grid_ref[i]
-        var test_val = grid_test[i]
+        var ref_val = grid_ref.unsafe_offset(i)[]
+        var test_val = grid_test.unsafe_offset(i)[]
         var diff = abs(ref_val - test_val)
 
         if diff > max_diff:
@@ -129,5 +135,5 @@ def compute_total_energy(
     """
     var total: Float64 = 0.0
     for i in range(size):
-        total += Float64(energygrid[i])
+        total += Float64(energygrid.unsafe_offset(i)[])
     return total

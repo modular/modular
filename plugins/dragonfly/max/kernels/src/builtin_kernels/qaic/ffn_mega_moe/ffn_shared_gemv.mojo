@@ -185,7 +185,7 @@ def _shared_gemv_rows[
         var a_row_elems = a_row_bytes // 2
         for m in range(M):
             for k in range(K, k_padded):
-                a_f16[m * a_row_elems + k] = 0
+                a_f16.unsafe_offset(m * a_row_elems + k)[] = 0
     sync_hvx_threads(UInt32(thread_id))
     var a_pairs = a_vtcm.unsafe_bitcast[Int32]()
     var a_row_pairs = a_row_bytes // 4
@@ -257,7 +257,7 @@ def _shared_gemv_rows[
                     )
                 else:
                     for r in range(N - col0):
-                        c_row[r] = rows[r].cast[.float16]()
+                        c_row.unsafe_offset(r)[] = rows[r].cast[.float16]()
 
 
 @inline(.never)
@@ -379,7 +379,7 @@ def _shared_down_rows[
                 c_row.unsafe_store[width=_HALF_LANES](0, rows.cast[.float16]())
             else:
                 for r in range(hidden - col0):
-                    c_row[r] = rows[r].cast[.float16]()
+                    c_row.unsafe_offset(r)[] = rows[r].cast[.float16]()
 
 
 @inline(.never)
@@ -444,6 +444,7 @@ def ffn_shared_gemv_dispatch[
     loss_scale_recip: Int,
     num_cores: Int = DRAGONFLY_NUM_CORES,
     act: ffn_act_type = ffn_gelu_tanh,
+    gemv_max_rows: Int = FFN_GEMV_ARM_MAX_ROWS,
 ](
     ctx: DeviceContext,
     C: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -459,14 +460,14 @@ def ffn_shared_gemv_dispatch[
     Wd^T` over the packed grids. `W_gate_up` is the concatenated
     `[gate | up]` grid at `2 * round32(inter)` rows, `W_down` the
     `[hidden, inter]` grid, `gu_scratch` an `[M, 2 * round32(inter)]` DDR
-    buffer. Few rows run the fused kernel; more run the HMX matmul per
-    projection with the activation between.
+    buffer. Up to `gemv_max_rows` rows run the fused kernel; more run the
+    HMX matmul per projection with the activation between.
     """
     if M < 1:
         raise Error("ffn_shared_gemv_dispatch: M must be positive")
     comptime gelu_scale = 1.0 / Float64(loss_scale_recip)
     var leg = _round_up(inter, _TILE_ROWS)
-    if ffn_shared_gemv_applies(M, hidden, inter):
+    if M <= gemv_max_rows and ffn_shared_gemv_applies(M, hidden, inter):
         comptime npu_fn = ffn_shared_gemv_kernel[
             num_cores=num_cores, gelu_scale=gelu_scale, act=act
         ]

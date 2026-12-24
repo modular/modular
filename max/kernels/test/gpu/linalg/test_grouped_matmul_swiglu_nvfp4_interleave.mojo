@@ -325,12 +325,16 @@ def _test_swiglu_interleave[
     for e in range(num_experts):
         for i in range(H):
             for kp in range(packed_K):
-                b_perm_host._storage[
+                b_perm_host._storage.unsafe_offset(
                     ((e * N + 2 * i) * packed_K) + kp
-                ] = b_host._storage[((e * N + i) * packed_K) + kp]
-                b_perm_host._storage[
+                )[] = b_host._storage.unsafe_offset(
+                    ((e * N + i) * packed_K) + kp
+                )[]
+                b_perm_host._storage.unsafe_offset(
                     ((e * N + 2 * i + 1) * packed_K) + kp
-                ] = b_host._storage[((e * N + H + i) * packed_K) + kp]
+                )[] = b_host._storage.unsafe_offset(
+                    ((e * N + H + i) * packed_K) + kp
+                )[]
 
     # ---- Permute B_scales correspondingly. The 5D scale tile is encoded
     # per the SF_ATOM_M=(32,4) × SF_ATOM_K layout; go through
@@ -488,10 +492,12 @@ def _test_swiglu_interleave[
             continue
 
         for i in range(H):
-            var ref_gate = c_ref_host._storage[m * N + i]
-            var ref_up = c_ref_host._storage[m * N + H + i]
-            var perm_gate = c_perm_host._storage[m * N + 2 * i]
-            var perm_up = c_perm_host._storage[m * N + 2 * i + 1]
+            var ref_gate = c_ref_host._storage.unsafe_offset(m * N + i)[]
+            var ref_up = c_ref_host._storage.unsafe_offset(m * N + H + i)[]
+            var perm_gate = c_perm_host._storage.unsafe_offset(m * N + 2 * i)[]
+            var perm_up = c_perm_host._storage.unsafe_offset(
+                m * N + 2 * i + 1
+            )[]
             if (
                 perm_gate.to_bits() != ref_gate.to_bits()
                 or perm_up.to_bits() != ref_up.to_bits()

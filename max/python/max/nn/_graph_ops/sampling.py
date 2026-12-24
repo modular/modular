@@ -1475,7 +1475,9 @@ def _relaxed_thinking_verdict(
     Returns:
         ``(rejected, recovered)``, both ``[batch, num_steps]``.
     """
-    target_probs_relaxed = ops.softmax(draft_verification_logits)
+    target_probs_relaxed = ops.softmax(
+        ops.cast(draft_verification_logits, DType.float32)
+    )
     top_probs, top_idx = ops.top_k(
         target_probs_relaxed, k=relaxed_topk, axis=-1
     )

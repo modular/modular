@@ -19,6 +19,18 @@ mojo_dragonfly_binary(
     ],
 )
 
+# matmul.packed's kernel against the unpacked fp16 matmul at FLUX.2's shapes.
+mojo_dragonfly_binary(
+    name = "bench_matmul_packed",
+    srcs = ["bench_matmul_packed.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    deps = [
+        "//max:internal_utils",
+        "//max:max_mojo",
+        "//plugins/dragonfly/max/kernels/src/builtin_kernels:qaic",
+    ],
+)
+
 # fp16 packed-crouton (b_packed) vs MXFP6-compressed (b_mxfp6) B-tile
 # comparison for MATMUL_GENERIC_KIND — see the module docstring.
 mojo_dragonfly_binary(

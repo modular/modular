@@ -11,9 +11,10 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.collections import Set
 from std.math import ceildiv
-from max.gpu import global_idx
-from max.gpu.host import DeviceContext
+from max.gpu import block_idx, global_idx, sm_id, thread_idx
+from max.gpu.host import DeviceContext, default_accelerator
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
     launch_dependent_grids,
@@ -60,6 +61,13 @@ struct Kernels:
         output.unsafe_offset(tid)[] = (
             in0.unsafe_offset(tid)[] + in1.unsafe_offset(tid)[]
         )
+
+    @staticmethod
+    def record_sm_id[out_origin: MutOrigin](output: Pointer[Int32, out_origin]):
+        # Every lane reads the id: `sm_id` broadcasts across the warp.
+        var sm = Int32(sm_id())
+        if thread_idx.x == 0:
+            output.unsafe_offset(block_idx.x)[] = sm
 
     @staticmethod
     def scaled_vec_add[
@@ -1413,7 +1421,7 @@ struct _HostValueInput(DeviceGraphInput, ImplicitlyCopyable, Movable):
     def write_graph_key(self, mut writer: Some[Writer]):
         writer.write(t"HostValueInput({self.size}, ")
         for i in range(self.size):
-            writer.write(Int(self.data[i]), ",")
+            writer.write(Int(self.data.unsafe_offset(i)[]), ",")
         writer.write(")")
 
     def allocate_stable(self, mut builder: DeviceGraphBuilder) raises -> Self:
@@ -1426,7 +1434,7 @@ struct _HostValueInput(DeviceGraphInput, ImplicitlyCopyable, Movable):
             MutUnsafeUntrackedOrigin
         ]()
         for i in range(self.size):
-            dst[i] = self.data[i]
+            dst.unsafe_offset(i)[] = self.data.unsafe_offset(i)[]
         return Self(dst, self.size)
 
 
@@ -1462,7 +1470,7 @@ def test_add_host_input(ctx: DeviceContext[]) raises:
 
         # Enqueue-time host read: the value steers what gets recorded, the
         # way dispatch metadata steers kernel selection and launch geometry.
-        var pattern = stable.data[0]
+        var pattern = stable.data[]
         var memset = builder.add_memset(device_buf, pattern)
         _ = builder.add_copy(host_dst, device_buf, dependencies=[memset])
 
@@ -1950,6 +1958,61 @@ def test_create_collective_stable_slots(ctx: DeviceContext[]) raises:
         assert_equal(host[0], Float32(1.0))
     with buf1.map_to_host() as host:
         assert_equal(host[0], Float32(2.0))
+
+
+def test_sm_partition(ctx: DeviceContext[]) raises:
+    print("Test that kernel nodes run on their SM partition.")
+    # `sm_id` is NVIDIA-only, so other targets must not instantiate the kernel.
+    comptime if not default_accelerator().is_nvidia_gpu():
+        print("SM partitions are implemented for CUDA only; skipping.")
+        return
+    comptime blocks = 4096
+    comptime block_dim = 128
+
+    var out_a = ctx.enqueue_create_buffer[.int32](blocks)
+    var out_b = ctx.enqueue_create_buffer[.int32](blocks)
+    var func = ctx.compile_function[
+        Kernels.record_sm_id[MutUnsafeUntrackedOrigin]
+    ]()
+
+    var partition_sms = 0
+    var remainder_sms = 0
+
+    def build(mut builder: DeviceGraphBuilder) raises {mut}:
+        assert_true(builder.supports_sm_partitions())
+        var split = builder.split_sms(16)
+        partition_sms = split.partition.sm_count()
+        guard case .some(remainder) = split.remainder else:
+            raise Error("expected a remainder partition")
+        remainder_sms = remainder.sm_count()
+
+        builder.set_partition(split.partition)
+        _ = builder.add_function(
+            func, out_a, grid_dim=blocks, block_dim=block_dim
+        )
+        builder.set_partition(remainder)
+        _ = builder.add_function(
+            func, out_b, grid_dim=blocks, block_dim=block_dim
+        )
+        builder.set_partition(None)
+
+    var graph = DeviceGraph.create(ctx, build)
+    graph.replay()
+    ctx.synchronize()
+
+    assert_true(partition_sms >= 16)
+    var seen_a = Set[Int]()
+    var seen_b = Set[Int]()
+    with out_a.map_to_host() as host:
+        for i in range(blocks):
+            seen_a.add(Int(host[i]))
+    with out_b.map_to_host() as host:
+        for i in range(blocks):
+            seen_b.add(Int(host[i]))
+    assert_true(len(seen_a) <= partition_sms)
+    assert_true(len(seen_b) <= remainder_sms)
+    for sm in seen_a:
+        assert_false(sm in seen_b, "an SM ran both partitions")
 
 
 comptime TestFunc = def(DeviceContext[]) thin raises -> None

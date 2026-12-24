@@ -24,6 +24,7 @@ The main components include:
 - `LaunchAttribute`: Combines an ID and value to form a complete attribute
 - `AccessPolicyWindow`: Configures memory access patterns and caching behavior
 - `AccessProperty`: Defines cache persistence properties for memory access
+- `SharedMemoryMode`: Selects the shared memory configuration of a launch
 
 These structures enable optimizing GPU kernel performance by controlling execution parameters
 at a granular level, similar to CUDA's native launch attribute system.
@@ -37,4 +38,5 @@ from ._legacy.launch_attribute import (
     LaunchAttribute,
     LaunchAttributeID,
     LaunchAttributeValue,
+    SharedMemoryMode,
 )

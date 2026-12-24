@@ -39,7 +39,7 @@ from max.nn._compilation_timer import (  # noqa: F401
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping
 from max.tensor.sharding.action import PerShard
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from .weight_transform import WeightTransform
 
@@ -262,7 +262,7 @@ def parse_state_dict_from_weights(
     pipeline_config: PipelineConfig,
     weights: Weights,
     adapter: WeightsAdapter | None = None,
-    hf_config: AutoConfig | None = None,
+    hf_config: PreTrainedConfig | None = None,
     model_config: MAXModelConfig | None = None,
 ) -> dict[str, WeightData]:
     """Parse the state dict from the weights, using the adapter if provided.

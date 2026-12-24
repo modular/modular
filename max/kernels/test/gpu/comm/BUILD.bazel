@@ -101,10 +101,10 @@ _TARGET_COMPATIBLE_WITH = {
     }),
     # The warp-per-token dispatch it tests is NVIDIA-only, and its NVFP4
     # quantize needs SM100.
-    "test_ep_dispatch_prefill_send.mojo": select({
-        "//:b200_gpu": ["//:has_multi_gpu"],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_ep_dispatch_prefill_send.mojo": [
+        "//:b200_gpu",
+        "//:has_multi_gpu",
+    ],
     # The local all-reduce-mode EP kernels serve NVIDIA and AMD GPUs, and the
     # test needs one with FP8 conversions.
     "test_ep_local_allreduce.mojo": select({
@@ -114,16 +114,16 @@ _TARGET_COMPATIBLE_WITH = {
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     # The P2P small EP path it tests is AMD-only.
-    "test_ep_p2p_small_path.mojo": select({
-        "//:amd_gpu": ["//:has_multi_gpu"],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_ep_p2p_small_path.mojo": [
+        "//:amd_gpu",
+        "//:has_multi_gpu",
+    ],
     # The NVIDIA MXFP8 block-scaled P2P small EP path targets B200 (SM100),
     # and the test runs the 4-rank EP4 layout.
-    "test_ep_p2p_small_nv_mxfp8.mojo": select({
-        "//:b200_gpu": ["//:has_4_gpus"],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    "test_ep_p2p_small_nv_mxfp8.mojo": [
+        "//:b200_gpu",
+        "//:has_4_gpus",
+    ],
 }
 
 # Tests where assertions push register usage past hardware limits,
@@ -148,10 +148,7 @@ mojo_test(
         "test.resources:gpu-memory": "3",
     },
     tags = ["gpu"],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:has_multi_gpu",
-    ],
+    target_compatible_with = ["//:has_multi_gpu"],
     deps = [
         "//max:comm",
         "//max:internal_utils",
@@ -178,10 +175,7 @@ mojo_test(
         "gpu",
         "requires-device-graphs",
     ],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:has_multi_gpu",
-    ],
+    target_compatible_with = ["//:has_multi_gpu"],
     deps = [
         "//max:comm",
         "//max:extensibility",
@@ -206,10 +200,7 @@ mojo_test(
         "gpu",
         "requires-device-graphs",
     ],
-    target_compatible_with = [
-        "//:has_gpu",
-        "//:has_multi_gpu",
-    ],
+    target_compatible_with = ["//:has_multi_gpu"],
     deps = [
         "//max:comm",
         "//max:extensibility",

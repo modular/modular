@@ -129,10 +129,7 @@ mojo_test(
         "no-sandbox",
         "qaic",
     ],
-    target_compatible_with = select({
-        "//plugins/dragonfly:hal_device_context_dragonfly": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//plugins/dragonfly:hal_device_context_dragonfly"],
     deps = [
         "//max:layout",
         "//max:max_mojo",
@@ -155,10 +152,7 @@ mojo_test(
         "no-sandbox",
         "qaic",
     ],
-    target_compatible_with = select({
-        "//plugins/dragonfly:hal_device_context_dragonfly": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    target_compatible_with = ["//plugins/dragonfly:hal_device_context_dragonfly"],
     deps = [
         "//max:layout",
         "//max:max_mojo",

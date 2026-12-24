@@ -11,10 +11,13 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+import logging
 from pathlib import Path
 
+import click
 import pytest
 import reasoning_parser_selection
+from click.testing import CliRunner
 from pytest import MonkeyPatch
 from smoke_tests import smoke_test
 from smoke_tests.smoke_test import MODEL_RECIPES
@@ -247,6 +250,130 @@ def test_a_host_without_gpus_serves_on_the_cpu(
         gpu_spec=gpu_spec,
     )
     assert sglang_cmd[sglang_cmd.index("--device") + 1] == "cpu"
+
+
+def test_serve_extra_args_reach_reference_servers(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
+
+    for framework, image in (
+        ("vllm", "vllm/vllm-openai:v0.27.1"),
+        ("sglang", "lmsysorg/sglang:v1.0.0"),
+    ):
+        cmd, _ = smoke_test.get_server_cmd(
+            framework,
+            "meta-llama/Llama-3.1-8B-Instruct",
+            serve_image=image,
+            serve_extra_args="--kv-cache-dtype fp8 --attention-config '{\"a\": 1}'",
+            gpu_spec=("NVIDIA B200", 8),
+        )
+
+        assert cmd[-4:] == [
+            "--kv-cache-dtype",
+            "fp8",
+            "--attention-config",
+            '{"a": 1}',
+        ]
+
+
+def test_serve_env_reaches_the_container(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
+
+    cmd, env = smoke_test.get_server_cmd(
+        "vllm",
+        "meta-llama/Llama-3.1-8B-Instruct",
+        serve_image="vllm/vllm-openai:v0.27.1",
+        serve_env=smoke_test._parse_serve_env(("VLLM_A=1", "VLLM_B=x=y")),
+        gpu_spec=("NVIDIA B200", 8),
+    )
+
+    image = cmd.index("vllm/vllm-openai:v0.27.1")
+    assert "VLLM_A=1" in cmd[:image]
+    assert "VLLM_B=x=y" in cmd[:image]
+    assert env == {}
+
+
+def test_serve_env_values_stay_out_of_the_log(
+    monkeypatch: MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    started: list[str] = []
+
+    def start_server(cmd: list[str], *args: object, **kwargs: object) -> None:
+        started.extend(cmd)
+        raise RuntimeError("stop before serving")
+
+    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
+    monkeypatch.setattr(smoke_test, "resolve_canonical_repo_id", str)
+    monkeypatch.setattr(
+        smoke_test, "get_gpu_name_and_count", lambda: ("NVIDIA B200", 1)
+    )
+    monkeypatch.setattr(smoke_test, "start_server", start_server)
+
+    with caplog.at_level(logging.INFO):
+        CliRunner().invoke(
+            smoke_test.smoke_test,
+            [
+                "meta-llama/Llama-3.1-8B-Instruct",
+                "--framework",
+                "vllm",
+                "--serve-image",
+                "vllm/vllm-openai:v0.27.1",
+                "--serve-env",
+                "HF_TOKEN=hf_secret",
+            ],
+        )
+
+    assert "HF_TOKEN=hf_secret" in started
+    assert "HF_TOKEN=***" in caplog.text
+    assert "hf_secret" not in caplog.text
+
+
+@pytest.mark.parametrize("pair", ["FOO", "=bar", ""])
+def test_serve_env_rejects_a_value_without_a_key(pair: str) -> None:
+    with pytest.raises(click.BadParameter, match="is not KEY=VALUE"):
+        smoke_test._parse_serve_env(("VALID=1", pair))
+
+
+def test_serve_env_reaches_max_and_overrides_its_defaults(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
+
+    _, env = smoke_test.get_server_cmd(
+        "max",
+        "Qwen/Qwen3.5-9B",
+        serve_env=smoke_test._parse_serve_env(
+            ("MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_VMM=0", "MAX_A=1")
+        ),
+        gpu_spec=("AMD MI355X", 1),
+    )
+
+    assert env["MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_VMM"] == "0"
+    assert env["MAX_A"] == "1"
+
+
+def test_serve_env_is_rejected_for_a_server_with_its_own_config(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(smoke_test, "resolve_canonical_repo_id", str)
+    monkeypatch.setitem(
+        smoke_test.SERVERS, "mach-ci", lambda model, timeout, vision: None
+    )
+
+    result = CliRunner().invoke(
+        smoke_test.smoke_test,
+        [
+            "meta-llama/Llama-3.1-8B-Instruct",
+            "--framework",
+            "mach-ci",
+            "--serve-env",
+            "FOO=1",
+        ],
+    )
+
+    assert result.exit_code == 2
+    assert "--serve-env applies to MAX, vLLM and SGLang" in result.output
 
 
 def test_vllm_uses_tp_for_recipe_default_data_parallel_degree(
