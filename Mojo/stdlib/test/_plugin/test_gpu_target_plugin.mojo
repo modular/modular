@@ -56,6 +56,16 @@ comptime _bare_sm80_target = CompilationTarget[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", arch = "sm_80"> : !kgen.target`
     ]
 ]()
+comptime _bare_sm75_target = CompilationTarget[
+    _mlir_value=__mlir_attr[
+        `#kgen.target<triple = "nvptx64-nvidia-cuda", arch = "sm_75"> : !kgen.target`
+    ]
+]()
+comptime _bare_sm70_target = CompilationTarget[
+    _mlir_value=__mlir_attr[
+        `#kgen.target<triple = "nvptx64-nvidia-cuda", arch = "sm_70"> : !kgen.target`
+    ]
+]()
 comptime _bare_amdgcn_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "amdgcn-amd-amdhsa", arch = "gfx942"> : !kgen.target`
@@ -232,6 +242,28 @@ def test_vendor_default_specializes_on_target_arch() raises:
     ]
     comptime assert _bare_nvptx_target.stdlib_plugin.unary_math_fn[
         .exp2, DType.bfloat16, 1
+    ]
+    # `tanh.approx` has a native lowering only from SM75.
+    comptime assert not _bare_sm70_target.stdlib_plugin.unary_math_fn[
+        .tanh, DType.float16, 1
+    ]
+    comptime assert not _bare_sm70_target.stdlib_plugin.unary_math_fn[
+        .tanh, DType.bfloat16, 1
+    ]
+    comptime assert not _bare_sm70_target.stdlib_plugin.unary_math_fn[
+        .tanh, DType.float32, 1
+    ]
+    comptime assert _bare_sm75_target.stdlib_plugin.unary_math_fn[
+        .tanh, DType.float16, 1
+    ]
+    comptime assert _bare_sm75_target.stdlib_plugin.unary_math_fn[
+        .tanh, DType.bfloat16, 1
+    ]
+    comptime assert _bare_sm75_target.stdlib_plugin.unary_math_fn[
+        .tanh, DType.float32, 1
+    ]
+    comptime assert not _bare_sm75_target.stdlib_plugin.unary_math_fn[
+        .tanh, DType.float64, 1
     ]
 
 
