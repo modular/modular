@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "mojo_test")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -25,7 +24,6 @@ _APPLE_GPU_INCOMPATIBLE = select({
 mojo_test(
     name = "test_init_vector.mojo.test",
     srcs = ["test_init_vector.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
     target_compatible_with = ["//:has_gpu"] + _APPLE_GPU_INCOMPATIBLE,
     deps = [
@@ -39,7 +37,6 @@ mojo_test(
     mojo_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         deps = [
             "//max:internal_utils",
             "//max:layout",

@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "mojo_test")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -8,7 +7,6 @@ package(default_visibility = ["//max:consumers"])
         name = src + ".test",
         size = "large" if src == "test_stable_addr_tile_kernel.mojo" else None,
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         # The invalid-index test needs the index asserts compiled out to reach
         # the kernels' bounds guards.
         enable_assertions = src != "test_squeeze_unsqueeze_shape_invalid_indices.mojo",
@@ -34,7 +32,6 @@ mojo_test(
     name = "test_mha_mixed_split_strided.mojo.test",
     size = "large",
     srcs = ["test_mha_mixed_split_strided.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     exec_properties = {
         "test.resources:gpu-memory": "8",
     },

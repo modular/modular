@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "lit_tests", "mojo_filecheck_test", "mojo_test", "requirement")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -49,7 +48,6 @@ _EXTRA_DEPS = {
     mojo_filecheck_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         deps = [
             "//max:layout",
             "@mojo//:std",
@@ -62,7 +60,6 @@ _EXTRA_DEPS = {
 mojo_filecheck_test(
     name = "test_tile_tensor_split_dynamic_negative_idx.mojo.test",
     srcs = ["test_tile_tensor_split_dynamic_negative_idx.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     expect_crash = True,
     deps = [
         "//max:layout",
@@ -74,7 +71,6 @@ mojo_filecheck_test(
     mojo_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target" if src in _NVIDIA_CODEGEN_TESTS else None,
         deps = [
             "//max:layout",
@@ -94,7 +90,6 @@ mojo_filecheck_test(
 mojo_test(
     name = "test_tile_tensor_numpy.mojo.test",
     srcs = ["test_tile_tensor_numpy.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     deps = [
         "//max:layout",
         "@mojo//:std",

@@ -5,7 +5,6 @@ load(
     "mojo_library",
     "requirement",
 )
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS")
 load("//plugins/dragonfly/bazel:dragonfly_py_test.bzl", "dragonfly_py_test")
 
 package(default_visibility = ["//visibility:private"])
@@ -13,7 +12,6 @@ package(default_visibility = ["//visibility:private"])
 mojo_library(
     name = "ops",
     srcs = glob(["ops/*.mojo"]),
-    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
     validate_missing_docs = False,
     visibility = ["//plugins/dragonfly:__subpackages__"],
     deps = [
@@ -598,7 +596,6 @@ dragonfly_py_test(
 mojo_library(
     name = "declarative_fusion_ops",
     srcs = glob(["declarative_fusion_ops/*.mojo"]),
-    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
     validate_missing_docs = False,
     deps = [
         "//max:extensibility",
@@ -636,7 +633,6 @@ dragonfly_py_test(
 mojo_library(
     name = "declarative_workspace_ops",
     srcs = glob(["declarative_workspace_ops/*.mojo"]),
-    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
     validate_missing_docs = False,
     deps = [
         "//max:extensibility",

@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "mojo_library", "mojo_package_group")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -68,7 +67,6 @@ MODULES = [init.removesuffix("/__init__.mojo") for init in glob(["*/__init__.moj
         name = module,
         srcs = glob([module + "/**/*.mojo"]),
         docs_base_path = "kernels",
-        ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
         import_path = "..",
         use_production_compiler_for_asan = True,
         validate_missing_docs = False,

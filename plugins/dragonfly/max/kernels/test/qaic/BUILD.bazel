@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "modular_py_library", "mojo_library", "requirement")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 load("//plugins/dragonfly/bazel:dragonfly_py_test.bzl", "dragonfly_py_test")
 load(
     "//plugins/dragonfly/bazel:mojo_dragonfly_test.bzl",
@@ -304,7 +303,6 @@ _GOLDEN_DATA = {
 mojo_library(
     name = "qshmem_test_utils",
     srcs = ["qshmem_test_utils/__init__.mojo"],
-    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
     validate_missing_docs = False,
     deps = _KERNEL_TEST_DEPS,
 )
@@ -319,7 +317,6 @@ mojo_library(
 mojo_library(
     name = "sparse_test_utils",
     srcs = ["sparse_test_utils/__init__.mojo"],
-    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
     validate_missing_docs = False,
     deps = _KERNEL_TEST_DEPS,
 )
@@ -327,7 +324,6 @@ mojo_library(
 mojo_library(
     name = "msa_test_utils",
     srcs = ["msa_test_utils/__init__.mojo"],
-    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
     validate_missing_docs = False,
     visibility = ["//plugins/dragonfly:__subpackages__"],
     deps = _KERNEL_TEST_DEPS,
@@ -336,7 +332,6 @@ mojo_library(
 mojo_library(
     name = "ffn_moe_mtrace",
     srcs = ["ffn_moe_mtrace/__init__.mojo"],
-    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
     validate_missing_docs = False,
     deps = _KERNEL_TEST_DEPS,
 )
@@ -344,7 +339,6 @@ mojo_library(
 mojo_library(
     name = "glm53_layer_mtrace",
     srcs = ["glm53_layer_mtrace/__init__.mojo"],
-    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
     validate_missing_docs = False,
     deps = _KERNEL_TEST_DEPS,
 )
@@ -352,7 +346,6 @@ mojo_library(
 mojo_library(
     name = "pre_pack_crouton_test_utils",
     srcs = ["pre_pack_crouton_test_utils/__init__.mojo"],
-    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
     validate_missing_docs = False,
     deps = _KERNEL_TEST_DEPS,
 )
@@ -360,7 +353,6 @@ mojo_library(
 mojo_library(
     name = "hmx",
     srcs = ["hmx/__init__.mojo"],
-    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
     validate_missing_docs = False,
     deps = _KERNEL_TEST_DEPS,
 )
@@ -369,7 +361,6 @@ mojo_library(
     mojo_dragonfly_test(
         name = src.split("/")[-1] + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         deps = _KERNEL_TEST_DEPS + [":hmx"],
     )
     for src in _HMX_TEST_SRCS
@@ -379,7 +370,7 @@ mojo_library(
     mojo_dragonfly_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _TEST_COPTS.get(src, []),
+        copts = _TEST_COPTS.get(src, []),
         data = [
             "glm53_dsa_golden.py",
             "glm53_dsa_layer_plain_golden.py",
@@ -459,7 +450,7 @@ mojo_library(
     mojo_dragonfly_test(
         name = bench + ".test",
         srcs = [bench],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _TEST_COPTS[bench],
+        copts = _TEST_COPTS[bench],
         data = [
             "glm53_golden.py",
             "glm53_moe_golden.py",
@@ -483,7 +474,7 @@ mojo_library(
 mojo_dragonfly_test(
     name = _GLM53_LAYER_TRACE_BENCH + ".test",
     srcs = [_GLM53_LAYER_TRACE_BENCH],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _TEST_COPTS[_GLM53_LAYER_TRACE_BENCH],
+    copts = _TEST_COPTS[_GLM53_LAYER_TRACE_BENCH],
     data = [
         "glm53_golden.py",
         "glm53_moe_golden.py",
@@ -502,7 +493,6 @@ mojo_dragonfly_test(
 mojo_dragonfly_test(
     name = "bench_glm53_layer_wall.mojo.test",
     srcs = [_GLM53_LAYER_TRACE_BENCH],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     data = [
         "glm53_golden.py",
         "glm53_moe_golden.py",
@@ -525,7 +515,7 @@ mojo_dragonfly_test(
     mojo_dragonfly_test(
         name = name,
         srcs = [_MOE_TRACE_BENCH],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + copts,
+        copts = copts,
         data = [
             "glm53_moe_golden.py",
             "moe_sqrt_softplus_golden.py",
@@ -550,7 +540,7 @@ mojo_dragonfly_test(
     mojo_dragonfly_test(
         name = name,
         srcs = [_MHC_TRACE_BENCH],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + copts,
+        copts = copts,
         data = ["mhc_shifted_golden.py"],
         tags = ["manual"],
         deps = _KERNEL_TEST_DEPS + [
@@ -573,7 +563,7 @@ mojo_dragonfly_test(
     mojo_dragonfly_test(
         name = "bench_ffn_mega_trace_" + fmt + ".mojo.test",
         srcs = [_FFN_TRACE_BENCH],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _TEST_COPTS[_FFN_TRACE_BENCH],
+        copts = _TEST_COPTS[_FFN_TRACE_BENCH],
         env = {"FFN_TRACE_FORMAT": fmt},
         tags = ["manual"],
         deps = _KERNEL_TEST_DEPS + [
@@ -592,7 +582,7 @@ mojo_dragonfly_test(
 mojo_dragonfly_test(
     name = "bench_ffn_mega_trace_fp16_pad_only.mojo.test",
     srcs = [_FFN_TRACE_BENCH],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _TEST_COPTS[_FFN_TRACE_BENCH] + [
+    copts = _TEST_COPTS[_FFN_TRACE_BENCH] + [
         "-D",
         "FFN_TRACE_HIDDEN=2560",
         "-D",
@@ -612,7 +602,6 @@ mojo_dragonfly_test(
 mojo_dragonfly_test(
     name = "test_qshmem_ep_4pe_decode.mojo.test",
     srcs = ["test_qshmem_ep_4pe.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     env = {"QSHMEM_EP_TEST_MAX_TOKENS": "2"},
     qaic_device_count = 4,
     tags = [
@@ -650,7 +639,7 @@ _SLOT_PIPE_VARIANTS = {
             suffix + ".mojo.test",
         ),
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + defines,
+        copts = defines,
         tags = ["manual"],
         deps = _KERNEL_TEST_DEPS + (
             [":sparse_test_utils"] if src in _SPARSE_HELPER_CONSUMERS else []
@@ -664,7 +653,7 @@ _SLOT_PIPE_VARIANTS = {
     mojo_dragonfly_test(
         name = src.replace("_4pe.mojo", "_8pe.mojo") + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "QSHMEM_TEST_PES=8",
         ],
@@ -685,7 +674,7 @@ test_suite(name = "suite")
     mojo_dragonfly_test(
         name = "test_msa_indexer_%s.mojo.test" % dt,
         srcs = ["test_msa_indexer.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "MSA_ENTRY_DT=%d" % i,
         ],
@@ -704,7 +693,7 @@ test_suite(name = "suite")
 mojo_dragonfly_test(
     name = "test_fa_noncausal_flux.mojo.test",
     srcs = ["test_fa_noncausal.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+    copts = [
         "-D",
         "FA_FLUX_SHAPES=True",
     ],
@@ -717,7 +706,7 @@ mojo_dragonfly_test(
 mojo_dragonfly_test(
     name = "bench_fused_attn_mxfp6_check.mojo.test",
     srcs = ["bench_fused_attn_mxfp6.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+    copts = [
         "-D",
         "CHECK_ONLY=1",
     ],
@@ -741,7 +730,6 @@ test_suite(
     mojo_dragonfly_test(
         name = name,
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         env = {"DRAGONFLY_DEFERRED_TP4": case},
         qaic_device_count = 4,
         tags = [
@@ -831,7 +819,7 @@ test_suite(
     mojo_dragonfly_compile_test(
         name = src + ".compile",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _TEST_COPTS.get(src, []),
+        copts = _TEST_COPTS.get(src, []),
         legacy_only = src == "test_qshmem_qccl_mixed.mojo",
         deps = _KERNEL_TEST_DEPS + (
             ["//max/kernels/src/nn"] if src in _NN_CONSUMERS else []
@@ -866,7 +854,7 @@ test_suite(
 mojo_dragonfly_test(
     name = "test_gemma4_dense_attention_batch2.mojo.test",
     srcs = ["test_fused_attn_mxfp6_allreduce.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+    copts = [
         "-D",
         "BATCH2_ONLY=True",
     ],
@@ -882,7 +870,6 @@ mojo_dragonfly_test(
     mojo_dragonfly_compile_test(
         name = src.split("/")[-1] + ".compile",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         deps = _KERNEL_TEST_DEPS + [":hmx"],
     )
     for src in _HMX_TEST_SRCS
@@ -910,7 +897,7 @@ _MLA_DECODE_NUM_SHARDS = 2
     mojo_dragonfly_test(
         name = "test_fa_mla_decode_shard{}.mojo.test".format(shard),
         srcs = ["test_fa_mla_decode.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "MLA_SHARD={}".format(shard),
             "-D",

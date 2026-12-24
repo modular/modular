@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "mojo_test")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -77,7 +76,7 @@ _EXTRA_TAGS = {
         name = src + ".test",
         size = "medium",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _EXTRA_COPTS.get(src, []),
+        copts = _EXTRA_COPTS.get(src, []),
         tags = ["gpu"] + _EXTRA_TAGS.get(src, []),
         target_compatible_with = _EXTRA_CONSTRAINTS.get(
             src,
@@ -135,7 +134,7 @@ _R3_BASE_COPTS = [
         # seq=8192 cases whose host FP32 reference overran were dropped).
         size = test_size,
         srcs = ["test_mla_prefill_v2_nkv8_gate.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _R3_BASE_COPTS + [
+        copts = _R3_BASE_COPTS + [
             "-D",
             "num_kv_heads={}".format(nkv),
             "-D",

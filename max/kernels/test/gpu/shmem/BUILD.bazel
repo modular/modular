@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "lit_tests", "mojo_test")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -121,7 +120,6 @@ mojo_test(
     name = "test_mxfp4_fused_silu_scale_fusion.mojo.test",
     size = "large",
     srcs = ["test_mxfp4_fused_silu_scale_fusion.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
     target_compatible_with = ["//:mi355_gpu"],
     deps = [
@@ -223,7 +221,6 @@ mojo_test(
     name = "test_ep_combine_ordering.mojo.test",
     size = "large",
     srcs = ["test_ep_combine_ordering.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = ["gpu"],
     target_compatible_with = ["//:mi355_gpu"],
     deps = [

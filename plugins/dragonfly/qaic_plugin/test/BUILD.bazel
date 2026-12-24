@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "mojo_library")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 load(
     "//plugins/dragonfly/bazel:mojo_dragonfly_test.bzl",
     "mojo_dragonfly_compile_suite",
@@ -105,7 +104,6 @@ mojo_library(
     mojo_dragonfly_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         env = _TEST_ENV.get(src, {}),
         legacy_only = src in _LEGACY_HOST_API_TESTS + _DEVICE_GRAPH_TESTS,
         qaic_device_count = (
@@ -136,7 +134,6 @@ test_suite(name = "suite")
     mojo_dragonfly_compile_test(
         name = src + ".compile",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         legacy_only = src in _LEGACY_HOST_API_TESTS,
         deps = (
             ([] if src in _NO_TEST_UTILS else [

@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "mojo_test")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -19,7 +18,6 @@ _NO_MAIN = [
         name = src.removesuffix(".mojo") + ".test",
         size = "medium",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"],
         deps = [
@@ -38,7 +36,6 @@ _NO_MAIN = [
         name = src.removesuffix(".mojo") + ".test",
         size = "small",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         deps = [
             "@mojo//:std",
         ],

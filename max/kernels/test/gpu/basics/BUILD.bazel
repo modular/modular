@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "lit_tests", "mojo_filecheck_test", "mojo_test")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -203,7 +202,7 @@ _GPU_MEMORY = {
     mojo_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _EXTRA_COPTS.get(src, []),
+        copts = _EXTRA_COPTS.get(src, []),
         data = _EXTRA_DATA.get(src, []),
         env = _EXTRA_ENV.get(src, {}),
         exec_properties = {
@@ -230,7 +229,6 @@ _GPU_MEMORY = {
 mojo_test(
     name = "test_gpu_mem_alloc_validation.mojo.test",
     srcs = ["test_gpu_mem_alloc_validation.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     tags = [
         "gpu",
         "manual",
@@ -250,7 +248,7 @@ mojo_test(
     mojo_filecheck_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _EXTRA_COPTS.get(src, []),
+        copts = _EXTRA_COPTS.get(src, []),
         data = _EXTRA_DATA.get(src, []),
         env = _EXTRA_ENV.get(src, {}),
         expect_crash = src == "test_debug_assert_gpu_error.mojo",

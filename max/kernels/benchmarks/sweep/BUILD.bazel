@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "modular_py_binary", "modular_py_test", "mojo_library", "mojo_test")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 load(":mojo_sweep_benchmark.bzl", "mojo_sweep_benchmark")
 
 package(default_visibility = ["//max:consumers"])
@@ -36,7 +35,7 @@ mojo_sweep_benchmark(
             8192,
         ],
     },
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _NONCE,
+    copts = _NONCE,
     gpu_memory = "8",
     manual = False,
     target_compatible_with = ["//:b200_gpu"],
@@ -58,7 +57,6 @@ _PORTS = {
     mojo_sweep_benchmark(
         name = src,
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         gpu_memory = "8",
         target_compatible_with = compat,
         deps = _DEPS,
@@ -105,7 +103,6 @@ mojo_sweep_benchmark(
             "MLA_SPARSE_CG2_ROUTE=0",
         ],
     },
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     gpu_memory = "8",
     target_compatible_with = ["//:b200_gpu"],
     deps = _MLA_DEPS,
@@ -337,7 +334,6 @@ mojo_sweep_benchmark(
     name = "bench_mla_sparse_prefill_vs_decode.mojo",
     srcs = ["bench_mla_sparse_prefill_vs_decode.mojo"],
     arms = _PVD_ARMS,
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     gpu_memory = "12",
     target_compatible_with = ["//:b200_gpu"],
     test_arms = False,
@@ -361,7 +357,6 @@ mojo_sweep_benchmark(
         ]
     },
     build_test = False,
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     gpu_memory = "12",
     target_compatible_with = ["//:b200_gpu"],
     deps = _MLA_DEPS,

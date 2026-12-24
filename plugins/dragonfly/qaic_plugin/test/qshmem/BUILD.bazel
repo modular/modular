@@ -1,4 +1,3 @@
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 load(
     "//plugins/dragonfly/bazel:mojo_dragonfly_test.bzl",
     "mojo_dragonfly_compile_suite",
@@ -50,7 +49,6 @@ _DEPS = [
     mojo_dragonfly_test(
         name = src + ".test",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         qaic_device_count = 4 if src in _QSHMEM_4PE_TESTS else 2,
         tags = ["manual"],
         deps = _DEPS,
@@ -79,7 +77,6 @@ test_suite(
     mojo_dragonfly_compile_test(
         name = src + ".compile",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         deps = _DEPS,
     )
     for src in _ALL_TESTS

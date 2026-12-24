@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "lit_tests", "mojo_filecheck_test", "mojo_test")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -73,7 +72,7 @@ _CPU_TESTS = [
         name = src + ".test",
         size = "large",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _EXTRA_COPTS.get(src, []),
+        copts = _EXTRA_COPTS.get(src, []),
         override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target" if src in _NVIDIA_CODEGEN_TESTS else None,
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"] + _EXTRA_CONSTRAINTS.get(src, []) + select({
@@ -93,7 +92,7 @@ _CPU_TESTS = [
         name = src + ".test",
         size = "large",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _EXTRA_COPTS.get(src, []),
+        copts = _EXTRA_COPTS.get(src, []),
         exec_properties = {
             "test.resources:gpu-memory": "1",
         },
@@ -116,7 +115,7 @@ _CPU_TESTS = [
         name = src + ".test",
         size = "large",
         srcs = [src],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _EXTRA_COPTS.get(src, []),
+        copts = _EXTRA_COPTS.get(src, []),
         target_compatible_with = select({
             "//:asan": ["@platforms//:incompatible"],
             "//conditions:default": [],

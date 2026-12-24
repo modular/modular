@@ -69,10 +69,7 @@ def mojo_library(
             Qualified names (e.g. `Variant.take`) of `@deprecated` declarations
             whose deprecation warning should be suppressed for this target,
             applied to both the library compile and doc generation. All other
-            deprecation warnings still surface. `max/kernels` and `Kernels`
-            targets that call deprecated Pointer APIs pass
-            `IGNORED_POINTER_DEPRECATIONS` (see
-            `//max/kernels/src:deprecations.bzl`) here explicitly.
+            deprecation warnings still surface.
         import_path: Forwarded to `mojo_library`
         target_compatible_with:
             Forwarded to all subtargets. See

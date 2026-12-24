@@ -1,5 +1,4 @@
 load("//bazel:api.bzl", "mojo_test")
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -100,7 +99,6 @@ _EXTRA_DEPS = {
             src,
             "kv_cache_test_utils.mojo",
         ],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         # KERN-2339: Several tests disabled due to bounds check failures
         enable_assertions = select({
             "//conditions:default": src not in [
@@ -170,7 +168,7 @@ _RAGGED_CAUSAL_MASK_DTYPES = [
             "kv_cache_test_utils.mojo",
             "test_batch_kv_cache_flash_attention_causal_mask_ragged.mojo",
         ],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + copts,
+        copts = copts,
         enable_assertions = select({
             "//:amd_gpu": True,
             "//:b200_gpu": True,
@@ -205,7 +203,7 @@ _RAGGED_CAUSAL_MASK_DTYPES = [
             "kv_cache_test_utils.mojo",
             "test_kv_cache_ragged_matmul.mojo",
         ],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "test_dtype={}".format(test_dtype),
             "-D",
@@ -396,7 +394,7 @@ _PAGED_FA_CONFIGS = [
             "kv_cache_test_utils.mojo",
             "test_batch_kv_cache_flash_attention_causal_mask_ragged_paged.mojo",
         ],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "page_size={}".format(page_size),
             "-D",
@@ -448,7 +446,7 @@ _PAGED_FA_CONFIGS = [
             "kv_cache_test_utils.mojo",
             "test_mha_inflight_batching_gemma3_hang.mojo",
         ],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "page_size={}".format(page_size),
         ],
@@ -517,7 +515,7 @@ _GEMMA4_SHAPES_CONFIGS = [
             "kv_cache_test_utils.mojo",
             "test_mha_gemma4_shapes.mojo",
         ],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "page_size={}".format(page_size),
             "-D",
@@ -559,7 +557,7 @@ _PAGED_LUT_GPU_MEMORY = {
             "kv_cache_test_utils.mojo",
             "test_paged_lut_load_boundary.mojo",
         ],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "page_size={}".format(page_size),
         ],
@@ -594,7 +592,6 @@ mojo_test(
         "kv_cache_test_utils.mojo",
         "test_paged_kv_null_block_sentinel.mojo",
     ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = True,
     exec_properties = {
         "test.resources:gpu-memory": "2",
@@ -641,7 +638,7 @@ _OOB_CANARY_CONFIGS = [
             "kv_cache_test_utils.mojo",
             "test_mha_paged_kv_oob_canary.mojo",
         ],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "page_size={}".format(page_size),
             "-D",
@@ -681,7 +678,7 @@ _OOB_CANARY_CONFIGS = [
             "kv_cache_test_utils.mojo",
             "test_mha_sm100_split_kv.mojo",
         ],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + copts,
+        copts = copts,
         exec_properties = {
             "test.resources:gpu-memory": "3",
         },

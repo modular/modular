@@ -1,4 +1,3 @@
-load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS_COPTS")
 load("//plugins/dragonfly/bazel:mojo_dragonfly_test.bzl", "mojo_dragonfly_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -267,7 +266,6 @@ mojo_dragonfly_test(
 mojo_dragonfly_test(
     name = "bench_fa_flux2_noncausal.mojo.test",
     srcs = ["bench_fa_flux2_noncausal.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
     enable_assertions = False,
     tags = ["manual"],
     deps = [
@@ -279,7 +277,7 @@ mojo_dragonfly_test(
 mojo_dragonfly_test(
     name = "bench_fa_flux2_noncausal_tp8.mojo.test",
     srcs = ["bench_fa_flux2_noncausal.mojo"],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+    copts = [
         "-D",
         "FA_HEADS=6",
     ],
@@ -296,7 +294,7 @@ mojo_dragonfly_test(
     mojo_dragonfly_test(
         name = "bench_fa_flux2_noncausal_tp8_{}.mojo.test".format(name),
         srcs = ["bench_fa_flux2_noncausal.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "FA_HEADS=6",
         ] + flags,
@@ -346,7 +344,7 @@ mojo_dragonfly_test(
     mojo_dragonfly_test(
         name = "bench_fa_flux2_{}.mojo.test".format(name),
         srcs = ["bench_fa_flux2_noncausal.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + flags,
+        copts = flags,
         enable_assertions = False,
         tags = ["manual"],
         deps = [
@@ -413,7 +411,7 @@ mojo_dragonfly_test(
     mojo_dragonfly_test(
         name = "bench_fa_qwen38_vision_{}_s{}{}.mojo.test".format(sp, seq, suffix),
         srcs = ["bench_fa_flux2_noncausal.mojo"],
-        copts = IGNORED_POINTER_DEPRECATIONS_COPTS + [
+        copts = [
             "-D",
             "FA_HEADS={}".format(heads),
             "-D",
