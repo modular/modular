@@ -310,13 +310,13 @@ def late_producer(
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, Int(a_len), stride):
-        a_dst[i] = a_src[i]
+        a_dst.unsafe_offset(i)[] = a_src.unsafe_offset(i)[]
     for i in range(tid, Int(s_len), stride):
-        s_dst[i] = s_src[i]
+        s_dst.unsafe_offset(i)[] = s_src.unsafe_offset(i)[]
     for i in range(tid, Int(groups) + 1, stride):
-        o_dst[i] = o_src[i]
+        o_dst.unsafe_offset(i)[] = o_src.unsafe_offset(i)[]
     for i in range(tid, Int(groups), stride):
-        e_dst[i] = e_src[i]
+        e_dst.unsafe_offset(i)[] = e_src.unsafe_offset(i)[]
 
 
 def copy_consumer(
@@ -329,7 +329,7 @@ def copy_consumer(
     var tid = thread_idx.x + block_idx.x * block_dim.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, Int(length), stride):
-        dst[i] = src[i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 def test_pdl_chain[

@@ -32,16 +32,11 @@ _ARCHITECTURES = "max/python/max/pipelines/architectures/"
 _GRAPH_API = frozenset(
     {
         "deepseekV3_common",
-        "deepseekV3_2",
-        "deepseekV4",
         "dflash2_qwen3_5",
-        "eagle_common",
         "eagle_llama3",
         "gemma4",
         "gemma4_assistant",
         "gemma_common",
-        "kimik2_5",
-        "laguna",
         "llama3",
         "mamba",
         "minimax_m2",

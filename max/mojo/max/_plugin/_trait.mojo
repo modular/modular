@@ -314,13 +314,16 @@ trait MaxPluginHooks:
             constant_memory: Constant memory mappings.
             location: Source location of the launch.
 
-        Only invoked when `_handles_enqueue_function` is `True`; the default
-        is never called and is a no-op.
+        Only invoked when `_handles_enqueue_function` is `True`. The default
+        fails to compile, so a plugin that sets the flag overrides this.
 
         Raises:
             If the launch fails.
         """
-        pass
+        comptime assert False, (
+            "this plugin's `MaxPluginHooks` doesn't implement"
+            " `enqueue_function_fn`"
+        )
 
     comptime _handles_enqueue_function: Bool = False
     """Whether this plugin overrides launching a compiled `DeviceFunction`."""

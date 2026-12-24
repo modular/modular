@@ -163,10 +163,12 @@ def _gdn_prefill_gates_stage[
     if tid == 0:
         for p in range(nv):
             for e in range(_NORM_HALF_LANES):
-                bias_v[p * _NORM_HALF_LANES + e] = Float32(
-                    dt_bias[(p + e) % nv]
+                bias_v.unsafe_offset(p * _NORM_HALF_LANES + e)[] = Float32(
+                    dt_bias.unsafe_offset((p + e) % nv)[]
                 )
-                alog_v[p * _NORM_HALF_LANES + e] = Float32(a_log[(p + e) % nv])
+                alog_v.unsafe_offset(p * _NORM_HALF_LANES + e)[] = Float32(
+                    a_log.unsafe_offset((p + e) % nv)[]
+                )
     sync_hvx_threads(UInt32(tid))
 
     var first = Int(npu_core_idx()) + cores * tid

@@ -51,24 +51,24 @@ def cenergy_cpu_optimized(
 
     # Atom loop is outermost for optimization
     for n in range(0, atomarrdim, 4):
-        var dz = z - atoms[n + 2]
+        var dz = z - atoms.unsafe_offset(n + 2)[]
         var dz2 = dz * dz
-        var charge = atoms[n + 3]
+        var charge = atoms.unsafe_offset(n + 3)[]
 
         for j in range(grid.y):
             var y = gridspacing * Float32(j)
-            var dy = y - atoms[n + 1]
+            var dy = y - atoms.unsafe_offset(n + 1)[]
             var dy2 = dy * dy
             var grid_row_offset = grid_slice_offset + grid.x * j
 
             for i in range(grid.x):
                 var x = gridspacing * Float32(i)
-                var dx = x - atoms[n]
+                var dx = x - atoms.unsafe_offset(n)[]
 
                 # Accumulate energy contribution
-                energygrid[grid_row_offset + i] += charge / sqrt(
-                    dx * dx + dy2 + dz2
-                )
+                energygrid.unsafe_offset(
+                    grid_row_offset + i
+                )[] += charge / sqrt(dx * dx + dy2 + dz2)
 
 
 def main() raises:

@@ -86,6 +86,7 @@ from std.math.math import (
     pow,
     round,
 )
+from std.builtin.never import Never
 from std.builtin.none import NoneType
 from std.builtin.range import range
 from std.builtin.rebind import rebind, rebind_var
@@ -124,7 +125,6 @@ from std.builtin.sort import partition, sort
 from std.builtin.string_literal import StringLiteral
 from std.builtin.swap import swap
 from std.builtin.tuple import Tuple
-from std.builtin.type_aliases import Never
 from std.builtin.value import (
     Defaultable,
     materialize,

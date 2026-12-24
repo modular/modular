@@ -18,8 +18,9 @@ path or a registered variant that maps to a recipe in `MODEL_RECIPES`
 ```
 
 Common flags: `--num-questions N`, `--max-concurrent K`, `--print-responses`,
-`--print-cot`, `--serve-extra-args "..."`, `--disable-timeouts`. Only models
-with a chat template (typically `-instruct`, `-it`, `-chat`) are supported.
+`--print-cot`, `--serve-extra-args "..."`, `--serve-env KEY=VALUE`,
+`--disable-timeouts`. Only models with a chat template (typically `-instruct`,
+`-it`, `-chat`) are supported.
 
 The first local run compiles the model graph, which can take several minutes for
 a large model (subsequent runs reuse the compile cache).
@@ -74,7 +75,14 @@ These bite when running smoke tests outside CI. None are model bugs.
 ### `--serve-extra-args` for local serve tuning
 
 Pass extra flags through to MAX Serve when startup fails or dies during warmup.
-Combine multiple flags in one quoted string.
+Combine multiple flags in one quoted string. A local run also appends them to
+the vLLM or SGLang server command; the workflow's `serve_extra_args` input
+still reaches only the MAX and Mach jobs.
+
+Environment variables go in `--serve-env KEY=VALUE`, once per variable. A
+vLLM or SGLang server gets them inside its container, for example
+`--serve-env VLLM_ENGINE_READY_TIMEOUT_S=7200` for an engine whose startup
+outlasts vLLM's 600-second default.
 
 **KV-head count must divide the device count.** Otherwise startup fails
 immediately (for example, `4 KV heads not divisible by 8 devices`). Pin the

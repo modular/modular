@@ -15,7 +15,7 @@ from std.memory import bitcast
 from std.sys import masked_store
 from std.sys.intrinsics import llvm_intrinsic
 from qaic_max.target import HVX_VECTOR_SIZE, num_hvx_threads
-from qaic_max.dma import DMAOps, UINT16_MAX_U32
+from qaic_max.dma import DMAOps, DMAPointer, UINT16_MAX_U32
 from qaic_max.qshim import (
     QShim2DUdmaDescAttrs,
     QShimUdmaDescCommonAttrs,
@@ -91,7 +91,7 @@ def _dma_b[
 ](
     is_hmx: Bool,
     thread_id: UInt32,
-    B_dev: ImmPointer[UInt8, _],
+    B_dev: DMAPointer[UInt8, _],
     pc: Int,
     jc: Int,
     kc: Int,
@@ -507,7 +507,7 @@ def _prepack_b_into_scratch[
                     for r in range(nc_curr_real, nc_curr_padded):
                         var row_base = r * kc
                         for c in range(kc):
-                            pad_ptr[row_base + c] = Float16(0)
+                            pad_ptr.unsafe_offset(row_base + c)[] = Float16(0)
             sync_threads(thread_id)
 
         # HVX shuffle → Bc_crouton_stage, zeroing a partial last k-tile's
@@ -760,12 +760,12 @@ def _croutonize_b_tile_generic[
                 for n in range(nc_curr):
                     var rb = n * kc
                     for c in range(kc_valid, kc):
-                        pad_ptr[rb + c] = Float16(0)
+                        pad_ptr.unsafe_offset(rb + c)[] = Float16(0)
             else:
                 # [K, N] lane at row stride nc_curr: the pad rows are one
                 # contiguous span.
                 for i in range(kc_valid * nc_curr, kc * nc_curr):
-                    pad_ptr[i] = Float16(0)
+                    pad_ptr.unsafe_offset(i)[] = Float16(0)
         sync_threads(thread_id)
     comptime if b_transposed:
         var nc = Int(bc_wt_tile.y_dim)
@@ -1024,8 +1024,8 @@ def _dma_b_ring_tile[
 ](
     is_hmx: Bool,
     thread_id: UInt32,
-    B_dev: ImmPointer[UInt8, _],
-    b_scratch: ImmPointer[UInt8, _],
+    B_dev: DMAPointer[UInt8, _],
+    b_scratch: DMAPointer[UInt8, _],
     vtcm: MatmulGenericVtcm,
     seq: Int,
     count: Int,
@@ -1122,7 +1122,7 @@ def run_matmul_generic_batch[
 ](
     vtcm: MatmulGenericVtcm,
     A_dev: ImmPointer[UInt8, _],
-    B_dev: ImmPointer[UInt8, _],
+    B_dev: DMAPointer[UInt8, _],
     m_idx: Int,
     n_start: Int,
     count: Int,
@@ -1137,7 +1137,7 @@ def run_matmul_generic_batch[
     N_pad: Int,
     thread_id: UInt32,
     is_hmx: Bool,
-    b_scratch: ImmPointer[UInt8, _],
+    b_scratch: DMAPointer[UInt8, _],
     num_n_tiles: Int,
     k_rot: Int = 0,
     nk_slots: Int = 1,
@@ -1348,7 +1348,7 @@ def run_matmul_generic_batch[
                     for r in range(mc_rows):
                         var rb = r * KC
                         for c in range(kc_valid, KC):
-                            a_pad_ptr[rb + c] = Scalar[dtype](0)
+                            a_pad_ptr.unsafe_offset(rb + c)[] = Scalar[dtype](0)
                 sync_threads(thread_id)
 
             _croutonize_a_tile_generic(

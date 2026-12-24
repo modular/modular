@@ -18,12 +18,15 @@ use engine_core::{Dtype, ReadyBatch, RuntimeBridge, TensorHandle};
 use engine_spec_step::{SpecMetrics, SpecSamplingParams, SpecStepInputs};
 use smallvec::SmallVec;
 
+use crate::sampler::batch_max_k;
+
 /// Builds speculative sampling inputs from each batch row in row order.
 ///
 /// Greedy rows use effective `top_k = 1`. The scalar bounds summarize the
-/// row tensors: `max_k` is the maximum effective `top_k`, and `min_top_p`
-/// is the minimum `top_p`. Empty batches retain valid scalar identities,
-/// though runtime speculative paths reject empty batches before execution.
+/// row tensors: `max_k` is [`batch_max_k`] of the effective `top_k`s, and
+/// `min_top_p` is the minimum `top_p`. Empty batches retain valid scalar
+/// identities, though runtime speculative paths reject empty batches before
+/// execution.
 #[must_use]
 pub fn sampling_params_from_batch(batch: &ReadyBatch) -> SpecSamplingParams {
     let mut params = SpecSamplingParams {
@@ -41,8 +44,10 @@ pub fn sampling_params_from_batch(batch: &ReadyBatch) -> SpecSamplingParams {
         params.per_row_temperature.push(row.temperature);
         params.per_row_top_k.push(effective_top_k);
         params.per_row_top_p.push(row.top_p);
-        params.max_k = params.max_k.max(effective_top_k);
         params.min_top_p = params.min_top_p.min(row.top_p);
+    }
+    if let Some(max_k) = batch_max_k(&params.per_row_top_k) {
+        params.max_k = max_k;
     }
     params
 }

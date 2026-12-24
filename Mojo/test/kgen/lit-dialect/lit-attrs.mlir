@@ -29,6 +29,23 @@
 // CHECK-SAME: #lit.fn_origin_metadata<2, false, true>
 "some.metadata5"() {metadata = #lit.fn_origin_metadata<2, false, true>} : () -> ()
 
+// CHECK-LABEL: "constant.metadata"
+// CHECK-SAME: #lit.fn_origin_metadata<2 nested_origin_access = 2 : i32>
+"constant.metadata"() {metadata = #lit.fn_origin_metadata<2 nested_origin_access = 2 : i32>} : () -> ()
+
+// CHECK-LABEL: kgen.generator @nested_origin_access
+kgen.generator @nested_origin_access<mode: i32>() {
+  // CHECK: #lit.fn_origin_metadata<0 nested_origin_access = #kgen.param.decl.ref<"mode"> : i32>
+  "symbolic.metadata"() {
+    metadata = #lit.fn_origin_metadata<0 nested_origin_access = #kgen.param.decl.ref<"mode"> : i32>
+  } : () -> ()
+  // CHECK: !lit.fn<nested_origin_access(
+  "symbolic.fn_type"() {
+    type = !lit.fn<nested_origin_access(#kgen.param.decl.ref<"mode"> : i32)() -> ()>
+  } : () -> ()
+  hlcf.return
+}
+
 // CHECK-LABEL: kgen.generator @origin_access_attrs
 kgen.generator @origin_access_attrs<
     x: !lit.origin<false>, y: !lit.origin<true>>() {
@@ -80,6 +97,16 @@ lit.struct.decl @Foo {
 // CHECK-LABEL: "struct.attr"
 // CHECK-SAME: #lit.struct<{foo = 5, bar: dtype = f32}>
 "struct.attr"() {a = #lit.struct<{foo = 5, bar: dtype = f32}> : !lit.struct<@Foo>} : () -> ()
+
+// CHECK-LABEL: lit.struct.decl @FieldDefaults<n>
+// CHECK-NEXT: lit.struct.field required : index{{$}}
+// CHECK-NEXT: lit.struct.field literal : index = 3 : index{{$}}
+// CHECK-NEXT: lit.struct.field parametric : index = #kgen.param.decl.ref<"n"> : index{{$}}
+lit.struct.decl @FieldDefaults<n> {
+  lit.struct.field required : index
+  lit.struct.field literal : index = 3 : index
+  lit.struct.field parametric : index = #kgen.param.decl.ref<"n"> : index
+}
 
 // CHECK-LABEL: "origin.attr"
 // CHECK: #lit.any.origin : !lit.origin<true>

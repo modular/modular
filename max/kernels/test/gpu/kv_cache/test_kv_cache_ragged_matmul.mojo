@@ -67,14 +67,16 @@ def _initialize_ragged_inputs[
     var total_length = 0
     var max_seq_length_batch = -1
     for i in range(batch_size):
-        input_row_offsets_host_ptr[i] = UInt32(total_length)
+        input_row_offsets_host_ptr.unsafe_offset(i)[] = UInt32(total_length)
 
         var curr_len = prompt_lens[i]
         total_length += curr_len
         if curr_len > max_seq_length_batch:
             max_seq_length_batch = curr_len
 
-    input_row_offsets_host_ptr[batch_size] = UInt32(total_length)
+    input_row_offsets_host_ptr.unsafe_offset(batch_size)[] = UInt32(
+        total_length
+    )
     var input_row_offsets_device = ctx.enqueue_create_buffer[.uint32](
         batch_size + 1
     )
@@ -106,7 +108,9 @@ def _initialize_ragged_inputs[
     # Only the unpadded rows are checked against the reference output.
     for bs in range(batch_size):
         var unpadded_seq_len = prompt_lens[bs]
-        var ragged_start_idx = Int(input_row_offsets_host_ptr[bs])
+        var ragged_start_idx = Int(
+            input_row_offsets_host_ptr.unsafe_offset(bs)[]
+        )
         for s in range(unpadded_seq_len):
             var padded_ptr = (
                 hidden_state_padded_host_ptr.unsafe_ptr().unsafe_offset(

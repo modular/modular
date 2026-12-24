@@ -24,7 +24,6 @@ from test_common.endpoint_behavior.consistency import (
     check_suite,
 )
 from test_common.endpoint_behavior.gate import (
-    Pending,
     ResultType,
     parse_expect,
 )
@@ -51,9 +50,11 @@ DEFAULTS: dict[str, tuple[ResultType, object]] = {
 }
 
 
-def collected(test_id: str, pending: Pending | None = None) -> CollectedTest:
+def collected(test_id: str) -> CollectedTest:
     result_type, default = DEFAULTS[test_id]
-    return CollectedTest(test_id, parse_expect(result_type, default), pending)
+    return CollectedTest(
+        test_id, parse_expect(result_type, default), "definition"
+    )
 
 
 def profile_with(rows: dict[str, Row]) -> Profile:
@@ -76,16 +77,9 @@ def test_profile_that_fits_has_no_problem_and_no_note() -> None:
     assert found == Consistency()
 
 
-def test_test_without_a_row_is_a_problem_unless_it_is_marked_pending() -> None:
-    tests = [collected(VERDICT), collected(NUMBER, Pending())]
-
-    found = check_profile(profile_with({}), tests, TODAY)
-
-    assert found.problems == [
-        f"{VERDICT}: the profile {NAME} has no row for this test, and the"
-        " test is not marked pending"
-    ]
-    assert found.notes == []
+def test_empty_profile_inherits_every_test() -> None:
+    tests = [collected(VERDICT), collected(NUMBER)]
+    assert check_profile(profile_with({}), tests, TODAY) == Consistency()
 
 
 def test_row_without_a_test_is_a_problem() -> None:
@@ -111,36 +105,14 @@ def test_row_of_another_result_type_is_a_problem() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    ("rows", "marked"),
-    [
-        ({VERDICT: Row("pending", deadline=PAST)}, None),
-        ({}, Pending(PAST)),
-    ],
-    ids=["row", "marker"],
-)
-def test_overdue_pending_result_is_a_note_and_not_a_problem(
-    rows: dict[str, Row], marked: Pending | None
-) -> None:
-    found = check_profile(
-        profile_with(rows), [collected(VERDICT, marked)], TODAY
-    )
-
+def test_overdue_pending_result_is_a_note_and_not_a_problem() -> None:
+    profile = profile_with({VERDICT: Row("pending", deadline=PAST)})
+    found = check_profile(profile, [collected(VERDICT)], TODAY)
     assert found.problems == []
     assert found.notes == [
         f"{VERDICT}: its pending result in the profile {NAME} is overdue"
         " since 2026-12-02"
     ]
-
-
-def test_deadline_of_a_marker_does_not_count_where_a_profile_has_a_row() -> (
-    None
-):
-    profile = profile_with({VERDICT: Row("pending")})
-
-    found = check_profile(profile, [collected(VERDICT, Pending(PAST))], TODAY)
-
-    assert found == Consistency()
 
 
 def test_row_that_differs_from_the_default_without_a_reason_is_a_note() -> None:
@@ -214,7 +186,7 @@ def test_suite_check_reads_every_file_and_names_every_problem(
 
     found = check_suite(collection(tmp_path, PASS), [profiles, internal])
 
-    assert len(found.problems) == 4
+    assert len(found.problems) == 3
     assert found.problems[0] == (
         f"The profile first-model has more than one file: {second}, {first}"
     )
@@ -223,8 +195,6 @@ def test_suite_check_reads_every_file_and_names_every_problem(
         f"The profile file {broken} cannot be read: "
     )
     assert found.problems[2:] == [
-        "chat/answers: the profile short-model has no row for this test,"
-        " and the test is not marked pending",
         "chat/removed: the profile short-model has a row for this id, and"
         " no test has it",
     ]
@@ -281,39 +251,10 @@ def test_suite_check_judges_the_specimen_profile_as_a_run_does(
         " has no reason",
         "specimen_profile/pending_row_after_its_deadline: its pending"
         f" result in the profile {name} is overdue since 2000-01-01",
-        "specimen_profile/overdue_test_without_a_row: its pending result in"
-        f" the profile {name} is overdue since 2000-01-01",
-        "specimen_profile/pending_test_without_a_row: the test is marked"
-        f" pending. These profiles have no row for it: {name}",
-        "specimen_profile/pending_test_with_a_row: the test is marked"
-        " pending. Every profile has a row for it, so the flag can go",
-        "specimen_profile/overdue_test_without_a_row: the test is marked"
-        f" pending. These profiles have no row for it: {name}",
-        "specimen_profile/overdue_test_with_a_pending_row: the test is"
-        " marked pending. Every profile has a row for it, so the flag can go",
     ]
     assert (
         "\nNotes, which do not fail the check:\n  specimen_profile/" in report
     )
-
-
-def test_flag_of_a_pending_test_stays_while_a_profile_file_is_not_read(
-    tmp_path: Path,
-) -> None:
-    suite = str(Path(str(specimen_profile.__file__)))
-    profiles = tmp_path / "profiles"
-    write(profiles, specimen_profile.PROFILE, specimen_profile.PROFILE_NAME)
-    can_go = "Every profile has a row for it, so the flag can go"
-    assert (
-        can_go in check_suite(collection(tmp_path, suite), [profiles]).report()
-    )
-
-    # The file that is not read can be the one without the row.
-    write(profiles, "profile: [unclosed\n", "broken-model")
-    found = check_suite(collection(tmp_path, suite), [profiles])
-
-    assert can_go not in found.report()
-    assert any("These profiles have no row for it" in n for n in found.notes)
 
 
 def test_suite_check_needs_tests_that_pytest_can_collect(
@@ -323,7 +264,7 @@ def test_suite_check_needs_tests_that_pytest_can_collect(
     suite = tmp_path / "test_plain.py"
     suite.write_text("async def test_plain():\n    pass\n")
 
-    with pytest.raises(CollectionError, match="it has no @behavior_test"):
+    with pytest.raises(CollectionError, match="it has no @behavior"):
         check_suite(collection(tmp_path, str(suite)), [tmp_path / "profiles"])
     with pytest.raises(CollectionError):
         check_suite(

@@ -39,7 +39,11 @@ from builtin_kernels.qaic.ffn_mega_moe import (
     gemma4_moe_route_ffn_kernel,
 )
 from builtin_kernels.qaic.ffn_mega_moe.ffn_layer_gemv import (
+    _NUM_COMPUTE_THREADS,
     _combine_expert_partials,
+    _p2_expert_worker,
+    _p2_plan,
+    ffn_layer_spans_applies,
     phase1_issue_first,
 )
 from builtin_kernels.qaic.gemma4_moe_route import gemma4_moe_route_dispatch
@@ -119,7 +123,7 @@ def _diff_f16(
 
 
 def _route_ffn_test_kernel[
-    E: Int, TOP_K: Int, split: Bool, early: Bool
+    E: Int, TOP_K: Int, num_cores: Int, split: Bool, early: Bool
 ](
     c: Pointer[Float16, MutUnsafeAnyOrigin],
     residual_out: Pointer[Float16, MutUnsafeAnyOrigin],
@@ -165,11 +169,11 @@ def _route_ffn_test_kernel[
     and dealt off core 0, and phase 2's transfers issued at phase 1's
     end."""
     comptime if split:
-        var p1_first = phase1_issue_first[DRAGONFLY_NUM_CORES](
+        var p1_first = phase1_issue_first[num_cores](
             W_sgu, hidden, inter
         ) if early else INVALID_UDMA_HANDLE
         gemma4_moe_route_ffn_body[
-            num_cores=DRAGONFLY_NUM_CORES,
+            num_cores=num_cores,
             E=E,
             TOP_K=TOP_K,
             gelu_scale_s=1.0,
@@ -218,13 +222,13 @@ def _route_ffn_test_kernel[
             eps_gate,
             p1_first,
         )
-        global_barrier[DRAGONFLY_NUM_CORES]()
-        _combine_expert_partials[DRAGONFLY_NUM_CORES, TOP_K](
+        global_barrier[num_cores]()
+        _combine_expert_partials[num_cores, TOP_K](
             c, expert_in, router_weight, num_rows, hidden
         )
     else:
         gemma4_moe_route_ffn_kernel[
-            num_cores=DRAGONFLY_NUM_CORES,
+            num_cores=num_cores,
             E=E,
             TOP_K=TOP_K,
             gelu_scale_s=1.0,
@@ -276,6 +280,7 @@ def _check[
     hidden: Int,
     inter: Int,
     moe_dim: Int,
+    num_cores: Int = DRAGONFLY_NUM_CORES,
     split: Bool = False,
     early: Bool = False,
 ](num_rows: Int, label: String, repeats: Int = 1) raises:
@@ -437,7 +442,10 @@ def _check[
             eps,
         )
         ffn_layer_gemv_dispatch[
-            TOP_K=TOP_K, loss_scale_recip_s=1, loss_scale_recip_e=1
+            TOP_K=TOP_K,
+            loss_scale_recip_s=1,
+            loss_scale_recip_e=1,
+            num_cores=num_cores,
         ](
             ctx,
             c_d[0].unsafe_ptr().as_unsafe_any_origin(),
@@ -463,11 +471,13 @@ def _check[
         ctx.synchronize()
 
         # The composite kernel.
-        comptime npu_fn = _route_ffn_test_kernel[E, TOP_K, split, early]
+        comptime npu_fn = _route_ffn_test_kernel[
+            E, TOP_K, num_cores, split, early
+        ]
         var compiled = ctx.compile_function[npu_fn]()
         for _ in range(repeats):
             ctx.enqueue_function(
-                NPUExecutionConfiguration(num_cores=DRAGONFLY_NUM_CORES),
+                NPUExecutionConfiguration(num_cores=num_cores),
                 compiled,
                 c_d[1].unsafe_ptr().as_unsafe_any_origin(),
                 ro_d[1].unsafe_ptr().as_unsafe_any_origin(),
@@ -606,7 +616,78 @@ def _check[
     _ = edn_h^
 
 
+def _check_span_plan(
+    num_cores: Int,
+    total_tokens: Int,
+    hidden: Int,
+    expected_grouped: Bool,
+    expected_rounds: Int,
+    label: String,
+) raises:
+    var workers = num_cores * _NUM_COMPUTE_THREADS
+    var plan = _p2_plan(
+        workers,
+        0,
+        total_tokens,
+        hidden,
+        128,
+        64,
+        group_experts=True,
+    )
+    assert_true(plan.grouped == expected_grouped, label + ": grouping")
+    var n_units = total_tokens * plan.n_spans
+    assert_true(
+        ceildiv(n_units, workers) == expected_rounds, label + ": rounds"
+    )
+
+    var unit_visits = List(length=n_units, fill=0)
+    for nsp_id in range(num_cores):
+        for thread_id in range(_NUM_COMPUTE_THREADS):
+            var first = _p2_expert_worker(
+                nsp_id, thread_id, num_cores, plan.grouped
+            )
+            for unit in range(first, n_units, workers):
+                unit_visits[unit] += 1
+    for visits in unit_visits:
+        assert_true(visits == 1, label + ": unit coverage")
+
+    var tile_visits = List(length=total_tokens * plan.row_tiles, fill=0)
+    for unit in range(n_units):
+        var slot = unit // plan.n_spans
+        var first_tile = (unit % plan.n_spans) * plan.span_len
+        var count = max(min(plan.span_len, plan.row_tiles - first_tile), 0)
+        for tile in range(first_tile, first_tile + count):
+            tile_visits[slot * plan.row_tiles + tile] += 1
+    for visits in tile_visits:
+        assert_true(visits == 1, label + ": tile coverage")
+
+    if plan.grouped:
+        for nsp_id in range(num_cores):
+            for expert_round in range(expected_rounds):
+                var local_slot = (
+                    nsp_id * _NUM_COMPUTE_THREADS + expert_round * workers
+                ) // plan.n_spans
+                for thread_id in range(_NUM_COMPUTE_THREADS):
+                    var unit = (
+                        _p2_expert_worker(nsp_id, thread_id, num_cores, True)
+                        + expert_round * workers
+                    )
+                    if unit < n_units:
+                        assert_true(
+                            unit // plan.n_spans == local_slot,
+                            label + ": local slot",
+                        )
+
+
 def main() raises:
+    assert_true(
+        ffn_layer_spans_applies(4, 128, 1, 8, 2816, 528, 176),
+        "four-core Gemma grouped launch budget",
+    )
+    _check_span_plan(16, 8, 2816, True, 1, "AI100 grouped")
+    _check_span_plan(4, 8, 256, True, 2, "four-core grouped rounds")
+    _check_span_plan(4, 3, 256, False, 1, "non-divisible fallback")
+    _check_span_plan(4, 8, 2816, True, 2, "four-core Gemma grouped")
     _check[128, 8, 2816, 528, 176](1, "gemma4 tp4 decode")
     _check[128, 8, 2816, 528, 176](5, "gemma4 tp4 batch 5")
     _check[128, 8, 2816, 528, 176](8, "gemma4 tp4 batch 8")
@@ -629,7 +710,45 @@ def main() raises:
     _check[128, 8, 2816, 528, 176, split=True, early=True](
         1, "gemma4 tp4 decode early"
     )
+    # TP1 has the largest grouped spans. The fused one-row launch takes the
+    # early path only where `ffn_layer_spans_applies` admits it.
+    if ffn_layer_spans_applies(DRAGONFLY_NUM_CORES, 128, 1, 8, 2816, 2112, 704):
+        _check[128, 8, 2816, 2112, 704, split=True, early=True](
+            1, "gemma4 tp1 decode early"
+        )
+    else:
+        print("gemma4 tp1 decode early: skipped, VTCM budget")
     _check[8, 2, 256, 128, 64, split=True, early=True](1, "tiny early")
+    _check[
+        8,
+        8,
+        256,
+        128,
+        64,
+        num_cores=4,
+        split=True,
+        early=True,
+    ](1, "tiny four-core grouped rounds")
+    _check[
+        128,
+        8,
+        2816,
+        528,
+        176,
+        num_cores=4,
+        split=True,
+        early=True,
+    ](1, "gemma4 four-core grouped rounds")
+    _check[
+        8,
+        3,
+        256,
+        128,
+        64,
+        num_cores=4,
+        split=True,
+        early=True,
+    ](1, "tiny four-core non-divisible fallback")
     _check[128, 8, 2816, 1056, 352, split=True](8, "gemma4 tp2 batch 8 split")
     _check[8, 2, 256, 128, 64, split=True](3, "tiny split")
     print("All ffn route layer tests passed.")

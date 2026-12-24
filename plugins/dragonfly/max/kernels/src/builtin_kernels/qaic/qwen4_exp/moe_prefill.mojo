@@ -588,14 +588,16 @@ def _routed_at(
     """Routed work tile `tile`: each active expert's runs of `MOE_TILE_M` rows
     in expert order. `e` and `before` (the tiles of the experts before `e`)
     only move forward, so `tile` must not decrease between calls."""
-    var m_e = Int(esi[e + 1] - esi[e])
+    var m_e = Int(esi.unsafe_offset(e + 1)[] - esi.unsafe_offset(e)[])
     while tile >= before + ceildiv(m_e, MOE_TILE_M):
         before += ceildiv(m_e, MOE_TILE_M)
         e += 1
-        m_e = Int(esi[e + 1] - esi[e])
+        m_e = Int(esi.unsafe_offset(e + 1)[] - esi.unsafe_offset(e)[])
     var local = (tile - before) * MOE_TILE_M
     return _RWork(
-        Int(esi[e]) + local, min(MOE_TILE_M, m_e - local), Int(eid[e])
+        Int(esi.unsafe_offset(e)[]) + local,
+        min(MOE_TILE_M, m_e - local),
+        Int(eid.unsafe_offset(e)[]),
     )
 
 
@@ -837,9 +839,9 @@ def _scatter_rows(
             tid,
             src.unsafe_offset(j * hidden).unsafe_bitcast[UInt8](),
             UInt32(hidden * 2),
-            partials.unsafe_offset(Int(teo_v[j]) * hidden).unsafe_bitcast[
-                UInt8
-            ](),
+            partials.unsafe_offset(
+                Int(teo_v.unsafe_offset(j)[]) * hidden
+            ).unsafe_bitcast[UInt8](),
             last,
             UInt32(1) if last and m > 1 else UInt32(0),
         )
@@ -1393,7 +1395,9 @@ def qwen_prefill_ffn_body[
     var shared_tiles = ceildiv(rows, sh_m)
     var tiles = shared_tiles
     for e in range(E):
-        tiles += ceildiv(Int(esi[e + 1] - esi[e]), MOE_TILE_M)
+        tiles += ceildiv(
+            Int(esi.unsafe_offset(e + 1)[] - esi.unsafe_offset(e)[]), MOE_TILE_M
+        )
 
     comptime w_e = FFN_W_MXFP4 if mxfp4 else FFN_W_MXFP6
     var leg = align_up(moe_dim, _TILE_ROWS)
@@ -1438,15 +1442,15 @@ def qwen_prefill_ffn_body[
             )
         else:
             var routed = tile - shared_tiles
-            var m_e = Int(esi[e + 1] - esi[e])
+            var m_e = Int(esi.unsafe_offset(e + 1)[] - esi.unsafe_offset(e)[])
             while routed >= before + ceildiv(m_e, MOE_TILE_M):
                 before += ceildiv(m_e, MOE_TILE_M)
                 e += 1
-                m_e = Int(esi[e + 1] - esi[e])
+                m_e = Int(esi.unsafe_offset(e + 1)[] - esi.unsafe_offset(e)[])
             var local = (routed - before) * MOE_TILE_M
-            var r0 = Int(esi[e]) + local
+            var r0 = Int(esi.unsafe_offset(e)[]) + local
             var m = min(MOE_TILE_M, m_e - local)
-            var expert = Int(eid[e])
+            var expert = Int(eid.unsafe_offset(e)[])
             var w_gu = w_gate_up.unsafe_offset(expert * gu_e_bytes)
             var out_c = tile_out.unsafe_offset(core * MOE_TILE_M * hidden)
             # The tile's `teo` slice needs only the sort's table, so it lands
@@ -1489,7 +1493,7 @@ def qwen_prefill_ffn_body[
                         out_c.unsafe_offset(j * hidden).unsafe_bitcast[UInt8](),
                         UInt32(hidden * 2),
                         partials.unsafe_offset(
-                            Int(teo[j]) * hidden
+                            Int(teo.unsafe_offset(j)[]) * hidden
                         ).unsafe_bitcast[UInt8](),
                         last,
                         UInt32(1) if last and m > 1 else UInt32(0),
@@ -1588,7 +1592,7 @@ def qwen_route_rows_body[
             )
             _softmax_top_k[TOP_K](w.unsafe_offset(r * TOP_K), vals)
             for k in range(TOP_K):
-                idx[r * TOP_K + k] = vidx[k]
+                idx.unsafe_offset(r * TOP_K + k)[] = vidx.unsafe_offset(k)[]
         sync_hvx_threads(UInt32(tid))
         if tid == 0:
             var h_idx = DMAOps.submit_linear_copy(
@@ -1674,7 +1678,7 @@ def qwen_scale_body[
                 x_v.unsafe_load[width=_VEC_W](off),
                 w_v.unsafe_load[width=_VEC_W](off),
             )
-        o_v[r] = reduce_add(acc)[0].cast[DType.float16]()
+        o_v.unsafe_offset(r)[] = reduce_add(acc)[0].cast[DType.float16]()
     sync_hvx_threads(UInt32(tid))
     if tid == 0:
         _ = DMAOps.wait(
@@ -1786,7 +1790,7 @@ def qwen_sort_gather_body[
                 handles[j] = DMAOps.submit_linear(
                     UInt32(tid),
                     x.unsafe_offset(
-                        (Int(teo[p]) // TOP_K) * hidden
+                        (Int(teo.unsafe_offset(p)[]) // TOP_K) * hidden
                     ).unsafe_bitcast[UInt8](),
                     UInt32(hidden * 2),
                     expert_in.unsafe_offset(p * hidden).unsafe_bitcast[UInt8](),
@@ -1871,7 +1875,7 @@ def qwen_moe_combine_body[
             var w_row = StaticTuple[SIMD[DType.float32, _SUM_LANES], TOP_K]()
             comptime for k in range(TOP_K):
                 w_row[k] = SIMD[DType.float32, _SUM_LANES](
-                    Float32(w_v[t * TOP_K + k])
+                    Float32(w_v.unsafe_offset(t * TOP_K + k)[])
                 )
             for c in range(0, hidden, _SUM_LANES):
                 var sum = SIMD[DType.float32, _SUM_LANES](0)
@@ -1964,7 +1968,7 @@ def qwen_shared_add_body[
             _ = DMAOps.wait(h_s)
         sync_hvx_threads(UInt32(tid))
         for r in range(tid, n, NUM_COMPUTE_THREADS):
-            var z = Float32(s_v[r])
+            var z = Float32(s_v.unsafe_offset(r)[])
             var ez = exp(-abs(z))
             var sig = Float32(1.0) / (1 + ez) if z >= 0 else ez / (1 + ez)
             var gate = SIMD[DType.float32, _SUM_LANES](
@@ -2327,9 +2331,9 @@ def qwen_sort_body[
             start += c
         esi.unsafe_store(E, start)
         _syncht()
-        sh_tab[0] = UInt32(0)
-        sh_tab[1] = UInt32(rows)
-        sh_tab[2] = UInt32(0)
+        sh_tab[] = UInt32(0)
+        sh_tab.unsafe_offset(1)[] = UInt32(rows)
+        sh_tab.unsafe_offset(2)[] = UInt32(0)
         h_esi = DMAOps.submit_linear_copy(
             UInt32(0),
             esi.unsafe_bitcast[UInt8](),

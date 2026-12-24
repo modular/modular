@@ -35,12 +35,15 @@ from .vision_encoder_cache import (
 )
 
 if TYPE_CHECKING:
+    from max.nn.kv_cache import KVCacheParamInterface
+
     from .config import PipelineConfig
     from .registry import SupportedArchitecture
 
 __all__ = [
     "FreeMemory",
     "MemoryPlan",
+    "apply_single_alloc_cap",
     "plan_memory",
     "vision_cache_plan",
 ]
@@ -328,6 +331,31 @@ def vision_cache_plan(
     )
 
 
+def apply_single_alloc_cap(
+    params: KVCacheParamInterface,
+    devices: Sequence[Device],
+    cache_bytes: int,
+) -> int:
+    """Caps the KV cache at the devices' largest single allocations.
+
+    The cache is one buffer per device.
+
+    Args:
+        params: The cache's parameters. A cache that maps its pages on demand
+            is exempt.
+        devices: The devices the cache spans.
+        cache_bytes: The uncapped budget.
+
+    Returns:
+        ``cache_bytes``, capped at the sum of
+        :attr:`max.driver.Device.max_single_alloc_size` over ``devices``
+        unless the cache is exempt.
+    """
+    if params.maps_pages_on_demand:
+        return cache_bytes
+    return min(cache_bytes, sum(d.max_single_alloc_size for d in devices))
+
+
 def plan_memory(
     pipeline_config: PipelineConfig,
     arch: SupportedArchitecture,
@@ -461,10 +489,7 @@ def plan_memory(
             f"device_memory_utilization={utilization}. Try a smaller model, a "
             "smaller precision, or more devices."
         )
-    # One buffer per device; a device caps its largest allocation.
-    cache_bytes = min(
-        cache_bytes, sum(d.max_single_alloc_size for d in devices)
-    )
+    cache_bytes = apply_single_alloc_cap(params, devices, cache_bytes)
     vision_bytes, vision_plan = vision_cache_plan(
         pipeline_config, vision_row, cache_bytes, len(devices)
     )
@@ -473,6 +498,9 @@ def plan_memory(
         params=params,
         available_cache_memory=kv_bytes,
         model_name=model_config.model_name,
+        # The manager prefills in chunks of this length, or
+        # encodes a prompt whole when it is None.
+        max_num_input_tokens=runtime.max_num_input_tokens,
     )
     if capacity is not None and capacity < max_length:
         logger.warning(

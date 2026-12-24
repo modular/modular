@@ -707,10 +707,15 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace_gpu_dstate_split[
                             C_vals = C_vals.insert[offset=q * 4](
                                 C_s.unsafe_load[width=4, alignment=16](off)
                             )
-                        var delta = delta_s[buf + t]
-                        var dA = dA_s[buf + t]
+                        var delta = delta_s.unsafe_offset(buf + t)[]
+                        var dA = dA_s.unsafe_offset(buf + t)[]
                         comptime for i in range(P):
-                            var dt_x = delta * x_s[(buf + t) * CH + i * NY + ty]
+                            var dt_x = (
+                                delta
+                                * x_s.unsafe_offset(
+                                    (buf + t) * CH + i * NY + ty
+                                )[]
+                            )
                             state[i] = fma(
                                 B_vals, SIMD[.float32, L](dt_x), state[i] * dA
                             )
@@ -744,7 +749,10 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace_gpu_dstate_split[
                                 (cur + t, h, p),
                                 (
                                     y_vals[j]
-                                    + head.D * x_s[(buf + t) * CH + i * NY + ty]
+                                    + head.D
+                                    * x_s.unsafe_offset(
+                                        (buf + t) * CH + i * NY + ty
+                                    )[]
                                 ).cast[kernel_dtype](),
                             )
                 if c < num_chunks:
@@ -760,7 +768,9 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace_gpu_dstate_split[
                     comptime for k in range(X_PER_THREAD):
                         var idx = tid + k * 128
                         if idx < T * CH:
-                            x_s[buf * CH + idx] = x_w[k].cast[.float32]()
+                            x_s.unsafe_offset(buf * CH + idx)[] = x_w[k].cast[
+                                .float32
+                            ]()
                     if tid < T:
                         var delta = Float32(0)
                         var dA = Float32(1)
@@ -769,8 +779,8 @@ def mamba2_ssd_chunk_scan_varlen_fwd_inplace_gpu_dstate_split[
                                 dt_w.cast[.float32]()
                             )
                             dA = head.decay(delta)
-                        delta_s[buf + tid] = delta
-                        dA_s[buf + tid] = dA
+                        delta_s.unsafe_offset(buf + tid)[] = delta
+                        dA_s.unsafe_offset(buf + tid)[] = dA
                 barrier()
             comptime if CHECKPOINT:
                 if seg_hi != seq_end:

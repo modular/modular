@@ -95,9 +95,15 @@ class _Case:
         seq_len: int,
         cache_len: int,
         int8_kv: bool,
+        deferred_kv: bool = False,
     ) -> None:
+        """``deferred_kv`` runs an fp16 case through the op's deferred
+        variant, which passes the cache as a ``DeferredBuffer`` the launch
+        maps none of. The unfused reference chain stays pointer-mode either
+        way: it is what the deferred op must match bit for bit."""
         self.e = e
         self.int8_kv = int8_kv
+        self.deferred_kv = deferred_kv
         self.seq_len = seq_len
         self.n_heads = int(geom["n_heads"])
         self.head_dim = int(geom["head_dim"])
@@ -184,11 +190,13 @@ class _Case:
     @property
     def op_name(self) -> str:
         base = "attention.attn_mxfp6_decode"
-        return base + ".mxint8" if self.int8_kv else base
+        if self.int8_kv:
+            return base + ".mxint8"
+        return base
 
     @property
     def parameters(self) -> dict[str, object]:
-        return {
+        params: dict[str, object] = {
             "n_heads": self.n_heads,
             "head_dim": self.head_dim,
             "n_kv_heads": self.n_kv_heads,
@@ -198,6 +206,9 @@ class _Case:
             "k_eq_v": self.k_eq_v,
             "local_window_size": self.local_window_size,
         }
+        if self.deferred_kv:
+            params["deferred_kv"] = True
+        return params
 
     def input_types(self, dev: DeviceRef) -> list[object]:
         kv_dtype = DType.int8 if self.int8_kv else DType.float16
@@ -589,26 +600,54 @@ def _assert_identical(res: _Readback, case: _Case) -> None:
         )
 
 
-@pytest.mark.parametrize("int8_kv", [False, True], ids=["fp16kv", "int8kv"])
-def test_fused_attn_matches_unfused_chain_toy(int8_kv: bool) -> None:
-    case = _Case(256, _TOY, seq_len=1, cache_len=_PAGE, int8_kv=int8_kv)
+@pytest.mark.parametrize(
+    ("int8_kv", "deferred_kv"),
+    [(False, False), (False, True), (True, False)],
+    ids=["fp16kv", "fp16kv-deferred", "int8kv"],
+)
+def test_fused_attn_matches_unfused_chain_toy(
+    int8_kv: bool, deferred_kv: bool
+) -> None:
+    case = _Case(
+        256,
+        _TOY,
+        seq_len=1,
+        cache_len=_PAGE,
+        int8_kv=int8_kv,
+        deferred_kv=deferred_kv,
+    )
     res, _ = _run_pair(case)
     _assert_identical(res, case)
 
 
-@pytest.mark.parametrize("int8_kv", [False, True], ids=["fp16kv", "int8kv"])
+@pytest.mark.parametrize(
+    ("int8_kv", "deferred_kv"),
+    [(False, False), (False, True), (True, False)],
+    ids=["fp16kv", "fp16kv-deferred", "int8kv"],
+)
 @pytest.mark.parametrize("geom", [_SLIDING, _GLOBAL], ids=["sliding", "global"])
 def test_fused_attn_decode_real_dims(
-    geom: dict[str, object], int8_kv: bool
+    geom: dict[str, object], int8_kv: bool, deferred_kv: bool
 ) -> None:
     """The op, through its own registration, at the shapes it ships at."""
-    case = _Case(_REAL_E, geom, seq_len=1, cache_len=_PAGE, int8_kv=int8_kv)
+    case = _Case(
+        _REAL_E,
+        geom,
+        seq_len=1,
+        cache_len=_PAGE,
+        int8_kv=int8_kv,
+        deferred_kv=deferred_kv,
+    )
     res, _ = _run_pair(case)
     _assert_identical(res, case)
 
 
-@pytest.mark.parametrize("int8_kv", [False, True], ids=["fp16kv", "int8kv"])
-def test_fused_attn_prefill_fallback(int8_kv: bool) -> None:
+@pytest.mark.parametrize(
+    ("int8_kv", "deferred_kv"),
+    [(False, False), (False, True), (True, False)],
+    ids=["fp16kv", "fp16kv-deferred", "int8kv"],
+)
+def test_fused_attn_prefill_fallback(int8_kv: bool, deferred_kv: bool) -> None:
     """The ``total_seq_len > 1`` fallback, EXECUTED.
 
     One graph serves both phases, so prefill cannot opt out of this path. A
@@ -616,16 +655,27 @@ def test_fused_attn_prefill_fallback(int8_kv: bool) -> None:
     file, so this case exists to run it and to report what it costs against the
     chain it stands in for.
     """
-    case = _Case(256, _TOY, seq_len=_PREFILL_S, cache_len=0, int8_kv=int8_kv)
+    case = _Case(
+        256,
+        _TOY,
+        seq_len=_PREFILL_S,
+        cache_len=0,
+        int8_kv=int8_kv,
+        deferred_kv=deferred_kv,
+    )
     res, (fused_ms, unfused_ms) = _run_pair(case, reps=5)
     print(
-        f"[prefill S={_PREFILL_S} int8_kv={int8_kv}] fused-op fallback "
+        f"[prefill S={_PREFILL_S} int8_kv={int8_kv} "
+        f"deferred_kv={deferred_kv}] fused-op fallback "
         f"{fused_ms:.2f} ms vs op-by-op {unfused_ms:.2f} ms"
     )
     _assert_identical(res, case)
 
 
-def test_fused_attn_prefill_fallback_real_dims() -> None:
+@pytest.mark.parametrize(
+    "deferred_kv", [False, True], ids=["pointer", "deferred"]
+)
+def test_fused_attn_prefill_fallback_real_dims(deferred_kv: bool) -> None:
     """What the fallback costs against the chain it stands in for, at the
     shapes it ships at.
 
@@ -636,7 +686,12 @@ def test_fused_attn_prefill_fallback_real_dims() -> None:
     next to the decode win rather than being assumed neutral.
     """
     case = _Case(
-        _REAL_E, _SLIDING, seq_len=_PREFILL_S, cache_len=0, int8_kv=False
+        _REAL_E,
+        _SLIDING,
+        seq_len=_PREFILL_S,
+        cache_len=0,
+        int8_kv=False,
+        deferred_kv=deferred_kv,
     )
     res, (fused_ms, unfused_ms) = _run_pair(case, reps=5)
     print(
@@ -647,14 +702,24 @@ def test_fused_attn_prefill_fallback_real_dims() -> None:
     _assert_identical(res, case)
 
 
-def test_fused_attn_rejects_wrong_head_count() -> None:
+@pytest.mark.parametrize(
+    "deferred_kv", [False, True], ids=["pointer", "deferred"]
+)
+def test_fused_attn_rejects_wrong_head_count(deferred_kv: bool) -> None:
     """A geometry that disagrees with the packed grids must fail loudly.
 
     The check lives in the op body, so it fires on execute rather than at graph
     load; the point is that a sharding or checkpoint-layout drift cannot decode
     the wrong bytes silently.
     """
-    case = _Case(256, _TOY, seq_len=1, cache_len=_PAGE, int8_kv=False)
+    case = _Case(
+        256,
+        _TOY,
+        seq_len=1,
+        cache_len=_PAGE,
+        int8_kv=False,
+        deferred_kv=deferred_kv,
+    )
     accel = Accelerator(0)
     dev = DeviceRef.from_device(accel)
     session = InferenceSession(devices=[accel])
@@ -663,4 +728,34 @@ def test_fused_attn_rejects_wrong_head_count() -> None:
     )
     args = [Buffer.from_numpy(a).to(accel) for a in case.numpy_args()]
     with pytest.raises(Exception, match=r"MXFP6 grid|does not match"):
+        model.execute(*args)
+
+
+@pytest.mark.parametrize(
+    "deferred_kv", [False, True], ids=["pointer", "deferred"]
+)
+def test_fused_attn_rejects_page_table_past_cap(deferred_kv: bool) -> None:
+    """A page table the paged bodies cannot hold must fail loudly.
+
+    The check lives in the op body, so it fires on execute rather than at
+    graph load; without it an oversized table returns an output the kernels
+    never wrote.
+    """
+    case = _Case(
+        256,
+        _TOY,
+        seq_len=1,
+        cache_len=_PAGE,
+        int8_kv=False,
+        deferred_kv=deferred_kv,
+    )
+    # Widen the table past the bodies' batch x width cap; the cache itself
+    # stays small because the op raises before any launch reads it.
+    case.lut = np.zeros((case.batch, 33 * 1024 + 1), dtype=np.uint32)
+    accel = Accelerator(0)
+    dev = DeviceRef.from_device(accel)
+    session = InferenceSession(devices=[accel])
+    model = session.init(session.compile(_fused_graph(case, dev, n_heads=None)))
+    args = [Buffer.from_numpy(a).to(accel) for a in case.numpy_args()]
+    with pytest.raises(Exception, match=r"page-table cap|pages per sequence"):
         model.execute(*args)

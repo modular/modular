@@ -9,9 +9,9 @@ Prefix caching is on by default; see [Prefix caching](#prefix-caching).
 
 ## State and KV
 
-`deepseekV4/model_config.py::kv_leaf_specs` declares seven paged leaves, and
-the artifact declares one KV group per leaf in that order. At 128-token pages
-with a bf16 latent cache, per device:
+`deepseekV4_modulev3/model_config.py::kv_leaf_specs` declares seven paged
+leaves, and the artifact declares one KV group per leaf in that order. At
+128-token pages with a bf16 latent cache, per device:
 
 | Group | Leaf            | Contents per layer       | Slots/page | Record | 0731 layers | 0731 `d_l` (B) | L8 `d_l` (B) |
 |-------|-----------------|--------------------------|------------|--------|-------------|----------------|--------------|

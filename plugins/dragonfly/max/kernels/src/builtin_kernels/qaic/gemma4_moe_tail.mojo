@@ -156,7 +156,7 @@ def _tail_copy_row[
             v * width, src.unsafe_load[width=width](v * width)
         )
     for k in range(n_vec * width, length):
-        dst[k] = src[k]
+        dst.unsafe_offset(k)[] = src.unsafe_offset(k)[]
 
 
 @inline(.always)
@@ -270,7 +270,7 @@ def gemma4_moe_tail_one_row[
     _tail_copy_row(row(thread_id), srcs[thread_id], length)
     if thread_id + 4 < 7:
         _tail_copy_row(row(thread_id + 4), srcs[thread_id + 4], length)
-    var scale = layer_scalar[0]
+    var scale = layer_scalar[]
     sync_hvx_threads(UInt32(thread_id))
     var a = row(7)
     var b = row(8)

@@ -45,14 +45,14 @@ def test_constant_mem(ctx: DeviceContext) raises:
         var ptr = unsafe_stack_allocation[n, Float32, address_space=.constant]()
 
         comptime for i in range(n):
-            ptr[i] = Float32(i)
+            ptr.unsafe_offset(i)[] = Float32(i)
         return ptr
 
     def static_constant_kernel[
         n: Int, data_origin: MutOrigin
     ](data: MutPointer[Float32, data_origin]):
         comptime val = _fill_impl[n]()
-        data[thread_idx.x] = val[thread_idx.x]
+        data.unsafe_offset(thread_idx.x)[] = val.unsafe_offset(thread_idx.x)[]
 
     var res_device = ctx.enqueue_create_buffer[.float32](16)
     res_device.enqueue_fill(0)
@@ -76,7 +76,7 @@ def test_constant_mem_via_func(ctx: DeviceContext) raises:
         var ptr = unsafe_stack_allocation[n, Float32, address_space=.constant]()
 
         comptime for i in range(n):
-            ptr[i] = Float32(i)
+            ptr.unsafe_offset(i)[] = Float32(i)
         return ptr
 
     def static_constant_kernel[
@@ -86,7 +86,7 @@ def test_constant_mem_via_func(ctx: DeviceContext) raises:
         data_origin: MutOrigin,
     ](data: MutPointer[Float32, data_origin]):
         comptime val = get_constant_memory()
-        data[thread_idx.x] = val[thread_idx.x]
+        data.unsafe_offset(thread_idx.x)[] = val.unsafe_offset(thread_idx.x)[]
 
     var res_device = ctx.enqueue_create_buffer[.float32](16)
     res_device.enqueue_fill(0)
@@ -114,7 +114,9 @@ def test_external_constant_mem(ctx: DeviceContext) raises:
             address_space=.constant,
             alignment=8,
         ]()
-        data[thread_idx.x] = static_constant[thread_idx.x]
+        data.unsafe_offset(thread_idx.x)[] = static_constant.unsafe_offset(
+            thread_idx.x
+        )[]
 
     var constant_memory: List[Float32] = [
         0,

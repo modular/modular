@@ -71,10 +71,10 @@ def late_producer(
     var tid = Int(thread_idx.x + block_idx.x * block_dim.x)
     var stride = Int(grid_dim.x * block_dim.x)
     for i in range(tid, NUM_BLOCKS * BLOCK, stride):
-        payload[i] = PAYLOAD
+        payload.unsafe_offset(i)[] = PAYLOAD
     # `table` holds the slot table, then the consumer's probe words.
     for i in range(tid, 2 * NUM_BLOCKS, stride):
-        table[i] = Int32(i % NUM_BLOCKS)
+        table.unsafe_offset(i)[] = Int32(i % NUM_BLOCKS)
 
 
 def consumer[
@@ -91,7 +91,7 @@ def consumer[
     var probe = table.unsafe_offset(NUM_BLOCKS + Int(block_idx.x))
     var seen_before_wait = probe.unsafe_load[volatile=True]()
     if thread_idx.x == 0:
-        early_slot[Int(block_idx.x)] = seen_before_wait
+        early_slot.unsafe_offset(Int(block_idx.x))[] = seen_before_wait
     wait_on_dependent_grids()
 
     var table_ptr = table.unsafe_mut_cast[not readonly]()

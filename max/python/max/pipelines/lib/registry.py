@@ -910,9 +910,6 @@ class PipelineRegistry:
 
             # Determine tokenizer max_length based on pipeline type.
             # Default to arch_config.get_max_seq_len(); override per-arch as needed.
-            if arch.name == "QwenImagePipeline":
-                # QwenImage uses Qwen2 tokenizer with chat template (34 prefix tokens)
-                max_length = 1024 + 34
             tokenizer_kwargs = {
                 "model_path": first_config.model_path,
                 "pipeline_config": pipeline_config,

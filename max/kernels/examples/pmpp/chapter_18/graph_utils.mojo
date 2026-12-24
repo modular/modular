@@ -279,14 +279,14 @@ def verify_levels(
         True if results match, False otherwise.
     """
     for i in range(num_vertices):
-        if expected[i] != h_level[i]:
+        if expected[i] != h_level.unsafe_offset(i)[]:
             print(
                 "Mismatch at vertex",
                 i,
                 ": CPU",
                 expected[i],
                 ", GPU",
-                h_level[i],
+                h_level.unsafe_offset(i)[],
             )
             return False
     return True

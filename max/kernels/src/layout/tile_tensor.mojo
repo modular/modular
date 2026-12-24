@@ -40,6 +40,7 @@ from std.sys import prefetch
 from std.sys.intrinsics import PrefetchOptions
 from std.utils import StaticTuple, Variant
 from std.utils.coord import Coord, DynamicCoord, _coerce_dynamic, coord
+from std.utils._nicheable import NicheIndex, UnsafeNicheable
 
 from .swizzle import Swizzle
 
@@ -748,6 +749,9 @@ struct TileTensor[
     ImplicitlyCopyable,
     MutabilityKnown,
     RegisterPassable,
+    UnsafeNicheable where conforms_to(
+        Engine.StorageType[dtype, origin, address_space], UnsafeNicheable
+    ),
     Writable,
     _TileTensorLike,
 ):
@@ -761,6 +765,12 @@ struct TileTensor[
     To step through a buffer of equally shaped tiles, such as a multi-stage
     shared-memory buffer, use `TileTensorIter`. To walk the tiles of a
     multi-dimensional tensor, loop over tile coordinates and call `tile()`.
+
+    When the engine's storage handle is nicheable, as the default engine's
+    `Pointer` is, `Optional[TileTensor]` stores `None` in that handle's niche
+    and is no larger than a `TileTensor`. The handle must then be non-null to
+    be stored in an `Optional`: `Optional(tensor)` reads back as `None` when
+    the storage pointer is null, as it can be for an empty `DeviceBuffer`.
 
     Parameters:
         mut: The inferred mutability of the underlying pointer.
@@ -945,6 +955,92 @@ struct TileTensor[
     comptime _dtype: DType = Self.dtype
     comptime _LayoutType: TensorLayout = Self.LayoutType
     comptime _Engine: TensorEngine = Self.Engine
+
+    comptime _StorageType = Self.Engine.StorageType[
+        Self.dtype, Self.origin, Self.address_space
+    ]
+
+    @staticmethod
+    @inline(.always)
+    def _storage_memory[
+        memory_origin: Origin, //
+    ](memory: Pointer[MaybeUninit[Self], memory_origin]) -> Pointer[
+        MaybeUninit[downcast[Self._StorageType, UnsafeNicheable]],
+        memory_origin,
+    ]:
+        comptime offset = reflect[Self].field_offset[name="_storage"]()
+        return (
+            memory.unsafe_bitcast[Byte]()
+            .unsafe_offset(offset)
+            .unsafe_bitcast[
+                MaybeUninit[downcast[Self._StorageType, UnsafeNicheable]]
+            ]()
+        )
+
+    @staticmethod
+    @inline(.always)
+    @doc_hidden
+    def niche_count() -> (
+        Int
+    ) where conforms_to(Self._StorageType, UnsafeNicheable):
+        """Returns the number of niches of the engine's storage handle.
+
+        A tensor uses the niches of its storage handle, such as the null
+        address of a `Pointer`, so `Optional[TileTensor]` is the size of a
+        `TileTensor`.
+
+        Returns:
+            The niche count of the storage handle.
+
+        Constraints:
+            The engine's storage type conforms to `UnsafeNicheable`.
+        """
+        return downcast[Self._StorageType, UnsafeNicheable].niche_count()
+
+    @staticmethod
+    @inline(.always)
+    @doc_hidden
+    def write_niche[
+        index: Int
+    ](memory: MutPointer[MaybeUninit[Self], _]) where conforms_to(
+        Self._StorageType, UnsafeNicheable
+    ):
+        """Writes niche `index` of the storage handle.
+
+        Parameters:
+            index: The niche to write, in `[0, niche_count())`.
+
+        Args:
+            memory: Uninitialized storage for a tensor.
+
+        Constraints:
+            The engine's storage type conforms to `UnsafeNicheable`.
+        """
+        downcast[Self._StorageType, UnsafeNicheable].write_niche[index](
+            Self._storage_memory(memory)
+        )
+
+    @staticmethod
+    @inline(.always)
+    @doc_hidden
+    def classify_niche(
+        memory: ImmPointer[MaybeUninit[Self], _]
+    ) -> NicheIndex where conforms_to(Self._StorageType, UnsafeNicheable):
+        """Classifies the bytes of the storage handle.
+
+        Args:
+            memory: Storage holding a tensor or one of its niches.
+
+        Returns:
+            The niche the storage handle holds, or `NicheIndex.not_a_niche`
+            when the storage holds a tensor.
+
+        Constraints:
+            The engine's storage type conforms to `UnsafeNicheable`.
+        """
+        return downcast[Self._StorageType, UnsafeNicheable].classify_niche(
+            Self._storage_memory(memory)
+        )
 
     def _to_device_type(
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
@@ -1333,22 +1429,6 @@ struct TileTensor[
             to_origin=type_of(self).origin
         ]()
         self.layout = other.layout
-
-    @doc_hidden
-    @inline(.always)
-    @deprecated(use=unsafe_ptr)
-    def __getattr_param__[
-        name: StringLiteral
-    ](
-        self,
-        out result: Pointer[
-            Scalar[Self.dtype], Self.origin, address_space=Self.address_space
-        ],
-    ):
-        comptime assert (
-            name == "ptr"
-        ), "TileTensor.__getattr_param__ only support 'ptr'"
-        result = self.unsafe_ptr()
 
     @inline(.always)
     def unsafe_ptr(
@@ -4130,7 +4210,7 @@ struct TileTensor[
 
         Works for tensors backed by either `DefaultEngine` or
         `DevicePointerEngine`. In both cases the base pointer is recovered
-        through the engine (`self.ptr`), so the resulting non-owning
+        through the engine (`unsafe_ptr()`), so the resulting non-owning
         `DeviceBuffer` covers exactly this tensor's elements, honoring any
         offset baked into the storage handle.
 

@@ -23,7 +23,7 @@ from extensibility import (
     TileTensorable,
 )
 
-from std.math import ceildiv
+from std.math import align_up, ceildiv
 from std.utils import StaticTuple
 
 from max.gpu.host import DeviceContext
@@ -221,6 +221,7 @@ from .vtcm_map import (
     HCB_DOWN_SLOT_BYTES,
     NEXT_HCA_DOWN_SLOT,
     RESIDENT_BASE,
+    ROUTER_SLOT_BYTES,
     WIN_SLOT,
     WIN_SLOT_BYTES,
     resident_slot,
@@ -608,6 +609,7 @@ def _gdn_decode_group[
     last: Bool,
     part: Int,
     row0: Int,
+    next_rows: Int,
 ):
     """One row group of the decode kernel; `part` masks `_P_A`, `_P_MIX` and
     `_P_TAIL`. With `hc_once` they are three calls: the sites over all rows,
@@ -681,6 +683,9 @@ def _gdn_decode_group[
     # G2: the T4 core's state, conv taps and windows, `dt_bias` and `A_log` do
     # not depend on the projections: the DMA thread starts them now into
     # `HCB_DOWN_SLOT` (unused by the MXFP8 kernel) and `_stage_load_cols2`...
+    var t4_base = resident_slot[UInt8, HCB_DOWN_SLOT]()
+    var t4_half = 0
+    var t4_pp = False
     comptime if dense_mx:
         comptime assert (
             decode_core2_resident_bytes[_HEAD_DIM, _HEAD_DIM](8, 5, 6)
@@ -693,16 +698,32 @@ def _gdn_decode_group[
         comptime if hoist_ok:
             hoisted_a = rows > MR and any_hmx_arm(rows)
             t4_pre = (part & _P_T4) != 0
+            # Two state buffers (HCB_DOWN_SLOT, then ROUTER_SLOT, free since
+            # wide skips the router prefetch) let a hoisted T4 step prefetch
+            # the next group under its compute.
+            if t4_pre:
+                var bnd = decode_core_cols_bounds[_HEAD_DIM, num_cores](MR, nv)
+                t4_half = align_up(
+                    decode_core2_resident_bytes[_HEAD_DIM, _HEAD_DIM](
+                        bnd[0], bnd[1], bnd[2]
+                    ),
+                    128,
+                )
+                t4_pp = 2 * t4_half <= HCB_DOWN_SLOT_BYTES + ROUTER_SLOT_BYTES
+                if t4_pp and ((row0 // MR) & 1) == 1:
+                    t4_base = t4_base.unsafe_offset(t4_half)
+                if t4_pp and row0 > 0:
+                    t4_pre = False
         if (do_a and not hoisted_a) or (do_mix and not first) or t4_pre:
             _prefetch_cols2[_HEAD_DIM, _HEAD_DIM](
                 _col_plan2[_HEAD_DIM, _HEAD_DIM, num_cores](
                     batch,
                     nv,
                     nk,
-                    resident_slot[UInt8, HCB_DOWN_SLOT](),
+                    t4_base,
                     conv_pool_channels(conv_dim),
                 ),
-                resident_slot[UInt8, HCB_DOWN_SLOT](),
+                t4_base,
                 conv_w,
                 conv_rel,
                 conv_rows,
@@ -858,18 +879,44 @@ def _gdn_decode_group[
                 var a_t4 = a.unsafe_offset(arow * nv)
                 var b_t4 = b.unsafe_offset(arow * nv)
                 var core32_t4 = core32.unsafe_offset(arow * value_dim)
+                var res_base = t4_base
                 var cplan2 = _col_plan2[_HEAD_DIM, _HEAD_DIM, num_cores](
                     batch,
                     nv,
                     nk,
-                    resident_slot[UInt8, HCB_DOWN_SLOT](),
+                    res_base,
                     conv_pool_channels(conv_dim),
                 )
-                var res_base = resident_slot[UInt8, HCB_DOWN_SLOT]()
                 _stage_load_cols2[_HEAD_DIM, _HEAD_DIM](
                     cplan2, res_base, qkv_t4, a_t4, b_t4, row_offsets
                 )
                 glm53_stamp(ST_GL_LOAD)
+                # The next group's state, windows and taps start into the
+                # other buffer under this group's compute; its waits, and
+                # those of this group's stores, are the next load stage's.
+                var defer = t4_pp and next_rows > 0
+                if defer:
+                    var nbase = t4_base.unsafe_offset(t4_half) if (
+                        (row0 // MR) & 1
+                    ) == 0 else t4_base.unsafe_offset(-t4_half)
+                    _prefetch_cols2[_HEAD_DIM, _HEAD_DIM](
+                        _col_plan2[_HEAD_DIM, _HEAD_DIM, num_cores](
+                            next_rows,
+                            nv,
+                            nk,
+                            nbase,
+                            conv_pool_channels(conv_dim),
+                        ),
+                        nbase,
+                        conv_w,
+                        conv_rel,
+                        conv_rows.unsafe_offset(MR),
+                        rec_rel,
+                        rec_rows.unsafe_offset(MR),
+                        row_offsets,
+                        dt_bias,
+                        a_log,
+                    )
                 # No barrier: the stamp stays, an empty stage, so trace tables
                 # keep their ids.
                 glm53_stamp(ST_GL_BAR_LOAD)
@@ -880,13 +927,13 @@ def _gdn_decode_group[
                 _stage_recurrence_cols2[_HEAD_DIM, _HEAD_DIM](cplan2, res_base)
                 glm53_stamp(ST_GL_RECUR)
                 _stage_store_cols2[_HEAD_DIM, _HEAD_DIM](
-                    cplan2, core32_t4, row_offsets
+                    cplan2, core32_t4, row_offsets, not defer
                 )
                 glm53_stamp(ST_GL_STORE)
                 global_barrier[num_cores]()
                 glm53_stamp(ST_GL_BAR_T4)
                 _stage_store_state_cols2[_HEAD_DIM, _HEAD_DIM](
-                    cplan2, conv_rel, conv_rows, rec_rel, rec_rows
+                    cplan2, conv_rel, conv_rows, rec_rel, rec_rows, not defer
                 )
             else:
                 var cplan = _col_plan[_HEAD_DIM, _HEAD_DIM, num_cores](
@@ -1076,24 +1123,9 @@ def _gdn_decode_group[
             glm53_stamp(ST_GL_AR + 2)
         # 5. Site A write, site B read, the MoE (its own allreduce), site B write.
         prefetch_code_more(1)
-        comptime if wide:
-            var w0a = 0
-            while w0a < rows:
-                var wna = min(MR, rows - w0a)
-                hc_write_body[num_cores](
-                    mid_hs.unsafe_offset(w0a * hc * hidden),
-                    hs.unsafe_offset(w0a * hc * hidden),
-                    attn_out.unsafe_offset(w0a * hidden),
-                    inject_a.unsafe_offset(w0a * hc),
-                    wna,
-                    hidden,
-                    hc,
-                )
-                w0a += wna
-        else:
-            hc_write_body[num_cores](
-                mid_hs, hs, attn_out, inject_a, rows, hidden, hc
-            )
+        hc_write_body[num_cores](
+            mid_hs, hs, attn_out, inject_a, rows, hidden, hc
+        )
         glm53_stamp(ST_GL_HC_A_WRITE)
         global_barrier[num_cores]()
         glm53_stamp(ST_GL_BAR_HC_A_WRITE)
@@ -1188,24 +1220,9 @@ def _gdn_decode_group[
     comptime if ar_stage == 0:
         global_barrier[num_cores]()
     glm53_stamp(ST_GL_BAR_MOE)
-    # Groups of at most `MR` rows, as the per-group flow writes them.
-    var w0 = 0
-    while w0 < rows:
-        var wn = min(MR, rows - w0)
-        # Each call carves per-thread VTCM by its row count, so a ragged last
-        # call's slices overlap the previous call's: finish that call first.
-        if w0 > 0:
-            core_barrier()
-        hc_write_body[num_cores](
-            out_hs.unsafe_offset(w0 * hc * hidden),
-            mid_hs.unsafe_offset(w0 * hc * hidden),
-            moe_out.unsafe_offset(w0 * hidden),
-            inject_b.unsafe_offset(w0 * hc),
-            wn,
-            hidden,
-            hc,
-        )
-        w0 += wn
+    hc_write_body[num_cores](
+        out_hs, mid_hs, moe_out, inject_b, rows, hidden, hc
+    )
     glm53_stamp(ST_GL_HC_B_WRITE)
     # The slot must be whole before the launch ends: the next layer's kernel
     # reads it without a wait. Only the DMA thread waits; the HVX threads'
@@ -1396,6 +1413,10 @@ def qwen4_exp_gdn_layer_kernel[
                 rows_at = row_ids
         if g + 1 < groups:
             flags &= ~HCA_PREFETCH_NEXT
+        var next_rows = 0
+        comptime if hoist_ok:
+            if hoist and part == _P_T4 and g + 1 < groups:
+                next_rows = min(MR, tokens - (g + 1) * MR)
         _gdn_decode_group[
             num_cores,
             TOP_K,
@@ -1464,6 +1485,7 @@ def qwen4_exp_gdn_layer_kernel[
             last,
             part,
             r0 if (part == _P_MIX or (hoist_ok and part == _P_T4)) else 0,
+            next_rows,
         )
 
 

@@ -84,7 +84,7 @@ def fill_row[
         if fill == "distinct":
             var ids = _shuffled(n, UInt64(b) * 0x9E3779B97F4A7C15 + 1)
             for i in range(n):
-                ptr[b * n + i] = Scalar[dtype](Float64(ids[i]))
+                ptr.unsafe_offset(b * n + i)[] = Scalar[dtype](Float64(ids[i]))
             _ = ids^
             continue
         for i in range(n):
@@ -95,7 +95,7 @@ def fill_row[
                 v = (i // 37 + b) % 4
             else:
                 v = (i * 7 + b * 3) % 6
-            ptr[b * n + i] = Scalar[dtype](Float64(v))
+            ptr.unsafe_offset(b * n + i)[] = Scalar[dtype](Float64(v))
 
 
 def check_selection[

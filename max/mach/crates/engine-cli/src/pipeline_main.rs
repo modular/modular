@@ -342,9 +342,9 @@ pub(crate) struct Args {
     /// Defaults to the pipeline artifact's `sampling_defaults`.
     #[arg(long)]
     temperature: Option<f32>,
-    /// Top-k of a request that sets none. Defaults to the pipeline artifact's
-    /// `sampling_defaults.top_k` or 50000.
-    #[arg(long)]
+    /// Top-k of a request that sets none; -1 is no limit. Defaults to the
+    /// pipeline artifact's `sampling_defaults.top_k` or no limit.
+    #[arg(long, allow_negative_numbers = true)]
     top_k: Option<i64>,
     /// Top-p (nucleus) of a request that sets none. Defaults to the pipeline
     /// artifact's `sampling_defaults.top_p`.
@@ -720,7 +720,10 @@ pub(super) fn main(args: Vec<String>) -> ExitCode {
         );
     }
     match runtime.block_on(run(args, devices.len())) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            engine_telemetry::flush_logs(std::time::Duration::from_secs(2));
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             let failed = annotate(&format!("pipeline failed: {error}"));
             match stage {
@@ -728,6 +731,7 @@ pub(super) fn main(args: Vec<String>) -> ExitCode {
                 None => eprintln!("{failed}"),
             }
             // A timed-out native call can outlive tokio tasks; the process is its final fence.
+            engine_telemetry::flush_logs(std::time::Duration::from_secs(2));
             std::process::exit(1);
         }
     }

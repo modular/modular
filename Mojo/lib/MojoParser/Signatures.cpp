@@ -1945,8 +1945,10 @@ ParseResult ParsedArgumentList::parseAccessesIfPresent(ParserBase &p) {
         continue;
       }
 
-      if (alreadySpecified)
+      if (alreadySpecified) {
         p.emitError(loc, "'__accesses' clause was already specified");
+        continue;
+      }
       nestedOriginAccess = access == "__unsafe_nested_origins_read_only"
                                ? NestedOriginAccess::ReadOnly
                                : NestedOriginAccess::ReadNone;
@@ -1969,15 +1971,24 @@ ParseResult ParsedArgumentList::parseAccessesIfPresent(ParserBase &p) {
         accessKind = ParsedOriginAccess::Immutable;
       else if (p.consumeIfSoftIdentifier("mut"))
         accessKind = ParsedOriginAccess::Mutable;
-      else
+      else if (p.consumeIfSoftIdentifier("nested_origins")) {
+        accessKind = ParsedOriginAccess::NestedOrigins;
+        if (p.parseToken(Token::equal, "expected '=' after 'nested_origins'"))
+          return failure();
+      } else
         return p.emitError(specifierLoc,
-                           "expected 'none', 'imm', or 'mut' access specifier");
+                           "expected 'none', 'imm', 'mut', or 'nested_origins' "
+                           "access specifier");
 
       ExprNode *originExpr = nullptr;
       if (p.parseExpression(originExpr, /*stmtIndent=*/std::nullopt,
-                            ParserBase::Precedence::kPrimary))
+                            accessKind == ParsedOriginAccess::NestedOrigins
+                                ? ParserBase::Precedence::kExpression
+                                : ParserBase::Precedence::kPrimary))
         return failure();
-      refinedAccesses.push_back({accessKind, originExpr, specifierLoc});
+      // Parse repeated clauses for recovery, but only resolve the first one.
+      if (!alreadySpecified)
+        refinedAccesses.push_back({accessKind, originExpr, specifierLoc});
 
       if (p.consumeIf(Token::r_paren))
         break;
@@ -2906,9 +2917,9 @@ void TypeCheckedFnSignature::resolveABIExpr(IREmitter &typeEmitter) {
 }
 
 /// Type check the source access specifications in `argList.refinedAccesses`
-/// and produce the resolved, validated `accessSets` IR. This resolves each
-/// path to an origin, rejects inaccessible origins, overlapping rules, and
-/// expansions of the default access, and diagnoses redundant rules.
+/// and produce the nested-origin mode and validated `accessSets` IR. Resolves
+/// each path to an origin and checks for inaccessible origins, overlapping and
+/// redundant rules, and expansions of the default access.
 void TypeCheckedFnSignature::checkAccessesSpec() {
   if (partial || argList.refinedAccesses.empty())
     return;
@@ -2924,6 +2935,36 @@ void TypeCheckedFnSignature::checkAccessesSpec() {
   SmallVector<AccessSet> sets;
 
   for (const ParsedOriginAccess &parsed : argList.refinedAccesses) {
+    if (parsed.kind == ParsedOriginAccess::NestedOrigins) {
+      if (nestedOriginAccessExpr ||
+          nestedOriginAccess != NestedOriginAccess::Unrestricted) {
+        shared.emitError(parsed.loc,
+                         "nested-origin access mode was already specified");
+        continue;
+      }
+      // Lower the enum to the i32 that origin metadata expects.
+      // _mlir_access_mode preserves references to associated comptimes as
+      // parameter expressions so they can be resolved after specialization.
+      ASTType mode = shared.lookupBuiltinType("NestedOriginAccess",
+                                              paramList.declScope, parsed.loc);
+      if (mode.isTypeCheckErrorType())
+        continue;
+      PValue value = emitter.emitExprPValue(parsed.originExpr, EC_Origin, mode);
+      if (!value)
+        continue;
+      SyntheticNode receiver(parsed.loc, value);
+      AttributeRefNode method(&receiver, parsed.loc, "_mlir_access_mode");
+      CallNode call(&method, parsed.loc, {}, parsed.loc);
+      if (PValue raw = emitter.emitExprPValue(&call, EC_Origin)) {
+        if (!raw.get().getType().isSignlessInteger(32))
+          shared.emitError(parsed.loc,
+                           "nested-origin access mode must lower to i32");
+        else
+          nestedOriginAccessExpr = raw.get();
+      }
+      continue;
+    }
+
     // Verify that it is syntactically valid so we can reject invalid cases with
     // a good error message.
     const ExprNode *pathRoot = getAccessPathRoot(parsed.originExpr);
@@ -3645,7 +3686,11 @@ FnTypeGeneratorType TypeCheckedFnSignature::getFnTypeGeneratorType() const {
       ctx, implicitOriginDecls.size(),
       getOriginsAccessibleByParams(paramListAttr, paramList.paramDeclAttrs,
                                    paramList.shared, captureOrigins),
-      definesInteriorOrigins, nestedOriginAccess, accessSets);
+      definesInteriorOrigins,
+      nestedOriginAccessExpr
+          ? nestedOriginAccessExpr
+          : getNestedOriginAccessConstant(ctx, nestedOriginAccess),
+      accessSets);
 
   /// We shouldn't have internal verifier errors here, but if we do, try to
   /// emit them at some location of merit because something snuck through

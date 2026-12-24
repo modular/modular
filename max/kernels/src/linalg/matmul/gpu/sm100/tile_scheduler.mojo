@@ -272,12 +272,16 @@ struct TileScheduler[
         comptime if Self.num_stages == 0:
             return WorkInfo(0, 0, 0, False)
 
-        self.full_mbar[consumer_state.index()].wait(consumer_state.phase())
+        self.full_mbar.unsafe_offset(consumer_state.index())[].wait(
+            consumer_state.phase()
+        )
         var work_tile = self.work_info_from_clc_response(
             self.clc_response.unsafe_offset(consumer_state.index())
         )
         # Only cta 0 in a cluster is used for scheduling.
-        self.empty_mbar[consumer_state.index()].arrive_cluster(0)
+        self.empty_mbar.unsafe_offset(consumer_state.index())[].arrive_cluster(
+            0
+        )
         return self.work_info_from_cluster(
             work_tile,
             self.cluster_dim,
@@ -293,8 +297,12 @@ struct TileScheduler[
         comptime multicast = True if Self.cluster_size > 1 else False
         var lane_id = lane_id()
         var pred = UInt32(1) if lane_id < Self.cluster_size else UInt32(0)
-        self.empty_mbar[clc_state.index()].wait(clc_state.phase())
-        self.full_mbar[clc_state.index()].arrive_and_expect_bytes(
+        self.empty_mbar.unsafe_offset(clc_state.index())[].wait(
+            clc_state.phase()
+        )
+        self.full_mbar.unsafe_offset(
+            clc_state.index()
+        )[].arrive_and_expect_bytes(
             Int32(size_of[UInt128]()),
             UInt32(lane_id),
             pred,

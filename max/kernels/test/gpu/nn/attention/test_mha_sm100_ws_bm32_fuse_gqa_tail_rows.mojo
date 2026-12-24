@@ -92,7 +92,7 @@ def _fill_smem_kernel(pattern: UInt16):
         UInt16, address_space=.shared, alignment=16, name="poison_smem"
     ]()
     for i in range(thread_idx.x, SMEM_FILL_BYTES // 2, block_dim.x):
-        smem[i] = pattern
+        smem.unsafe_offset(i)[] = pattern
 
 
 def poison_all_sms(pattern: Int, ctx: DeviceContext) raises:

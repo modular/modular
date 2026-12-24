@@ -70,7 +70,7 @@ def _small(i: Int, salt: Int, span: Int) -> Int:
     return (h >> 9) % (2 * span + 1) - span
 
 
-def _fill[tf32_random: Bool](buf: HostBuffer[.float32], n: Int, salt: Int):
+def _fill[tf32_random: Bool](mut buf: HostBuffer[.float32], n: Int, salt: Int):
     for i in range(n):
         comptime if tf32_random:
             # k / 1024 for |k| < 1024: eleven significant bits, exact in tf32.

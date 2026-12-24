@@ -921,6 +921,17 @@ LogicalResult DebugTensorPrintOp::emitMojo(MOGG::EmitMojoState &state) {
 }
 
 //===----------------------------------------------------------------------===//
+// DeviceEnablePeerAccessOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult DeviceEnablePeerAccessOp::emitMojo(MOGG::EmitMojoState &state) {
+  auto primDecl = state.registry.lookupPrimitive(getOperationName());
+  MOGG::MojoValue function(primitiveMojoName(primDecl));
+  state.file->call(function);
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
 // SyncOp
 //===----------------------------------------------------------------------===//
 

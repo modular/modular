@@ -289,12 +289,12 @@ def _rowmajor_fold_spike_kernel[
         var mismatches: UInt32 = 0
         var first: UInt32 = 0xFFFFFFFF
         for i in range(smem_elems):
-            if smem_ref[i] != smem_test[i]:
+            if smem_ref.unsafe_offset(i)[] != smem_test.unsafe_offset(i)[]:
                 mismatches += 1
                 if first == 0xFFFFFFFF:
                     first = UInt32(i)
-        mismatch_count[0] = mismatches
-        first_mismatch[0] = first
+        mismatch_count[] = mismatches
+        first_mismatch[] = first
 
 
 def run_spike[

@@ -339,7 +339,11 @@ def qsa_store_index_key_stage[
         return
     for t in range(first, rows, step):
         var b = _qsa_batch_of(row_offsets, batch, t)
-        var abs_pos = Int(cache_lengths[b]) + t - Int(row_offsets[b])
+        var abs_pos = (
+            Int(cache_lengths.unsafe_offset(b)[])
+            + t
+            - Int(row_offsets.unsafe_offset(b)[])
+        )
         var dst = _qsa_cache_row[DType.float16](
             blocks,
             lut,
@@ -391,7 +395,11 @@ def qsa_store_index_key_i8_stage[
     var scale = F16Ptr(unsafe_from_address=slot + HD * 3)
     for t in range(first, rows, step):
         var b = _qsa_batch_of(row_offsets, batch, t)
-        var abs_pos = Int(cache_lengths[b]) + t - Int(row_offsets[b])
+        var abs_pos = (
+            Int(cache_lengths.unsafe_offset(b)[])
+            + t
+            - Int(row_offsets.unsafe_offset(b)[])
+        )
         _copy(tid, Int(xin), Int(idx_qk) + (t * row_len + key_col) * 2, HD * 2)
         _quant_store_i8_mxblock[BS=mxint8_block[HD]()](
             xin, 0, codes, 0, scale, 0, HD

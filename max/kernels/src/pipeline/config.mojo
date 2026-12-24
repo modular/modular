@@ -99,6 +99,7 @@ enum SchedulingStrategy(Equatable, ImplicitlyCopyable, Movable):
     case CSP
 
 
+@fieldwise_init
 struct ScheduleConfig(ImplicitlyCopyable, Movable):
     """Tunable parameters for schedule generation.
 
@@ -111,48 +112,48 @@ struct ScheduleConfig(ImplicitlyCopyable, Movable):
     but should not be needed for correct operation.
     """
 
-    var scheduling: SchedulingStrategy
+    var scheduling: SchedulingStrategy = SchedulingStrategy.IDENTITY
     """The strategy for op ordering (`IDENTITY`, `GREEDY`, or `CSP`)."""
-    var sched_barrier_mask: Int
+    var sched_barrier_mask: Int = 0b01010101
     """The bitmask of blocks that get trailing `schedule_barrier` fences.
     Default: `0b01010101` (blocks 0, 2, 4, 6)."""
-    var auto_waits: Bool
+    var auto_waits: Bool = True
     """Whether to auto-derive wait counts from schedule order."""
-    var drain_lgkm_mask: Int
+    var drain_lgkm_mask: Int = 0
     """The per-block bitmask for selective LDS drains."""
-    var auto_drain: Bool
+    var auto_drain: Bool = False
     """Whether to auto-derive the drain mask from channel analysis."""
-    var lds_contention_penalty: Int
+    var lds_contention_penalty: Int = 0
     """The CSP solver penalty for LDS port overlap."""
     # Manual wait overrides (only used when auto_waits=False).
-    var wait_lgkm_first: Int
+    var wait_lgkm_first: Int = 8
     """The manual `wait_lgkm(N)` override (used when `auto_waits=False`)."""
-    var wait_vm_last: Int
+    var wait_vm_last: Int = 6
     """The manual `wait_vm(N)` override (used when `auto_waits=False`)."""
-    var lgkm_per_load_a: Int
+    var lgkm_per_load_a: Int = 0
     """The number of `lgkmcnt` ops per channel-A load (for wait derivation)."""
-    var lgkm_per_load_b: Int
+    var lgkm_per_load_b: Int = 0
     """The number of `lgkmcnt` ops per channel-B load (for wait derivation)."""
-    var lgkm_after_last: Bool
+    var lgkm_after_last: Bool = False
     """Whether to insert `wait_lgkm(0)` after the last block barrier."""
-    var minimal_barriers: Bool
+    var minimal_barriers: Bool = False
     """Whether to suppress per-block `s_barrier`s and `set_prio` pairs and
     emit `s_barrier` only at top-of-half and the first cross-stage block."""
-    var omit_mma_set_prio: Bool
+    var omit_mma_set_prio: Bool = False
     """When `minimal_barriers=True`, whether to drop the pre-MMA
     `s_setprio[1]` entirely so the LLVM register allocator can reuse VGPRs
     across it."""
-    var max_vgpr: Int
+    var max_vgpr: Int = 999999
     """The hint for the cost model on the kernel's VGPR budget. Default is
     effectively unlimited."""
     # Per-block emission-shape knobs (default off → ping-pong layout).
-    var global_before_frag: Bool
+    var global_before_frag: Bool = False
     """Whether to swap the in-block emission order of global loads and
     fragment loads. Default emits frags first then prefetches."""
-    var barrier_before_pre_ops: Bool
+    var barrier_before_pre_ops: Bool = False
     """Whether to move the per-block `pre_sync` + barrier section before the
     frag/prefetch section instead of between prefetch and MMA."""
-    var inter_block_lgkm_drain: Bool
+    var inter_block_lgkm_drain: Bool = False
     """Whether to populate `entry_wait_lgkm` on non-top, non-cross-stage
     blocks with `wait_lgkm(0)` so an inter-mini LDS drain fires between
     consecutive same-half MMAs."""
@@ -163,7 +164,7 @@ struct ScheduleConfig(ImplicitlyCopyable, Movable):
     # machine-scheduler fence that prevents reordering across the wrap
     # points, preserving the (load + frag + mma) cluster shape around
     # the wait/barrier boundaries. Default False.
-    var wrap_waits_with_sched_barrier: Bool
+    var wrap_waits_with_sched_barrier: Bool = False
     """Whether to wrap each contiguous wait/barrier group with
     `schedule_barrier()` on both sides to fence the LLVM machine scheduler."""
     # Prologue emission strategy. Default False uses
@@ -175,53 +176,9 @@ struct ScheduleConfig(ImplicitlyCopyable, Movable):
     # bootstrap frag_a + `wait_vm(N2)` + barrier + bootstrap frag_b) so
     # the main loop's first iter starts with most prefetches still in
     # flight rather than fully drained.
-    var partial_prologue_drain: Bool
+    var partial_prologue_drain: Bool = False
     """Whether to skip the framework prologue's `wait_vm(0)` drains and
     inter-stage barrier so prefetches stay in flight on entry to the kernel."""
-
-    @inline(.always)
-    def __init__(
-        out self,
-        *,
-        scheduling: SchedulingStrategy = SchedulingStrategy.IDENTITY,
-        sched_barrier_mask: Int = 0b01010101,
-        auto_waits: Bool = True,
-        drain_lgkm_mask: Int = 0,
-        auto_drain: Bool = False,
-        lds_contention_penalty: Int = 0,
-        wait_lgkm_first: Int = 8,
-        wait_vm_last: Int = 6,
-        lgkm_per_load_a: Int = 0,
-        lgkm_per_load_b: Int = 0,
-        lgkm_after_last: Bool = False,
-        minimal_barriers: Bool = False,
-        omit_mma_set_prio: Bool = False,
-        max_vgpr: Int = 999999,
-        global_before_frag: Bool = False,
-        barrier_before_pre_ops: Bool = False,
-        inter_block_lgkm_drain: Bool = False,
-        partial_prologue_drain: Bool = False,
-        wrap_waits_with_sched_barrier: Bool = False,
-    ):
-        self.scheduling = scheduling
-        self.sched_barrier_mask = sched_barrier_mask
-        self.auto_waits = auto_waits
-        self.drain_lgkm_mask = drain_lgkm_mask
-        self.auto_drain = auto_drain
-        self.lds_contention_penalty = lds_contention_penalty
-        self.wait_lgkm_first = wait_lgkm_first
-        self.wait_vm_last = wait_vm_last
-        self.lgkm_per_load_a = lgkm_per_load_a
-        self.lgkm_per_load_b = lgkm_per_load_b
-        self.lgkm_after_last = lgkm_after_last
-        self.minimal_barriers = minimal_barriers
-        self.omit_mma_set_prio = omit_mma_set_prio
-        self.max_vgpr = max_vgpr
-        self.global_before_frag = global_before_frag
-        self.barrier_before_pre_ops = barrier_before_pre_ops
-        self.inter_block_lgkm_drain = inter_block_lgkm_drain
-        self.partial_prologue_drain = partial_prologue_drain
-        self.wrap_waits_with_sched_barrier = wrap_waits_with_sched_barrier
 
     @staticmethod
     def from_strategies(
@@ -353,6 +310,7 @@ struct WarpStaggerRule(ImplicitlyCopyable, Movable):
         return Self(enabled=True, compute_from_body=False, fixed_amount=amount)
 
 
+@fieldwise_init
 struct PipelineConfig(ImplicitlyCopyable, Movable):
     """Declarative pipeline strategy.
 
@@ -394,10 +352,10 @@ struct PipelineConfig(ImplicitlyCopyable, Movable):
     # `derive_waits_from_blocks` reads from here directly so the values
     # don't need to flow through `ScheduleConfig`. Default 0 = unset
     # (legacy callers fall back to `ScheduleConfig.lgkm_per_load_*`).
-    var lgkm_per_load_a: Int
+    var lgkm_per_load_a: Int = 0
     """Kernel-geometry-derived `lgkmcnt` entries per channel-A frag-load.
     `0` falls back to `ScheduleConfig.lgkm_per_load_a`."""
-    var lgkm_per_load_b: Int
+    var lgkm_per_load_b: Int = 0
     """Kernel-geometry-derived `lgkmcnt` entries per channel-B frag-load.
     `0` falls back to `ScheduleConfig.lgkm_per_load_b`."""
 
@@ -414,7 +372,7 @@ struct PipelineConfig(ImplicitlyCopyable, Movable):
     var warp_stagger: WarpStaggerRule  # Warp group stagger configuration
 
     # --- Cross-stage rotation opt-out ---
-    var cross_stage_rotation: Bool
+    var cross_stage_rotation: Bool = False
     """True when the schedule intentionally pre-loads the next
     K-partition's leading-quadrant fragments from the *other* SMEM
     stage (4-wave's mini-3/4 register rotation). Relaxes the
@@ -423,88 +381,6 @@ struct PipelineConfig(ImplicitlyCopyable, Movable):
     cross-stage frags coexist by design when this is True. Default
     False keeps the strict check active for ping-pong and other
     schedules that don't rotate."""
-
-    @inline(.always)
-    def __init__(
-        out self,
-        *,
-        depth: Int,
-        prefetch: Int,
-        drain_passes: Int,
-        prologue_fill: Int,
-        loop_carried: LoopCarriedSpec,
-        block_sizing: BlockSizing,
-        frag_order: FragOrder,
-        m_mmas: Int,
-        n_mmas: Int,
-        num_partitions: Int,
-        mma_serial: Bool,
-        mma_latency: Int,
-        vm_per_load_a: Int,
-        vm_per_load_b: Int,
-        ch0_match_field: Int,
-        ch1_match_field: Int,
-        warp_stagger: WarpStaggerRule,
-        lgkm_per_load_a: Int = 0,
-        lgkm_per_load_b: Int = 0,
-        cross_stage_rotation: Bool = False,
-    ):
-        """Constructs a `PipelineConfig` from individual fields.
-
-        `lgkm_per_load_a` / `lgkm_per_load_b` are optional kernel-geometry
-        defaults; pass `0` to fall back to `ScheduleConfig.lgkm_per_load_*`.
-        See the field-level docstrings on `PipelineConfig` for per-field
-        meanings.
-
-        Args:
-            depth: Pipeline buffer depth (1 = single, 2 = double).
-            prefetch: DRAM-prefetch distance, typically 1.
-            drain_passes: Epilogue drain iteration count.
-            prologue_fill: Extra load iterations in the prologue.
-            loop_carried: Ops crossing loop iteration boundaries.
-            block_sizing: MMA block op targets.
-            frag_order: Fragment ordering within a block.
-            m_mmas: M-dimension MMA tile count.
-            n_mmas: N-dimension MMA tile count.
-            num_partitions: Number of warp groups.
-            mma_serial: Whether the MMA unit is serial.
-            mma_latency: MMA latency in cycles.
-            vm_per_load_a: `vmcnt` ops per channel-A global load.
-            vm_per_load_b: `vmcnt` ops per channel-B global load.
-            ch0_match_field: Channel-0 register-flow match field.
-            ch1_match_field: Channel-1 register-flow match field.
-            warp_stagger: Warp-group stagger configuration.
-            lgkm_per_load_a: `lgkmcnt` ops per channel-A frag-load
-                (`0` = fall back to `ScheduleConfig`).
-            lgkm_per_load_b: `lgkmcnt` ops per channel-B frag-load
-                (`0` = fall back to `ScheduleConfig`).
-            cross_stage_rotation: Set to True for schedules that
-                intentionally pre-load the next K-partition's
-                leading-quadrant fragments from the cross stage
-                (4-wave's mini-3/4 rotation). Relaxes the strict
-                stage-consistency invariant in
-                `_verify_stage_consistency`.
-        """
-        self.depth = depth
-        self.prefetch = prefetch
-        self.drain_passes = drain_passes
-        self.prologue_fill = prologue_fill
-        self.loop_carried = loop_carried
-        self.block_sizing = block_sizing
-        self.frag_order = frag_order
-        self.m_mmas = m_mmas
-        self.n_mmas = n_mmas
-        self.num_partitions = num_partitions
-        self.mma_serial = mma_serial
-        self.mma_latency = mma_latency
-        self.vm_per_load_a = vm_per_load_a
-        self.vm_per_load_b = vm_per_load_b
-        self.ch0_match_field = ch0_match_field
-        self.ch1_match_field = ch1_match_field
-        self.warp_stagger = warp_stagger
-        self.lgkm_per_load_a = lgkm_per_load_a
-        self.lgkm_per_load_b = lgkm_per_load_b
-        self.cross_stage_rotation = cross_stage_rotation
 
     # --- Derived counts (no magic numbers) ---
 

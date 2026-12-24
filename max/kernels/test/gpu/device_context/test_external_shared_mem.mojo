@@ -27,9 +27,11 @@ def test_external_shared_mem(ctx: DeviceContext) raises:
         var dynamic_sram = external_memory[
             Float32, address_space=.shared, alignment=4
         ]()
-        dynamic_sram[thread_idx.x] = Float32(thread_idx.x)
+        dynamic_sram.unsafe_offset(thread_idx.x)[] = Float32(thread_idx.x)
         barrier()
-        data[thread_idx.x] = dynamic_sram[thread_idx.x]
+        data.unsafe_offset(thread_idx.x)[] = dynamic_sram.unsafe_offset(
+            thread_idx.x
+        )[]
 
     var res_host_ptr = ctx.enqueue_create_host_buffer[.float32](16)
     ctx.synchronize()

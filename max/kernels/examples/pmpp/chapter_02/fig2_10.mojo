@@ -41,4 +41,4 @@ def vec_add(
 
     # Boundary check
     if i < n:
-        c[i] = a[i] + b[i]
+        c.unsafe_offset(i)[] = a.unsafe_offset(i)[] + b.unsafe_offset(i)[]

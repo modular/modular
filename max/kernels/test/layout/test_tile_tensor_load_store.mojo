@@ -31,7 +31,6 @@ from layout import (
 
 # Target SM80 (Ampere) explicitly so the test cross-compiles to NVIDIA PTX
 # regardless of the host GPU.
-comptime _SM80 = A100
 
 comptime _4x4 = RowMajorLayout[ComptimeInt[4], ComptimeInt[4]]
 
@@ -144,7 +143,7 @@ def host_scalar_byte_aligned_kernel(
 
 def test_tile_tensor_global_load_store() raises:
     """Global-memory TileTensor load/store emits ld.global and st.global."""
-    var asm = _compile_code[global_load_store_kernel, target=_SM80]()
+    var asm = _compile_code[global_load_store_kernel, target=A100]()
     assert_true(
         "ld.global" in asm,
         "expected ld.global for TileTensor global load",
@@ -157,7 +156,7 @@ def test_tile_tensor_global_load_store() raises:
 
 def test_tile_tensor_shared_load() raises:
     """Shared-memory TileTensor load emits ld.shared."""
-    var asm = _compile_code[shared_load_kernel, target=_SM80]()
+    var asm = _compile_code[shared_load_kernel, target=A100]()
     assert_true(
         "ld.shared" in asm,
         "expected ld.shared for TileTensor shared-memory load",
@@ -166,7 +165,7 @@ def test_tile_tensor_shared_load() raises:
 
 def test_tile_tensor_shared_store() raises:
     """Shared-memory TileTensor store emits st.shared."""
-    var asm = _compile_code[shared_store_kernel, target=_SM80]()
+    var asm = _compile_code[shared_store_kernel, target=A100]()
     assert_true(
         "st.shared" in asm,
         "expected st.shared for TileTensor shared-memory store",
@@ -175,7 +174,7 @@ def test_tile_tensor_shared_store() raises:
 
 def test_tile_tensor_invariant_load() raises:
     """Invariant TileTensor load emits ld.global.nc (non-coherent)."""
-    var asm = _compile_code[invariant_load_kernel, target=_SM80]()
+    var asm = _compile_code[invariant_load_kernel, target=A100]()
     assert_true(
         "ld.global.nc" in asm,
         "expected ld.global.nc for invariant TileTensor load",
@@ -184,7 +183,7 @@ def test_tile_tensor_invariant_load() raises:
 
 def test_tile_tensor_vectorized_load_store() raises:
     """Width-4 TileTensor load/store emits v4 vectorized instructions."""
-    var asm = _compile_code[vectorized_load_store_kernel, target=_SM80]()
+    var asm = _compile_code[vectorized_load_store_kernel, target=A100]()
     assert_true(
         ".v4." in asm,
         "expected .v4. for vectorized TileTensor load/store",

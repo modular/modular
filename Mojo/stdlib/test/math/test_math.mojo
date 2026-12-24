@@ -151,7 +151,7 @@ def test_perm() raises:
     assert_equal(perm(5, 1), 5)
     assert_equal(perm(5, 2), 20)
     assert_equal(perm(5, 5), 120)
-    # perm(n) with default k=-1 delegates to factorial(n)
+    assert_equal(perm(5, k=2), 20)
     assert_equal(perm(5), factorial(5))
     assert_equal(perm(0), 1)
     assert_equal(perm(10, 3), 720)
@@ -390,6 +390,21 @@ def test_sqrt() raises:
     assert_equal(s2_f64[1], 0.5)
     assert_almost_equal(s2_f64[2], 0.70710)
     assert_almost_equal(s2_f64[3], 0.86602)
+
+
+def test_sqrt_wide_integers() raises:
+    # Integer sqrt must not narrow its operand through Int.
+    assert_equal(sqrt(UInt64(10**19)), 3162277660)
+    assert_equal(sqrt(UInt64.max), 4294967295)
+    assert_equal(sqrt(Int128(10**20)), 10000000000)
+    assert_equal(sqrt(UInt128.max), 18446744073709551615)
+    assert_equal(sqrt(Int256(10**60)), 10**30)
+    assert_equal(sqrt(UInt256.max), (UInt256(1) << 128) - 1)
+    assert_equal(sqrt(Int128(-1)), 0)
+
+    var xs = SIMD[.uint64, 4](4, 10**18, 10**19, 2**64 - 1)
+    var expected = SIMD[.uint64, 4](2, 1000000000, 3162277660, 4294967295)
+    assert_equal(sqrt(xs), expected)
 
 
 def test_rsqrt() raises:

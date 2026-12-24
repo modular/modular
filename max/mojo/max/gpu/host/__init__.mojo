@@ -24,6 +24,9 @@ from max._driver.max_license.device_context_dispatch.device_context import (
 from max._driver.max_license.device_context_dispatch.device_buffer import (
     DeviceBuffer,
 )
+from max._driver.max_license.device_context_dispatch.dma_buf import (
+    export_dma_buf,
+)
 from max._driver.max_license.device_context_dispatch.host_buffer import (
     HostBuffer,
 )

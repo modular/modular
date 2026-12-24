@@ -303,7 +303,7 @@ def _gemv_kernel_impl[
                 out = compute_fn[c_type, 1, alignment=1](
                     reverse_idx[transpose_b](global_warp_id, 0), out
                 )
-            c[global_warp_id] = out
+            c.unsafe_offset(global_warp_id)[] = out
 
     comptime if pdl_level > PDLLevel.OFF:
         launch_dependent_grids()
@@ -2745,15 +2745,15 @@ def _gevm_kernel_impl[
     # Every block computes warp size length of output values
     for i in range(ceildiv(_k, warps_per_block)):
         var row = i * warps_per_block + warp_id
-        var lhs = a[row]
-        var rhs = b[row * _n + col]
+        var lhs = a.unsafe_offset(row)[]
+        var rhs = b.unsafe_offset(row * _n + col)[]
         accum += lhs.cast[accum_type]() * rhs.cast[accum_type]()
 
-    x_shared[lane_id * warps_per_block + warp_id] = accum
+    x_shared.unsafe_offset(lane_id * warps_per_block + warp_id)[] = accum
     barrier()
 
     var total = warp.lane_group_sum[num_lanes=warps_per_block](
-        x_shared[thread_idx.x]
+        x_shared.unsafe_offset(thread_idx.x)[]
     )
 
     if lane_id % warps_per_block == 0:
@@ -2767,7 +2767,7 @@ def _gevm_kernel_impl[
                 out = compute_fn[c_type, 1, alignment=1](
                     (0, global_warp_id), out
                 )
-            c[global_warp_id] = out
+            c.unsafe_offset(global_warp_id)[] = out
 
     comptime if pdl_level > PDLLevel.OFF:
         launch_dependent_grids()
@@ -5148,10 +5148,16 @@ struct _MmaCpAsyncMmaComputer[
         var m0 = self.lane_idx // 4
         var n0 = (self.lane_idx % 4) * 2
 
-        smem_epi[base_off + m0 * Self.tile_n + n0] = self.acc[0]
-        smem_epi[base_off + m0 * Self.tile_n + n0 + 1] = self.acc[1]
-        smem_epi[base_off + (m0 + 8) * Self.tile_n + n0] = self.acc[2]
-        smem_epi[base_off + (m0 + 8) * Self.tile_n + n0 + 1] = self.acc[3]
+        smem_epi.unsafe_offset(base_off + m0 * Self.tile_n + n0)[] = self.acc[0]
+        smem_epi.unsafe_offset(
+            base_off + m0 * Self.tile_n + n0 + 1
+        )[] = self.acc[1]
+        smem_epi.unsafe_offset(
+            base_off + (m0 + 8) * Self.tile_n + n0
+        )[] = self.acc[2]
+        smem_epi.unsafe_offset(
+            base_off + (m0 + 8) * Self.tile_n + n0 + 1
+        )[] = self.acc[3]
 
         named_barrier[Int32(Self.COMPUTE_THREADS)](Int32(1))
 
@@ -5165,11 +5171,11 @@ struct _MmaCpAsyncMmaComputer[
 
                 var total = Scalar[Self.accum_type](0)
                 comptime for w in range(4):
-                    total += smem_epi[
+                    total += smem_epi.unsafe_offset(
                         w * Self.tile_m * Self.tile_n
                         + m_idx * Self.tile_n
                         + n_idx
-                    ]
+                    )[]
 
                 if (
                     self.cta_m + m_idx < self.gemm_m
@@ -5198,7 +5204,7 @@ struct _MmaCpAsyncMmaComputer[
                             out = compute_fn[Self.c_type, 1, alignment=1](
                                 (out_row, out_col), out
                             )
-                        self.out_ptr[out_off] = out
+                        self.out_ptr.unsafe_offset(out_off)[] = out
 
 
 struct _MmaCpAsyncSmem[

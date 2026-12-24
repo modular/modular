@@ -81,10 +81,10 @@ def bench_step_kernel(
     """One invocation of the chosen device function: INNER_ITERS affine steps.
     """
     for i in range(Int(n)):
-        var v = input[i]
+        var v = input.unsafe_offset(i)[]
         for _ in range(INNER_ITERS):
             v = v * 0.5 + 1.0
-        output[i] = v
+        output.unsafe_offset(i)[] = v
 
 
 def bench_fused_kernel(

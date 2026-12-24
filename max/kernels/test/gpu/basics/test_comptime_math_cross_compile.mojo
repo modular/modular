@@ -46,7 +46,7 @@ def _kernel[
     output: MutPointer[Scalar[dtype], output_origin]
 ) where dtype.is_floating_point():
     comptime result = func(Scalar[dtype](2))
-    output[0] = result
+    output[] = result
 
 
 def _kernel_flush_subnormals[
@@ -60,11 +60,11 @@ def _kernel_flush_subnormals[
     # Only a tiny divisor reaches the rescaling path.
     comptime r = remainder(Scalar[dtype](1e-30), Scalar[dtype](3e-36))
     comptime s = scalb(Scalar[dtype](1), Scalar[dtype](-3))
-    output[0] = h
-    output[1] = g
-    output[2] = j
-    output[3] = r
-    output[4] = s
+    output[] = h
+    output.unsafe_offset(1)[] = g
+    output.unsafe_offset(2)[] = j
+    output.unsafe_offset(3)[] = r
+    output.unsafe_offset(4)[] = s
 
 
 def _compile[func: _UnaryFn, target: CompilationTarget]():

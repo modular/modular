@@ -210,7 +210,7 @@ def combine_kernel[
         tcgen05_alloc[1](ptr_tmem_addr, MAX_TMEM_COLS)
     barrier()
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
     # WG0 O band at [128, 128+depth); WG1 at [128+depth, 128+2*depth) (mirror
     # TMEM_O0 / TMEM_O1 = TMEM_O0 + padded_ov_depth).
     var c_tmem = tmem_addr + C_TMEM_OFFSET_0 + UInt32(wg * depth)

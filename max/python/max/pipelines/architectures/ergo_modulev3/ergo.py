@@ -12,14 +12,12 @@
 # ===----------------------------------------------------------------------=== #
 """Implements the Ergo model on ModuleV3.
 
-Layers that agree on attention type and MLP type share one traced subgraph.
-Everything else that differs between the layers of a group reaches the
-subgraph as an operand.
+Layers that agree on attention type and MLP type share one traced subgraph,
+apart from the last layer, which norms no next input. Everything else that
+differs between the layers of a group reaches the subgraph as an operand.
 """
 
 from __future__ import annotations
-
-from collections.abc import Callable
 
 from max import functional as F
 from max.driver import CPU
@@ -99,9 +97,11 @@ class Ergo(Module[[RowDecoderInputs], TailOutputs]):
             for i, layer_type in enumerate(config.layer_types):
                 self._layer_idx_in_cache.append(counts[layer_type])
                 counts[layer_type] += 1
-                self._subgraph_names.append(
-                    f"ergo_{layer_type}_{config.mlp_layer_types[i]}_block"
-                )
+                name = f"ergo_{layer_type}_{config.mlp_layer_types[i]}"
+                # The last block norms no next input, so it traces apart.
+                if i == len(config.layer_types) - 1:
+                    name += "_last"
+                self._subgraph_names.append(f"{name}_block")
                 leaf = kv_params.children[layer_type]
                 assert isinstance(leaf, KVCacheParams)
                 layers.append(ErgoTransformerBlock(config, i, leaf))
@@ -128,16 +128,26 @@ class Ergo(Module[[RowDecoderInputs], TailOutputs]):
         )
 
         h = self.tok_embeddings(tokens)
+        # Each block's last join norms the next block's input.
+        normed = self.layers[0].attention_norm(h).cast(DType.bfloat16)
         freqs_cis = self.rope.freqs_cis.to(kv_mapping)
         for idx, layer in enumerate(self.layers):
-            call: Callable[..., Tensor] = layer
-            if self.use_subgraphs:
-                call = as_subgraph(layer, name=self._subgraph_names[idx])
-            h = call(
+            call = (
+                as_subgraph(layer, name=self._subgraph_names[idx])
+                if self.use_subgraphs
+                else layer
+            )
+            next_weight = (
+                self.layers[idx + 1].attention_norm.weight
+                if idx + 1 < len(self.layers)
+                else None
+            )
+            h, next_normed = call(
                 F.constant(
                     self._layer_idx_in_cache[idx], DType.uint32, device=CPU()
                 ),
                 h,
+                normed,
                 # The regroup moves rows between devices, so it reads the
                 # whole weight from the host. At this level it is weight-only
                 # work that init runs once per layer.
@@ -145,7 +155,11 @@ class Ergo(Module[[RowDecoderInputs], TailOutputs]):
                 kv_by_type[self._layer_types[idx]],
                 freqs_cis,
                 input_row_offsets,
+                next_weight,
             )
+            # Only the last block returns no next input.
+            if next_normed is not None:
+                normed = next_normed
 
         return unified_tail(
             h,

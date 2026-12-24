@@ -804,20 +804,20 @@ def block_prefix_sum[
     if ltid < n_elements_aligned:
         val = warp.prefix_sum(val)
         if lane_id() == WARP_SIZE - 1:
-            warp_prefix_sum[lwarp] = val
+            warp_prefix_sum.unsafe_offset(lwarp)[] = val
     _scoped_barrier[n_scoped_threads, barrier_id]()
 
     if lwarp == 0:
         var warp_sum = Scalar[dtype](0)
         if lane_id() < n_warps:
-            warp_sum = warp_prefix_sum[lane_id()]
+            warp_sum = warp_prefix_sum.unsafe_offset(lane_id())[]
         warp_sum = warp.prefix_sum[exclusive=True](warp_sum)
         if lane_id() < n_warps:
-            warp_prefix_sum[lane_id()] = warp_sum
+            warp_prefix_sum.unsafe_offset(lane_id())[] = warp_sum
     _scoped_barrier[n_scoped_threads, barrier_id]()
 
     if ltid < num_elements:
-        val += warp_prefix_sum[lwarp]
+        val += warp_prefix_sum.unsafe_offset(lwarp)[]
     _scoped_barrier[n_scoped_threads, barrier_id]()
 
     return val
@@ -1071,7 +1071,7 @@ def ep_signal_completion[
                 # while the counter still reads n no concurrent producer can
                 # win a second election, and resetting first would let a
                 # next-generation increment be lost to this store.
-                rank_completion_counter[dst_p2p_rank] = 0
+                rank_completion_counter.unsafe_offset(dst_p2p_rank)[] = 0
             return old_count
 
         comptime if direct_pair_release:
@@ -1109,7 +1109,7 @@ def ep_signal_completion[
             # any payload, so this one release covers the whole rank.
             Atomic[scope=scope].store[ordering=.release](dst_p2p_ptr, signal)
             # Reset counter for next kernel invocation.
-            rank_completion_counter[dst_p2p_rank] = 0
+            rank_completion_counter.unsafe_offset(dst_p2p_rank)[] = 0
     else:
         comptime if use_shmem:
             # This signal operation is sent using the same RC as the one used
@@ -1789,7 +1789,10 @@ struct BlockwiseFP8TokenFormat[
         var tid = thread_idx.x
         var per_expert_m = UInt32(0)
         if tid < n_groups:
-            per_expert_m = row_offsets[tid + 1] - row_offsets[tid]
+            per_expert_m = (
+                row_offsets.unsafe_offset(tid + 1)[]
+                - row_offsets.unsafe_offset(tid)[]
+            )
             per_expert_m = UInt32(
                 align_up(Int(per_expert_m), Self.expert_m_padding)
             )
@@ -1797,7 +1800,7 @@ struct BlockwiseFP8TokenFormat[
         var aligned_exp_end = block_prefix_sum[n_groups](per_expert_m)
 
         if tid < n_groups:
-            row_offsets[tid + 1] = aligned_exp_end
+            row_offsets.unsafe_offset(tid + 1)[] = aligned_exp_end
 
     @always_inline
     @staticmethod
@@ -2357,7 +2360,8 @@ struct NVBlockScaledTokenFormat[
                 var group_idx = round_i * WARP_SIZE + tid
                 if group_idx < n_groups:
                     per_expert_m = (
-                        row_offsets[group_idx + 1] - row_offsets[group_idx]
+                        row_offsets.unsafe_offset(group_idx + 1)[]
+                        - row_offsets.unsafe_offset(group_idx)[]
                     )
 
                 var scales_blocks = ceildiv(
@@ -2372,7 +2376,8 @@ struct NVBlockScaledTokenFormat[
                     self.output_scales_offset.store(
                         (group_idx,),
                         group_scales_start
-                        - row_offsets[group_idx] // UInt32(SF_MN_GROUP_SIZE),
+                        - row_offsets.unsafe_offset(group_idx)[]
+                        // UInt32(SF_MN_GROUP_SIZE),
                     )
 
                 var group_scales_end = group_scales_start + scales_blocks
@@ -2578,7 +2583,7 @@ struct NVBlockScaledTokenFormat[
                     )
                 else:
                     comptime for j in range(SF_ATOM_K):
-                        dst[d + j] = src[o + j]
+                        dst.unsafe_offset(d + j)[] = src.unsafe_offset(o + j)[]
 
     @always_inline
     @staticmethod
@@ -3000,7 +3005,7 @@ struct NVBlockScaledTokenFormat[
         # uninitialized -- benign garbage at SMEM offset 0 but a trap once the
         # staging moves above the live FFN SMEM.
         if elect_one_sync():
-            mbar_base[warp_id() - warp_base].init()
+            mbar_base.unsafe_offset(warp_id() - warp_base)[].init()
 
     @inline(.always)
     def copy_msg_tile_to_output_tensor[
@@ -3556,7 +3561,7 @@ struct MXTokenFormat[
             var dst_off = Shuffler[1].scale_4d_slot_byte_off[K_SCALES=K_SCALES](
                 expert_slot, local_row, i, Int(self.max_padded_M)
             )
-            self.output_scales._storage[dst_off] = bitcast[
+            self.output_scales._storage.unsafe_offset(dst_off)[] = bitcast[
                 Self.scales_dtype, 1
             ](byte)
 
@@ -4329,7 +4334,7 @@ struct EPDispatchKernel[
         var hist_storage = Array[Int32, Self.n_warps](uninitialized=True)
         var hist = hist_storage.unsafe_ptr()
         if thread_idx.x < Self.n_warps:
-            hist[thread_idx.x] = 0
+            hist.unsafe_offset(thread_idx.x)[] = 0
         barrier()
         var topk_ids_flat = topk_ids.reshape(row_major(num_tokens * Self.top_k))
         for i in range(thread_idx.x, num_tokens * Self.top_k, Self.num_threads):
@@ -4339,7 +4344,7 @@ struct EPDispatchKernel[
                     ordering=.relaxed
                 ](hist.unsafe_offset(Int(own)), 1)
         barrier()
-        return hist[warp_id()]
+        return hist.unsafe_offset(warp_id())[]
 
     @staticmethod
     @inline(.always)
@@ -4451,8 +4456,8 @@ struct EPDispatchKernel[
                     rank_flag_off,
                 )
 
-                expert_reserved_counter[counter_offset] = 0
-                expert_finished_counter[counter_offset] = 0
+                expert_reserved_counter.unsafe_offset(counter_offset)[] = 0
+                expert_finished_counter.unsafe_offset(counter_offset)[] = 0
 
     @staticmethod
     @inline(.always)
@@ -4784,7 +4789,10 @@ struct EPDispatchKernel[
                         # RELEASE-stores this tag, so the acquire here is
                         # what orders the base read below against it.
                         _ = _acquire_wait[scope=DEVICE_SCOPE](_pg, prod_gen)
-                        _fl_row = prod_gen_p[Int(target_expert)] + slot_idx
+                        _fl_row = (
+                            prod_gen_p.unsafe_offset(Int(target_expert))[]
+                            + slot_idx
+                        )
                     comptime if TraceT.enabled:
                         if _tr_pairs == 0 and _tr_pub >= 0 and lane_id() == 0:
                             trace.stamp[DISPATCH_PAIR_ROW](
@@ -5274,7 +5282,7 @@ struct EPDispatchKernel[
         var tid = thread_idx.x - comm_thread_base
         var my_tiles = Int32(0)
         if tid < Self.n_local_experts:
-            my_tiles = smem_expert_tiles[tid]
+            my_tiles = smem_expert_tiles.unsafe_offset(tid)[]
         var tiles_upto = block_prefix_sum[
             Self.n_local_experts,
             thread_base=comm_thread_base,
@@ -5291,12 +5299,12 @@ struct EPDispatchKernel[
         var smem_sched_totals_storage = Array[Int32, 2](uninitialized=True)
         var smem_sched_totals = smem_sched_totals_storage.unsafe_ptr()
         if tid == Self.n_local_experts - 1:
-            smem_sched_totals[0] = tiles_upto
-            smem_sched_totals[1] = active_upto
+            smem_sched_totals[] = tiles_upto
+            smem_sched_totals.unsafe_offset(1)[] = active_upto
         Self._comm_barrier[n_comm_threads, comm_barrier_id]()
 
-        var total_tiles = Int(smem_sched_totals[0])
-        var n_active = Int(smem_sched_totals[1])
+        var total_tiles = Int(smem_sched_totals[])
+        var n_active = Int(smem_sched_totals.unsafe_offset(1)[])
         var usable = total_tiles > 0 and n_active <= n_comm_sms
         if tid < Self.n_local_experts:
             # Exclusive upper bound of expert `tid`'s SM range; -1 tells the
@@ -5418,7 +5426,9 @@ struct EPDispatchKernel[
             barrier_id=comm_barrier_id,
         ](token_count)
         if tid < Self.n_experts:
-            prefix_sum_arr[tid] = token_count + reserved_shared_expert_tokens
+            prefix_sum_arr.unsafe_offset(tid)[] = (
+                token_count + reserved_shared_expert_tokens
+            )
 
             if tid % Self.n_ranks == Self.n_ranks - 1:
                 var local_expert_id = ufloordiv(tid, Self.n_ranks)
@@ -5439,21 +5449,23 @@ struct EPDispatchKernel[
 
             var raw_expert_start_offset = (
                 reserved_shared_expert_tokens if local_expert_id
-                == 0 else prefix_sum_arr[local_expert_id * Self.n_ranks - 1]
+                == 0 else prefix_sum_arr.unsafe_offset(
+                    local_expert_id * Self.n_ranks - 1
+                )[]
             )
 
             # Region B: within-expert rank prefix sums. Each value is the
             # cumulative token count for (expert, ranks 0..r) relative to the
             # expert's start position (independent of alignment).
             var within_expert_prefix = (
-                prefix_sum_arr[tid] - raw_expert_start_offset
+                prefix_sum_arr.unsafe_offset(tid)[] - raw_expert_start_offset
             )
             atomic_counter.unsafe_store(
                 Self.rank_prefix_offset + tid, Int32(within_expert_prefix)
             )
 
             if tid % Self.n_ranks == Self.n_ranks - 1:
-                smem_expert_tiles[local_expert_id] = Int32(
+                smem_expert_tiles.unsafe_offset(local_expert_id)[] = Int32(
                     ceildiv(Int(within_expert_prefix), tile_size) * sms_per_tile
                 )
 
@@ -5470,7 +5482,10 @@ struct EPDispatchKernel[
         # kernel. The bound uses the grand total, which the prefix sum above
         # already left in shared memory.
         var worst_case_tiles = (
-            ceildiv(Int(prefix_sum_arr[Self.n_experts - 1]), tile_size)
+            ceildiv(
+                Int(prefix_sum_arr.unsafe_offset(Self.n_experts - 1)[]),
+                tile_size,
+            )
             * sms_per_tile
         )
         if worst_case_tiles <= n_active_offset_sms // Self.n_local_experts:
@@ -5512,7 +5527,9 @@ struct EPDispatchKernel[
             )
             var raw_expert_start_offset = (
                 reserved_shared_expert_tokens if local_expert_id
-                == 0 else prefix_sum_arr[local_expert_id * Self.n_ranks - 1]
+                == 0 else prefix_sum_arr.unsafe_offset(
+                    local_expert_id * Self.n_ranks - 1
+                )[]
             )
             var alignment_delta = Int32(aligned_expert_start_offset) - Int32(
                 raw_expert_start_offset
@@ -5525,17 +5542,20 @@ struct EPDispatchKernel[
                 tid * 2,
                 Int32(
                     EP_DATA_READY_FLAG
-                    + Int32(prefix_sum_arr[tid])
+                    + Int32(prefix_sum_arr.unsafe_offset(tid)[])
                     + alignment_delta
                 ),
             )
             var pair_token_count: UInt32
             if tid == 0:
                 pair_token_count = (
-                    prefix_sum_arr[0] - reserved_shared_expert_tokens
+                    prefix_sum_arr[] - reserved_shared_expert_tokens
                 )
             else:
-                pair_token_count = prefix_sum_arr[tid] - prefix_sum_arr[tid - 1]
+                pair_token_count = (
+                    prefix_sum_arr.unsafe_offset(tid)[]
+                    - prefix_sum_arr.unsafe_offset(tid - 1)[]
+                )
             atomic_counter.unsafe_store(tid * 2 + 1, Int32(pair_token_count))
 
             # Reset the receive count buffer.
@@ -5548,7 +5568,8 @@ struct EPDispatchKernel[
                 expert_load.add(
                     local_expert_id,
                     Self.n_local_experts,
-                    prefix_sum_arr[tid] - raw_expert_start_offset,
+                    prefix_sum_arr.unsafe_offset(tid)[]
+                    - raw_expert_start_offset,
                 )
 
     @staticmethod
@@ -5710,10 +5731,10 @@ struct EPDispatchKernel[
             for _tok in range(tid, _count, WARP_SIZE):
                 var _rank = Int32(Self.n_ranks - 1)
                 for r in range(Self.n_ranks):
-                    if _tile_start + _tok < Int(rank_prefix[r]):
+                    if _tile_start + _tok < Int(rank_prefix.unsafe_offset(r)[]):
                         _rank = Int32(r)
                         break
-                tok_rank_map[_tok] = _rank
+                tok_rank_map.unsafe_offset(_tok)[] = _rank
             comptime if Self.token_recv:
                 # All of a lane's index loads are in flight before any lands.
                 comptime n_rows = ceildiv(tile_size, WARP_SIZE)
@@ -5749,24 +5770,26 @@ struct EPDispatchKernel[
             # tokens, or fewer SMs than experts holding them), and no lane
             # matches, which leaves the round-robin binding below in place.
             if tid == 0:
-                smem_vals[2] = Int32(umod(sm_id, Self.n_local_experts))
+                smem_vals.unsafe_offset(2)[] = Int32(
+                    umod(sm_id, Self.n_local_experts)
+                )
             syncwarp()
             var sched = atomic_counter.unsafe_offset(Self.sm_schedule_offset)
             for e in range(Int(tid), Self.n_local_experts, WARP_SIZE):
-                var hi = Int(sched[e])
-                var lo = 0 if e == 0 else Int(sched[e - 1])
+                var hi = Int(sched.unsafe_offset(e)[])
+                var lo = 0 if e == 0 else Int(sched.unsafe_offset(e - 1)[])
                 if hi > 0 and lo <= Int(sm_id) and Int(sm_id) < hi:
-                    smem_vals[2] = Int32(e)
+                    smem_vals.unsafe_offset(2)[] = Int32(e)
             syncwarp()
 
             # Warp-local: this warp wrote it, so no block barrier is owed
             # until the other warps read it below.
-            var chosen = Int(smem_vals[2])
+            var chosen = Int(smem_vals.unsafe_offset(2)[])
             if tid == 0:
-                smem_vals[0] = Int32(
+                smem_vals[] = Int32(
                     rebind[UInt32](row_offsets[chosen + shared_expert_offset])
                 )
-                smem_vals[1] = fetch_tile_id(chosen)
+                smem_vals.unsafe_offset(1)[] = fetch_tile_id(chosen)
 
             # Load within-expert rank prefix sums for this expert.
             var base = Self.rank_prefix_offset + chosen * Self.n_ranks
@@ -5774,23 +5797,27 @@ struct EPDispatchKernel[
                 Self.n_ranks <= WARP_SIZE
             ), "n_ranks must be less than or equal to warp size"
             if tid < Self.n_ranks:
-                rank_prefix[tid] = atomic_counter.unsafe_offset(base)[tid]
+                rank_prefix.unsafe_offset(tid)[] = atomic_counter.unsafe_offset(
+                    base
+                ).unsafe_offset(tid)[]
             syncwarp()
 
             # Fill tok_rank_map for the first tile.
             fill_tok_rank_map(
-                Int(smem_vals[1]), Int(rank_prefix[Self.n_ranks - 1]), chosen
+                Int(smem_vals.unsafe_offset(1)[]),
+                Int(rank_prefix.unsafe_offset(Self.n_ranks - 1)[]),
+                chosen,
             )
         Self._comm_barrier[n_comm_threads, comm_barrier_id]()
 
-        var local_expert_id = Int(smem_vals[2])
+        var local_expert_id = Int(smem_vals.unsafe_offset(2)[])
         var global_expert_idx = (
             Int(my_rank) * Self.n_local_experts + local_expert_id
         )
 
-        var expert_start_val = Int(smem_vals[0])
-        var tile_id = Int(smem_vals[1])
-        var total_tokens = Int(rank_prefix[Self.n_ranks - 1])
+        var expert_start_val = Int(smem_vals[])
+        var tile_id = Int(smem_vals.unsafe_offset(1)[])
+        var total_tokens = Int(rank_prefix.unsafe_offset(Self.n_ranks - 1)[])
 
         # Dynamic tile claiming loop. All warps in this SM cooperate on
         # each claimed tile.
@@ -5814,7 +5841,7 @@ struct EPDispatchKernel[
             ) {imm} -> MutPointer[UInt8, MutUnsafeUntrackedOrigin]:
                 """Return the pointer to the token in the receive buffer."""
                 var wep = tile_start + tok_local
-                var src_rank = Int(tok_rank_map[tok_local])
+                var src_rank = Int(tok_rank_map.unsafe_offset(tok_local)[])
                 comptime if Self.token_recv:
                     return recv_buf_p.unsafe_offset(
                         Self.token_buf_layout(
@@ -5826,7 +5853,8 @@ struct EPDispatchKernel[
                         )
                     )
                 var rank_base = (
-                    Int(rank_prefix[src_rank - 1]) if src_rank > 0 else 0
+                    Int(rank_prefix.unsafe_offset(src_rank - 1)[]) if src_rank
+                    > 0 else 0
                 )
                 return recv_buf_p.unsafe_offset(
                     Self.recv_buf_layout(
@@ -5949,13 +5977,17 @@ struct EPDispatchKernel[
                 Self._comm_barrier[n_comm_threads, comm_barrier_id]()
                 if warp_id() - comm_warp_base == 0:
                     if tid == 0:
-                        smem_vals[1] = fetch_tile_id(local_expert_id)
+                        smem_vals.unsafe_offset(1)[] = fetch_tile_id(
+                            local_expert_id
+                        )
                     syncwarp()
                     fill_tok_rank_map(
-                        Int(smem_vals[1]), total_tokens, local_expert_id
+                        Int(smem_vals.unsafe_offset(1)[]),
+                        total_tokens,
+                        local_expert_id,
                     )
                 Self._comm_barrier[n_comm_threads, comm_barrier_id]()
-                tile_id = Int(smem_vals[1])
+                tile_id = Int(smem_vals.unsafe_offset(1)[])
 
         # Cleanup: the last SM to finish resets the flag.
         if warp_id() - comm_warp_base == 0 and tid == 0:
@@ -6660,8 +6692,8 @@ struct EPCombineKernel[
                     var cnt = tec[1].clamp(
                         Int32(0), Int32(Self.max_tokens_per_rank)
                     )
-                    smem_count[t_pair] = cnt
-                    smem_start[t_pair] = (
+                    smem_count.unsafe_offset(t_pair)[] = cnt
+                    smem_start.unsafe_offset(t_pair)[] = (
                         tec[0] - Int32(EP_DATA_READY_FLAG)
                     ) - cnt
                     # An empty pair still has to be signalled, so give it one
@@ -6674,24 +6706,24 @@ struct EPCombineKernel[
                     barrier_id=comm_barrier_id,
                 ](units)
                 if Int(tid) < Self.n_experts:
-                    smem_vbase[Int(tid)] = incl
+                    smem_vbase.unsafe_offset(Int(tid))[] = incl
                 _scoped_barrier[Self.num_threads, comm_barrier_id]()
                 if Int(tid) <= Self.n_ranks:
-                    smem_rank_base[Int(tid)] = (
+                    smem_rank_base.unsafe_offset(Int(tid))[] = (
                         Int32(0) if Int(tid)
-                        == 0 else smem_vbase[
+                        == 0 else smem_vbase.unsafe_offset(
                             Int(tid) * Self.n_local_experts - 1
-                        ]
+                        )[]
                     )
                 _scoped_barrier[Self.num_threads, comm_barrier_id]()
                 if Int(tid) < Self.n_experts:
                     # Exclusive, rebased to the pair's own destination rank.
-                    smem_vbase[Int(tid)] = (
+                    smem_vbase.unsafe_offset(Int(tid))[] = (
                         incl
                         - units
-                        - smem_rank_base[
+                        - smem_rank_base.unsafe_offset(
                             ufloordiv(Int(tid), Self.n_local_experts)
-                        ]
+                        )[]
                     )
                 _scoped_barrier[Self.num_threads, comm_barrier_id]()
 
@@ -6701,7 +6733,9 @@ struct EPCombineKernel[
                 # version funnels every warp through one counter per
                 # destination rank and that contention cost more than the
                 # imbalance it removed.
-                var total_units = Int(smem_rank_base[Self.n_ranks])
+                var total_units = Int(
+                    smem_rank_base.unsafe_offset(Self.n_ranks)[]
+                )
                 var wid = sm_id * Self.n_warps + Int(tid) // WARP_SIZE
                 var n_warps_total = n_send_sms * Self.n_warps
                 var lane = Int(lane_id())
@@ -6725,7 +6759,7 @@ struct EPCombineKernel[
                     if lane == 0:
                         for i in range(n_pend):
                             var pr = Int(pend[i])
-                            var cn = Int(smem_count[pr])
+                            var cn = Int(smem_count.unsafe_offset(pr)[])
                             var prev = _counter_atomic.fetch_add[
                                 ordering=.relaxed
                             ](
@@ -6773,25 +6807,34 @@ struct EPCombineKernel[
                     # Which destination rank owns this unit.
                     var rl = 0
                     comptime for rr in range(Self.n_ranks):
-                        if u >= Int(smem_rank_base[rr]):
+                        if u >= Int(smem_rank_base.unsafe_offset(rr)[]):
                             rl = rr
-                    var ru = u - Int(smem_rank_base[rl])
+                    var ru = u - Int(smem_rank_base.unsafe_offset(rl)[])
                     # Largest pair slot in this rank whose vbase <= ru.
                     # Unrolled and branch-free: the runtime scan it replaces
                     # made this function's nesting deep enough to defeat the
                     # compiler's destructor-insertion pass.
                     var e_local = 0
                     comptime for c in range(Self.n_local_experts):
-                        if Int(smem_vbase[rl * Self.n_local_experts + c]) <= ru:
+                        if (
+                            Int(
+                                smem_vbase.unsafe_offset(
+                                    rl * Self.n_local_experts + c
+                                )[]
+                            )
+                            <= ru
+                        ):
                             e_local = c
                     var pair = e_local * Self.n_ranks + rl
                     var k = ru - Int(
-                        smem_vbase[rl * Self.n_local_experts + e_local]
+                        smem_vbase.unsafe_offset(
+                            rl * Self.n_local_experts + e_local
+                        )[]
                     )
-                    var cnt = Int(smem_count[pair])
+                    var cnt = Int(smem_count.unsafe_offset(pair)[])
 
                     if k < cnt:
-                        var ti = Int(smem_start[pair]) + k
+                        var ti = Int(smem_start.unsafe_offset(pair)[]) + k
                         var sti = src_info.load[width=2]((ti, Idx[0]))
                         if Self._recv_offset_in_bounds(sti[0], sti[1]):
                             var dst = recv_buf_ptrs[rl].unsafe_offset(
@@ -6871,9 +6914,9 @@ struct EPCombineKernel[
                             cn = tec[1]
                             st = (tec[0] - Int32(EP_DATA_READY_FLAG)) - cn
                             dst = Int32(tr)
-                        f_start[Int(tid)] = st
-                        f_cnt[Int(tid)] = cn
-                        f_dst[Int(tid)] = dst
+                        f_start.unsafe_offset(Int(tid))[] = st
+                        f_cnt.unsafe_offset(Int(tid))[] = cn
+                        f_dst.unsafe_offset(Int(tid))[] = dst
                     _scoped_barrier[Self.num_threads, comm_barrier_id]()
                     # Exclusive prefix of the pass's row counts: rows of pair p
                     # are flattened units [pre[p] * n_vec, pre[p + 1] * n_vec).
@@ -6881,7 +6924,7 @@ struct EPCombineKernel[
                     var acc = Int32(0)
                     comptime for p in range(FP):
                         pre[p] = acc
-                        acc += f_cnt[p]
+                        acc += f_cnt.unsafe_offset(p)[]
                     var n_units = Int(acc) * n_vec
                     for base in range(
                         Int(tid), n_units, Self.num_threads * UNR
@@ -6898,7 +6941,11 @@ struct EPCombineKernel[
                                     if t >= Int(pre[pq]):
                                         p = pq
                                         pp = pre[pq]
-                                var ti = Int(f_start[p]) + t - Int(pp)
+                                var ti = (
+                                    Int(f_start.unsafe_offset(p)[])
+                                    + t
+                                    - Int(pp)
+                                )
                                 vals[k] = (
                                     input_tokens.ptr_at_offset((ti, Idx[0]))
                                     .unsafe_bitcast[UInt8]()
@@ -6912,7 +6959,7 @@ struct EPCombineKernel[
                                 if Self._recv_offset_in_bounds(sti[0], sti[1]):
                                     dsts[k] = Int(
                                         recv_buf_ptrs[
-                                            Int(f_dst[p])
+                                            Int(f_dst.unsafe_offset(p)[])
                                         ].unsafe_offset(
                                             Int(
                                                 Self.recv_buf_layout(
@@ -6946,7 +6993,7 @@ struct EPCombineKernel[
                                 Int32(tr),
                                 recv_count_ptrs,
                                 Self.recv_count_layout((le, my_rank)),
-                                UInt64(f_cnt[Int(tid)]),
+                                UInt64(f_cnt.unsafe_offset(Int(tid))[]),
                                 rank_completion_counter,
                                 rank_flag_offset=rf_off,
                             )
@@ -7008,8 +7055,8 @@ struct EPCombineKernel[
                             comptime if ffn_done_tiles_per_m_block > 0:
                                 var rows = row_offsets_ptr.value()
                                 var tokens_e = Int(
-                                    rows[local_expert_id + 1]
-                                ) - Int(rows[local_expert_id])
+                                    rows.unsafe_offset(local_expert_id + 1)[]
+                                ) - Int(rows.unsafe_offset(local_expert_id)[])
                                 target = UInt32(
                                     ceildiv(tokens_e, ffn_done_m_block)
                                     * ffn_done_tiles_per_m_block
@@ -7206,11 +7253,11 @@ struct EPCombineKernel[
             var prev_b = _counter_atomic.fetch_add[ordering=.relaxed](
                 atomic_counter.unsafe_offset(Self.blocks_done_offset), 1
             )
-            smem_done[0] = Int32(1) if Int(prev_b) + 1 == n_send_sms else Int32(
+            smem_done[] = Int32(1) if Int(prev_b) + 1 == n_send_sms else Int32(
                 0
             )
         _scoped_barrier[Self.num_threads, comm_barrier_id]()
-        if smem_done[0] == Int32(1):
+        if smem_done[] == Int32(1):
             if tid == 0:
                 atomic_counter.unsafe_store(Self.blocks_done_offset, Int32(0))
             if Int(tid) < Self.n_experts:
@@ -8780,14 +8827,16 @@ def p2p_small_dispatch_kernel[
         )
         var msg_topk = msg.unsafe_offset(topk_off).unsafe_bitcast[UInt16]()
         if tid < top_k:
-            msg_topk[tid] = UInt16(rebind[Int32](topk_ids[token_idx, tid]))
+            msg_topk.unsafe_offset(tid)[] = UInt16(
+                rebind[Int32](topk_ids[token_idx, tid])
+            )
         if tid < W:
             var has = Int32(0)
             for k in range(top_k):
                 var e = Int(rebind[Int32](topk_ids[token_idx, k]))
                 if e // n_local == tid:
                     has = 1
-            dest_has[tid] = has
+            dest_has.unsafe_offset(tid)[] = has
         barrier()
         comptime if fused_shared_expert:
             # The shared expert's rows are this device's tokens, in order.
@@ -8796,7 +8845,7 @@ def p2p_small_dispatch_kernel[
                     buf_addr_space=.shared
                 ](msg.as_imm(), token_idx, 0, 0)
         for d in range(W):
-            if dest_has[d] != 0:
+            if dest_has.unsafe_offset(d)[] != 0:
                 block_memcpy[msg_bytes, num_threads, bypass_l2=True](
                     MutPointer[UInt8, MutUnsafeUntrackedOrigin](
                         unsafe_from_address=_p2p_msg_addr[
@@ -8813,7 +8862,7 @@ def p2p_small_dispatch_kernel[
                 _p2p_token_flag_addr[flags_off, S](
                     recv_buf_ptrs[tid], parity, Int(my_rank), token_idx
                 ),
-                (epoch << 1) | UInt32(dest_has[tid]),
+                (epoch << 1) | UInt32(dest_has.unsafe_offset(tid)[]),
             )
     if block_idx.x == 0 and tid < W:
         _p2p_store_u64(
@@ -8832,11 +8881,11 @@ def p2p_small_dispatch_kernel[
         var v = p.unsafe_load[volatile=True]()
         while UInt32(v >> 32) != epoch:
             v = p.unsafe_load[volatile=True]()
-        n_src[tid] = Int32(v & 0xFFFFFFFF)
+        n_src.unsafe_offset(tid)[] = Int32(v & 0xFFFFFFFF)
     barrier()
     var small = True
     for src in range(W):
-        if Int(n_src[src]) > S:
+        if Int(n_src.unsafe_offset(src)[]) > S:
             small = False
     if not small:
         _p2p_small_finish(small_words, epoch, False)
@@ -8846,7 +8895,7 @@ def p2p_small_dispatch_kernel[
         var src = tid // S
         var t = tid % S
         var has = Int32(0)
-        if t < Int(n_src[src]):
+        if t < Int(n_src.unsafe_offset(src)[]):
             var p = MutPointer[UInt32, MutUnsafeUntrackedOrigin](
                 unsafe_from_address=_p2p_token_flag_addr[flags_off, S](
                     my_base, parity, src, t
@@ -8856,9 +8905,9 @@ def p2p_small_dispatch_kernel[
             while (v >> 1) != epoch:
                 v = p.unsafe_load[volatile=True]()
             has = Int32(v & 1)
-        has_msg[tid] = has
+        has_msg.unsafe_offset(tid)[] = has
     if tid < n_groups:
-        group_rows[tid] = 0
+        group_rows.unsafe_offset(tid)[] = 0
     barrier()
     # After the barrier, so it follows every thread's flag poll.
     fence[ordering=.acquire]()
@@ -8866,7 +8915,7 @@ def p2p_small_dispatch_kernel[
     for j in range(tid, max_entries, num_threads):
         var slot = j // top_k
         var e = Int32(-1)
-        if has_msg[slot] != 0:
+        if has_msg.unsafe_offset(slot)[] != 0:
             var topk_addr = (
                 _p2p_msg_addr[msg_bytes, max_tokens_per_rank](
                     my_base, slot // S, slot % S
@@ -8882,70 +8931,78 @@ def p2p_small_dispatch_kernel[
                 ](group_rows.unsafe_offset(Int(e) + shared_offset), 1)
             else:
                 e = -1
-        local_expert[j] = e
+        local_expert.unsafe_offset(j)[] = e
     barrier()
 
     var group_size = UInt32(0)
     if tid < n_groups:
-        group_size = UInt32(group_rows[tid])
+        group_size = UInt32(group_rows.unsafe_offset(tid)[])
         comptime if fused_shared_expert:
             if tid == 0:
                 group_size = UInt32(n_mine)
     var group_end = block_prefix_sum[n_groups](group_size)
     if tid < n_groups:
-        offsets[tid + 1] = group_end
+        offsets.unsafe_offset(tid + 1)[] = group_end
     if tid == 0:
-        offsets[0] = 0
+        offsets[] = 0
     barrier()
     format_handler.pad_expert_offsets[n_groups](offsets)
     barrier()
 
     if block_idx.x == 0:
         if tid <= n_groups:
-            row_offsets[tid] = offsets[tid]
+            row_offsets[tid] = offsets.unsafe_offset(tid)[]
         if tid < n_groups:
             expert_ids[tid] = Int32(tid)
             # Padding rows carry no token.
-            var size = Int(group_rows[tid])
+            var size = Int(group_rows.unsafe_offset(tid)[])
             comptime if fused_shared_expert:
                 if tid == 0:
                     size = n_mine
-            for r in range(Int(offsets[tid]) + size, Int(offsets[tid + 1])):
+            for r in range(
+                Int(offsets.unsafe_offset(tid)[]) + size,
+                Int(offsets.unsafe_offset(tid + 1)[]),
+            ):
                 src_info[r, 0] = -1
                 src_info[r, 1] = -1
             if tid >= shared_offset:
                 expert_load.add(
-                    tid - shared_offset, n_local, UInt32(group_rows[tid])
+                    tid - shared_offset,
+                    n_local,
+                    UInt32(group_rows.unsafe_offset(tid)[]),
                 )
         if tid == 0:
             small_words.unsafe_offset(3).unsafe_store[volatile=True](
-                offsets[n_groups]
+                offsets.unsafe_offset(n_groups)[]
             )
             small_words.unsafe_offset(4).unsafe_store[volatile=True](
-                offsets[shared_offset]
+                offsets.unsafe_offset(shared_offset)[]
             )
 
     for slot in range(block_idx.x, n_slots, grid_dim.x):
-        if has_msg[slot] == 0:
+        if has_msg.unsafe_offset(slot)[] == 0:
             continue
         # A slot's row is its expert's first row plus the entries before it,
         # in flattened order, that go to the same expert.
         for k in range(warp_id(), top_k, n_warps):
             var j = slot * top_k + k
-            var e = local_expert[j]
+            var e = local_expert.unsafe_offset(j)[]
             var before = Int32(0)
             if e >= 0:
                 for jj in range(lane_id(), j, WARP_SIZE):
-                    if local_expert[jj] == e:
+                    if local_expert.unsafe_offset(jj)[] == e:
                         before += 1
             before = warp.sum(before)
             if lane_id() == 0:
                 var row = Int32(-1)
                 if e >= 0:
-                    row = Int32(offsets[Int(e) + shared_offset]) + before
+                    row = (
+                        Int32(offsets.unsafe_offset(Int(e) + shared_offset)[])
+                        + before
+                    )
                     src_info[Int(row), 0] = Int32(slot)
                     src_info[Int(row), 1] = Int32(k)
-                dst_rows[k] = row
+                dst_rows.unsafe_offset(k)[] = row
         # Staged through shared memory with plain loads: the format's copy
         # reads its source as invariant, which may take the scalar cache,
         # and a peer rewrote these bytes since this device last read them.
@@ -8957,12 +9014,18 @@ def p2p_small_dispatch_kernel[
         _p2p_copy_from_peer[msg_bytes, num_threads](msg, Int(src_msg), tid)
         barrier()
         for k in range(warp_id(), top_k, n_warps):
-            var row = dst_rows[k]
+            var row = dst_rows.unsafe_offset(k)[]
             if row < 0:
                 continue
-            var group = Int(local_expert[slot * top_k + k]) + shared_offset
+            var group = (
+                Int(local_expert.unsafe_offset(slot * top_k + k)[])
+                + shared_offset
+            )
             format_handler.copy_msg_to_output_tensor[buf_addr_space=.shared](
-                msg.as_imm(), Int(row), group, Int(offsets[group])
+                msg.as_imm(),
+                Int(row),
+                group,
+                Int(offsets.unsafe_offset(group)[]),
             )
         barrier()
 
@@ -9405,10 +9468,10 @@ def p2p_small_nv_dispatch_kernel[
                     comptime for k in range(top_k):
                         var eid = Int(rebind[Int32](topk_ids[t, k]))
                         mask |= UInt32(1) << UInt32(eid // n_local)
-                    dst_mask_smem[0] = mask
+                    dst_mask_smem[] = mask
                 barrier()
 
-                var mask = dst_mask_smem[0]
+                var mask = dst_mask_smem[]
                 if tid == 0:
                     # One TMA bulk copy per destination instead of
                     # `msg_bytes / 16` vector stores, which would fill the
@@ -9480,15 +9543,15 @@ def p2p_small_nv_dispatch_kernel[
     var hdr_ids = hdr_storage.unsafe_ptr()
 
     if tid < n_local:
-        hist[tid] = 0
+        hist.unsafe_offset(tid)[] = 0
     for i in range(tid, n_experts, num_threads):
-        pair_hist[i] = 0
+        pair_hist.unsafe_offset(i)[] = 0
     if tid < n_ranks:
         var count_addr = _p2p_count_addr[flags_off](my_base, parity, tid)
         var w = _p2p_load_u64_acq(count_addr)
         while UInt32(w >> 32) != epoch:
             w = _p2p_load_u64_acq(count_addr)
-        counts[tid] = Int32(w & UInt64(0xFFFFFFFF))
+        counts.unsafe_offset(tid)[] = Int32(w & UInt64(0xFFFFFFFF))
     barrier()
     comptime if enable_trace:
         if tid == 0:
@@ -9503,7 +9566,7 @@ def p2p_small_nv_dispatch_kernel[
         for i in range(tid, n_tokens_max, num_threads):
             var src_i = i // S
             var slot_i = i - src_i * S
-            if slot_i < Int(counts[src_i]):
+            if slot_i < Int(counts.unsafe_offset(src_i)[]):
                 if (
                     _p2p_load_u32_acq(
                         my_hdr
@@ -9522,14 +9585,14 @@ def p2p_small_nv_dispatch_kernel[
     for i in range(tid, n_tokens_max, num_threads):
         var src_i = i // S
         var slot_i = i - src_i * S
-        if slot_i < Int(counts[src_i]):
-            hdr_ids[i] = _p2p_load_16(
+        if slot_i < Int(counts.unsafe_offset(src_i)[]):
+            hdr_ids.unsafe_offset(i)[] = _p2p_load_16(
                 my_hdr
                 + hdr_topk
                 + ((parity * n_ranks + src_i) * S + slot_i) * hdr_topk_stride
             )
         else:
-            hdr_ids[i] = SIMD[.uint32, 4]()
+            hdr_ids.unsafe_offset(i)[] = SIMD[.uint32, 4]()
     barrier()
     comptime if enable_trace:
         if tid == 0:
@@ -9547,8 +9610,8 @@ def p2p_small_nv_dispatch_kernel[
     for g in range(tok_begin, tok_end):
         var src = g // S
         var t = g - src * S
-        var ids = bitcast[.uint16, 8](hdr_ids[g])
-        if t < Int(counts[src]) and Int(ids[0]) != unrouted_id:
+        var ids = bitcast[.uint16, 8](hdr_ids.unsafe_offset(g)[])
+        if t < Int(counts.unsafe_offset(src)[]) and Int(ids[0]) != unrouted_id:
             comptime for k in range(top_k):
                 var e = Int(ids[k]) - first_expert
                 if e >= 0 and e < n_local:
@@ -9563,16 +9626,16 @@ def p2p_small_nv_dispatch_kernel[
     var my_blocks = UInt32(0)
     barrier()
     if tid < n_local:
-        my_rows = UInt32(hist[tid])
+        my_rows = UInt32(hist.unsafe_offset(tid)[])
         my_blocks = ceildiv(my_rows, UInt32(SF_MN_GROUP_SIZE))
     # One scan carries both prefixes: rows in the low 16 bits (a prefix never
     # reaches 2^16) and 128-row scale blocks above them.
     var scanned = block_prefix_sum[n_local](my_rows | (my_blocks << 16))
     if tid < n_local:
-        offsets[tid + 1] = scanned & 0xFFFF
-        scale_start[tid] = (scanned >> 16) - my_blocks
+        offsets.unsafe_offset(tid + 1)[] = scanned & 0xFFFF
+        scale_start.unsafe_offset(tid)[] = (scanned >> 16) - my_blocks
     if tid == 0:
-        offsets[0] = 0
+        offsets[] = 0
     barrier()
 
     # The stock `combine_kernel` that follows reads Region A of this device's
@@ -9584,9 +9647,9 @@ def p2p_small_nv_dispatch_kernel[
     # so only CTA 0 writes the counters; every CTA fills its own SMEM
     # `pair_cursor`.
     if tid < n_local:
-        var cum = Int32(offsets[tid])
+        var cum = Int32(offsets.unsafe_offset(tid)[])
         for r in range(n_ranks):
-            var pair_count = pair_hist[tid * n_ranks + r]
+            var pair_count = pair_hist.unsafe_offset(tid * n_ranks + r)[]
             cum += pair_count
             if cta == 0:
                 combine_async_counters.unsafe_store(
@@ -9595,7 +9658,7 @@ def p2p_small_nv_dispatch_kernel[
                 combine_async_counters.unsafe_store(
                     2 * (tid * n_ranks + r) + 1, pair_count
                 )
-            pair_cursor[tid * n_ranks + r] = cum - pair_count
+            pair_cursor.unsafe_offset(tid * n_ranks + r)[] = cum - pair_count
     barrier()
 
     comptime if enable_trace:
@@ -9606,7 +9669,7 @@ def p2p_small_nv_dispatch_kernel[
 
     # Publish this rank's total row count, then flush this rank's payload
     # copies and publish their payload epochs.
-    var total_rows = Int(offsets[n_local])
+    var total_rows = Int(offsets.unsafe_offset(n_local)[])
     if cta == 0 and tid == 0:
         row_offsets[n_local] = UInt32(total_rows)
         small_words.unsafe_offset(3).unsafe_store[volatile=True](
@@ -9662,15 +9725,17 @@ def p2p_small_nv_dispatch_kernel[
     for g in range(tok_begin, tok_end):
         var src = g // S
         var t = g - src * S
-        var ids = bitcast[.uint16, 8](hdr_ids[g])
-        if t < Int(counts[src]) and Int(ids[0]) != unrouted_id:
+        var ids = bitcast[.uint16, 8](hdr_ids.unsafe_offset(g)[])
+        if t < Int(counts.unsafe_offset(src)[]) and Int(ids[0]) != unrouted_id:
             comptime for k in range(top_k):
                 var e = Int(ids[k]) - first_expert
                 if e >= 0 and e < n_local:
                     var pos = Atomic[Int32, scope=BLOCK_SCOPE].fetch_add[
                         ordering=.relaxed
                     ](pair_cursor.unsafe_offset(e * n_ranks + src), 1)
-                    match_list[Int(pos)] = Int32(g) | Int32(k << 16)
+                    match_list.unsafe_offset(Int(pos))[] = Int32(g) | Int32(
+                        k << 16
+                    )
     barrier()
 
     # Scatter: one CTA owns whole `(expert, source rank)` pairs, so a hot
@@ -9698,16 +9763,16 @@ def p2p_small_nv_dispatch_kernel[
     # payload bytes it is about to copy; no CTA-wide wait or fence is needed.
     for p in range(cta, n_local * n_ranks, grid_dim.x):
         var e = p // n_ranks
-        var pair_rows = Int(pair_hist[p])
-        var pair_start = Int(pair_cursor[p]) - pair_rows
+        var pair_rows = Int(pair_hist.unsafe_offset(p)[])
+        var pair_start = Int(pair_cursor.unsafe_offset(p)[]) - pair_rows
         # The pair's first row inside its expert's run: rows are laid out
         # pair by pair, so this is `offsets[e]` plus the lower source ranks.
-        var pair_row0 = pair_start - Int(offsets[e])
-        var block_start = Int(scale_start[e])
+        var pair_row0 = pair_start - Int(offsets.unsafe_offset(e)[])
+        var block_start = Int(scale_start.unsafe_offset(e)[])
         for jp in range(ceildiv(pair_rows, n_row_groups)):
             var j = jp * n_row_groups + sub
             if j < pair_rows:
-                var entry = Int(match_list[pair_start + j])
+                var entry = Int(match_list.unsafe_offset(pair_start + j)[])
                 var slot = entry & 0xFFFF
                 var k = entry >> 16
                 var src = slot // S
@@ -9746,9 +9811,9 @@ def p2p_small_nv_dispatch_kernel[
     # it has nothing to skew, and the scale tail needs the expert's own row
     # count.
     for e in range(cta, n_local, grid_dim.x):
-        var row_start = Int(offsets[e])
-        var row_count = Int(offsets[e + 1]) - row_start
-        var block_start = Int(scale_start[e])
+        var row_start = Int(offsets.unsafe_offset(e)[])
+        var row_count = Int(offsets.unsafe_offset(e + 1)[]) - row_start
+        var block_start = Int(scale_start.unsafe_offset(e)[])
         format_handler.zero_p2p_small_nv_scale_tail(
             block_start, row_count, warp, n_warps
         )
@@ -9805,8 +9870,8 @@ def _p2p_unit_dest[
     var s = 0
     var t = unit
     comptime for ss in range(n_ranks - 1):
-        if s == ss and t >= Int(n_src[ss]):
-            t -= Int(n_src[ss])
+        if s == ss and t >= Int(n_src.unsafe_offset(ss)[]):
+            t -= Int(n_src.unsafe_offset(ss)[])
             s = ss + 1
     return (s, t)
 
@@ -9951,7 +10016,9 @@ def p2p_prefill_combine_prep_kernel[
         var slot = Int(rebind[Int32](src_info[row, 0]))
         var k = Int(rebind[Int32](src_info[row, 1]))
         if slot >= 0 and 0 <= k < top_k:
-            table[slot * top_k + k] = (Int64(epoch) << 32) | Int64(row)
+            table.unsafe_offset(slot * top_k + k)[] = (
+                Int64(epoch) << 32
+            ) | Int64(row)
 
     _publish_peer_stores()
     barrier()
@@ -10068,7 +10135,7 @@ def p2p_prefill_combine_kernel[
             var v = p.unsafe_load[volatile=True]()
             while UInt32(v >> 32) != epoch:
                 v = p.unsafe_load[volatile=True]()
-            n_src[tid] = Int32(v & 0xFFFFFFFF)
+            n_src.unsafe_offset(tid)[] = Int32(v & 0xFFFFFFFF)
         barrier()
 
         # Send: one (source, token) per warp, with no block barrier. A warp
@@ -10079,7 +10146,7 @@ def p2p_prefill_combine_kernel[
         comptime assert n_vec % WARP_SIZE == 0
         var total = 0
         comptime for s in range(n_ranks):
-            total += Int(n_src[s])
+            total += Int(n_src.unsafe_offset(s)[])
         var lane = Int(lane_id())
         # Each warp takes a contiguous run of units, which are consecutive
         # tokens of one source: one destination stream per warp, as the
@@ -10104,9 +10171,9 @@ def p2p_prefill_combine_kernel[
                 var row = Int32(-1)
                 var w = Float32(0)
                 if lane < top_k:
-                    var entry = table[
+                    var entry = table.unsafe_offset(
                         (s * max_tokens_per_rank + t) * top_k + lane
-                    ]
+                    )[]
                     if UInt32(UInt64(entry) >> 32) == epoch:
                         row = Int32(entry & 0xFFFFFFFF)
                         w = MutPointer[Float32, MutUnsafeUntrackedOrigin](
@@ -10343,7 +10410,7 @@ def p2p_prefill_dispatch_send_kernel[
             unsafe_from_address=Int(recv_buf_ptrs[me]) + L.hist
         )
         for i in range(lane, 2 * n_local, WARP_SIZE):
-            hist[i] = 0
+            hist.unsafe_offset(i)[] = 0
 
     # Units are (destination, token), destination-major, and each warp takes
     # a contiguous run of them, so it streams to one device at a time; a
@@ -10385,9 +10452,9 @@ def p2p_prefill_dispatch_send_kernel[
                     input_type, WARP_SIZE, buf_addr_space=.shared
                 ](msg, input_tokens.ptr_at_offset((t, Idx[0])), input_scale)
                 if lane < top_k:
-                    msg.unsafe_offset(topk_off).unsafe_bitcast[UInt16]()[
-                        lane
-                    ] = UInt16(e)
+                    msg.unsafe_offset(topk_off).unsafe_bitcast[
+                        UInt16
+                    ]().unsafe_offset(lane)[] = UInt16(e)
                 syncwarp()
                 comptime if fused_shared_expert:
                     if shared_row:
@@ -10486,11 +10553,11 @@ def p2p_prefill_dispatch_count_kernel[
                 my_base, parity, tid
             )
         ).unsafe_load[volatile=True]()
-        n_src[tid] = Int32(v & 0xFFFFFFFF)
+        n_src.unsafe_offset(tid)[] = Int32(v & 0xFFFFFFFF)
     barrier()
     var total = 0
     comptime for s in range(n_ranks):
-        total += Int(n_src[s])
+        total += Int(n_src.unsafe_offset(s)[])
 
     for item in range(
         block_idx.x * num_threads + tid, total, grid_dim.x * num_threads
@@ -10657,33 +10724,34 @@ def p2p_prefill_dispatch_place_kernel[
     if tid < n_groups:
         comptime if fused_shared_expert:
             group_size = UInt32(num_tokens) if tid == 0 else UInt32(
-                hist[tid - 1]
+                hist.unsafe_offset(tid - 1)[]
             )
         else:
-            group_size = UInt32(hist[tid])
+            group_size = UInt32(hist.unsafe_offset(tid)[])
     if tid < n_ranks:
         var v = MutPointer[UInt64, MutUnsafeUntrackedOrigin](
             unsafe_from_address=_p2p_count_addr[small_flags_off](
                 my_base, parity, tid
             )
         ).unsafe_load[volatile=True]()
-        n_src[tid] = Int32(v & 0xFFFFFFFF)
+        n_src.unsafe_offset(tid)[] = Int32(v & 0xFFFFFFFF)
     var group_end = block_prefix_sum[n_groups](group_size)
     if tid < n_groups:
-        offsets[tid + 1] = group_end
+        offsets.unsafe_offset(tid + 1)[] = group_end
     if tid == 0:
-        offsets[0] = 0
+        offsets[] = 0
     barrier()
     format_handler.pad_expert_offsets[n_groups](offsets)
     barrier()
 
     if block_idx.x == 0:
         if tid <= n_groups:
-            row_offsets[tid] = offsets[tid]
+            row_offsets[tid] = offsets.unsafe_offset(tid)[]
         if tid < n_groups:
             expert_ids[tid] = Int32(tid)
             for r in range(
-                Int(offsets[tid]) + Int(group_size), Int(offsets[tid + 1])
+                Int(offsets.unsafe_offset(tid)[]) + Int(group_size),
+                Int(offsets.unsafe_offset(tid + 1)[]),
             ):
                 src_info[r, 0] = -1
                 src_info[r, 1] = -1
@@ -10691,15 +10759,15 @@ def p2p_prefill_dispatch_place_kernel[
                 expert_load.add(tid - shared_offset, n_local, group_size)
         if tid == 0:
             small_words.unsafe_offset(3).unsafe_store[volatile=True](
-                offsets[n_groups]
+                offsets.unsafe_offset(n_groups)[]
             )
             small_words.unsafe_offset(4).unsafe_store[volatile=True](
-                offsets[shared_offset]
+                offsets.unsafe_offset(shared_offset)[]
             )
 
     var total = 0
     comptime for s in range(n_ranks):
-        total += Int(n_src[s])
+        total += Int(n_src.unsafe_offset(s)[])
     # The count launch saw every flag, so every message has landed; one
     # acquire lets plain loads read them.
     fence[ordering=.acquire]()
@@ -10732,12 +10800,18 @@ def p2p_prefill_dispatch_place_kernel[
         var row = Int32(-1)
         if lane < top_k:
             e = Int32(
-                msg.unsafe_offset(topk_off).unsafe_bitcast[UInt16]()[lane]
+                msg.unsafe_offset(topk_off)
+                .unsafe_bitcast[UInt16]()
+                .unsafe_offset(lane)[]
             ) - Int32(first_expert)
             if e >= 0 and e < Int32(n_local):
-                row = Int32(offsets[Int(e) + shared_offset]) + Atomic[
-                    Int32, scope=DEVICE_SCOPE
-                ].fetch_add[ordering=.relaxed](cursor.unsafe_offset(Int(e)), 1)
+                row = Int32(
+                    offsets.unsafe_offset(Int(e) + shared_offset)[]
+                ) + Atomic[Int32, scope=DEVICE_SCOPE].fetch_add[
+                    ordering=.relaxed
+                ](
+                    cursor.unsafe_offset(Int(e)), 1
+                )
                 src_info[Int(row), 0] = Int32(s * max_tokens_per_rank + t)
                 src_info[Int(row), 1] = Int32(lane)
         comptime for k in range(top_k):
@@ -10746,7 +10820,12 @@ def p2p_prefill_dispatch_place_kernel[
                 var group = Int(warp.shuffle_idx(e, UInt32(k))) + shared_offset
                 format_handler.copy_msg_to_output_tensor[
                     buf_addr_space=.shared
-                ](msg.as_imm(), Int(row_k), group, Int(offsets[group]))
+                ](
+                    msg.as_imm(),
+                    Int(row_k),
+                    group,
+                    Int(offsets.unsafe_offset(group)[]),
+                )
 
 
 comptime EP_P2P_PREFILL_PLACE_THREADS = 128
@@ -11468,7 +11547,9 @@ def fused_silu_mx_kernel[
                 var dst_off = Shuffler[1].scale_4d_slot_byte_off[
                     K_SCALES=K_SCALES
                 ](expert_slot, local_row, k_scale, _max_padded_M)
-                scales_tensor._storage[dst_off] = fp8_scale_factor
+                scales_tensor._storage.unsafe_offset(
+                    dst_off
+                )[] = fp8_scale_factor
 
             comptime if elems_per_byte == 1:
                 output_tensor.store(
@@ -11863,6 +11944,6 @@ def fused_silu_mxfp6_kernel[
             var dst_off = Shuffler[1].scale_4d_slot_byte_off[K_SCALES=K_SCALES](
                 expert_slot, local_row, k // blk, _max_padded_M
             )
-            scales_tensor._storage[dst_off] = rebind[Scalar[scales_dtype]](
-                e8m0_scale
-            )
+            scales_tensor._storage.unsafe_offset(dst_off)[] = rebind[
+                Scalar[scales_dtype]
+            ](e8m0_scale)

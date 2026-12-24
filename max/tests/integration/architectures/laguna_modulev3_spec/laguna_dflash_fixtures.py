@@ -28,7 +28,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
-from laguna_parity import HEAD_DIM, HIDDEN_SIZE, MAX_LENGTH, VOCAB_SIZE
 from laguna_spec_fixtures import hf_config, target_config
 from max import functional as F
 from max.driver import CPU
@@ -54,6 +53,7 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
 )
 from max.pipelines.speculative import SpeculativeConfig
 from max.tensor import default_device, default_dtype
+from tiny_laguna import HEAD_DIM, HIDDEN_SIZE, MAX_LENGTH, VOCAB_SIZE
 
 TESTDATA = Path(__file__).parents[1] / "dflash_laguna_modulev3" / "testdata"
 DRAFTS = 7

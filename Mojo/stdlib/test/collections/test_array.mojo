@@ -52,6 +52,24 @@ def test_array_unsafe_get() raises:
     assert_equal(arr.unsafe_get(2), 3)
 
 
+def _swap_elements[i: Int, j: Int](mut values: Array[String, 3]) where i != j:
+    swap(values[i], values[j])
+
+
+def test_array_elements_have_distinct_origins() raises:
+    var values: Array[String, 3] = ["a", "b", "c"]
+    swap(values[0], values[2])
+    assert_equal(values, ["c", "b", "a"])
+
+    _swap_elements[0, 1](values)
+    assert_equal(values, ["b", "c", "a"])
+
+    var nested: Array[Array[Int, 2], 2] = [[1, 2], [3, 4]]
+    swap(nested[0][1], nested[1][1])
+    assert_equal(nested[0][1], 4)
+    assert_equal(nested[1][1], 2)
+
+
 def test_array_int() raises:
     var arr: Array[Int, 3] = [0, 0, 0]
 

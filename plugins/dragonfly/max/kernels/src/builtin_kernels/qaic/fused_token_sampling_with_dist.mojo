@@ -115,14 +115,16 @@ def _write_kept[
         mass = mass_acc.reduce_add()
 
         while i < thread_end:
-            var p = _shifted_prob[width=1](logits[i], inv_t, row_max)
+            var p = _shifted_prob[width=1](
+                logits.unsafe_offset(i)[], inv_t, row_max
+            )
             var kept = p if p >= tau else Float32(0)
-            dist[i] = kept
+            dist.unsafe_offset(i)[] = kept
             mass += kept
             i += 1
-    scratch[
+    scratch.unsafe_offset(
         _mass_base(num_cores) + core * _NUM_COMPUTE_THREADS + Int(thread)
-    ] = mass
+    )[] = mass
 
 
 @inline(.never)
@@ -145,14 +147,16 @@ def _draw[
     var mass_base = _mass_base(num_cores)
     var kept_mass = Float32(0)
     for lane in range(_lanes(num_cores)):
-        kept_mass += scratch[mass_base + lane]
+        kept_mass += scratch.unsafe_offset(mass_base + lane)[]
 
     # A NaN total fails the comparison, so that row has no distribution.
-    if not (scratch[sbase + _SCALAR_TOTAL_SUM] > 0 and kept_mass > 0):
-        scratch[sbase + _SCALAR_KEPT_MASS] = 0
-        out_tokens[b] = 0
+    if not (
+        scratch.unsafe_offset(sbase + _SCALAR_TOTAL_SUM)[] > 0 and kept_mass > 0
+    ):
+        scratch.unsafe_offset(sbase + _SCALAR_KEPT_MASS)[] = 0
+        out_tokens.unsafe_offset(b)[] = 0
         return
-    scratch[sbase + _SCALAR_KEPT_MASS] = kept_mass
+    scratch.unsafe_offset(sbase + _SCALAR_KEPT_MASS)[] = kept_mass
 
     # The row's first uniform: the offset is 0 for every row, so the draw
     # depends on the row's seed and not on its batch slot.
@@ -164,7 +168,7 @@ def _draw[
     var cdf = Float32(0)
     var lane_cdf = Float32(0)
     for l in range(_lanes(num_cores)):
-        var mass = scratch[mass_base + l]
+        var mass = scratch.unsafe_offset(mass_base + l)[]
         if mass > 0:
             lane = l
             lane_cdf = cdf
@@ -181,13 +185,13 @@ def _draw[
     cdf = lane_cdf
     var token = 0
     for i in range(begin, end):
-        var p = dist[i]
+        var p = dist.unsafe_offset(i)[]
         if p > 0:
             token = i
             cdf += p
             if cdf > u:
                 break
-    out_tokens[b] = Int64(token)
+    out_tokens.unsafe_offset(b)[] = Int64(token)
 
 
 @inline(.never)
@@ -207,7 +211,9 @@ def _normalize[
     """
     if thread >= UInt32(_NUM_COMPUTE_THREADS) or row_start >= row_end:
         return
-    var kept_mass = scratch[_scalar_base(num_cores) + _SCALAR_KEPT_MASS]
+    var kept_mass = scratch.unsafe_offset(
+        _scalar_base(num_cores) + _SCALAR_KEPT_MASS
+    )[]
     var scale = Float32(1) / kept_mass if kept_mass > 0 else Float32(0)
     var i, vec_end, thread_end = _work_split(
         thread, row_start, row_end - row_start
@@ -216,7 +222,7 @@ def _normalize[
         dist.unsafe_store(i, dist.unsafe_load[width=_W](i) * scale)
         i += _W
     while i < thread_end:
-        dist[i] = dist[i] * scale
+        dist.unsafe_offset(i)[] = dist.unsafe_offset(i)[] * scale
         i += 1
 
 
@@ -271,13 +277,15 @@ def fused_token_sampling_with_dist_kernel[
     var row_end = min(row_start + cols, vocab)
 
     for b in range(batch):
-        var inv_t = Float32(1) / max(temperature[b], Float32(1e-6))
-        var k = Int(K[b])
+        var inv_t = Float32(1) / max(
+            temperature.unsafe_offset(b)[], Float32(1e-6)
+        )
+        var k = Int(K.unsafe_offset(b)[])
         if k == -1:
             k = max_k
         if k <= 0 or k > vocab:
             k = vocab
-        var p = top_p[b]
+        var p = top_p.unsafe_offset(b)[]
         var row = logits.unsafe_offset(b * vocab)
         var dist = out_dist.unsafe_offset(b * vocab)
 
@@ -315,7 +323,9 @@ def fused_token_sampling_with_dist_kernel[
         global_barrier[num_cores]()
 
         if core == 0 and thread == 0:
-            _draw[num_cores](out_tokens, dist, scratch, seed[b], b, vocab)
+            _draw[num_cores](
+                out_tokens, dist, scratch, seed.unsafe_offset(b)[], b, vocab
+            )
         global_barrier[num_cores]()
 
         _normalize[num_cores](dist, scratch, thread, row_start, row_end)

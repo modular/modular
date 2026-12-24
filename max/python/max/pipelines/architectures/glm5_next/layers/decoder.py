@@ -27,7 +27,7 @@ op, which saves a launch per site at decode batch sizes.
 
 from __future__ import annotations
 
-from typing import Generic, TypeVar
+from typing import Generic, TypeVar, overload
 
 from max import functional as F
 from max.driver import accelerator_api
@@ -52,6 +52,9 @@ from max.nn.kernels import (
 from max.tensor import Tensor
 
 from ..model_config import Glm5NextConfig
+from .kda import KimiDeltaAttention
+from .sparse_mla import Glm5NextSparseMLA
+from .verify_capture import Captures, VerifyOperands, rebound
 
 __all__ = ["Glm5NextDecoderLayer", "Pending", "feed_forward", "write_back"]
 
@@ -308,13 +311,34 @@ class Glm5NextDecoderLayer(Module[..., tuple[Tensor, Pending]], Generic[_MLP]):
         self.hc_attn = _hyper_connection_site(config)
         self.hc_ffn = _hyper_connection_site(config)
 
+    @overload
     def forward(
         self,
         streams: Tensor,
         attn_args: tuple[object, ...],
         ep: EPBuffers | None,
         pending: Pending | None = None,
-    ) -> tuple[Tensor, Pending]:
+        verify: None = None,
+    ) -> tuple[Tensor, Pending]: ...
+
+    @overload
+    def forward(
+        self,
+        streams: Tensor,
+        attn_args: tuple[object, ...],
+        ep: EPBuffers | None,
+        pending: Pending | None,
+        verify: VerifyOperands,
+    ) -> tuple[Tensor, Pending, Captures]: ...
+
+    def forward(
+        self,
+        streams: Tensor,
+        attn_args: tuple[object, ...],
+        ep: EPBuffers | None,
+        pending: Pending | None = None,
+        verify: VerifyOperands | None = None,
+    ) -> tuple[Tensor, Pending] | tuple[Tensor, Pending, Captures]:
         """Runs the layer's attention, then its MLP.
 
         Args:
@@ -324,11 +348,30 @@ class Glm5NextDecoderLayer(Module[..., tuple[Tensor, Pending]], Generic[_MLP]):
                 ``None``.
             pending: The previous layer's feed-forward output, not yet
                 written back into ``streams``; ``None`` for the first layer.
+            verify: The caller's verify binding, passed in so a shared
+                layer subgraph can rebind it; ``None`` to use the binding
+                set on the attention, if any.
 
         Returns:
             The streams and this layer's feed-forward output, not yet
-            written back.
+            written back. With ``verify``, also the rollback captures the
+            layer appended on each device.
         """
+        if verify is None:
+            return self._forward(streams, attn_args, ep, pending)
+        attention = self.self_attn
+        assert isinstance(attention, KimiDeltaAttention | Glm5NextSparseMLA)
+        with rebound(attention, verify, streams.mesh.num_devices) as captures:
+            out, out_pending = self._forward(streams, attn_args, ep, pending)
+        return out, out_pending, captures
+
+    def _forward(
+        self,
+        streams: Tensor,
+        attn_args: tuple[object, ...],
+        ep: EPBuffers | None,
+        pending: Pending | None,
+    ) -> tuple[Tensor, Pending]:
         streams, post, comb, h = _site(
             streams, pending, self.hc_attn, self.input_layernorm
         )

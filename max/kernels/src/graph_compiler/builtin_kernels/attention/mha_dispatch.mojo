@@ -42,10 +42,10 @@ def _unmarshal_mha_decode_dispatch_metadata(
     # policy aborts here at run time.
     var metadata_ptr = mha_decode_dispatch_metadata.unsafe_ptr()
     return MHADecodeDispatchMetadata(
-        Int(metadata_ptr[0]),
-        Int(metadata_ptr[1]),
-        Int(metadata_ptr[2]),
-        Int(metadata_ptr[3]),
+        Int(metadata_ptr[]),
+        Int(metadata_ptr.unsafe_offset(1)[]),
+        Int(metadata_ptr.unsafe_offset(2)[]),
+        Int(metadata_ptr.unsafe_offset(3)[]),
     )
 
 

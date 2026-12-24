@@ -96,6 +96,9 @@ public:
 
   /// Return true if this is a None type.
   bool isNoneType() const;
+  /// Return true if this type has no values: an `enum` or `union` without
+  /// cases, such as the standard library's `Never`, or `!kgen.never`.
+  bool isUninhabited(SharedState &shared) const;
   /// Return true if this is a TypeCheckError type.
   bool isTypeCheckErrorType() const;
 

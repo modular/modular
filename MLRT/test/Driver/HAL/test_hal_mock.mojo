@@ -21,7 +21,7 @@ handling paths.
 from std.memory import ImmOpaquePointer
 from std.sys import align_of, size_of
 from std.sys.info import CompilationTarget
-from std.os import getenv
+from std.os import getenv, setenv, unsetenv
 from max._driver import Driver, copy, fill, set_memory
 from max.gpu.host.info import default_accelerator
 from max._driver.max_license.hal.context import Context
@@ -145,6 +145,44 @@ def test_device_max_queues_per_context_unset() raises:
     var driver = Driver.create(_get_plugin_spec())
     var device = driver[].get_accelerator(Int64(0))
     assert_false(Bool(device[].max_queues_per_context()))
+
+
+def test_device_suballocation_properties() raises:
+    # The mock answers both only when MOCK_RUNTIME_SUBALLOCATION is set.
+    var driver = Driver.create(_get_plugin_spec())
+    var device = driver[].get_accelerator(Int64(0))
+    assert_false(device[].runtime_suballocation())
+    with assert_raises(contains="no allocation_alignment"):
+        _ = device[].allocation_alignment()
+    _ = setenv("MOCK_RUNTIME_SUBALLOCATION", "1")
+    assert_true(device[].runtime_suballocation())
+    assert_equal(device[].allocation_alignment(), 256)
+    _ = setenv("MOCK_RUNTIME_SUBALLOCATION", "0")
+    assert_false(device[].runtime_suballocation())
+    _ = unsetenv("MOCK_RUNTIME_SUBALLOCATION")
+
+
+def test_device_suballocation_property_errors() raises:
+    var driver = Driver.create(_get_plugin_spec())
+    var device = driver[].get_accelerator(Int64(0))
+    _ = setenv("MOCK_RUNTIME_SUBALLOCATION", "error")
+    with assert_raises(contains="runtime_suballocation"):
+        _ = device[].runtime_suballocation()
+    with assert_raises(contains="allocation_alignment"):
+        _ = device[].allocation_alignment()
+    _ = setenv("MOCK_RUNTIME_SUBALLOCATION", "1")
+    _ = setenv("MOCK_ALLOCATION_ALIGNMENT", "0")
+    with assert_raises(contains="not a power of two"):
+        _ = device[].allocation_alignment()
+    _ = setenv("MOCK_ALLOCATION_ALIGNMENT", "96")
+    with assert_raises(contains="not a power of two"):
+        _ = device[].allocation_alignment()
+    _ = setenv("MOCK_ALLOCATION_ALIGNMENT", "none")
+    assert_true(device[].runtime_suballocation())
+    with assert_raises(contains="no allocation_alignment"):
+        _ = device[].allocation_alignment()
+    _ = unsetenv("MOCK_ALLOCATION_ALIGNMENT")
+    _ = unsetenv("MOCK_RUNTIME_SUBALLOCATION")
 
 
 def test_invalid_device_id() raises:
@@ -993,6 +1031,8 @@ def main() raises:
     test_driver_create()
     test_device_host_unified()
     test_device_max_queues_per_context_unset()
+    test_device_suballocation_properties()
+    test_device_suballocation_property_errors()
     test_invalid_device_id()
     test_context_create()
     test_invalid_device_error_message()

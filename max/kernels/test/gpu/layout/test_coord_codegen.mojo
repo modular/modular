@@ -26,8 +26,8 @@ def kernel[ptr_origin: MutOrigin](v: Int, ptr: MutPointer[Int32, ptr_origin]):
         ptr: Output pointer to store results.
     """
     var l = Coord(Idx[1], Coord(v, Idx[3]))
-    ptr[0] = Int32(l[0].value())
-    ptr[1] = Int32(l[1][0].value())
+    ptr[] = Int32(l[0].value())
+    ptr.unsafe_offset(1)[] = Int32(l[1][0].value())
 
 
 def test_coord_codegen_memory() raises:

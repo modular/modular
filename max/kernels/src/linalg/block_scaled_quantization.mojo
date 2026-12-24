@@ -1183,7 +1183,7 @@ def quantize_dynamic_scaled_async_kernel[
 
     if thread_idx.x == 0:
         comptime for idx in range(NUM_PIPELINES_STAGES):
-            tma_mbar[idx].init()
+            tma_mbar.unsafe_offset(idx)[].init()
 
     var tma_phase = SIMD[.uint32, NUM_PIPELINES_STAGES](0)
 
@@ -1206,10 +1206,12 @@ def quantize_dynamic_scaled_async_kernel[
                 )
 
                 if lane_id() == 0:
-                    tma_mbar[iter_idx].expect_bytes(Int32(expected_bytes))
+                    tma_mbar.unsafe_offset(iter_idx)[].expect_bytes(
+                        Int32(expected_bytes)
+                    )
                     input_tma_op.async_copy(
                         smem_tile,
-                        tma_mbar[iter_idx],
+                        tma_mbar.unsafe_offset(iter_idx)[],
                         (
                             (block_idx.y * SF_K_GROUP_SIZE)
                             + (iter_idx * STAGE_GROUP_SIZE),
@@ -1232,7 +1234,7 @@ def quantize_dynamic_scaled_async_kernel[
                     row_major[input_stage_tile_size]()
                 )
 
-                tma_mbar[iter_idx].wait(tma_phase[iter_idx])
+                tma_mbar.unsafe_offset(iter_idx)[].wait(tma_phase[iter_idx])
                 var quantized_elements = SIMD[output_dtype, STAGE_OUT_ELEMS]()
 
                 comptime for group_idx in range(GROUPS_PER_STAGE):
@@ -2626,10 +2628,10 @@ def grouped_quantize_dynamic_scaled_fp4_from_sources_kernel[
             expert_ids.unsafe_ptr(),
             sf_tensor.unsafe_ptr(),
         )
-        dest_data[tid] = slot.data
-        dest_scale[tid] = slot.scale
-        dest_sf[tid] = slot.input_sf
-        dest_inv[tid] = recip(slot.input_sf)
+        dest_data.unsafe_offset(tid)[] = slot.data
+        dest_scale.unsafe_offset(tid)[] = slot.scale
+        dest_sf.unsafe_offset(tid)[] = slot.input_sf
+        dest_inv.unsafe_offset(tid)[] = recip(slot.input_sf)
     barrier()
 
     # Four consecutive lanes hold one 64-column scale tile's four groups; the
@@ -2653,13 +2655,16 @@ def grouped_quantize_dynamic_scaled_fp4_from_sources_kernel[
             var output_vector = SIMD[DType.uint8, GROUP // 2](0)
             var factors = UInt32(0)
             comptime for k in range(top_k):
-                var data = Int(dest_data[k])
-                var input_sf = dest_sf[k]
+                var data = Int(dest_data.unsafe_offset(k)[])
+                var input_sf = dest_sf.unsafe_offset(k)[]
                 # The condition reads only shared values, so every lane takes
                 # the branch, and its shuffles, together.
                 if data >= 0 and (not quantized or input_sf != quantized_sf):
                     var group = nvfp4_group_codes[scales_dtype](
-                        input_f32, group_max, input_sf, dest_inv[k]
+                        input_f32,
+                        group_max,
+                        input_sf,
+                        dest_inv.unsafe_offset(k)[],
                     )
                     output_vector = group.codes
                     # Lanes 4g..4g + 3 hold one tile's groups; the lead lane
@@ -2677,7 +2682,7 @@ def grouped_quantize_dynamic_scaled_fp4_from_sources_kernel[
                     )
                     if lead:
                         scales_tensor.unsafe_ptr().unsafe_offset(
-                            Int(dest_scale[k]) + scale_col
+                            Int(dest_scale.unsafe_offset(k)[]) + scale_col
                         ).unsafe_store[alignment=SF_ATOM_K](
                             bitcast[scales_dtype, SF_ATOM_K](factors)
                         )
@@ -4813,15 +4818,15 @@ def rms_norm_quantize_mxfp8_q_kv_kernel[
             var warp_sums = warp_sums_storage.unsafe_ptr()
             var warp_ssq = warp.sum((x * x).reduce_add())
             if lane_id() == 0:
-                warp_sums[warp_id()] = warp_ssq
+                warp_sums.unsafe_offset(warp_id())[] = warp_ssq
             barrier()
             var ssq = Float32(0)
             if is_q:
                 comptime for w in range(q_warps):
-                    ssq += warp_sums[w]
+                    ssq += warp_sums.unsafe_offset(w)[]
             else:
                 comptime for w in range(q_warps, num_warps):
-                    ssq += warp_sums[w]
+                    ssq += warp_sums.unsafe_offset(w)[]
             var inv_rms = rsqrt(
                 ssq / Float32(q_cols if is_q else kv_cols) + epsilon
             )

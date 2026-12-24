@@ -67,7 +67,7 @@ def _weight_value(row: Int, head: Int) -> BFloat16:
     return (Float32((row * 17 + head * 29) % 41 - 20) / 7).cast[.bfloat16]()
 
 
-def _fill_freqs[dtype: DType](freqs: HostBuffer[dtype], theta: Float64):
+def _fill_freqs[dtype: DType](mut freqs: HostBuffer[dtype], theta: Float64):
     """Interleaved cos and sin, rounded through BF16 as the model rounds."""
     for pos in range(_POSITIONS):
         for i in range(_ROPE // 2):

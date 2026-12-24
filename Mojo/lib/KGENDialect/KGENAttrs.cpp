@@ -97,6 +97,7 @@ void KGENDialect::registerAttributes() {
       ParamListGetAttr, ParamListConcatAttr, TypeTreeRecAttr, GetTypeNameAttr,
       GetBaseTypeNameAttr, StructFieldTypesAttr, StructFieldNamesAttr,
       StructFieldIndexByNameAttr, StructFieldTypeByNameAttr,
+      StructFieldHasDefaultAttr, StructFieldDefaultAttr,
       StructFieldOffsetByIndexAttr, StructFieldOffsetByNameAttr,
       GetNumAnnotationsAttr, GetAnnotationValueAttr, GetAnnotationTypeAttr,
       StructAttr, VariantAttr>();
@@ -1099,6 +1100,12 @@ bool StructFieldIndexByNameAttr::isConstant() const { return false; }
 //===----------------------------------------------------------------------===//
 
 bool StructFieldTypeByNameAttr::isConstant() const { return false; }
+
+// Neither query is constant until the evaluation context can find the struct
+// declaration, even when the type and index are already concrete.
+bool StructFieldDefaultAttr::isConstant() const { return false; }
+
+bool StructFieldHasDefaultAttr::isConstant() const { return false; }
 
 //===----------------------------------------------------------------------===//
 // StructFieldOffsetByIndexAttr

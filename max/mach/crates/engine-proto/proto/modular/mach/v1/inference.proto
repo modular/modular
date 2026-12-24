@@ -630,7 +630,8 @@ message GenerateRequest {
   // 0 selects greedy sampling.
   optional float temperature = 6;
 
-  // Per-request top-k override. When absent, use the engine default.
+  // Per-request top-k override. When absent, use the engine default. -1 is no
+  // limit.
   optional int64 top_k = 7;
 
   // Per-request nucleus-sampling threshold override. When absent, use the

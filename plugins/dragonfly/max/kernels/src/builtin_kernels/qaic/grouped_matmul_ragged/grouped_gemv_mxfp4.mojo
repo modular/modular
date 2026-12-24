@@ -639,7 +639,9 @@ def grouped_gemv_mxfp4_kernel[
                 # `FFN_A_LOAD_GATHER_BATCH`.
                 var h_last: UInt32 = 0
                 for r in range(total_rows):
-                    var src_row = Int(slots_vtcm[r]) // gather_top_k
+                    var src_row = (
+                        Int(slots_vtcm.unsafe_offset(r)[]) // gather_top_k
+                    )
                     h_last = DMAOps.submit_linear(
                         UInt32(0),
                         A.unsafe_bitcast[UInt8]().unsafe_offset(
@@ -670,13 +672,13 @@ def grouped_gemv_mxfp4_kernel[
         var a_row_elems = a_row_bytes // 2
         for m in range(total_rows):
             for k in range(K, k_padded):
-                a_f16[m * a_row_elems + k] = 0
+                a_f16.unsafe_offset(m * a_row_elems + k)[] = 0
     sync_hvx_threads(UInt32(thread_id))
     var a_pairs = a_vtcm.unsafe_bitcast[Int32]()
 
     var num_active_tiles = 0
     for e in range(num_total_experts):
-        if esi_vtcm[e + 1] > esi_vtcm[e]:
+        if esi_vtcm.unsafe_offset(e + 1)[] > esi_vtcm.unsafe_offset(e)[]:
             num_active_tiles += row_tiles_per_expert
 
     # NSPs before threads: the weight stream is a per-NSP resource, so the
@@ -701,7 +703,10 @@ def grouped_gemv_mxfp4_kernel[
     for i in range(my_tiles):
         var tile_idx = first_tile + i * tile_stride
         while True:
-            M_e = Int(esi_vtcm[group_idx + 1] - esi_vtcm[group_idx])
+            M_e = Int(
+                esi_vtcm.unsafe_offset(group_idx + 1)[]
+                - esi_vtcm.unsafe_offset(group_idx)[]
+            )
             var next_cumsum = cumulative + (
                 row_tiles_per_expert if M_e > 0 else 0
             )
@@ -709,9 +714,9 @@ def grouped_gemv_mxfp4_kernel[
                 break
             group_idx += 1
             cumulative = next_cumsum
-        arr_expert_id[i] = eid_vtcm[group_idx]
+        arr_expert_id[i] = eid_vtcm.unsafe_offset(group_idx)[]
         arr_row_tile[i] = Int32(tile_idx - cumulative)
-        arr_row_base[i] = Int32(esi_vtcm[group_idx])
+        arr_row_base[i] = Int32(esi_vtcm.unsafe_offset(group_idx)[])
         arr_m_count[i] = Int32(M_e)
 
     var total_wins = my_tiles * wins_per_tile
@@ -794,7 +799,7 @@ def grouped_gemv_mxfp4_kernel[
                     )
                 else:
                     for r in range(N - col0):
-                        c_row[r] = rows[r].cast[.float16]()
+                        c_row.unsafe_offset(r)[] = rows[r].cast[.float16]()
 
 
 def grouped_gemv_mxfp4_dispatch[

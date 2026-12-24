@@ -17,8 +17,6 @@ from max.gpu.host.info import B200
 from max.gpu.host.compile import _compile_code
 from std.testing import assert_false, assert_true
 
-comptime _SM100A = B200
-
 
 def do_prefetch[
     dtype: DType, origin: ImmOrigin, *, offset: Int = 0
@@ -44,35 +42,35 @@ def do_prefetch_stack[
     @__address_space(address_space)
     var buffer_storage = Array[Float32, 4](uninitialized=True)
     var buffer = buffer_storage.unsafe_ptr()
-    buffer[0] = output[0]
+    buffer[] = output[]
     prefetch(buffer)
-    output[1] = buffer[0]
+    output.unsafe_offset(1)[] = buffer[]
 
 
 def test_prefetch_nvidia_generic() raises:
     assert_true(
         "prefetch.L2 ["
         in _compile_code[
-            do_prefetch[.float16, ImmUnsafeUntrackedOrigin], target=_SM100A
+            do_prefetch[.float16, ImmUnsafeUntrackedOrigin], target=B200
         ]()
     )
     assert_true(
         "prefetch.L2 ["
         in _compile_code[
-            do_prefetch[.float32, ImmUnsafeUntrackedOrigin], target=_SM100A
+            do_prefetch[.float32, ImmUnsafeUntrackedOrigin], target=B200
         ]()
     )
     assert_true(
         "prefetch.L2 ["
         in _compile_code[
-            do_prefetch[.int32, ImmUnsafeUntrackedOrigin], target=_SM100A
+            do_prefetch[.int32, ImmUnsafeUntrackedOrigin], target=B200
         ]()
     )
     assert_true(
         "prefetch.L2 ["
         in _compile_code[
             do_prefetch[.int64, ImmUnsafeUntrackedOrigin, offset=42],
-            target=_SM100A,
+            target=B200,
         ]()
     )
 
@@ -81,13 +79,13 @@ def test_prefetch_nvidia_address_spaces() raises:
     assert_true(
         "prefetch.global.L2 ["
         in _compile_code[
-            do_prefetch_global[ImmUnsafeUntrackedOrigin], target=_SM100A
+            do_prefetch_global[ImmUnsafeUntrackedOrigin], target=B200
         ]()
     )
     assert_true(
         "prefetch.local.L2 ["
         in _compile_code[
-            do_prefetch_stack[.local, MutUnsafeUntrackedOrigin], target=_SM100A
+            do_prefetch_stack[.local, MutUnsafeUntrackedOrigin], target=B200
         ]()
     )
     # PTX has no `prefetch` for shared or constant memory, so the hint is
@@ -96,13 +94,13 @@ def test_prefetch_nvidia_address_spaces() raises:
     assert_false(
         ".L2 ["
         in _compile_code[
-            do_prefetch_stack[.shared, MutUnsafeUntrackedOrigin], target=_SM100A
+            do_prefetch_stack[.shared, MutUnsafeUntrackedOrigin], target=B200
         ]()
     )
     assert_false(
         ".L2 ["
         in _compile_code[
-            do_prefetch_constant[ImmUnsafeUntrackedOrigin], target=_SM100A
+            do_prefetch_constant[ImmUnsafeUntrackedOrigin], target=B200
         ]()
     )
 

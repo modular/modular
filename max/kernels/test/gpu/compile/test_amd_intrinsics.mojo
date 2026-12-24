@@ -16,20 +16,18 @@ from max.gpu.host.compile import _compile_code
 from max.gpu.intrinsics import implicitarg_ptr, sendmsg
 from std.testing import assert_true
 
-comptime MI355X_TARGET = MI355X
-
 
 def sendmsg_kernel():
     sendmsg(Int32(1), Int32(0))
 
 
 def implicitarg_ptr_kernel[y_origin: MutOrigin](y: MutPointer[UInt8, y_origin]):
-    y[0] = implicitarg_ptr()[0]
+    y[] = implicitarg_ptr()[]
 
 
 def test_sendmsg() raises:
     var ir = _compile_code[
-        sendmsg_kernel, target=MI355X_TARGET, emission_kind=.llvm
+        sendmsg_kernel, target=MI355X, emission_kind=.llvm
     ]().asm
     assert_true("llvm.amdgcn.s.sendmsg" in ir, "expected s.sendmsg intrinsic")
 
@@ -37,7 +35,7 @@ def test_sendmsg() raises:
 def test_implicitarg_ptr() raises:
     var ir = _compile_code[
         implicitarg_ptr_kernel[MutUnsafeUntrackedOrigin],
-        target=MI355X_TARGET,
+        target=MI355X,
         emission_kind=.llvm,
     ]().asm
     assert_true(

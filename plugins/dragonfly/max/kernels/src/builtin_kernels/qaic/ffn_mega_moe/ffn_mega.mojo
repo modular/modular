@@ -50,6 +50,7 @@ from qaic_max.qshim import (
     qshim_udma_wait,
 )
 from qaic_max.sync import sync_threads
+from qaic_max.dma import DMAPointer
 from qaic_max.target import (
     hmx_thread_id,
     npu_core_idx,
@@ -102,9 +103,11 @@ from .ffn_activation import ffn_act_type, ffn_gelu_tanh
 from .ffn_combine import (
     _ffn_combine_phase_b,
     ffn_combine_plan,
+    ffn_combine_plan_dims,
     ffn_combine_working_set,
 )
 from .ffn_scheduler import ARM_HMX, FFNScheduler
+from .ffn_tile_config import ffn_find_tile
 from .ffn_trace import (
     FFNTrace,
     FFN_STAMP,
@@ -286,8 +289,8 @@ def ffn_mega_kernel[
     GATE_UP_BIAS: Bool = False,
 ](
     A_dev: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_gu_dev: Pointer[UInt8, MutUnsafeAnyOrigin],
-    W_dn_dev: Pointer[UInt8, MutUnsafeAnyOrigin],
+    W_gu_dev: DMAPointer[UInt8, _],
+    W_dn_dev: DMAPointer[UInt8, _],
     C_dev: Pointer[UInt8, MutUnsafeAnyOrigin],
     expert_start_indices: Pointer[UInt32, MutUnsafeAnyOrigin],
     expert_ids: Pointer[Int32, MutUnsafeAnyOrigin],
@@ -1698,3 +1701,123 @@ def ffn_mega_combine_dispatch[
                 partials_rows,
                 n_chan,
             )
+
+
+def ffn_mega_combine_body_fits[
+    TOP_K: Int
+](
+    num_cores: Int,
+    num_total_experts: Int,
+    num_tokens: Int,
+    hidden: Int,
+    moe_dim: Int,
+) -> Bool:
+    """Whether `ffn_mega_combine_body` runs at this shape: a tile point
+    fits, `ffn_mega_check` passes at it, and the unsplit combine plan has a
+    tile."""
+    var total_tokens = num_tokens * TOP_K
+    var found = ffn_find_tile(hidden, moe_dim, total_tokens, True)
+    if not found:
+        return False
+    var cfg = found.value()
+    try:
+        ffn_mega_check[True](
+            hidden,
+            moe_dim,
+            cfg.kc1,
+            cfg.ncg,
+            cfg.ncgu,
+            num_total_experts,
+            total_tokens,
+        )
+    except:
+        return False
+    var plan = ffn_combine_plan_dims[TOP_K](
+        num_tokens,
+        hidden,
+        num_cores,
+        FFN_VTCM_BUDGET - FFNArena(cfg, hidden).off_a_cr,
+    )
+    return plan[1] >= 1
+
+
+@inline(.always)
+def ffn_mega_combine_body[
+    TOP_K: Int,
+    loss_scale_recip: Int,
+    num_cores: Int,
+    act: ffn_act_type = ffn_gelu_tanh,
+](
+    A: Pointer[Float16, MutUnsafeAnyOrigin],
+    W_gate_up: DMAPointer[UInt8, _],
+    W_down: DMAPointer[UInt8, _],
+    C: Pointer[Float16, MutUnsafeAnyOrigin],
+    partials: Pointer[Float16, MutUnsafeAnyOrigin],
+    expert_start_indices: Pointer[UInt32, MutUnsafeAnyOrigin],
+    expert_ids: Pointer[Int32, MutUnsafeAnyOrigin],
+    restore_token_order: Pointer[UInt32, MutUnsafeAnyOrigin],
+    router_weight: Pointer[Float16, MutUnsafeAnyOrigin],
+    token_expert_order: Pointer[UInt32, MutUnsafeAnyOrigin],
+    num_total_experts: Int,
+    hidden: Int,
+    moe_dim: Int,
+    num_tokens: Int,
+):
+    """`ffn_mega_combine_dispatch` over MXFP6 weights as a phase of a
+    running kernel: the same tile point and combine plan, computed on the
+    device, and always the unsplit kernel. The dispatch also picks it once
+    `num_tokens * TOP_K >= num_cores`; below that some cores stay idle.
+    `partials` holds `num_tokens * TOP_K` rows. The caller has passed
+    `ffn_mega_combine_body_fits`."""
+    var total_tokens = num_tokens * TOP_K
+    var cfg = ffn_find_tile(hidden, moe_dim, total_tokens, True).value()
+    var plan = ffn_combine_plan_dims[TOP_K](
+        num_tokens,
+        hidden,
+        num_cores,
+        FFN_VTCM_BUDGET - FFNArena(cfg, hidden).off_a_cr,
+    )
+    var strides = _ffn_weight_strides[True, False, False](hidden, moe_dim)
+    ffn_mega_kernel[
+        DType.float16,
+        loss_scale_recip,
+        FUSE_COMBINE=True,
+        TOP_K=TOP_K,
+        B_MXFP6=True,
+        act=act,
+    ](
+        A.unsafe_bitcast[UInt8](),
+        W_gate_up,
+        W_down,
+        C.unsafe_bitcast[UInt8](),
+        expert_start_indices,
+        expert_ids,
+        num_total_experts,
+        hidden,
+        moe_dim,
+        cfg.mc,
+        cfg.kc1,
+        cfg.nc2,
+        cfg.ncg,
+        cfg.ncgu,
+        cfg.nc1,
+        cfg.arb,
+        cfg.a_stages,
+        cfg.bd_slots,
+        cfg.hmx_strips,
+        strides[0],
+        strides[1],
+        num_cores,
+        partials.unsafe_bitcast[UInt8](),
+        router_weight,
+        restore_token_order,
+        num_tokens,
+        plan[0],
+        plan[1],
+        token_expert_order,
+        total_tokens,
+        1,
+        # The caller's other phases run vector code on threads 0-3, and a
+        # 4-lane core has four HVX contexts, so the lanes must be there too.
+        remap_roles=True,
+    )

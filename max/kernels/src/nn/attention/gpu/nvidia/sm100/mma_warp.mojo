@@ -423,7 +423,7 @@ def fa4_mma[
                 # live in TMEM across all V regions; preserves the 3/4 + 1/4
                 # P-stage overlap).
                 comptime if v_stage == 0:
-                    _ = consumer_s[p_stage].wait(wait_phase)
+                    _ = consumer_s.unsafe_offset(p_stage)[].wait(wait_phase)
                 comptime if partial:
                     UMMA1Type.mma_maybe_partial_k[stage_idx=p_stage](
                         s_tmem,
@@ -936,7 +936,7 @@ def fa4_mma[
                     # the first chunk index is runtime -- and hoisting is
                     # strictly more conservative than waiting inside.
                     comptime for p_stage in range(num_pv_stages):
-                        _ = consumer_s[p_stage].wait(wait_phase)
+                        _ = consumer_s.unsafe_offset(p_stage)[].wait(wait_phase)
 
                     # Live key chunks. `valid_k_mmas` is the tile-wide count of
                     # MMA_K blocks, so `ceildiv` by the per-chunk block count is
@@ -1126,7 +1126,9 @@ def fa4_mma[
                             stage_c_scale = 1
                         comptime for p_stage in range(num_pv_stages):
                             comptime if v_stage == 0:
-                                _ = consumer_s[p_stage].wait(wait_phase)
+                                _ = consumer_s.unsafe_offset(p_stage)[].wait(
+                                    wait_phase
+                                )
                             comptime if partial:
                                 UMMA1Type.mma_maybe_partial_k[
                                     stage_idx=p_stage
@@ -1883,7 +1885,7 @@ def fa4_mma[
                 UMMA0Type.mma[stage_idx=0](q0, kc, s0_tmem, elect=e, c_scale=0)
                 _commit(pipeline_s0.producer_mbar())
                 var q1m = mbars.q1_wait_mbar()
-                q1m[0].wait()
+                q1m[].wait()
                 UMMA0Type.mma[stage_idx=0](q1, kc, s1_tmem, elect=e, c_scale=0)
                 _commit(pipeline_s1.producer_mbar())
                 # release K0 (pos0)
@@ -2009,7 +2011,7 @@ def fa4_mma[
 
             # Q_1 @ K_0 (q1 half, same K).
             var q1_mbar = mbars.q1_wait_mbar()
-            q1_mbar[0].wait()
+            q1_mbar[].wait()
             _qk(q1, k0, s1_tmem, k_tail_idx)
             comptime if config.k_tail():
                 k_tail_idx = (k_tail_idx + 1) % UInt32(
@@ -2166,7 +2168,7 @@ def fa4_mma[
             # Q_1 @ K_0' (q1 half, same k0), staged over num_qk_stages.
             comptime for qk_stage in range(num_qk_stages):
                 var q1_mbar = mbars.q1_wait_mbar()
-                q1_mbar[qk_stage].wait()  # wait on Q1
+                q1_mbar.unsafe_offset(qk_stage)[].wait()  # wait on Q1
                 UMMA0Type.mma[stage_idx=qk_stage](
                     q1, k0, s1_tmem, elect=e, c_scale=0
                 )

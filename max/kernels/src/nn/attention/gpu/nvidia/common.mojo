@@ -598,10 +598,10 @@ struct PositionSummary(TrivialRegisterPassable):
             else:
                 var kv_row_offsets = kv_input_row_offsets.value()
                 var kv_seq_start = warp.broadcast(
-                    UInt32(kv_row_offsets[Int(batch_idx)])
+                    UInt32(kv_row_offsets.unsafe_offset(Int(batch_idx))[])
                 )
                 var kv_seq_end = warp.broadcast(
-                    UInt32(kv_row_offsets[Int(batch_idx) + 1])
+                    UInt32(kv_row_offsets.unsafe_offset(Int(batch_idx) + 1)[])
                 )
                 var cur_kv_len = kv_seq_end - kv_seq_start
                 return cur_kv_len + start_pos

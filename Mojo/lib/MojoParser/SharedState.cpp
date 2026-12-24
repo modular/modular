@@ -1583,6 +1583,8 @@ SharedState::resolveDeclFromBytecode(ASTDecl &decl,
             })
             .Case([&](StructFieldOp field) {
               refWalker.walk(field.getType());
+              if (TypedAttr init = field.getInitValueAttr())
+                refWalker.walk(init);
               return mlir::success();
             })
             .Default([](auto) { return mlir::success(); });

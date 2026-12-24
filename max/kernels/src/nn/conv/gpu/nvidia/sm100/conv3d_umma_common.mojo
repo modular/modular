@@ -54,15 +54,14 @@ struct RingCursor[depth: Int](TrivialRegisterPassable):
         depth: Slots in the ring.
     """
 
-    var stage: Int32
+    var stage: Int32 = 0
     """The slot. A 32-bit index keeps the cursor on the warp-uniform integer
     datapath; a 64-bit one costs a carry chain per advance."""
-    var phase: UInt32
+    var phase: UInt32 = 0
 
     @always_inline
     def __init__(out self):
-        self.stage = 0
-        self.phase = 0
+        pass
 
     @always_inline
     def slot(self) -> Int:

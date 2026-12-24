@@ -317,13 +317,16 @@ def _tile_body_meta(
     threading each call's first result back in as the next call's `cursor`.
     """
     var first_seq = cursor
-    while first_seq < batch_size and Int(roff[first_seq + 1]) <= tile_start:
+    while (
+        first_seq < batch_size
+        and Int(roff.unsafe_offset(first_seq + 1)[]) <= tile_start
+    ):
         first_seq += 1
     var tile_has_body = False
     var b = first_seq
-    while b < batch_size and Int(roff[b]) < tile_end:
-        var lo = max(tile_start, Int(roff[b]) + 3)
-        if lo < min(tile_end, Int(roff[b + 1])):
+    while b < batch_size and Int(roff.unsafe_offset(b)[]) < tile_end:
+        var lo = max(tile_start, Int(roff.unsafe_offset(b)[]) + 3)
+        if lo < min(tile_end, Int(roff.unsafe_offset(b + 1)[])):
             tile_has_body = True
         b += 1
     return first_seq, tile_has_body
@@ -349,9 +352,9 @@ def _tile_compute[
     """Computes every sequence's body rows landing in `[tile_start,
     tile_end)`, for channels `[v_lo, v_hi)`."""
     var b = first_seq
-    while b < batch_size and Int(roff[b]) < tile_end:
-        var lo = max(tile_start, Int(roff[b]) + 3)
-        var hi = min(tile_end, Int(roff[b + 1]))
+    while b < batch_size and Int(roff.unsafe_offset(b)[]) < tile_end:
+        var lo = max(tile_start, Int(roff.unsafe_offset(b)[]) + 3)
+        var hi = min(tile_end, Int(roff.unsafe_offset(b + 1)[]))
         if lo < hi:
             _conv1d_body_rows[SILU=SILU](
                 out_tile,
@@ -388,9 +391,9 @@ def _tile_store[
     """Submits, non-blocking, every sequence's body-row store landing in
     `[tile_start, tile_end)`."""
     var b = first_seq
-    while b < batch_size and Int(roff[b]) < tile_end:
-        var lo = max(tile_start, Int(roff[b]) + 3)
-        var hi = min(tile_end, Int(roff[b + 1]))
+    while b < batch_size and Int(roff.unsafe_offset(b)[]) < tile_end:
+        var lo = max(tile_start, Int(roff.unsafe_offset(b)[]) + 3)
+        var hi = min(tile_end, Int(roff.unsafe_offset(b + 1)[]))
         if lo < hi:
             _dma_submit(
                 thread_id,
@@ -493,7 +496,9 @@ def _gated_delta_conv1d_kernel[
         var ids = Array[Int, _MAX_EDGE_SEQS](fill=0)
         var count = 0
         while next_seq < batch_size and count < _MAX_EDGE_SEQS:
-            if Int(roff[next_seq + 1]) > Int(roff[next_seq]):
+            if Int(roff.unsafe_offset(next_seq + 1)[]) > Int(
+                roff.unsafe_offset(next_seq)[]
+            ):
                 ids[count] = next_seq
                 count += 1
             next_seq += 1
@@ -505,8 +510,8 @@ def _gated_delta_conv1d_kernel[
             var n_handles = 0
             for i in range(count):
                 var b = ids[i]
-                var start = Int(roff[b])
-                var seq_len = Int(roff[b + 1]) - start
+                var start = Int(roff.unsafe_offset(b)[])
+                var seq_len = Int(roff.unsafe_offset(b + 1)[]) - start
                 var rows = edge_rows.unsafe_offset(i * 6 * e_width)
                 _dma_submit(
                     thread_id,
@@ -514,7 +519,8 @@ def _gated_delta_conv1d_kernel[
                         UInt8
                     ](),
                     conv_state.unsafe_offset(
-                        (Int(slots[b]) * state_stride + e_c0) * 3
+                        (Int(slots.unsafe_offset(b)[]) * state_stride + e_c0)
+                        * 3
                     ).unsafe_bitcast[UInt8](),
                     3 * e_width * S_BYTES,
                     handles,
@@ -562,7 +568,8 @@ def _gated_delta_conv1d_kernel[
                     e_width,
                     e_lo,
                     e_hi,
-                    Int(roff[b + 1]) - Int(roff[b]),
+                    Int(roff.unsafe_offset(b + 1)[])
+                    - Int(roff.unsafe_offset(b)[]),
                 )
         _ = sync_threads(thread_id)
 
@@ -571,8 +578,8 @@ def _gated_delta_conv1d_kernel[
             var n_handles = 0
             for i in range(count):
                 var b = ids[i]
-                var start = Int(roff[b])
-                var seq_len = Int(roff[b + 1]) - start
+                var start = Int(roff.unsafe_offset(b)[])
+                var seq_len = Int(roff.unsafe_offset(b + 1)[]) - start
                 for r in range(min(seq_len, 3)):
                     _dma_submit(
                         thread_id,
@@ -590,7 +597,11 @@ def _gated_delta_conv1d_kernel[
                     _dma_submit(
                         thread_id,
                         conv_state.unsafe_offset(
-                            (Int(slots[b]) * state_stride + e_c0) * 3
+                            (
+                                Int(slots.unsafe_offset(b)[]) * state_stride
+                                + e_c0
+                            )
+                            * 3
                         ).unsafe_bitcast[UInt8](),
                         windows.unsafe_offset(i * window_stride).unsafe_bitcast[
                             UInt8
@@ -606,12 +617,14 @@ def _gated_delta_conv1d_kernel[
     # input while compute works tile N, and defers waiting on tile N's
     # output store until tile N+1's own store has been submitted.
     var rows_this_core, r0 = _core_row_range(
-        core_id, Int(roff[batch_size]), num_cores
+        core_id, Int(roff.unsafe_offset(batch_size)[]), num_cores
     )
     var r1 = r0 + rows_this_core
     var has_body = False
     for b in range(batch_size):
-        if max(r0, Int(roff[b]) + 3) < min(r1, Int(roff[b + 1])):
+        if max(r0, Int(roff.unsafe_offset(b)[]) + 3) < min(
+            r1, Int(roff.unsafe_offset(b + 1)[])
+        ):
             has_body = True
     if not has_body:
         return
@@ -1019,36 +1032,38 @@ def gated_delta_conv1d_fwd_scalar_npu[
         var batch_item = idx[0]
         var channel = idx[1]
 
-        var seq_start = Int(p_roff[batch_item])
-        var seq_end = Int(p_roff[batch_item + 1])
+        var seq_start = Int(p_roff.unsafe_offset(batch_item)[])
+        var seq_end = Int(p_roff.unsafe_offset(batch_item + 1)[])
         var state_base = (
-            Int(p_slot[batch_item]) * v_stride + channel
+            Int(p_slot.unsafe_offset(batch_item)[]) * v_stride + channel
         ) * K_MINUS_1
 
         var taps = SIMD[DType.float32, KERNEL_SIZE](0)
         comptime for k in range(KERNEL_SIZE):
-            taps[k] = Float32(p_w[channel * KERNEL_SIZE + k])
+            taps[k] = Float32(p_w.unsafe_offset(channel * KERNEL_SIZE + k)[])
 
         var window = Array[Float32, K_MINUS_1](uninitialized=True)
         comptime for j in range(K_MINUS_1):
-            window[j] = Float32(p_state[state_base + j])
+            window[j] = Float32(p_state.unsafe_offset(state_base + j)[])
 
         for t in range(seq_start, seq_end):
-            var x = Float32(p_in[t * v_conv_dim + channel])
+            var x = Float32(p_in.unsafe_offset(t * v_conv_dim + channel)[])
             var acc = taps[0] * window[0]
             comptime for k in range(1, K_MINUS_1):
                 acc += taps[k] * window[k]
             acc += taps[K_MINUS_1] * x
-            p_out[t * v_conv_dim + channel] = Scalar[work_dtype](
-                _activate[SILU](acc)
-            )
+            p_out.unsafe_offset(t * v_conv_dim + channel)[] = Scalar[
+                work_dtype
+            ](_activate[SILU](acc))
             comptime for j in range(K_MINUS_1 - 1):
                 window[j] = window[j + 1]
             window[K_MINUS_1 - 1] = x
 
         comptime if WRITE_STATE:
             comptime for j in range(K_MINUS_1):
-                p_state[state_base + j] = Scalar[state_dtype](window[j])
+                p_state.unsafe_offset(state_base + j)[] = Scalar[state_dtype](
+                    window[j]
+                )
 
     elementwise[simd_width=1](
         conv_body,

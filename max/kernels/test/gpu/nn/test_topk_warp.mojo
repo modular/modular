@@ -72,7 +72,7 @@ def fill_row_major[
                 v = (b * n + i) % 1024
             else:
                 v = (i * 7 + b * 3) % num_distinct
-            ptr[b * n + i] = Scalar[dtype](Float64(v))
+            ptr.unsafe_offset(b * n + i)[] = Scalar[dtype](Float64(v))
 
 
 def check_matches_two_stage[

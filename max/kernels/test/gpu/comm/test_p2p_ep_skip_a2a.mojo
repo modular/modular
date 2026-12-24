@@ -41,7 +41,10 @@ def legalize_topk_ids[
         def is_duplicate() {imm} -> Int:
             for i in range(top_k):
                 for j in range(i + 1, top_k):
-                    if topk_ids_for_token[i] == topk_ids_for_token[j]:
+                    if (
+                        topk_ids_for_token.unsafe_offset(i)[]
+                        == topk_ids_for_token.unsafe_offset(j)[]
+                    ):
                         return i
             return -1
 

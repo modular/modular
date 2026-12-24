@@ -90,6 +90,7 @@ These proposals are still being discussed or refined.
 | [parameter-to-comptime](parameter-to-comptime.md) | Replace `@__parameter` with `comptime` statement modifier | Proposed |
 | [struct-extensions](struct-extensions.md)         | Struct extension mechanism                                | Draft    |
 | [unavailable-decorator](unavailable-decorator.md) | `@unavailable` decorator for intentionally-removed APIs   | Accepted |
+| [struct-field-defaults](struct-field-defaults.md) | Default values for structure fields                       | Proposed |
 
 ## Abandoned Proposals
 

@@ -786,8 +786,7 @@ DeviceContext::exportDmaBuf(const DeviceBuffer &buffer) {
   if (buffer.isHost() || buffer.kind_ != DeviceBuffer::BoxKind::Device)
     return Error("exportDmaBuf: the buffer must be device memory");
   int32_t fd = -1;
-  if (const char *err =
-          MojoHAL_DeviceContext_exportDmaBuf(&fd, mojoCtx_, buffer.mojoBox_))
+  if (const char *err = MojoHAL_DeviceBuffer_exportDmaBuf(&fd, buffer.mojoBox_))
     return takeError(err);
   if (fd < 0)
     return std::nullopt;

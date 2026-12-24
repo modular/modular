@@ -278,6 +278,8 @@ void M::MO::buildMoPipeline(mlir::OpPassManager &pm,
     pm.addPass(MO::createConstantFoldPass(cacheDir, kernelLibraryPaths));
 
   pm.addPass(MO::createInferLayouts());
+  // Before PatternFusion, so its collective fusions match the replacement ops.
+  pm.addPass(MO::createMaterializeSignalBuffers());
   MOGG::PatternFusionOptions patternFusionOpts;
   patternFusionOpts.targetDevice = opts.defaultDeviceLabel;
   patternFusionOpts.targetDeviceId = opts.defaultDeviceId;

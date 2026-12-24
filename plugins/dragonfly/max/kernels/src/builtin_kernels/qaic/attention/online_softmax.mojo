@@ -634,7 +634,9 @@ struct FAOnlineSoftmax[
 
                     comptime if instrumented:
                         if thread_id == 0 and r == row_start:
-                            tile_ts_buf[kvi * 16 + 10] = read_cycle_counter()
+                            tile_ts_buf.unsafe_offset(
+                                kvi * 16 + 10
+                            )[] = read_cycle_counter()
 
                     # Per-row mask bounds (identical to the row path).
                     var q_global = q_global_base + r
@@ -720,7 +722,9 @@ struct FAOnlineSoftmax[
 
                     comptime if instrumented:
                         if thread_id == 0 and r == row_start:
-                            tile_ts_buf[kvi * 16 + 11] = read_cycle_counter()
+                            tile_ts_buf.unsafe_offset(
+                                kvi * 16 + 11
+                            )[] = read_cycle_counter()
 
                     # All-masked row: p_pair[parity] stays zero, corr=1,
                     # state unchanged (matches the row-path continue).
@@ -738,10 +742,12 @@ struct FAOnlineSoftmax[
                     # the two predicates agree on every input this kernel can
                     # see.
                     if local_keep_excl <= local_drop_excl:
-                        correction_out[r] = SIMD[Self.dtype, 1](1)[0]
+                        correction_out.unsafe_offset(r)[] = SIMD[Self.dtype, 1](
+                            1
+                        )[0]
                         continue
 
-                    var old_state = running_state[r]
+                    var old_state = running_state.unsafe_offset(r)[]
 
                     var new_max: Scalar[FA_STATE_DTYPE]
                     var corr: Scalar[FA_STATE_DTYPE]
@@ -760,11 +766,13 @@ struct FAOnlineSoftmax[
                         new_max = max(old_state.max[0], tile_max)
                         corr = exp_approx(old_state.max[0] - new_max)
 
-                    correction_out[r] = corr.cast[Self.dtype]()
+                    correction_out.unsafe_offset(r)[] = corr.cast[Self.dtype]()
 
                     comptime if instrumented:
                         if thread_id == 0 and r == row_start:
-                            tile_ts_buf[kvi * 16 + 12] = read_cycle_counter()
+                            tile_ts_buf.unsafe_offset(
+                                kvi * 16 + 12
+                            )[] = read_cycle_counter()
 
                     # Pass 2: P = exp(S - new_max), staged in p_pair.
                     var m_vec = SIMD[Self.dtype, 32](new_max.cast[Self.dtype]())
@@ -783,16 +791,22 @@ struct FAOnlineSoftmax[
 
                     comptime if instrumented:
                         if thread_id == 0 and r == row_start:
-                            tile_ts_buf[kvi * 16 + 13] = read_cycle_counter()
+                            tile_ts_buf.unsafe_offset(
+                                kvi * 16 + 13
+                            )[] = read_cycle_counter()
 
-                    running_state[r] = OnlineState[FA_STATE_DTYPE, 1](
+                    running_state.unsafe_offset(r)[] = OnlineState[
+                        FA_STATE_DTYPE, 1
+                    ](
                         max=new_max,
                         sum=old_state.sum * corr + row_p_sum,
                     )
 
                     comptime if instrumented:
                         if thread_id == 0 and r == row_start:
-                            tile_ts_buf[kvi * 16 + 14] = read_cycle_counter()
+                            tile_ts_buf.unsafe_offset(
+                                kvi * 16 + 14
+                            )[] = read_cycle_counter()
 
                 # Paired P-store: one width=64 store per col_vec for both
                 # rows, no read-modify-write.
@@ -809,7 +823,9 @@ struct FAOnlineSoftmax[
         for r in range(row_start, row_end):
             comptime if instrumented:
                 if thread_id == 0 and r == row_start:
-                    tile_ts_buf[kvi * 16 + 10] = read_cycle_counter()
+                    tile_ts_buf.unsafe_offset(
+                        kvi * 16 + 10
+                    )[] = read_cycle_counter()
 
             # Per-row mask bounds. `local_keep_excl` = first column in
             # this tile that gets masked to -inf (causal + kv_len clamp);
@@ -897,7 +913,9 @@ struct FAOnlineSoftmax[
 
             comptime if instrumented:
                 if thread_id == 0 and r == row_start:
-                    tile_ts_buf[kvi * 16 + 11] = read_cycle_counter()
+                    tile_ts_buf.unsafe_offset(
+                        kvi * 16 + 11
+                    )[] = read_cycle_counter()
 
             # All-masked row: tile_state.max stays at -inf, merging would
             # give NaN via exp(-inf - -inf). Skip — state stays, corr=1, P
@@ -905,7 +923,7 @@ struct FAOnlineSoftmax[
             # is past every kept column; partial Q-tiles hit it on padded
             # rows (the in-load mask forces r >= q_rows to -inf).
             if local_keep_excl <= local_drop_excl:
-                correction_out[r] = SIMD[Self.dtype, 1](1)[0]
+                correction_out.unsafe_offset(r)[] = SIMD[Self.dtype, 1](1)[0]
                 var zero_vec = SIMD[Self.dtype, 32](0)
                 comptime for col_vec in range(num_col_vecs):
                     store_crouton_row_vec[Self.dtype, Self.BM, Self.BN](
@@ -913,7 +931,7 @@ struct FAOnlineSoftmax[
                     )
                 continue
 
-            var old_state = running_state[r]
+            var old_state = running_state.unsafe_offset(r)[]
 
             # Skip the OnlineState.merge call: its tile-sum result goes
             # unused once pass 2 below computes row_p_sum directly, which
@@ -937,11 +955,13 @@ struct FAOnlineSoftmax[
                 new_max = max(old_state.max[0], tile_max)
                 corr = exp_approx(old_state.max[0] - new_max)
 
-            correction_out[r] = corr.cast[Self.dtype]()
+            correction_out.unsafe_offset(r)[] = corr.cast[Self.dtype]()
 
             comptime if instrumented:
                 if thread_id == 0 and r == row_start:
-                    tile_ts_buf[kvi * 16 + 12] = read_cycle_counter()
+                    tile_ts_buf.unsafe_offset(
+                        kvi * 16 + 12
+                    )[] = read_cycle_counter()
 
             # Pass 2: write P = exp(S - new_max) and accumulate the row sum
             # so we can update l without going through merge. S was already
@@ -964,19 +984,23 @@ struct FAOnlineSoftmax[
 
             comptime if instrumented:
                 if thread_id == 0 and r == row_start:
-                    tile_ts_buf[kvi * 16 + 13] = read_cycle_counter()
+                    tile_ts_buf.unsafe_offset(
+                        kvi * 16 + 13
+                    )[] = read_cycle_counter()
 
             # l_new = l_old * corr + sum(p_tile). In the lazy branch corr
             # is 1 and new_max is old_max, so the sum stays referenced to
             # the old max.
-            running_state[r] = OnlineState[FA_STATE_DTYPE, 1](
+            running_state.unsafe_offset(r)[] = OnlineState[FA_STATE_DTYPE, 1](
                 max=new_max,
                 sum=old_state.sum * corr + row_p_sum,
             )
 
             comptime if instrumented:
                 if thread_id == 0 and r == row_start:
-                    tile_ts_buf[kvi * 16 + 14] = read_cycle_counter()
+                    tile_ts_buf.unsafe_offset(
+                        kvi * 16 + 14
+                    )[] = read_cycle_counter()
 
     @inline(.always)
     def _update_and_write_p_wide[
@@ -1099,7 +1123,9 @@ struct FAOnlineSoftmax[
 
                 comptime if instrumented:
                     if thread_id == 0 and r == row_start:
-                        tile_ts_buf[kvi * 16 + 10] = read_cycle_counter()
+                        tile_ts_buf.unsafe_offset(
+                            kvi * 16 + 10
+                        )[] = read_cycle_counter()
 
                 # Per-row mask bounds (identical to the row path).
                 var q_global = q_global_base + r
@@ -1219,16 +1245,20 @@ struct FAOnlineSoftmax[
 
                 comptime if instrumented:
                     if thread_id == 0 and r == row_start:
-                        tile_ts_buf[kvi * 16 + 11] = read_cycle_counter()
+                        tile_ts_buf.unsafe_offset(
+                            kvi * 16 + 11
+                        )[] = read_cycle_counter()
 
                 # All-masked row: see the 32-lane path's note on why this is
                 # an integer test on the mask bounds and not a sentinel test
                 # on the folded max.
                 if local_keep_excl <= local_drop_excl:
-                    correction_out[r] = SIMD[Self.dtype, 1](1)[0]
+                    correction_out.unsafe_offset(r)[] = SIMD[Self.dtype, 1](1)[
+                        0
+                    ]
                     continue
 
-                var old_state = running_state[r]
+                var old_state = running_state.unsafe_offset(r)[]
 
                 var new_max: Scalar[FA_STATE_DTYPE]
                 var corr: Scalar[FA_STATE_DTYPE]
@@ -1245,11 +1275,13 @@ struct FAOnlineSoftmax[
                     new_max = max(old_state.max[0], tile_max)
                     corr = exp_approx(old_state.max[0] - new_max)
 
-                correction_out[r] = corr.cast[Self.dtype]()
+                correction_out.unsafe_offset(r)[] = corr.cast[Self.dtype]()
 
                 comptime if instrumented:
                     if thread_id == 0 and r == row_start:
-                        tile_ts_buf[kvi * 16 + 12] = read_cycle_counter()
+                        tile_ts_buf.unsafe_offset(
+                            kvi * 16 + 12
+                        )[] = read_cycle_counter()
 
                 # Pass 2: P = exp(S - new_max), staged in p_pair.
                 var m_vec = SIMD[Self.dtype, 64](new_max.cast[Self.dtype]())
@@ -1280,16 +1312,22 @@ struct FAOnlineSoftmax[
 
                 comptime if instrumented:
                     if thread_id == 0 and r == row_start:
-                        tile_ts_buf[kvi * 16 + 13] = read_cycle_counter()
+                        tile_ts_buf.unsafe_offset(
+                            kvi * 16 + 13
+                        )[] = read_cycle_counter()
 
-                running_state[r] = OnlineState[FA_STATE_DTYPE, 1](
+                running_state.unsafe_offset(r)[] = OnlineState[
+                    FA_STATE_DTYPE, 1
+                ](
                     max=new_max,
                     sum=old_state.sum * corr + row_p_sum,
                 )
 
                 comptime if instrumented:
                     if thread_id == 0 and r == row_start:
-                        tile_ts_buf[kvi * 16 + 14] = read_cycle_counter()
+                        tile_ts_buf.unsafe_offset(
+                            kvi * 16 + 14
+                        )[] = read_cycle_counter()
 
             # Paired P-store: exact inverse of the wide load.
             # Interleaving the two rows' 64 channels reproduces the two

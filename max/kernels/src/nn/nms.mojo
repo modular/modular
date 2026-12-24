@@ -534,7 +534,7 @@ def _nms_greedy_kernel[
     var sh_row = sh_row_storage.unsafe_ptr()
 
     if tid == 0:
-        sh_row[0] = 0
+        sh_row[] = 0
 
     var pair = 0
 
@@ -551,23 +551,23 @@ def _nms_greedy_kernel[
                 if score > score_threshold.cast[dtype]():
                     # Eligible: keep the real score so the sort's total order
                     # matches the CPU path.
-                    sh_score[i] = score
-                    sh_alive[i] = True
+                    sh_score.unsafe_offset(i)[] = score
+                    sh_alive.unsafe_offset(i)[] = True
                 else:
                     # Ineligible (also NaN, which fails strict >): park at
                     # the finite floor -max_finite. Unlike the CPU filter's
                     # negative infinity, this finite key keeps the sort total
                     # on every dtype; ineligible lanes are also marked dead,
                     # so the key value never competes for selection.
-                    sh_score[i] = -Scalar[dtype].max_finite
-                    sh_alive[i] = False
-                sh_index[i] = Int32(i)
+                    sh_score.unsafe_offset(i)[] = -Scalar[dtype].max_finite
+                    sh_alive.unsafe_offset(i)[] = False
+                sh_index.unsafe_offset(i)[] = Int32(i)
                 i += BLOCK
             i = n + tid
             while i < PAD:
-                sh_score[i] = -Scalar[dtype].max_finite
-                sh_index[i] = Int32(0x7FFFFFFF)
-                sh_alive[i] = False
+                sh_score.unsafe_offset(i)[] = -Scalar[dtype].max_finite
+                sh_index.unsafe_offset(i)[] = Int32(0x7FFFFFFF)
+                sh_alive.unsafe_offset(i)[] = False
                 i += BLOCK
             barrier()
 
@@ -585,15 +585,17 @@ def _nms_greedy_kernel[
                         var partner = i ^ j
                         if partner > i:
                             var ascending_block = (i & k) == 0
-                            var vi = sh_score[i]
-                            var vj = sh_score[partner]
+                            var vi = sh_score.unsafe_offset(i)[]
+                            var vj = sh_score.unsafe_offset(partner)[]
                             # true when the lower lane must swap up
                             var wrong: Bool
                             if vi == vj:
                                 wrong = (
-                                    sh_index[i] > sh_index[partner]
+                                    sh_index.unsafe_offset(i)[]
+                                    > sh_index.unsafe_offset(partner)[]
                                 ) if ascending_block else (
-                                    sh_index[i] < sh_index[partner]
+                                    sh_index.unsafe_offset(i)[]
+                                    < sh_index.unsafe_offset(partner)[]
                                 )
                             else:
                                 # Geometrically-ascending blocks hold
@@ -607,15 +609,19 @@ def _nms_greedy_kernel[
                                     vi < vj
                                 )
                             if wrong:
-                                var t_s = sh_score[i]
-                                sh_score[i] = vj
-                                sh_score[partner] = t_s
-                                var t_i = sh_index[i]
-                                sh_index[i] = sh_index[partner]
-                                sh_index[partner] = t_i
-                                var t_a = sh_alive[i]
-                                sh_alive[i] = sh_alive[partner]
-                                sh_alive[partner] = t_a
+                                var t_s = sh_score.unsafe_offset(i)[]
+                                sh_score.unsafe_offset(i)[] = vj
+                                sh_score.unsafe_offset(partner)[] = t_s
+                                var t_i = sh_index.unsafe_offset(i)[]
+                                sh_index.unsafe_offset(
+                                    i
+                                )[] = sh_index.unsafe_offset(partner)[]
+                                sh_index.unsafe_offset(partner)[] = t_i
+                                var t_a = sh_alive.unsafe_offset(i)[]
+                                sh_alive.unsafe_offset(
+                                    i
+                                )[] = sh_alive.unsafe_offset(partner)[]
+                                sh_alive.unsafe_offset(partner)[] = t_a
                         i += BLOCK
                     j >>= 1
                 k <<= 1
@@ -633,14 +639,14 @@ def _nms_greedy_kernel[
                 if tid == 0:
                     var j = 0
                     while j < n:
-                        if sh_alive[j]:
-                            winner = sh_index[j]
-                            sh_alive[j] = False
+                        if sh_alive.unsafe_offset(j)[]:
+                            winner = sh_index.unsafe_offset(j)[]
+                            sh_alive.unsafe_offset(j)[] = False
                             break
                         j += 1
-                    sh_index[0] = winner
+                    sh_index[] = winner
                 barrier()
-                winner = sh_index[0]
+                winner = sh_index[]
                 if winner < 0:
                     break
 
@@ -649,13 +655,13 @@ def _nms_greedy_kernel[
                     # and both paths pin the same tie order, so the counts
                     # agree; the clamp guards against future drift so this
                     # can never write past the allocation.
-                    var row = sh_row[0]
+                    var row = sh_row[]
                     var out_rows = Int64(output_arg.dim[0]())
                     if row < out_rows:
                         output_arg.store((row, Idx[0]), Int64(b))
                         output_arg.store((row, Idx[1]), Int64(c))
                         output_arg.store((row, Idx[2]), Int64(winner))
-                    sh_row[0] = row + 1
+                    sh_row[] = row + 1
 
                 # Suppress remaining candidates that overlap the winner.
                 var w_y1 = rebind[Scalar[dtype]](
@@ -672,8 +678,8 @@ def _nms_greedy_kernel[
                 )
                 i = tid
                 while i < n:
-                    if sh_alive[i]:
-                        var cand = sh_index[i]
+                    if sh_alive.unsafe_offset(i)[]:
+                        var cand = sh_index.unsafe_offset(i)[]
                         if (
                             _iou_pair[dtype](
                                 w_y1,
@@ -695,7 +701,7 @@ def _nms_greedy_kernel[
                             )
                             > iou_threshold.cast[dtype]()
                         ):
-                            sh_alive[i] = False
+                            sh_alive.unsafe_offset(i)[] = False
                     i += BLOCK
                 barrier()
                 sel += 1

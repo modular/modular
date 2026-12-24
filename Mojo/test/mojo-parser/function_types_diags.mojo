@@ -228,6 +228,41 @@ def unsupported_access_set(x: Int) __accesses("unknown"):
     pass
 
 
+# expected-error @below {{expected '=' after 'nested_origins'}}
+def missing_nested_origins_equal() __accesses(nested_origins .read_none):
+    pass
+
+
+# expected-error @below {{cannot implicitly convert 'IntLiteral[1]' value to 'NestedOriginAccess'}}
+def invalid_nested_origin_mode_type() __accesses(nested_origins=1):
+    pass
+
+
+# expected-error @below {{'NestedOriginAccess' value has no attribute 'bogus'}}
+def unknown_nested_origin_mode() __accesses(nested_origins=.bogus):
+    pass
+
+
+def repeated_accesses_clause() __accesses("__unsafe_nested_origins_read_only")
+    # expected-error @below {{'__accesses' clause was already specified}}
+    __accesses(nested_origins=.read_none):
+    pass
+
+
+def duplicate_nested_origin_mode() __accesses(
+    nested_origins=.read_none,
+    # expected-error @below {{nested-origin access mode was already specified}}
+    nested_origins=.read_only,
+):
+    pass
+
+
+# expected-error @below {{nested-origin access mode was already specified}}
+@__unsafe_nested_origins_read_only
+def mixed_nested_origin_modes() __accesses(nested_origins=.read_none):
+    pass
+
+
 # expected-warning @below {{access specification is redundant with the argument's default access}}
 def redundant_access_spec(mut x: Int) __accesses(mut x):
     pass

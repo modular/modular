@@ -219,35 +219,53 @@ def pytest_arguments(suite: Suite, arguments: Sequence[str]) -> list[str]:
     ]
 
 
-def main(arguments: Sequence[str]) -> int:
-    """Runs a suite, or one check of it.
+def main(arguments: Sequence[str], *, run_args: Sequence[str] = ()) -> int:
+    """Runs a suite, checks it or maintains its baselines.
 
     Args:
         arguments: ``--suite-tests``, ``--suite-profiles`` for each
             directory of profiles, and then what pytest and the plugin get.
             ``--check`` with the name of a check runs that check instead.
+        run_args: Pytest defaults from the suite macro. The baseline parser
+            accepts only maintenance options and the suite inputs.
 
     Returns:
         The exit code of the pytest session or of the check, and 4 for
         arguments or directories that are not usable.
     """
     parser = suite_parser()
-    parser.add_argument("--check", default=None)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check")
+    mode.add_argument("--baseline")
     try:
         known, rest = parser.parse_known_args(arguments)
         suite = locate(known.suite_tests, known.suite_profiles)
+        if known.baseline is None:
+            rest = [*run_args, *rest]
         # Also before a check, so that an argument that no run can use
         # stops the program here.
         session = pytest_arguments(suite, rest)
     except SuiteError as error:
         print(f"{error}\n{parser.format_usage()}", file=sys.stderr)
         return EXIT_USAGE
-    if known.check is None:
+    if known.check is None and known.baseline is None:
         return int(pytest.main(session))
     # A module of its own, so that the program that is started with -m here
     # and in a check is this one and not a second copy named __main__.
+    module = CHECK
+    if known.baseline:
+        module = "test_common.endpoint_behavior.baseline"
+    elif known.check == "export":
+        module = "test_common.endpoint_behavior.export"
     completed = subprocess.run(
-        [sys.executable, "-m", CHECK, known.check, *suite.flags, *rest],
+        [
+            sys.executable,
+            "-m",
+            module,
+            known.baseline or known.check,
+            *suite.flags,
+            *rest,
+        ],
         env=os.environ | {"PYTHONPATH": os.pathsep.join(sys.path)},
         check=False,
     )

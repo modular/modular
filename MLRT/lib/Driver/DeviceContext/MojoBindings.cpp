@@ -309,6 +309,19 @@ MODULAR_EXPORT const char *AsyncRT_DeviceBuffer_hostPtr(void **result,
                   buffer->context().getHostAccessiblePointer(buffer->ptr()));
 }
 
+// Leaves `*result` at -1, with no error, where the device cannot export.
+MODULAR_EXPORT const char *
+AsyncRT_DeviceBuffer_exportDmaBuf(int *result, DeviceBuffer *buffer) {
+  M_PROFILE_TRACY_ZONE("AsyncRT_DeviceBuffer_exportDmaBuf",
+                       M_PROFILE_COLOR_GRAY);
+  ErrorOr<std::optional<int>> exported =
+      buffer->context().exportDmaBuf(*buffer);
+  if (exported.isError())
+    return raiseError(exported.getError());
+  *result = exported.get().value_or(-1);
+  return nullptr;
+}
+
 MODULAR_EXPORT const char *AsyncRT_DeviceContext_stream(DeviceStream **result,
                                                         DeviceContext *ctx) {
   M_PROFILE_TRACY_ZONE("AsyncRT_DeviceContext_stream", M_PROFILE_COLOR_GRAY);
@@ -1133,9 +1146,9 @@ llvm::ArrayRef<DeviceGraphNode> makeDepsArrayRef(const int32_t *depIds,
 // The first 14 parameters mirror AsyncRT_DeviceContext_enqueueFunctionDirect
 // and AsyncRT_DeviceStream_enqueueFunctionDirect because the Mojo
 // `_FunctionEnqueuer` trait routes all three through the same arg-packing
-// path (`DeviceFunction._call_with_pack[_checked]`). argSizes is accepted
-// to keep that shared parameter layout but is unused by the graph builder
-// (the CUDA/HIP graph APIs do not require it).
+// path (`LegacyDeviceFunction._legacy_call_with_pack_checked`). argSizes is
+// accepted to keep that shared parameter layout but is unused by the graph
+// builder (the CUDA/HIP graph APIs do not require it).
 //
 // The trailing (depIds, numDeps) pair carries the explicit dependency list
 // from Mojo into the C++ graph builder; see `makeDepsArrayRef` for the

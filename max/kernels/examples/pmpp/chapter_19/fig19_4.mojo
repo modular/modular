@@ -62,7 +62,7 @@ def conv_layer_batched(
                         + h * W_out
                         + w
                     )
-                    Y[out_idx] = 0.0
+                    Y.unsafe_offset(out_idx)[] = 0.0
 
                     for c in range(C):  # sum over all input feature maps
                         for p in range(K):  # K x K filter
@@ -76,7 +76,10 @@ def conv_layer_batched(
                                 var f_idx = (
                                     m * C * K * K + c * K * K + p * K + q
                                 )
-                                Y[out_idx] += X[x_idx] * F[f_idx]
+                                Y.unsafe_offset(out_idx)[] += (
+                                    X.unsafe_offset(x_idx)[]
+                                    * F.unsafe_offset(f_idx)[]
+                                )
 
 
 def main():

@@ -180,7 +180,7 @@ def checkpoint_tokens_ok(
     var prev = 0
     var ended = False
     for c in range(slots):
-        var t = Int(tokens[unsafe_offset=row * slots + c])
+        var t = Int(tokens.unsafe_offset(row * slots + c)[])
         if t == -1:
             ended = True
             continue
@@ -210,7 +210,7 @@ def checkpoint_trap(
         " tokens asks for a checkpoint it cannot take (each t: 0 < t < ",
         length,
         ", ascending, -1 trailing); first t = ",
-        tokens[unsafe_offset=row * slots],
+        tokens.unsafe_offset(row * slots)[],
         sep="",
     )
     abort()
@@ -238,12 +238,12 @@ def check_checkpoint_row[
     carry no check. (A launch with no tokens checks in
     `enqueue_checkpoints_none`.)
     """
-    var start = Int(row_offsets[unsafe_offset=row])
-    var end = Int(row_offsets[unsafe_offset=row + 1])
+    var start = Int(row_offsets.unsafe_offset(row)[])
+    var end = Int(row_offsets.unsafe_offset(row + 1)[])
     if not checkpoint_tokens_ok(tokens, row, slots, end - start):
         checkpoint_trap(op, tokens, row, slots, end - start)
     var k = row - 1
-    while k >= 0 and Int(row_offsets[unsafe_offset=k]) == start:
+    while k >= 0 and Int(row_offsets.unsafe_offset(k)[]) == start:
         if not checkpoint_tokens_ok(tokens, k, slots, 0):
             checkpoint_trap(op, tokens, k, slots, 0)
         k -= 1
@@ -261,13 +261,13 @@ def _checkpoints_none_kernel[
     none."""
     var i = block_idx.x * block_dim.x + thread_idx.x
     while i < Int(count):
-        if tokens[unsafe_offset=i] != -1:
+        if tokens.unsafe_offset(i)[] != -1:
             print(
                 op,
                 ": checkpoint entry ",
                 i,
                 " asks for t = ",
-                tokens[unsafe_offset=i],
+                tokens.unsafe_offset(i)[],
                 " in a batch of no tokens",
                 sep="",
             )
@@ -447,10 +447,10 @@ def _write_sequence_checkpoints[
 
     var length = end - first_token
     for c in range(slots):
-        var t = Int(tokens[unsafe_offset=batch_idx * slots + c])
+        var t = Int(tokens.unsafe_offset(batch_idx * slots + c)[])
         if t <= 0 or t >= length:
             continue
-        var dst = Int(rows[unsafe_offset=batch_idx * slots + c])
+        var dst = Int(rows.unsafe_offset(batch_idx * slots + c)[])
         var stop = chunk_start + t
         for position in range(max(0, stop - ring_len), stop):
             var value: SIMD[ring.dtype, simd_width]

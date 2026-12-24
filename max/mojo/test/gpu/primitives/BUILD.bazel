@@ -21,8 +21,9 @@ package(default_visibility = ["//max:consumers"])
     )
 ]
 
-# Rubin-only: the GPU probe calls SM107 structured-sparsity instructions and
-# the descriptor test checks the SM107A sparsity-version bit.
+# Rubin-only: the GPU probes call the SM107 structured-sparsity and TMEM
+# reduce-load instructions, and the descriptor test checks the SM107A
+# sparsity-version bit.
 mojo_test(
     name = "test_rubin_sparsity.mojo.test",
     size = "large",

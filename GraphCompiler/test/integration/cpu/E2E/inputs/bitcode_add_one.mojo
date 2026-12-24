@@ -22,4 +22,4 @@ def bitcode_add_one(
     n: Int,
 ) abi(.c):
     for i in range(n):
-        out_ptr[unsafe_offset=i] = in_ptr[unsafe_offset=i] + 1
+        out_ptr.unsafe_offset(i)[] = in_ptr.unsafe_offset(i)[] + 1

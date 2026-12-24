@@ -536,7 +536,7 @@ struct LocalDispatchTables[
         comptime assert Self.sf_block > 0
         var g = thread_idx.x
         if g < Self.n_groups:
-            offsets[g] = self.sf_start.unsafe_offset(
+            offsets.unsafe_offset(g)[] = self.sf_start.unsafe_offset(
                 g
             )[] - self.group_start.unsafe_offset(g)[] // UInt32(Self.sf_block)
 

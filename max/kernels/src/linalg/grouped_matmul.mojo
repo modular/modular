@@ -1391,8 +1391,8 @@ def _stage_usage_stats_kernel[
         # when it is removed, so no test pins it.
         launch_dependent_grids()
         wait_on_dependent_grids()
-    stats[0] = max_num_tokens_per_expert
-    stats[1] = num_active_experts
+    stats[] = max_num_tokens_per_expert
+    stats.unsafe_offset(1)[] = num_active_experts
 
 
 # Tile geometry of the tiled CUDA-core rowwise FP8 grouped matmul (the

@@ -740,7 +740,7 @@ struct BlockwiseFP8SwapAccumulator[
                         var n = n_base + h * 16 + j * 8
                         var m = m_base + r * 8 + i
                         if m < M and n < N:
-                            c_ptr[m * N + n] = self.acc[
+                            c_ptr.unsafe_offset(m * N + n)[] = self.acc[
                                 h * Self.half_size
                                 + r * Self.per_rep
                                 + j * 2

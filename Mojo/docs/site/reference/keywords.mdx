@@ -108,17 +108,13 @@ These keywords control which code runs and in what order.
 
 These keywords structure error propagation and recovery.
 
-| Keyword   | Purpose                                               |
-|-----------|-------------------------------------------------------|
-| `try`     | Begins an error-handling block                        |
-| `except`  | Error handler clause                                  |
-| `finally` | Always-execute clause in a `try` block                |
-| `raise`   | Raises an error                                       |
-| `assert`  | Checks a condition at `-D ASSERT=all` or `warn`       |
-
-A failed `assert` aborts at `-D ASSERT=all`, and prints a message and
-continues at `-D ASSERT=warn`. At other levels, including the default, it
-doesn't run.
+| Keyword   | Purpose                                |
+|-----------|----------------------------------------|
+| `try`     | Begins an error-handling block         |
+| `except`  | Error handler clause                   |
+| `finally` | Always-execute clause in a `try` block |
+| `raise`   | Raises an error                        |
+| `assert`  | Checks a condition                     |
 
 ### Declarations
 
@@ -150,11 +146,11 @@ Five operators are spelled as words rather than symbols. Symbolic operators
 
 These keywords control module imports.
 
-| Keyword  | Purpose                        |
-|----------|--------------------------------|
-| `import` | Imports a module               |
-| `from`   | Selective import from a module |
-| `as`     | Aliasing in imports            |
+| Keyword  | Purpose                                                                           |
+|----------|-----------------------------------------------------------------------------------|
+| `import` | Imports a module                                                                  |
+| `from`   | Selective import from a module                                                    |
+| `as`     | Aliasing in imports, binding in `except T as e`, `with ... as`, and `case ... as` |
 
 ### Compile-time
 
@@ -186,8 +182,6 @@ they can't be used as names unless escaped.
 
 | Keyword    | Notes                    |
 |------------|--------------------------|
-| `async`    |                          |
-| `await`    |                          |
 | `class`    | Use `struct`             |
 | `del`      |                          |
 | `fn`       | Removed; use `def`       |

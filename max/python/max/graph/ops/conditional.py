@@ -147,9 +147,9 @@ def cond(
         block.output(*graph.device_chains.pack(results))
         return [result.type for result in results]
 
-    with GraphBlock() as then_block:
+    with GraphBlock(hoist_weights=True) as then_block:
         then_types = _build_branch(then_block, then_fn, out_types_list)
-    with GraphBlock() as else_block:
+    with GraphBlock(hoist_weights=True) as else_block:
         _build_branch(else_block, else_fn, then_types)
 
     # Both blocks are fully populated. Now create the mo.if op with them

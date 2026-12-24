@@ -152,6 +152,34 @@ struct MaterializedDefault:
         self.field.noop()
         self.field = MemExample()
 
+    def update(mut self):
+        # expected-warning @+1 {{assignment to 'self.field' was never used}}
+        __mlir_op.`lit.materialize_into`[value=MemExample()](
+            __get_mvalue_as_litref(self.field)
+        )
+        self.field = MemExample()
+
+
+struct RegisterMaterializedDefault(TrivialRegisterPassable):
+    var field: Int
+    var other: Int
+
+    def __init__(out self):
+        __mlir_op.`lit.materialize_into`[value=Int(1)](
+            __get_mvalue_as_litref(self.field)
+        )
+        self.field = 2
+        self.other = 3
+
+
+def materialized_out(out result: MaterializedDefault):
+    result = MaterializedDefault()
+    # expected-warning @+1 {{assignment to 'result.field' was never used}}
+    __mlir_op.`lit.materialize_into`[value=MemExample()](
+        __get_mvalue_as_litref(result.field)
+    )
+    result.field = MemExample()
+
 
 # CHECK-LABEL: lit.fn @"unused_materialized
 # CHECK-NOT: lit.materialize_into
@@ -162,6 +190,27 @@ def unused_materialized():
     __mlir_op.`lit.materialize_into`[value=MemExample()](
         __get_mvalue_as_litref(_unused)
     )
+
+
+@fieldwise_init
+struct LinearField(Deinitable where False, Movable where False):
+    var x: Int
+
+
+# CHECK-LABEL: lit.struct.decl @LinearMaterializedDefault
+struct LinearMaterializedDefault(Deinitable where False, Movable where False):
+    var field: LinearField
+
+    # CHECK-LABEL: lit.fn @"__init__{{.*}}LinearMaterializedDefault
+    # CHECK-NOT: lit.materialize_into
+    # CHECK: lit.call {{.*}}@LinearField::@"__init__
+    # CHECK-NOT: lit.materialize_into
+    # CHECK: hlcf.return
+    def __init__(out self):
+        __mlir_op.`lit.materialize_into`[value=LinearField(1)](
+            __get_mvalue_as_litref(self.field)
+        )
+        self.field = LinearField(2)
 
 
 struct SharedToken(RegisterPassable):

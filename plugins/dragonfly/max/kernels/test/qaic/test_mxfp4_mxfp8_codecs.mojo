@@ -168,8 +168,10 @@ def _dequant_mxfp4_elem[
     var w = v % MXFP4_NUM_ELEMENTS_PER_CHUNK
     var row = (w % 64) // 2
     var k = 2 * (w // 64) + w % 2
-    var scale_byte = Int(chunk[row + 32 * (k // 32)])
-    var code = Int((chunk[128 + w // 2] >> UInt8(4 if w % 2 else 0)) & 0xF)
+    var scale_byte = Int(chunk.unsafe_offset(row + 32 * (k // 32))[])
+    var code = Int(
+        (chunk.unsafe_offset(128 + w // 2)[] >> UInt8(4 if w % 2 else 0)) & 0xF
+    )
     return e2m1_to_fp16(UInt8(code), bitcast[.float8_e8m0fnu](Int8(scale_byte)))
 
 
@@ -184,8 +186,8 @@ def _dequant_mxfp8_elem[
     var w = v % MXFP8_NUM_ELEMENTS_PER_CHUNK
     var row = (w % 64) // 2
     var k = 2 * (w // 64) + w % 2
-    var scale_byte = Int(chunk[row + 32 * (k // 32)])
-    var code = Int(chunk[128 + w])
+    var scale_byte = Int(chunk.unsafe_offset(row + 32 * (k // 32))[])
+    var code = Int(chunk.unsafe_offset(128 + w)[])
     return e4m3_to_fp16(UInt8(code), bitcast[.float8_e8m0fnu](Int8(scale_byte)))
 
 
@@ -206,8 +208,8 @@ def _compare_bits[
     var mismatches = 0
     for f in range(num_fibers):
         for v in range(elems_per_fiber):
-            var e = expect[f * expect_stride + v]
-            var g = decoded[f * decoded_stride + v]
+            var e = expect.unsafe_offset(f * expect_stride + v)[]
+            var g = decoded.unsafe_offset(f * decoded_stride + v)[]
             if bitcast[.uint16](e) != bitcast[.uint16](g):
                 mismatches += 1
                 if mismatches <= 4:

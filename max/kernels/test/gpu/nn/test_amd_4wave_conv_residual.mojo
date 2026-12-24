@@ -56,9 +56,11 @@ def _permute_filter_frsc_to_kpadded_host[
     var K_real = R * S * C
     for f in range(F):
         for k in range(K_real):
-            dst_ptr[f * K_padded + k] = src_ptr[f * K_real + k]
+            dst_ptr.unsafe_offset(f * K_padded + k)[] = src_ptr.unsafe_offset(
+                f * K_real + k
+            )[]
         for k in range(K_real, K_padded):
-            dst_ptr[f * K_padded + k] = Scalar[dtype](0)
+            dst_ptr.unsafe_offset(f * K_padded + k)[] = Scalar[dtype](0)
 
 
 def _conv2d_residual_host_ref[
@@ -105,15 +107,15 @@ def _conv2d_residual_host_ref[
                             if 0 <= h_in < H and 0 <= w_in < W:
                                 for c in range(C_in):
                                     var a = Float32(
-                                        input_host[
+                                        input_host.unsafe_offset(
                                             ((n * H + h_in) * W + w_in) * C_in
                                             + c
-                                        ]
+                                        )[]
                                     )
                                     var b = Float32(
-                                        filter_host[
+                                        filter_host.unsafe_offset(
                                             ((c_out * R + r) * S + s) * C_in + c
-                                        ]
+                                        )[]
                                     )
                                     acc = acc + a * b
                     # Cast through dtype to match kernel's post-cast
@@ -123,15 +125,15 @@ def _conv2d_residual_host_ref[
                         v = (Float32(v) + compute_lambda_bias).cast[out_dtype]()
                     if apply_residual:
                         var sk = Float32(
-                            residual_host[
+                            residual_host.unsafe_offset(
                                 ((n * H_out + h_out) * W_out + w_out) * C_out
                                 + c_out
-                            ]
+                            )[]
                         )
                         v = (Float32(v) + beta * sk).cast[out_dtype]()
-                    ref_host[
+                    ref_host.unsafe_offset(
                         ((n * H_out + h_out) * W_out + w_out) * C_out + c_out
-                    ] = v
+                    )[] = v
 
 
 def _compare[
@@ -150,8 +152,8 @@ def _compare[
     var n_exceed = 0
     var n_printed = 0
     for i in range(n_elems):
-        var a = Float32(actual[i])
-        var e = Float32(expected[i])
+        var a = Float32(actual.unsafe_offset(i)[])
+        var e = Float32(expected.unsafe_offset(i)[])
         var d = abs(a - e)
         var threshold = abs_tol + rel_tol * abs(e)
         var rel = d / max(abs(e), Float32(1e-5))

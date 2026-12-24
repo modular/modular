@@ -27,6 +27,7 @@ from max.nn.legacy.graph_groups import (
     BlockDiffusionGraphInputs,
     CollectiveRegions,
     ConvStates,
+    DebugOutputs,
     DecoderGraphInputs,
     DecoderGraphScratch,
     DecoderOutputs,
@@ -100,6 +101,7 @@ def _examples() -> list[GraphGroup[Any, Any]]:
             pinned_bitmask=t, wait_payload=t, device_bitmask_scratch=buf
         ),
         SpecDecodeOutputs(num_accepted=a, next_tokens=b, next_draft_tokens=a),
+        DebugOutputs(trace=(a, b)),
         Watermark(keys=(t,), state=(buf,), rows=(t,), preset=(t,)),
     ]
 

@@ -390,10 +390,10 @@ struct _Matmul[dtype: DType, simd_width: Int]:
 
             @inline(.always)
             def do_reduce_accum[
-                target_width: Int, _simd_width: SIMDLength
-            ](accum: Array[SIMD[Self.dtype, _simd_width], tile_n]) {
-                imm
-            } -> Array[SIMD[Self.dtype, target_width], tile_n]:
+                target_width: Int
+            ](accum: Array[SIMD[Self.dtype, _], tile_n]) {imm} -> Array[
+                SIMD[Self.dtype, target_width], tile_n
+            ]:
                 var accum_reduce = Array[
                     SIMD[Self.dtype, target_width], tile_n
                 ](fill=0)
@@ -448,7 +448,9 @@ struct _Matmul[dtype: DType, simd_width: Int]:
 
             for k in range(K):
                 var b_data = input_b_fn[_simd_width](n, k)
-                accum = b_data.fma(a_ptr[k].cast[Self.dtype](), accum)
+                accum = b_data.fma(
+                    a_ptr.unsafe_offset(k)[].cast[Self.dtype](), accum
+                )
 
             if accumulate:
                 accum += cn_ptr.unsafe_load[width=_simd_width]()

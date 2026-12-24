@@ -446,8 +446,9 @@ Mojo's `ASSERT` flag controls `debug_assert()` behavior:
 `debug_assert()` reads this value. Supported assertion levels are:
 
 - `none`: disable all assertions
-- `safe` (default in non-debug builds): only run assertions tagged
-  `assert_mode="safe"`
+- `safe` (default): only run assertions tagged `assert_mode="safe"`, except
+  in a [debug build](#using-debug_assert-with--d-assert), which runs every
+  assertion at this level
 - `all`: run every `debug_assert()` call
 - `warn`: run every assertion, but emit warnings instead of aborting
 
@@ -459,13 +460,21 @@ mojo run -D ASSERT=all hello.mojo
 
 ## Using `debug_assert()` with `-D ASSERT`
 
-`debug_assert()` is a runtime assertion controlled by the `-D ASSERT` flag,
-which defaults to `all` if `-D DEBUG` or `-D BUILD_TYPE=debug` is
-specified, and to `safe` otherwise. Other debug-related settings such as
-`-g` and `-O` don't affect `debug_assert()` behavior.
+`debug_assert()` is a runtime assertion controlled by the `-D ASSERT` flag.
 
-The `safe` mode runs only assertions explicitly tagged as
-low-overhead:
+Two defines mark a build as a *debug build*: `-D DEBUG`, with or without a
+value, and `-D BUILD_TYPE=debug`. The compiler doesn't set either one, so
+pass them yourself. Mojo checks only whether `DEBUG` is defined, so
+`-D DEBUG=0` also marks a debug build. `BUILD_TYPE` must be lowercase
+`debug`.
+
+In a debug build, the default `safe` level runs every `debug_assert()`, the
+same as `-D ASSERT=all`. `-D ASSERT=warn` and `-D ASSERT=none` still apply.
+Other debug-related settings such as `-g` and `-O` don't affect
+`debug_assert()` behavior.
+
+Outside a debug build, the `safe` mode runs only assertions explicitly
+tagged as low-overhead:
 
 ```mojo
 debug_assert[assert_mode="safe"](
@@ -474,8 +483,8 @@ debug_assert[assert_mode="safe"](
 )
 ```
 
-Untagged assertions written as `debug_assert(...)` run under `-D ASSERT=warn`
-and `-D ASSERT=all`. Conventionally:
+Untagged assertions written as `debug_assert(...)` run under `-D ASSERT=warn`,
+`-D ASSERT=all`, and at the default level in a debug build. Conventionally:
 
 - Tag constant-time checks such as bounds tests and integer comparisons
   with `assert_mode="safe"`
@@ -514,6 +523,7 @@ different things in Mojo.
 | Goal                                            | Flag                                  | Effect                                  |
 |-------------------------------------------------|---------------------------------------|-----------------------------------------|
 | Enable all `debug_assert()` checks              | `-D ASSERT=all`                       | Independent of `-g` and `-O`            |
+| Mark a debug build                              | `-D DEBUG` or `-D BUILD_TYPE=debug`   | Runs every `debug_assert()` at `safe`   |
 
 A typical debug configuration combines several of these flags:
 
@@ -532,9 +542,9 @@ mojo app.mojo
 
 uses `-O3`, emits no debug info and disables sanitizers.
 
-One exception is `debug_assert()`. Its default mode is `safe`, so
-assertions tagged as always-on still execute. Pass `-D ASSERT=none` to
-disable them.
+One exception is `debug_assert()`. Its default level, `safe`, still runs
+assertions tagged `assert_mode="safe"`. Pass `-D ASSERT=none` to disable
+them.
 
 ## Reading optimization and debug levels
 

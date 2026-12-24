@@ -652,13 +652,13 @@ def fa4_ws_exchange4[
     var buf = xchg_smem.unsafe_offset(
         (warp_group_idx * 2 + (exchange_seq & 1)) * UInt32(WARPGROUP_SIZE)
     )
-    buf[partition_g * UInt32(rows) + local_row] = partial
+    buf.unsafe_offset(partition_g * UInt32(rows) + local_row)[] = partial
 
     named_barrier[Int32(WARPGROUP_SIZE)](Int32(warp_group_idx))
 
-    var acc = buf[local_row]
+    var acc = buf.unsafe_offset(local_row)[]
     comptime for g in range(1, m_pack):
-        var other = buf[UInt32(g * rows) + local_row]
+        var other = buf.unsafe_offset(UInt32(g * rows) + local_row)[]
         comptime if op == "max":
             acc = max_ftz(acc, other)
         else:
@@ -899,27 +899,30 @@ def fa4_ws_intracta_combine[
                         (g * stage_blocks + sblk) * rows * stage_K
                     ).unsafe_offset(r * stage_K)
                 ).unsafe_store(v)
-    maxsum_smem[(g * rows + r) * 2] = own_max
-    maxsum_smem[(g * rows + r) * 2 + 1] = own_sum
+    maxsum_smem.unsafe_offset((g * rows + r) * 2)[] = own_max
+    maxsum_smem.unsafe_offset((g * rows + r) * 2 + 1)[] = own_sum
 
     named_barrier[Int32(WARPGROUP_SIZE)](Int32(warp_group_idx))
 
     # ---- (2) distributed combine: warp g owns cols [g*own_cols, +own_cols) ----
     var m: Float32
     comptime if m_pack == 2:
-        m = max_ftz(maxsum_smem[r * 2], maxsum_smem[(rows + r) * 2])
+        m = max_ftz(
+            maxsum_smem.unsafe_offset(r * 2)[],
+            maxsum_smem.unsafe_offset((rows + r) * 2)[],
+        )
     else:
         comptime assert m_pack == 4
         m = max_ftz(
-            maxsum_smem[r * 2],
-            maxsum_smem[(rows + r) * 2],
-            maxsum_smem[(2 * rows + r) * 2],
+            maxsum_smem.unsafe_offset(r * 2)[],
+            maxsum_smem.unsafe_offset((rows + r) * 2)[],
+            maxsum_smem.unsafe_offset((2 * rows + r) * 2)[],
         )
-        m = max_ftz(m, maxsum_smem[(3 * rows + r) * 2])
+        m = max_ftz(m, maxsum_smem.unsafe_offset((3 * rows + r) * 2)[])
 
     @__allow_legacy_any_origin_fields
     def scale_at[p: Int]() {imm} -> Scalar[accum_dtype]:
-        var mp = maxsum_smem[(p * rows + r) * 2]
+        var mp = maxsum_smem.unsafe_offset((p * rows + r) * 2)[]
         var d = mp - m
         comptime if use_fma:
             d = mul_ftz(d, scale_log2e)
@@ -927,7 +930,7 @@ def fa4_ws_intracta_combine[
 
     @__allow_legacy_any_origin_fields
     def lps_at[p: Int]() {imm} -> Scalar[accum_dtype]:
-        return maxsum_smem[(p * rows + r) * 2 + 1]
+        return maxsum_smem.unsafe_offset((p * rows + r) * 2 + 1)[]
 
     var scale = Array[Scalar[accum_dtype], m_pack](fill_with_unrolled=scale_at)
     var lps = Array[Scalar[accum_dtype], m_pack](fill_with_unrolled=lps_at)
@@ -1101,27 +1104,30 @@ def fa4_ws_level1_combine[
                         (g * stage_blocks + sblk) * rows * stage_K
                     ).unsafe_offset(r * stage_K)
                 ).unsafe_store(v)
-    maxsum_smem[(g * rows + r) * 2] = own_max
-    maxsum_smem[(g * rows + r) * 2 + 1] = own_sum
+    maxsum_smem.unsafe_offset((g * rows + r) * 2)[] = own_max
+    maxsum_smem.unsafe_offset((g * rows + r) * 2 + 1)[] = own_sum
 
     named_barrier[Int32(WARPGROUP_SIZE)](Int32(warp_group_idx))
 
     # ---- (2) cross-warp m = max_g m_g and the per-quarter scales / l_wg ----
     var m: Float32
     comptime if m_pack == 2:
-        m = max_ftz(maxsum_smem[r * 2], maxsum_smem[(rows + r) * 2])
+        m = max_ftz(
+            maxsum_smem.unsafe_offset(r * 2)[],
+            maxsum_smem.unsafe_offset((rows + r) * 2)[],
+        )
     else:
         comptime assert m_pack == 4
         m = max_ftz(
-            maxsum_smem[r * 2],
-            maxsum_smem[(rows + r) * 2],
-            maxsum_smem[(2 * rows + r) * 2],
+            maxsum_smem.unsafe_offset(r * 2)[],
+            maxsum_smem.unsafe_offset((rows + r) * 2)[],
+            maxsum_smem.unsafe_offset((2 * rows + r) * 2)[],
         )
-        m = max_ftz(m, maxsum_smem[(3 * rows + r) * 2])
+        m = max_ftz(m, maxsum_smem.unsafe_offset((3 * rows + r) * 2)[])
 
     @__allow_legacy_any_origin_fields
     def scale_at[p: Int]() {imm} -> Scalar[accum_dtype]:
-        var mp = maxsum_smem[(p * rows + r) * 2]
+        var mp = maxsum_smem.unsafe_offset((p * rows + r) * 2)[]
         var d = mp - m
         comptime if use_fma:
             d = mul_ftz(d, scale_log2e)
@@ -1129,7 +1135,7 @@ def fa4_ws_level1_combine[
 
     @__allow_legacy_any_origin_fields
     def lps_at[p: Int]() {imm} -> Scalar[accum_dtype]:
-        return maxsum_smem[(p * rows + r) * 2 + 1]
+        return maxsum_smem.unsafe_offset((p * rows + r) * 2 + 1)[]
 
     var scale = Array[Scalar[accum_dtype], m_pack](fill_with_unrolled=scale_at)
     var lps = Array[Scalar[accum_dtype], m_pack](fill_with_unrolled=lps_at)
@@ -1337,8 +1343,8 @@ def fa4_ws_level2_reduce_scatter_write[
                 if band_g == UInt32(
                     0
                 ):  # WG1 warp 0's lanes own all rows' (m,l)
-                    l2_maxsum_smem[r * 2] = own_max
-                    l2_maxsum_smem[r * 2 + 1] = own_sum
+                    l2_maxsum_smem.unsafe_offset(r * 2)[] = own_max
+                    l2_maxsum_smem.unsafe_offset(r * 2 + 1)[] = own_sum
 
         named_barrier[Int32(2 * WARPGROUP_SIZE)](Int32(3))
 
@@ -1359,8 +1365,8 @@ def fa4_ws_level2_reduce_scatter_write[
         var s1 = Float32(0)
         var l_acc = l0
         comptime if not single_wg:
-            var m1 = l2_maxsum_smem[r * 2]
-            var l1 = l2_maxsum_smem[r * 2 + 1]
+            var m1 = l2_maxsum_smem.unsafe_offset(r * 2)[]
+            var l1 = l2_maxsum_smem.unsafe_offset(r * 2 + 1)[]
             gmax = max_ftz(m0, m1)
             var d0 = m0 - gmax
             var d1 = m1 - gmax
@@ -1525,8 +1531,8 @@ def fa4_ws_level2_combine_partial[
                 ).unsafe_offset(r * stage_K)
             ).unsafe_store(v)
         if band_g == UInt32(0):  # WG1 warp 0's 32 lanes own all 32 rows' (m,l)
-            l2_maxsum_smem[r * 2] = own_max
-            l2_maxsum_smem[r * 2 + 1] = own_sum
+            l2_maxsum_smem.unsafe_offset(r * 2)[] = own_max
+            l2_maxsum_smem.unsafe_offset(r * 2 + 1)[] = own_sum
 
     # ---- (2) cross-WG rendezvous (fences l2_stage / l2_maxsum, all 256) ----
     named_barrier[Int32(2 * WARPGROUP_SIZE)](Int32(3))
@@ -1537,8 +1543,8 @@ def fa4_ws_level2_combine_partial[
     if warp_group_idx == UInt32(0):
         var m0 = own_max
         var l0 = own_sum
-        var m1 = l2_maxsum_smem[r * 2]
-        var l1 = l2_maxsum_smem[r * 2 + 1]
+        var m1 = l2_maxsum_smem.unsafe_offset(r * 2)[]
+        var l1 = l2_maxsum_smem.unsafe_offset(r * 2 + 1)[]
         var gmax = max_ftz(m0, m1)
         var d0 = m0 - gmax
         var d1 = m1 - gmax
@@ -1697,8 +1703,8 @@ def fa4_ws_splitk_reduce_scatter_write[
             ).unsafe_offset(lrow * UInt32(stage_K))
         ).unsafe_store(v)
     if band_g == UInt32(0):
-        maxsum_smem[r * 2] = own_max
-        maxsum_smem[r * 2 + 1] = own_sum
+        maxsum_smem.unsafe_offset(r * 2)[] = own_max
+        maxsum_smem.unsafe_offset(r * 2 + 1)[] = own_sum
 
     # ---- (2) fence the m_pack warps' staging (WG0-local) ----
     named_barrier[Int32(WARPGROUP_SIZE)](Int32(0))
@@ -3009,7 +3015,7 @@ def fa4_softmax[
                     var _ws_lse = rebind[
                         MutPointer[Scalar[accum_dtype], MutAnyOrigin]
                     ](ws_lse_ptr.value().unsafe_mut_cast[True]())
-                    _ws_lse[Int(_off)] = _lse
+                    _ws_lse.unsafe_offset(Int(_off))[] = _lse
 
     # Per-row score scratch: one warp's own quarter is `score_cols` wide
     # (== config.BN for the non-WS m_pack==1 layout).
@@ -3758,8 +3764,8 @@ def fa4_softmax[
                     )
                     # Neutral (max,sum): -inf never wins the cluster Gmax, and
                     # sum 0 zeroes this partition's combine weight regardless.
-                    maxsum[row * 2] = min_or_neg_inf[.float32]()
-                    maxsum[row * 2 + 1] = Float32(0)
+                    maxsum.unsafe_offset(row * 2)[] = min_or_neg_inf[.float32]()
+                    maxsum.unsafe_offset(row * 2 + 1)[] = Float32(0)
                     # Zero-fill all depth columns (WG0 covers the full range at
                     # 1Q) so peers' weight-0 DSMEM read of this partition is a
                     # finite 0.
@@ -3875,9 +3881,11 @@ def fa4_softmax[
     tcgen05_fence_after()
     # Apply per-token q_scale
     comptime if not QScaleType.is_null:
-        scale_log2e *= q_scale.value()[
-            warp_group_idx * UInt32(wg_row_offset) + row
-        ].cast[accum_dtype]()
+        scale_log2e *= (
+            q_scale.value()
+            .unsafe_offset(warp_group_idx * UInt32(wg_row_offset) + row)[]
+            .cast[accum_dtype]()
+        )
 
     var row_max: Float32 = peel_mask[
         rebind[StaticTuple[MaskStrategy, num_sets]](mask_strategies)
@@ -3999,7 +4007,9 @@ def fa4_softmax[
             var sink_weights_ptr = rebind[
                 ImmPointer[Scalar[qkv_type], ImmAnyOrigin]
             ](sink_weights.value())
-            sink_logit = sink_weights_ptr[q_head_idx].cast[accum_dtype]()
+            sink_logit = sink_weights_ptr.unsafe_offset(q_head_idx)[].cast[
+                accum_dtype
+            ]()
 
         comptime if use_fma:
             sink_weight = sink_logit
@@ -4313,7 +4323,7 @@ def fa4_softmax[
             comptime for i in range(num_sets):
                 main_iters += mask_iters[i]
             if main_iters != 0:
-                o_prod_mbar[1].wait(o_phase ^ UInt32(1))
+                o_prod_mbar.unsafe_offset(1)[].wait(o_phase ^ UInt32(1))
             inplace_prod.commit()
 
     # Do the final correction and write.
@@ -4339,7 +4349,9 @@ def fa4_softmax[
         @inline(.always)
         @__allow_legacy_any_origin_fields
         def wait_and_write_output() {imm}:
-            o_prod_mbar[warp_group_idx].wait(o_phase)  # consumer wait
+            o_prod_mbar.unsafe_offset(warp_group_idx)[].wait(
+                o_phase
+            )  # consumer wait
             tcgen05_fence_after()  # example 1
             # TODO: pass in a dedicated barrier that a q-writer can wait on in a persistent kernel?
 
@@ -4665,7 +4677,7 @@ def fa4_softmax[
                     # 256-count barrier(3) would HANG. `single_wg` drops the
                     # whole cross-WG transport rather than feeding it a neutral
                     # peer, which would not fix the barrier count.
-                    o_prod_mbar[0].wait(o_phase)
+                    o_prod_mbar[].wait(o_phase)
                     tcgen05_fence_after()
                     sk_epilogue[True]()
                     named_barrier[Int32(2 * WARPGROUP_SIZE)](2)
@@ -4678,11 +4690,11 @@ def fa4_softmax[
                     # of 16 KiB -- so it still spills into live ring slots that
                     # the MMA's epilogue reads between the o0 and o1 commits.
                     # Dropping WS_STAGE shrank the hazard; it did not remove it.
-                    o_prod_mbar[warp_group_idx].wait(o_phase)
+                    o_prod_mbar.unsafe_offset(warp_group_idx)[].wait(o_phase)
                     tcgen05_fence_after()
-                    o_prod_mbar[UInt32(1) - warp_group_idx].wait(
-                        o_phase ^ (total_iters_combined & UInt32(1))
-                    )
+                    o_prod_mbar.unsafe_offset(
+                        UInt32(1) - warp_group_idx
+                    )[].wait(o_phase ^ (total_iters_combined & UInt32(1)))
                     sk_epilogue[False]()
                     named_barrier[Int32(2 * WARPGROUP_SIZE)](4)
                 comptime if (
@@ -4698,7 +4710,7 @@ def fa4_softmax[
             if total_iters_combined == UInt32(1):
                 # T==1 fast path: WG0 alone holds all 4 quarters in TMEM_O0 (WG1
                 # returned at the num_q==1 early-out). 4-way combine + egress.
-                o_prod_mbar[0].wait(o_phase)
+                o_prod_mbar[].wait(o_phase)
                 tcgen05_fence_after()
                 comptime if splitk_combine_active:
                     # T==1 cross-CTA split-K: WG0's 4-way intra-CTA combine emits
@@ -4810,11 +4822,11 @@ def fa4_softmax[
                 # drained the KV ring, so the staging overwrite is safe. Parity
                 # phase (odd-T) mirrors the non-WS 1Q combine. (T==1 needs none:
                 # the MMA fast-path returns after o0 with no epilogue KV read.)
-                o_prod_mbar[warp_group_idx].wait(o_phase)
+                o_prod_mbar.unsafe_offset(warp_group_idx)[].wait(o_phase)
                 tcgen05_fence_after()
                 var ws_peer_wg = UInt32(1) - warp_group_idx
                 var ws_peer_phase = o_phase ^ (total_iters_combined & UInt32(1))
-                o_prod_mbar[ws_peer_wg].wait(ws_peer_phase)
+                o_prod_mbar.unsafe_offset(ws_peer_wg)[].wait(ws_peer_phase)
                 var ws_stage = (
                     ws_stage0 if warp_group_idx == UInt32(0) else ws_stage1
                 )
@@ -4960,7 +4972,7 @@ def fa4_softmax[
                 accum_dtype, BM // config.num_q, padded_ov_depth
             ](tmem_addr + UInt32(config.TMEM_O0))
             # Only o0 is produced (MMA skipped the o1 commit at T==1).
-            o_prod_mbar[0].wait(o_phase)
+            o_prod_mbar[].wait(o_phase)
             tcgen05_fence_after()
             comptime if splitk_combine_active:
                 # T==1 split-K combine (reduce-scatter): WG1 returned early, so
@@ -4981,8 +4993,8 @@ def fa4_softmax[
                 # Publish this partition's (row_max, row_sum). WG0-only at
                 # T==1, so `row` (in-WG tid) is the full softmax tid; partition
                 # 0 already folded the sink into row_max/row_sum above.
-                maxsum[row * 2] = row_max
-                maxsum[row * 2 + 1] = row_sum_total
+                maxsum.unsafe_offset(row * 2)[] = row_max
+                maxsum.unsafe_offset(row * 2 + 1)[] = row_sum_total
                 # Single-source O (o0*inv_row_sum): staged (own band -> regs,
                 # peers -> smem), published, then combined over this partition's
                 # own band.
@@ -5087,7 +5099,7 @@ def fa4_softmax[
         # its last V·P, so the last P in own's s_tmem has been consumed and
         # the slot is safe to repurpose for the cross-WG LSE exchange below.
         # MMA1 always runs and the TMEM reuse requires this wait.
-        o_prod_mbar[warp_group_idx].wait(o_phase)
+        o_prod_mbar.unsafe_offset(warp_group_idx)[].wait(o_phase)
         tcgen05_fence_after()
 
         # 3. LSE exchange through the (now-dead) s_tmem slot. Each WG writes
@@ -5153,7 +5165,7 @@ def fa4_softmax[
         # XORs in that bit. (Own's producer was already waited on above
         # before the LSE exchange.)
         var peer_phase = o_phase ^ (total_iters_combined & UInt32(1))
-        o_prod_mbar[peer_wg].wait(peer_phase)
+        o_prod_mbar.unsafe_offset(peer_wg)[].wait(peer_phase)
         tcgen05_fence_after()
 
         # 5. Build own + peer TMEM tiles at full-BM extent.
@@ -5216,8 +5228,8 @@ def fa4_softmax[
 
             # --- Publish (max,sum) for both WGs, then stage + reduce-scatter. ---
             tid = warp_group_idx * UInt32(WARPGROUP_SIZE) + row
-            maxsum[tid * 2] = global_max
-            maxsum[tid * 2 + 1] = global_sum
+            maxsum.unsafe_offset(tid * 2)[] = global_max
+            maxsum.unsafe_offset(tid * 2 + 1)[] = global_sum
             # Reduce-scatter (both WGs call; WG0 stages + combines, WG1 only
             # joins the phase-0 wait inside the helper): WG0 stages this CTA's
             # FULL O_cta -- its OWN depth band into the `o_final` registers, every

@@ -91,8 +91,8 @@ manager](#write-a-custom-context-manager) below.
 ## Write a custom context manager
 
 Writing a custom context manager is a matter of defining a
-[struct](/docs/manual/structs/) that implements two special *dunder* methods
-("double underscore" methods): `__enter__()` and `__exit__()`:
+[struct](/docs/manual/tour/structs/) that implements two special *dunder*
+methods ("double underscore" methods): `__enter__()` and `__exit__()`:
 
 - `__enter__()` is called by the `with` statement to enter the runtime context.
   The `__enter__()` method should initialize any state necessary for the context

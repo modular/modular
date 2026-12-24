@@ -82,7 +82,7 @@ def ld_test_fn[repeat: Int]():
     ].unsafe_dangling()
     var num_cols: UInt32 = 32
     tcgen05_alloc[1](ptr_tmem_addr, num_cols)
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
     _ = tcgen05_ld[
         datapaths=32,
         bits=32,
@@ -117,7 +117,7 @@ def st_test_fn():
     ].unsafe_dangling()
     var num_cols: UInt32 = 32
     tcgen05_alloc[1](ptr_tmem_addr, num_cols)
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
     var data = Array[Float32, 64](fill={})
     tcgen05_st[
         datapaths=32,
@@ -144,7 +144,7 @@ def cp_test_fn():
     ].unsafe_dangling()
     var num_cols: UInt32 = 32
     tcgen05_alloc[1](ptr_tmem_addr, num_cols)
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     var smem_tile = TileTensor(
         unsafe_stack_allocation[

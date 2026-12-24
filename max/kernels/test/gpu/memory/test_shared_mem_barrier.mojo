@@ -29,7 +29,7 @@ def test_shared_mem_barrier():
     ]()
 
     comptime for i in range(10):
-        mbar[i].init()
+        mbar.unsafe_offset(i)[].init()
 
 
 def main() raises:

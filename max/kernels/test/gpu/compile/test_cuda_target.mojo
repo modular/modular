@@ -126,7 +126,7 @@ def erf_elementwise[
         var offset = tid + Int(idx[0])
         if offset >= len:
             return
-        buf[offset] = erf(buf[offset])
+        buf.unsafe_offset(offset)[] = erf(buf.unsafe_offset(offset)[])
 
     elementwise[simd_width=simd_width_of[DType.float32]()](
         func, Coord(granularity), ctx
@@ -169,7 +169,7 @@ def erf_kernel[
     if tid >= len:
         return
 
-    buf[tid] = erf(buf[tid])
+    buf.unsafe_offset(tid)[] = erf(buf.unsafe_offset(tid)[])
 
 
 @inline(.always)
@@ -285,7 +285,7 @@ def gemm[
 
     @inline(.always)
     def set_c(row: Int, col: Int, val: Float32) {imm}:
-        c[row + col * m] = val
+        c.unsafe_offset(row + col * m)[] = val
 
     # Allocate B array into shared memory for tiling.
     var b_shared = unsafe_stack_allocation[
@@ -315,7 +315,7 @@ def gemm[
             b_val = get_b(r, col + j)
         else:
             b_val = 0
-        b_shared[i * TILE_SZ_B + j] = b_val
+        b_shared.unsafe_offset(i * TILE_SZ_B + j)[] = b_val
 
         barrier()
 
@@ -330,8 +330,9 @@ def gemm[
 
             # Compute the output element for each thread.
             for out_idx in range(TILE_SZ_B):
-                c_reg[out_idx] += (
-                    a_reg * b_shared[idx * TILE_SZ_RATIO + out_idx]
+                c_reg.unsafe_offset(out_idx)[] += (
+                    a_reg
+                    * b_shared.unsafe_offset(idx * TILE_SZ_RATIO + out_idx)[]
                 )
         barrier()
 
@@ -473,7 +474,7 @@ def block_reduce(val: Float32) -> Float32:
     var warp_sum = warp_sum_reduce(val)
 
     if lane == 0:
-        shared[warp] = warp_sum
+        shared.unsafe_offset(warp)[] = warp_sum
 
     barrier()
 

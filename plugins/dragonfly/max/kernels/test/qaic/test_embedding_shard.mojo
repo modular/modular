@@ -62,7 +62,7 @@ def _check(
     var buf_h = List(length=(LEAD_ROWS + rows) * hidden, fill=Float16(9))
     var table_h = buf_h.unsafe_ptr().unsafe_offset(LEAD_ROWS * hidden)
     for i in range(rows * hidden):
-        table_h[i] = Float16(
+        table_h.unsafe_offset(i)[] = Float16(
             (Float64(Int(_next_rand(rng) & 0xFFFF)) / 65536.0 - 0.5) * 8.0
         )
     var tok_h = List(
@@ -75,7 +75,7 @@ def _check(
         for k in range(hidden):
             var v = Float16(0)
             if local >= 0 and local < rows:
-                v = table_h[local * hidden + k] * scale
+                v = table_h.unsafe_offset(local * hidden + k)[] * scale
             want[i * hidden + k] = v
     var got = List(length=n * hidden, fill=Float16(0))
 

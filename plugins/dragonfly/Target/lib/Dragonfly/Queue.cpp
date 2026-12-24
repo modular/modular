@@ -120,7 +120,8 @@ M_driver_status_t buildArgDescriptors(
       break;
     case M_DRIVER_DRAGONFLY_ARG_KIND_BUFFER:
     case M_DRIVER_DRAGONFLY_ARG_KIND_BUFFER_READ_ONLY:
-    case M_DRIVER_DRAGONFLY_ARG_KIND_DMA_BUFFER: {
+    case M_DRIVER_DRAGONFLY_ARG_KIND_DMA_BUFFER:
+    case M_DRIVER_DRAGONFLY_ARG_KIND_BUFFER_DEFERRED: {
       if (argSizes[arg] != sizeof(uint64_t))
         return M_DRIVER_STATUS_INVALID_ARG;
       uint64_t address = 0;
@@ -143,9 +144,15 @@ M_driver_status_t buildArgDescriptors(
       for (uint32_t i = 0; i < numEnabledCores; ++i) {
         if (resolved->length == 0)
           isPlaceholder[i * numArgs + arg] = true;
-        else
+        else {
           descs[i * numArgs + arg] = mappedDescriptor(
               resolved->buf, resolved->offset, resolved->length, addrMode);
+          // A deferred arg takes no window at record time; the kernel maps
+          // regions of the allocation on demand.
+          if (argKind(launch, arg) ==
+              M_DRIVER_DRAGONFLY_ARG_KIND_BUFFER_DEFERRED)
+            descs[i * numArgs + arg].mapRule = QAIC_DEV_BUF_DEFERRED_MAP;
+        }
       }
       break;
     }

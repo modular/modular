@@ -270,6 +270,34 @@ DeclT &DeclResolver::createChildDecl(ASTDecl &parent, StringAttr name,
   return *decl;
 }
 
+/// Create a function before its signature, and thus its mangled name, is known.
+/// The parser can find it by source name once the AST declaration is
+/// registered, but it must not appear in the IR symbol table yet. Use
+/// `sym_namex` to reserve the attribute slot without publishing a `sym_name`.
+/// Signature resolution replaces the placeholder with the mangled `sym_name`
+/// and registers it in the IR symbol table.
+FnOp DeclResolver::createUnresolvedFunction(OpBuilder &builder, SMLoc loc,
+                                            StringAttr name) {
+  auto *ctx = getContext();
+  auto args = PogListAttr::get(ctx);
+  auto metadata = FnOriginMetadataAttr::get(
+      ctx, /*numImplicitOriginDecls=*/0, OriginSetAttr::get(ctx, {}),
+      /*definesInteriorOrigins=*/false, NestedOriginAccess::Unrestricted);
+  // Keep the single-result invariant even if signature resolution fails.
+  auto types = FunctionType::get(ctx, {}, {TypeCheckErrorType::get(ctx)});
+  auto signature =
+      GeneratorType::get({}, FuncType::get(types, metadata, args), args);
+
+  auto emptyName = builder.getStringAttr("");
+  auto fn = FnOp::create(builder, shared.translateLocation(loc), emptyName,
+                         name, signature);
+  fn->removeAttr("sym_name");
+  fn->setAttr("sym_namex", emptyName);
+  auto endBuilder = OpBuilder::atBlockEnd(fn.getBody());
+  EndFnOp::create(endBuilder, fn.getLoc(), /*unresolved=*/true);
+  return fn;
+}
+
 WitnessASTDecl &
 DeclResolver::createWitnessDecl(WitnessASTDecl::UnresolvedDecls unresolvedDecls,
                                 TraitSymbolAttr traitSymbol, SMLoc loc,

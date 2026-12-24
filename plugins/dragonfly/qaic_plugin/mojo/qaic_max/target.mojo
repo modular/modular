@@ -503,7 +503,7 @@ def npu_get_grid_config(
 
 
 def looks_like_pointer[T: AnyType]() -> Bool:
-    """Detects Pointer types by their base type name.
+    """Returns whether `T` is a Pointer type, by its base name.
 
     Parameters:
         T: The type to check.
@@ -516,7 +516,7 @@ def looks_like_pointer[T: AnyType]() -> Bool:
 
 
 def looks_like_tile_tensor[T: AnyType]() -> Bool:
-    """Detects TileTensor types by their base type name.
+    """Returns whether `T` is a TileTensor type, by its base name.
 
     Parameters:
         T: The type to check.
@@ -537,6 +537,19 @@ comptime _static_tile_tensor_size_matches[T: AnyType] = (
 On host (64-bit):   size_of[T]() == 8 (one 64-bit pointer, zero layout bytes)
 On Hexagon (32-bit): size_of[T]() == 4 (one 32-bit pointer, zero layout bytes)
 """
+
+
+def looks_like_deferred_buffer[T: AnyType]() -> Bool:
+    """Returns whether `T` is a `DeferredBuffer` type, by its base name.
+
+    Parameters:
+        T: The type to check.
+
+    Returns:
+        True if T is a `DeferredBuffer` type.
+    """
+    comptime base_name = reflect[T].base_name()
+    return base_name == "DeferredBuffer"
 
 
 def looks_like_static_tile_tensor[T: AnyType]() -> Bool:
@@ -599,6 +612,9 @@ enum NpuArgKind(ImplicitlyCopyable):
     case dynamic_tensor
     """Runtime-layout TileTensor: 2 FAM slots (data + metadata)."""
 
+    case deferred_buffer
+    """`DeferredBuffer`: 2 FAM slots (buffer handle + the struct's bytes)."""
+
     case pointer_like
     """`Pointer` or `DMAPointer` (host value may also be
     `List[QAicBufferDescriptor]`): 1 FAM slot."""
@@ -632,6 +648,8 @@ def npu_arg_kind[T: AnyType]() -> NpuArgKind:
         return .static_tensor
     elif looks_like_tile_tensor[T]():
         return .dynamic_tensor
+    elif looks_like_deferred_buffer[T]():
+        return .deferred_buffer
     elif looks_like_pointer[T]() or looks_like_dma_pointer[T]():
         return .pointer_like
     else:
@@ -889,6 +907,7 @@ def npu_slot_count[T: AnyType]() -> Int:
     Dispatches on `npu_arg_kind[T]()` — the shared classification —
     so slot counting and host-side packing stay in lockstep:
     - Dynamic TileTensor (runtime layout dims): 2 slots (data + metadata).
+    - DeferredBuffer: 2 slots (buffer handle + the struct's bytes).
     - Static TileTensor (all compile-time layout dims): 1 slot.
       The Hexagon struct is pointer-only, so the data FAM slot is sufficient.
     - Pointer: 1 slot.
@@ -901,7 +920,7 @@ def npu_slot_count[T: AnyType]() -> Int:
         The FAM slot count for `T`.
     """
     comptime match npu_arg_kind[T]():
-        case .dynamic_tensor:
+        case .dynamic_tensor | .deferred_buffer:
             return 2
         case .static_tensor | .pointer_like:
             return 1
@@ -910,11 +929,15 @@ def npu_slot_count[T: AnyType]() -> Int:
 
 
 def _npu_reads_inline[T: AnyType]() -> Bool:
-    """Returns whether `make_npu_wrapper` reads an argument of type `T` from
-    an inline slot in local storage: a scalar's value, or a dynamic
-    TileTensor's metadata."""
+    """Returns whether `make_npu_wrapper` reads an argument of type `T`
+    from an inline slot in local storage: a scalar's value, a dynamic
+    TileTensor's metadata, or a `DeferredBuffer`'s words."""
     comptime kind = npu_arg_kind[T]()
-    return kind == NpuArgKind.scalar or kind == NpuArgKind.dynamic_tensor
+    return (
+        kind == NpuArgKind.scalar
+        or kind == NpuArgKind.dynamic_tensor
+        or kind == NpuArgKind.deferred_buffer
+    )
 
 
 def _npu_inline_offset[
@@ -1041,6 +1064,9 @@ def make_npu_wrapper[
       device address, slot N+1 contains the metadata buffer address. The
       wrapper patches the metadata buffer's ptr_placeholder with the data
       address, producing a valid tensor struct in device memory.
+    - **DeferredBuffer**: 2 FAM slots. Slot N holds the deferred-map buffer
+      handle, slot N+1 the address of the struct's bytes; the wrapper writes
+      the handle into the struct's first word.
     - **Scalar/struct**: 1 FAM slot. Contains a pointer to the value, which
       the wrapper copies to aligned scratch before the call, then 1 FAM slot
       per nested `Pointer` / `TileTensor`, patched into the copy.
@@ -1069,9 +1095,9 @@ def make_npu_wrapper[
     var fam_idx: Int = 0
     # The runtime packs inline slots back to back in local storage at 4-byte
     # granularity with no 8-byte alignment, even for the first slot, so an
-    # 8-byte scalar can sit at an address a plain load of it
-    # faults on. Each scalar, and each dynamic TileTensor's metadata, is read
-    # from an aligned copy instead.
+    # 8-byte scalar can sit at an address a plain load of it faults on.
+    # Each scalar, each dynamic TileTensor's metadata, and each
+    # `DeferredBuffer`'s words, are read from an aligned copy instead.
     comptime inline_bytes = _npu_inline_offset[
         declared_arg_types, declared_arg_types.length
     ]()
@@ -1132,6 +1158,38 @@ def make_npu_wrapper[
                     count=size_of[ArgType](),
                 )
                 copy.unsafe_bitcast[UInt32]()[] = UInt32(data_addr)
+                result = rebind[ArgPtrType](
+                    Pointer[NoneType, MutAnyOrigin](
+                        unsafe_from_address=Int(copy)
+                    )
+                )
+                fam_idx += 2
+            case .deferred_buffer:
+                # DeferredBuffer: 2 FAM slots
+                #   Slot fam_idx:     deferred-map buffer handle
+                #   Slot fam_idx + 1: address of the struct's bytes
+                #
+                # The host bytes carry the device pointer in words 0-1; the
+                # copy in local storage replaces it with the 32-bit handle
+                # the kernel maps through. The struct's fields are 32-bit
+                # words; store them as such.
+                var handle = base.unsafe_offset(_npu_fam_word(fam_idx))[]
+                var struct_addr = base.unsafe_offset(
+                    _npu_fam_word(fam_idx + 1)
+                )[]
+                var copy = inline_copies.unsafe_offset(
+                    _npu_inline_offset[declared_arg_types, i]()
+                )
+                unsafe_memcpy(
+                    dest=copy,
+                    src=Pointer[UInt8, MutAnyOrigin](
+                        unsafe_from_address=Int(struct_addr)
+                    ),
+                    count=size_of[ArgType](),
+                )
+                var words = copy.unsafe_bitcast[UInt32]()
+                words.unsafe_offset(0)[] = UInt32(handle)
+                words.unsafe_offset(1)[] = 0
                 result = rebind[ArgPtrType](
                     Pointer[NoneType, MutAnyOrigin](
                         unsafe_from_address=Int(copy)
@@ -1243,6 +1301,10 @@ def _walk_npu_capture_leaves[
         comptime FieldType = r.field_types()[i]
         comptime rel_off = r.field_offset[index=i]()
         var field_off = base_off + rel_off
+        comptime assert not looks_like_deferred_buffer[FieldType](), (
+            "a DeferredBuffer must be a kernel parameter; closure captures"
+            " are not recorded as deferred-map descriptors"
+        )
 
         comptime if _is_npu_capture_leaf[FieldType]():
             visitor.visit_leaf(field_off)

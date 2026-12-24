@@ -218,6 +218,13 @@ parseOptionalOriginAccessSets(AsmParser &p,
 void printOriginAccessSets(AsmPrinter &p,
                            ArrayRef<OriginAccessSetAttr> accessSets);
 
+TypedAttr getNestedOriginAccessConstant(MLIRContext *ctx,
+                                        NestedOriginAccess access);
+ParseResult parseOptionalNestedOriginAccess(AsmParser &p, TypedAttr &access);
+/// Print the access mode with a leading space if requested and nonempty.
+void printNestedOriginAccess(AsmPrinter &p, FnOriginMetadataAttr metadata,
+                             bool leadingSpace);
+
 /// Return true if the origin set parameter is an empty set.
 bool isEmptyOriginSet(TypedAttr attr);
 

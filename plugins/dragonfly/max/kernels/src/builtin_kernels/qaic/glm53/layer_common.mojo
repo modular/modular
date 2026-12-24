@@ -22,8 +22,8 @@ one wrote on another core. Each stage is its own `@inline(.never)` function
 guards, either of which hangs the kernel; `fused_attn_mxfp6.mojo`). The two
 all-reduces of a layer run as phases on core 0's HVX threads
 (`qshmem_allreduce_put_body`), in place on the sublayer's partial sum, and
-the launch goes through `_enqueue_layer_kernel`, the only dispatch that
-carries the qshmem regions.
+the launch goes through `_enqueue_layer_kernel`, which carries the qshmem
+regions.
 """
 
 from std.math import align_up, ceildiv
@@ -658,12 +658,12 @@ def _prefill_ar_reduce(
         own.unsafe_store[HVX_LANES](i, sum)
         red.unsafe_store[HVX_LANES](i, sum)
     for i in range(vec_elems, count):
-        var acc = contribution(0)[i].cast[.float32]()
+        var acc = contribution(0).unsafe_offset(i)[].cast[.float32]()
         for p in range(1, n_pes):
-            acc += contribution(p)[i].cast[.float32]()
+            acc += contribution(p).unsafe_offset(i)[].cast[.float32]()
         var sum = acc.cast[.float16]()
-        own[i] = sum
-        red[i] = sum
+        own.unsafe_offset(i)[] = sum
+        red.unsafe_offset(i)[] = sum
 
 
 @inline(.never)
@@ -780,13 +780,15 @@ def prefill_allreduce_phase[
         # `qshmem_my_pe` answers only on NSP0: the lead publishes it before
         # the barrier, as `qshmem_allreduce_2stage_kernel` does.
         if is_lead:
-            header[_AR_HEADER_PE_WORD] = UInt32(qshmem_my_pe())
-            header[_AR_HEADER_NPES_WORD] = UInt32(qshmem_n_pes())
+            header.unsafe_offset(_AR_HEADER_PE_WORD)[] = UInt32(qshmem_my_pe())
+            header.unsafe_offset(_AR_HEADER_NPES_WORD)[] = UInt32(
+                qshmem_n_pes()
+            )
         global_barrier[num_cores]()
         comptime if stamp_base >= 0:
             glm53_stamp(stamp_base)
-        var pe = Int(header[_AR_HEADER_PE_WORD])
-        var n_pes = Int(header[_AR_HEADER_NPES_WORD])
+        var pe = Int(header.unsafe_offset(_AR_HEADER_PE_WORD)[])
+        var n_pes = Int(header.unsafe_offset(_AR_HEADER_NPES_WORD)[])
         var nelems = nbytes // 2
         var piece = align_up(
             ceildiv(nelems, ceildiv(nelems, _PREFILL_AR_PIECE_ELEMS)),
@@ -801,7 +803,7 @@ def prefill_allreduce_phase[
         var n_workers = Int(npu_num_cores()) * _AR_NUM_COMPUTE_THREADS
         var seq: UInt32 = 0
         if is_lead:
-            seq = header[_AR_LAYER_AR2_SEQ_WORD]
+            seq = header.unsafe_offset(_AR_LAYER_AR2_SEQ_WORD)[]
         var done = 0
         while done < nelems:
             var count = min(piece, nelems - done)
@@ -809,7 +811,7 @@ def prefill_allreduce_phase[
             var src = partial.unsafe_offset(done)
             if is_lead:
                 seq += 1
-                header[_AR_LAYER_AR2_SEQ_WORD] = seq
+                header.unsafe_offset(_AR_LAYER_AR2_SEQ_WORD)[] = seq
                 _prefill_ar_scatter(
                     src, raw, landings, signals, seq, pe, n_pes, count, part
                 )

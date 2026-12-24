@@ -1161,6 +1161,21 @@ def main() raises:
             fmt=FMT_PERTOKEN,
         ](ctx, UInt32(0x61D00030), String("g pertok"))
 
+        # One sequence past 1024 pages per row: 1100 pages of 128
+        # tokens. The VTCM table copy holds 32 x 1024 entries in total,
+        # so a single sequence this deep fits only under the total bound. The
+        # `nonzero` gate below fails a launch that writes nothing.
+        var g_deep: List[Int] = [140800]
+        all_ok &= run_kvquant[
+            num_cores=DRAGONFLY_NUM_CORES,
+            n_heads=1,
+            n_kv_heads=1,
+            head_dim=512,
+            page_size=128,
+            local_window=0,
+            fmt=FMT_MXINT8,
+        ](ctx, g_deep, UInt32(0x61D00040), String("g deep 1100pg"))
+
         # --- block-sparse decode on the int8 and MXINT8 caches: gemma-4 shard
         # and MiniMax M3 (top-16 blocks; TP=4 shard H=16 Hkv=1, full H=64
         # Hkv=4, D=128). All blocks equal the dense kernel bit for bit. ---

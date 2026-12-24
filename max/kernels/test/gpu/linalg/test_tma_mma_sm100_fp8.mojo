@@ -187,8 +187,8 @@ def tma_umma_kernel_ss[
     var mma_mbar = tma_mbar.unsafe_offset(1)
 
     if thread_idx.x == 0:
-        tma_mbar[0].init()
-        mma_mbar[0].init()
+        tma_mbar[].init()
+        mma_mbar[].init()
 
     var tma_phase: UInt32 = 0
     var mma_phase: UInt32 = 0
@@ -204,7 +204,7 @@ def tma_umma_kernel_ss[
     # tensor memory allocation
     barrier()
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     comptime if num_threads > 128:
         if thread_idx.x >= 128:
@@ -252,23 +252,23 @@ def tma_umma_kernel_ss[
 
     for i in range(num_iters):
         if elect_one_thread:
-            tma_mbar[0].expect_bytes(Int32(expected_bytes))
+            tma_mbar[].expect_bytes(Int32(expected_bytes))
 
             var m = block_idx.y * BM
             var n = block_idx.x * BN
             var k = i * BK
             a_tma_op.async_copy(
                 a_smem_tile,
-                tma_mbar[0],
+                tma_mbar[],
                 (m, k) if transpose_a else (k, m),
             )
             b_tma_op.async_copy(
                 b_smem_tile,
-                tma_mbar[0],
+                tma_mbar[],
                 (k, n) if transpose_b else (n, k),
             )
 
-        tma_mbar[0].wait(tma_phase)
+        tma_mbar[].wait(tma_phase)
         tma_phase ^= 1
 
         if elect_one_thread:
@@ -301,7 +301,7 @@ def tma_umma_kernel_ss[
 
             mma_arrive(mma_mbar)
 
-        mma_mbar[0].wait(mma_phase)
+        mma_mbar[].wait(mma_phase)
         mma_phase ^= 1
 
     c_frag = tcgen05_ld[
@@ -437,8 +437,8 @@ def tma_umma_kernel_ts_fp8[
     var mma_mbar = tma_mbar.unsafe_offset(1)
 
     if thread_idx.x == 0:
-        tma_mbar[0].init()
-        mma_mbar[0].init()
+        tma_mbar[].init()
+        mma_mbar[].init()
 
     var tma_phase: UInt32 = 0
     var mma_phase: UInt32 = 0
@@ -454,7 +454,7 @@ def tma_umma_kernel_ts_fp8[
     # tensor memory allocation
     barrier()
 
-    var tmem_addr = ptr_tmem_addr[0]
+    var tmem_addr = ptr_tmem_addr[]
 
     comptime if num_threads > 128:
         if thread_idx.x >= 128:
@@ -531,11 +531,11 @@ def tma_umma_kernel_ts_fp8[
 
         # Load B by TMA
         if elect_one_thread:
-            tma_mbar[0].expect_bytes(Int32(expected_bytes))
+            tma_mbar[].expect_bytes(Int32(expected_bytes))
 
             b_tma_op.async_copy(
                 b_smem_tile,
-                tma_mbar[0],
+                tma_mbar[],
                 (i * BK, block_idx.x * BN) if transpose_b else (
                     block_idx.x * BN,
                     i * BK,
@@ -543,7 +543,7 @@ def tma_umma_kernel_ts_fp8[
             )
 
         # Sync TMA and tcgen05_st because the latter can sync across warps.
-        tma_mbar[0].wait(tma_phase)
+        tma_mbar[].wait(tma_phase)
         tma_phase ^= 1
 
         if elect_one_thread:
@@ -579,7 +579,7 @@ def tma_umma_kernel_ts_fp8[
 
             mma_arrive(mma_mbar)
 
-        mma_mbar[0].wait(mma_phase)
+        mma_mbar[].wait(mma_phase)
         mma_phase ^= 1
 
     # Each thread owns a row in c tile. This is inefficient but to

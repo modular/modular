@@ -19,8 +19,6 @@ from std.testing import TestSuite, assert_false, assert_true
 
 from max.gpu.host.info import A100, MI300X
 
-comptime _MI300X_TARGET = MI300X
-
 
 def _assert_ordered(text: String, first: String, second: String) raises:
     """Asserts that both substrings appear in `text` and that `first`
@@ -89,7 +87,7 @@ def test_compile_store_amdgpu_default_scope() raises:
     def my_store(ptr: Pointer[Int32, MutAnyOrigin], v: Int32):
         Atomic[Int32].store[ordering=.release](ptr, v)
 
-    var asm = String(compile_info[my_store, target=_MI300X_TARGET]())
+    var asm = String(compile_info[my_store, target=MI300X]())
 
     assert_true("buffer_wbl2 sc0 sc1" in asm)
     assert_true("global_store_dword" in asm)
@@ -105,7 +103,7 @@ def test_compile_load_amdgpu_default_scope() raises:
     ):
         dst[] = Atomic[Int32].load[ordering=.acquire](ptr)
 
-    var asm = String(compile_info[my_load, target=_MI300X_TARGET]())
+    var asm = String(compile_info[my_load, target=MI300X]())
 
     assert_true("global_load_dword" in asm)
     assert_true("buffer_inv sc0 sc1" in asm)
@@ -120,7 +118,7 @@ def test_compile_store_amdgpu_agent_scope() raises:
     def my_store(ptr: Pointer[Int32, MutAnyOrigin], v: Int32):
         Atomic[Int32, scope="agent"].store[ordering=.release](ptr, v)
 
-    var asm = String(compile_info[my_store, target=_MI300X_TARGET]())
+    var asm = String(compile_info[my_store, target=MI300X]())
 
     assert_true("global_store_dword" in asm)
     assert_false("buffer_wbl2 sc0 sc1" in asm)
@@ -136,9 +134,7 @@ def test_compile_store_load_amdgpu_llvm_ir() raises:
         dst[] = Atomic[Int32].load[ordering=.acquire](ptr)
 
     var ir = String(
-        compile_info[
-            my_kernel, target=_MI300X_TARGET, emission_kind=.llvm_opt
-        ]()
+        compile_info[my_kernel, target=MI300X, emission_kind=.llvm_opt]()
     )
 
     assert_true("store atomic" in ir)

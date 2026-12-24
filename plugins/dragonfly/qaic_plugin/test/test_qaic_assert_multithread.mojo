@@ -61,14 +61,14 @@ def multithread_assert_kernel(
     var tid = Int(qshim_get_thread_id())
 
     # Phase 1: announce arrival.
-    out_val[tid] = 1
+    out_val.unsafe_offset(tid)[] = 1
 
     # Phase 2: only the targeted thread asserts.
     if tid == _ASSERT_THREAD:
         assert 1 == 2, "deliberate failure"
 
     # Phase 3: signal normal completion.
-    out_val[tid] = 2
+    out_val.unsafe_offset(tid)[] = 2
 
 
 # ===-----------------------------------------------------------------------===#

@@ -189,6 +189,14 @@ public:
   virtual FailureOr<ResolvedStructHandle> resolveStructOp(TypedAttr typeValue,
                                                           bool acceptAsync) = 0;
 
+  /// Check whether a field has a default without evaluating its expression.
+  virtual FailureOr<bool> hasStructFieldDefault(ResolvedStructHandle resolved,
+                                                size_t index);
+
+  /// Read a stored field default, resolving its expression first if necessary.
+  virtual FailureOr<TypedAttr>
+  resolveStructFieldDefault(ResolvedStructHandle resolved, size_t index);
+
   /// Resolve the conformance op for a struct and trait in this context.
   /// For now, this conformance op is always parametric (non-concrete).
   ///

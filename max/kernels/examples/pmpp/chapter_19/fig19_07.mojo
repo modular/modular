@@ -86,10 +86,10 @@ def conv_layer_forward_kernel(
                 for q in range(K):
                     var x_idx = idx_x(n, c, h + p, w + q, N, C, H, W)
                     var f_idx = idx_f(m, c, p, q, M, C, K)
-                    acc += X[x_idx] * F[f_idx]
+                    acc += X.unsafe_offset(x_idx)[] * F.unsafe_offset(f_idx)[]
 
         var y_idx = idx_y(n, m, h, w, N, M, H_out, W_out)
-        Y[y_idx] = acc
+        Y.unsafe_offset(y_idx)[] = acc
 
 
 def main() raises:

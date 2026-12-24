@@ -144,7 +144,10 @@ def convd_impl[
                         c += SIMD_W
                     # Tail (N not multiple of 64).
                     while c < N:
-                        output[row_base + c] = output[row_base + c] + bias[c]
+                        output.unsafe_offset(row_base + c)[] = (
+                            output.unsafe_offset(row_base + c)[]
+                            + bias.unsafe_offset(c)[]
+                        )
                         c += 1
 
 

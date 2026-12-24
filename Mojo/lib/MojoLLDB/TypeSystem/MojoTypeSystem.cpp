@@ -1255,9 +1255,7 @@ MojoTypeSystem::addFieldToStruct(LIT::StructASTDecl *structDecl,
   OpBuilder builder = structDecl->getDeclEndBuilder();
   auto newField = LIT::StructFieldOp::create(
       builder, getSharedState().translateLocation(structDecl->getLoc()), name,
-      mlir::Type::getFromOpaquePointer(type), LIT::DocStringAttr(),
-      /*isDocHidden=*/false, /*allowLegacyAnyOrigin=*/false,
-      /*annotations=*/ArrayAttr());
+      mlir::Type::getFromOpaquePointer(type));
   auto *fieldDecl = &getSharedState().declResolver->addDecl(
       newField, structDecl->getLoc(), name, structDecl, {}, {}, -1);
   impl->dataLayoutContext->invalidateCache(structDecl->getToolingType());

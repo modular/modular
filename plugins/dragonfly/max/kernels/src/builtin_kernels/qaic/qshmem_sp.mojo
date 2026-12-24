@@ -166,7 +166,7 @@ def _sp_split_kernel(
     if Int(npu_thread_idx()) != 0:
         return
 
-    valid_rows[0] = UInt32(valid)
+    valid_rows[] = UInt32(valid)
     if copy_bytes > 0:
         _ = DMAOps.wait(
             DMAOps.submit_linear_copy(
@@ -184,7 +184,7 @@ def _sp_split_kernel(
             i, SIMD[DType.uint8, HVX_VECTOR_SIZE](0)
         )
     for i in range(vec_bytes, tail_bytes):
-        tail[i] = 0
+        tail.unsafe_offset(i)[] = 0
 
 
 def sp_split_rank(
@@ -383,9 +383,9 @@ def _sp_allgather_body(
     var header = sp_data.unsafe_bitcast[UInt32]()
     var blocks = sp_data.unsafe_offset(_SP_HEADER_BYTES)
 
-    var seq = header[_SP_HDR_AG_SEQ] + 1
-    header[_SP_HDR_AG_SEQ] = seq
-    header[_SP_HDR_PROGRESS] = _AR_PROGRESS_ENTER
+    var seq = header.unsafe_offset(_SP_HDR_AG_SEQ)[] + 1
+    header.unsafe_offset(_SP_HDR_AG_SEQ)[] = seq
+    header.unsafe_offset(_SP_HDR_PROGRESS)[] = _AR_PROGRESS_ENTER
 
     var handles = Array[UInt32, _QSHMEM_AR_MAX_RANKS](fill=0)
     var pending = Array[Bool, _QSHMEM_AR_MAX_RANKS](fill=False)
@@ -407,7 +407,7 @@ def _sp_allgather_body(
         )
         pending[pe] = True
         _ = DMAOps.wait(staged)
-    header[_SP_HDR_PROGRESS] = _AR_PROGRESS_SLOT_PUBLISHED
+    header.unsafe_offset(_SP_HDR_PROGRESS)[] = _AR_PROGRESS_SLOT_PUBLISHED
 
     for p in range(n_pes):
         if p == pe:
@@ -418,14 +418,18 @@ def _sp_allgather_body(
             QSHMEM_SIGNAL_SET,
             Int32(p),
         )
-        header[_SP_HDR_PROGRESS] = _AR_PROGRESS_READY_SENT_BASE + UInt32(p)
+        header.unsafe_offset(
+            _SP_HDR_PROGRESS
+        )[] = _AR_PROGRESS_READY_SENT_BASE + UInt32(p)
 
     # Entry barrier, as in the 1-stage kernel: no get of this call starts
     # until every rank has retired the previous one.
     for p in range(n_pes):
         if p == pe:
             continue
-        header[_SP_HDR_PROGRESS] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
+        header.unsafe_offset(
+            _SP_HDR_PROGRESS
+        )[] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
         _qshmem_wait_until_retry(
             signals.unsafe_offset(
                 _SP_AG_SIGNAL_READY_BASE + p
@@ -439,7 +443,9 @@ def _sp_allgather_body(
         var p = (pe + j) % n_pes
         var p_bytes = sp_valid_rows(p, rows_per_rank, total_rows) * row_bytes
         if p_bytes > 0:
-            header[_SP_HDR_PROGRESS] = _AR_PROGRESS_GET_BASE + UInt32(p)
+            header.unsafe_offset(
+                _SP_HDR_PROGRESS
+            )[] = _AR_PROGRESS_GET_BASE + UInt32(p)
             var block = blocks.unsafe_offset(p * block_bytes)
             _sp_get_chunked(block, block, p_bytes, p)
             handles[p] = DMAOps.submit_linear_copy(
@@ -456,12 +462,16 @@ def _sp_allgather_body(
             QSHMEM_SIGNAL_SET,
             Int32(p),
         )
-        header[_SP_HDR_PROGRESS] = _AR_PROGRESS_DONE_SENT_BASE + UInt32(p)
+        header.unsafe_offset(
+            _SP_HDR_PROGRESS
+        )[] = _AR_PROGRESS_DONE_SENT_BASE + UInt32(p)
 
     for p in range(n_pes):
         if p == pe:
             continue
-        header[_SP_HDR_PROGRESS] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
+        header.unsafe_offset(
+            _SP_HDR_PROGRESS
+        )[] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
         _qshmem_wait_until_retry(
             signals.unsafe_offset(
                 _SP_AG_SIGNAL_DONE_BASE + p
@@ -469,14 +479,14 @@ def _sp_allgather_body(
             QSHMEM_CMP_GE,
             seq,
         )
-    header[_SP_HDR_PROGRESS] = _AR_PROGRESS_GETS_DONE
+    header.unsafe_offset(_SP_HDR_PROGRESS)[] = _AR_PROGRESS_GETS_DONE
 
     # The next call's gets land in the same blocks, so every copy out of them
     # retires first.
     for p in range(n_pes):
         if pending[p]:
             _ = DMAOps.wait(handles[p])
-    header[_SP_HDR_PROGRESS] = _AR_PROGRESS_DONE
+    header.unsafe_offset(_SP_HDR_PROGRESS)[] = _AR_PROGRESS_DONE
 
 
 def qshmem_sp_allgather_rank[
@@ -711,9 +721,9 @@ def qshmem_sp_reduce_scatter_kernel[
     var seq: UInt32 = 0
     if is_lead:
         var signals_any = signals.as_unsafe_any_origin()
-        seq = header[_SP_HDR_RS_SEQ] + 1
-        header[_SP_HDR_RS_SEQ] = seq
-        header[_SP_HDR_RS_PROGRESS] = _AR_PROGRESS_ENTER
+        seq = header.unsafe_offset(_SP_HDR_RS_SEQ)[] + 1
+        header.unsafe_offset(_SP_HDR_RS_SEQ)[] = seq
+        header.unsafe_offset(_SP_HDR_RS_PROGRESS)[] = _AR_PROGRESS_ENTER
 
         # Peers can only pull from a qshmem region, so the rows each peer owns
         # are staged into this rank's block for it.
@@ -737,7 +747,9 @@ def qshmem_sp_reduce_scatter_kernel[
         for k in range(n_ranks):
             if pending[k]:
                 _ = DMAOps.wait(handles[k])
-        header[_SP_HDR_RS_PROGRESS] = _AR_PROGRESS_SLOT_PUBLISHED
+        header.unsafe_offset(
+            _SP_HDR_RS_PROGRESS
+        )[] = _AR_PROGRESS_SLOT_PUBLISHED
 
         for p in range(n_ranks):
             if p == rank:
@@ -748,18 +760,18 @@ def qshmem_sp_reduce_scatter_kernel[
                 QSHMEM_SIGNAL_SET,
                 Int32(p),
             )
-            header[_SP_HDR_RS_PROGRESS] = _AR_PROGRESS_READY_SENT_BASE + UInt32(
-                p
-            )
+            header.unsafe_offset(
+                _SP_HDR_RS_PROGRESS
+            )[] = _AR_PROGRESS_READY_SENT_BASE + UInt32(p)
 
         # Entry barrier: no get of this call starts until every rank has
         # retired the previous one.
         for p in range(n_ranks):
             if p == rank:
                 continue
-            header[
+            header.unsafe_offset(
                 _SP_HDR_RS_PROGRESS
-            ] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
+            )[] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
             _qshmem_wait_until_retry(
                 signals.unsafe_offset(
                     _SP_RS_SIGNAL_READY_BASE + p
@@ -772,7 +784,9 @@ def qshmem_sp_reduce_scatter_kernel[
         for j in range(1, n_ranks):
             var p = (rank + j) % n_ranks
             if my_rows > 0:
-                header[_SP_HDR_RS_PROGRESS] = _AR_PROGRESS_GET_BASE + UInt32(p)
+                header.unsafe_offset(
+                    _SP_HDR_RS_PROGRESS
+                )[] = _AR_PROGRESS_GET_BASE + UInt32(p)
                 _sp_get_chunked(
                     blocks.unsafe_offset(p * block_bytes),
                     blocks.unsafe_offset((n_ranks + rank) * block_bytes),
@@ -785,9 +799,9 @@ def qshmem_sp_reduce_scatter_kernel[
                 QSHMEM_SIGNAL_SET,
                 Int32(p),
             )
-            header[_SP_HDR_RS_PROGRESS] = _AR_PROGRESS_DONE_SENT_BASE + UInt32(
-                p
-            )
+            header.unsafe_offset(
+                _SP_HDR_RS_PROGRESS
+            )[] = _AR_PROGRESS_DONE_SENT_BASE + UInt32(p)
 
     # Every landing has arrived; all threads share the reduce.
     sync_hvx_threads_across_nsps(UInt32(thread_id), npu_num_cores())
@@ -814,15 +828,15 @@ def qshmem_sp_reduce_scatter_kernel[
     for i in range(pad_start, pad_start + vec_count, HVX_LANES):
         x_sp.unsafe_store[HVX_LANES](i, SIMD[dtype, HVX_LANES](0))
     for i in range(pad_start + vec_count, pad_start + pad_count):
-        x_sp[i] = 0
+        x_sp.unsafe_offset(i)[] = 0
 
     if is_lead:
         for p in range(n_ranks):
             if p == rank:
                 continue
-            header[
+            header.unsafe_offset(
                 _SP_HDR_RS_PROGRESS
-            ] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
+            )[] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
             _qshmem_wait_until_retry(
                 signals.unsafe_offset(
                     _SP_RS_SIGNAL_DONE_BASE + p
@@ -830,7 +844,7 @@ def qshmem_sp_reduce_scatter_kernel[
                 QSHMEM_CMP_GE,
                 seq,
             )
-        header[_SP_HDR_RS_PROGRESS] = _AR_PROGRESS_DONE
+        header.unsafe_offset(_SP_HDR_RS_PROGRESS)[] = _AR_PROGRESS_DONE
 
     # Exit barrier: the next launch reads every core's slice of `x_sp`.
     sync_hvx_threads_across_nsps(UInt32(thread_id), npu_num_cores())
@@ -1065,9 +1079,9 @@ def qshmem_sp_all_to_all_kernel(
     var out_row_bytes = n_pes * row_bytes if reverse else row_bytes
     var my_rows = sp_valid_rows(pe, rows_per_rank, total_rows)
 
-    var seq = header[_SP_HDR_A2A_SEQ] + 1
-    header[_SP_HDR_A2A_SEQ] = seq
-    header[_SP_HDR_A2A_PROGRESS] = _AR_PROGRESS_ENTER
+    var seq = header.unsafe_offset(_SP_HDR_A2A_SEQ)[] + 1
+    header.unsafe_offset(_SP_HDR_A2A_SEQ)[] = seq
+    header.unsafe_offset(_SP_HDR_A2A_PROGRESS)[] = _AR_PROGRESS_ENTER
 
     var staged = Array[UInt32, _QSHMEM_AR_MAX_RANKS](fill=0)
     var is_staged = Array[Bool, _QSHMEM_AR_MAX_RANKS](fill=False)
@@ -1120,7 +1134,7 @@ def qshmem_sp_all_to_all_kernel(
     for k in range(n_pes):
         if is_staged[k]:
             _ = DMAOps.wait(staged[k])
-    header[_SP_HDR_A2A_PROGRESS] = _AR_PROGRESS_SLOT_PUBLISHED
+    header.unsafe_offset(_SP_HDR_A2A_PROGRESS)[] = _AR_PROGRESS_SLOT_PUBLISHED
 
     for p in range(n_pes):
         if p == pe:
@@ -1131,16 +1145,18 @@ def qshmem_sp_all_to_all_kernel(
             QSHMEM_SIGNAL_SET,
             Int32(p),
         )
-        header[_SP_HDR_A2A_PROGRESS] = _AR_PROGRESS_READY_SENT_BASE + UInt32(p)
+        header.unsafe_offset(
+            _SP_HDR_A2A_PROGRESS
+        )[] = _AR_PROGRESS_READY_SENT_BASE + UInt32(p)
 
     # Entry barrier: no get of this call starts until every rank has retired
     # the previous one.
     for p in range(n_pes):
         if p == pe:
             continue
-        header[
+        header.unsafe_offset(
             _SP_HDR_A2A_PROGRESS
-        ] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
+        )[] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
         _qshmem_wait_until_retry(
             signals.unsafe_offset(
                 _SP_A2A_SIGNAL_READY_BASE + p
@@ -1156,7 +1172,9 @@ def qshmem_sp_all_to_all_kernel(
             p, rows_per_rank, total_rows
         )
         if recv_rows > 0:
-            header[_SP_HDR_A2A_PROGRESS] = _AR_PROGRESS_GET_BASE + UInt32(p)
+            header.unsafe_offset(
+                _SP_HDR_A2A_PROGRESS
+            )[] = _AR_PROGRESS_GET_BASE + UInt32(p)
             var landing = blocks.unsafe_offset(p * block_bytes)
             _sp_get_chunked(
                 landing,
@@ -1192,7 +1210,9 @@ def qshmem_sp_all_to_all_kernel(
             QSHMEM_SIGNAL_SET,
             Int32(p),
         )
-        header[_SP_HDR_A2A_PROGRESS] = _AR_PROGRESS_DONE_SENT_BASE + UInt32(p)
+        header.unsafe_offset(
+            _SP_HDR_A2A_PROGRESS
+        )[] = _AR_PROGRESS_DONE_SENT_BASE + UInt32(p)
 
     # The reverse output's padding rows are zero, as the other SP ops leave
     # theirs; the copies above write only rows below `my_rows`.
@@ -1205,14 +1225,14 @@ def qshmem_sp_all_to_all_kernel(
                 i, SIMD[DType.uint8, HVX_VECTOR_SIZE](0)
             )
         for i in range(vec_bytes, tail_bytes):
-            tail[i] = 0
+            tail.unsafe_offset(i)[] = 0
 
     for p in range(n_pes):
         if p == pe:
             continue
-        header[
+        header.unsafe_offset(
             _SP_HDR_A2A_PROGRESS
-        ] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
+        )[] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
         _qshmem_wait_until_retry(
             signals.unsafe_offset(
                 _SP_A2A_SIGNAL_DONE_BASE + p
@@ -1220,14 +1240,14 @@ def qshmem_sp_all_to_all_kernel(
             QSHMEM_CMP_GE,
             seq,
         )
-    header[_SP_HDR_A2A_PROGRESS] = _AR_PROGRESS_GETS_DONE
+    header.unsafe_offset(_SP_HDR_A2A_PROGRESS)[] = _AR_PROGRESS_GETS_DONE
 
     # The next call's gets land in the same blocks, so every copy out of them
     # retires first.
     for p in range(n_pes):
         if pending[p]:
             _ = DMAOps.wait(handles[p])
-    header[_SP_HDR_A2A_PROGRESS] = _AR_PROGRESS_DONE
+    header.unsafe_offset(_SP_HDR_A2A_PROGRESS)[] = _AR_PROGRESS_DONE
 
 
 def qshmem_sp_all_to_all_rank[

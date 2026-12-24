@@ -16,8 +16,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from test_common.endpoint_behavior.gate import ResultType
-from test_common.endpoint_behavior.markers import behavior_test, group
+from test_common.endpoint_behavior.markers import behavior, group
 from test_common.endpoint_behavior.plugin import Report
 from test_common.endpoint_client.client import EndpointClient
 
@@ -29,13 +28,10 @@ QUESTION = (HERE / "question.txt").read_text().strip()
 LIMIT = int((HERE.parent / "limit.txt").read_text())
 
 
-@behavior_test(
-    description="A chat completion has status 200",
-    result=ResultType.VERDICT,
-    default=True,
-)
+@behavior.verdict(default=True)
 async def test_chat_answers(client: EndpointClient, report: Report) -> None:
+    """A chat completion has status 200"""
     response = await client.chat(
         [{"role": "user", "content": QUESTION}], max_tokens=LIMIT
     )
-    report.verdict(response.status == 200, f"status {response.status}")
+    report(response.status == 200, f"status {response.status}")

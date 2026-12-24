@@ -206,8 +206,8 @@ def reader_kernel[
                 last_g = g
             break
 
-    torn_counts[slot] = torn
-    max_seen[slot] = last_g
+    torn_counts.unsafe_offset(slot)[] = torn
+    max_seen.unsafe_offset(slot)[] = last_g
 
 
 # ===----------------------------------------------------------------------=== #

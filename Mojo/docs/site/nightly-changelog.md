@@ -10,6 +10,32 @@ This version is still a work in progress.
 
 ## Language enhancements
 
+- Struct fields may now have a default value:
+
+  ```mojo
+  @fieldwise_init
+  struct Options:
+      var retries = 3
+      var verbose = False
+      var name: String
+
+      def __init__(out self):
+          self.name = "local"
+          self.verbose = True
+  ```
+
+  `Options()` calls the handwritten initializer. Both defaults are set
+  before its body runs, so it only needs to set `name` and can override
+  `verbose`.
+
+  `Options(retries=5, name="batch")` calls the generated fieldwise initializer.
+  Since `name` follows a defaulted field, all three arguments are keyword-only.
+  `name` is still required, and `verbose` stays `False`.
+
+  A declaration like `var retries = 3` infers the field type (`Int`).
+  Default expressions can use the struct's compile-time parameters, but cannot
+  refer to other field values.
+
 - Extended ownership transfer in pattern matching. In an unguarded case,
   `var` bindings can now move values out of owned nested tuple, struct field,
   and union payload values. List and dictionary patterns do not yet
@@ -54,12 +80,26 @@ This version is still a work in progress.
 
 ## Library performance improvements
 
+- [#8136](https://github.com/modular/modular/issues/8136) -
+  `Set.symmetric_difference_update()` and `^=` now change the set in place
+  instead of building a new set, so their cost depends on the size of the
+  other set only. They also no longer need a `Copyable` hasher builder.
+  Contributed by [@calinrus-dev](https://github.com/calinrus-dev) in
+  [#8142](https://github.com/modular/modular/pull/8142).
+
 ## Library changes
 
 - `logger.Level` is now an `enum`. Its cases and their ordering are unchanged,
   and it is now `Hashable`. A `match` over `Level` is exhaustive, so remove any
   `case _` arm. A `Level` can no longer be built from an integer, and its
   `_value` field is gone.
+
+- `reflect[T].field_default[idx]` returns the declared field default as a
+  compile-time `Optional`. The `Defaultable` initializer now uses declared
+  defaults before falling back to each field type's default constructor.
+
+- `PrefetchRW`, `PrefetchLocality` and `PrefetchCache` in `std.sys` are now
+  `enum`s.
 
 - The new `std.enums` package converts `enum` values to and from the names
   of their cases. `enum_to_string()` returns the name of a value's case, such
@@ -72,6 +112,10 @@ This version is still a work in progress.
 
 - `Span.as_ref()` is deprecated. Use `Span.unsafe_ptr()`, which returns the
   same pointer.
+
+- The `ptr[unsafe_offset=i]` subscript on `Pointer` is deprecated. Use
+  `ptr.unsafe_offset(i)[]`, which makes it clear that the offset produces a
+  new pointer that is then dereferenced.
 
 - `compile_info()` now takes its `emission_kind` parameter as the new
   `EmissionKind` enum from `std.compile`, with cases `asm`, `llvm`,
@@ -110,6 +154,16 @@ This version is still a work in progress.
   `MutUnsafeUntrackedOrigin`. The `Unsafe` prefix marks this origin usage as
   explicitly unsafe, since the compiler cannot properly track lifetimes of
   values or enforce exclusivity checking through this origin.
+
+- `Never` now conforms to `Comparable`, `Equatable`, `Hashable`, and
+  `Writable`, so it can fill a type parameter that requires one of them. For
+  example, a function that doesn't raise can now be passed to generic code
+  that requires a `Writable` error type.
+
+- Indexing an `Array` with a compile-time `Int` or an integer literal now
+  returns a reference to that element alone, as `Tuple` already does. A call
+  can now mutate two different elements at once, as in `swap(a[0], a[2])`.
+  Before, the compiler rejected such calls as aliasing.
 
 ## GPU programming
 
@@ -164,6 +218,14 @@ This version is still a work in progress.
   [@MSedgeMC](https://github.com/MSedgeMC) in
   [#7980](https://github.com/modular/modular/pull/7980).
 
+- [#7755](https://github.com/modular/modular/issues/7755) - `sqrt()` of an
+  integer now computes in the integer's own type instead of converting it to
+  `Int`, so it is correct for values that don't fit in `Int`. For example,
+  `sqrt(UInt64(10**19))` now returns `3162277660` instead of `0`, and
+  `UInt128`, `Int256` and `UInt256` inputs give the right result. Contributed
+  by [@hachimitu-6221](https://github.com/hachimitu-6221) in
+  [#8095](https://github.com/modular/modular/pull/8095).
+
 - [#7787](https://github.com/modular/modular/issues/7787) - A field can now be
   moved out of a value before a nested loop when an assignment restores the
   field after the loop. Previously the compiler rejected this.
@@ -174,6 +236,13 @@ This version is still a work in progress.
   between builds. A negative literal now gives the magnitude, as a cast to
   this type does, and a literal below `2**-127` rounds to `2**-127`, because
   the type has no zero.
+
+- [#8083](https://github.com/modular/modular/issues/8083) - `isfinite()` now
+  works on `Float8_e4m3fn`, `Float8_e4m3fnuz`, `Float8_e5m2`,
+  `Float8_e5m2fnuz` and `Float8_e8m0fnu` values. It used to fail to compile
+  for these types. Contributed by
+  [@haruno-haru](https://github.com/haruno-haru) in
+  [#8084](https://github.com/modular/modular/pull/8084).
 
 - A float literal too large for its type now gives an infinity, or the largest
   finite value in a type that has no infinity. Before, `Float32(5.1e38)` and
@@ -191,11 +260,23 @@ This version is still a work in progress.
   as `Float8_e4m3fnuz(-1e-10)`, is now `0.0` instead of NaN. These formats have
   no negative zero, and the sign bit alone is their NaN.
 
+- [#8080](https://github.com/modular/modular/issues/8080) - `isnan()` now
+  returns `True` for the NaN of `Float8_e4m3fnuz` and `Float8_e5m2fnuz`, the
+  bit pattern `0x80`. It used to return `False` for every value of these types.
+  Contributed by [@haruno-haru](https://github.com/haruno-haru) in
+  [#8081](https://github.com/modular/modular/pull/8081).
+
 - [#8010](https://github.com/modular/modular/issues/8010) - A `List` of
   `SIMD[DType.bool, N]` vectors now returns the correct elements from index 1
   on. A bool vector packs one bit per element in memory, so
   `size_of[SIMD[DType.bool, 8]]()` and its `align_of` are 1 byte rather than 8
   bytes. A scalar `Bool` still takes 1 byte.
+
+- [#7869](https://github.com/modular/modular/issues/7869) - `perm(n, -1)` now
+  aborts like any other negative `k`. It used to return `n!`, the result of
+  `perm(n)`. `perm` is now two overloads, `perm(n)` and `perm(n, k)`, so
+  `var f = perm` no longer compiles; wrap the overload you need in a function
+  instead. Calls such as `perm(n, k=2)` work as before.
 
 - `reduce_max` and `reduce_min` now correctly work for `SIMD[DType.bool, N]`
   vectors on non-x86 targets.

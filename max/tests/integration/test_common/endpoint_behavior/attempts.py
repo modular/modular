@@ -12,38 +12,38 @@
 # ===----------------------------------------------------------------------=== #
 """A repeat loop for a test that reports a pass rate.
 
-A test that samples model output reports a fraction and not one verdict.
-``attempts`` runs one attempt several times and counts the passes:
+Each test decides whether it has enough observations to report a rate.
+The test below requires an observation for every attempt.
 
 .. code-block:: python
 
-    async def test_tool_arguments_parse(client, report):
+    @behavior.number(default="[0.9, 1]", unit="fraction")
+    async def test_tool_arguments_parse(client, report) -> None:
+        '''Reports the fraction of calls with parseable arguments.'''
         tally = await attempts(10, lambda: arguments_parse(client))
-        report.number(tally.rate, tally.summary)
+        assert tally.api_errors == 0, tally.summary
+        report(tally.rate, tally.summary)
 
-An attempt fails when it returns ``False`` or when an ``assert`` in it
-fails. Any other exception is not a failed attempt. It leaves the loop, so
-the test gets status ``error``:
-
-- An ``EndpointError`` is a fault of the endpoint. If it passes before the
-  test ends, the health check does not find it, and the row would record a
-  lower pass rate as the behavior of the model.
-- Any other exception is most often a mistake in the test. Counted as a
-  failure, it gives a pass rate of 0 from a test that observed nothing,
-  and a baseline of ``"[0, 0]"`` or ``any`` accepts that row.
+HTTP 429 consumes one attempt without a model observation. Other endpoint
+errors stop the loop so a service outage cannot lower the model's pass
+rate. Unexpected exceptions also stop the loop. Counting a test bug as
+a failure on every attempt could produce a pass rate of zero and satisfy
+a ``"[0, 0]"`` baseline without observing the model.
 """
 
 from __future__ import annotations
 
+import asyncio
+import math
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from test_common.endpoint_behavior.results import first_line
-from test_common.endpoint_client.responses import EndpointError
+from test_common.endpoint_client.responses import EndpointError, EndpointRefused
 
 
 class AttemptError(Exception):
-    """An attempt raised an exception that is not a failed ``assert``.
+    """An unexpected exception in an attempt.
 
     The text names the attempt and the exception, which is also the cause.
     """
@@ -53,14 +53,11 @@ class AttemptError(Exception):
 class Attempt:
     """How one attempt ended.
 
-    ``message`` is the failed ``assert`` of an attempt, and ``None`` for an
-    attempt that returned. It holds the first line of the exception text,
-    cut at a fixed length. In a test file, pytest adds the values of a
-    failed ``assert`` on further lines, and the text that an attempt gives
-    to its ``assert`` can hold a whole response.
+    ``passed`` is ``None`` when a nonfatal API error prevented an observation.
+    ``message`` holds the first line of an exception, cut at a fixed length.
     """
 
-    passed: bool
+    passed: bool | None
     message: str | None = None
 
 
@@ -71,14 +68,41 @@ class Tally:
     outcomes: tuple[Attempt, ...]
 
     @property
+    def total(self) -> int:
+        """The number of attempts, including those with API errors."""
+        return len(self.outcomes)
+
+    @property
+    def api_errors(self) -> int:
+        """The number of attempts that ended with a nonfatal API error."""
+        return sum(outcome.passed is None for outcome in self.outcomes)
+
+    @property
+    def observed(self) -> int:
+        """The number of attempts that produced a pass or a failure."""
+        return self.total - self.api_errors
+
+    @property
     def passed(self) -> int:
         """The number of attempts that passed."""
-        return sum(outcome.passed for outcome in self.outcomes)
+        return sum(outcome.passed is True for outcome in self.outcomes)
+
+    @property
+    def failed(self) -> int:
+        """The number of observed failures."""
+        return self.observed - self.passed
 
     @property
     def rate(self) -> float:
-        """The fraction of the attempts that passed."""
-        return self.passed / len(self.outcomes)
+        """The fraction of observations that passed.
+
+        Raises:
+            ValueError: If no attempt produced an observation.
+        """
+        observed = self.observed
+        if not observed:
+            raise ValueError("A pass rate requires at least one observation.")
+        return self.passed / observed
 
     @property
     def summary(self) -> str:
@@ -89,11 +113,16 @@ class Tally:
         returned ``False`` has no message, so an earlier attempt than the
         one named here can have failed.
         """
-        counts = f"{self.passed} of {len(self.outcomes)}"
+        counts = f"{self.passed} of {self.observed}"
+        api_errors = self.api_errors
+        if api_errors:
+            counts += (
+                f" passed. API errors on {api_errors} of {self.total} attempts"
+            )
         for number, outcome in enumerate(self.outcomes, start=1):
-            if outcome.message is not None:
+            if outcome.passed is False and outcome.message is not None:
                 return (
-                    f"{counts}. First exception, attempt {number}:"
+                    f"{counts}. First failed assertion, attempt {number}:"
                     f" {outcome.message}"
                 )
         return counts
@@ -105,7 +134,12 @@ def _first_line(error: Exception) -> str:
     return first_line(f"{name}: {text}" if text else name)
 
 
-async def attempts(count: int, attempt: Callable[[], Awaitable[bool]]) -> Tally:
+async def attempts(
+    count: int,
+    attempt: Callable[[], Awaitable[bool]],
+    *,
+    delay_seconds: float = 0,
+) -> Tally:
     """Runs an attempt several times, one after the other.
 
     An attempt passes when it returns ``True``. It fails when it returns
@@ -114,41 +148,54 @@ async def attempts(count: int, attempt: Callable[[], Awaitable[bool]]) -> Tally:
     get output from the model that it cannot read, such as text that is
     not JSON, turns that into ``False`` or a failed ``assert`` itself.
 
+    HTTP 429 is the only nonfatal API error. The loop records it and
+    moves on to the next scheduled attempt without retrying the request.
+
     Args:
         count: How many times to run the attempt.
         attempt: Makes one attempt and says whether it passed.
+        delay_seconds: Time to wait between consecutive attempts.
 
     Returns:
         The outcome of every attempt.
 
     Raises:
-        EndpointError: If the endpoint fails in an attempt. No further
-            attempt runs.
+        EndpointError: If the endpoint fails for any reason except HTTP 429.
         AttemptError: If an attempt raises any other exception that is not
             an ``AssertionError``. No further attempt runs.
         TypeError: If an attempt returns a value that is not a ``bool``.
-        ValueError: If ``count`` is less than 1.
+        ValueError: If ``count`` is less than 1 or ``delay_seconds`` is
+            negative or nonfinite.
     """
     if count < 1:
         raise ValueError(
             f"The number of attempts is {count} and not 1 or more."
         )
+    if not math.isfinite(delay_seconds) or delay_seconds < 0:
+        raise ValueError("delay_seconds must be finite and nonnegative.")
     outcomes: list[Attempt] = []
     for number in range(1, count + 1):
+        if number > 1 and delay_seconds:
+            await asyncio.sleep(delay_seconds)
         try:
             passed = await attempt()
         except AssertionError as error:
             outcomes.append(Attempt(False, _first_line(error)))
             continue
+        except EndpointRefused as error:
+            if error.response.status != 429:
+                raise
+            outcomes.append(Attempt(None, _first_line(error)))
+            continue
         except EndpointError:
             raise
         except Exception as error:
-            before = sum(outcome.passed for outcome in outcomes)
+            before = Tally(tuple(outcomes))
             # The exception text is last, because a row cuts a long error
             # at its end.
             raise AttemptError(
-                f"attempt {number} of {count} raised, after {before} of"
-                f" {number - 1} passed: {_first_line(error)}"
+                f"attempt {number} of {count} raised, after {before.passed} of"
+                f" {before.observed} passed: {_first_line(error)}"
             ) from error
         if not isinstance(passed, bool):
             # A helper that returns nothing would count as a failure without

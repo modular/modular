@@ -1343,13 +1343,17 @@ def _mha_sm90[
 
     if tid == 0:
         comptime for i in range(pipeline_stages):
-            produced_mbar_kv[i].init(1)
-            consumed_mbar_kv[i].init(Int32(num_consumer_threads))
+            produced_mbar_kv.unsafe_offset(i)[].init(1)
+            consumed_mbar_kv.unsafe_offset(i)[].init(
+                Int32(num_consumer_threads)
+            )
 
         comptime if persistent:
             comptime for i in range(2):
-                produced_mbar_q[i].init(1)
-                consumed_mbar_q[i].init(Int32(num_consumer_threads))
+                produced_mbar_q.unsafe_offset(i)[].init(1)
+                consumed_mbar_q.unsafe_offset(i)[].init(
+                    Int32(num_consumer_threads)
+                )
 
     var initial_seq_info = scheduler.unsafe_seq_info(tile_summary, state)
 
@@ -1474,10 +1478,10 @@ def _mha_sm90[
         # arrive to unblock the producers
         # TODO: skip this by not waiting on the first set
         comptime for i in range(pipeline_stages):
-            _ = consumed_mbar_kv[i].arrive()
+            _ = consumed_mbar_kv.unsafe_offset(i)[].arrive()
 
         comptime if persistent:
-            _ = consumed_mbar_q[0].arrive()
+            _ = consumed_mbar_q[].arrive()
         var local_warp_group_idx: UInt32 = warp_group_idx - 1
 
         @inline(.nodebug)
@@ -1639,7 +1643,7 @@ def _mha_sm90[
         def q_mul_k(read_idx: UInt32, read_phase: UInt32, q_idx: UInt32) {imm}:
             var k_smem_sub = k_tile(read_idx)
             var q_smem_sub = q_consumer(q_idx)
-            produced_mbar_kv[read_idx].wait(read_phase)
+            produced_mbar_kv.unsafe_offset(read_idx)[].wait(read_phase)
 
             warpgroup_fence(p_reg_tile)
             wgmma_0.arrive()
@@ -1662,7 +1666,7 @@ def _mha_sm90[
         @__allow_legacy_any_origin_fields
         def p_mul_v(read_idx: UInt32, read_phase: UInt32) {imm}:
             var v_smem_sub = v_tile(read_idx)
-            produced_mbar_kv[read_idx].wait(read_phase)
+            produced_mbar_kv.unsafe_offset(read_idx)[].wait(read_phase)
             warpgroup_fence(output_reg_tile)
             wgmma_1.arrive()
             wgmma_1.wgmma(
@@ -1676,12 +1680,12 @@ def _mha_sm90[
         @inline(.always)
         def wait_for_q_mul_k[wgmma_left_in_flight: Int](read_idx: UInt32) {imm}:
             wgmma_0.wait_group[wgmma_left_in_flight]()  # P is available
-            _ = consumed_mbar_kv[read_idx].arrive()
+            _ = consumed_mbar_kv.unsafe_offset(read_idx)[].arrive()
 
         @inline(.always)
         def wait_for_p_mul_v(read_idx: UInt32) {imm}:
             wgmma_1.wait_group[0]()  # output is available
-            _ = consumed_mbar_kv[read_idx].arrive()
+            _ = consumed_mbar_kv.unsafe_offset(read_idx)[].arrive()
 
         @inline(.always)
         def apply_mask(
@@ -1829,10 +1833,10 @@ def _mha_sm90[
 
                     comptime for i in range(q_heads.size):
                         var q_head_idx = q_heads[i]
-                        exp_sum_ptr[q_head_idx] = Scalar[
+                        exp_sum_ptr.unsafe_offset(q_head_idx)[] = Scalar[
                             PartitionType.accum_dtype
                         ](0)
-                        qk_max_ptr[q_head_idx] = min_or_neg_inf[
+                        qk_max_ptr.unsafe_offset(q_head_idx)[] = min_or_neg_inf[
                             PartitionType.accum_dtype
                         ]()
 
@@ -1871,17 +1875,17 @@ def _mha_sm90[
                 comptime for i in range(q_head_indices.size):
                     var head_idx = q_head_indices[i]
                     sink_weight = (
-                        sink_weights_ptr.unsafe_value()[head_idx].cast[
-                            accum_type
-                        ]()
+                        sink_weights_ptr.unsafe_value()
+                        .unsafe_offset(head_idx)[]
+                        .cast[accum_type]()
                         * log2e
                     )
                     rowmax[Coord(Idx[i])] = sink_weight
             else:
                 sink_weight = (
-                    sink_weights_ptr.unsafe_value()[q_head_indices[0]].cast[
-                        accum_type
-                    ]()
+                    sink_weights_ptr.unsafe_value()
+                    .unsafe_offset(q_head_indices[0])[]
+                    .cast[accum_type]()
                     * log2e
                 )
 
@@ -2002,10 +2006,12 @@ def _mha_sm90[
 
                             comptime for i in range(q_heads.size):
                                 var q_head_idx = q_heads[i]
-                                exp_sum_ptr[q_head_idx] = rebind[
-                                    Scalar[PartitionType.accum_dtype]
-                                ](rowsum[Idx[i]])
-                                qk_max_ptr[q_head_idx] = rebind[
+                                exp_sum_ptr.unsafe_offset(
+                                    q_head_idx
+                                )[] = rebind[Scalar[PartitionType.accum_dtype]](
+                                    rowsum[Idx[i]]
+                                )
+                                qk_max_ptr.unsafe_offset(q_head_idx)[] = rebind[
                                     Scalar[PartitionType.accum_dtype]
                                 ](rowmax[Idx[i]])
                     var score_frag_rowsum = _rowsum[
@@ -2048,7 +2054,7 @@ def _mha_sm90[
                     write_output(position_prev, q_idx_old, score_frag_rowsum)
                     var q_idx_new: UInt32 = q_pipeline_state.index()
 
-                    _ = consumed_mbar_q[q_idx_new].arrive()
+                    _ = consumed_mbar_q.unsafe_offset(q_idx_new)[].arrive()
                     _ = output_reg_tile.fill(0)
                     position_prev = position
                     q_idx_old = q_idx_new
@@ -2083,7 +2089,7 @@ def _mha_sm90[
                 var q_idx_old: UInt32 = q_pipeline_state.index()
                 var q_phase_old: UInt32 = q_pipeline_state.phase()
                 q_pipeline_state.step()
-                produced_mbar_q[q_idx_old].wait(q_phase_old)
+                produced_mbar_q.unsafe_offset(q_idx_old)[].wait(q_phase_old)
                 var docontinue = advance[False](q_idx_old)
                 if case .some(seq_info) = docontinue:
                     position = get_position(seq_info)
@@ -2118,10 +2124,10 @@ def _mha_sm90[
 
                 comptime for i in range(q_heads.size):
                     var q_head_idx = q_heads[i]
-                    exp_sum_ptr[q_head_idx] = rebind[
+                    exp_sum_ptr.unsafe_offset(q_head_idx)[] = rebind[
                         Scalar[PartitionType.accum_dtype]
                     ](rowsum[Idx[i]])
-                    qk_max_ptr[q_head_idx] = rebind[
+                    qk_max_ptr.unsafe_offset(q_head_idx)[] = rebind[
                         Scalar[PartitionType.accum_dtype]
                     ](rowmax[Idx[i]])
 

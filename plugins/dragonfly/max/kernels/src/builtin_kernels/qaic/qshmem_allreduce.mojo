@@ -957,7 +957,7 @@ def _ar_copy[
     for i in range(0, vec_elems, HVX_LANES):
         dest.unsafe_store[HVX_LANES](i, src.unsafe_load[HVX_LANES](i))
     for i in range(vec_elems, nelems):
-        dest[i] = src[i]
+        dest.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 @inline(.always)
@@ -995,10 +995,12 @@ def _ar_reduce_slots[
         output.unsafe_store[HVX_LANES](i, acc.cast[dtype]())
 
     for i in range(vec_elems, nelems):
-        var acc = slots[i].cast[DType.float32]()
+        var acc = slots.unsafe_offset(i)[].cast[DType.float32]()
         for p in range(1, n_pes):
-            acc += slots[p * slot_elems + i].cast[DType.float32]()
-        output[i] = acc.cast[dtype]()
+            acc += slots.unsafe_offset(p * slot_elems + i)[].cast[
+                DType.float32
+            ]()
+        output.unsafe_offset(i)[] = acc.cast[dtype]()
 
 
 @inline(.always)
@@ -1058,12 +1060,14 @@ def _ar2_reduce_partition[
         out_part.unsafe_store[HVX_LANES](i, acc.cast[dtype]())
 
     for i in range(vec_elems, nelems):
-        var acc = raw_part[i].cast[DType.float32]()
+        var acc = raw_part.unsafe_offset(i)[].cast[DType.float32]()
         for p in range(n_pes):
             if p == pe:
                 continue
-            acc += landings[p * part_stride + i].cast[DType.float32]()
-        out_part[i] = acc.cast[dtype]()
+            acc += landings.unsafe_offset(p * part_stride + i)[].cast[
+                DType.float32
+            ]()
+        out_part.unsafe_offset(i)[] = acc.cast[dtype]()
 
 
 @inline(.never)
@@ -1083,11 +1087,11 @@ def qshmem_allreduce_1stage_kernel[
     var header = data.unsafe_bitcast[UInt32]()
     comptime if push:
         qshmem_allreduce_put_body[dtype](
-            input, output, data, tcm, signals, UInt32(header[1])
+            input, output, data, tcm, signals, UInt32(header.unsafe_offset(1)[])
         )
     else:
         qshmem_allreduce_1stage_body[dtype](
-            input, output, data, tcm, signals, UInt32(header[1])
+            input, output, data, tcm, signals, UInt32(header.unsafe_offset(1)[])
         )
 
 
@@ -1159,15 +1163,15 @@ def qshmem_allreduce_1stage_body[
     # full mesh sums `n_pes` slots over every element, so it runs on every
     # HVX thread rather than one.
     if thread_id == 0:
-        seq = header[0] + 1
-        header[0] = seq
+        seq = header[] + 1
+        header[] = seq
         # `qshmem_my_pe` / `qshmem_n_pes` answer for the qshmem command, which
         # is thread 0's alone here, so it publishes both through the header
         # padding rather than three more threads calling into qshmem metadata
         # concurrently. The 2-stage kernel does the same.
-        header[_AR_HEADER_PE_WORD] = UInt32(qshmem_my_pe())
-        header[_AR_HEADER_NPES_WORD] = UInt32(qshmem_n_pes())
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_ENTER
+        header.unsafe_offset(_AR_HEADER_PE_WORD)[] = UInt32(qshmem_my_pe())
+        header.unsafe_offset(_AR_HEADER_NPES_WORD)[] = UInt32(qshmem_n_pes())
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_ENTER
 
     # Slot `p` holds rank `p`'s contribution, at the same offset on every rank
     # (see `_AR_DATA_BUF_BYTES`). `input` is an op tensor buffer rather than a
@@ -1176,8 +1180,8 @@ def qshmem_allreduce_1stage_body[
     # simply aliasing `input`.
     sync_hvx_threads(UInt32(thread_id))
 
-    var pe = Int(header[_AR_HEADER_PE_WORD])
-    var n_pes = Int(header[_AR_HEADER_NPES_WORD])
+    var pe = Int(header.unsafe_offset(_AR_HEADER_PE_WORD)[])
+    var n_pes = Int(header.unsafe_offset(_AR_HEADER_NPES_WORD)[])
 
     var slot_elems = Int(_AR_SLOT_BYTES) // size_of[dtype]()
     # Slots live in VTCM rather than the DATA buffer: the staged
@@ -1203,7 +1207,7 @@ def qshmem_allreduce_1stage_body[
         t_staged = read_cycle_counter()
 
     if thread_id == 0:
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_SLOT_PUBLISHED
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_SLOT_PUBLISHED
 
     # `qshmem_get_mem`'s untyped byte-based get is documented as unverified on
     # real hardware (`qshmem_device.mojo`); the typed word-granularity get is
@@ -1227,7 +1231,9 @@ def qshmem_allreduce_1stage_body[
                 QSHMEM_SIGNAL_SET,
                 Int32(p),
             )
-            header[_AR_PROGRESS_WORD] = _AR_PROGRESS_READY_SENT_BASE + UInt32(p)
+            header.unsafe_offset(
+                _AR_PROGRESS_WORD
+            )[] = _AR_PROGRESS_READY_SENT_BASE + UInt32(p)
 
         comptime if AR_PHASE_PROFILE:
             t_published = read_cycle_counter()
@@ -1244,9 +1250,9 @@ def qshmem_allreduce_1stage_body[
         for p in range(n_pes):
             if p == pe:
                 continue
-            header[
+            header.unsafe_offset(
                 _AR_PROGRESS_WORD
-            ] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
+            )[] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
             _qshmem_wait_until_retry(
                 signals.unsafe_offset(
                     _AR_SIGNAL_READY_BASE + p
@@ -1269,7 +1275,9 @@ def qshmem_allreduce_1stage_body[
             # Symmetric offsets: peer `p`'s own slot sits at the same offset in its
             # DATA region as the slot this rank lands it in locally, so one locally
             # computed address serves as both source and destination.
-            header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GET_BASE + UInt32(p)
+            header.unsafe_offset(
+                _AR_PROGRESS_WORD
+            )[] = _AR_PROGRESS_GET_BASE + UInt32(p)
             var slot = slots.unsafe_offset(p * slot_elems).unsafe_bitcast[
                 UInt32
             ]()
@@ -1297,7 +1305,9 @@ def qshmem_allreduce_1stage_body[
                 QSHMEM_SIGNAL_SET,
                 Int32(p),
             )
-            header[_AR_PROGRESS_WORD] = _AR_PROGRESS_DONE_SENT_BASE + UInt32(p)
+            header.unsafe_offset(
+                _AR_PROGRESS_WORD
+            )[] = _AR_PROGRESS_DONE_SENT_BASE + UInt32(p)
 
         comptime if AR_PHASE_PROFILE:
             t_gets = read_cycle_counter()
@@ -1311,9 +1321,9 @@ def qshmem_allreduce_1stage_body[
         for p in range(n_pes):
             if p == pe:
                 continue
-            header[
+            header.unsafe_offset(
                 _AR_PROGRESS_WORD
-            ] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
+            )[] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
             _qshmem_wait_until_retry(
                 signals.unsafe_offset(
                     _AR_SIGNAL_DONE_BASE + p
@@ -1323,7 +1333,7 @@ def qshmem_allreduce_1stage_body[
             )
         comptime if AR_PHASE_PROFILE:
             t_done = read_cycle_counter()
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GETS_DONE
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_GETS_DONE
 
     # Every peer's slot has landed; all threads share the reduce.
     sync_hvx_threads(UInt32(thread_id))
@@ -1343,15 +1353,17 @@ def qshmem_allreduce_1stage_body[
             # One accumulation point, every span from this call's own
             # timestamps: accumulating a difference of running totals instead
             # would mix this call's delta with every prior call's.
-            phase[_AR_PHASE_STAGE] += t_staged - t_entry
-            phase[_AR_PHASE_PUBLISH] += t_published - t_staged
-            phase[_AR_PHASE_BARRIER] += t_barrier - t_published
-            phase[_AR_PHASE_GETS] += t_gets - t_barrier
-            phase[_AR_PHASE_WAIT_DONE] += t_done - t_gets
-            phase[_AR_PHASE_REDUCE] += read_cycle_counter() - t_done
-            phase[_AR_PHASE_CALLS] += 1
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_WROTE_OUTPUT
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_DONE
+            phase.unsafe_offset(_AR_PHASE_STAGE)[] += t_staged - t_entry
+            phase.unsafe_offset(_AR_PHASE_PUBLISH)[] += t_published - t_staged
+            phase.unsafe_offset(_AR_PHASE_BARRIER)[] += t_barrier - t_published
+            phase.unsafe_offset(_AR_PHASE_GETS)[] += t_gets - t_barrier
+            phase.unsafe_offset(_AR_PHASE_WAIT_DONE)[] += t_done - t_gets
+            phase.unsafe_offset(_AR_PHASE_REDUCE)[] += (
+                read_cycle_counter() - t_done
+            )
+            phase.unsafe_offset(_AR_PHASE_CALLS)[] += 1
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_WROTE_OUTPUT
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_DONE
 
 
 @inline(.always)
@@ -1419,26 +1431,26 @@ def qshmem_allreduce_put_body[
     )
 
     if thread_id == 0:
-        header[0] = header[0] + 1
-        header[_AR_HEADER_PE_WORD] = UInt32(qshmem_my_pe())
-        header[_AR_HEADER_NPES_WORD] = UInt32(qshmem_n_pes())
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_ENTER
+        header[] = header[] + 1
+        header.unsafe_offset(_AR_HEADER_PE_WORD)[] = UInt32(qshmem_my_pe())
+        header.unsafe_offset(_AR_HEADER_NPES_WORD)[] = UInt32(qshmem_n_pes())
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_ENTER
         comptime if entry_round:
             # Sent before the staging, so the round trip overlaps it.
-            var entry_pe = Int(header[_AR_HEADER_PE_WORD])
-            var entry_n_pes = Int(header[_AR_HEADER_NPES_WORD])
+            var entry_pe = Int(header.unsafe_offset(_AR_HEADER_PE_WORD)[])
+            var entry_n_pes = Int(header.unsafe_offset(_AR_HEADER_NPES_WORD)[])
             for i in range(1, entry_n_pes):
                 _qshmem_signal_retry(
                     signals_any.unsafe_offset(_AR_SIGNAL_ENTER_BASE + entry_pe),
-                    header[0],
+                    header[],
                     QSHMEM_SIGNAL_SET,
                     Int32(_ar_put_peer(entry_pe, i, entry_n_pes)),
                 )
     sync_hvx_threads(UInt32(thread_id))
 
-    var seq = header[0]
-    var pe = Int(header[_AR_HEADER_PE_WORD])
-    var n_pes = Int(header[_AR_HEADER_NPES_WORD])
+    var seq = header[]
+    var pe = Int(header.unsafe_offset(_AR_HEADER_PE_WORD)[])
+    var n_pes = Int(header.unsafe_offset(_AR_HEADER_NPES_WORD)[])
     var slot_elems = Int(_AR_SLOT_BYTES) // size_of[dtype]()
     var slots = tcm.unsafe_bitcast[Scalar[dtype]]()
     var landings = data.unsafe_offset(
@@ -1460,13 +1472,13 @@ def qshmem_allreduce_put_body[
         t_staged = read_cycle_counter()
 
     if thread_id == 0:
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_SLOT_PUBLISHED
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_SLOT_PUBLISHED
         comptime if entry_round:
             for i in range(1, n_pes):
                 var p = _ar_put_peer(pe, i, n_pes)
-                header[
+                header.unsafe_offset(
                     _AR_PROGRESS_WORD
-                ] = _AR_PROGRESS_WAIT_PEER_ENTERED_BASE + UInt32(p)
+                )[] = _AR_PROGRESS_WAIT_PEER_ENTERED_BASE + UInt32(p)
                 _qshmem_wait_until_retry(
                     signals.unsafe_offset(
                         _AR_SIGNAL_ENTER_BASE + p
@@ -1483,7 +1495,9 @@ def qshmem_allreduce_put_body[
         # and READY goes out before the first wait.
         for i in range(1, n_pes):
             var p = _ar_put_peer(pe, i, n_pes)
-            header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GET_BASE + UInt32(p)
+            header.unsafe_offset(
+                _AR_PROGRESS_WORD
+            )[] = _AR_PROGRESS_GET_BASE + UInt32(p)
             _qshmem_put_nbi_retry(
                 dest.as_unsafe_any_origin(),
                 own.as_unsafe_any_origin(),
@@ -1521,16 +1535,18 @@ def qshmem_allreduce_put_body[
                 QSHMEM_SIGNAL_SET,
                 Int32(p),
             )
-            header[_AR_PROGRESS_WORD] = _AR_PROGRESS_READY_SENT_BASE + UInt32(p)
+            header.unsafe_offset(
+                _AR_PROGRESS_WORD
+            )[] = _AR_PROGRESS_READY_SENT_BASE + UInt32(p)
 
         comptime if AR_PHASE_PROFILE:
             t_published = read_cycle_counter()
 
         for i in range(1, n_pes):
             var p = _ar_put_peer(pe, i, n_pes)
-            header[
+            header.unsafe_offset(
                 _AR_PROGRESS_WORD
-            ] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
+            )[] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
             _qshmem_wait_until_retry(
                 signals.unsafe_offset(
                     _AR_SIGNAL_READY_BASE + p
@@ -1540,7 +1556,7 @@ def qshmem_allreduce_put_body[
             )
         comptime if AR_PHASE_PROFILE:
             t_barrier = read_cycle_counter()
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GETS_DONE
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_GETS_DONE
     sync_hvx_threads(UInt32(thread_id))
 
     for p in range(n_pes):
@@ -1561,12 +1577,14 @@ def qshmem_allreduce_put_body[
 
     if thread_id == 0:
         comptime if AR_PHASE_PROFILE:
-            phase[_AR_PHASE_STAGE] += t_staged - t_entry
-            phase[_AR_PHASE_PUBLISH] += t_published - t_staged
-            phase[_AR_PHASE_BARRIER] += t_barrier - t_published
-            phase[_AR_PHASE_REDUCE] += read_cycle_counter() - t_barrier
-            phase[_AR_PHASE_CALLS] += 1
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_DONE
+            phase.unsafe_offset(_AR_PHASE_STAGE)[] += t_staged - t_entry
+            phase.unsafe_offset(_AR_PHASE_PUBLISH)[] += t_published - t_staged
+            phase.unsafe_offset(_AR_PHASE_BARRIER)[] += t_barrier - t_published
+            phase.unsafe_offset(_AR_PHASE_REDUCE)[] += (
+                read_cycle_counter() - t_barrier
+            )
+            phase.unsafe_offset(_AR_PHASE_CALLS)[] += 1
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_DONE
 
 
 def qshmem_allreduce_2stage_kernel[
@@ -1679,7 +1697,7 @@ def qshmem_allreduce_2stage_kernel[
     # other HVX threads exist purely to split the payload-proportional
     # phases -- staging, the reduce, and the output assembly -- which is where
     # a large collective spends its time.
-    var nbytes = UInt32(header[1])
+    var nbytes = UInt32(header.unsafe_offset(1)[])
     var nelems = Int(nbytes) // size_of[dtype]()
     var seq: UInt32 = 0
 
@@ -1689,15 +1707,15 @@ def qshmem_allreduce_2stage_kernel[
     # Deriving them locally would leave the other cores computing partitions
     # from -1 and silently reducing nothing.
     if is_lead:
-        seq = header[0] + 1
-        header[0] = seq
-        header[_AR_HEADER_PE_WORD] = UInt32(qshmem_my_pe())
-        header[_AR_HEADER_NPES_WORD] = UInt32(qshmem_n_pes())
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_ENTER
+        seq = header[] + 1
+        header[] = seq
+        header.unsafe_offset(_AR_HEADER_PE_WORD)[] = UInt32(qshmem_my_pe())
+        header.unsafe_offset(_AR_HEADER_NPES_WORD)[] = UInt32(qshmem_n_pes())
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_ENTER
     sync_hvx_threads_across_nsps(UInt32(thread_id), npu_num_cores())
 
-    var pe = Int(header[_AR_HEADER_PE_WORD])
-    var n_pes = Int(header[_AR_HEADER_NPES_WORD])
+    var pe = Int(header.unsafe_offset(_AR_HEADER_PE_WORD)[])
+    var n_pes = Int(header.unsafe_offset(_AR_HEADER_NPES_WORD)[])
 
     var part_elems = _ar2_part_elems(nelems, n_pes)
     var part_stride = Int(slot_bytes // 2) // size_of[dtype]()
@@ -1741,9 +1759,9 @@ def qshmem_allreduce_2stage_kernel[
             for p in range(n_pes):
                 if p == pe:
                     continue
-                header[
+                header.unsafe_offset(
                     _AR_PROGRESS_WORD
-                ] = _AR_PROGRESS_WAIT_PEER_ENTERED_BASE + UInt32(p)
+                )[] = _AR_PROGRESS_WAIT_PEER_ENTERED_BASE + UInt32(p)
                 _qshmem_wait_until_retry(
                     signals.unsafe_offset(
                         (_AR2_SIGNAL_ENTERED_BASE + sig_off) + p
@@ -1801,7 +1819,7 @@ def qshmem_allreduce_2stage_kernel[
 
         comptime if AR2_PHASE_PROFILE:
             t_staged = read_cycle_counter()
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_SLOT_PUBLISHED
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_SLOT_PUBLISHED
 
         # Publishing is drip-fed so only the first partition's transfer is
         # ever waited on with nothing else to do: peer `pe+1`'s is published
@@ -1859,7 +1877,9 @@ def qshmem_allreduce_2stage_kernel[
                 if first_signal:
                     t_one_signal = read_cycle_counter() - s0
                     first_signal = False
-            header[_AR_PROGRESS_WORD] = _AR_PROGRESS_READY_SENT_BASE + UInt32(k)
+            header.unsafe_offset(
+                _AR_PROGRESS_WORD
+            )[] = _AR_PROGRESS_READY_SENT_BASE + UInt32(k)
             comptime if AR2_PHASE_PROFILE:
                 acc_pub += read_cycle_counter() - p0
 
@@ -1874,9 +1894,9 @@ def qshmem_allreduce_2stage_kernel[
         for p in range(n_pes):
             if p == pe:
                 continue
-            header[
+            header.unsafe_offset(
                 _AR_PROGRESS_WORD
-            ] = _AR_PROGRESS_WAIT_PEER_ENTERED_BASE + UInt32(p)
+            )[] = _AR_PROGRESS_WAIT_PEER_ENTERED_BASE + UInt32(p)
             _qshmem_wait_until_retry(
                 signals.unsafe_offset(
                     (_AR2_SIGNAL_ENTERED_BASE + sig_off) + p
@@ -1907,9 +1927,9 @@ def qshmem_allreduce_2stage_kernel[
             var r0: UInt64 = 0
             comptime if AR2_PHASE_PROFILE:
                 r0 = read_cycle_counter()
-            header[
+            header.unsafe_offset(
                 _AR_PROGRESS_WORD
-            ] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
+            )[] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
             _qshmem_wait_until_retry(
                 signals.unsafe_offset(
                     (_AR2_SIGNAL_READY_BASE + sig_off) + p
@@ -1926,7 +1946,9 @@ def qshmem_allreduce_2stage_kernel[
                 var g0: UInt64 = 0
                 comptime if AR2_PHASE_PROFILE:
                     g0 = read_cycle_counter()
-                header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GET_BASE + UInt32(p)
+                header.unsafe_offset(
+                    _AR_PROGRESS_WORD
+                )[] = _AR_PROGRESS_GET_BASE + UInt32(p)
                 var landing = landings.unsafe_offset(p * part_stride)
                 var source = raw.unsafe_offset(pe * part_elems)
                 # The last peer's get blocks, completing the earlier
@@ -1963,9 +1985,9 @@ def qshmem_allreduce_2stage_kernel[
                     QSHMEM_SIGNAL_SET,
                     Int32(p),
                 )
-                header[
+                header.unsafe_offset(
                     _AR_PROGRESS_WORD
-                ] = _AR_PROGRESS_DONE_SENT_BASE + UInt32(p)
+                )[] = _AR_PROGRESS_DONE_SENT_BASE + UInt32(p)
 
     comptime if AR2_PHASE_PROFILE:
         if is_lead:
@@ -2003,7 +2025,7 @@ def qshmem_allreduce_2stage_kernel[
     if is_lead and mode != _AR2_MODE_RS:
         comptime if AR2_PHASE_PROFILE:
             t_reduce_sync = read_cycle_counter()
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_REDUCED
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_REDUCED
 
         # Assembly is data movement, so it goes to the DMA engine. This rank's
         # own partition is final when the reduce retires, so its copy runs
@@ -2069,9 +2091,9 @@ def qshmem_allreduce_2stage_kernel[
             var w1: UInt64 = 0
             comptime if AR2_PHASE_PROFILE:
                 w0 = read_cycle_counter()
-            header[
+            header.unsafe_offset(
                 _AR_PROGRESS_WORD
-            ] = _AR_PROGRESS_WAIT_PEER_READY2_BASE + UInt32(p)
+            )[] = _AR_PROGRESS_WAIT_PEER_READY2_BASE + UInt32(p)
             _qshmem_wait_until_retry(
                 signals.unsafe_offset(
                     (_AR2_SIGNAL_READY2_BASE + sig_off) + p
@@ -2085,7 +2107,9 @@ def qshmem_allreduce_2stage_kernel[
             var p_count = _ar2_part_count(p, nelems, part_elems)
             if p_count == 0:
                 continue
-            header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GET2_BASE + UInt32(p)
+            header.unsafe_offset(
+                _AR_PROGRESS_WORD
+            )[] = _AR_PROGRESS_GET2_BASE + UInt32(p)
             var slot = landings.unsafe_offset(p * part_stride).unsafe_bitcast[
                 UInt32
             ]()
@@ -2140,7 +2164,9 @@ def qshmem_allreduce_2stage_kernel[
                 QSHMEM_SIGNAL_SET,
                 Int32(p),
             )
-            header[_AR_PROGRESS_WORD] = _AR_PROGRESS_DONE_SENT_BASE + UInt32(p)
+            header.unsafe_offset(
+                _AR_PROGRESS_WORD
+            )[] = _AR_PROGRESS_DONE_SENT_BASE + UInt32(p)
 
         comptime if AR2_PHASE_PROFILE:
             t_done_sent = read_cycle_counter()
@@ -2164,9 +2190,9 @@ def qshmem_allreduce_2stage_kernel[
         for p in range(n_pes):
             if p == pe:
                 continue
-            header[
+            header.unsafe_offset(
                 _AR_PROGRESS_WORD
-            ] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
+            )[] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
             _qshmem_wait_until_retry(
                 signals.unsafe_offset(
                     (_AR2_SIGNAL_DONE_BASE + sig_off) + p
@@ -2176,7 +2202,7 @@ def qshmem_allreduce_2stage_kernel[
             )
         comptime if AR2_PHASE_PROFILE:
             t_done = read_cycle_counter()
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GETS_DONE
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_GETS_DONE
 
         # Whatever is left of the copies once the transfers and the DONE
         # round have run over them -- ideally nothing.
@@ -2190,29 +2216,37 @@ def qshmem_allreduce_2stage_kernel[
             # One accumulation point, every span from this call's own
             # timestamps -- accumulating a difference of running totals would
             # mix this call's delta with every prior call's.
-            phase[_AR2_PHASE_ENTERED] += t_entered - t_entry
-            phase[_AR2_PHASE_STAGE] += t_staged - t_entered
-            phase[_AR2_PHASE_STAGE_WAIT] += acc_stage_dmaw
-            phase[_AR2_PHASE_PUBLISH] += acc_pub - acc_stage_dmaw
-            phase[_AR2_PHASE_BARRIER] += acc_barrier + acc_wait1
-            phase[_AR2_PHASE_GETS1] += acc_get1
-            phase[_AR2_PHASE_REDUCE_OWN] += t_reduce - t_gets1
-            phase[_AR2_PHASE_REDUCE_WAIT] += t_reduce_sync - t_reduce
-            phase[_AR2_PHASE_PUBLISH2] += t_published2 - t_reduce_sync
-            phase[_AR2_PHASE_WAIT_READY2] += acc_wait2
-            phase[_AR2_PHASE_GETS2] += acc_get2
-            phase[_AR2_PHASE_DONE_SEND] += t_done_sent - t_gets2
-            phase[_AR2_PHASE_DONE_WAIT] += t_done - t_done_sent
-            phase[_AR2_PHASE_ASSEMBLE] += read_cycle_counter() - t_done
-            phase[_AR2_PHASE_ONE_SIGNAL] += t_one_signal
-            phase[_AR2_PHASE_CALLS] += 1
+            phase.unsafe_offset(_AR2_PHASE_ENTERED)[] += t_entered - t_entry
+            phase.unsafe_offset(_AR2_PHASE_STAGE)[] += t_staged - t_entered
+            phase.unsafe_offset(_AR2_PHASE_STAGE_WAIT)[] += acc_stage_dmaw
+            phase.unsafe_offset(_AR2_PHASE_PUBLISH)[] += (
+                acc_pub - acc_stage_dmaw
+            )
+            phase.unsafe_offset(_AR2_PHASE_BARRIER)[] += acc_barrier + acc_wait1
+            phase.unsafe_offset(_AR2_PHASE_GETS1)[] += acc_get1
+            phase.unsafe_offset(_AR2_PHASE_REDUCE_OWN)[] += t_reduce - t_gets1
+            phase.unsafe_offset(_AR2_PHASE_REDUCE_WAIT)[] += (
+                t_reduce_sync - t_reduce
+            )
+            phase.unsafe_offset(_AR2_PHASE_PUBLISH2)[] += (
+                t_published2 - t_reduce_sync
+            )
+            phase.unsafe_offset(_AR2_PHASE_WAIT_READY2)[] += acc_wait2
+            phase.unsafe_offset(_AR2_PHASE_GETS2)[] += acc_get2
+            phase.unsafe_offset(_AR2_PHASE_DONE_SEND)[] += t_done_sent - t_gets2
+            phase.unsafe_offset(_AR2_PHASE_DONE_WAIT)[] += t_done - t_done_sent
+            phase.unsafe_offset(_AR2_PHASE_ASSEMBLE)[] += (
+                read_cycle_counter() - t_done
+            )
+            phase.unsafe_offset(_AR2_PHASE_ONE_SIGNAL)[] += t_one_signal
+            phase.unsafe_offset(_AR2_PHASE_CALLS)[] += 1
 
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_WROTE_OUTPUT
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_DONE
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_WROTE_OUTPUT
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_DONE
 
     comptime if mode == _AR2_MODE_RS:
         if is_lead:
-            header[_AR_PROGRESS_WORD] = _AR_PROGRESS_REDUCED
+            header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_REDUCED
             var own_count = _ar2_part_count(pe, nelems, part_elems)
             var copy_out: UInt32 = 0
             if own_count > 0:
@@ -2231,9 +2265,9 @@ def qshmem_allreduce_2stage_kernel[
             for p in range(n_pes):
                 if p == pe:
                     continue
-                header[
+                header.unsafe_offset(
                     _AR_PROGRESS_WORD
-                ] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
+                )[] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
                 _qshmem_wait_until_retry(
                     signals.unsafe_offset(
                         (_AR2_SIGNAL_DONE_BASE + sig_off) + p
@@ -2241,11 +2275,13 @@ def qshmem_allreduce_2stage_kernel[
                     QSHMEM_CMP_GE,
                     seq,
                 )
-            header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GETS_DONE
+            header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_GETS_DONE
             if own_count > 0:
                 _ = DMAOps.wait(copy_out)
-            header[_AR_PROGRESS_WORD] = _AR_PROGRESS_WROTE_OUTPUT
-            header[_AR_PROGRESS_WORD] = _AR_PROGRESS_DONE
+            header.unsafe_offset(
+                _AR_PROGRESS_WORD
+            )[] = _AR_PROGRESS_WROTE_OUTPUT
+            header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_DONE
 
 
 @inline(.always)
@@ -2622,7 +2658,7 @@ def qshmem_allreduce_2stage_pipe_kernel[
     var acc_done_wait: UInt64 = 0
     var acc_asm: UInt64 = 0
 
-    var nelems = Int(UInt32(header[1])) // size_of[dtype]()
+    var nelems = Int(UInt32(header.unsafe_offset(1)[])) // size_of[dtype]()
     var chunk_elems = _ar2_pipe_chunk_elems(nelems)
     var n_chunks = max(1, ceildiv(nelems, chunk_elems))
     var n_last = nelems - (n_chunks - 1) * chunk_elems
@@ -2634,15 +2670,15 @@ def qshmem_allreduce_2stage_pipe_kernel[
 
     var seq0: UInt32 = 0
     if is_lead:
-        seq0 = header[0]
-        header[0] = seq0 + UInt32(n_units)
-        header[_AR_HEADER_PE_WORD] = UInt32(qshmem_my_pe())
-        header[_AR_HEADER_NPES_WORD] = UInt32(qshmem_n_pes())
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_ENTER
+        seq0 = header[]
+        header[] = seq0 + UInt32(n_units)
+        header.unsafe_offset(_AR_HEADER_PE_WORD)[] = UInt32(qshmem_my_pe())
+        header.unsafe_offset(_AR_HEADER_NPES_WORD)[] = UInt32(qshmem_n_pes())
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_ENTER
     sync_hvx_threads_across_nsps(UInt32(thread_id), npu_num_cores())
 
-    var pe = Int(header[_AR_HEADER_PE_WORD])
-    var n_pes = Int(header[_AR_HEADER_NPES_WORD])
+    var pe = Int(header.unsafe_offset(_AR_HEADER_PE_WORD)[])
+    var n_pes = Int(header.unsafe_offset(_AR_HEADER_NPES_WORD)[])
     var raw0 = data.unsafe_offset(Int(_AR2_RAW_OFFSET)).unsafe_bitcast[
         Scalar[dtype]
     ]()
@@ -2682,7 +2718,7 @@ def qshmem_allreduce_2stage_pipe_kernel[
                 u1,
             )
         acc_stage += _ar2p_now() - t0
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_SLOT_PUBLISHED
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_SLOT_PUBLISHED
 
         # Unit 0 is published as the chain kernel publishes its one chunk: the
         # first partition before the entry barrier, the second right after it
@@ -2699,9 +2735,9 @@ def qshmem_allreduce_2stage_pipe_kernel[
         for p in range(n_pes):
             if p == pe:
                 continue
-            header[
+            header.unsafe_offset(
                 _AR_PROGRESS_WORD
-            ] = _AR_PROGRESS_WAIT_PEER_ENTERED_BASE + UInt32(p)
+            )[] = _AR_PROGRESS_WAIT_PEER_ENTERED_BASE + UInt32(p)
             _ar2p_wait_peer(signals_any, _AR2_SIGNAL_ENTERED_BASE, p, v0)
         acc_bar += _ar2p_now() - t0
 
@@ -2718,14 +2754,16 @@ def qshmem_allreduce_2stage_pipe_kernel[
         for j in range(1, n_pes):
             var p = (pe - j + n_pes) % n_pes
             t0 = _ar2p_now()
-            header[
+            header.unsafe_offset(
                 _AR_PROGRESS_WORD
-            ] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
+            )[] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
             _ar2p_wait_peer(signals_any, _AR2_SIGNAL_READY_BASE, p, v0)
             var t1 = _ar2p_now()
             acc_bar += t1 - t0
             if my_count0 > 0:
-                header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GET_BASE + UInt32(p)
+                header.unsafe_offset(
+                    _AR_PROGRESS_WORD
+                )[] = _AR_PROGRESS_GET_BASE + UInt32(p)
                 # The last get blocks, so the reduce sees every landing.
                 _ar2p_get[dtype](
                     land0.unsafe_offset(p * part_stride),
@@ -2792,9 +2830,9 @@ def qshmem_allreduce_2stage_pipe_kernel[
             for j in range(1, n_pes):
                 var p = (pe - j + n_pes) % n_pes
                 t0 = _ar2p_now()
-                header[
+                header.unsafe_offset(
                     _AR_PROGRESS_WORD
-                ] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
+                )[] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
                 _ar2p_wait_peer(signals_any, _AR2_SIGNAL_READY_BASE, p, v_n)
                 var t1 = _ar2p_now()
                 acc_bar += t1 - t0
@@ -2804,9 +2842,9 @@ def qshmem_allreduce_2stage_pipe_kernel[
                 acc_asm += _ar2p_now() - t1
                 var t2 = _ar2p_now()
                 if count_n > 0:
-                    header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GET_BASE + UInt32(
-                        p
-                    )
+                    header.unsafe_offset(
+                        _AR_PROGRESS_WORD
+                    )[] = _AR_PROGRESS_GET_BASE + UInt32(p)
                     _ar2p_get[dtype](
                         land_n.unsafe_offset(
                             p * part_stride + next_unit.start()
@@ -2856,7 +2894,7 @@ def qshmem_allreduce_2stage_pipe_kernel[
         acc_red += t_c - t_b
 
         if is_lead:
-            header[_AR_PROGRESS_WORD] = _AR_PROGRESS_REDUCED
+            header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_REDUCED
             var t0 = _ar2p_now()
             _ar2p_signal_peers(
                 signals_any, _AR2_SIGNAL_READY2_BASE, pe, n_pes, v_u
@@ -2885,9 +2923,9 @@ def qshmem_allreduce_2stage_pipe_kernel[
             for j in range(1, n_pes):
                 var p = (pe - j + n_pes) % n_pes
                 t0 = _ar2p_now()
-                header[
+                header.unsafe_offset(
                     _AR_PROGRESS_WORD
-                ] = _AR_PROGRESS_WAIT_PEER_READY2_BASE + UInt32(p)
+                )[] = _AR_PROGRESS_WAIT_PEER_READY2_BASE + UInt32(p)
                 _ar2p_wait_peer(signals_any, _AR2_SIGNAL_READY2_BASE, p, v_u)
                 var t1 = _ar2p_now()
                 acc_wait2 += t1 - t0
@@ -2923,7 +2961,9 @@ def qshmem_allreduce_2stage_pipe_kernel[
                 var p_count = unit.count(p)
                 if p_count == 0:
                     continue
-                header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GET2_BASE + UInt32(p)
+                header.unsafe_offset(
+                    _AR_PROGRESS_WORD
+                )[] = _AR_PROGRESS_GET2_BASE + UInt32(p)
                 var slot = land_s.unsafe_offset(p * part_stride + po)
                 _ar2p_get[dtype](slot, slot, p_count, p, p == final_get)
                 acc_get2 += _ar2p_now() - t1
@@ -2947,7 +2987,7 @@ def qshmem_allreduce_2stage_pipe_kernel[
             acc_asm += _ar2p_now() - t0
 
     if is_lead:
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GETS_DONE
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_GETS_DONE
         var t0 = _ar2p_now()
         _ar2p_signal_peers(
             signals_any,
@@ -2961,9 +3001,9 @@ def qshmem_allreduce_2stage_pipe_kernel[
         for p in range(n_pes):
             if p == pe:
                 continue
-            header[
+            header.unsafe_offset(
                 _AR_PROGRESS_WORD
-            ] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
+            )[] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
             _ar2p_wait_peer(
                 signals_any,
                 _AR2_SIGNAL_DONE_BASE,
@@ -2979,25 +3019,27 @@ def qshmem_allreduce_2stage_pipe_kernel[
         comptime if AR2_PHASE_PROFILE:
             # Spans are the lead's own, one accumulation point per call.
             # ONE_SIGNAL holds the whole call, entry to exit.
-            phase[_AR2_PHASE_ENTERED] += acc_enter
-            phase[_AR2_PHASE_STAGE] += acc_stage
-            phase[_AR2_PHASE_STAGE_WAIT] += acc_dmaw
-            phase[_AR2_PHASE_PUBLISH] += acc_pub - acc_dmaw
-            phase[_AR2_PHASE_BARRIER] += acc_bar
-            phase[_AR2_PHASE_GETS1] += acc_get1
-            phase[_AR2_PHASE_REDUCE_OWN] += acc_red
-            phase[_AR2_PHASE_REDUCE_WAIT] += acc_redw
-            phase[_AR2_PHASE_PUBLISH2] += acc_pub2
-            phase[_AR2_PHASE_WAIT_READY2] += acc_wait2
-            phase[_AR2_PHASE_GETS2] += acc_get2
-            phase[_AR2_PHASE_DONE_SEND] += acc_done_send
-            phase[_AR2_PHASE_DONE_WAIT] += acc_done_wait
-            phase[_AR2_PHASE_ASSEMBLE] += acc_asm
-            phase[_AR2_PHASE_ONE_SIGNAL] += _ar2p_now() - t_entry
-            phase[_AR2_PHASE_CALLS] += 1
+            phase.unsafe_offset(_AR2_PHASE_ENTERED)[] += acc_enter
+            phase.unsafe_offset(_AR2_PHASE_STAGE)[] += acc_stage
+            phase.unsafe_offset(_AR2_PHASE_STAGE_WAIT)[] += acc_dmaw
+            phase.unsafe_offset(_AR2_PHASE_PUBLISH)[] += acc_pub - acc_dmaw
+            phase.unsafe_offset(_AR2_PHASE_BARRIER)[] += acc_bar
+            phase.unsafe_offset(_AR2_PHASE_GETS1)[] += acc_get1
+            phase.unsafe_offset(_AR2_PHASE_REDUCE_OWN)[] += acc_red
+            phase.unsafe_offset(_AR2_PHASE_REDUCE_WAIT)[] += acc_redw
+            phase.unsafe_offset(_AR2_PHASE_PUBLISH2)[] += acc_pub2
+            phase.unsafe_offset(_AR2_PHASE_WAIT_READY2)[] += acc_wait2
+            phase.unsafe_offset(_AR2_PHASE_GETS2)[] += acc_get2
+            phase.unsafe_offset(_AR2_PHASE_DONE_SEND)[] += acc_done_send
+            phase.unsafe_offset(_AR2_PHASE_DONE_WAIT)[] += acc_done_wait
+            phase.unsafe_offset(_AR2_PHASE_ASSEMBLE)[] += acc_asm
+            phase.unsafe_offset(_AR2_PHASE_ONE_SIGNAL)[] += (
+                _ar2p_now() - t_entry
+            )
+            phase.unsafe_offset(_AR2_PHASE_CALLS)[] += 1
 
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_WROTE_OUTPUT
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_DONE
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_WROTE_OUTPUT
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_DONE
 
 
 @inline(.always)
@@ -3099,20 +3141,20 @@ def qshmem_allreduce_2stage_put_kernel[
 
     var signals_any = signals.as_unsafe_any_origin()
     var header = data.unsafe_bitcast[UInt32]()
-    var nbytes = UInt32(header[1])
+    var nbytes = UInt32(header.unsafe_offset(1)[])
     var nelems = Int(nbytes) // size_of[dtype]()
     var seq: UInt32 = 0
 
     if is_lead:
-        seq = header[0] + 1
-        header[0] = seq
-        header[_AR_HEADER_PE_WORD] = UInt32(qshmem_my_pe())
-        header[_AR_HEADER_NPES_WORD] = UInt32(qshmem_n_pes())
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_ENTER
+        seq = header[] + 1
+        header[] = seq
+        header.unsafe_offset(_AR_HEADER_PE_WORD)[] = UInt32(qshmem_my_pe())
+        header.unsafe_offset(_AR_HEADER_NPES_WORD)[] = UInt32(qshmem_n_pes())
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_ENTER
     sync_hvx_threads_across_nsps(UInt32(thread_id), npu_num_cores())
 
-    var pe = Int(header[_AR_HEADER_PE_WORD])
-    var n_pes = Int(header[_AR_HEADER_NPES_WORD])
+    var pe = Int(header.unsafe_offset(_AR_HEADER_PE_WORD)[])
+    var n_pes = Int(header.unsafe_offset(_AR_HEADER_NPES_WORD)[])
 
     comptime slot_bytes = QSHMEM_ALLREDUCE_2STAGE_MAX_BYTES
     var part_elems = _ar2_part_elems(nelems, n_pes)
@@ -3153,7 +3195,7 @@ def qshmem_allreduce_2stage_put_kernel[
                 True,
                 0,
             )
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_SLOT_PUBLISHED
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_SLOT_PUBLISHED
 
         # Peer `i` goes to `_ar_put_peer(pe, i, n_pes)`, so the `i`-th put of
         # every rank has a different target.
@@ -3162,9 +3204,9 @@ def qshmem_allreduce_2stage_put_kernel[
         ).unsafe_bitcast[UInt8]()
         for i in range(1, n_pes):
             var k = _ar_put_peer(pe, i, n_pes)
-            header[
+            header.unsafe_offset(
                 _AR_PROGRESS_WORD
-            ] = _AR_PROGRESS_WAIT_PEER_ENTERED_BASE + UInt32(k)
+            )[] = _AR_PROGRESS_WAIT_PEER_ENTERED_BASE + UInt32(k)
             _qshmem_wait_until_retry(
                 signals.unsafe_offset(
                     _AR2_SIGNAL_ENTERED_BASE + k
@@ -3176,7 +3218,9 @@ def qshmem_allreduce_2stage_put_kernel[
             if k_count == 0:
                 continue
             _ = DMAOps.wait(stage_handles[k])
-            header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GET_BASE + UInt32(k)
+            header.unsafe_offset(
+                _AR_PROGRESS_WORD
+            )[] = _AR_PROGRESS_GET_BASE + UInt32(k)
             _qshmem_put_nbi_retry(
                 landing_pe.as_unsafe_any_origin(),
                 raw.unsafe_offset(k * part_elems)
@@ -3196,13 +3240,15 @@ def qshmem_allreduce_2stage_put_kernel[
                 QSHMEM_SIGNAL_SET,
                 Int32(k),
             )
-            header[_AR_PROGRESS_WORD] = _AR_PROGRESS_READY_SENT_BASE + UInt32(k)
+            header.unsafe_offset(
+                _AR_PROGRESS_WORD
+            )[] = _AR_PROGRESS_READY_SENT_BASE + UInt32(k)
 
         for i in range(1, n_pes):
             var p = _ar_put_peer(pe, i, n_pes)
-            header[
+            header.unsafe_offset(
                 _AR_PROGRESS_WORD
-            ] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
+            )[] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
             _qshmem_wait_until_retry(
                 signals.unsafe_offset(
                     _AR2_SIGNAL_READY_BASE + p
@@ -3210,7 +3256,7 @@ def qshmem_allreduce_2stage_put_kernel[
                 QSHMEM_CMP_GE,
                 seq,
             )
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GETS_DONE
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_GETS_DONE
 
     sync_hvx_threads_across_nsps(UInt32(thread_id), npu_num_cores())
 
@@ -3234,14 +3280,16 @@ def qshmem_allreduce_2stage_put_kernel[
     sync_hvx_threads_across_nsps(UInt32(thread_id), npu_num_cores())
 
     if is_lead:
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_REDUCED
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_REDUCED
         var handles = Array[UInt32, _QSHMEM_AR_MAX_RANKS](fill=0)
         var pending = Array[Bool, _QSHMEM_AR_MAX_RANKS](fill=False)
         var reduced = raw.unsafe_offset(pe * part_elems).unsafe_bitcast[UInt8]()
         if own_count > 0:
             for i in range(1, n_pes):
                 var p = _ar_put_peer(pe, i, n_pes)
-                header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GET2_BASE + UInt32(p)
+                header.unsafe_offset(
+                    _AR_PROGRESS_WORD
+                )[] = _AR_PROGRESS_GET2_BASE + UInt32(p)
                 _qshmem_put_nbi_retry(
                     reduced.as_unsafe_any_origin(),
                     reduced.as_unsafe_any_origin(),
@@ -3272,9 +3320,9 @@ def qshmem_allreduce_2stage_put_kernel[
         # takes in `output`.
         for i in range(1, n_pes):
             var p = _ar_put_peer(pe, i, n_pes)
-            header[
+            header.unsafe_offset(
                 _AR_PROGRESS_WORD
-            ] = _AR_PROGRESS_WAIT_PEER_READY2_BASE + UInt32(p)
+            )[] = _AR_PROGRESS_WAIT_PEER_READY2_BASE + UInt32(p)
             _qshmem_wait_until_retry(
                 signals.unsafe_offset(
                     _AR2_SIGNAL_READY2_BASE + p
@@ -3298,8 +3346,8 @@ def qshmem_allreduce_2stage_put_kernel[
         for p in range(n_pes):
             if pending[p]:
                 _ = DMAOps.wait(handles[p])
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_WROTE_OUTPUT
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_DONE
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_WROTE_OUTPUT
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_DONE
 
 
 @inline(.always)
@@ -3441,7 +3489,7 @@ def qshmem_allreduce_2stage_put_pipe_kernel[
     var signals_any = signals.as_unsafe_any_origin()
     var header = data.unsafe_bitcast[UInt32]()
 
-    var nelems = Int(UInt32(header[1])) // size_of[dtype]()
+    var nelems = Int(UInt32(header.unsafe_offset(1)[])) // size_of[dtype]()
     var chunk_elems = _ar2_pipe_chunk_elems(nelems)
     var n_chunks = max(1, ceildiv(nelems, chunk_elems))
     var n_last = nelems - (n_chunks - 1) * chunk_elems
@@ -3453,15 +3501,15 @@ def qshmem_allreduce_2stage_put_pipe_kernel[
 
     var seq0: UInt32 = 0
     if is_lead:
-        seq0 = header[0]
-        header[0] = seq0 + UInt32(n_units)
-        header[_AR_HEADER_PE_WORD] = UInt32(qshmem_my_pe())
-        header[_AR_HEADER_NPES_WORD] = UInt32(qshmem_n_pes())
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_ENTER
+        seq0 = header[]
+        header[] = seq0 + UInt32(n_units)
+        header.unsafe_offset(_AR_HEADER_PE_WORD)[] = UInt32(qshmem_my_pe())
+        header.unsafe_offset(_AR_HEADER_NPES_WORD)[] = UInt32(qshmem_n_pes())
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_ENTER
     sync_hvx_threads_across_nsps(UInt32(thread_id), npu_num_cores())
 
-    var pe = Int(header[_AR_HEADER_PE_WORD])
-    var n_pes = Int(header[_AR_HEADER_NPES_WORD])
+    var pe = Int(header.unsafe_offset(_AR_HEADER_PE_WORD)[])
+    var n_pes = Int(header.unsafe_offset(_AR_HEADER_NPES_WORD)[])
 
     # Landing slots hold one partition of a full slot, the largest any chunk
     # has. Both sets and the read-back words fit `_ar2_pipe_data_buf_bytes`.
@@ -3537,7 +3585,9 @@ def qshmem_allreduce_2stage_put_pipe_kernel[
             var k_count = T.count(k)
             if k_count == 0:
                 continue
-            header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GET_BASE + UInt32(k)
+            header.unsafe_offset(
+                _AR_PROGRESS_WORD
+            )[] = _AR_PROGRESS_GET_BASE + UInt32(k)
             _ar2pp_put[dtype](
                 base,
                 s * set_elems + k * T.part + T.start(),
@@ -3589,12 +3639,12 @@ def qshmem_allreduce_2stage_put_pipe_kernel[
         stage(0)
         if n_chunks > 1:
             stage(1)
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_SLOT_PUBLISHED
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_SLOT_PUBLISHED
         for i in range(1, n_pes):
             var k = _ar_put_peer(pe, i, n_pes)
-            header[
+            header.unsafe_offset(
                 _AR_PROGRESS_WORD
-            ] = _AR_PROGRESS_WAIT_PEER_ENTERED_BASE + UInt32(k)
+            )[] = _AR_PROGRESS_WAIT_PEER_ENTERED_BASE + UInt32(k)
             _ar2p_wait_peer(signals_any, _AR2_SIGNAL_ENTERED_BASE, k, v0)
         var u0 = unit(0)
         put_stage1(u0)
@@ -3615,11 +3665,11 @@ def qshmem_allreduce_2stage_put_pipe_kernel[
                 put_stage1(unit(u + 1))
             for i in range(1, n_pes):
                 var p = _ar_put_peer(pe, i, n_pes)
-                header[
+                header.unsafe_offset(
                     _AR_PROGRESS_WORD
-                ] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
+                )[] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
                 _ar2p_wait_peer(signals_any, _AR2_SIGNAL_READY_BASE, p, v_u)
-            header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GETS_DONE
+            header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_GETS_DONE
 
         sync_hvx_threads_across_nsps(UInt32(thread_id), npu_num_cores())
         var my_count = U.count(pe)
@@ -3643,14 +3693,14 @@ def qshmem_allreduce_2stage_put_pipe_kernel[
         sync_hvx_threads_across_nsps(UInt32(thread_id), npu_num_cores())
 
         if is_lead:
-            header[_AR_PROGRESS_WORD] = _AR_PROGRESS_REDUCED
+            header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_REDUCED
             var own_off = s * set_elems + slot_elems + pe * U.part + po
             if my_count > 0:
                 for i in range(1, n_pes):
                     var p = _ar_put_peer(pe, i, n_pes)
-                    header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GET2_BASE + UInt32(
-                        p
-                    )
+                    header.unsafe_offset(
+                        _AR_PROGRESS_WORD
+                    )[] = _AR_PROGRESS_GET2_BASE + UInt32(p)
                     _ar2pp_put[dtype](
                         base, own_off, own_off, my_count, p, tails
                     )
@@ -3671,9 +3721,9 @@ def qshmem_allreduce_2stage_put_pipe_kernel[
 
             for i in range(1, n_pes):
                 var p = _ar_put_peer(pe, i, n_pes)
-                header[
+                header.unsafe_offset(
                     _AR_PROGRESS_WORD
-                ] = _AR_PROGRESS_WAIT_PEER_READY2_BASE + UInt32(p)
+                )[] = _AR_PROGRESS_WAIT_PEER_READY2_BASE + UInt32(p)
                 _ar2p_wait_peer(signals_any, _AR2_SIGNAL_READY2_BASE, p, v_u)
                 var p_count = U.count(p)
                 if p_count == 0:
@@ -3690,8 +3740,8 @@ def qshmem_allreduce_2stage_put_pipe_kernel[
     if is_lead:
         _ar2p_wait_copies[q_max](co_h, co_p, 0, 0, q_max, 0, n_pes)
         _ar2p_wait_copies[q_max](co_h, co_p, 1, 0, q_max, 0, n_pes)
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_WROTE_OUTPUT
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_DONE
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_WROTE_OUTPUT
+        header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_DONE
 
 
 def qshmem_allgather_kernel[
@@ -3749,18 +3799,18 @@ def qshmem_allgather_kernel[
     var signals_any = signals.as_unsafe_any_origin()
     var header = data.unsafe_bitcast[UInt32]()
 
-    var seq = header[0] + 1
-    header[0] = seq
+    var seq = header[] + 1
+    header[] = seq
     var nelems = nbytes // size_of[dtype]()
 
-    header[_AR_PROGRESS_WORD] = _AR_PROGRESS_ENTER
+    header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_ENTER
 
     var slot_elems = Int(QSHMEM_ALLGATHER_MAX_BYTES) // size_of[dtype]()
     var slots = data.unsafe_offset(Int(_AG_SLOTS_OFFSET)).unsafe_bitcast[
         Scalar[dtype]
     ]()
     _ar_copy(slots.unsafe_offset(pe * slot_elems), input, nelems)
-    header[_AR_PROGRESS_WORD] = _AR_PROGRESS_SLOT_PUBLISHED
+    header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_SLOT_PUBLISHED
 
     for p in range(n_pes):
         if p == pe:
@@ -3771,15 +3821,17 @@ def qshmem_allgather_kernel[
             QSHMEM_SIGNAL_SET,
             Int32(p),
         )
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_READY_SENT_BASE + UInt32(p)
+        header.unsafe_offset(
+            _AR_PROGRESS_WORD
+        )[] = _AR_PROGRESS_READY_SENT_BASE + UInt32(p)
 
     # Entry barrier — see the 1-stage kernel.
     for p in range(n_pes):
         if p == pe:
             continue
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(
-            p
-        )
+        header.unsafe_offset(
+            _AR_PROGRESS_WORD
+        )[] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
         _qshmem_wait_until_retry(
             signals.unsafe_offset(
                 _AG_SIGNAL_READY_BASE + p
@@ -3792,7 +3844,9 @@ def qshmem_allgather_kernel[
     for p in range(n_pes):
         if p == pe:
             continue
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GET_BASE + UInt32(p)
+        header.unsafe_offset(
+            _AR_PROGRESS_WORD
+        )[] = _AR_PROGRESS_GET_BASE + UInt32(p)
         var slot = slots.unsafe_offset(p * slot_elems).unsafe_bitcast[UInt32]()
         _qshmem_uint_get_retry(
             slot.as_unsafe_any_origin(),
@@ -3810,12 +3864,16 @@ def qshmem_allgather_kernel[
             QSHMEM_SIGNAL_SET,
             Int32(p),
         )
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_DONE_SENT_BASE + UInt32(p)
+        header.unsafe_offset(
+            _AR_PROGRESS_WORD
+        )[] = _AR_PROGRESS_DONE_SENT_BASE + UInt32(p)
 
     for p in range(n_pes):
         if p == pe:
             continue
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
+        header.unsafe_offset(
+            _AR_PROGRESS_WORD
+        )[] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
         _qshmem_wait_until_retry(
             signals.unsafe_offset(
                 _AG_SIGNAL_DONE_BASE + p
@@ -3823,7 +3881,7 @@ def qshmem_allgather_kernel[
             QSHMEM_CMP_GE,
             seq,
         )
-    header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GETS_DONE
+    header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_GETS_DONE
 
     for r in range(n_pes):
         _ar_copy(
@@ -3831,9 +3889,9 @@ def qshmem_allgather_kernel[
             slots.unsafe_offset(r * slot_elems).as_unsafe_any_origin(),
             nelems,
         )
-    header[_AR_PROGRESS_WORD] = _AR_PROGRESS_WROTE_OUTPUT
+    header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_WROTE_OUTPUT
 
-    header[_AR_PROGRESS_WORD] = _AR_PROGRESS_DONE
+    header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_DONE
 
 
 def _ag_copy_rows[
@@ -3866,6 +3924,7 @@ def qshmem_allgather_concat_kernel[
     output: MutPointer[Scalar[dtype], MutUnsafeAnyOrigin],
     data: MutPointer[UInt8, MutUnsafeAnyOrigin],
     signal_slot: MutPointer[UInt32, MutUnsafeAnyOrigin],
+    rows: Int,
     cols: Int,
     in_stride: Int,
     place: Int,
@@ -3876,14 +3935,15 @@ def qshmem_allgather_concat_kernel[
     The same protocol as `qshmem_allgather_kernel`, which this replaces for
     `mo.distributed.allgather.concat`. The launcher points `input` and
     `output` at the first element of this call's block; the block is
-    `rows x cols` elements, with `rows` taken from the header's byte count,
-    whose rows are `in_stride` elements apart in `input`. Rank `r`'s rows land
-    `r * place` elements into each output row, the output rows being
-    `out_stride` apart. A flat gather has `in_stride == place` and
-    `out_stride == n_pes * place`, so a gather along axis 0 is the one-row
-    case and a gather along an inner axis interleaves the pieces row by row.
-    The levels of a two-level gather widen the block to a whole group's
-    pieces, which is why the three strides are separate.
+    `rows x cols` elements (`rows` is a launch argument, so a size change
+    needs no host header write and no drain), whose rows are `in_stride`
+    elements apart in `input`. Rank `r`'s rows land `r * place` elements into
+    each output row, the output rows being `out_stride` apart. A flat gather
+    has `in_stride == place` and `out_stride == n_pes * place`, so a gather
+    along axis 0 is the one-row case and a gather along an inner axis
+    interleaves the pieces row by row. The levels of a two-level gather widen
+    the block to a whole group's pieces, which is why the three strides are
+    separate.
     """
     var signals = signal_slot.unsafe_offset(level * _AR_SIGNAL_LEVEL_WORDS)
     var pe = Int(qshmem_my_pe())
@@ -3892,13 +3952,10 @@ def qshmem_allgather_concat_kernel[
     var signals_any = signals.as_unsafe_any_origin()
     var header = data.unsafe_bitcast[UInt32]()
 
-    var seq = header[0] + 1
-    header[0] = seq
-    var nbytes = UInt32(header[1])
-    var nelems = Int(nbytes) // size_of[dtype]()
-    var rows = nelems // cols
+    var seq = header[] + 1
+    header[] = seq
 
-    header[_AR_PROGRESS_WORD] = _AR_PROGRESS_ENTER
+    header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_ENTER
 
     var slot_elems = Int(QSHMEM_ALLGATHER_MAX_BYTES) // size_of[dtype]()
     var slots = data.unsafe_offset(Int(_AG_SLOTS_OFFSET)).unsafe_bitcast[
@@ -3912,7 +3969,7 @@ def qshmem_allgather_concat_kernel[
         rows,
         cols,
     )
-    header[_AR_PROGRESS_WORD] = _AR_PROGRESS_SLOT_PUBLISHED
+    header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_SLOT_PUBLISHED
 
     for p in range(n_pes):
         if p == pe:
@@ -3923,15 +3980,17 @@ def qshmem_allgather_concat_kernel[
             QSHMEM_SIGNAL_SET,
             Int32(p),
         )
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_READY_SENT_BASE + UInt32(p)
+        header.unsafe_offset(
+            _AR_PROGRESS_WORD
+        )[] = _AR_PROGRESS_READY_SENT_BASE + UInt32(p)
 
     # Entry barrier -- see the 1-stage kernel.
     for p in range(n_pes):
         if p == pe:
             continue
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(
-            p
-        )
+        header.unsafe_offset(
+            _AR_PROGRESS_WORD
+        )[] = _AR_PROGRESS_WAIT_PEER_READY_BASE + UInt32(p)
         _qshmem_wait_until_retry(
             signals.unsafe_offset(
                 _AG_SIGNAL_READY_BASE + p
@@ -3940,11 +3999,13 @@ def qshmem_allgather_concat_kernel[
             seq,
         )
 
-    var nwords = UInt32(ceildiv(nelems * size_of[dtype](), 4))
+    var nwords = UInt32(ceildiv(rows * cols * size_of[dtype](), 4))
     for p in range(n_pes):
         if p == pe:
             continue
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GET_BASE + UInt32(p)
+        header.unsafe_offset(
+            _AR_PROGRESS_WORD
+        )[] = _AR_PROGRESS_GET_BASE + UInt32(p)
         var slot = slots.unsafe_offset(p * slot_elems).unsafe_bitcast[UInt32]()
         _qshmem_uint_get_retry(
             slot.as_unsafe_any_origin(),
@@ -3962,12 +4023,16 @@ def qshmem_allgather_concat_kernel[
             QSHMEM_SIGNAL_SET,
             Int32(p),
         )
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_DONE_SENT_BASE + UInt32(p)
+        header.unsafe_offset(
+            _AR_PROGRESS_WORD
+        )[] = _AR_PROGRESS_DONE_SENT_BASE + UInt32(p)
 
     for p in range(n_pes):
         if p == pe:
             continue
-        header[_AR_PROGRESS_WORD] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
+        header.unsafe_offset(
+            _AR_PROGRESS_WORD
+        )[] = _AR_PROGRESS_WAIT_PEER_DONE_BASE + UInt32(p)
         _qshmem_wait_until_retry(
             signals.unsafe_offset(
                 _AG_SIGNAL_DONE_BASE + p
@@ -3975,7 +4040,7 @@ def qshmem_allgather_concat_kernel[
             QSHMEM_CMP_GE,
             seq,
         )
-    header[_AR_PROGRESS_WORD] = _AR_PROGRESS_GETS_DONE
+    header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_GETS_DONE
 
     for r in range(n_pes):
         _ag_copy_rows(
@@ -3986,9 +4051,9 @@ def qshmem_allgather_concat_kernel[
             rows,
             cols,
         )
-    header[_AR_PROGRESS_WORD] = _AR_PROGRESS_WROTE_OUTPUT
+    header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_WROTE_OUTPUT
 
-    header[_AR_PROGRESS_WORD] = _AR_PROGRESS_DONE
+    header.unsafe_offset(_AR_PROGRESS_WORD)[] = _AR_PROGRESS_DONE
 
 
 def _qshmem_allreduce_zero_signal_kernel[
@@ -4009,7 +4074,7 @@ def _qshmem_allreduce_zero_signal_kernel[
     ), "the SIGNAL map no longer fits one level's half"
     comptime first = level * _AR_SIGNAL_LEVEL_WORDS
     for i in range(first, first + _AR_SIGNAL_LEVEL_WORDS):
-        signals[i] = UInt32(0)
+        signals.unsafe_offset(i)[] = UInt32(0)
 
 
 # ===-----------------------------------------------------------------------===#
@@ -4261,7 +4326,6 @@ struct _QshmemAllReduceSet(Movable):
     var unique_id: QAicQshmemUniqueId
     var comms: Array[QAicQshmemComm, _QSHMEM_AR_MAX_RANKS]
     var header_nbytes: Array[UInt32, _QSHMEM_AR_MAX_RANKS]
-    var header_ag_nbytes: Array[UInt32, _QSHMEM_AR_MAX_RANKS]
     var data_bufs: Array[QAicBuf, _QSHMEM_AR_MAX_RANKS]
     var tcm_bufs: Array[QAicBuf, _QSHMEM_AR_MAX_RANKS]
     var signal_bufs: Array[QAicBuf, _QSHMEM_AR_MAX_RANKS]
@@ -4307,7 +4371,6 @@ struct _QshmemAllReduceSet(Movable):
             uninitialized=True
         )
         self.header_nbytes = Array[UInt32, _QSHMEM_AR_MAX_RANKS](fill=0)
-        self.header_ag_nbytes = Array[UInt32, _QSHMEM_AR_MAX_RANKS](fill=0)
         self.data_bufs = Array[QAicBuf, _QSHMEM_AR_MAX_RANKS](
             uninitialized=True
         )
@@ -4803,6 +4866,53 @@ def _qshmem_allreduce_state_for_rank(
     return _qshmem_set_for_rank(ctx, rank, n_ranks, None, stride)
 
 
+@inline(.always)
+def _ar_active(n_ranks: UInt32) -> Bool:
+    """Whether a fused launch over `n_ranks` runs its collective: one rank
+    has none, and its kernel is built with `with_allreduce=False`."""
+    return n_ranks > 1
+
+
+def _ar_region_descs(
+    ctx: DeviceContext,
+    rank: UInt32,
+    n_ranks: UInt32,
+    payload_bytes: Int,
+    residency: UInt32,
+    site: StaticString,
+    placeholder: QAicBufferDescriptor,
+) raises -> List[QAicBufferDescriptor]:
+    """Returns the data, TCM and signal region descriptors of a fused
+    launch's one-stage collective, and first sets the data region's header
+    size to `payload_bytes`.
+
+    Without a collective (`_ar_active` is false) the kernel never reads the
+    regions, so all three are `placeholder` and `residency` is unused.
+    """
+    if not _ar_active(n_ranks):
+        return List(length=3, fill=placeholder)
+    var index = Int(rank)
+    var set = _qshmem_allreduce_state_for_rank(ctx, rank, n_ranks)
+    var data_buf = set[].data_bufs[index]
+    _ar_sync_header_nbytes(
+        ctx,
+        data_buf,
+        Pointer(to=set[].header_nbytes[index]),
+        UInt32(payload_bytes),
+        already_drained=False,
+        site=site,
+        rank=index,
+        drains=Pointer(to=set[].drains[index]),
+    )
+    return [
+        _ar_desc(data_buf, UInt64(0), _AR_DATA_BUF_BYTES, residency),
+        _ar_desc(
+            set[].tcm_bufs[index], UInt64(0), _AR_TCM_BUF_BYTES, residency
+        ),
+        _ar_desc(set[].signal_bufs[index], UInt64(0), UInt64(4096), residency),
+    ]
+
+
 def _qshmem_ep_require(
     set: MutPointer[_QshmemAllReduceSet, MutUnsafeAnyOrigin],
     cfg: QshmemEpConfig,
@@ -4858,7 +4968,7 @@ def _ep_write_rank_kernel(
     rank_out: Pointer[Int32, MutUnsafeAnyOrigin], rank: Int
 ):
     if Int(npu_thread_idx()) == 0:
-        rank_out[0] = Int32(rank)
+        rank_out[] = Int32(rank)
 
 
 def _ep_write_rank(
@@ -5747,17 +5857,6 @@ def _qshmem_allgather_concat_call[
         )
         var data_buf = set[].ag_data_bufs[index]
 
-        _ar_sync_header_nbytes(
-            ctx,
-            data_buf,
-            Pointer(to=set[].header_ag_nbytes[index]),
-            UInt32(rows * cols * elem_bytes),
-            already_drained=False,
-            site="ag_concat_size",
-            rank=index,
-            drains=Pointer(to=set[].drains[index]),
-        )
-
         var in_buf, in_off, _ = qaic_get_jit_buffer(ctx, in_ptrs[index])
         var out_buf, out_off, _ = qaic_get_jit_buffer(ctx, out_ptrs[index])
         var in_start = in_elem_off + (index * place if in_at_place else 0)
@@ -5767,8 +5866,8 @@ def _qshmem_allgather_concat_call[
         )
 
         # Argument order matches the kernel: input, output, data, signals,
-        # then the four scalars, whose descriptor slots are zero-length.
-        comptime _NARGS = 8
+        # then the five scalars, whose descriptor slots are zero-length.
+        comptime _NARGS = 9
         var descs = List(
             length=_NARGS,
             fill=_ar_desc(
@@ -5799,9 +5898,9 @@ def _qshmem_allgather_concat_call[
             _AR_SIGNAL_BUF_BYTES,
             QAIC_DEV_BUF_RESIDENT_CMD_BUF,
         )
-        var ints: List[Int] = [cols, in_stride, place, out_stride]
+        var ints: List[Int] = [rows, cols, in_stride, place, out_stride]
         var scalars = List(length=_NARGS, fill=QAicJitScalarArg(0, 0))
-        for i in range(4):
+        for i in range(5):
             scalars[4 + i] = QAicJitScalarArg(
                 UInt64(Int(ints.unsafe_ptr().unsafe_offset(i))),
                 UInt32(size_of[Int]()),
@@ -5892,25 +5991,37 @@ def qshmem_allreduce_report_phases[
         .unsafe_bitcast[UInt8]()
         .unsafe_offset(_AR_PHASE_ACC_OFFSET)
     ).unsafe_bitcast[UInt64]()
-    var calls = acc[_AR_PHASE_CALLS]
+    var calls = acc.unsafe_offset(_AR_PHASE_CALLS)[]
     if calls == 0:
         return
     var total = (
-        acc[_AR_PHASE_STAGE]
-        + acc[_AR_PHASE_PUBLISH]
-        + acc[_AR_PHASE_BARRIER]
-        + acc[_AR_PHASE_GETS]
-        + acc[_AR_PHASE_WAIT_DONE]
-        + acc[_AR_PHASE_REDUCE]
+        acc.unsafe_offset(_AR_PHASE_STAGE)[]
+        + acc.unsafe_offset(_AR_PHASE_PUBLISH)[]
+        + acc.unsafe_offset(_AR_PHASE_BARRIER)[]
+        + acc.unsafe_offset(_AR_PHASE_GETS)[]
+        + acc.unsafe_offset(_AR_PHASE_WAIT_DONE)[]
+        + acc.unsafe_offset(_AR_PHASE_REDUCE)[]
     )
 
     print("[arphase] calls=", calls, "total_cycles/call=", total // calls)
-    _ar_print_phase("stage    ", acc[_AR_PHASE_STAGE], total, calls)
-    _ar_print_phase("publish  ", acc[_AR_PHASE_PUBLISH], total, calls)
-    _ar_print_phase("BARRIER  ", acc[_AR_PHASE_BARRIER], total, calls)
-    _ar_print_phase("gets     ", acc[_AR_PHASE_GETS], total, calls)
-    _ar_print_phase("wait_done", acc[_AR_PHASE_WAIT_DONE], total, calls)
-    _ar_print_phase("reduce   ", acc[_AR_PHASE_REDUCE], total, calls)
+    _ar_print_phase(
+        "stage    ", acc.unsafe_offset(_AR_PHASE_STAGE)[], total, calls
+    )
+    _ar_print_phase(
+        "publish  ", acc.unsafe_offset(_AR_PHASE_PUBLISH)[], total, calls
+    )
+    _ar_print_phase(
+        "BARRIER  ", acc.unsafe_offset(_AR_PHASE_BARRIER)[], total, calls
+    )
+    _ar_print_phase(
+        "gets     ", acc.unsafe_offset(_AR_PHASE_GETS)[], total, calls
+    )
+    _ar_print_phase(
+        "wait_done", acc.unsafe_offset(_AR_PHASE_WAIT_DONE)[], total, calls
+    )
+    _ar_print_phase(
+        "reduce   ", acc.unsafe_offset(_AR_PHASE_REDUCE)[], total, calls
+    )
 
 
 def qshmem_allreduce_report_phases2[
@@ -5963,24 +6074,24 @@ def _ar2_print_rank_phases(host: ImmPointer[UInt64, _], rank: Int):
     var acc = (
         host.unsafe_bitcast[UInt8]().unsafe_offset(_AR_PHASE_ACC_OFFSET)
     ).unsafe_bitcast[UInt64]()
-    var calls = acc[_AR2_PHASE_CALLS]
+    var calls = acc.unsafe_offset(_AR2_PHASE_CALLS)[]
     if calls == 0:
         return
     var total = (
-        acc[_AR2_PHASE_STAGE]
-        + acc[_AR2_PHASE_STAGE_WAIT]
-        + acc[_AR2_PHASE_PUBLISH]
-        + acc[_AR2_PHASE_BARRIER]
-        + acc[_AR2_PHASE_GETS1]
-        + acc[_AR2_PHASE_REDUCE_OWN]
-        + acc[_AR2_PHASE_REDUCE_WAIT]
-        + acc[_AR2_PHASE_PUBLISH2]
-        + acc[_AR2_PHASE_WAIT_READY2]
-        + acc[_AR2_PHASE_GETS2]
-        + acc[_AR2_PHASE_DONE_SEND]
-        + acc[_AR2_PHASE_DONE_WAIT]
-        + acc[_AR2_PHASE_ASSEMBLE]
-        + acc[_AR2_PHASE_ENTERED]
+        acc.unsafe_offset(_AR2_PHASE_STAGE)[]
+        + acc.unsafe_offset(_AR2_PHASE_STAGE_WAIT)[]
+        + acc.unsafe_offset(_AR2_PHASE_PUBLISH)[]
+        + acc.unsafe_offset(_AR2_PHASE_BARRIER)[]
+        + acc.unsafe_offset(_AR2_PHASE_GETS1)[]
+        + acc.unsafe_offset(_AR2_PHASE_REDUCE_OWN)[]
+        + acc.unsafe_offset(_AR2_PHASE_REDUCE_WAIT)[]
+        + acc.unsafe_offset(_AR2_PHASE_PUBLISH2)[]
+        + acc.unsafe_offset(_AR2_PHASE_WAIT_READY2)[]
+        + acc.unsafe_offset(_AR2_PHASE_GETS2)[]
+        + acc.unsafe_offset(_AR2_PHASE_DONE_SEND)[]
+        + acc.unsafe_offset(_AR2_PHASE_DONE_WAIT)[]
+        + acc.unsafe_offset(_AR2_PHASE_ASSEMBLE)[]
+        + acc.unsafe_offset(_AR2_PHASE_ENTERED)[]
     )
 
     print(
@@ -5991,21 +6102,51 @@ def _ar2_print_rank_phases(host: ImmPointer[UInt64, _], rank: Int):
         "total_cycles/call=",
         total // calls,
     )
-    _ar_print_phase("ENTERED    ", acc[_AR2_PHASE_ENTERED], total, calls)
-    _ar_print_phase("stage_sub  ", acc[_AR2_PHASE_STAGE], total, calls)
-    _ar_print_phase("stage_dmaw ", acc[_AR2_PHASE_STAGE_WAIT], total, calls)
-    _ar_print_phase("publish    ", acc[_AR2_PHASE_PUBLISH], total, calls)
-    _ar_print_phase("BARRIER    ", acc[_AR2_PHASE_BARRIER], total, calls)
-    _ar_print_phase("gets1      ", acc[_AR2_PHASE_GETS1], total, calls)
-    _ar_print_phase("reduce_own ", acc[_AR2_PHASE_REDUCE_OWN], total, calls)
-    _ar_print_phase("reduce_wait", acc[_AR2_PHASE_REDUCE_WAIT], total, calls)
-    _ar_print_phase("publish2   ", acc[_AR2_PHASE_PUBLISH2], total, calls)
-    _ar_print_phase("wait_ready2", acc[_AR2_PHASE_WAIT_READY2], total, calls)
-    _ar_print_phase("gets2      ", acc[_AR2_PHASE_GETS2], total, calls)
-    _ar_print_phase("done_send  ", acc[_AR2_PHASE_DONE_SEND], total, calls)
-    _ar_print_phase("done_wait  ", acc[_AR2_PHASE_DONE_WAIT], total, calls)
-    _ar_print_phase("asm_wait   ", acc[_AR2_PHASE_ASSEMBLE], total, calls)
-    _ar_print_phase("ONE_SIGNAL ", acc[_AR2_PHASE_ONE_SIGNAL], total, calls)
+    _ar_print_phase(
+        "ENTERED    ", acc.unsafe_offset(_AR2_PHASE_ENTERED)[], total, calls
+    )
+    _ar_print_phase(
+        "stage_sub  ", acc.unsafe_offset(_AR2_PHASE_STAGE)[], total, calls
+    )
+    _ar_print_phase(
+        "stage_dmaw ", acc.unsafe_offset(_AR2_PHASE_STAGE_WAIT)[], total, calls
+    )
+    _ar_print_phase(
+        "publish    ", acc.unsafe_offset(_AR2_PHASE_PUBLISH)[], total, calls
+    )
+    _ar_print_phase(
+        "BARRIER    ", acc.unsafe_offset(_AR2_PHASE_BARRIER)[], total, calls
+    )
+    _ar_print_phase(
+        "gets1      ", acc.unsafe_offset(_AR2_PHASE_GETS1)[], total, calls
+    )
+    _ar_print_phase(
+        "reduce_own ", acc.unsafe_offset(_AR2_PHASE_REDUCE_OWN)[], total, calls
+    )
+    _ar_print_phase(
+        "reduce_wait", acc.unsafe_offset(_AR2_PHASE_REDUCE_WAIT)[], total, calls
+    )
+    _ar_print_phase(
+        "publish2   ", acc.unsafe_offset(_AR2_PHASE_PUBLISH2)[], total, calls
+    )
+    _ar_print_phase(
+        "wait_ready2", acc.unsafe_offset(_AR2_PHASE_WAIT_READY2)[], total, calls
+    )
+    _ar_print_phase(
+        "gets2      ", acc.unsafe_offset(_AR2_PHASE_GETS2)[], total, calls
+    )
+    _ar_print_phase(
+        "done_send  ", acc.unsafe_offset(_AR2_PHASE_DONE_SEND)[], total, calls
+    )
+    _ar_print_phase(
+        "done_wait  ", acc.unsafe_offset(_AR2_PHASE_DONE_WAIT)[], total, calls
+    )
+    _ar_print_phase(
+        "asm_wait   ", acc.unsafe_offset(_AR2_PHASE_ASSEMBLE)[], total, calls
+    )
+    _ar_print_phase(
+        "ONE_SIGNAL ", acc.unsafe_offset(_AR2_PHASE_ONE_SIGNAL)[], total, calls
+    )
 
 
 def qshmem_allreduce_read_progress[

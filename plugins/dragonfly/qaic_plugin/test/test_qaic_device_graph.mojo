@@ -71,7 +71,7 @@ def add_one_kernel(
 
     @__allow_legacy_any_origin_fields
     def work(i: Int) {var inp, var output}:
-        output[i] = inp[i] + 1.0
+        output.unsafe_offset(i)[] = inp.unsafe_offset(i)[] + 1.0
 
     map(N, work)
 
@@ -84,7 +84,7 @@ def times_two_kernel(
 
     @__allow_legacy_any_origin_fields
     def work(i: Int) {var inp, var output}:
-        output[i] = inp[i] * 2.0
+        output.unsafe_offset(i)[] = inp.unsafe_offset(i)[] * 2.0
 
     map(N, work)
 
@@ -102,7 +102,7 @@ def add_one_mc_kernel(
     """Computes output[i] = inp[i] + 1 over this worker's slice."""
     var work_range = npu_work_range(Int(n))
     for i in range(work_range[0], work_range[1]):
-        output[i] = inp[i] + 1.0
+        output.unsafe_offset(i)[] = inp.unsafe_offset(i)[] + 1.0
 
 
 def times_two_mc_kernel(
@@ -113,7 +113,7 @@ def times_two_mc_kernel(
     """Computes output[i] = inp[i] * 2 over this worker's slice."""
     var work_range = npu_work_range(Int(n))
     for i in range(work_range[0], work_range[1]):
-        output[i] = inp[i] * 2.0
+        output.unsafe_offset(i)[] = inp.unsafe_offset(i)[] * 2.0
 
 
 # ===-----------------------------------------------------------------------===#

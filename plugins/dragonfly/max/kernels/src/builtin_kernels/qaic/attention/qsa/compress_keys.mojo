@@ -76,7 +76,9 @@ def _qsa_valid_blocks[
 ) -> Int:
     """Returns the complete blocks sequence `batch` holds, capped at its
     `max_blocks` output rows."""
-    return max(0, min(Int(key_counts[batch]) // ratio, max_blocks))
+    return max(
+        0, min(Int(key_counts.unsafe_offset(batch)[]) // ratio, max_blocks)
+    )
 
 
 @inline(.always)
@@ -93,7 +95,7 @@ def _qsa_first_block[
     it were complete when the forward started and are already pooled)."""
     comptime if INCREMENTAL:
         return min(
-            Int(cache_lengths[batch]) // ratio,
+            Int(cache_lengths.unsafe_offset(batch)[]) // ratio,
             _qsa_valid_blocks[ratio](key_counts, batch, max_blocks),
         )
     else:
@@ -151,7 +153,7 @@ def _qsa_out_row[
 ](out_rows: Pointer[UInt32, MutUnsafeAnyOrigin], batch: Int) -> Int:
     """Returns the output row of sequence `batch`: its pool row, or itself."""
     comptime if POOLED:
-        return Int(out_rows[batch])
+        return Int(out_rows.unsafe_offset(batch)[])
     else:
         return batch
 
@@ -172,7 +174,9 @@ def _qsa_cache_row[
 ) -> Pointer[Scalar[dtype], MutUnsafeAnyOrigin]:
     var logical_page = token // page_size
     var page_offset = token - logical_page * page_size
-    var physical_page = Int(kv_lookup_table[batch * lut_stride + logical_page])
+    var physical_page = Int(
+        kv_lookup_table.unsafe_offset(batch * lut_stride + logical_page)[]
+    )
     var row = physical_page
     row = row * 2
     row = row * num_layers + layer_idx
@@ -196,7 +200,9 @@ def _qsa_cache_row_i8(
     """`_qsa_cache_row` for the one-plane int8 cache."""
     var logical_page = token // page_size
     var page_offset = token - logical_page * page_size
-    var physical_page = Int(kv_lookup_table[batch * lut_stride + logical_page])
+    var physical_page = Int(
+        kv_lookup_table.unsafe_offset(batch * lut_stride + logical_page)[]
+    )
     var row = (physical_page * num_layers + layer_idx) * page_size + page_offset
     return kv_blocks.unsafe_offset(row * head_dim)
 
@@ -216,7 +222,9 @@ def _qsa_scale_row(
     """The `nblk` fp16 scales of a token's int8 key, on the key's page id."""
     var logical_page = token // page_size
     var page_offset = token - logical_page * page_size
-    var physical_page = Int(kv_lookup_table[batch * lut_stride + logical_page])
+    var physical_page = Int(
+        kv_lookup_table.unsafe_offset(batch * lut_stride + logical_page)[]
+    )
     var row = (physical_page * num_layers + layer_idx) * page_size + page_offset
     return scales.unsafe_offset(row * nblk)
 
@@ -561,8 +569,8 @@ def _qsa_compress_block[
                 var frequency = channel % HALF
                 # Widen from `freq_dtype` directly so an fp32 table keeps
                 # its precision.
-                var cos = Float32(freq[2 * frequency])
-                var sin = Float32(freq[2 * frequency + 1])
+                var cos = Float32(freq.unsafe_offset(2 * frequency)[])
+                var sin = Float32(freq.unsafe_offset(2 * frequency + 1)[])
                 var sign = Float32(-1) if channel < HALF else Float32(1)
                 out[lane] = Float32(normalized[vec_idx][lane]) * cos + sign * (
                     Float32(normalized[partner_vec][partner_lane]) * sin

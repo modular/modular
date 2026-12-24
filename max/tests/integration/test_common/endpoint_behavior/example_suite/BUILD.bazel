@@ -1,6 +1,7 @@
 # A suite of the smallest size, made with the macro. It is the template for
 # a new suite, and its checks show in presubmit that the macro works.
 
+load("//bazel:api.bzl", "modular_run_binary_test")
 load(
     "//max/tests/integration/test_common/endpoint_behavior:suite.bzl",
     "endpoint_behavior_suite",
@@ -28,4 +29,12 @@ endpoint_behavior_suite(
     ],
     profiles_dirs = ["more/baselines"],
     tests_dir = "more/cases",
+)
+
+# Maintenance must receive the suite inputs without the pytest-only args.
+modular_run_binary_test(
+    name = "baseline_sync",
+    size = "small",
+    args = ["--baseline=sync"],
+    binary = ":example_suite_with_parameters",
 )

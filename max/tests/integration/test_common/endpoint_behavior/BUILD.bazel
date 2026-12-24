@@ -20,8 +20,11 @@ modular_py_library(
     testonly = True,
     srcs = [
         "attempts.py",
+        "baseline.py",
         "consistency.py",
+        "export.py",
         "gate.py",
+        "impact.py",
         "markers.py",
         "plugin.py",
         "profiles.py",
@@ -38,6 +41,7 @@ modular_py_library(
         "//max/tests/integration/test_common/endpoint_client",
         requirement("pytest"),
         requirement("pytest-asyncio"),
+        requirement("ruamel-yaml"),
         requirement("pyyaml"),
     ],
 )
@@ -65,6 +69,7 @@ modular_py_test(
         "test_attempts.py",
         "test_consistency.py",
         "test_gate.py",
+        "test_impact.py",
         "test_plugin.py",
         "test_profiles.py",
         "test_suite.py",

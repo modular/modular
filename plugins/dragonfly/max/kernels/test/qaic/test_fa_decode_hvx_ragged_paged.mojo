@@ -686,6 +686,23 @@ def main() raises:
         ](ctx, kv_g2k, UInt32(0xBADCAFE4), String("g4 global    B=1"))
         all_ok = all_ok and ok_g_2k
 
+        # One sequence past 1024 pages per row: 1100 pages of 128
+        # tokens. The VTCM table copy holds 32 x 1024 entries in
+        # total, so a single sequence this deep fits only under the total
+        # bound. uniform_v makes every expected output exactly 1, so a row
+        # the kernel skips cannot pass.
+        var kv_g_deep = Array[Int, 1](fill=140800)
+        var ok_g_deep = run_shape[
+            num_cores=num_cores,
+            n_heads=1,
+            n_kv_heads=1,
+            head_dim=512,
+            page_size=128,
+            batch_size=1,
+            uniform_v=True,
+        ](ctx, kv_g_deep, UInt32(0xBADCAFE7), String("g4 deep 1100pg"))
+        all_ok = all_ok and ok_g_deep
+
         # Multi-batch with mixed kv_lens.
         var kv_s_b4: Array[Int, 4] = [1024, 2048, 1536, 4096]
         var ok_s_b4 = run_shape[

@@ -443,12 +443,12 @@ def TopKTopPMaskedProbsClusterKernel[
 
     var p = top_p_val
     if case .some(top_p_arr) = top_p_arr:
-        p = top_p_arr[bx]
+        p = top_p_arr.unsafe_offset(bx)[]
     p = p.clamp(Float32(0.0), Float32(1.0))
 
     var temp_val = Float32(1.0)
     if case .some(temperature) = temperature:
-        temp_val = temperature[bx]
+        temp_val = temperature.unsafe_offset(bx)[]
     # Clamp so a greedy (T=0) row cannot divide by zero.
     var inv_temp = 1.0 / max(temp_val, Float32(1e-6))
 
@@ -943,7 +943,9 @@ def _sampling_rejection_loop_cluster[
         var slice_last = slice_stats[1]
         var slice_last_val = Float32(0)
         if tx == 0 and slice_last >= 0:
-            slice_last_val = smem[Int(slice_last) - vec_begin * vec_size]
+            slice_last_val = smem.unsafe_offset(
+                Int(slice_last) - vec_begin * vec_size
+            )[]
 
         var published = SIMD[.float32, 4](
             slice_stats[2], slice_last, slice_last_val, 0
@@ -976,7 +978,7 @@ def _sampling_rejection_loop_cluster[
         # the combine below. Exactly one CTA contributes, which keeps the
         # (index, weight) pairing exact across the per-lane max combine.
         if tx == 0:
-            sampled_id_sram[0] = d
+            sampled_id_sram[] = d
         barrier()
         var found = SIMD[.float32, 2](-1, 0)
         if rank == owner:
@@ -998,10 +1000,10 @@ def _sampling_rejection_loop_cluster[
                 if aggregate > u:
                     break
             barrier()
-            var sid = sampled_id_sram[0]
+            var sid = sampled_id_sram[]
             if sid < d:
                 found[0] = Float32(sid + vec_begin * vec_size)
-                found[1] = smem[sid]
+                found[1] = smem.unsafe_offset(sid)[]
 
         var comb = cluster_allreduce[_max, cluster_size, need_tail_sync=False](
             cluster_slot.unsafe_offset(phase * slot_floats), found
@@ -1210,7 +1212,7 @@ def TopKTopPSamplingEmitDistClusterKernel[
 
     var seed_val = UInt64(0)
     if case .some(rng_seed) = rng_seed:
-        seed_val = rng_seed[row_idx]
+        seed_val = rng_seed.unsafe_offset(row_idx)[]
 
     # The per-row seed is the only thing that separates rows: it carries a
     # per-request key, so mixing an index in here would tie the draw to the
@@ -1227,17 +1229,17 @@ def TopKTopPSamplingEmitDistClusterKernel[
 
     var p = top_p_val
     if case .some(top_p_arr) = top_p_arr:
-        p = top_p_arr[row_idx]
+        p = top_p_arr.unsafe_offset(row_idx)[]
 
     var temp_val = Float32(1.0)
     if case .some(temperature) = temperature:
-        temp_val = temperature[row_idx]
+        temp_val = temperature.unsafe_offset(row_idx)[]
     # Clamp so a greedy (T=0) row cannot divide by zero.
     var inv_temp = 1.0 / max(temp_val, Float32(1e-6))
 
     var min_p_thresh = Float32(0.0)
     if case .some(min_p) = min_p:
-        min_p_thresh = min_p[row_idx]
+        min_p_thresh = min_p.unsafe_offset(row_idx)[]
 
     var probs_row = probs[row_idx : row_idx + 1, :]
 

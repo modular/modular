@@ -90,7 +90,6 @@ _FLUX2_ARCH_NAMES = {
     "Flux2Pipeline_ModuleV3",
     "Flux2KleinPipeline",
 }
-QWEN_IMAGE_ARCH_NAMES = {"QwenImagePipeline"}
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -496,8 +495,6 @@ async def generate_image(args: argparse.Namespace) -> None:
     secondary_max_length = args.secondary_max_length
     if max_length is None and "tokenizer" in models:
         if arch.name in _FLUX2_ARCH_NAMES or arch.name == "ZImagePipeline":
-            max_length = 512
-        elif arch.name in QWEN_IMAGE_ARCH_NAMES:
             max_length = 512
         else:
             # Load tokenizer_config.json directly — tokenizer subfolders

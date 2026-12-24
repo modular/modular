@@ -778,7 +778,7 @@ struct MmaOpApple[
                         var in_idx = (
                             batch_anchor + h_in * wc + w_in * conv.C + c_i
                         )
-                        var val = input_ptr[Int(in_idx)]
+                        var val = input_ptr.unsafe_offset(Int(in_idx))[]
                         comptime if i < 4:
                             frag0[out_off + i] = val
                         else:

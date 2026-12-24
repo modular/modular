@@ -356,7 +356,7 @@ def _dtopk_place[
     var sub = tid % tpk
     comptime for kk in range(kpt):
         var li = tid // tpk + kk * (_DTOPK_BLOCK // tpk)
-        var key = chunk[li]
+        var key = chunk.unsafe_offset(li)[]
         var above = UInt32(0)
         comptime if CS > 1:
             comptime for c0 in range(0, CS, tpk):
@@ -366,7 +366,10 @@ def _dtopk_place[
                     var pos = 0
                     comptime for st in range(log2_floor(L) + 1):
                         comptime step = L >> st
-                        if pos + step <= L and arr[pos + step - 1] > key:
+                        if (
+                            pos + step <= L
+                            and arr.unsafe_offset(pos + step - 1)[] > key
+                        ):
                             pos += step
                     above += UInt32(pos)
             comptime for o in range(log2_floor(tpk)):
@@ -377,7 +380,7 @@ def _dtopk_place[
             # chunk; it keeps the load in bounds where the compiler hoists
             # it above the test, as it does in the one-rank instantiation.
             var col = Int32(g) if cols_are_g else Int32(
-                Int(pairs[2 * ((g - rank * L) & (L - 1)) + 1])
+                Int(pairs.unsafe_offset(2 * ((g - rank * L) & (L - 1)) + 1)[])
             )
             comptime if POISON == 1:
                 col += 1
@@ -520,9 +523,9 @@ def _dtopk_collect[
             if j >= live:
                 continue
         if b[j] - lo < width:
-            cands[Int(min(nc, SLOTS)) * _DTOPK_BLOCK + thread_idx.x] = (
-                b[j] << 16
-            ) | UInt32(gi * _DTOPK_VEC + j)
+            cands.unsafe_offset(
+                Int(min(nc, SLOTS)) * _DTOPK_BLOCK + thread_idx.x
+            )[] = (b[j] << 16) | UInt32(gi * _DTOPK_VEC + j)
             nc += 1
 
 
@@ -728,9 +731,9 @@ def _topk_cluster_det_impl[
         # The spare words too: nothing reads them, but a count that is never
         # zeroed is one refactor away from being read.
         if tid == 0:
-            hist[_DTOPK_BINS] = 0
+            hist.unsafe_offset(_DTOPK_BINS)[] = 0
         if tid <= _DTOPK_PUB:
-            pub[tid] = 0
+            pub.unsafe_offset(tid)[] = 0
         barrier()
 
         comptime for gi in range(CACHED):
@@ -750,7 +753,7 @@ def _topk_cluster_det_impl[
         var mine = hist.unsafe_load[width=run, alignment=16](run * tid)
         var wtot = _warp_sum_u32(mine.reduce_add())
         if lane_id() == 0:
-            wsum[Int(warp_id())] = wtot
+            wsum.unsafe_offset(Int(warp_id()))[] = wtot
         comptime if CS > 1:
             cluster_sync()
         else:
@@ -770,15 +773,15 @@ def _topk_cluster_det_impl[
                             wsum.unsafe_offset(grp), UInt32(p)
                         )[0]
                 else:
-                    gv = wsum[grp]
+                    gv = wsum.unsafe_offset(grp)[]
             var gincl = warp.prefix_sum(gv)
             var gexcl = gincl - gv
             if grp >= 0 and gexcl < need and need <= gincl:
-                ctl[0] = UInt32(grp)
-                ctl[1] = gexcl
+                ctl[] = UInt32(grp)
+                ctl.unsafe_offset(1)[] = gexcl
         barrier()
-        var split_group = Int(ctl[0])
-        var above_group = ctl[1]
+        var split_group = Int(ctl[])
+        var above_group = ctl.unsafe_offset(1)[]
 
         # The split group's bins, the top one first.
         var bv = UInt32(0)
@@ -790,17 +793,17 @@ def _topk_cluster_det_impl[
                         hist.unsafe_offset(bin), UInt32(p)
                     )[0]
             else:
-                bv = hist[bin]
+                bv = hist.unsafe_offset(bin)[]
         var bincl = block.prefix_sum[block_size=_DTOPK_BLOCK](bv)
         var bexcl = bincl - bv
         var need_g = need - above_group
         if tid < _DTOPK_GROUP and bexcl < need_g and need_g <= bincl:
-            ctl[2] = UInt32(bin)
-            ctl[3] = above_group + bexcl
-            ctl[8] = bv
+            ctl.unsafe_offset(2)[] = UInt32(bin)
+            ctl.unsafe_offset(3)[] = above_group + bexcl
+            ctl.unsafe_offset(8)[] = bv
         barrier()
-        var split = ctl[2]
-        var above_split = ctl[3]
+        var split = ctl.unsafe_offset(2)[]
+        var above_split = ctl.unsafe_offset(3)[]
 
         # One pass over the scores keeps the columns at or above the split
         # bin, and the three passes below read that list. Every rank sums the
@@ -812,7 +815,9 @@ def _topk_cluster_det_impl[
         var nc = UInt32(0)
         var list_ok = False
         comptime if COMPACT:
-            if above_split + ctl[8] <= UInt32(_DTOPK_BLOCK * CS * SLOTS // 4):
+            if above_split + ctl.unsafe_offset(8)[] <= UInt32(
+                _DTOPK_BLOCK * CS * SLOTS // 4
+            ):
                 var thr = split << UInt32(_DTOPK_FINE_BITS)
                 var lo = thr - UInt32(0x8000) if thr >= UInt32(
                     0x8000
@@ -846,7 +851,7 @@ def _topk_cluster_det_impl[
         var n_above = UInt32(0)
         if list_ok:
             for s in range(Int(nc)):
-                var e = cands[s * _DTOPK_BLOCK + tid]
+                var e = cands.unsafe_offset(s * _DTOPK_BLOCK + tid)[]
                 var phi_e = _dtopk_phi16(e >> UInt32(_DTOPK_ENTRY_IDX_BITS))
                 var cb = phi_e >> UInt32(_DTOPK_FINE_BITS)
                 n_above += UInt32(1) if cb > split else UInt32(0)
@@ -883,7 +888,7 @@ def _topk_cluster_det_impl[
         comptime if CS > 1:
             cluster_sync()
             if tid < _DTOPK_PUB * CS:
-                peers[tid] = load_cluster_smem[.uint32, 1](
+                peers.unsafe_offset(tid)[] = load_cluster_smem[.uint32, 1](
                     pub.unsafe_offset(tid % _DTOPK_PUB),
                     UInt32(tid // _DTOPK_PUB),
                 )[0]
@@ -896,7 +901,7 @@ def _topk_cluster_det_impl[
         else:
             barrier()
             if tid < _DTOPK_PUB:
-                peers[tid] = pub[tid]
+                peers.unsafe_offset(tid)[] = pub.unsafe_offset(tid)[]
         barrier()
 
         # The threshold, and which ranks take how many columns at it. Every
@@ -910,38 +915,40 @@ def _topk_cluster_det_impl[
             var h = UInt32(0)
             if fb >= 0:
                 comptime for p in range(CS):
-                    h += peers[p * _DTOPK_PUB + 1 + fb]
+                    h += peers.unsafe_offset(p * _DTOPK_PUB + 1 + fb)[]
             var hincl = above_split + warp.prefix_sum(h)
             if fb >= 0 and hincl - h < need and need <= hincl:
-                ctl[2] = UInt32(fb)
-                ctl[7] = hincl - h
+                ctl.unsafe_offset(2)[] = UInt32(fb)
+                ctl.unsafe_offset(7)[] = hincl - h
             syncwarp()
-            var f = Int(ctl[2])
-            var need_eq = need - ctl[7]
+            var f = Int(ctl.unsafe_offset(2)[])
+            var need_eq = need - ctl.unsafe_offset(7)[]
             # Lane `p` takes rank `p`: its columns above the threshold and
             # at it. The ranks below take their threshold columns first.
             var gt_p = UInt32(0)
             var eq_p = UInt32(0)
             if lane < CS:
-                gt_p = peers[lane * _DTOPK_PUB]
+                gt_p = peers.unsafe_offset(lane * _DTOPK_PUB)[]
                 comptime for f2 in range(_DTOPK_FINE):
-                    gt_p += peers[
+                    gt_p += peers.unsafe_offset(
                         lane * _DTOPK_PUB + 1 + f2
-                    ] if f2 > f else UInt32(0)
-                eq_p = peers[lane * _DTOPK_PUB + 1 + f]
+                    )[] if f2 > f else UInt32(0)
+                eq_p = peers.unsafe_offset(lane * _DTOPK_PUB + 1 + f)[]
             var eq_before = warp.prefix_sum(eq_p) - eq_p
             var take_p = min(eq_p, need_eq - min(eq_before, need_eq))
             var sel_p = gt_p + take_p
             var g_before = warp.prefix_sum(sel_p) - sel_p
             if lane == rank:
-                ctl[5] = g_before
-                ctl[6] = take_p
+                ctl.unsafe_offset(5)[] = g_before
+                ctl.unsafe_offset(6)[] = take_p
             if lane == 0:
-                ctl[4] = (split << UInt32(_DTOPK_FINE_BITS)) | UInt32(f)
+                ctl.unsafe_offset(4)[] = (
+                    split << UInt32(_DTOPK_FINE_BITS)
+                ) | UInt32(f)
         barrier()
-        var t = ctl[4]
-        var g_base = ctl[5]
-        var take = ctl[6]
+        var t = ctl.unsafe_offset(4)[]
+        var g_base = ctl.unsafe_offset(5)[]
+        var take = ctl.unsafe_offset(6)[]
 
         # This thread's columns above and at the threshold, packed so one
         # scan places both.
@@ -950,7 +957,7 @@ def _topk_cluster_det_impl[
         if list_ok:
             for s in range(Int(nc)):
                 var phi_e = _dtopk_phi16(
-                    cands[s * _DTOPK_BLOCK + tid]
+                    cands.unsafe_offset(s * _DTOPK_BLOCK + tid)[]
                     >> UInt32(_DTOPK_ENTRY_IDX_BITS)
                 )
                 n_gt += UInt32(1) if phi_e > t else UInt32(0)
@@ -983,7 +990,7 @@ def _topk_cluster_det_impl[
         comptime if BY_COLUMN:
             if list_ok:
                 for s in range(Int(nc)):
-                    var e = cands[s * _DTOPK_BLOCK + tid]
+                    var e = cands.unsafe_offset(s * _DTOPK_BLOCK + tid)[]
                     _dtopk_store_by_column[POISON](
                         _dtopk_phi16(e >> UInt32(_DTOPK_ENTRY_IDX_BITS)),
                         my_lo
@@ -1032,7 +1039,7 @@ def _topk_cluster_det_impl[
             return
         if list_ok:
             for s in range(Int(nc)):
-                var e = cands[s * _DTOPK_BLOCK + tid]
+                var e = cands.unsafe_offset(s * _DTOPK_BLOCK + tid)[]
                 _dtopk_emit_one[CS](
                     _dtopk_phi16(e >> UInt32(_DTOPK_ENTRY_IDX_BITS)),
                     my_lo + Int(e & UInt32((1 << _DTOPK_ENTRY_IDX_BITS) - 1)),
@@ -1075,7 +1082,7 @@ def _topk_cluster_det_impl[
         # Without branches; see the select-all load above.
         comptime for j in range(T):
             var pos = T * tid + j
-            var kv = pairs[2 * (pos & (L - 1))]
+            var kv = pairs.unsafe_offset(2 * (pos & (L - 1)))[]
             a[j] = kv if (pos < L and rank * L + pos < K) else UInt32(0)
 
     _dtopk_place[CS, POISON](

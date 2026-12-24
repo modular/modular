@@ -117,7 +117,7 @@ def test_blackwell_matmul_tma_umma_warp_specialized[
         for m in range(M):
             for k in range(K):
                 var idx = a_host.layout(Coord(m, k))
-                a_host._storage[idx] = Float32(k).cast[a_type]()
+                a_host._storage.unsafe_offset(idx)[] = Float32(k).cast[a_type]()
         for n in range(N):
             for k in range(K):
                 b_host[n, k] = Float32(1 if n == k else 0).cast[b_type]()

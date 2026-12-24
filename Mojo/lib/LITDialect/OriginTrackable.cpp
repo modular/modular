@@ -126,70 +126,90 @@ ImplicitOriginRefAttr LIT::getImplicitAccessRoot(TypedAttr origin) {
   return dyn_cast<ImplicitOriginRefAttr>(origin);
 }
 
+/// Walk from the accessed storage to its root, keeping the projections in
+/// leaf-to-root order. Mutability belongs to the access, not the path: an
+/// immutable view of `x.field` still identifies the same storage.
+OriginPath::OriginPath(TypedAttr origin) {
+  while (true) {
+    origin = OriginType::stripMutCastAndRebind(getCanonicalAttr(origin));
+    if (auto field = dyn_cast<OriginFieldAttr>(origin)) {
+      projections.push_back({Projection::Field, field.getField()});
+      origin = field.getBase();
+    } else if (auto element = dyn_cast<OriginElementAttr>(origin)) {
+      projections.push_back(
+          {Projection::Element, getCanonicalAttr(element.getIndex())});
+      origin = element.getBase();
+    } else if (auto interior = dyn_cast<InteriorOriginAttr>(origin)) {
+      projections.push_back({Projection::Interior, interior.getUserName()});
+      origin = interior.getBase();
+    } else if (auto subtree = dyn_cast<OriginSubtreeAttr>(origin)) {
+      // A subtree covers every descendant of its base, not just the
+      // projections we have seen so far. For example, `x.field.subtree`
+      // overlaps any access under `x.field` but leaves `x.other` alone.
+      projections.clear();
+      origin = subtree.getBase();
+    } else {
+      root = origin;
+      return;
+    }
+  }
+}
+
+/// Compare paths under one root. The caller decides whether different roots
+/// can alias. Stop when either path ends: access to `x.field` also covers
+/// `x.field.member`, even though their paths have different lengths.
+bool OriginPath::mayOverlap(const OriginPath &other, Comparison comparison,
+                            TypedAttr *disjointIf) const {
+  if (root != other.root)
+    return false;
+
+  TypedAttr disjoint;
+  for (auto [a, b] : llvm::zip(llvm::reverse(projections),
+                               llvm::reverse(other.projections))) {
+    // Calls can distinguish `x["first"]` from `x["second"]`, but invalidation
+    // must account for the shared owner. Stop comparing at that boundary.
+    if (comparison == Comparison::Invalidation &&
+        (a.kind != b.kind || a.kind == Projection::Interior))
+      break;
+    if (a.kind != b.kind)
+      return false;
+    if (a.value == b.value)
+      continue;
+    if (a.kind != Projection::Element ||
+        (ParameterAttr::isSimpleConstant(a.value) &&
+         ParameterAttr::isSimpleConstant(b.value)))
+      return false;
+
+    // t[i][j] and t[k][l] are disjoint when i != k OR j != l.
+    if (disjointIf) {
+      TypedAttr unequal = ParamOperatorAttr::getNE(a.value, b.value);
+      disjoint = disjoint ? ParamOperatorAttr::get(POC::Or, disjoint, unequal)
+                          : unequal;
+    }
+  }
+  if (disjointIf)
+    *disjointIf = disjoint;
+  return true;
+}
+
 bool LIT::originsOverlap(
     TypedAttr lhs, TypedAttr rhs,
     llvm::function_ref<bool(TypedAttr, TypedAttr)> rootsMayOverlap) {
-  struct Projection {
-    Attribute value;
-    bool isElement;
-  };
-
-  auto collectProjections = [](TypedAttr origin,
-                               SmallVectorImpl<Projection> &projections) {
-    while (true) {
-      origin = OriginType::stripMutCastAndRebind(getCanonicalAttr(origin));
-      if (auto field = dyn_cast<OriginFieldAttr>(origin)) {
-        projections.push_back({field.getField(), /*isElement=*/false});
-        origin = field.getBase();
-      } else if (auto element = dyn_cast<OriginElementAttr>(origin)) {
-        projections.push_back(
-            {getCanonicalAttr(element.getIndex()), /*isElement=*/true});
-        origin = element.getBase();
-      } else if (auto interior = dyn_cast<InteriorOriginAttr>(origin)) {
-        // An access to the owner may invalidate any of its interior storage.
-        projections.clear();
-        origin = interior.getBase();
-      } else if (auto subtree = dyn_cast<OriginSubtreeAttr>(origin)) {
-        projections.clear();
-        origin = subtree.getBase();
-      } else {
-        return origin;
-      }
-    }
-  };
-
-  SmallVector<Projection, 4> lhsProjections, rhsProjections;
-  TypedAttr lhsRoot = collectProjections(lhs, lhsProjections);
-  TypedAttr rhsRoot = collectProjections(rhs, rhsProjections);
+  OriginPath a(lhs), b(rhs);
   // When a projection has a union base, conservatively compare its members
   // without the outer projection.
-  if (auto origins = dyn_cast<OriginUnionAttr>(lhsRoot))
+  if (auto origins = dyn_cast<OriginUnionAttr>(a.getRoot()))
     return llvm::any_of(origins.getOperands(), [&](TypedAttr member) {
       return originsOverlap(member, rhs, rootsMayOverlap);
     });
-  if (auto origins = dyn_cast<OriginUnionAttr>(rhsRoot))
+  if (auto origins = dyn_cast<OriginUnionAttr>(b.getRoot()))
     return llvm::any_of(origins.getOperands(), [&](TypedAttr member) {
       return originsOverlap(lhs, member, rootsMayOverlap);
     });
 
-  if (lhsRoot != rhsRoot || isa<AnyOriginAttr>(lhsRoot))
-    return !rootsMayOverlap || rootsMayOverlap(lhsRoot, rhsRoot);
-
-  for (auto [lhsProjection, rhsProjection] : llvm::zip(
-           llvm::reverse(lhsProjections), llvm::reverse(rhsProjections))) {
-    if (lhsProjection.isElement != rhsProjection.isElement)
-      break;
-    if (lhsProjection.value == rhsProjection.value)
-      continue;
-    if (!lhsProjection.isElement)
-      return false;
-    auto lhsIndex = cast<TypedAttr>(lhsProjection.value);
-    auto rhsIndex = cast<TypedAttr>(rhsProjection.value);
-    if (ParameterAttr::isSimpleConstant(lhsIndex) &&
-        ParameterAttr::isSimpleConstant(rhsIndex))
-      return false;
-  }
-  return true;
+  if (a.getRoot() != b.getRoot() || isa<AnyOriginAttr>(a.getRoot()))
+    return !rootsMayOverlap || rootsMayOverlap(a.getRoot(), b.getRoot());
+  return a.mayOverlap(b, OriginPath::Comparison::Invalidation);
 }
 
 //===----------------------------------------------------------------------===//

@@ -494,11 +494,11 @@ instruments! {
         pipeline_queued_evicted_pages: u64_counter("max.pipeline.queued_evicted_pages",
             unit: "pages")
             "Prefix pages that were device hits when a pipeline request \
-             arrived, so its dKV lookup skipped them, and fell outside \
-             its hit by seating because one of them was evicted \
-             meanwhile: it recomputes them. Counted at seating, in \
-             prefix-chain pages; dKV pages past them, recomputed too, \
-             are not counted.",
+             arrived and fell outside its hit by seating, because one of \
+             them was evicted meanwhile and dKV did not hold it or had \
+             not answered yet: it recomputes them. Counted at seating, \
+             in prefix-chain pages; dKV pages past them, recomputed \
+             too, are not counted.",
         pipeline_queued_evicted_requests: u64_counter("max.pipeline.queued_evicted_requests")
             "Seated pipeline requests that lost a prefix page to \
              eviction while they waited.",
@@ -527,8 +527,8 @@ instruments! {
              `queued` predictions.",
         pipeline_lookup_uncached_tokens: u64_counter("max.pipeline.lookup_uncached_tokens",
             unit: "tokens")
-            "Uncached prompt tokens of pipeline requests whose dKV \
-             lookup answered, label `price`: `device` (past the \
+            "Uncached prompt tokens of pipeline requests that waited \
+             for their dKV lookup, label `price`: `device` (past the \
              device-resident prefix alone, as found on arrival) or \
              `joint` (repriced with the stages' dKV presence). When the \
              hit rebuilds a window, the count starts at the replay start, \

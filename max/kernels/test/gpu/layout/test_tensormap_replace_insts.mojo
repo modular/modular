@@ -85,13 +85,13 @@ def test_tma_replace_global_addr_in_gmem_descriptor_kernel[
     ]()
 
     if thread_idx.x == 0:
-        mbar[0].init()
-        mbar[0].expect_bytes(Int32(expected_bytes))
-        device_tma_tile[block_idx.x][].async_copy(tile, mbar[0], (0, 0))
+        mbar[].init()
+        mbar[].expect_bytes(Int32(expected_bytes))
+        device_tma_tile[block_idx.x][].async_copy(tile, mbar[], (0, 0))
 
     # Ensure all threads sees initialized mbarrier
     barrier()
-    mbar[0].wait()
+    mbar[].wait()
 
     var dst_tile = dst.tile[M, N](block_idx.x, 0)
     copy_sram_to_dram[thread_layout](dst_tile, tile)
@@ -250,13 +250,13 @@ def test_tma_replace_global_addr_in_smem_descriptor_kernel[
     ]()
 
     if thread_idx.x == 0:
-        mbar[0].init()
-        mbar[0].expect_bytes(Int32(expected_bytes))
-        device_tma_tile[block_idx.x][].async_copy(tile, mbar[0], (0, 0))
+        mbar[].init()
+        mbar[].expect_bytes(Int32(expected_bytes))
+        device_tma_tile[block_idx.x][].async_copy(tile, mbar[], (0, 0))
 
     # Ensure all threads sees initialized mbarrier
     barrier()
-    mbar[0].wait()
+    mbar[].wait()
 
     var dst_tile = dst.tile[M, N](0, 0)
     copy_sram_to_dram[thread_layout](dst_tile, tile)
@@ -431,13 +431,13 @@ def test_tma_replace_global_dim_in_smem_descriptor_kernel[
     ]()
 
     if thread_idx.x == 0:
-        mbar[0].init()
-        mbar[0].expect_bytes(Int32(expected_bytes))
-        device_tma_tile[block_idx.x][].async_copy(tile, mbar[0], (0, 0))
+        mbar[].init()
+        mbar[].expect_bytes(Int32(expected_bytes))
+        device_tma_tile[block_idx.x][].async_copy(tile, mbar[], (0, 0))
 
     # Ensure all threads sees initialized mbarrier
     barrier()
-    mbar[0].wait()
+    mbar[].wait()
 
     var dst_tile = dst.tile[tile_M, tile_N](block_idx.x, 0)
     copy_sram_to_dram[row_major[tile_M, tile_N]()](dst_tile, tile)

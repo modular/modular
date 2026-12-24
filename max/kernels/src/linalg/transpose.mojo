@@ -382,7 +382,7 @@ def _permute_data[
     comptime for idx in range(size):
         var perm_axis = perms.unsafe_load(idx)[0]
         var perm_data = input.unsafe_load(perm_axis)
-        output[idx] = perm_data
+        output.unsafe_offset(idx)[] = perm_data
 
 
 def _fill_strides[

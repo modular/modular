@@ -39,7 +39,7 @@ def copy_uninitialized[
     var tid = thread_idx.x
     # `src` was never written by the host -> reading it is an uninitialized
     # global read. With poison, this yields NaN.
-    dst[tid] = src[tid]
+    dst.unsafe_offset(tid)[] = src.unsafe_offset(tid)[]
 
 
 def main() raises:

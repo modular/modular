@@ -86,7 +86,9 @@ def widest_load[
 
             @inline(.always)
             def write(oc: DynamicCoord[DType.int, rank]) {var acc, var sums}:
-                sums[Int(oc[0])] = acc.slice[params.emit_tile_width]()[0]
+                sums.unsafe_offset(Int(oc[0]))[] = acc.slice[
+                    params.emit_tile_width
+                ]()[0]
 
             row.emit(write)
 
@@ -160,7 +162,9 @@ def widest_load_of_welford_fold(cols: Int) raises -> Int:
 
             @inline(.always)
             def write(oc: DynamicCoord[DType.int, rank]) {var mean, var means}:
-                means[Int(oc[0])] = mean.slice[params.emit_tile_width]()[0]
+                means.unsafe_offset(Int(oc[0]))[] = mean.slice[
+                    params.emit_tile_width
+                ]()[0]
 
             row.emit(write)
 

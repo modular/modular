@@ -27,7 +27,7 @@ use engine_rt::{
 };
 use tracing::info;
 
-use crate::artifact::{decoder_plan::DecoderPlan, spec_decode::SpecDecoder};
+use crate::artifact::{debug_outputs, decoder_plan::DecoderPlan, spec_decode::SpecDecoder};
 
 /// The decoder, and how each row's next tokens come out of its forward.
 pub struct Model {
@@ -103,6 +103,9 @@ impl Model {
         plan: &DecoderPlan,
         load: &Load<'_>,
     ) -> Result<(Self, Tokens), String> {
+        if decoder.role() != GraphRole::SpecDecoder {
+            debug_outputs::refuse()?;
+        }
         let tokens = match decoder.role() {
             GraphRole::SpecDecoder => {
                 Tokens::Speculative(Box::new(SpecDecoder::new(decoder, plan)?))

@@ -867,7 +867,7 @@ struct InputProducerStage[
             num_bytes: Number of bytes the TMA load writes before signaling
                 the barrier.
         """
-        self._barrier[0].expect_bytes(Int32(num_bytes))
+        self._barrier[].expect_bytes(Int32(num_bytes))
 
     @inline(.always)
     def barrier(self) -> MbarPtr:
@@ -946,7 +946,7 @@ struct ProducerTiles[
             num_bytes: Number of bytes the TMA load writes before signaling
                 the barrier.
         """
-        self._barrier[0].expect_bytes(Int32(num_bytes))
+        self._barrier[].expect_bytes(Int32(num_bytes))
 
     @inline(.always)
     def barrier(self) -> MbarPtr:
@@ -2084,9 +2084,7 @@ struct EpilogueKStage[
             if lane_id() < cluster_size:
                 epi_stage.arrive_input()
         """
-        _ = self.input_pipeline.consumer_mbar(self.input_stage_index)[
-            0
-        ].arrive()
+        _ = self.input_pipeline.consumer_mbar(self.input_stage_index)[].arrive()
 
 
 # =============================================================================

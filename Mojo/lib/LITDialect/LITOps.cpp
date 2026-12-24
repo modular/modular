@@ -726,11 +726,9 @@ static ParseResult parseLITFunctionSignature(
   }
   bool definesInteriorOrigins =
       succeeded(p.parseOptionalKeyword("defines_interior_origins"));
-  NestedOriginAccess nestedOriginAccess = NestedOriginAccess::Unrestricted;
-  if (succeeded(p.parseOptionalKeyword("no_nested_origin_exclusivity")))
-    nestedOriginAccess = NestedOriginAccess::ReadOnly;
-  else if (succeeded(p.parseOptionalKeyword("no_nested_origin_access")))
-    nestedOriginAccess = NestedOriginAccess::ReadNone;
+  TypedAttr nestedOriginAccess;
+  if (parseOptionalNestedOriginAccess(p, nestedOriginAccess))
+    return failure();
 
   SmallVector<ParamDeclAttr> originDecls;
   auto parseOriginDecl = [&]() -> ParseResult {
@@ -819,9 +817,12 @@ static ParseResult parseLITFunctionSignature(
       PogListAttr::get(p.getContext(), argNames, argPassingKinds, argVariadics,
                        defaults, origVariadicConvention,
                        /*bodyConstraints=*/{});
-  auto metadata = FnOriginMetadataAttr::get(
-      p.getContext(), originDecls.size(), captureOrigins,
-      definesInteriorOrigins, nestedOriginAccess, accessSets);
+  auto metadata = FnOriginMetadataAttr::getChecked(
+      [&] { return p.emitError(startLoc); }, p.getContext(), originDecls.size(),
+      captureOrigins, definesInteriorOrigins, nestedOriginAccess,
+      ArrayRef(accessSets));
+  if (!metadata)
+    return failure();
   signature = FuncTypeGeneratorType::remapToFuncTypeGenerator(
       params, functionType, argConventions, effects, metadata, paramListAttr,
       [&] { return p.emitError(startLoc); }, pogList);
@@ -856,13 +857,7 @@ static void printLITFunctionSignature(OpAsmPrinter &p, Region *region,
   auto originData = signature.getFnOriginMetadata();
   if (signature.getDefinesInteriorOrigins())
     p << "defines_interior_origins";
-  if (originData.getNestedOriginAccess() != NestedOriginAccess::Unrestricted) {
-    if (signature.getDefinesInteriorOrigins())
-      p << ' ';
-    p << (originData.getNestedOriginAccess() == NestedOriginAccess::ReadOnly
-              ? "no_nested_origin_exclusivity"
-              : "no_nested_origin_access");
-  }
+  printNestedOriginAccess(p, originData, signature.getDefinesInteriorOrigins());
 
   ParameterEvaluator evaluator;
   printOptionalParameterSpec(p, params.drop_back(originDecls.size()),
@@ -1365,6 +1360,15 @@ void StructDeclOp::getFieldTypes(SmallVectorImpl<TypedAttr> &types,
     types.push_back(TypeParamAttr::get(field.getType(), metaType));
 }
 
+/// Read the default already attached to the stored field. The parser handles
+/// lazy resolution before a typed initializer is available on the op.
+FailureOr<TypedAttr> StructDeclOp::getFieldDefault(size_t index) {
+  for (auto [idx, field] : llvm::enumerate(getFieldDecls()))
+    if (idx == index)
+      return field.getInitValueAttr();
+  return failure();
+}
+
 FailureOr<ArrayAttr> StructDeclOp::getAnnotations(std::optional<int> fieldIdx) {
   if (!fieldIdx.has_value())
     return getAnnotationsAttr();
@@ -1500,14 +1504,14 @@ Type StructFieldOp::getReboundType(StructType structSelfType,
 }
 
 void StructFieldOp::build(OpBuilder &builder, OperationState &odsState,
-                          StringAttr name, Type type) {
+                          StringAttr name, Type type, TypedAttr initValue) {
   build(builder, odsState, name, type, /*docString=*/{}, /*isDocHidden=*/false,
-        /*allowLegacyAnyOrigin=*/false, /*annotations=*/{});
+        /*allowLegacyAnyOrigin=*/false, /*annotations=*/{}, initValue);
 }
 
 void StructFieldOp::build(OpBuilder &builder, OperationState &odsState,
-                          const Twine &name, Type type) {
-  build(builder, odsState, builder.getStringAttr(name), type);
+                          const Twine &name, Type type, TypedAttr initValue) {
+  build(builder, odsState, builder.getStringAttr(name), type, initValue);
 }
 
 //===----------------------------------------------------------------------===//

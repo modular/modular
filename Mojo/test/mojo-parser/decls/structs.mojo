@@ -13,6 +13,8 @@
 
 # RUN: %parse-mojo-isolated %s --kgen-print-inline-type-values -verify-diagnostics | FileCheck %s
 
+from std.reflection import reflect
+
 # ===----------------------------------------------------------------------=== #
 # Support types
 # ===----------------------------------------------------------------------=== #
@@ -367,3 +369,96 @@ struct Box(Copyable, Movable):
 # CHECK: lit.call {{.*}}@"copy(
 def make_box() -> Box:
     return Box(7).copy()
+
+
+# CHECK-LABEL: lit.struct.decl @FieldDefaults
+# CHECK: lit.struct.field literal : [[INT:![^ ]+]] =
+# CHECK: lit.struct.field from_param : !Int =
+# CHECK: lit.struct.field required : [[INT]]{{$}}
+struct FieldDefaults[n: Int]:
+    var literal: Int = 3
+    var from_param = Self.n + 1
+    var required: Int
+
+    # CHECK-LABEL: lit.fn @"__init__
+    # CHECK-SAME: (%value: !Int
+    # CHECK: [[LITERAL:%.*]] = lit.ref.struct.ger %self[literal]
+    # CHECK-NEXT: lit.materialize_into [[LITERAL]]
+    # CHECK-NEXT: [[PARAM:%.*]] = lit.ref.struct.ger %self[from_param]
+    # CHECK-NEXT: lit.materialize_into [[PARAM]]
+    # CHECK: lit.ref.struct.ger %self[required]
+    def __init__(out self, value: Int):
+        self.required = value
+        self.literal = value
+
+    # CHECK-LABEL: lit.fn @"__init__
+    # CHECK-SAME: (%value: !Bool
+    # CHECK: [[LITERAL:%.*]] = lit.ref.struct.ger %self[literal]
+    # CHECK-NEXT: lit.materialize_into [[LITERAL]]
+    # CHECK-NEXT: [[PARAM:%.*]] = lit.ref.struct.ger %self[from_param]
+    # CHECK-NEXT: lit.materialize_into [[PARAM]]
+    # CHECK: lit.ref.struct.ger %self[required]
+    def __init__(out self, value: Bool):
+        self.required = self.from_param
+
+
+# CHECK-LABEL: lit.struct.decl @TransferFieldDefault
+struct TransferFieldDefault(Copyable, Movable):
+    var value = 42
+
+    # CHECK-LABEL: lit.fn @"__init__(copy:
+    # CHECK-NOT: lit.materialize_into
+    # CHECK: lit.return
+    def __init__(out self, *, copy: Self):
+        self.value = copy.value
+
+    # CHECK-LABEL: lit.fn @"__init__(move:
+    # CHECK-NOT: lit.materialize_into
+    # CHECK: lit.return
+    def __init__(out self, *, deinit move: Self):
+        self.value = move.value
+
+
+# CHECK-LABEL: lit.struct.decl @RegisterFieldDefault
+# CHECK: lit.struct.field value : [[INT]] = {{.*}} = 42}> : !Int> : [[INT]]
+struct RegisterFieldDefault(TrivialRegisterPassable):
+    var value = 42
+
+    # CHECK: [[SELF:%.*]] = lit.var.decl "self" initoutarg
+    # CHECK: [[FIELD:%.*]] = lit.ref.struct.ger [[SELF]][value]
+    # CHECK-NEXT: lit.materialize_into [[FIELD]]
+    def __init__(out self):
+        pass
+
+
+@fieldwise_init
+struct ReflectedPinned(not Movable):
+    var value: Int
+
+
+struct ReflectedDefaults[n: Int](not Movable):
+    var required: Int
+    var typed: Int = Self.n + 1
+    var inferred = 7
+    var empty: Optional[Int] = None
+    var pinned = ReflectedPinned(5)
+
+
+# CHECK-LABEL: lit.fn @"check_reflected_defaults(
+# CHECK-NOT: param.assert
+# CHECK: lit.return
+def check_reflected_defaults():
+    comptime r = reflect[ReflectedDefaults[40]]
+    comptime assert not r._has_field_default[0]
+    comptime assert r._has_field_default[1]
+    comptime assert r._field_default_value[1] == 41
+    comptime assert r._field_default_value[2] == 7
+    comptime assert r._has_field_default[3]  # An explicit None is a default.
+    comptime assert r._has_field_default[4]
+
+    # The accessor must type-check without fetching a missing default or
+    # requiring that the reflected field be movable.
+    comptime missing = r.field_default[0]
+    comptime pinned = r.field_default[4]
+    comptime assert type_of(missing) == Optional[Int]
+    comptime assert type_of(pinned) == Optional[ReflectedPinned]

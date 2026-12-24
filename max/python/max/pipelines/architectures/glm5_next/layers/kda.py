@@ -88,9 +88,9 @@ __all__ = [
 class KdaStateAccess:
     """One KDA layer's view of the two state pools.
 
-    Each pool travels with the ``[num_kda_layers, batch_size]`` rows of every
-    layer, and the layer reads its own rows by ``layer``, so the same layer
-    body can serve every KDA layer.
+    Each pool travels with a ``*_rows`` table, and the layer reads its own row
+    of it. The tables hold every KDA layer's row when the layers are inline.
+    A shared layer body gets tables of one row, its caller's, and reads row 0.
     """
 
     conv_pool: Tensor
@@ -98,21 +98,21 @@ class KdaStateAccess:
     recurrent_pool: Tensor
     recurrent_rows: Tensor
     layer: Tensor
-    """int64 CPU scalar: this layer's position among the KDA layers."""
+    """int64 CPU scalar: this layer's row of the tables."""
     position: int | None = None
-    """``layer`` as a Python int, set when the layers do not share a
-    subgraph. The layer then reads its rows by a static slice, which the
-    compiler passes as a view of the table rather than a kernel."""
+    """``layer`` as a Python int, when it is known at graph build. The layer
+    then reads its rows by a static slice, which the compiler passes as a
+    view of the table rather than a kernel."""
     checkpoint_tokens: Tensor | None = None
     """int32 ``[batch_size, C]``: the in-forward checkpoints the engine asks
     of each row, as token offsets into the row, ``-1`` for none. Set with
     both checkpoint row tables, when the cache checkpoints in the forward."""
     conv_checkpoint_rows: Tensor | None = None
-    """uint32 ``[num_kda_layers, batch_size, C]``: the conv pool rows that
-    take each checkpoint."""
-    recurrent_checkpoint_rows: Tensor | None = None
-    """uint32 ``[num_kda_layers, batch_size, C]``: the recurrent pool rows
+    """uint32 ``[num_kda_layers or 1, batch_size, C]``: the conv pool rows
     that take each checkpoint."""
+    recurrent_checkpoint_rows: Tensor | None = None
+    """uint32 ``[num_kda_layers or 1, batch_size, C]``: the recurrent pool
+    rows that take each checkpoint."""
 
 
 _Captured = TypeVar("_Captured")
@@ -385,22 +385,12 @@ def _split_heads(
 
 def _capture_replay(
     capture: CaptureSink[KdaReplayInputs] | None,
-    qkv: Tensor,
-    conv_weight: Tensor,
-    operands: _KdaOperands,
     qkv_window: Tensor | None,
 ) -> None:
     """Appends the layer's replay inputs to ``capture``, if any."""
     if capture is not None:
-        capture.items.append(
-            KdaReplayInputs(
-                qkv=qkv,
-                conv_weight=conv_weight,
-                raw_gate=operands.raw_gate,
-                beta_logits=operands.beta_logits,
-                qkv_window=qkv_window,
-            )
-        )
+        assert qkv_window is not None, "a capture needs a verify"
+        capture.items.append(KdaReplayInputs(qkv_window=qkv_window))
 
 
 def _chunk_core(
@@ -679,7 +669,7 @@ def _kgroup_conv_verify(
         )
     else:
         out, window = verify()
-    _capture_replay(capture, qkv, conv_weight, operands, window)
+    _capture_replay(capture, window)
     return out
 
 
@@ -845,7 +835,7 @@ def kda_core(
     )
     raw_gate, beta_logits, a_log, dt_bias, cu_seqlens, state_indices = operands
     out_shape: list[DimLike] = [q.shape[0], *head_shape[1:]]
-    _capture_replay(capture, qkv, conv_weight, operands, qkv_window)
+    _capture_replay(capture, qkv_window)
 
     def decode() -> Tensor:
         return kda_decode(

@@ -1879,6 +1879,76 @@ TEST_F(DriverPluginExecuteTest, MappingBudget) {
   EXPECT_SUCCESS(memory_free_sync(contexts[0], big));
 }
 
+// A deferred argument's allocation is recorded as a DEFERRED_MAP descriptor:
+// it takes no room in a core's mapping budget, and it counts as written, so a
+// pending copy from it lands before the launch.
+TEST_F(DriverPluginExecuteTest, DeferredBufferArgument) {
+  // Past the 3584 MiB per-core mapping budget, so mapping it would fail.
+  constexpr uint64_t kHugeSize = 4096ull << 20;
+  M_driver_memory_t huge = nullptr, in = nullptr, out = nullptr,
+                    copied = nullptr;
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], kHugeSize, &huge));
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], kSize, &in));
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], kSize, &out));
+  ASSERT_SUCCESS(memory_alloc_sync(contexts[0], kSize, &copied));
+  std::vector<uint32_t> input(kNumElements);
+  for (uint32_t i = 0; i < kNumElements; ++i)
+    input[i] = 100 * (i + 1);
+  M_driver_memory_view inView{in, /*offset=*/0, kSize};
+  M_driver_memory_view copiedView{copied, /*offset=*/0, kSize};
+  ASSERT_SUCCESS(copy_to_device_sync(contexts[0], &inView, input.data()));
+  ASSERT_SUCCESS(copy_to_device_sync(contexts[0], &copiedView, input.data()));
+
+  uint64_t hugeAddr = address(huge), inAddr = address(in);
+  uint64_t outAddr = address(out), copiedAddr = address(copied);
+  constexpr uint8_t kBuffer = M_DRIVER_DRAGONFLY_ARG_KIND_BUFFER;
+  constexpr uint8_t kDeferred = M_DRIVER_DRAGONFLY_ARG_KIND_BUFFER_DEFERRED;
+  const uint8_t deferredKinds[] = {kBuffer, kBuffer, kDeferred};
+
+  // `increment` never reads its third argument, so the huge buffer rides
+  // along as an argument the launch leaves unmapped for the kernel to map.
+  EXPECT_EQ(kDriverStatusMappingBudgetExceeded,
+            execute(q, function, npuConfig(), {&outAddr, &inAddr, &hugeAddr},
+                    {8, 8, 8}));
+  EXPECT_SUCCESS(execute(q, function, npuConfig(kCoreMask, deferredKinds),
+                         {&outAddr, &inAddr, &hugeAddr}, {8, 8, 8}));
+  EXPECT_SUCCESS(queue_synchronize(q));
+  M_driver_memory_view outView{out, /*offset=*/0, kSize};
+  std::vector<uint32_t> words(kNumElements, 0);
+  EXPECT_SUCCESS(queue_copy_from_device(q, words.data(), &outView));
+  EXPECT_SUCCESS(queue_synchronize(q));
+  for (uint32_t core = 0; core < kNumCores; ++core)
+    EXPECT_EQ(input[core] + 1, words[core]) << "core " << core;
+
+  // A pending copy from the deferred argument's buffer lands before the
+  // launch, because the kernel may write through a mapping of it. An in-band
+  // copy runs ahead of the launch on the stream; a deferred copy into pinned
+  // memory lands before the launch rather than at the next synchronize.
+  const bool inBand = inBandCopies();
+  M_driver_memory_t pinned = nullptr;
+  ASSERT_SUCCESS(memory_alloc_pinned(contexts[0], kSize, &pinned));
+  uint64_t hostAddress = 0;
+  ASSERT_SUCCESS(memory_property(pinned, "host_address", &hostAddress));
+  auto *pending = reinterpret_cast<uint32_t *>(hostAddress);
+  std::fill(pending, pending + kNumElements, 0xDEADBEEF);
+  EXPECT_SUCCESS(queue_copy_from_device(q, pending, &copiedView));
+  if (!inBand)
+    EXPECT_EQ(0xDEADBEEF, pending[0]);
+  EXPECT_SUCCESS(execute(q, function, npuConfig(kCoreMask, deferredKinds),
+                         {&outAddr, &inAddr, &copiedAddr}, {8, 8, 8}));
+  if (!inBand) {
+    for (uint32_t core = 0; core < kNumCores; ++core)
+      EXPECT_EQ(input[core], pending[core]) << "core " << core;
+  }
+  EXPECT_SUCCESS(queue_synchronize(q));
+  for (uint32_t core = 0; core < kNumCores; ++core)
+    EXPECT_EQ(input[core], pending[core]) << "core " << core;
+
+  EXPECT_SUCCESS(memory_free_pinned(contexts[0], pinned));
+  for (M_driver_memory_t mem : {huge, in, out, copied})
+    EXPECT_SUCCESS(memory_free_sync(contexts[0], mem));
+}
+
 // The other plugins reject unknown event flags and report a null event as
 // `BAD_EVENT`; callers branching on the status see the same codes here.
 TEST_F(DriverPluginContextTest, EventInvalidArgs) {

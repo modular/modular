@@ -1313,6 +1313,9 @@ impl Engine {
         }
         let rules = self.rules.clone();
         let branch = self.branch_point(&path, t_pages, cap);
+        // The allocations below can evict and prune entries on `path`, and a
+        // pruned entry's slot can be reused: nothing past here may read it.
+        drop(path);
 
         let mut req = RequestKv::new(
             a.id,
@@ -1570,7 +1573,7 @@ impl Engine {
         }
 
         if !fresh {
-            self.demote_passed_windows(&path, t_pages, len);
+            self.demote_passed_windows(&keys, t_pages, len);
         }
 
         // Reused window pages can be prompt-end anchors for this request even
@@ -2577,15 +2580,19 @@ impl Engine {
         Some(self.detach_request(req, why == Release::Finish))
     }
 
-    /// Demotes the cached pages of each replayed window, on `path`, that a hit
-    /// of `hit` pages on a `len`-token request passes: the pages of the window
-    /// ending at the hit below the ones the request reads from its prompt end
-    /// ([`RuleKind::PromptEndWindow`]). No forward of the request reads them,
-    /// so they rank as the pages of a window it slid out of
-    /// (`reclaim_windows`), and an unclaimed prompt-end window does not stay
-    /// `Default` turn after turn. The pass costs O(window pages) per replayed
-    /// leaf and admission, never O(pool).
-    fn demote_passed_windows(&mut self, path: &[Option<NodeIdx>], hit: u32, len: u32) {
+    /// Demotes the cached pages of each replayed window, on the chain of
+    /// `keys`, that a hit of `hit` pages on a `len`-token request passes: the
+    /// pages of the window ending at the hit below the ones the request reads
+    /// from its prompt end ([`RuleKind::PromptEndWindow`]). No forward of the
+    /// request reads them, so they rank as the pages of a window it slid out
+    /// of (`reclaim_windows`), and an unclaimed prompt-end window does not
+    /// stay `Default` turn after turn. The pass costs O(window pages) per
+    /// replayed leaf and admission, never O(pool).
+    ///
+    /// It runs after the admission's allocations, which can evict a passed
+    /// page and prune its entry, so it looks each entry up by key rather than
+    /// through a path resolved before them.
+    fn demote_passed_windows(&mut self, keys: &[PageKey], hit: u32, len: u32) {
         let page = self.plan.page_size;
         for i in 0..self.rules.len() {
             let rule = self.rules[i];
@@ -2595,7 +2602,7 @@ impl Engine {
             let passed = hit.saturating_sub(window_pages(tokens, page))
                 ..hit::needed_range(rule.kind, hit, len).start;
             for p in passed {
-                let Some(n) = path.get(p as usize).copied().flatten() else {
+                let Some(n) = keys.get(p as usize).and_then(|k| self.chain.lookup(*k)) else {
                     continue;
                 };
                 let Some(id) = self.chain.node(n).local_page(rule.leaf) else {

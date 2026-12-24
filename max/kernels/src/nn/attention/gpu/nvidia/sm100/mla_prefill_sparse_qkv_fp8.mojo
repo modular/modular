@@ -560,7 +560,7 @@ struct MLAPrefillSparseQKVFP8[
                 ](),
             )
             comptime for j in range(4):
-                d_indices_buf[Int(tid) * 4 + j] = rows[j]
+                d_indices_buf.unsafe_offset(Int(tid) * 4 + j)[] = rows[j]
 
         # Arm the transaction before flushing d_indices so the expect is
         # globally visible before any TMA arrival can satisfy the mbarrier.
@@ -607,10 +607,10 @@ struct MLAPrefillSparseQKVFP8[
                         dst,
                         kv_ready[],
                         Int32(0),
-                        d_indices_buf[base_i],
-                        d_indices_buf[base_i + 1],
-                        d_indices_buf[base_i + 2],
-                        d_indices_buf[base_i + 3],
+                        d_indices_buf.unsafe_offset(base_i)[],
+                        d_indices_buf.unsafe_offset(base_i + 1)[],
+                        d_indices_buf.unsafe_offset(base_i + 2)[],
+                        d_indices_buf.unsafe_offset(base_i + 3)[],
                     )
         else:
             comptime NUM_CG = Self.config.input_qk_depth // box_w
@@ -620,10 +620,10 @@ struct MLAPrefillSparseQKVFP8[
                         lc
                     )
                     var base_i = c * UInt32(4)
-                    var r0 = d_indices_buf[base_i]
-                    var r1 = d_indices_buf[base_i + 1]
-                    var r2 = d_indices_buf[base_i + 2]
-                    var r3 = d_indices_buf[base_i + 3]
+                    var r0 = d_indices_buf.unsafe_offset(base_i)[]
+                    var r1 = d_indices_buf.unsafe_offset(base_i + 1)[]
+                    var r2 = d_indices_buf.unsafe_offset(base_i + 2)[]
+                    var r3 = d_indices_buf.unsafe_offset(base_i + 3)[]
                     comptime for cg in range(NUM_CG):
                         var dst = TileTensor(
                             kv_smem_buf.unsafe_bitcast[
@@ -675,7 +675,7 @@ struct MLAPrefillSparseQKVFP8[
                 ](),
             )
             comptime for j in range(4):
-                d_indices_buf[Int(tid) * 4 + j] = rows[j]
+                d_indices_buf.unsafe_offset(Int(tid) * 4 + j)[] = rows[j]
 
         if local_warp_idx == 0 and elect_one_sync():
             comptime if Self.is_nvfp4:
@@ -721,10 +721,10 @@ struct MLAPrefillSparseQKVFP8[
                         lc
                     )
                     var base_i = c * UInt32(4)
-                    var r0 = d_indices_buf[base_i]
-                    var r1 = d_indices_buf[base_i + 1]
-                    var r2 = d_indices_buf[base_i + 2]
-                    var r3 = d_indices_buf[base_i + 3]
+                    var r0 = d_indices_buf.unsafe_offset(base_i)[]
+                    var r1 = d_indices_buf.unsafe_offset(base_i + 1)[]
+                    var r2 = d_indices_buf.unsafe_offset(base_i + 2)[]
+                    var r3 = d_indices_buf.unsafe_offset(base_i + 3)[]
                     comptime for atom in range(Self.NUM_SV_ATOMS):
                         var dst = TileTensor(
                             zone.unsafe_offset(
@@ -762,10 +762,10 @@ struct MLAPrefillSparseQKVFP8[
                     var khalf = c / UInt32(CHUNKS_PER_KHALF)
                     var local_c = c % UInt32(CHUNKS_PER_KHALF)
                     var base_i = c * UInt32(4)
-                    var r0 = d_indices_buf[base_i]
-                    var r1 = d_indices_buf[base_i + 1]
-                    var r2 = d_indices_buf[base_i + 2]
-                    var r3 = d_indices_buf[base_i + 3]
+                    var r0 = d_indices_buf.unsafe_offset(base_i)[]
+                    var r1 = d_indices_buf.unsafe_offset(base_i + 1)[]
+                    var r2 = d_indices_buf.unsafe_offset(base_i + 2)[]
+                    var r3 = d_indices_buf.unsafe_offset(base_i + 3)[]
                     comptime for v_cg in range(NUM_V_CG):
                         comptime atom = v_cg // CG_PER_ATOM_LOCAL
                         comptime j = v_cg % CG_PER_ATOM_LOCAL
@@ -1088,7 +1088,7 @@ struct MLAPrefillSparseQKVFP8[
                 Self.SMemType.Q_SIZE,
                 Self.config.num_threads,
             ):
-                q_smem[i] = Scalar[FP8_TYPE](0)
+                q_smem.unsafe_offset(i)[] = Scalar[FP8_TYPE](0)
             barrier()
             fence_async_view_proxy()
 
@@ -1281,24 +1281,26 @@ struct MLAPrefillSparseQKVFP8[
                 if elect_one_sync():
                     prologue_q_ptr[].init(1)
                     comptime for i in range(Self.config.num_mbars):
-                        sv_done_ptr[i].init(1)
+                        sv_done_ptr.unsafe_offset(i)[].init(1)
                         # Local K TMA transaction barrier.
-                        kv_ready_ptr[i].init(1)
-                        so_ready_ptr[i].init(
+                        kv_ready_ptr.unsafe_offset(i)[].init(1)
+                        so_ready_ptr.unsafe_offset(i)[].init(
                             Int32(WARPGROUP_SIZE * Self.config.cta_group)
                         )
-                        k_valid_ready_ptr[i].init(
+                        k_valid_ready_ptr.unsafe_offset(i)[].init(
                             Int32(Self.SMemType.NUM_KV_VALID_LANES)
                         )
-                        k_valid_free_ptr[i].init(Int32(WARPGROUP_SIZE))
+                        k_valid_free_ptr.unsafe_offset(i)[].init(
+                            Int32(WARPGROUP_SIZE)
+                        )
                     # S-TMEM ring barriers: sized/indexed by NUM_S_SLOTS, not
                     # num_mbars (see the SMemType field comments).  p_free is
                     # consumed by the MMA leader from BOTH CTAs' WG0 at cg2 ->
                     # init WARPGROUP_SIZE*cta_group and arrive_cluster;
                     # single-CTA count at cg1.
                     comptime for i in range(Self.SMemType.NUM_S_SLOTS):
-                        qk_done_ptr[i].init(1)
-                        p_free_ptr[i].init(
+                        qk_done_ptr.unsafe_offset(i)[].init(1)
+                        p_free_ptr.unsafe_offset(i)[].init(
                             Int32(WARPGROUP_SIZE * Self.config.cta_group)
                         )
                     comptime if Self.is_cg2 or Self.is_nvfp4:
@@ -1307,12 +1309,16 @@ struct MLAPrefillSparseQKVFP8[
                             # reads both CTAs' K/V), so init count = cta_group.
                             # An NVFP4 cache also arrives it at cg1, once the
                             # producer has expanded K (cta_group == 1).
-                            k_ready_ptr[i].init(Int32(Self.config.cta_group))
+                            k_ready_ptr.unsafe_offset(i)[].init(
+                                Int32(Self.config.cta_group)
+                            )
                     comptime if Self.is_cg2:
                         comptime for i in range(Self.SMemType.CG2_MBARS):
-                            v_ready_ptr[i].init(Int32(Self.config.cta_group))
+                            v_ready_ptr.unsafe_offset(i)[].init(
+                                Int32(Self.config.cta_group)
+                            )
                             # Local V TMA transaction barrier.
-                            v_tma_done_ptr[i].init(1)
+                            v_tma_done_ptr.unsafe_offset(i)[].init(1)
                     fence_mbarrier_init()
 
             # Zero the NoPE tail (Q and each KV buffer). `p` is its own buffer and V
@@ -1333,7 +1339,7 @@ struct MLAPrefillSparseQKVFP8[
                     Self.SMemType.Q_SIZE,
                     Self.config.num_threads,
                 ):
-                    q_ptr[i] = Scalar[FP8_TYPE](0)
+                    q_ptr.unsafe_offset(i)[] = Scalar[FP8_TYPE](0)
                 comptime for _st in range(Self.SMemType.num_mbars):
                     var _base = _st * Self.SMemType.KV_STAGE_SIZE
                     for i in range(
@@ -1341,7 +1347,7 @@ struct MLAPrefillSparseQKVFP8[
                         Self.SMemType.KV_STAGE_SIZE,
                         Self.config.num_threads,
                     ):
-                        kv_ptr[_base + i] = Scalar[FP8_TYPE](0)
+                        kv_ptr.unsafe_offset(_base + i)[] = Scalar[FP8_TYPE](0)
                 fence_async_view_proxy()
             cluster_sync()
 
@@ -1453,7 +1459,9 @@ struct MLAPrefillSparseQKVFP8[
                             var free_phase_s = (
                                 free_k / UInt32(Self.SMemType.NUM_S_SLOTS)
                             ) & 1
-                            qk_done_ptr[free_buf_s].wait(free_phase_s)
+                            qk_done_ptr.unsafe_offset(free_buf_s)[].wait(
+                                free_phase_s
+                            )
                         else:
                             var free_buf = free_k % UInt32(
                                 Self.config.num_mbars
@@ -1461,7 +1469,9 @@ struct MLAPrefillSparseQKVFP8[
                             var free_phase = (
                                 free_k / UInt32(Self.config.num_mbars)
                             ) & 1
-                            sv_done_ptr[free_buf].wait(free_phase)
+                            sv_done_ptr.unsafe_offset(free_buf)[].wait(
+                                free_phase
+                            )
                     Self._load_kv_fp8(
                         kv_tma_op,
                         indices,
@@ -1483,7 +1493,7 @@ struct MLAPrefillSparseQKVFP8[
                         # Scales are fetched while the gather is in flight; once
                         # it lands, expand K in place and hand it to the MMA.
                         var sf = Self._load_k_scales(scale_rows, kv_lut)
-                        kv_ready_ptr[buf].wait(phase)
+                        kv_ready_ptr.unsafe_offset(buf)[].wait(phase)
                         Self._dequant_k_nvfp4(
                             kv_ptr.unsafe_offset(
                                 buf * UInt32(Self.SMemType.KV_STAGE_SIZE)
@@ -1493,17 +1503,21 @@ struct MLAPrefillSparseQKVFP8[
                         )
                         if local_warp_idx == 0 and elect_one_sync():
                             comptime if Self.is_cg2:
-                                k_ready_ptr[buf].arrive_cluster(UInt32(0))
+                                k_ready_ptr.unsafe_offset(buf)[].arrive_cluster(
+                                    UInt32(0)
+                                )
                             else:
-                                _ = k_ready_ptr[buf].arrive()
+                                _ = k_ready_ptr.unsafe_offset(buf)[].arrive()
                     else:
                         # cg2: wait the local K TMA, then arrive the leader's
                         # cross-CTA k_ready (the 2SM MMA on CTA0 reads BOTH CTAs'
                         # K).
                         comptime if Self.is_cg2:
-                            kv_ready_ptr[buf].wait(phase)
+                            kv_ready_ptr.unsafe_offset(buf)[].wait(phase)
                             if local_warp_idx == 0 and elect_one_sync():
-                                k_ready_ptr[buf].arrive_cluster(UInt32(0))
+                                k_ready_ptr.unsafe_offset(buf)[].arrive_cluster(
+                                    UInt32(0)
+                                )
             elif warpgroup_idx == 2:
                 comptime if Self.is_cg2:
                     # V producer (cg2): gather all B_TOPK keys' per-CTA depth
@@ -1540,7 +1554,9 @@ struct MLAPrefillSparseQKVFP8[
                             var free_phase = (
                                 free_k / UInt32(Self.config.num_mbars)
                             ) & 1
-                            sv_done_ptr[free_buf].wait(free_phase)
+                            sv_done_ptr.unsafe_offset(free_buf)[].wait(
+                                free_phase
+                            )
                         Self._load_v_fp8(
                             v_tma_op,
                             indices,
@@ -1561,7 +1577,7 @@ struct MLAPrefillSparseQKVFP8[
                             var sf = Self._load_v_scales(
                                 scale_row, kv_lut, cta_id
                             )
-                            v_tma_done_ptr[buf].wait(phase)
+                            v_tma_done_ptr.unsafe_offset(buf)[].wait(phase)
                             Self._dequant_v_nvfp4(
                                 v_ptr.unsafe_offset(
                                     buf * UInt32(Self.SMemType.V_STAGE_SIZE)
@@ -1569,9 +1585,11 @@ struct MLAPrefillSparseQKVFP8[
                                 sf,
                             )
                         else:
-                            v_tma_done_ptr[buf].wait(phase)
+                            v_tma_done_ptr.unsafe_offset(buf)[].wait(phase)
                         if local_warp_idx == 0 and elect_one_sync():
-                            v_ready_ptr[buf].arrive_cluster(UInt32(0))
+                            v_ready_ptr.unsafe_offset(buf)[].arrive_cluster(
+                                UInt32(0)
+                            )
                 else:
                     # V shares the KV buffer -> no separate V producer. Idle.
                     warpgroup_reg_dealloc[88]()
@@ -1669,9 +1687,9 @@ struct MLAPrefillSparseQKVFP8[
                 # the cross-CTA k_ready that both CTAs arrive after their local
                 # K gather (the 2SM MMA reads both CTAs' K).
                 comptime if Self.is_cg2 or Self.is_nvfp4:
-                    k_ready[buf].wait(phase)
+                    k_ready.unsafe_offset(buf)[].wait(phase)
                 else:
-                    kv_ready[buf].wait(phase)
+                    kv_ready.unsafe_offset(buf)[].wait(phase)
                 # S-TMEM ring: QK(k) writes into slot (k % NUM_S_SLOTS).  The
                 # slot is free once softmax has consumed the block that last
                 # occupied it (k - NUM_S_SLOTS), NOT just the immediately
@@ -1681,7 +1699,7 @@ struct MLAPrefillSparseQKVFP8[
                 if k >= UInt32(Self.NUM_S_SLOTS):
                     var free_k_s = k - UInt32(Self.NUM_S_SLOTS)
                     var free_phase_s = (free_k_s / UInt32(Self.NUM_S_SLOTS)) & 1
-                    p_free[s_slot].wait(free_phase_s)
+                    p_free.unsafe_offset(s_slot)[].wait(free_phase_s)
                 tcgen05_fence_after()
                 var q_desc = smem_descriptor[
                     BMN=Self.PADDED_HEADS_PER_CTA,
@@ -1710,17 +1728,17 @@ struct MLAPrefillSparseQKVFP8[
                     elect=e,
                 )
                 mma_arrive_multicast[cta_group=Self.config.cta_group](
-                    qk_done[s_slot].unsafe_ptr(), Self.CTA_MASK
+                    qk_done.unsafe_offset(s_slot)[].unsafe_ptr(), Self.CTA_MASK
                 )
 
             if k > 0:
                 var pbuf = (k - 1) % UInt32(Self.config.num_mbars)
                 var pphase = ((k - 1) / UInt32(Self.config.num_mbars)) & 1
-                so_ready[pbuf].wait(pphase)
+                so_ready.unsafe_offset(pbuf)[].wait(pphase)
                 # cg2: wait the cross-CTA v_ready (both CTAs' V gathered).  cg1:
                 # V shares the K buffer already gated by kv_ready above.
                 comptime if Self.is_cg2:
-                    v_ready[pbuf].wait(pphase)
+                    v_ready.unsafe_offset(pbuf)[].wait(pphase)
                 tcgen05_fence_after()
                 # cg1 reads V mn-major from the shared K buffer; cg2 from the
                 # separate per-CTA V buffer.
@@ -1774,7 +1792,7 @@ struct MLAPrefillSparseQKVFP8[
                         elect=e,
                     )
                 mma_arrive_multicast[cta_group=Self.config.cta_group](
-                    sv_done[pbuf].unsafe_ptr(), Self.CTA_MASK
+                    sv_done.unsafe_offset(pbuf)[].unsafe_ptr(), Self.CTA_MASK
                 )
 
     # ------------------------------------------------------------------
@@ -1833,7 +1851,7 @@ struct MLAPrefillSparseQKVFP8[
             var s_slot = k % UInt32(Self.NUM_S_SLOTS)
             var s_phase = (k / UInt32(Self.NUM_S_SLOTS)) & 1
 
-            qk_done_ptr[s_slot].wait(s_phase)
+            qk_done_ptr.unsafe_offset(s_slot)[].wait(s_phase)
             tcgen05_fence_after()
 
             var p = tcgen05_ld[
@@ -1849,13 +1867,15 @@ struct MLAPrefillSparseQKVFP8[
             # cg2: the MMA leader (CTA0) reuses this S-TMEM slot once BOTH
             # CTAs' WG0 have read it, so arrive the leader's cross-CTA p_free.
             comptime if Self.is_cg2:
-                p_free_ptr[s_slot].arrive_cluster(UInt32(0), UInt32(1))
+                p_free_ptr.unsafe_offset(s_slot)[].arrive_cluster(
+                    UInt32(0), UInt32(1)
+                )
             else:
-                _ = p_free_ptr[s_slot].arrive()
+                _ = p_free_ptr.unsafe_offset(s_slot)[].arrive()
 
             comptime MASK_BYTES_PER_BUF = Self.SMemType.MASK_BYTES_PER_BUF
             comptime MASK_BYTES_PER_THREAD = MASK_BYTES_PER_BUF // 2
-            k_valid_ready_ptr[cur_buf].wait(cur_phase)
+            k_valid_ready_ptr.unsafe_offset(cur_buf)[].wait(cur_phase)
             var mask_byte_base = (
                 Int(cur_buf) * MASK_BYTES_PER_BUF
                 + Int(idx_in_wg // UInt32(64)) * MASK_BYTES_PER_THREAD
@@ -1863,10 +1883,12 @@ struct MLAPrefillSparseQKVFP8[
             comptime for i in range(P_PER_THREAD):
                 comptime byte_offset = i // 8
                 comptime bit_idx = i % 8
-                var mask_byte = is_k_valid_ptr[mask_byte_base + byte_offset]
+                var mask_byte = is_k_valid_ptr.unsafe_offset(
+                    mask_byte_base + byte_offset
+                )[]
                 if ((mask_byte >> UInt8(bit_idx)) & UInt8(1)) == UInt8(0):
                     p[i] = Float32(min_or_neg_inf[.float32]())
-            _ = k_valid_free_ptr[cur_buf].arrive()
+            _ = k_valid_free_ptr.unsafe_offset(cur_buf)[].arrive()
 
             var cur_pi_max: Float32 = Float32(min_or_neg_inf[.float32]())
             comptime for i in range(P_PER_THREAD):
@@ -1874,10 +1896,11 @@ struct MLAPrefillSparseQKVFP8[
             cur_pi_max = mul_ftz(cur_pi_max, scale_log2e)
 
             named_barrier[Int32(WARPGROUP_SIZE)](Int32(0))
-            rowwise_max_ptr[idx_in_wg] = cur_pi_max
+            rowwise_max_ptr.unsafe_offset(idx_in_wg)[] = cur_pi_max
             named_barrier[Int32(WARPGROUP_SIZE)](Int32(0))
             cur_pi_max = max(
-                cur_pi_max, rowwise_max_ptr[idx_in_wg ^ UInt32(64)]
+                cur_pi_max,
+                rowwise_max_ptr.unsafe_offset(idx_in_wg ^ UInt32(64))[],
             )
             real_mi = max(real_mi, cur_pi_max)
 
@@ -1928,7 +1951,7 @@ struct MLAPrefillSparseQKVFP8[
             if k > 0:
                 var prev_buf = (k - 1) % UInt32(Self.config.num_mbars)
                 var prev_phase = ((k - 1) / UInt32(Self.config.num_mbars)) & 1
-                sv_done_ptr[prev_buf].wait(prev_phase)
+                sv_done_ptr.unsafe_offset(prev_buf)[].wait(prev_phase)
 
             var o_chunk_prefetch = Array[Float32, O_RESCALE_CHUNK](
                 uninitialized=True
@@ -1998,23 +2021,27 @@ struct MLAPrefillSparseQKVFP8[
 
             fence_async_view_proxy()
             comptime if Self.is_cg2:
-                so_ready_ptr[cur_buf].arrive_cluster(UInt32(0), UInt32(1))
+                so_ready_ptr.unsafe_offset(cur_buf)[].arrive_cluster(
+                    UInt32(0), UInt32(1)
+                )
             else:
-                _ = so_ready_ptr[cur_buf].arrive()
+                _ = so_ready_ptr.unsafe_offset(cur_buf)[].arrive()
 
         if real_mi == Float32(min_or_neg_inf[.float32]()):
             li = 0.0
             mi = Float32(min_or_neg_inf[.float32]())
 
-        rowwise_sum_ptr[idx_in_wg] = li
+        rowwise_sum_ptr.unsafe_offset(idx_in_wg)[] = li
         named_barrier[Int32(WARPGROUP_SIZE)](Int32(0))
-        li = add_ftz(li, rowwise_sum_ptr[idx_in_wg ^ UInt32(64)])
+        li = add_ftz(
+            li, rowwise_sum_ptr.unsafe_offset(idx_in_wg ^ UInt32(64))[]
+        )
 
         var last_buf = (num_k_blocks - 1) % UInt32(Self.config.num_mbars)
         var last_phase = (
             (num_k_blocks - 1) / UInt32(Self.config.num_mbars)
         ) & 1
-        sv_done_ptr[last_buf].wait(last_phase)
+        sv_done_ptr.unsafe_offset(last_buf)[].wait(last_phase)
         tcgen05_fence_after()
 
         var output_scale: Float32
@@ -2025,9 +2052,9 @@ struct MLAPrefillSparseQKVFP8[
                 var sink_head_idx = (
                     cta_id * UInt32(Self.NUM_Q_HEADS_PER_CTA) + sink_row
                 )
-                var attn_sink_val = sink_ptr[Int(sink_head_idx)] * Float32(
-                    log2e
-                )
+                var attn_sink_val = sink_ptr.unsafe_offset(
+                    Int(sink_head_idx)
+                )[] * Float32(log2e)
                 # `li` carries the +P_FP8_BIAS lift (see the P numerators); the
                 # sink term must carry the SAME bias so the exp2(P_FP8_BIAS)
                 # factor cancels in output_scale (MHA's fp8-bias path simply has

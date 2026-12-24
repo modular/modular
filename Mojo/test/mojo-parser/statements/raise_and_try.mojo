@@ -454,3 +454,57 @@ def fallback_to_error_try():
         # CHECK-NEXT: {{.*}}lit.call {{.*}}Error::@"use{{.*}}(%[[EXCEPT_ERROR]])
         # This method is only valid on Error.
         err.use()
+
+
+##===----------------------------------------------------------------------===##
+# The `Never` struct as an error and result type
+##===----------------------------------------------------------------------===##
+
+
+def raise_never() raises Never:
+    pass
+
+
+def stop() -> Never:
+    abort()
+
+
+# CHECK-LABEL: lit.fn @"call_never_raising_and_never_returning
+def call_never_raising_and_never_returning() -> Int:
+    raise_never()
+    stop()
+
+
+# A call that returns a type without cases does not return, also inside that
+# type, and checking for cases there does not report a cycle.
+union Halt(Copyable):
+    @staticmethod
+    def halt() -> Self:
+        abort()
+
+    # CHECK-LABEL: lit.fn @"halt_from_inside()"
+    # CHECK: hlcf.unreachable
+    @staticmethod
+    def halt_from_inside() -> Int:
+        Self.halt()
+
+    # `copy` is a trait default. The synthesized method forwards to a call that
+    # returns `Self`.
+    # CHECK-LABEL: lit.fn @"copy_from_inside(raise_and_try::Halt)"
+    # CHECK: hlcf.unreachable
+    # CHECK-LABEL: lit.fn @"copy(raise_and_try::Halt)Copyable"
+    # CHECK: hlcf.unreachable
+    def copy_from_inside(self) -> Int:
+        self.copy()
+
+
+# A call that returns an enum with cases returns, also inside the enum.
+enum Phase(Copyable):
+    case idle
+
+    # CHECK-LABEL: lit.fn @"copy_from_inside(raise_and_try::Phase)"
+    # CHECK-NOT: hlcf.unreachable
+    # CHECK: lit.return
+    def copy_from_inside(self) -> Self:
+        var next = self.copy()
+        return next

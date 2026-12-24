@@ -113,10 +113,10 @@ def _rope_row(
         dst.unsafe_store[width=_VEC_W](i, (a * c + b * s).cast[.float16]())
         i += _VEC_W
     while i < n:
-        var v = Float32(x[i]) * Float32(cos[i]) + Float32(x_rot[i]) * Float32(
-            sin[i]
-        )
-        dst[i] = Float16(v)
+        var v = Float32(x.unsafe_offset(i)[]) * Float32(
+            cos.unsafe_offset(i)[]
+        ) + Float32(x_rot.unsafe_offset(i)[]) * Float32(sin.unsafe_offset(i)[])
+        dst.unsafe_offset(i)[] = Float16(v)
         i += 1
 
 
@@ -167,7 +167,7 @@ def qwen4_exp_vision_rope_pad_kernel[
         Float16
     ]()
     for i in range(pad):
-        zeros[i] = Float16(0)
+        zeros.unsafe_offset(i)[] = Float16(0)
 
     var t = UInt32(tid)
     var first = Int(npu_core_idx()) + cores * tid
@@ -289,7 +289,7 @@ def qwen4_exp_vision_kv_pad_kernel(
     var row_in = base.unsafe_bitcast[Float16]()
     var zeros = base.unsafe_offset(in_bytes).unsafe_bitcast[Float16]()
     for i in range(pad):
-        zeros[i] = Float16(0)
+        zeros.unsafe_offset(i)[] = Float16(0)
     var t = UInt32(tid)
     var first = Int(npu_core_idx()) + cores * tid
     for r in range(first, rows, workers):
@@ -340,7 +340,7 @@ def qwen4_exp_vision_kv_tail_kernel(
         .unsafe_bitcast[Float16]()
     )
     for i in range(row_elems):
-        zeros[i] = Float16(0)
+        zeros.unsafe_offset(i)[] = Float16(0)
     var t = UInt32(tid)
     var first = Int(npu_core_idx()) + cores * tid
     for r in range(rows + first, total_rows, workers):

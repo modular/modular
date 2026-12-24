@@ -189,9 +189,9 @@ def _load_to_lds[
     ].unsafe_dangling()
     var ptr_to_ptr = Pointer(to=desc_ptr)
     var ptr_to_simd = Pointer(to=bc.desc)
-    ptr_to_ptr[0] = ptr_to_simd.unsafe_bitcast[
+    ptr_to_ptr[] = ptr_to_simd.unsafe_bitcast[
         MutPointer[BFloat16, MutAnyOrigin, address_space=.buffer_resource]
-    ]()[0]
+    ]()[]
     var desc_ptr_llvm = __mlir_op.`builtin.unrealized_conversion_cast`[
         _type=__mlir_type.`!llvm.ptr<8>`
     ](desc_ptr)
@@ -1869,9 +1869,9 @@ def _buffer_resource_ptr[
     ].unsafe_dangling()
     var ptr_to_ptr = Pointer(to=desc_ptr)
     var ptr_to_simd = Pointer(to=bc.desc)
-    ptr_to_ptr[0] = ptr_to_simd.unsafe_bitcast[
+    ptr_to_ptr[] = ptr_to_simd.unsafe_bitcast[
         MutPointer[BFloat16, MutAnyOrigin, address_space=.buffer_resource]
-    ]()[0]
+    ]()[]
     return __mlir_op.`builtin.unrealized_conversion_cast`[
         _type=__mlir_type.`!llvm.ptr<8>`
     ](desc_ptr)
@@ -2476,11 +2476,11 @@ struct SubTileLoaderLDS_st_8x32[
             ].unsafe_dangling()
             var ptr_to_ptr = Pointer(to=desc_ptr_)
             var ptr_to_simd = Pointer(to=self.bc.desc)
-            ptr_to_ptr[0] = ptr_to_simd.unsafe_bitcast[
+            ptr_to_ptr[] = ptr_to_simd.unsafe_bitcast[
                 MutPointer[
                     BFloat16, MutAnyOrigin, address_space=.buffer_resource
                 ]
-            ]()[0]
+            ]()[]
             var desc_ptr_llvm = __mlir_op.`builtin.unrealized_conversion_cast`[
                 _type=__mlir_type.`!llvm.ptr<8>`
             ](desc_ptr_)
@@ -2904,7 +2904,9 @@ struct RegTileEpilogue[
             for e in range(Self.chunk_width):
                 var col = n + e
                 if col < self.n_total:
-                    self._ptr()[m * self.row_stride + col] = v[e]
+                    self._ptr().unsafe_offset(m * self.row_stride + col)[] = v[
+                        e
+                    ]
 
     @inline(.always)
     def store_with_epilogue_fn[
@@ -3033,9 +3035,13 @@ struct RegTileEpilogue[
             for e in range(Self.chunk_width):
                 var col = n + e
                 if col < self.n_total:
-                    self._ptr()[m * self.row_stride + col] = compute_fn[
-                        Self.c_type, 1, alignment=1
-                    ]((m, col), SIMD[Self.c_type, 1](v[e]))[0]
+                    self._ptr().unsafe_offset(
+                        m * self.row_stride + col
+                    )[] = compute_fn[Self.c_type, 1, alignment=1](
+                        (m, col), SIMD[Self.c_type, 1](v[e])
+                    )[
+                        0
+                    ]
 
 
 @inline(.always)
