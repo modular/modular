@@ -20,19 +20,9 @@ from hypothesis import given
 from hypothesis import strategies as st
 from max.dtype import DType
 from max.graph import DeviceRef, Graph, TensorType, ops
-from max.graph.ops._pure_collectives import PURE_COLLECTIVES_ENV_VAR
 from max.nn.legacy import Signals
 
 shared_types = st.shared(tensor_types())
-
-
-@pytest.fixture(params=[False, True], ids=["legacy", "pure"])
-def pure_collectives(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-) -> bool:
-    """Runs a test with the pure collectives switch off, then on."""
-    monkeypatch.setenv(PURE_COLLECTIVES_ENV_VAR, "1" if request.param else "0")
-    return request.param
 
 
 @pytest.mark.usefixtures("pure_collectives")

@@ -315,3 +315,22 @@ mo.graph @bundled_allgather_folds(
   // CHECK: mo.output %[[IN]], %[[CH]]
   mo.output %unb, %out_ch : !mo.tensor<[3], f32, gpu:0>, !mo.chain
 }
+
+// The pure allgather takes and returns only tensors: each device gets every
+// input of its group.
+// CHECK-LABEL: mo.graph @pure_allgather
+// CHECK-SAME: (%[[IN0:.*]]: !mo.tensor<[2, 3], f32, gpu:0>, %[[IN1:.*]]: !mo.tensor<[2, 3], f32, gpu:1>)
+// CHECK: mo.distributed.pure.allgather(%[[IN0]], %[[IN1]]) [group_size = 2] : (!mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>) -> (!mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>, !mo.tensor<[2, 3], f32, gpu:1>)
+mo.graph @pure_allgather(%in0: !mo.tensor<[2, 3], f32, gpu:0>, %in1: !mo.tensor<[2, 3], f32, gpu:1>) -> (!mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>, !mo.tensor<[2, 3], f32, gpu:1>) {
+  %out:4 = mo.distributed.pure.allgather(%in0, %in1) [group_size = 2] : (!mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>) -> (!mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>, !mo.tensor<[2, 3], f32, gpu:1>)
+  mo.output %out#0, %out#1, %out#2, %out#3 : !mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:0>, !mo.tensor<[2, 3], f32, gpu:1>, !mo.tensor<[2, 3], f32, gpu:1>
+}
+
+// CHECK-LABEL: mo.graph @pure_allgather_folds
+// CHECK-SAME: (%[[IN0:.*]]: !mo.tensor<[2, 3], f32, gpu:0>)
+mo.graph @pure_allgather_folds(%in0: !mo.tensor<[2, 3], f32, gpu:0>) -> (!mo.tensor<[2, 3], f32, gpu:0>) {
+  // CHECK-NOT: mo.distributed.pure.allgather
+  // CHECK: mo.output %[[IN0]]
+  %out = mo.distributed.pure.allgather(%in0) [group_size = 1] : (!mo.tensor<[2, 3], f32, gpu:0>) -> (!mo.tensor<[2, 3], f32, gpu:0>)
+  mo.output %out : !mo.tensor<[2, 3], f32, gpu:0>
+}

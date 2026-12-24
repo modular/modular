@@ -192,3 +192,12 @@ mo.graph @pure_allreduce_of_constants() -> (!mo.tensor<[2], f32, gpu:0>, !mo.ten
   %2:2 = mo.distributed.pure.allreduce.sum(%0, %1) : (!mo.tensor<[2], f32, gpu:0>, !mo.tensor<[2], f32, gpu:1>) -> (!mo.tensor<[2], f32, gpu:0>, !mo.tensor<[2], f32, gpu:1>)
   mo.output %2#0, %2#1 : !mo.tensor<[2], f32, gpu:0>, !mo.tensor<[2], f32, gpu:1>
 }
+
+// CHECK-LABEL: mo.graph @pure_allgather_of_constants
+// CHECK: mo.distributed.pure.allgather
+mo.graph @pure_allgather_of_constants() -> (!mo.tensor<[2], f32, gpu:0>, !mo.tensor<[2], f32, gpu:0>, !mo.tensor<[2], f32, gpu:1>, !mo.tensor<[2], f32, gpu:1>) {
+  %0 = mo.constant <#M.dense_array<1.0, 2.0> : tensor<2xf32>> : !mo.tensor<[2], f32, gpu:0>
+  %1 = mo.constant <#M.dense_array<3.0, 4.0> : tensor<2xf32>> : !mo.tensor<[2], f32, gpu:1>
+  %2:4 = mo.distributed.pure.allgather(%0, %1) [group_size = 2] : (!mo.tensor<[2], f32, gpu:0>, !mo.tensor<[2], f32, gpu:1>) -> (!mo.tensor<[2], f32, gpu:0>, !mo.tensor<[2], f32, gpu:0>, !mo.tensor<[2], f32, gpu:1>, !mo.tensor<[2], f32, gpu:1>)
+  mo.output %2#0, %2#1, %2#2, %2#3 : !mo.tensor<[2], f32, gpu:0>, !mo.tensor<[2], f32, gpu:0>, !mo.tensor<[2], f32, gpu:1>, !mo.tensor<[2], f32, gpu:1>
+}

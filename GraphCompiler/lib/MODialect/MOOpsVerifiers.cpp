@@ -2346,34 +2346,45 @@ LogicalResult Composite::DistributedMatmulReduceScatterSumOp::verify() {
 // AllGatherOp
 //===----------------------------------------------------------------------===//
 
-LogicalResult AllGatherOp::verify() {
-  auto outputs = getOutputs();
-  auto inputs = getInputs();
-  auto signalBuffers = getSignalBuffers();
-
-  if (signalBuffers.size() != inputs.size())
-    return emitError(
-        llvm::formatv("number of signal buffers should match number of inputs. "
-                      "Expected {0} signal buffers but got {1}",
-                      inputs.size(), signalBuffers.size()));
+// Shared by AllGatherOp and PureAllGatherOp.
+static LogicalResult verifyAllGatherInputs(auto op) {
+  auto outputs = op.getOutputs();
+  auto inputs = op.getInputs();
 
   int64_t numInputs = inputs.size();
-  int64_t groupSize = getGroupSize();
+  int64_t groupSize = op.getGroupSize();
   if (groupSize < 1)
-    return emitError("group_size must be at least 1");
+    return op.emitError("group_size must be at least 1");
   if (numInputs % groupSize != 0)
-    return emitError(llvm::formatv(
+    return op.emitError(llvm::formatv(
         "group_size must evenly divide the number of inputs ({0}), but got {1}",
         numInputs, groupSize));
 
   int64_t expectedOutputs = numInputs * groupSize;
   if (static_cast<int64_t>(outputs.size()) != expectedOutputs)
-    return emitError(llvm::formatv(
+    return op.emitError(llvm::formatv(
         "number of outputs must be num_inputs * group_size for all-gather; "
         "expected {0} outputs, found {1} (num_inputs={2}, group_size={3})",
         expectedOutputs, outputs.size(), inputs.size(), groupSize));
   return success();
 }
+
+LogicalResult AllGatherOp::verify() {
+  auto inputs = getInputs();
+  auto signalBuffers = getSignalBuffers();
+  if (signalBuffers.size() != inputs.size())
+    return emitError(
+        llvm::formatv("number of signal buffers should match number of inputs. "
+                      "Expected {0} signal buffers but got {1}",
+                      inputs.size(), signalBuffers.size()));
+  return verifyAllGatherInputs(*this);
+}
+
+//===----------------------------------------------------------------------===//
+// PureAllGatherOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult PureAllGatherOp::verify() { return verifyAllGatherInputs(*this); }
 
 //===----------------------------------------------------------------------===//
 // AllGatherConcatOp

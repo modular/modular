@@ -36,19 +36,10 @@ from max.graph import (
     TensorValue,
     ops,
 )
-from max.graph.ops._pure_collectives import PURE_COLLECTIVES_ENV_VAR
 from max.nn.legacy import Allreduce, Module, Signals
 
 M = 512
 N = 1024
-
-
-@pytest.fixture(params=[False, True], ids=["legacy", "pure"])
-def pure_collectives(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Runs a test with the pure collectives switch off, then on."""
-    monkeypatch.setenv(PURE_COLLECTIVES_ENV_VAR, "1" if request.param else "0")
 
 
 # Each execution test runs with the model's signal buffers and with the ones the

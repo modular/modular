@@ -22,6 +22,9 @@ from max.graph import DeviceRef, Graph, Shape, TensorType, ops
 from max.graph.graph import KernelLibrary
 from max.nn.legacy import Signals
 
+# Validation runs before the switch picks a form, so every test runs in both.
+pytestmark = pytest.mark.usefixtures("pure_collectives")
+
 shared_types = st.shared(tensor_types())
 
 
@@ -199,7 +202,7 @@ def test_allgather_bad_dim() -> None:
             )
 
 
-def test_allgather_basic() -> None:
+def test_allgather_basic(pure_collectives: bool) -> None:
     """Test basic allgather use case."""
     devices = [
         DeviceRef.GPU(id=0),
@@ -234,10 +237,17 @@ def test_allgather_basic() -> None:
             assert output.shape == Shape((24, 5))
             assert output.dtype == DType.float32
 
+    ir = str(graph)
+    if pure_collectives:
+        assert "mo.distributed.pure.allgather" in ir
+        assert "mo.distributed.allgather(" not in ir
+    else:
+        assert "mo.distributed.allgather(" in ir
+
 
 @pytest.mark.parametrize("has_kernel", [False, True])
 def test_allgather_stages_the_form_the_target_has_a_kernel_for(
-    has_kernel: bool,
+    has_kernel: bool, pure_collectives: bool
 ) -> None:
     """The concatenated op is staged only where a kernel for it resolves."""
     devices = [DeviceRef.GPU(id=i) for i in range(4)]
@@ -270,7 +280,12 @@ def test_allgather_stages_the_form_the_target_has_a_kernel_for(
         assert "[axis = 1, group_size = 2]" in ir
     else:
         assert "mo.distributed.allgather.concat(" not in ir
-        assert ir.count("mo.distributed.allgather(") == 1
+        allgather = (
+            "mo.distributed.pure.allgather("
+            if pure_collectives
+            else "mo.distributed.allgather("
+        )
+        assert ir.count(allgather) == 1
         assert ir.count("rmo.concat") == len(devices)
     for output, device in zip(outputs, devices, strict=True):
         assert output.device == device

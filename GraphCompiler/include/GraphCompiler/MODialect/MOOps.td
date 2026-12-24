@@ -5303,6 +5303,35 @@ def MO_AllGatherOp : MO_DistributedOp<"distributed.allgather", [
   }];
 }
 
+def MO_PureAllGatherOp : MO_TensorOp<"distributed.pure.allgather", [
+  Pure,
+  MO_MultiDevice,
+  DeclareOpInterfaceMethods<MO_SignalBufferOpInterface>,
+]> {
+  let summary = "AllGather across N devices with compiler-managed signal "
+                "buffers.";
+  let description = [{
+    Gathers inputs, one per device, like `mo.distributed.allgather`, with the
+    same results and `group_size`.
+
+    Unlike `mo.distributed.allgather`, this op takes only tensors: the
+    compiler manages the signal buffers and collective ordering.
+  }];
+  let hasVerifier = 1;
+  // Folds the single-input case.
+  let hasFolder = 1;
+  let arguments = (ins
+    Variadic<MO_Tensor>:$inputs,
+    DefaultValuedAttr<I64Attr, "0">:$group_size
+  );
+  let results = (outs Variadic<MO_Tensor>:$outputs);
+
+  let assemblyFormat = [{
+    `(` operands `)` `` custom<AllGatherAttrs>($group_size)
+    attr-dict `:` functional-type(operands, results)
+  }];
+}
+
 def MO_AllGatherConcatOp : MO_DistributedOp<"distributed.allgather.concat", [
   MO_TakesSignalBuffers,
   MO_HasDeviceInterface,
