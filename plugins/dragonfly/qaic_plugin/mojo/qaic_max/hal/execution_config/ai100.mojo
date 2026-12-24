@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.collections import BitSet
-from max.gpu.host import ExecutionConfig
+from max.gpu.host import Dim, ExecutionConfig, GridBlockExecutionConfig
 from max._driver.max_license.hal.execution_config import (
     CoresExecutionConfig,
     ParticularCoresExecutionConfig,
@@ -46,6 +46,7 @@ struct DragonflyExecutionConfiguration[
     CoresExecutionConfig,
     Defaultable,
     ExecutionConfig,
+    GridBlockExecutionConfig,
     Movable,
     ParticularCoresExecutionConfig,
     ThreadCountExecutionConfig,
@@ -76,9 +77,9 @@ struct DragonflyExecutionConfiguration[
 
     var thread_mask: BitSet[Self.MAX_THREAD_COUNT]
 
-    # TODO(HWABS-611): Remove this constructor. `normalize_to()` builds the
-    # plugin's config type with it. Find a way to build that config without a
-    # default constructor.
+    # TODO(HWABS-611): Remove this constructor. The default
+    # `_normalize_config()` needs an empty config of the plugin's type to fill
+    # in. Find a way to build that config without a default constructor.
     @doc_hidden
     def __init__(out self):
         """Creates a configuration that enables no threads."""
@@ -244,6 +245,55 @@ struct DragonflyExecutionConfiguration[
         var canonical = U()
         canonical.set_thread_mask(self.thread_mask.copy())
         return canonical^
+
+    def get_grid_dim(self) -> Dim:
+        """Gets the grid dimensions, which count the enabled cores.
+
+        Portable launch code asks for a grid and a block. On this device the
+        grid's x dimension is the number of cores to run.
+
+        Returns:
+            A grid whose x dimension is the number of enabled cores.
+        """
+        return Dim(self.get_num_cores())
+
+    def set_grid_dim(mut self, var grid_dim: Dim) raises HALError:
+        """Enables every thread of the first `grid_dim.x()` cores.
+
+        Only the x dimension counts. Call `set_block_dim()` next to choose the
+        threads each core runs.
+
+        Args:
+            grid_dim: A grid whose x dimension is the number of cores to run.
+        """
+        self.set_num_cores(grid_dim.x())
+
+    def get_block_dim(self) -> Dim:
+        """Gets the block dimensions: the threads that core 0 runs.
+
+        Unlike a block on other devices, the x dimension is a mask with one bit
+        per thread, not a thread count. The value is exact when every enabled
+        core runs the same threads.
+
+        Returns:
+            A block whose x dimension is the thread mask of core 0.
+        """
+        return Dim(Int(self.get_core_thread_mask(0)))
+
+    def set_block_dim(mut self, var block_dim: Dim) raises HALError:
+        """Makes every enabled core run the threads in `block_dim.x()`.
+
+        The x dimension is a mask with one bit per thread, not a thread count.
+        Set the grid first: the mask applies to the cores that are enabled when
+        this runs.
+
+        Args:
+            block_dim: A block whose x dimension is the thread mask of each core.
+        """
+        self = Self(
+            num_cores=self.get_num_cores(),
+            core_thread_mask=UInt32(block_dim.x()),
+        )
 
     def get_num_threads(self) -> Int:
         """Gets the number of threads to use for the kernel launch.

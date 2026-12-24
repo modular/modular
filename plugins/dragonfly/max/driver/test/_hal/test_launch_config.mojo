@@ -165,11 +165,11 @@ def _check_grid_block_refused(ctx: DeviceContext) raises:
     drop it."""
     var buf = ctx.enqueue_create_buffer[.uint32](NUM_THREADS)
     var func = ctx.compile_function[mark_threads]()
-    with assert_raises(contains="doesn't take shared memory"):
+    with assert_raises(contains="doesn't take dynamic shared memory"):
         ctx.enqueue_function(
             func, buf, grid_dim=1, block_dim=1, shared_mem_bytes=64
         )
-    with assert_raises(contains="doesn't take cluster dims or launch"):
+    with assert_raises(contains="doesn't take launch attributes"):
         ctx.enqueue_function(
             func, buf, grid_dim=1, block_dim=1, cluster_dim=Dim(2)
         )
@@ -177,7 +177,7 @@ def _check_grid_block_refused(ctx: DeviceContext) raises:
 
 def main() raises:
     comptime assert (
-        DeviceContext[default_qaic_accelerator()].ContextExecutionConfigType
+        DeviceContext[default_qaic_accelerator()].MaxPlugin.ExecutionConfigType
         == Config
     )
 

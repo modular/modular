@@ -36,10 +36,7 @@ from max.gpu.host import (
     DeviceFunction,
     Dim,
     ExecutionConfig,
-    GridBlockExecutionConfig,
     GridBlockLaunchConfig,
-    LaunchAttribute,
-    NearComputeGeneralPurposeScratchpadExecutionConfig,
 )
 
 from max.algorithm.backend.elementwise_range import elementwise_range
@@ -66,10 +63,7 @@ from .hal.launch import (
 from max._driver.max_license.hal.kernel_args import HalKernelArgs
 from max._driver.max_license.hal.plugins import FunctionHandle
 from max._driver.max_license.hal.queue import Queue
-from max._driver.max_license.hal.status import (
-    STATUS_UNSUPPORTED,
-    HALError,
-)
+from max._driver.max_license.hal.status import HALError
 from max._plugin._trait import MaxPlugin, MaxPluginHooks, _accelerator_warp_size
 
 
@@ -111,63 +105,6 @@ struct QAICMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
     )
     comptime extensions = DragonflyHALExtensions
     comptime ArgPacker = DragonflyArgPacker
-
-    @staticmethod
-    def _normalize_config[
-        ExecutionConfigType: ExecutionConfig,
-        o: ImmOrigin,
-        //,
-    ](
-        config: ExecutionConfigType,
-        attributes: Span[LaunchAttribute, o],
-    ) raises HALError -> Self.ExecutionConfigType:
-        """Converts a launch to dragonfly's thread-mask config.
-
-        A `DragonflyExecutionConfiguration` runs each enabled core with the
-        threads the config enables on it. A grid/block launch takes `grid_dim.x`
-        cores each running the threads set in `block_dim.x`. A launch with no
-        cores or no threads becomes a config that enables nothing.
-        """
-        if len(attributes) != 0:
-            raise HALError(
-                STATUS_UNSUPPORTED,
-                message=(
-                    "a dragonfly launch doesn't take cluster dims or launch"
-                    " attributes"
-                ),
-            )
-
-        comptime Config = ExecutionConfigForTarget[Self.hooks_target]
-        var result: Config
-        comptime if ExecutionConfigType == Config:
-            result = rebind[Config](config).copy()
-        elif conforms_to(ExecutionConfigType, GridBlockExecutionConfig):
-            # The named-kernel form reads only `grid_dim.x`, the core count,
-            # and `block_dim.x`, the per-core thread mask, so refuse shared
-            # memory rather than drop it.
-            comptime if conforms_to(
-                ExecutionConfigType,
-                NearComputeGeneralPurposeScratchpadExecutionConfig,
-            ):
-                if config.get_near_compute_scratchpad_usage() != 0:
-                    raise HALError(
-                        STATUS_UNSUPPORTED,
-                        message="a dragonfly launch doesn't take shared memory",
-                    )
-            var grid_dim = config.get_grid_dim()
-            var block_dim = config.get_block_dim()
-            if grid_dim.x() == 0 or block_dim.x() == 0:
-                return Config(num_threads=0)
-            result = Config(
-                num_cores=grid_dim.x(),
-                core_thread_mask=UInt32(block_dim.x()),
-            )
-        else:
-            comptime assert False, (
-                "a dragonfly launch takes the target's"
-                " `DragonflyExecutionConfiguration` or a grid/block config"
-            )
-        return result^
 
     @staticmethod
     def enqueue[

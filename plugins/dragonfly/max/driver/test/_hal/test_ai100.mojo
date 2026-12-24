@@ -22,6 +22,7 @@ on the trivial passthrough getters/setters.
 from std.collections import BitSet
 from std.testing import assert_equal, assert_false, assert_true, TestSuite
 
+from max.gpu.host import Dim
 from qaic_max.hal.execution_config.ai100 import (
     AI100ExecutionConfiguration,
 )
@@ -204,6 +205,33 @@ def test_thread_mask_roundtrip_and_options() raises:
     assert_true(got.test(0))
     assert_true(got.test(MAX_THREADS // 2))
     assert_true(got.test(MAX_THREADS - 1))
+
+
+def test_grid_and_block_set_cores_and_a_thread_mask() raises:
+    """A grid is a core count and a block is the threads each core runs."""
+    var config = AI100ExecutionConfiguration()
+    assert_equal(config.get_num_threads(), 0)
+
+    config.set_grid_dim(Dim(2))
+    config.set_block_dim(Dim(0b11))
+    assert_equal(config.get_num_cores(), 2)
+    assert_equal(config.get_num_threads(), 4)
+    assert_equal(config.get_core_thread_mask(1), UInt32(0b11))
+    assert_equal(config.get_grid_dim().x(), 2)
+    assert_equal(config.get_block_dim().x(), 0b11)
+
+
+def test_an_empty_grid_or_block_enables_nothing() raises:
+    """No cores, or no threads on each core, launches nothing."""
+    var no_cores = AI100ExecutionConfiguration()
+    no_cores.set_grid_dim(Dim(0))
+    no_cores.set_block_dim(Dim(0b11))
+    assert_equal(no_cores.get_num_threads(), 0)
+
+    var no_threads = AI100ExecutionConfiguration()
+    no_threads.set_grid_dim(Dim(3))
+    no_threads.set_block_dim(Dim(0))
+    assert_equal(no_threads.get_num_threads(), 0)
 
 
 def main() raises:
