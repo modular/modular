@@ -191,9 +191,9 @@ def check_scales_offset[
 ) raises:
     """Validates scales_offset values against expert_start_indices.
 
-    For each expert i (in ascending expert id), scales_offset[i] should
-    equal the difference between the cumulative aligned block count and the
-    cumulative actual block count up to that expert.
+    For each group i, scales_offset[i] should equal the difference between
+    the cumulative aligned block count and the cumulative actual block count
+    up to that group.
     """
     var num_experts = Int(expert_usage_stats[1])
     var cumulative_actual: UInt32 = 0
@@ -213,19 +213,58 @@ def check_scales_offset[
         cumulative_aligned += align_up(token_count, UInt32(scale_alignment))
 
 
-def fill_skewed(top_k_buffer_host: HostBuffer[.uint32], num_tokens: Int):
+def check_group_order(
+    expert_start_indices: HostBuffer[.uint32],
+    expert_ids: HostBuffer[.int32],
+    num_groups: Int,
+    num_tokens: Int,
+) raises:
+    """Checks that group starts never decrease and, with fewer tokens than
+    groups before the last one, that those groups hold the experts with
+    tokens first, in ascending id, and that the last group keeps its id."""
+    assert_equal(expert_start_indices[0], 0, "first group start")
+    for g in range(num_groups):
+        assert_true(
+            expert_start_indices[g] <= expert_start_indices[g + 1],
+            "group starts decrease",
+        )
+    var sorted_groups = num_groups - 1
+    if num_tokens >= sorted_groups:
+        for g in range(num_groups):
+            assert_equal(Int(expert_ids[g]), g, "id order")
+        return
+    assert_equal(Int(expert_ids[sorted_groups]), sorted_groups, "last group")
+    var seen_empty = False
+    var last_id = -1
+    for g in range(sorted_groups):
+        if expert_start_indices[g + 1] == expert_start_indices[g]:
+            seen_empty = True
+            assert_equal(
+                expert_start_indices[g],
+                expert_start_indices[sorted_groups],
+                "empty group start",
+            )
+            continue
+        assert_true(not seen_empty, "full group after an empty one")
+        assert_true(Int(expert_ids[g]) > last_id, "ids not ascending")
+        last_id = Int(expert_ids[g])
+
+
+def fill_skewed(
+    mut top_k_buffer_host: HostBuffer[.uint32], num_tokens: Int, expert: Int
+):
     """
-    Routes every token to expert 0, the extreme case of a skewed expert
+    Routes every token to one expert, the extreme case of a skewed expert
     distribution the uniform random fill never produces.
     """
 
     for i in range(num_tokens):
-        top_k_buffer_host[i] = 0
+        top_k_buffer_host[i] = UInt32(expert)
 
 
 def check_and_pack_strided_output[
     dtype: DType
-](buffer: HostBuffer[dtype], length: Int, stride: Int) raises:
+](mut buffer: HostBuffer[dtype], length: Int, stride: Int) raises:
     if stride == 1:
         return
     for i in range(length):
@@ -240,6 +279,7 @@ def test_moe_create_indices[
     num_experts: Int = 256,
     test_scales_offset: Bool = False,
     skewed: Bool = False,
+    skew_id: Int = 0,
 ](
     token_expert_order_length: Int,
     ctx: DeviceContext,
@@ -329,7 +369,9 @@ def test_moe_create_indices[
     # Fill top_k_host with random expert IDs, or route every token to one
     # expert to exercise a skewed (non-uniform) distribution.
     comptime if skewed:
-        fill_skewed(top_k_buffer_host, token_expert_order_length * input_stride)
+        fill_skewed(
+            top_k_buffer_host, token_expert_order_length * input_stride, skew_id
+        )
         if input_stride > 1:
             for i in range(token_expert_order_length):
                 top_k_buffer_host[i * input_stride + 1] = 1
@@ -404,7 +446,7 @@ def test_moe_create_indices[
     for i in range(token_expert_order_length):
         top_k_buffer_host[i] = top_k_buffer_host[i * input_stride]
 
-    comptime if skewed:
+    comptime if skewed and skew_id == 0:
         for e in range(num_experts + 1):
             assert_equal(
                 expert_start_indices_buffer_host[e],
@@ -444,6 +486,12 @@ def test_moe_create_indices[
         token_expert_order_length,
     )
     check_expert_ids_permutation(expert_ids_buffer_host, num_experts)
+    check_group_order(
+        expert_start_indices_buffer_host,
+        expert_ids_buffer_host,
+        num_experts,
+        token_expert_order_length,
+    )
 
     check_restore_token_order(
         restore_token_order_buffer_host,
@@ -515,15 +563,22 @@ def test_moe_create_indices_sentinel[
             counts[e] += 1
             valid += 1
     var max_count = 0
-    var ref_start = List[Int](length=num_experts + 1, fill=0)
-    for g in range(num_experts):
-        max_count = max(max_count, counts[g])
-        ref_start[g + 1] = ref_start[g] + counts[g]
+    for e in range(num_experts):
+        max_count = max(max_count, counts[e])
 
-    for g in range(num_experts + 1):
+    # With fewer tokens than groups, the groups can be out of id order. So
+    # each group's range is checked against its expert's count.
+    check_expert_ids_permutation(ids_host, num_experts)
+    check_group_order(start_host, ids_host, num_experts, total_tokens)
+    for g in range(num_experts):
         assert_equal(
-            Int(start_host[g]), ref_start[g], "sentinel case: CSR mismatch"
+            Int(start_host[g + 1] - start_host[g]),
+            counts[Int(ids_host[g])],
+            "sentinel case: group size mismatch",
         )
+    assert_equal(
+        Int(start_host[num_experts]), valid, "sentinel case: CSR total"
+    )
     assert_equal(
         Int(stats_host[0]),
         max_count,
@@ -534,7 +589,6 @@ def test_moe_create_indices_sentinel[
         num_experts,
         "sentinel case: usage expert count mismatch",
     )
-    check_expert_ids_permutation(ids_host, num_experts)
 
     # The out-of-range pairs, and only those, hold the sentinel; the valid
     # pairs' entries invert a grouping of exactly the valid pairs.
@@ -563,14 +617,18 @@ def test_moe_create_indices_sentinel[
                 total_tokens,
                 "an out-of-range id must hold the total_tokens sentinel",
             )
+    var group_of = List[Int](length=num_experts, fill=0)
+    for g in range(num_experts):
+        group_of[Int(ids_host[g])] = g
     for p in range(valid):
         var e = Int(topk_host[Int(order_host[p])])
         assert_true(
             0 <= e and e < num_experts,
             "an out-of-range id landed in the CSR",
         )
+        var g = group_of[e]
         assert_true(
-            ref_start[e] <= p and p < ref_start[e + 1],
+            Int(start_host[g]) <= p and p < Int(start_host[g + 1]),
             "sentinel case: a valid pair sorted outside its expert's range",
         )
 
@@ -781,6 +839,7 @@ def main() raises:
         # sentinel. Covers the single-CTA kernel (one and two expert chunks)
         # and the multi-CTA scatter (16384 slots over 256 experts).
         test_moe_create_indices_sentinel[64](100, ctx)
+        test_moe_create_indices_sentinel[256](16, ctx)
         test_moe_create_indices_sentinel[896](2500, ctx)
         test_moe_create_indices_sentinel[256](16_384, ctx)
 
@@ -790,6 +849,22 @@ def main() raises:
                 16_385, ctx, strided_tensor=tensor
             )
         test_moe_create_indices[num_experts=513, skewed=True](100_000, ctx)
+
+        # Fewer tokens than groups, so the groups with tokens come first.
+        # Covers one and two expert chunks, one hot expert in the second
+        # chunk, and every token on the last group.
+        for tokens in [4, 254, 255]:
+            test_moe_create_indices[test_scales_offset=True](tokens, ctx)
+        test_moe_create_indices[num_experts=97](11, ctx)
+        test_moe_create_indices[num_experts=1025, test_scales_offset=True](
+            300, ctx
+        )
+        test_moe_create_indices[num_experts=896, skewed=True, skew_id=800](
+            16, ctx
+        )
+        test_moe_create_indices[
+            num_experts=97, skewed=True, skew_id=96, test_scales_offset=True
+        ](11, ctx)
 
         # Slot layout. DeepSeek-V4 decode/prefill shapes, expert parallel on
         # two devices (128 local + 1 remote group) and on one (256 groups).

@@ -79,3 +79,6 @@ easy for humans to follow.
 - Minimal test surface.
   - E.g. Do not rely on too much behavior that’s unrelated to the repro.
 - Do not explain each test in the PR description.
+- Add a test case to an existing test file of the same feature. Create a file
+  only as the [testing guide](../../compiler/testing.md#placing-a-new-test)
+  allows.

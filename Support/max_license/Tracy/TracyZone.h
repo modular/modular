@@ -12,16 +12,13 @@
 //===----------------------------------------------------------------------===//
 //
 // This file provides helper functions for creating Tracy profiling zones with
-// dynamic names. These utilities are shared between the CompilerRT Tracy bridge
-// (for Mojo FFI) and C++ tracing code.
+// dynamic names, for the CompilerRT Tracy bridge (Mojo FFI).
 //
 //===----------------------------------------------------------------------===//
 
 #ifndef SUPPORT_PROFILING_TRACY_ZONE_H
 #define SUPPORT_PROFILING_TRACY_ZONE_H
 
-#include "Support/max_license/Tracy/Tracy.h"
-#include "llvm/ADT/StringRef.h"
 #include <cstddef>
 #include <cstdint>
 
@@ -40,7 +37,7 @@ namespace M {
 /// context into a single uint64_t, suitable for passing across FFI
 /// boundaries.
 ///
-/// source: The source identifier (e.g., "MojoTrace", "ScopedMojoTrace").
+/// source: The source identifier (e.g., "MojoTrace").
 /// sourceLen: Length of the source string.
 /// func: The function name to display in the profiler.
 /// funcLen: Length of the function name string.
@@ -86,37 +83,6 @@ inline void tracyZoneEnd(uint64_t packedCtx) {
   TracyCZoneEnd(ctx);
 }
 
-/// Parses a color string to a Tracy color value.
-///
-/// Uses TRACY_COLOR_* constants from Tracy.h for consistency across the
-/// codebase. Supported colors: "red", "blue", "yellow", "green", "orange",
-/// "purple", "gray", "teal".
-///
-/// color: The color name string.
-/// Returns the corresponding TRACY_COLOR_* value, or 0 if empty,
-/// or TRACY_COLOR_GREEN as default for unrecognized colors.
-inline uint32_t parseTracyColor(llvm::StringRef color) {
-  if (color.empty())
-    return 0;
-  if (color == "red")
-    return TRACY_COLOR_RED;
-  if (color == "blue")
-    return TRACY_COLOR_BLUE;
-  if (color == "yellow")
-    return TRACY_COLOR_YELLOW;
-  if (color == "green")
-    return TRACY_COLOR_GREEN;
-  if (color == "orange")
-    return TRACY_COLOR_ORANGE;
-  if (color == "purple")
-    return TRACY_COLOR_PURPLE;
-  if (color == "gray")
-    return TRACY_COLOR_GRAY;
-  if (color == "teal")
-    return TRACY_COLOR_TEAL;
-  return TRACY_COLOR_GREEN; // default
-}
-
 #else // !TRACY_ENABLE
 
 // No-op implementations when Tracy is disabled.
@@ -125,7 +91,6 @@ inline uint64_t tracyZoneBegin(const char *, size_t, const char *, size_t,
   return 0;
 }
 inline void tracyZoneEnd(uint64_t) {}
-inline uint32_t parseTracyColor(llvm::StringRef) { return 0; }
 
 #endif // TRACY_ENABLE
 

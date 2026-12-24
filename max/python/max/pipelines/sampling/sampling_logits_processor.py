@@ -22,15 +22,16 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import numpy.typing as npt
+from max._core.driver import _batch_copy_rows
 from max.driver import (
     Buffer,
     Device,
     DeviceEvent,
     Usage,
-    is_virtual_device_mode,
 )
 from max.dtype import DType
 from max.engine import Model
+from max.nn.outputs import LogitRows
 from max.pipelines.context import (
     BatchProcessorInputs,
     TextContext,
@@ -106,6 +107,164 @@ def greedy_argmax_suffices(
 _PACKED_ROW_ALIGNMENT = 64
 
 
+def last_logit_rows(
+    rows: LogitRows,
+    row_count: int,
+    request_count: int,
+    token_ends: npt.NDArray[np.int64] | None = None,
+) -> npt.NDArray[np.int64]:
+    """Returns each request's last row in a step's ``logits``.
+
+    The formula is exact under data parallelism too: each replica's cut frame
+    keeps one row, or ``count`` rows, per request, in request order.
+
+    Args:
+        rows: Which rows the step's decoder projected.
+        row_count: The leading dimension of the logits it returned.
+        request_count: The requests in the step, in the logits' order.
+        token_ends: Each request's end in the step's tokens, which only
+            ``ALL`` rows need: they are indexed by token, not by slot.
+
+    Returns:
+        The ``int64`` last row of every request.
+
+    Raises:
+        ValueError: If ``ALL`` rows come without ``token_ends``, a verify
+            step's rows do not fill every request evenly, or a row falls
+            outside the ``row_count`` logits rows.
+    """
+    if request_count == 0:
+        return np.empty(0, dtype=np.int64)
+    if rows is LogitRows.ALL:
+        if token_ends is None:
+            raise ValueError("all rows need each request's token end")
+        row_indices = token_ends - 1
+    else:
+        slots = 1
+        if rows is LogitRows.VERIFY:
+            if row_count % request_count:
+                raise ValueError(
+                    f"the step returned {row_count} verify rows for"
+                    f" {request_count} requests"
+                )
+            slots = row_count // request_count
+        row_indices = (
+            np.arange(request_count, dtype=np.int64) * slots + slots - 1
+        )
+    if row_indices.min() < 0 or row_indices.max() >= row_count:
+        raise ValueError(
+            "the last-row indices fall outside the step's logits:"
+            f" rows={row_indices.tolist()}, logits.shape[0]={row_count}"
+        )
+    return row_indices
+
+
+def sampler_rows(
+    context_batch: Sequence[TextContext],
+    rows: LogitRows,
+    row_count: int,
+) -> npt.NDArray[np.int64] | None:
+    """Returns each request's last row, or ``None`` when ``logits`` is that.
+
+    A ``LAST`` step returns one row per request, so its decode step builds no
+    indices, and the sampler reads the logits in place.
+
+    Args:
+        context_batch: The contexts of the step, in the logits' request order.
+        rows: Which rows the step's decoder projected.
+        row_count: The leading dimension of the logits it returned.
+
+    Returns:
+        The rows from :func:`last_logit_rows`, or ``None`` for ``LAST``.
+
+    Raises:
+        AssertionError: If a ``LAST`` step's logits do not hold one row per
+            request.
+    """
+    batch = len(context_batch)
+    if rows is LogitRows.LAST:
+        if row_count != batch:
+            raise AssertionError(
+                "Model returned last-row logits with a leading dimension "
+                "that does not match request batch size: "
+                f"logits.shape[0]={row_count}, batch_size={batch},"
+                " active_lengths="
+                f"{[ctx.tokens.active_length for ctx in context_batch]}."
+            )
+        return None
+    token_ends = None
+    if rows is LogitRows.ALL:
+        token_ends = np.cumsum(
+            np.fromiter(
+                (context.tokens.active_length for context in context_batch),
+                dtype=np.int64,
+                count=batch,
+            )
+        )
+    return last_logit_rows(rows, row_count, batch, token_ends)
+
+
+def sample_logits_rows(
+    logits: Buffer,
+    next_token_logits: Buffer | None,
+    row_indices: npt.NDArray[np.int64] | None,
+    logits_read_after: bool = True,
+) -> Buffer:
+    """Returns the rows the logits processors and the sampler read.
+
+    Under last rows the output mappers set ``next_token_logits`` to
+    ``logits`` (:func:`~max.pipelines.lib.interfaces.next_token_logits_for`),
+    so a decode step reads them in place and pays no copy. Other rows are
+    sliced into a new buffer, because the processors edit these rows in
+    place while the echo path reads ``logits`` unchanged. The copy gathers
+    on the device, so the whole logits tensor never reaches the host.
+
+    Args:
+        logits: The rows the step's decoder projected.
+        next_token_logits: The step's next-token rows, if its mapper set
+            them.
+        row_indices: Each request's last row in ``logits``, or ``None`` to
+            read every row.
+        logits_read_after: Whether anything reads ``logits`` after the
+            processors edit the returned rows. When ``False``, the identity
+            selection returns ``logits`` itself.
+
+    Returns:
+        ``next_token_logits`` when it holds one row per index, else
+        ``logits`` with no indices, else a new buffer of the indexed rows.
+    """
+    # ``next_token_logits`` is the rows asked for only when its row count is
+    # their count.
+    if next_token_logits is not None and (
+        row_indices is None
+        or int(next_token_logits.shape[0]) == len(row_indices)
+    ):
+        return next_token_logits
+    if row_indices is None:
+        return logits
+    if logits.shape[0] == len(row_indices) and np.array_equal(
+        row_indices, np.arange(len(row_indices), dtype=np.int64)
+    ):
+        if not logits_read_after:
+            return logits
+        # The processors edit the returned rows in place, and the echo path
+        # reads ``logits`` unchanged, so the identity still copies.
+        selected = Buffer(
+            shape=logits.shape, dtype=logits.dtype, device=logits.device
+        )
+        selected.inplace_copy_from(logits)
+        return selected
+    shape = (len(row_indices), *logits.shape[1:])
+    selected = Buffer(shape=shape, dtype=logits.dtype, device=logits.device)
+    _batch_copy_rows(
+        [selected] * len(row_indices),
+        [logits] * len(row_indices),
+        list(range(len(row_indices))),
+        [int(row) for row in row_indices],
+    )
+    return selected
+
+
 def _packed_rows_to_device(
     rows: Sequence[tuple[DType, npt.NDArray[Any]]], device: Device
 ) -> list[Buffer]:
@@ -161,26 +320,6 @@ class FusedSamplingProcessor:
     generated_tokens: Buffer
     """The generated tokens that have been sampled so far."""
 
-    @staticmethod
-    def allocate_identity_logit_offsets(
-        pipeline_config: PipelineConfig, device: Device, max_batch_size: int
-    ) -> Buffer | None:
-        """Returns a preallocated ``[0, 1, ..., max_batch_size]`` index buffer.
-
-        Used by `logits_for_sampling` when sampling from ``next_token_logits``
-        with a variable-logit sampler. Returns ``None`` when the buffer is not
-        needed (variable-logit sampling disabled, or running in virtual-device
-        mode).
-        """
-        if (
-            not pipeline_config.sampling.enable_variable_logits
-            or is_virtual_device_mode()
-        ):
-            return None
-        return Buffer.from_numpy(
-            np.arange(max_batch_size + 1, dtype=np.uint32)
-        ).to(device)
-
     @traced
     def __init__(
         self,
@@ -191,14 +330,12 @@ class FusedSamplingProcessor:
         bitmask: npt.NDArray[np.int32] | None = None,
         vocab_size: int | None = None,
         pinned_new_tokens: Buffer | None = None,
-        identity_logit_offsets: Buffer | None = None,
     ):
         self.sampler = sampler
         self.batch_size = len(context_batch)
         self.device = device
         self.bitmask = bitmask
         self.vocab_size = vocab_size
-        self._identity_logit_offsets = identity_logit_offsets
 
         # If a structured decoding bitmask was provided, stage the packed int32
         # bitmask in pinned memory for efficient per-step H2D updates. The
@@ -290,51 +427,18 @@ class FusedSamplingProcessor:
 
         self.step_counter = 0
 
-    def logits_for_sampling(
-        self,
-        *,
-        logits: Buffer,
-        next_token_logits: Buffer | None,
-        logit_offsets: Buffer | None,
-    ) -> tuple[Buffer, Buffer | None]:
-        """Returns the logits and offsets to pass to logits processors."""
-        if next_token_logits is None:
-            return logits, logit_offsets
-
-        if logit_offsets is None:
-            return next_token_logits, None
-
-        offsets_len = self.batch_size + 1
-        if self._identity_logit_offsets is None:
-            raise AssertionError(
-                "identity_logit_offsets is required when sampling from "
-                "next_token_logits with variable-logit sampler offsets."
-            )
-        if int(self._identity_logit_offsets.shape[0]) < offsets_len:
-            raise AssertionError(
-                "identity_logit_offsets is smaller than the current batch: "
-                f"offsets_len={self._identity_logit_offsets.shape[0]}, "
-                f"required={offsets_len}."
-            )
-
-        return next_token_logits, self._identity_logit_offsets[:offsets_len]
-
     def __call__(self, inputs: BatchProcessorInputs) -> None:
         """Processes the batch logits and updates generated tokens and seed."""
         logits = inputs.logits
-        logit_offsets = inputs.logit_offsets
 
         if logits.device != self.device:
             logits = logits.to(self.device)
-            if logit_offsets is not None:
-                logit_offsets = logit_offsets.to(self.device)
 
         new_tokens, new_generated_tokens, new_seed = _sample_logits(
             self.sampler,
             logits,
             self.generated_tokens,
             self.sampler_inputs,
-            logit_offsets=logit_offsets,
             bitmask=self.tensor_bitmask,
             min_tokens_mask=self.min_tokens_masks[self.step_counter]
             if self.min_tokens_masks
@@ -395,7 +499,7 @@ class FusedSamplingProcessor:
         # Record event after copy so we can wait for it specifically
         self._d2h_copy_event = self.device.default_queue.record_event()
 
-    def get_new_tokens_numpy(self) -> npt.NDArray[np.int64]:
+    def get_new_tokens_numpy(self) -> npt.NDArray[np.int32]:
         """Wait for D2H copy and return the new tokens as numpy array.
 
         If async copy was started via start_async_token_copy(), this waits for
@@ -535,12 +639,11 @@ def _sample_logits(
     prev_tokens: Buffer,
     sampler_inputs: SamplerInputs,
     *,
-    logit_offsets: Buffer | None = None,
     bitmask: Buffer | None = None,
     min_tokens_mask: Buffer | None = None,
     penalty_inputs: PenaltyInputs | None = None,
 ) -> tuple[Buffer, Buffer, Buffer]:
-    opt_inputs = [logit_offsets, bitmask]
+    opt_inputs = [bitmask]
 
     base_inputs = [
         logits,

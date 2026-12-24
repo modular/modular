@@ -12,6 +12,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "MLRT/lib/Driver/DeviceContext/DeviceAllocator.h"
+#include "MLRT/lib/Driver/DeviceContext/DeviceContextInternal.h"
 #include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 #include "TestUtils.h"
 
@@ -47,7 +48,7 @@ protected:
 
 TEST_F(GPUMemoryManagerOnlyTest, RejectsAllocationLargerThanMaxCacheSize) {
   ASSIGN_NO_ERR(DeviceContextRef, ctx, createTestDeviceContext());
-  MemoryManagerFreeList &freeList = ctx->freeList();
+  MemoryManagerFreeList &freeList = DeviceContextInternal::freeList(*ctx);
 
   const AllocatorContext::AllocMode mode = AllocatorContext::AllocMode::SYNC;
   constexpr size_t kMaxCacheSize = 16 * 1024 * 1024;

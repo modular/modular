@@ -12,6 +12,10 @@
 # ===----------------------------------------------------------------------=== #
 # tests.mojo
 # Tests for keywords.mdx code examples.
+#
+# Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3)
+# Last updated: 2026-12-15 (DOCS-3191: 1.3 accuracy pass)
+#
 # Skip: CountingTool.get (intentional immutable-self error),
 #        make_point with both `out` and `->` (intentional signature
 #        error), bare identifier name lists (not standalone code).

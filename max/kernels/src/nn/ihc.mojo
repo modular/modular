@@ -231,10 +231,10 @@ def ihc_mix_gemv_kernel[
     poison: Int,
 ](
     partials: TileTensor[
-        mut=True, .float32, PartialsLayoutType, MutUntrackedOrigin
+        mut=True, .float32, PartialsLayoutType, MutUnsafeUntrackedOrigin
     ],
-    streams: TileTensor[dtype, StreamsLayoutType, ImmUntrackedOrigin],
-    weight: TileTensor[.float32, WeightLayoutType, ImmUntrackedOrigin],
+    streams: TileTensor[dtype, StreamsLayoutType, ImmUnsafeUntrackedOrigin],
+    weight: TileTensor[.float32, WeightLayoutType, ImmUnsafeUntrackedOrigin],
     num_rows: Int32,
 ):
     """Runs `ihc_mix_gemv_block` for block `(row_block, split)`.
@@ -414,13 +414,19 @@ def ihc_collapse_rms_norm_kernel[
     block_size: Int,
     poison: Int,
 ](
-    output: TileTensor[mut=True, dtype, OutputLayoutType, MutUntrackedOrigin],
-    gates: TileTensor[mut=True, .float32, GatesLayoutType, MutUntrackedOrigin],
-    streams: TileTensor[dtype, StreamsLayoutType, ImmUntrackedOrigin],
-    partials: TileTensor[.float32, PartialsLayoutType, ImmUntrackedOrigin],
-    base: TileTensor[.float32, BaseLayoutType, ImmUntrackedOrigin],
-    scale: TileTensor[.float32, ScaleLayoutType, ImmUntrackedOrigin],
-    gamma: TileTensor[dtype, GammaLayoutType, ImmUntrackedOrigin],
+    output: TileTensor[
+        mut=True, dtype, OutputLayoutType, MutUnsafeUntrackedOrigin
+    ],
+    gates: TileTensor[
+        mut=True, .float32, GatesLayoutType, MutUnsafeUntrackedOrigin
+    ],
+    streams: TileTensor[dtype, StreamsLayoutType, ImmUnsafeUntrackedOrigin],
+    partials: TileTensor[
+        .float32, PartialsLayoutType, ImmUnsafeUntrackedOrigin
+    ],
+    base: TileTensor[.float32, BaseLayoutType, ImmUnsafeUntrackedOrigin],
+    scale: TileTensor[.float32, ScaleLayoutType, ImmUnsafeUntrackedOrigin],
+    gamma: TileTensor[dtype, GammaLayoutType, ImmUnsafeUntrackedOrigin],
     hc_magnitude: Float32,
     hc_eps: Float32,
     streams_eps: Float32,

@@ -168,21 +168,3 @@ def test_synthetic_verdict_judges_a_replica_slice() -> None:
     assert recovered.shape == [Dim(rows), Dim("num_steps")]
     assert bonus.shape == [Dim(rows), 1]
     assert "sampler.keyed_uniform" in str(graph)
-
-
-def test_greedy_verdict_refuses_a_replica_slice() -> None:
-    device = DeviceRef.GPU(0)
-    with Graph(
-        "greedy_replica_slice",
-        input_types=[
-            TensorType(DType.int64, ["replica_rows", "num_steps"], device),
-            TensorType(
-                DType.float32, ["total_output_len", "vocab_size"], device
-            ),
-        ],
-    ) as graph:
-        drafts, logits = (value.tensor for value in graph.inputs)
-        sampler = AcceptanceSampler(num_draft_steps=5, use_stochastic=False)
-        with pytest.raises(ValueError, match="named row dimension"):
-            sampler(drafts, logits, rows="replica_rows")
-        graph.output()

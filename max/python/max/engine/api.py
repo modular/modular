@@ -1044,7 +1044,10 @@ class InferenceSession:
         compile options and this MAX build. A session constructed with neither
         consults the process-wide store installed with
         :attr:`default_mef_store`, if one is installed; an explicit
-        ``precompiled_mefs``/``export_mefs`` always wins.
+        ``precompiled_mefs``/``export_mefs`` always wins. A caching store
+        (:meth:`MefStore.for_cache`) instead identifies an artifact by that
+        check's digest alone, reusing the artifact when it holds one and
+        compiling and writing it when it does not.
 
         Args:
             model: As :meth:`compile`.
@@ -1089,6 +1092,18 @@ class InferenceSession:
         digest = self._mef_digest(
             model, extensions, tile_based_fusion, k_major_matmul_weights
         )
+
+        if store.caching:
+            return store.compile_cached(
+                digest,
+                load=self.compile,
+                compile=lambda: self.compile(
+                    model,
+                    custom_extensions=custom_extensions,
+                    tile_based_fusion=tile_based_fusion,
+                    k_major_matmul_weights=k_major_matmul_weights,
+                ),
+            )
 
         if not store.exporting:
             artifact = store.claim_import(model, digest=digest)
@@ -1759,15 +1774,41 @@ class InferenceSession:
 
         self._set_mojo_define("MODULAR_USE_VENDOR_CCL", 1)
 
-    def _dump_gpu_asm(self, option: bool | str | Path = True) -> None:
-        """Enables dumping of gpu asm.
+    def _dump_accel(
+        self, forms: str | Sequence[str], path: str | Path | None = None
+    ) -> None:
+        """Dumps each accelerator kernel the session's models launch.
 
-        Specifying a True would print the kernel output to screen, specifying a
-        string or Path would write the kernel output to the specified path. If
-        a path contains '%' it is replaced with a unique identifier for the
-        kernel.
+        Sets ``DUMP_ACCEL=ALL`` and the forms and path it dumps with. The
+        forms are ``asm`` for the assembly (SASS on NVIDIA GPUs, which needs
+        the CUDA toolkit, and AMDGCN on AMD GPUs), ``vendor_ir`` for the
+        vendor IR (PTX on NVIDIA GPUs and AIR on Apple GPUs), ``llvm`` for
+        the optimized LLVM IR, and a plugin's own, such as
+        ``cuda.ptxas_info``. A form a target lacks is skipped. Each kernel is
+        dumped once, to ``path`` with each ``%`` replaced by the kernel's name
+        and a short hash, and the form's file extension appended. Without a
+        path, each kernel prints after a line that names it.
+
+        Args:
+            forms: The forms to dump, as a list or a comma-separated string.
+            path: Where to write each kernel's dumps. It must contain a ``%``,
+                so each kernel gets its own files. When omitted, the dumps
+                print.
+
+        Raises:
+            ValueError: If ``path`` has no ``%``.
         """
-        self._set_mojo_define("DUMP_GPU_ASM", str(option))
+        if path is not None and "%" not in str(path):
+            raise ValueError(
+                f"the dump path needs a `%` for each kernel's name: {path}"
+            )
+        if not isinstance(forms, str):
+            forms = ",".join(forms)
+        self._set_mojo_define("DUMP_ACCEL", "ALL")
+        self._set_mojo_define("DUMP_ACCEL_FORMS", forms)
+        self._set_mojo_define(
+            "DUMP_ACCEL_PATH", "" if path is None else str(path)
+        )
 
     def _set_mojo_define(self, key: str, value: bool | int | str) -> None:
         """Enables overwriting of any mojo config directly."""

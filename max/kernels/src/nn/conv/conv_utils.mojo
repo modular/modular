@@ -173,7 +173,7 @@ compute epilogue."""
 # ===----------------------------------------------------------------------=== #
 
 
-struct ConvShape[rank: Int](TrivialRegisterPassable):
+struct ConvShape[rank: Int](ImplicitlyCopyable, RegisterPassable):
     """A shape struct describing the convolution dimensions.
 
     Parameters:
@@ -1257,3 +1257,149 @@ def align_down_residual(value: Int, alignment: Int) -> Int:
         alignment. In other words, value - align_down(value, alignment).
     """
     return value - align_down(value, alignment)
+
+
+# ===----------------------------------------------------------------------=== #
+# Conv2dProblemShape - Convolution problem geometry
+# ===----------------------------------------------------------------------=== #
+
+
+struct Conv2dProblemShape(Copyable, Movable):
+    """Defines 2D convolution problem geometry.
+
+    Layouts:
+    - Activation: NHWC (batch, height, width, channels)
+    - Filter: KRSC (output_channels, filter_h, filter_s, input_channels)
+    - Output: NHWC (batch, out_height, out_width, output_channels)
+
+    For Fprop with stride=1, no dilation, this maps to GEMM as:
+    - M = N * H_out * W_out
+    - N = K (output channels)
+    - K = C * R * S (input channels * filter area)
+    """
+
+    # Input activation shape (NHWC)
+    var batch: Int
+    var in_height: Int
+    var in_width: Int
+    var in_channels: Int
+
+    # Filter shape (KRSC) - K=out_channels, R=height, S=width, C=in_channels
+    var out_channels: Int
+    var filter_h: Int
+    var filter_w: Int
+
+    # Padding (symmetric for simplicity)
+    var pad_h: Int
+    var pad_w: Int
+
+    # Stride (currently only stride=1 supported)
+    var stride_h: Int
+    var stride_w: Int
+
+    # Dilation (currently only dilation=1 supported)
+    var dilation_h: Int
+    var dilation_w: Int
+
+    # Groups (currently only groups=1 supported)
+    var groups: Int
+
+    @inline(.always)
+    def __init__(
+        out self,
+        batch: Int,
+        in_height: Int,
+        in_width: Int,
+        in_channels: Int,
+        out_channels: Int,
+        filter_h: Int,
+        filter_w: Int,
+        pad_h: Int = 0,
+        pad_w: Int = 0,
+        stride_h: Int = 1,
+        stride_w: Int = 1,
+        dilation_h: Int = 1,
+        dilation_w: Int = 1,
+        groups: Int = 1,
+    ):
+        self.batch = batch
+        self.in_height = in_height
+        self.in_width = in_width
+        self.in_channels = in_channels
+        self.out_channels = out_channels
+        self.filter_h = filter_h
+        self.filter_w = filter_w
+        self.pad_h = pad_h
+        self.pad_w = pad_w
+        self.stride_h = stride_h
+        self.stride_w = stride_w
+        self.dilation_h = dilation_h
+        self.dilation_w = dilation_w
+        self.groups = groups
+
+    # ========== Derived Dimensions ==========
+
+    @inline(.always)
+    def out_height(self) -> Int:
+        """Compute output height."""
+        var effective_filter_h = (self.filter_h - 1) * self.dilation_h + 1
+        return (
+            self.in_height + 2 * self.pad_h - effective_filter_h
+        ) // self.stride_h + 1
+
+    @inline(.always)
+    def out_width(self) -> Int:
+        """Compute output width."""
+        var effective_filter_w = (self.filter_w - 1) * self.dilation_w + 1
+        return (
+            self.in_width + 2 * self.pad_w - effective_filter_w
+        ) // self.stride_w + 1
+
+    # ========== GEMM Dimension Mapping ==========
+
+    @inline(.always)
+    def gemm_m(self) -> Int:
+        """GEMM M dimension = batch * output_height * output_width."""
+        return self.batch * self.out_height() * self.out_width()
+
+    @inline(.always)
+    def gemm_n(self) -> Int:
+        """GEMM N dimension = output_channels."""
+        return self.out_channels
+
+    @inline(.always)
+    def gemm_k(self) -> Int:
+        """GEMM K dimension = input_channels * filter_height * filter_width."""
+        return self.in_channels * self.filter_h * self.filter_w
+
+    # ========== Tile Count Helpers ==========
+
+    @inline(.always)
+    def num_m_tiles(self, tile_m: Int) -> Int:
+        """Number of tiles in M dimension.
+
+        Args:
+            tile_m: Size of one tile along the M dimension, in elements.
+                The M dimension equals `batch * out_height * out_width`.
+        """
+        return ceildiv(self.gemm_m(), tile_m)
+
+    @inline(.always)
+    def num_n_tiles(self, tile_n: Int) -> Int:
+        """Number of tiles in N dimension.
+
+        Args:
+            tile_n: Size of one tile along the N dimension, in elements.
+                The N dimension equals `out_channels`.
+        """
+        return ceildiv(self.gemm_n(), tile_n)
+
+    @inline(.always)
+    def num_k_tiles(self, tile_k: Int) -> Int:
+        """Number of tiles in K dimension.
+
+        Args:
+            tile_k: Size of one tile along the K dimension, in elements.
+                The K dimension equals `in_channels * filter_h * filter_w`.
+        """
+        return ceildiv(self.gemm_k(), tile_k)

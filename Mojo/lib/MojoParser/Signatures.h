@@ -297,7 +297,7 @@ public:
 
 /// One source-level entry in an experimental `__accesses(...)` clause.
 struct ParsedOriginAccess {
-  enum Kind { None, Immutable, Mutable };
+  enum Kind { None, Immutable, Mutable, NestedOrigins };
   Kind kind;
   ExprNode *originExpr;
   SMLoc loc;
@@ -422,6 +422,7 @@ public:
   TypedAttr captureOrigins;
   /// The unchecked access promise for origins nested in argument values.
   NestedOriginAccess nestedOriginAccess = NestedOriginAccess::Unrestricted;
+  TypedAttr nestedOriginAccessExpr;
   /// Whether the function has an explicitly declared return type containing an
   /// interior origin, so calls establish those interior origins.
   bool definesInteriorOrigins = false;

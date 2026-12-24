@@ -30,7 +30,8 @@ A registered module class can also set:
   as the ``total_length`` of a
   :class:`~max.nn.legacy.graph_groups.BatchContext` group: one ``uint32``
   per device, each replica's on every device of the replica, rather than one
-  page-aligned ``int32`` ``length`` per replica;
+  page-aligned ``int32`` ``length`` per replica. A speculative pairing's
+  fused graph takes them so too;
 - ``lora_targets``, the projections it serves LoRA adapters on
   (:func:`lora_targets`);
 - ``supports_data_parallel``, when it runs one replica per device
@@ -41,8 +42,16 @@ A registered module class can also set:
 - ``consumes_vision``, when it reads
   :attr:`~max.pipelines.lib.role_contracts.DecoderInputs.vision`
   (:func:`consumes_vision`);
+- ``supports_device_graph_synthesis``, when its graph compiles as a device
+  graph under ``experimental_device_graph_synthesis``;
 - ``supports_pipeline_stages``, when its config builds one pipeline
   stage's layers (:func:`supports_pipeline_stages`);
+- :class:`BroadcastsVerifyRange`, when its plain ``VERIFY`` builds the width's
+  range once and broadcasts it (:func:`broadcasts_verify_range`);
+- ``stage_layer_prefix``, the name its layers' weights start with, when a
+  pipeline stage names its layers from zero rather than by their index in the
+  whole decoder. Stages that hold the same kinds of layers then build the
+  same graph (:func:`_stage_layer_adapter`);
 - ``scratch_types(config, *, max_batch_size, devices)``, a classmethod that
   returns the buffer types of the workspace its kernels write each step (see
   :mod:`~max.pipelines.lib.decoder_scratch`). Its batch processor must be a
@@ -98,9 +107,8 @@ import itertools
 import re
 from abc import ABCMeta
 from collections import OrderedDict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field
-from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -124,6 +132,7 @@ from max.engine import InferenceSession, Model
 from max.graph import BufferType, DeviceRef, StaticDim, TensorType, Type
 from max.graph.weights import (
     WeightData,
+    Weights,
     WeightsAdapter,
     load_weights,
     weights_format,
@@ -152,7 +161,7 @@ from max.nn.legacy.graph_groups import (
     vision_outputs,
 )
 from max.nn.legacy.graph_groups import DecoderOutputs as GroupedDecoderOutputs
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import TextContext
 from max.pipelines.lora import LoRAManagerV3, LoRATargetModule
 from max.pipelines.modeling.types import RequestID
@@ -164,12 +173,16 @@ from max.tensor.sharding import (
     Replicated,
     TensorLayout,
 )
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from .decoder_scratch import DecoderScratch, build_decoder_scratch
 from .graph_specs import GraphRole, GraphSpec, _EagerCallable
 from .input_binding import _flatten_role_inputs
-from .interfaces.arch_config import ArchConfig, ModelOutputConfig
+from .interfaces.arch_config import (
+    ArchConfig,
+    ModelOutputConfig,
+    check_taps,
+)
 from .interfaces.batch_processor import (
     BatchProcessor,
     RaggableContext,
@@ -187,6 +200,7 @@ from .interfaces.pipeline_model import (
     _cast_to_parameter_dtypes,
 )
 from .log_probabilities import LogProbabilitiesMixin
+from .output_tail import TailOutputs, build_logit_rows, derived_rows_marker
 from .pipeline_parallel import (
     PipelinedModel,
     PipelineStage,
@@ -216,8 +230,10 @@ from .request_state import (
 from .role_contracts import (
     BlockDiffusionInputs,
     BlockDiffusionOutputs,
+    BroadcastsVerifyRange,
     DecoderInputs,
     DecoderOutputs,
+    RowDecoderInputs,
     StageOutputs,
     VisionInputs,
 )
@@ -233,14 +249,18 @@ from .vision_encoder_cache import (
 )
 from .weight_transform import (
     CheckpointRole,
+    Ignore,
     WeightEntry,
     WeightRenaming,
     WeightTransform,
 )
 
 if TYPE_CHECKING:
+    from max.pipelines.kv_cache.config import KVCacheConfig
+
     from .arch_lookup import SupportedArchitecture
     from .config import PipelineConfig
+    from .memory_plan import MemoryPlan
     from .registration_draft import RegisteredDraftBuilder, _ContextStage
 
 __all__ = [
@@ -249,14 +269,18 @@ __all__ = [
     "ModuleV3DecoderPipelineModel",
     "RegisteredDecoderBuilder",
     "VisionBatchProcessor",
+    "VisionGraph",
+    "apply_deployment",
     "bind_decoder_scratch",
     "bind_state_store",
+    "broadcasts_verify_range",
     "construct_module",
     "decoder_input_types",
     "decoder_vision_input_types",
     "device_mesh",
     "graph_name",
     "module_pipeline_model",
+    "module_runtime",
     "supports_pipeline_stages",
     "token_position_type",
     "writes_draft_context",
@@ -285,6 +309,7 @@ _BATCH_FIELDS = {
     "host_input_row_offsets": "host_row_offsets",
     "return_n_logits": "return_n_logits",
     "data_parallel_splits": "data_parallel_splits",
+    "logit_rows": "logit_rows",
 }
 
 
@@ -305,10 +330,91 @@ def device_mesh(
 ) -> DeviceMesh:
     """Returns the mesh registered modules are constructed on.
 
-    It is a ``dp`` axis under data parallelism, else a ``tp`` axis.
+    It is a ``tp`` axis without data parallelism and a ``dp`` axis with one
+    replica per device. Replicas that span several devices split each
+    replica's share of the devices along a ``tp`` axis. Every module of a
+    deployment, a draft as well as its target, is constructed on this mesh.
+
+    Raises:
+        ValueError: If the replicas don't split the devices evenly.
     """
-    axis = DP if data_parallel_degree > 1 else TP
-    return DeviceMesh(tuple(devices), (len(devices),), (axis,))
+    replicas, count = data_parallel_degree, len(devices)
+    if replicas <= 1:
+        return DeviceMesh(tuple(devices), (count,), (TP,))
+    if count % replicas:
+        raise ValueError(
+            f"{replicas} replicas don't split {count} devices evenly"
+        )
+    if replicas == count:
+        return DeviceMesh(tuple(devices), (count,), (DP,))
+    return DeviceMesh(tuple(devices), (replicas, count // replicas), (DP, TP))
+
+
+_ConfigT = TypeVar("_ConfigT")
+
+
+def module_runtime(context: ModelLoadContext) -> ModuleRuntime:
+    """Returns the deployment's runtime for a module built from ``context``.
+
+    The runtime holds no expert-parallel config yet: :func:`apply_deployment`
+    starts expert parallelism.
+
+    Args:
+        context: The context the module is built from. Its KV params name
+            the module's devices.
+    """
+    assert context.kv_params is not None
+    pipeline_config = context.pipeline_config
+    data_parallel_degree = pipeline_config.model.data_parallel_degree
+    settings = pipeline_config.runtime
+    return ModuleRuntime(
+        mesh=device_mesh(
+            [ref.to_device() for ref in context.kv_params.devices],
+            data_parallel_degree,
+        ),
+        data_parallel_degree=data_parallel_degree,
+        max_batch_input_tokens=settings.max_batch_input_tokens,
+        max_batch_total_tokens=context.max_batch_total_tokens,
+        ep_size=settings.ep_size,
+        ep_use_allreduce=settings.ep_use_allreduce,
+        ep_backend=settings.ep_backend,
+        ep_node_id=settings.ep_node_id,
+        max_batch_size=context.memory_plan.planned_max_batch_size,
+    )
+
+
+def apply_deployment(
+    config: _ConfigT, context: ModelLoadContext
+) -> tuple[_ConfigT, ModuleRuntime]:
+    """Completes ``config`` with the deployment, as serving completes it.
+
+    Under expert parallelism, a config that exchanges experts first starts
+    the exchange through ``context``, which the caller may share with other
+    modules.
+
+    Args:
+        config: The finalized config.
+        context: The context the module is built from.
+
+    Returns:
+        The completed config, and the runtime it was completed with.
+
+    Raises:
+        ValueError: If the deployment asks for expert parallelism and the
+            config doesn't support it.
+    """
+    runtime = module_runtime(context)
+    if runtime.ep_size > 1 and uses_expert_parallel_exchange(config):
+        if not isinstance(config, ExpertParallelDeploymentConfig):
+            raise ValueError(
+                f"{type(config).__qualname__} doesn't support expert "
+                "parallelism"
+            )
+        ep = context.start_ep(config.expert_parallel_config(runtime))
+        runtime = dataclasses.replace(runtime, ep=ep)
+    if isinstance(config, DeploymentConfig):
+        config = config.apply_runtime(runtime)
+    return config, runtime
 
 
 def construct_module(
@@ -472,6 +578,25 @@ def supports_pipeline_stages(module_cls: type[Module[..., Any]]) -> bool:
     return bool(getattr(module_cls, "supports_pipeline_stages", False))
 
 
+def broadcasts_verify_range(module_cls: type[Module[..., Any]]) -> bool:
+    """Whether a decoder's plain ``VERIFY`` broadcasts one range.
+
+    A decoder that derives :class:`BroadcastsVerifyRange` keeps the single
+    range its gather built before the tail owned the rows, which avoids a
+    cross-device rebind of the shared symbolic length.
+    """
+    return issubclass(module_cls, BroadcastsVerifyRange)
+
+
+def _layout_takes_rows(input_layout: Sequence[str] | None) -> bool:
+    """Whether a layout names ``logit_rows`` in place of ``return_n_logits``."""
+    return (
+        input_layout is not None
+        and "logit_rows" in input_layout
+        and "return_n_logits" not in input_layout
+    )
+
+
 def decoder_input_types(
     kv_params: KVCacheParamInterface,
     device_ref: DeviceRef,
@@ -486,6 +611,8 @@ def decoder_input_types(
     constants: object | None = None,
     state: Sequence[Any] = (),
     scratch: Sequence[BufferType] = (),
+    logit_rows: bool = False,
+    derived_rows: LogitRows | None = None,
     input_layout: Sequence[str] | None = None,
 ) -> DecoderGraphInputs:
     """Returns a ``DECODER`` graph's input types, keyed by field.
@@ -523,15 +650,37 @@ def decoder_input_types(
         constants: The checkpoint-backed deployment input types.
         state: The input types of the decoder's per-request state.
         scratch: The decoder's workspace buffer types.
+        logit_rows: Whether the graph takes the head's row indices, which
+            the batch processor builds on the host and uploads to
+            ``device_ref`` each step. A ``input_layout`` that names
+            ``logit_rows`` and not ``return_n_logits`` declares them too.
+            Either way the batch group appends them after its own fields, in
+            the count's slot only when an ``input_layout`` names it.
+        derived_rows: The rows the graph builds from its own inputs, in
+            place of an upload. The graph then takes ``logit_rows`` and
+            ``return_n_logits`` only when the kind is ``VERIFY``, which
+            takes the width, so a step stages no rows. The decoder gets
+            :class:`LastRows`, :class:`AllRows` or :class:`VerifyRows`, and
+            the tail turns it into rows from what each device holds.
         input_layout: The semantic fields in an existing graph's input
             order. Defaults to the role's canonical order.
     """
+    takes_rows = (
+        logit_rows or _layout_takes_rows(input_layout)
+    ) and derived_rows is None
     data_parallel = data_parallel_degree > 1
     fields = [
         name
         for name in _BATCH_FIELDS
-        if data_parallel
-        or name not in ("host_input_row_offsets", "data_parallel_splits")
+        if (
+            data_parallel
+            or name not in ("host_input_row_offsets", "data_parallel_splits")
+        )
+        and (
+            name not in ("return_n_logits", "logit_rows")
+            if derived_rows in (LogitRows.LAST, LogitRows.ALL)
+            else name != ("return_n_logits" if takes_rows else "logit_rows")
+        )
     ]
     batch = ragged_batch_inputs(
         device_ref,
@@ -679,8 +828,12 @@ class DecoderModelInputs(ModelInputs):
     input_row_offsets: Buffer
     """Each sequence's start in :attr:`tokens`."""
 
-    return_n_logits: Buffer
-    """How many logits per sequence to return."""
+    return_n_logits: Buffer | None = None
+    """How many logits per sequence to return, when the graph takes the
+    count rather than the host's rows."""
+
+    logit_rows: Buffer | None = None
+    """The head's row indices, when the decoder's graph takes them."""
 
     token_positions: Buffer | None = None
     """Each ragged token's absolute sequence position, when declared."""
@@ -736,6 +889,7 @@ class DecoderModelInputs(ModelInputs):
             token_positions=self.token_positions,
             host_input_row_offsets=self.host_input_row_offsets,
             return_n_logits=self.return_n_logits,
+            logit_rows=self.logit_rows,
             data_parallel_splits=self.data_parallel_splits,
             signals=self.signal_buffers,
             kv=self.kv_cache_inputs,
@@ -899,12 +1053,28 @@ class DecoderBatchProcessor(BatchProcessor[TextContext, DecoderModelInputs]):
             tokens = np.empty(0, dtype=np.int64)
             input_row_offsets = np.zeros(1, dtype=np.uint32)
         device = self.runtime.devices[0]
+        splits = (
+            compute_data_parallel_splits(replica_batches)
+            if data_parallel_degree > 1
+            else None
+        )
+        # A ModuleV3 tree names its batch inputs at its top level; a
+        # graph-API tree nests them in its ``batch`` group.
+        input_tree = self.input_tree
+        batch_group = {} if input_tree is None else input_tree.get("batch", {})
+        assert isinstance(batch_group, Mapping)
+        batch_names = (
+            set() if input_tree is None else {*input_tree, *batch_group}
+        )
+        takes_count = input_tree is None or "return_n_logits" in batch_names
         inputs = DecoderModelInputs(
             tokens=Buffer.from_numpy(tokens).to(device),
             input_row_offsets=Buffer.from_numpy(input_row_offsets).to(device),
             return_n_logits=Buffer.from_numpy(
                 np.array([return_n_logits], dtype=np.int64)
-            ),
+            )
+            if takes_count
+            else None,
             kv_cache_inputs=kv_cache_inputs,
             input_tree_def=self._input_tree_def,
         )
@@ -914,11 +1084,19 @@ class DecoderBatchProcessor(BatchProcessor[TextContext, DecoderModelInputs]):
             inputs.token_positions = Buffer.from_numpy(
                 self.token_positions(context_batch, position_type)
             ).to(position_type.device.to_device())
-        if data_parallel_degree > 1:
-            inputs.host_input_row_offsets = Buffer.from_numpy(input_row_offsets)
-            inputs.data_parallel_splits = Buffer.from_numpy(
-                compute_data_parallel_splits(replica_batches)
+        if "logit_rows" in batch_names:
+            logit_rows = build_logit_rows(
+                input_row_offsets,
+                self.runtime.logit_row_kind,
+                count=return_n_logits,
             )
+            # The graph takes the rows on the decoder's device, so a captured
+            # step copies nothing from the host.
+            inputs.logit_rows = Buffer.from_numpy(logit_rows).to(device)
+        if data_parallel_degree > 1:
+            assert splits is not None
+            inputs.host_input_row_offsets = Buffer.from_numpy(input_row_offsets)
+            inputs.data_parallel_splits = Buffer.from_numpy(splits)
         if self._batch_context_lengths is not None:
             inputs.batch_context_lengths = self._batch_context_lengths.update(
                 replica_batches
@@ -966,8 +1144,8 @@ class DecoderBatchProcessor(BatchProcessor[TextContext, DecoderModelInputs]):
         """Maps raw execution buffers to :class:`ModelOutputs`."""
         return process_ragged_kv_outputs(
             outputs,
-            return_logits=self.runtime.return_logits,
-            return_hidden_states=self.runtime.return_hidden_states,
+            logit_row_kind=self.runtime.logit_row_kind,
+            taps=self.runtime.taps,
         )
 
 
@@ -981,7 +1159,19 @@ names them."""
 
 _Decoder: TypeAlias = (
     Module[[DecoderInputs], DecoderOutputs]
+    | Module[[DecoderInputs], TailOutputs]
+    | Module[[DecoderInputs], DecoderOutputs | TailOutputs]
     | Module[[DecoderInputs], DecoderOutputs | tuple[Tensor, ...]]
+    | Module[[DecoderInputs], TailOutputs | tuple[Tensor, ...]]
+    | Module[[DecoderInputs], DecoderOutputs | TailOutputs | tuple[Tensor, ...]]
+    | Module[[RowDecoderInputs], DecoderOutputs]
+    | Module[[RowDecoderInputs], TailOutputs]
+    | Module[[RowDecoderInputs], DecoderOutputs | TailOutputs]
+    | Module[[RowDecoderInputs], DecoderOutputs | tuple[Tensor, ...]]
+    | Module[[RowDecoderInputs], TailOutputs | tuple[Tensor, ...]]
+    | Module[
+        [RowDecoderInputs], DecoderOutputs | TailOutputs | tuple[Tensor, ...]
+    ]
 )
 """A decoder module. One that builds pipeline stages returns a tuple in place
 of its outputs on a stage before the last."""
@@ -1014,10 +1204,8 @@ class _DraftBoundary(Generic[_LeafT]):
         return cls(handoff, running_sum)
 
 
-class _DecoderGraph(
-    Module[[DecoderGraphInputs], _GroupedOutputs | DecoderOutputs]
-):
-    """Calls a decoder with :class:`DecoderInputs` built from its graph inputs.
+class _DecoderGraph(Module[[DecoderGraphInputs], object]):
+    """Calls a decoder with :class:`RowDecoderInputs` built from its inputs.
 
     The graph takes the :func:`decoder_input_types` tree as its one argument
     and returns the decoder's outputs named by group, so an exported graph
@@ -1026,7 +1214,8 @@ class _DecoderGraph(
     trace-only stage returns the decoder's own tree. The graph binds the LoRA
     inputs into the decoder's LoRA layers before calling it. It is
     name-transparent to the decoder, so the weight names are the decoder's
-    own.
+    own. With ``derived_rows`` it hands the decoder a :class:`LastRows`,
+    :class:`AllRows` or :class:`VerifyRows` marker in place of an input.
     """
 
     def __init__(
@@ -1034,28 +1223,47 @@ class _DecoderGraph(
         decoder: _Decoder,
         *,
         lora_manager: LoRAManagerV3 | None = None,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        taps: tuple[TapSpec, ...] = (),
         stage: PipelineStage | None = None,
         ep_mesh: DeviceMesh | None = None,
         draft: _ContextStage | None = None,
+        derived_rows: LogitRows | None = None,
+        broadcast_verify_range: bool = False,
     ) -> None:
         super().__init__()
         # The LoRA weight adapter nests every checkpoint key under `model.`.
         decoder.name_transparent = lora_manager is None
         self.model = decoder
         self.lora_manager = lora_manager
-        self.return_hidden_states = return_hidden_states
+        self.taps = taps
         # Not ``stage``: that name is ``Module``'s own method.
         self.pipeline_stage = stage
         self.last_stage = stage is None or stage.is_last
         self.ep_mesh = ep_mesh
         self.draft = draft
+        self.derived_rows = derived_rows
+        self.broadcast_verify_range = broadcast_verify_range
 
-    def forward(
-        self, inputs: DecoderGraphInputs
-    ) -> _GroupedOutputs | DecoderOutputs:
-        """Groups the graph's inputs into fields and runs the decoder."""
-        fields = DecoderInputs(**_decoder_fields(inputs, self.ep_mesh))
+    def forward(self, inputs: DecoderGraphInputs) -> object:
+        """Groups the graph's inputs into fields and runs the decoder.
+
+        Args:
+            inputs: The graph's inputs, as :func:`decoder_input_types` built
+                them.
+
+        Returns:
+            The last stage's grouped outputs, or what an earlier stage hands
+            to the next one (see :meth:`_handed_on`).
+        """
+        named = _decoder_fields(inputs, self.ep_mesh)
+        if self.derived_rows is not None:
+            named["logit_rows"] = derived_rows_marker(
+                self.derived_rows,
+                named.get("input_row_offsets"),
+                named.get("return_n_logits"),
+                broadcast_range=self.broadcast_verify_range,
+            )
+        fields = RowDecoderInputs(**named)
         if (boundary := fields.stage_boundary) is not None:
             # The decoder starts from the tree the previous stage returned.
             stage = self.pipeline_stage
@@ -1077,29 +1285,30 @@ class _DecoderGraph(
             if isinstance(outputs, StageOutputs):
                 outputs = outputs.handoff
             return self._handed_on(outputs)
-        assert isinstance(outputs, DecoderOutputs)
-        return _grouped_outputs(outputs, self.return_hidden_states)
+        assert isinstance(outputs, (DecoderOutputs, TailOutputs))
+        return _grouped_outputs(outputs, self.taps)
 
-    def _handed_on(self, outputs: object) -> DecoderOutputs:
+    def _handed_on(self, outputs: object) -> object:
         """Returns what a stage before the last hands to the next stage.
 
-        A trace-only stage returns ``outputs`` as they are. Any other stage
-        returns their leaves in a ``hidden_states`` group.
+        A trace-only stage returns ``outputs`` as they are, any tree. Any
+        other stage returns their leaves in a ``hidden_states`` group.
         """
         stage = self.pipeline_stage
         assert stage is not None
         if stage.trace_only:
             # The next stage's boundary types are read off this tree.
-            return cast(DecoderOutputs, outputs)
-        return cast(DecoderOutputs, stage_outputs(stage, outputs))
+            return outputs
+        handed = stage_outputs(stage, outputs)
+        assert isinstance(handed, GroupedDecoderOutputs)
+        return handed
 
-    def _writing_draft_context(
-        self, fields: DecoderInputs
-    ) -> _GroupedOutputs | DecoderOutputs:
+    def _writing_draft_context(self, fields: RowDecoderInputs) -> object:
         """Runs the decoder on a stage that writes a draft's context.
 
-        Each stage adds the terms of its taps to the running sum. The last stage
-        writes the draft's KV from the sum.
+        Each stage adds the terms of its taps to the running sum, which a first
+        stage without a tap starts at zero. The last stage writes the draft's
+        KV from the sum.
         """
         assert self.draft is not None
         running: Tensor | None = None
@@ -1113,12 +1322,18 @@ class _DecoderGraph(
         kv = fields.kv
         if self.last_stage:
             fields = dataclasses.replace(fields, kv=kv["target"])
-        outputs: tree.Tree[Tensor] | DecoderOutputs | StageOutputs = self.model(
-            fields
-        )
+        outputs: (
+            tree.Tree[Tensor] | DecoderOutputs | TailOutputs | StageOutputs
+        ) = self.model(fields)
         if self.draft.columns:
-            if isinstance(outputs, DecoderOutputs):
-                captures = outputs.hidden_states
+            if isinstance(outputs, TailOutputs):
+                (captures,) = outputs.hidden_states
+                outputs = outputs._replace(hidden_states=())
+            elif isinstance(outputs, DecoderOutputs):
+                hidden = outputs.hidden_states
+                # A graph-API decoder returns one hidden state, not a tap list.
+                assert isinstance(hidden, Tensor)
+                captures = hidden
                 outputs = dataclasses.replace(outputs, hidden_states=None)
             else:
                 assert isinstance(outputs, StageOutputs)
@@ -1127,15 +1342,22 @@ class _DecoderGraph(
             assert isinstance(captures, Tensor)
             terms = self.draft.terms(captures)
             running = terms if running is None else _added(running, terms)
+        elif running is None:
+            # Mach moves the same tensors across every cut.
+            assert not self.last_stage
+            first = tree.leaves(outputs, leaf=Tensor)[0]
+            running = self.draft.zeros(first.shape[0])
         assert running is not None
         if not self.last_stage:
-            assert not isinstance(outputs, (DecoderOutputs, StageOutputs))
+            assert not isinstance(
+                outputs, (DecoderOutputs, TailOutputs, StageOutputs)
+            )
             return self._handed_on(
                 _DraftBoundary(outputs, _first_shard(running))
             )
         self.draft.write(running, kv["draft"], fields.input_row_offsets)
-        assert isinstance(outputs, DecoderOutputs)
-        return _grouped_outputs(outputs, self.return_hidden_states)
+        assert isinstance(outputs, (DecoderOutputs, TailOutputs))
+        return _grouped_outputs(outputs, self.taps)
 
 
 def _added(received: Tensor, terms: Tensor) -> Tensor:
@@ -1166,26 +1388,42 @@ def _first_shard(running: Tensor) -> Tensor:
 
 
 def _grouped_outputs(
-    outputs: DecoderOutputs, return_hidden_states: ReturnHiddenStates
+    outputs: DecoderOutputs | TailOutputs,
+    taps: tuple[TapSpec, ...] = (),
 ) -> _GroupedOutputs:
-    """Names a decoder's outputs by group, as a graph-API decoder's are.
+    """Names a decoder's outputs by group, as a graph's outputs are.
 
-    The role's fields go in a ``logits`` group, then a ``hidden_states`` group
-    keyed by ``return_hidden_states`` when there are any, and its per-request
-    ``state`` follows in a
+    A graph-API decoder's fields go in a ``logits`` group and a unified
+    tail's one logits tensor in its own. The hidden states follow in a
+    ``hidden_states`` group, one entry per declared tap keyed by its
+    declaration, and the per-request ``state`` in a
     :class:`~max.pipelines.lib.request_state.RequestStateGroup`. The leaves
     keep the role's order, so the graph's outputs do too.
     """
-    grouped: GroupedDecoderOutputs[Tensor] = GroupedDecoderOutputs(
-        logits=Logits(
-            next_token_logits=outputs.next_token_logits,
-            logits=outputs.logits,
-            logit_offsets=outputs.logit_offsets,
+    grouped: GroupedDecoderOutputs[Tensor]
+    hidden_states: Sequence[Tensor]
+    if isinstance(outputs, TailOutputs):
+        grouped = GroupedDecoderOutputs(logits=Logits(logits=outputs.logits))
+        hidden_states = outputs.hidden_states
+    else:
+        grouped = GroupedDecoderOutputs(
+            logits=Logits(
+                next_token_logits=outputs.next_token_logits,
+                logits=outputs.logits,
+                logit_offsets=outputs.logit_offsets,
+            )
         )
-    )
-    if outputs.hidden_states is not None:
+        if outputs.hidden_states is None:
+            hidden_states = ()
+        elif isinstance(outputs.hidden_states, tuple):
+            hidden_states = outputs.hidden_states
+        else:
+            hidden_states = (outputs.hidden_states,)
+    if hidden_states:
+        # The engine reads a tap by the declaration it exports.
+        tapped = zip(taps, hidden_states, strict=True)
         grouped["hidden_states"] = HiddenStates(
-            {return_hidden_states.value: (outputs.hidden_states,)}
+            {tap.name: (tensor,) for tap, tensor in tapped}
         )
     if not outputs.state:
         return grouped
@@ -1199,11 +1437,19 @@ def _role_outputs(outputs: _GroupedOutputs) -> DecoderOutputs:
         outputs, state_group = outputs
         state = state_group["state"]
     logits = outputs.logits
-    hidden_states: Tensor | None = None
+    # A unified tail returns one logits tensor and no next-token entry; the
+    # pipeline model's ``_to_model_outputs`` sets that field.
+    next_token_logits = logits.get("next_token_logits")
+    hidden_states: tuple[Tensor, ...] | None = None
     if "hidden_states" in outputs:
-        (hidden_states,) = outputs.hidden_states.tensors()
+        # One entry per declared tap, in tap order, each holding one tensor.
+        hidden_states = tuple(
+            tensor
+            for states in outputs.hidden_states.values()
+            for tensor in states
+        )
     return DecoderOutputs(
-        next_token_logits=logits["next_token_logits"],
+        next_token_logits=next_token_logits,
         logits=logits.get("logits"),
         logit_offsets=logits.get("logit_offsets"),
         hidden_states=hidden_states,
@@ -1254,8 +1500,8 @@ def _returned_types(spec: GraphSpec) -> tree.Tree[Type[Any]]:
 
 def finalize_config(
     config: ArchConfig,
-    huggingface_config: AutoConfig,
-    state_dict: Mapping[str, Any],
+    huggingface_config: PreTrainedConfig,
+    state_dict: MutableMapping[str, Any],
     outputs: ModelOutputConfig,
 ) -> ArchConfig:
     """Returns ``config`` finalized against the checkpoint.
@@ -1266,7 +1512,9 @@ def finalize_config(
 
     Raises:
         TypeError: If ``finalize`` returns another type of config.
+        ValueError: If the config's decoder can't fill a declared tap.
     """
+    check_taps(type(config), outputs.taps)
     finalized_copy = copy.copy(config)
     finalize = getattr(finalized_copy, "finalize", None)
     if finalize is None:
@@ -1308,28 +1556,6 @@ def _check_data_parallel(
             f"data parallelism needs one replica per device, got "
             f"{data_parallel_degree} replicas over {num_devices} devices"
         )
-
-
-def _decoder_mesh(
-    decoder_cls: type[Module[..., Any]],
-    devices: Sequence[Device],
-    data_parallel_degree: int,
-) -> DeviceMesh:
-    """Returns the mesh a registered decoder is constructed on.
-
-    It splits each replica's share of the devices along a ``tp`` axis when
-    the decoder's replicas span several devices.
-    """
-    replicas, count = data_parallel_degree, len(devices)
-    if (
-        1 < replicas < count
-        and count % replicas == 0
-        and supports_multi_device_replicas(decoder_cls)
-    ):
-        return DeviceMesh(
-            tuple(devices), (replicas, count // replicas), (DP, TP)
-        )
-    return device_mesh(devices, replicas)
 
 
 def writes_draft_context(pipeline_config: PipelineConfig) -> bool:
@@ -1405,10 +1631,6 @@ class ModuleV3DecoderPipelineModel(
     """The expert-parallel buffers the decoder takes, under expert
     parallelism."""
 
-    export_records: Mapping[str, object] = MappingProxyType({})
-    """What the completed config records for exporters, by name
-    (:meth:`~max.pipelines.lib.registration_runtime.DeploymentConfig.export_records`)."""
-
     _session: InferenceSession
     _runtime: ModuleRuntime
     _vision_module: Any = None
@@ -1424,15 +1646,53 @@ class ModuleV3DecoderPipelineModel(
 
     _state_store: RequestStateStore | None = None
 
+    def __init__(
+        self,
+        pipeline_config: PipelineConfig,
+        session: InferenceSession,
+        devices: list[Device],
+        kv_cache_config: KVCacheConfig,
+        weights: Weights,
+        *,
+        memory_plan: MemoryPlan,
+        adapter: WeightsAdapter | None = None,
+        logit_row_kind: LogitRows = LogitRows.LAST,
+        taps: tuple[TapSpec, ...] = (),
+        max_batch_size: int = 1,
+    ) -> None:
+        super().__init__(
+            pipeline_config,
+            session,
+            devices,
+            kv_cache_config,
+            weights,
+            memory_plan=memory_plan,
+            adapter=_stage_layer_adapter(
+                type(self), adapter, pipeline_config.model.pipeline_stage
+            ),
+            logit_row_kind=logit_row_kind,
+            taps=taps,
+            max_batch_size=max_batch_size,
+        )
+
     @property
     def _data_parallel_degree(self) -> int:
         return self.pipeline_config.model.data_parallel_degree
 
     def _device_mesh(self) -> DeviceMesh:
-        """Returns the mesh the modules are constructed on."""
-        return _decoder_mesh(
-            type(self).decoder_cls, self.devices, self._data_parallel_degree
+        """Returns the mesh the modules are constructed on.
+
+        Raises:
+            ValueError: If data parallelism is on and the decoder doesn't
+                support it, or the replicas don't split the devices evenly
+                into shares the decoder supports.
+        """
+        _check_data_parallel(
+            type(self).decoder_cls,
+            self._data_parallel_degree,
+            len(self.devices),
         )
+        return device_mesh(self.devices, self._data_parallel_degree)
 
     @property
     def vision_encoding(self) -> VisionBatchProcessor | None:
@@ -1543,9 +1803,7 @@ class ModuleV3DecoderPipelineModel(
         """Finalizes the config, then completes it with the deployment.
 
         The expert-parallel buffers initialize in between, since they depend
-        on the finalized config and the modules read their node ID. What the
-        completed config records for exporters becomes
-        :attr:`export_records`.
+        on the finalized config and the modules read their node ID.
 
         Raises:
             ValueError: If the deployment asks for expert parallelism and the
@@ -1556,8 +1814,7 @@ class ModuleV3DecoderPipelineModel(
             self.huggingface_config,
             state_dict,
             ModelOutputConfig(
-                return_logits=self.return_logits,
-                return_hidden_states=self.return_hidden_states,
+                logit_row_kind=self.logit_row_kind, taps=self.taps
             ),
         )
         settings = self.pipeline_config.runtime
@@ -1590,7 +1847,6 @@ class ModuleV3DecoderPipelineModel(
         self._runtime = runtime
         if isinstance(config, DeploymentConfig):
             config = config.apply_runtime(runtime)
-            self.export_records = config.export_records(runtime)
         return config
 
     def _decoder_ep_inputs(self, model_config: Any) -> object | None:
@@ -1599,6 +1855,28 @@ class ModuleV3DecoderPipelineModel(
             return None
         assert isinstance(model_config, ExpertParallelDeploymentConfig)
         return ep_input_tree(model_config, self._runtime.ep)
+
+    def _derived_rows(
+        self, input_layout: Sequence[str] | None
+    ) -> LogitRows | None:
+        """Returns the rows the graph builds itself, none when it takes them.
+
+        ``LAST`` and ``ALL`` always derive their rows. A plain ``VERIFY`` on
+        a mesh whose layout has a count derives them from the verify width
+        and the offsets. Deriving :class:`BroadcastsVerifyRange` picks
+        whether the width's range is built once and broadcast, as main's
+        gather did, or on every device.
+        """
+        kind = self.logit_row_kind
+        if kind is LogitRows.LAST or kind is LogitRows.ALL:
+            return kind
+        if (
+            kind is LogitRows.VERIFY
+            and len(self.device_refs) > 1
+            and (input_layout is None or "return_n_logits" in input_layout)
+        ):
+            return LogitRows.VERIFY
+        return None
 
     def _batch_context_length_types(
         self, model_config: Any
@@ -1660,11 +1938,9 @@ class ModuleV3DecoderPipelineModel(
                 support it, or the replicas don't split the devices evenly
                 into shares the decoder supports.
         """
-        decoder_cls = type(self).decoder_cls
-        _check_data_parallel(
-            decoder_cls, self._data_parallel_degree, len(self.devices)
+        return construct_module(
+            type(self).decoder_cls, model_config, self._device_mesh()
         )
-        return construct_module(decoder_cls, model_config, self._device_mesh())
 
     def _vision_graph_spec(
         self, model_config: Any, checkpoint: Mapping[str, Any] | None = None
@@ -1801,12 +2077,13 @@ class ModuleV3DecoderPipelineModel(
     ) -> _DraftContext | None:
         """Builds what this pipeline stage writes of a draft's context.
 
-        A stage that holds no tap passes the running sum on unchanged.
+        A stage that holds no tap passes the running sum on unchanged, or
+        starts it at zero on the first stage.
 
         Raises:
             ValueError: If the class resolves no draft, if the stage runs
-                data-parallel replicas, if the decoder config can't capture
-                the taps, or if the first stage holds no tap.
+                data-parallel replicas, or if the decoder config can't capture
+                the taps.
         """
         builder = type(self).draft_context_builder(self.pipeline_config)
         if builder is None:
@@ -1844,11 +2121,6 @@ class ModuleV3DecoderPipelineModel(
         module, held = builder.build_context_stage(
             context, stage.layers, stage.is_last, self._device_mesh()
         )
-        if stage.is_first and not held:
-            raise ValueError(
-                "The first pipeline stage must hold one of the draft's taps,"
-                " which start its context's running sum."
-            )
         if held:
             if not isinstance(model_config, DeploymentConfig):
                 raise ValueError(
@@ -1858,7 +2130,7 @@ class ModuleV3DecoderPipelineModel(
             model_config = model_config.apply_model_load_context(
                 dataclasses.replace(
                     loaded,
-                    return_hidden_states=ReturnHiddenStates.SELECTED_LAYERS,
+                    taps=(TapSpec(tuple(held), rows=LogitRows.ALL),),
                     target_layer_ids=held,
                 )
             )
@@ -1978,6 +2250,7 @@ class ModuleV3DecoderPipelineModel(
                 # returns isn't the graph's root.
                 lora_manager.wrap(decoder)
                 lora_types = lora_manager.symbolic_inputs(self.device_refs[0])
+        derived_rows = self._derived_rows(input_layout)
         decoder_inputs = decoder_input_types(
             self.kv_params,
             self.device_refs[0],
@@ -2003,6 +2276,8 @@ class ModuleV3DecoderPipelineModel(
                 else ()
             ),
             scratch=scratch.input_types if scratch is not None else (),
+            logit_rows=True,
+            derived_rows=derived_rows,
             input_layout=input_layout,
         )
         # A stage after the first takes the previous stage's return last.
@@ -2011,10 +2286,12 @@ class ModuleV3DecoderPipelineModel(
         graph = _DecoderGraph(
             decoder,
             lora_manager=lora_manager,
-            return_hidden_states=self.return_hidden_states,
+            taps=self.taps,
             stage=stage,
             ep_mesh=self._runtime.mesh,
             draft=None if draft is None else draft.module,
+            derived_rows=derived_rows,
+            broadcast_verify_range=broadcasts_verify_range(self.decoder_cls),
         )
         # Compile the decoder's own kernel packages into its graph.
         custom_extensions = getattr(decoder, "custom_extensions", ())
@@ -2026,16 +2303,21 @@ class ModuleV3DecoderPipelineModel(
                 for name, value in state_dict.items()
                 if name in declared
             }
+        device_graph = getattr(
+            decoder_cls, "supports_device_graph_synthesis", False
+        ) and (self.pipeline_config.runtime.experimental_device_graph_synthesis)
         spec = GraphSpec(
             graph,
             graph_name(decoder_cls),
             (decoder_inputs,),
             weights=_cast_to_parameter_dtypes(graph, state_dict),
             custom_extensions=list(custom_extensions),
+            is_device_graph=device_graph,
             signal_buffer_index=_signal_buffer_index(
                 decoder_inputs, input_layout
             ),
         )
+        spec = self._bucket_decode(spec)
         if stage is not None and not stage.is_last and stage.trace_only:
             raise_stage_traced(_returned_types(spec))
         specs: dict[str, GraphSpec] = {GraphRole.DECODER: spec}
@@ -2318,7 +2600,7 @@ def _vision_enabled(
     return enabled is None or bool(enabled(model_config))
 
 
-class _VisionGraph(
+class VisionGraph(
     Module[
         [Mapping[str, Mapping[str, Tensor]]],
         OrderedDict[str, VisionEmbeddings[Tensor]],
@@ -2371,12 +2653,12 @@ def _vision_spec(
     """Returns a registered ``VISION`` module's graph.
 
     An encoder whose ``input_types()`` is a named tree takes it through a
-    :class:`_VisionGraph`, which names the graph's outputs too.
+    :class:`VisionGraph`, which names the graph's outputs too.
     """
     input_types = vision.input_types()
     graph: Module[..., Any] = vision
     if isinstance(input_types, Mapping):
-        graph = _VisionGraph(vision)
+        graph = VisionGraph(vision)
         input_types = (input_types,)
     return GraphSpec(
         graph,
@@ -2386,6 +2668,50 @@ def _vision_spec(
             graph, role_weights(checkpoint, model_config, GraphRole.VISION)
         ),
     )
+
+
+def _stage_layer_adapter(
+    pipeline_model: type[ModuleV3DecoderPipelineModel],
+    adapter: WeightsAdapter | None,
+    stage: PipelineStage | None,
+) -> WeightsAdapter | None:
+    """Returns ``adapter`` with the rules that name a stage's layers from zero.
+
+    For a decoder that sets ``stage_layer_prefix``, on a pipeline stage. Each
+    weight of a layer the stage holds moves from its index in the whole
+    decoder to its index in the stage, and the other stages' layers are
+    dropped, so that two stages that hold the same kinds of layers build the
+    same graph and compile it once. The rules follow the adapter's, so they
+    see the names the decoder's role takes its weights under.
+
+    Raises:
+        ValueError: If the checkpoint doesn't load through weight rules.
+    """
+    decoder_cls = pipeline_model.decoder_cls
+    layers = getattr(decoder_cls, "stage_layer_prefix", None)
+    if layers is None or stage is None:
+        return adapter
+    if not isinstance(adapter, WeightTransform):
+        raise ValueError(
+            f"{decoder_cls.__qualname__} names a pipeline stage's layers from"
+            " zero, which needs a checkpoint that loads through weight rules"
+        )
+    prefixes = getattr(pipeline_model.model_config_cls, "weight_prefixes", {})
+    prefix = prefixes.get(GraphRole.DECODER, "") + layers
+    # Through a name no checkpoint uses, so that a layer renamed to its index
+    # in the stage cannot meet the checkpoint's own layer of that index.
+    staged = "pipeline_stage_layers."
+    rules: list[WeightRenaming | Ignore] = [
+        WeightRenaming(f"^{re.escape(prefix)}{layer}\\.", f"{staged}{index}.")
+        for index, layer in enumerate(stage.layers)
+    ]
+    rules.append(
+        Ignore(
+            f"^{re.escape(prefix)}\\d+\\.", "a layer of another pipeline stage"
+        )
+    )
+    rules.append(WeightRenaming(f"^{re.escape(staged)}", prefix))
+    return WeightTransform([*adapter.rules, *rules])
 
 
 def _registered_weight_naming(
@@ -2489,38 +2815,19 @@ class RegisteredDecoderBuilder:
             context.huggingface_config,
             state_dict,
             ModelOutputConfig(
-                return_logits=context.return_logits,
-                return_hidden_states=context.return_hidden_states,
+                logit_row_kind=context.logit_row_kind,
+                taps=context.taps,
                 target_layer_ids=context.target_layer_ids or None,
             ),
         )
         if isinstance(config, DeploymentConfig):
             config = config.apply_model_load_context(context)
-        devices = [ref.to_device() for ref in context.kv_params.devices]
-        data_parallel_degree = pipeline_config.model.data_parallel_degree
-        _check_data_parallel(decoder_cls, data_parallel_degree, len(devices))
-        settings = pipeline_config.runtime
-        runtime = ModuleRuntime(
-            mesh=_decoder_mesh(decoder_cls, devices, data_parallel_degree),
-            data_parallel_degree=data_parallel_degree,
-            max_batch_input_tokens=settings.max_batch_input_tokens,
-            max_batch_total_tokens=context.max_batch_total_tokens,
-            ep_size=settings.ep_size,
-            ep_use_allreduce=settings.ep_use_allreduce,
-            ep_backend=settings.ep_backend,
-            ep_node_id=settings.ep_node_id,
-            max_batch_size=context.memory_plan.planned_max_batch_size,
+        _check_data_parallel(
+            decoder_cls,
+            pipeline_config.model.data_parallel_degree,
+            len(context.kv_params.devices),
         )
-        if runtime.ep_size > 1 and uses_expert_parallel_exchange(config):
-            if not isinstance(config, ExpertParallelDeploymentConfig):
-                raise ValueError(
-                    f"{type(config).__qualname__} doesn't support expert "
-                    "parallelism"
-                )
-            ep = context.start_ep(config.expert_parallel_config(runtime))
-            runtime = dataclasses.replace(runtime, ep=ep)
-        if isinstance(config, DeploymentConfig):
-            config = config.apply_runtime(runtime)
+        config, runtime = apply_deployment(config, context)
         with F.lazy(), default_dtype(config.dtype):
             module = construct_module(decoder_cls, config, runtime.mesh)
         self._weights = _cast_to_parameter_dtypes(
@@ -2814,16 +3121,6 @@ def module_pipeline_model(
     )
     _check_block_diffusion_registration(by_role.get(GraphRole.BLOCK_DIFFUSION))
     name = f"{decoder_cls.__name__}PipelineModel"
-    # Exporters read how tokens reach the expert dispatch off the pipeline
-    # model class, to pick the matching expert-parallel backend.
-    layout = (
-        config.ep_dispatch_token_layout
-        if issubclass(config, ExpertParallelDeploymentConfig)
-        else None
-    )
-    exporter_attrs = (
-        {} if layout is None else {"ep_dispatch_token_layout": layout}
-    )
     denoiser_cls = by_role.get(GraphRole.BLOCK_DIFFUSION)
     bases: tuple[type, ...] = (ModuleV3DecoderPipelineModel,)
     denoiser_attrs: dict[str, object] = {}
@@ -2850,7 +3147,6 @@ def module_pipeline_model(
             "decoder_cls": decoder_cls,
             "vision_cls": by_role.get(GraphRole.VISION),
             **denoiser_attrs,
-            **exporter_attrs,
             "model_config_cls": config,
             "batch_processor_cls": batching or DecoderBatchProcessor,
             "lora_modulev3": bool(lora_targets(decoder_cls)),

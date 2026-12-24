@@ -1050,7 +1050,7 @@ def conv_dgrad_fp32[
         If the launch fails.
     """
     comptime if not (
-        ctx.default_device_info == B200
+        ctx.default_device_info == B200.gpu_info()
         and input.dtype == .float32
         and filter.dtype == .float32
         and output_type == .float32
@@ -1117,7 +1117,7 @@ def conv_dgrad_fp32(
         If the launch fails.
     """
     comptime if not (
-        ctx.default_device_info == B200
+        ctx.default_device_info == B200.gpu_info()
         and input.dtype == .float32
         and filter.dtype == .float32
         and output.dtype == .float32

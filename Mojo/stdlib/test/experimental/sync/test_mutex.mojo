@@ -12,21 +12,21 @@
 # ===----------------------------------------------------------------------=== #
 from std.experimental.sync import Mutex
 from std.testing import *
-from std.runtime._asyncrt import TaskGroup
+from std.runtime._asyncrt import ForkJoin
 
 
 def test_mutex_inc() raises:
     comptime N = 1000
     var protected = Mutex[Int](0)
-    var tg = TaskGroup()
 
-    __async def inc(mut m: Mutex[Int]):
-        var l = m.lock()
+    def inc(_i: Int) {mut protected}:
+        var l = protected.lock()
         l[] += 1
 
-    for _ in range(N):
-        tg.create_task(inc(protected))
-    tg.wait()
+    var group = ForkJoin(N, inc)
+    for i in range(N):
+        group.start(i)
+    group.wait()
     var g = protected.lock()
     assert_equal(g[], N)
 

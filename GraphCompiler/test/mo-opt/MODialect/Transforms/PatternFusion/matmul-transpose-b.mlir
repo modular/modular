@@ -1,7 +1,7 @@
 // RUN: mo-opt %s --mo-pattern-fusion | FileCheck %s
 
 // MatmulTranspBPattern folds a 2D transpose of the weight into
-// `transpose_b`. It skips a weight that a non-constant op produces.
+// `transpose_b`.
 
 // CHECK-LABEL: mo.graph @matmul_transpb
 // CHECK: mo.matmul({{.*}}) [transpose_b = true] : (!mo.tensor<[M, K], f32>, !mo.tensor<[N, K], f32, {layout = #mo.layout<NK>}>)
@@ -25,9 +25,11 @@ mo.graph @matmul_reused_transpb<M, K, N>(%x: !mo.tensor<[M, K], f32>, %w: !mo.te
   mo.output %mm1, %mm2 : !mo.tensor<[M, N], f32>, !mo.tensor<[M, N], f32>
 }
 
+// A weight that a non-constant op produces folds too: the NK layout goes on a
+// new rebind, so the producer keeps its own type.
 // CHECK-LABEL: mo.graph @matmul_mul_transpb
-// CHECK: mo.transpose
-// CHECK: mo.matmul({{.*}}) : (!mo.tensor<[M, K], f32>, !mo.tensor<[K, N], f32, {layout = #mo.layout<KN>}>)
+// CHECK-NOT: mo.transpose
+// CHECK: mo.matmul({{.*}}) [transpose_b = true] : (!mo.tensor<[M, K], f32>, !mo.tensor<[N, K], f32, {layout = #mo.layout<NK>}>)
 mo.graph @matmul_mul_transpb<M, K, N>(%x: !mo.tensor<[M, K], f32>, %w: !mo.tensor<[N, K], f32>) -> !mo.tensor<[M, N], f32> {
   %axes = mo.constant <#M.dense_array<1, 0> : tensor<2xsi32>> : !mo.tensor<[2], si32>
   %ww = mo.mul(%w, %w) : !mo.tensor<[N, K], f32>

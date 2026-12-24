@@ -47,8 +47,8 @@ def warp_reduce(val: Float32) -> Float32:
 
 
 def two_stage_warp_level_sum_reduction_kernel(
-    input: ImmPointer[Float32, ImmUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    input: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
 ):
     """Two-stage warp-level sum reduction kernel.
 
@@ -59,7 +59,9 @@ def two_stage_warp_level_sum_reduction_kernel(
     var t = thread_idx.x
 
     # Stage 1: Each thread loads and does initial reduction
-    var partial_sum = input[t] + input[t + BLOCK_DIM]
+    var partial_sum = (
+        input.unsafe_offset(t)[] + input.unsafe_offset(t + BLOCK_DIM)[]
+    )
     partial_sum = warp_reduce(partial_sum)
 
     # Allocate shared memory for partial sums from each warp
@@ -71,17 +73,17 @@ def two_stage_warp_level_sum_reduction_kernel(
 
     # Store warp results to shared memory
     if lane_id() == 0:
-        partial_sums_s[warp_id()] = partial_sum
+        partial_sums_s.unsafe_offset(warp_id())[] = partial_sum
 
     barrier()
 
     # Stage 2: First warp reduces the partial sums
     var warp_idx = warp_id()
     if warp_idx == 0:
-        partial_sum = partial_sums_s[t]
+        partial_sum = partial_sums_s.unsafe_offset(t)[]
         partial_sum = warp_reduce(partial_sum)
         if thread_idx.x == 0:
-            output[0] = partial_sum
+            output[] = partial_sum
 
 
 # ========================== TEST CODE ==========================
@@ -99,8 +101,8 @@ def cpu_sum(
     """
     var sum = Float32(0.0)
     for i in range(N):
-        sum += input[i]
-    output[0] = sum
+        sum += input.unsafe_offset(i)[]
+    output[] = sum
 
 
 def main() raises:

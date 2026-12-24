@@ -10,7 +10,7 @@
 // CHECK: %[[GUARDED_CTX:.*]] = mgp.guard %[[MODULE_LOAD_CHAIN]], %[[CTX]] : !mgp.context
 // CHECK: "mgp.generic.execute"(%[[GUARDED_CTX]]) <{aRuntimeSlot
 
-mgp.model @init_execute_guard devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @init_execute_guard devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   "mogg.compiled.load"() {symbols = ["__gen_0"], value = dense_resource<fake_binary> : tensor<1xui8>} : () -> ()
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
@@ -19,8 +19,8 @@ mgp.model @init_execute_guard devices [#M.device_ref<"cpu", 0>] init (%weights: 
   %3 = mogg.compiled.call @__gen_0() fusionInfo = #mogg.fusion<#mogg.fusion_leaf<"mogg.routine.async">> constantResources = [], usedParams = [] {device = #M.device_ref<"cpu", 0>} : () -> index
   %4 = "test.sink"(%3, %0) : (index, !mef.chain) -> !mef.chain
 
-  mef.output %4, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
+  mef.output %4, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
   mef.output %arg0 : !mef.chain
 }
 
@@ -32,13 +32,13 @@ mgp.model @init_execute_guard devices [#M.device_ref<"cpu", 0>] init (%weights: 
 // CHECK-NOT: mgp.guard
 // CHECK: "mgp.generic.execute"
 
-mgp.model @execute_block_no_guard devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) {
+mgp.model @execute_block_no_guard devices [#M.device_ref<"cpu", 0>] init (%weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) {
   "mogg.compiled.load"() {symbols = ["__gen_0"], value = dense_resource<fake_binary> : tensor<1xui8>} : () -> ()
   %0 = grt.chain.create ()
   %1 = mgp.context.create 2
   %2 = mgp.runtime.create %0, %1[0]
-  mef.output %2, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.opaque<"weights_registry">, !mgp.device_context<<"cpu", 0>>
-} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.opaque<"weights_registry">, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
+  mef.output %2, %1, %weights, %cpu : !mef.chain, !mgp.context, !mgp.weights_registry, !mgp.device_context<<"cpu", 0>>
+} execute (%arg0: !mef.chain, %arg1: !mgp.context, %weights: !mgp.weights_registry, %cpu: !mgp.device_context<<"cpu", 0>>) -> !mef.chain {
   %0 = grt.chain.create ()
   %1 = index.constant 42
   %2 = index.constant -20

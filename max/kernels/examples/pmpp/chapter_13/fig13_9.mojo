@@ -45,12 +45,14 @@ def co_rank(
     var active = True
 
     while active:
-        if i > 0 and j < n and A[i - 1] > B[j]:
+        if i > 0 and j < n and A.unsafe_offset(i - 1)[] > B.unsafe_offset(j)[]:
             delta = ceildiv(i - i_low, 2)
             j_low = j
             j = j + delta
             i = i - delta
-        elif j > 0 and i < m and B[j - 1] >= A[i]:
+        elif (
+            j > 0 and i < m and B.unsafe_offset(j - 1)[] >= A.unsafe_offset(i)[]
+        ):
             delta = ceildiv(j - j_low, 2)
             i_low = i
             i = i + delta
@@ -83,22 +85,24 @@ def local_subset_merge(
     var total = m_local + n_local
 
     for _ in range(total):
-        if i < m_local and (j >= n_local or A[i] <= B[j]):
-            C[k] = A[i]
+        if i < m_local and (
+            j >= n_local or A.unsafe_offset(i)[] <= B.unsafe_offset(j)[]
+        ):
+            C.unsafe_offset(k)[] = A.unsafe_offset(i)[]
             k += 1
             i += 1
         else:
-            C[k] = B[j]
+            C.unsafe_offset(k)[] = B.unsafe_offset(j)[]
             k += 1
             j += 1
 
 
 def merge_basic_kernel(
-    A: ImmPointer[Int32, ImmUntrackedOrigin],
+    A: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
     m_dev: Int32,
-    B: ImmPointer[Int32, ImmUntrackedOrigin],
+    B: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
     n_dev: Int32,
-    C: MutPointer[Int32, MutUntrackedOrigin],
+    C: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     block_dim_x_dev: Int32,
     grid_dim_x_dev: Int32,
 ):
@@ -163,22 +167,22 @@ def cpu_merge(
     var k = 0
 
     while i < m and j < n:
-        if A[i] <= B[j]:
-            C[k] = A[i]
+        if A.unsafe_offset(i)[] <= B.unsafe_offset(j)[]:
+            C.unsafe_offset(k)[] = A.unsafe_offset(i)[]
             k += 1
             i += 1
         else:
-            C[k] = B[j]
+            C.unsafe_offset(k)[] = B.unsafe_offset(j)[]
             k += 1
             j += 1
 
     while i < m:
-        C[k] = A[i]
+        C.unsafe_offset(k)[] = A.unsafe_offset(i)[]
         k += 1
         i += 1
 
     while j < n:
-        C[k] = B[j]
+        C.unsafe_offset(k)[] = B.unsafe_offset(j)[]
         k += 1
         j += 1
 

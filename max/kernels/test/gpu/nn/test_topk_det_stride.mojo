@@ -16,10 +16,13 @@ A captured decode graph bakes the indexer's score stride `N` at the capture
 bound, while an eager step sizes it from the batch's real length, and the
 launcher picks its select from `N`. Under `deterministic=True` every row here
 is selected twice from the same live scores, once at the stride an eager step
-uses and once at a capture-sized stride, and both must equal the CPU ranking,
-descending `_phi(score)` then ascending column, slot for slot. The lengths
-cover each route an eager stride takes: the single-block sort, the
-register-resident select, its wide payload and the streaming select.
+uses and once at a capture-sized stride, and both must equal the CPU ranking's
+columns, descending `_phi(score)` then ascending column, sorted into ascending
+column order, then the `-1` tail, slot for slot. That is the one slot order of
+the unordered deterministic contract on every route. The lengths cover each
+route an eager stride takes: the single-block sort, the register-resident
+select, its wide payload and the streaming select, and the capture stride
+takes the cluster kernel for bf16.
 
 Scores sit on a coarse grid with signed zeros and `-inf`, so ties are dense.
 Columns past each bound hold a score above every live one.
@@ -109,18 +112,12 @@ def _select[
     out_dev.enqueue_fill(Int32(-2))
     persistent_topk_block_split[deterministic=True](
         ctx,
-        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
-            scores_dev.unsafe_ptr()
-        ),
-        rebind[MutPointer[Int32, MutAnyOrigin]](out_dev.unsafe_ptr()),
+        scores_dev.unsafe_ptr(),
+        out_dev.unsafe_ptr(),
         stride,
         K,
         rows,
-        row_bounds=Optional(
-            RowBoundsPtr(
-                rebind[ImmPointer[Int32, ImmAnyOrigin]](bounds_dev.unsafe_ptr())
-            )
-        ),
+        row_bounds=Optional(RowBoundsPtr(bounds_dev.unsafe_ptr())),
     )
     ctx.synchronize()
     var out = List[Int32](length=rows * K, fill=0)
@@ -154,14 +151,22 @@ def _case[in_dtype: DType](ctx: DeviceContext, rows: Int, bound: Int) raises:
         var row = List[Float32](capacity=bounds[r])
         for c in range(bounds[r]):
             row.append(scores[r * width + c])
-        var want = _ranked(row, bounds[r])
+        var ranked = _ranked(row, bounds[r])
+        var live = List[Int32]()
+        for s in range(K):
+            if ranked[s] >= 0:
+                live.append(ranked[s])
+        sort(live)
+        var want = List[Int32](capacity=K)
+        for s in range(K):
+            want.append(live[s] if s < len(live) else Int32(-1))
         for s in range(K):
             var e = eager[r * K + s]
             var c = captured[r * K + s]
             if e != want[s] or c != want[s]:
                 raise Error(
                     t"{in_dtype} rows={rows} bound={bound} row {r} slot {s}:"
-                    t" ranked {want[s]}, stride {eager_stride} wrote {e},"
+                    t" column order {want[s]}, stride {eager_stride} wrote {e},"
                     t" stride {CAPTURE_STRIDE} wrote {c}"
                 )
     print(t"PASS {in_dtype} rows={rows} bound={bound} stride={eager_stride}")

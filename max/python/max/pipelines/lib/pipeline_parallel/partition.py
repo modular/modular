@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from ..pipeline_stage import PipelineStage
 
 if TYPE_CHECKING:
-    from transformers import AutoConfig
+    from transformers import PreTrainedConfig
 
     from ..arch_lookup import SupportedArchitecture
     from ..config import PipelineConfig
@@ -73,7 +73,7 @@ class ArchConfigWithPartitionSpec(Protocol):
 
     @classmethod
     def construct_partition_spec(
-        cls, huggingface_config: AutoConfig
+        cls, huggingface_config: PreTrainedConfig
     ) -> PartitionSpec:
         """Returns where the checkpoint's decoder may be cut.
 
@@ -91,7 +91,7 @@ class ArchConfigWithPartitionSpec(Protocol):
 
 
 def partition_spec(
-    arch: SupportedArchitecture, huggingface_config: AutoConfig
+    arch: SupportedArchitecture, huggingface_config: PreTrainedConfig
 ) -> PartitionSpec:
     """Returns where the architecture allows the checkpoint to be cut.
 

@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Rules that map Xiaomi's MiMo-V2 checkpoint onto the ModuleV3 decoder.
+"""Rules that map Xiaomi's MiMo-V2 checkpoint onto its ModuleV3 modules.
 
 Every tensor loads as the checkpoint stores it; the model reads Xiaomi's
 layouts itself. The rules only rename, relabel the routed experts' ``U8``
@@ -29,15 +29,15 @@ from max.pipelines.lib.weight_transform import (
     WeightRenaming,
     WeightRule,
 )
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
-_OTHER_TOWERS = "the vision and audio towers, which MAX does not implement"
+_AUDIO = "the audio tower, which MAX does not implement"
 
 
 def mimo_v2_weight_rules(
-    huggingface_config: PretrainedConfig | None = None,
+    huggingface_config: PreTrainedConfig | None = None,
 ) -> Sequence[WeightRule]:
-    """Returns the rules that map a MiMo-V2 checkpoint onto the decoder.
+    """Returns the rules that map a MiMo-V2 checkpoint onto its modules.
 
     Args:
         huggingface_config: The checkpoint's config. The names are the same
@@ -45,9 +45,9 @@ def mimo_v2_weight_rules(
     """
     del huggingface_config
     return (
-        Ignore(r"^visual\.", reason=_OTHER_TOWERS),
-        Ignore(r"^audio_encoder\.", reason=_OTHER_TOWERS),
-        Ignore(r"^speech_embeddings\.", reason=_OTHER_TOWERS),
+        WeightRenaming(r"^visual\.", "vision_encoder."),
+        Ignore(r"^audio_encoder\.", reason=_AUDIO),
+        Ignore(r"^speech_embeddings\.", reason=_AUDIO),
         Ignore(
             r"^model\.mtp\.",
             reason="the multi-token prediction layers, which no MAX graph"

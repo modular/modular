@@ -397,11 +397,20 @@ class WeightNaming:
     """The entries that name each graph's weights, keyed by graph role.
 
     A pipeline artifact stores it as its ``weight_loader`` section, so the
-    artifact alone names every graph's weights.
+    artifact alone names every graph's weights. A decoder cut into pipeline
+    stages can also name a role's weights per stage, as a stage that names
+    its layers from zero does. Such a role is serialized as a list with one
+    item per stage: the stage's entries, or ``None``.
     """
 
     graphs: Mapping[str, Sequence[WeightEntry]]
     """Each graph's entries, keyed by role."""
+
+    stage_graphs: Mapping[str, Sequence[Sequence[WeightEntry] | None]] = field(
+        default_factory=dict
+    )
+    """Each stage's own entries for a role, keyed by role, in stage order,
+    or ``None`` for a stage that does not run the role."""
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -409,13 +418,47 @@ class WeightNaming:
             "graphs",
             {role: tuple(entries) for role, entries in self.graphs.items()},
         )
+        object.__setattr__(
+            self,
+            "stage_graphs",
+            {
+                role: tuple(
+                    None if entries is None else tuple(entries)
+                    for entries in stages
+                )
+                for role, stages in self.stage_graphs.items()
+            },
+        )
+        if both := sorted(self.graphs.keys() & self.stage_graphs.keys()):
+            raise ValueError(f"roles {both} are named once and per stage")
 
-    def __serialize__(self) -> dict[str, list[dict[str, object]]]:
+    def checkpoints(self) -> set[CheckpointRole]:
+        """Returns the checkpoints any entry names."""
+        lists = [
+            *self.graphs.values(),
+            *(
+                entries
+                for stages in self.stage_graphs.values()
+                for entries in stages
+                if entries is not None
+            ),
+        ]
+        return {entry.checkpoint for entries in lists for entry in entries}
+
+    def __serialize__(self) -> dict[str, list[object]]:
         """Returns each graph's entries as plain data."""
-        return {
+        serialized: dict[str, list[object]] = {
             role: [entry.__serialize__() for entry in entries]
-            for role, entries in sorted(self.graphs.items())
+            for role, entries in self.graphs.items()
         }
+        for role, stages in self.stage_graphs.items():
+            serialized[role] = [
+                None
+                if entries is None
+                else [entry.__serialize__() for entry in entries]
+                for entries in stages
+            ]
+        return dict(sorted(serialized.items()))
 
     @classmethod
     def __deserialize__(cls, value: Mapping[str, object]) -> Self:
@@ -428,21 +471,39 @@ class WeightNaming:
             A naming equal to the one serialized.
 
         Raises:
-            ValueError: If a graph's entries are not a list of entries, or an
-                entry is malformed.
+            ValueError: If a graph's entries are neither a list of entries
+                nor a list with each stage's entries or ``None``, or an entry
+                is malformed.
         """
         graphs: dict[str, tuple[WeightEntry, ...]] = {}
+        stage_graphs: dict[str, tuple[tuple[WeightEntry, ...] | None, ...]] = {}
         for role, entries in value.items():
-            if not isinstance(entries, list) or not all(
+            if isinstance(entries, list) and all(
                 isinstance(entry, Mapping) for entry in entries
             ):
-                raise ValueError(
-                    f"{role} must be a list of entries, got {entries!r}"
+                graphs[role] = _entries(entries)
+            elif isinstance(entries, list) and all(
+                stage is None or isinstance(stage, list) for stage in entries
+            ):
+                stage_graphs[role] = tuple(
+                    None if stage is None else _entries(stage)
+                    for stage in entries
                 )
-            graphs[role] = tuple(
-                WeightEntry.__deserialize__(entry) for entry in entries
-            )
-        return cls(graphs)
+            else:
+                raise ValueError(
+                    f"{role} must be a list of entries, or a list with each"
+                    f" stage's entries or null, got {entries!r}"
+                )
+        return cls(graphs, stage_graphs)
+
+
+def _entries(raw: Sequence[object]) -> tuple[WeightEntry, ...]:
+    entries = []
+    for entry in raw:
+        if not isinstance(entry, Mapping):
+            raise ValueError(f"an entry must be an object, got {entry!r}")
+        entries.append(WeightEntry.__deserialize__(entry))
+    return tuple(entries)
 
 
 def _compile(pattern: str) -> re.Pattern[str]:

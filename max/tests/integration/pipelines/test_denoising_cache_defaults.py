@@ -148,8 +148,6 @@ def test_resolver_disabled_partial_tuning_fills_benign_values() -> None:
 _ARCH_DEFAULTS = [
     pytest.param("Flux2Pipeline", (5, 9, 1), id="flux2"),
     pytest.param("Flux2KleinPipeline", (5, 9, 1), id="flux2_klein"),
-    pytest.param("WanPipeline", (5, 4, 1), id="wan"),
-    pytest.param("WanImageToVideoPipeline", (5, 4, 1), id="wan_i2v"),
 ]
 
 

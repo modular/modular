@@ -36,7 +36,7 @@ from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.interfaces.pipeline_model import ModelLoadContext
 from max.pipelines.lib.registration_draft import DraftRegistration
 from max.tensor import default_dtype, defaults
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from ..spec_mla import kimi_k3_mla_buffer_size
 from .config import K3DSparkDraftConfig, parse_k3_dspark_config
@@ -173,7 +173,7 @@ class K3DSparkDraftArchConfig:
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """Returns the checkpoint's ``max_position_embeddings``."""
@@ -183,7 +183,7 @@ class K3DSparkDraftArchConfig:
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,

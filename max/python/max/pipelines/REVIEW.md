@@ -11,6 +11,19 @@ agent_approval:
 These rules are for the shared pipeline code. Files under
 `architectures/` follow their own `REVIEW.md` instead.
 
+## Blocking
+
+- A new runtime feature or optimization in the Python engine's step loop:
+  input staging, copy queues, double buffering, overlap of steps, scheduling,
+  or KV block allocation and eviction. This code is in `graph_input_stager.py`,
+  `lib/pipeline_variants/overlap_text_generation.py`,
+  `lib/pipeline_variants/structured_output_overlap.py`, and the block managers,
+  block pools and cache managers in `kv_cache/paged_kv_cache/`. Mach does not
+  run this code and has its own version in `max/mach/crates/`, so the work
+  does not reach MSN. Ask for the change in `max/mach/` instead. If the model
+  falls back to the Python engine because Mach cannot serve it, ask for the
+  Mach gap to be closed.
+
 ## Not blocking
 
 - A PR that could be smaller. Say how to split it into PRs that each land on

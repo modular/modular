@@ -37,9 +37,9 @@ def cond(val: UInt32) -> Bool:
 
 # ========================== KERNEL CODE ==========================
 def filter_kernel(
-    input: ImmPointer[UInt32, ImmUntrackedOrigin],
-    output: MutPointer[UInt32, MutUntrackedOrigin],
-    output_size: MutPointer[UInt32, MutUntrackedOrigin],
+    input: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    output_size: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     N: UInt32,
 ):
     """Figure 12.2: Simple unstable filter kernel.
@@ -52,11 +52,11 @@ def filter_kernel(
     """
     var i = block_idx.x * BLOCK_DIM + thread_idx.x
     if UInt32(i) < N:
-        var val = input[i]
+        var val = input.unsafe_offset(i)[]
         if cond(val):
             # Atomic fetch-and-add on output size
             var j = Atomic.fetch_add(output_size, UInt32(1))
-            output[Int(j)] = val
+            output.unsafe_offset(Int(j))[] = val
 
 
 def main() raises:

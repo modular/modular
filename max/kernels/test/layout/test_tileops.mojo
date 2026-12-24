@@ -30,9 +30,13 @@ from layout.coord import ComptimeInt, Coord
 from layout.atoms.pointer import PointerLoad, PointerStore
 from layout.atoms import (
     AddressEncoding,
+    IndexLayout,
     OperandMap,
     Synchronous,
     TransferAtom,
+    index_layout,
+    registers_map,
+    run_map,
     vector_map,
     wait_issues,
 )
@@ -54,6 +58,7 @@ from layout.atoms.b200.cp_async import CpAsyncBulk
 from layout.tileops import (
     _base_clear,
     _first_aligned,
+    _index_bits,
     _pieces_fit,
     _plan,
     _source_fits,
@@ -67,7 +72,7 @@ from layout.tma_async import SharedMemBarrier
 from layout.tmem_engine import TMEM_NUM_LANES, TMemEngine, TMemStorage
 
 from max.gpu import thread_idx
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import B200
 from max.gpu.host.compile import _compile_code
 
 comptime RowMajor = type_of(row_major[4, 8]())
@@ -141,6 +146,17 @@ def test_spread_across_threads() raises:
     for r in range(4):
         for c in range(32):
             assert_equal(TileTensor(out)[r, c][0], Float32(r * 32 + c))
+
+
+def test_engine_must_match_atom() raises:
+    # The pointer atoms reject any memory engine but their own when issued,
+    # so the plan must reject it too.
+    comptime Wide = PointerLoad[.float32, 4]
+    comptime Store = PointerStore[.float32, 4]
+    assert_true(can_tiled_load[Wide, RowMajor, RowMajor, Mem]())
+    assert_false(can_tiled_load[Wide, RowMajor, RowMajor, TMemEngine]())
+    assert_true(can_tiled_store[Store, RowMajor, Mem, RowMajor]())
+    assert_false(can_tiled_store[Store, RowMajor, TMemEngine, RowMajor]())
 
 
 comptime Plain8x32 = type_of(row_major[8, 32]())
@@ -225,7 +241,9 @@ def test_load_swizzled_sub_tile() raises:
     comptime Wide = PointerLoad[.float32, 4]
     comptime Mine = type_of(row_major[1, 4]())
     assert_true(can_tiled_load[Wide, Mine, Row1, Mem, threads=8]())
-    comptime wide = _plan[Wide.mem_map, Wide.reg_map, Row1, Mine, Mem, 4, 8]()
+    comptime wide = _plan[
+        Wide.mem_map, Wide.reg_map, Row1, Mine, Mem, Wide.Engine, 4, 8
+    ]()
     assert_true(_base_clear(wide, row))
     for t in range(8):
         var regs = OwnedGPUTensor[.float32, .generic, alignment=16](
@@ -239,8 +257,90 @@ def test_load_swizzled_sub_tile() raises:
     comptime Wider = PointerLoad[.float32, 8]
     comptime Row = type_of(row_major[1, 32]())
     assert_true(can_tiled_load[Wider, Row, Row1, Mem]())
-    comptime wider = _plan[Wider.mem_map, Wider.reg_map, Row1, Row, Mem, 4, 1]()
+    comptime wider = _plan[
+        Wider.mem_map, Wider.reg_map, Row1, Row, Mem, Wider.Engine, 4, 1
+    ]()
     assert_false(_base_clear(wider, row))
+
+
+def _bytes_map(index: IndexLayout) -> OperandMap:
+    return {AddressEncoding.BYTES, index, 0, 1}
+
+
+def test_index_bits() raises:
+    # Value modes list the outermost first, so the last one takes the
+    # lowest index bits: a 2 x 4 box of 4-byte elements, rows 16 bytes
+    # apart.
+    guard case .some(box) = _index_bits(
+        _bytes_map(index_layout((2, 16), (4, 4)))
+    ) else:
+        raise Error("a dense box has a bit form")
+    assert_equal(box(UInt64(0b001)), UInt64(4))
+    assert_equal(box(UInt64(0b010)), UInt64(8))
+    assert_equal(box(UInt64(0b100)), UInt64(16))
+    # Modes whose strides reach the same address bit: the layout adds them
+    # and carries, the bit form would XOR them.
+    assert_false(Bool(_index_bits(_bytes_map(index_layout((4, 2), (2, 2))))))
+    assert_false(Bool(_index_bits(_bytes_map(index_layout((2, 2), (4, 1))))))
+    # Extents and strides that are not powers of two have no bit form.
+    assert_false(Bool(_index_bits(run_map(5120, 2))))
+    assert_false(Bool(_index_bits(vector_map(4, 3, align=1))))
+    # A value mode of 33 bits overflows the value bits.
+    assert_true(Bool(_index_bits(vector_map(1 << 32, 1))))
+    assert_false(Bool(_index_bits(vector_map(1 << 33, 1))))
+
+
+def test_plan_needs_a_bit_form() raises:
+    comptime Reg4 = registers_map(4)
+    comptime fits = _plan[
+        vector_map(4, 4), Reg4, RowMajor, RowMajor, Mem, Mem, 4, 1
+    ]()
+    assert_true(fits.ok)
+    comptime odd_extent = _plan[
+        vector_map(5, 4, align=4),
+        registers_map(5),
+        RowMajor,
+        RowMajor,
+        Mem,
+        Mem,
+        4,
+        1,
+    ]()
+    assert_false(odd_extent.ok)
+    comptime odd_stride = _plan[
+        vector_map(4, 3, align=1), Reg4, RowMajor, RowMajor, Mem, Mem, 4, 1
+    ]()
+    assert_false(odd_stride.ok)
+    comptime overlap = _plan[
+        _bytes_map(index_layout((2, 8), (4, 4))),
+        registers_map(8),
+        RowMajor,
+        RowMajor,
+        Mem,
+        Mem,
+        4,
+        1,
+    ]()
+    assert_false(overlap.ok)
+
+
+def test_operand_map_equality_by_mode() raises:
+    comptime box = _box_map[.float32, 4, 8]()
+    comptime same = box == _box_map[.float32, 4, 8]()
+    comptime other_stride = box == OperandMap(
+        AddressEncoding.BYTES, index_layout((4, 64), (8, 4)), 3, 4
+    )
+    comptime other_extent = box == _box_map[.float32, 2, 8]()
+    assert_true(same)
+    assert_false(other_stride)
+    assert_false(other_extent)
+    assert_equal(
+        String(box),
+        (
+            "bytes ((4, 8, 1, 1, 1, 1, 1):(32, 4, 0, 0, 0, 0, 0)) avoid=0x3"
+            " align=4"
+        ),
+    )
 
 
 def test_rejected_thread_counts() raises:
@@ -355,25 +455,15 @@ def test_bit_tensor_layout_across_threads() raises:
 
 
 def _box_map[dt: DType, rows: Int, cols: Int]() -> OperandMap:
-    # A dense row-major box: the row bits, lowest as mode 0 is, step a whole
-    # row of the box.
+    # A dense row-major box: value mode 0, the rows, steps a whole row of
+    # the box.
     comptime eb = size_of[dt]()
-    comptime row_bits = _log2(rows)
     return {
         AddressEncoding.BYTES,
-        BitLayout()
-        .run(0, row_bits, _log2(cols * eb))
-        .run(row_bits, _log2(cols), _log2(eb)),
+        index_layout((rows, cols * eb), (cols, eb)),
         UInt64(eb - 1),
         eb,
     }
-
-
-def _log2(n: Int) -> Int:
-    var b = 0
-    while (1 << b) < n:
-        b += 1
-    return b
 
 
 @fieldwise_init
@@ -416,6 +506,86 @@ struct _BoxCopy[dt: DType, rows: Int, cols: Int](TransferAtom):
                 )
 
 
+def _box3_map[dt: DType, a: Int, b: Int, c: Int]() -> OperandMap:
+    comptime eb = size_of[dt]()
+    return {
+        AddressEncoding.BYTES,
+        index_layout((a, b * c * eb), (b, c * eb), (c, eb)),
+        UInt64(eb - 1),
+        eb,
+    }
+
+
+@fieldwise_init
+struct _Box3Copy[dt: DType, a: Int, b: Int, c: Int](TransferAtom):
+    """A host stand-in for a 3-D TMA box: one issue moves a dense `a` x `b`
+    x `c` box, reading the source at its own strides."""
+
+    comptime AsyncEngine = Synchronous
+    comptime shape_values = ParameterList.Of[Self.a, Self.b, Self.c]().values
+    comptime dtype = Self.dt
+    comptime SrcEngine = DefaultEngine[element_width=1]
+    comptime DstEngine = DefaultEngine[element_width=1]
+    comptime src_map = vector_map(1, size_of[Self.dt]())
+    comptime dst_map = _box3_map[Self.dt, Self.a, Self.b, Self.c]()
+
+    def __call__[
+        T: DType,
+        LD: TensorLayout,
+        ED: TensorEngine,
+        LS: TensorLayout,
+        ES: TensorEngine,
+    ](
+        self,
+        dst: MutTileTensor[T, LD, Engine=ED, ...],
+        src: ImmTileTensor[T, LS, Engine=ES, ...],
+    ):
+        comptime assert LD.all_dims_known and LS.all_dims_known
+        comptime for i in range(Self.a):
+            comptime for j in range(Self.b):
+                comptime for k in range(Self.c):
+                    dst.unsafe_ptr().unsafe_offset(
+                        i * LD.static_stride[LD.rank - 3]
+                        + j * LD.static_stride[LD.rank - 2]
+                        + k * LD.static_stride[LD.rank - 1]
+                    ).unsafe_store(
+                        src.unsafe_ptr()
+                        .unsafe_offset(
+                            i * LS.static_stride[LS.rank - 3]
+                            + j * LS.static_stride[LS.rank - 2]
+                            + k * LS.static_stride[LS.rank - 1]
+                        )
+                        .unsafe_load()
+                    )
+
+
+@fieldwise_init
+struct _HalfFixedRun[dt: DType](TransferAtom):
+    """A run of 8 elements whose map fixes only the first 4, which leaves
+    nothing to place the rest of one issue."""
+
+    comptime AsyncEngine = Synchronous
+    comptime shape_values = ParameterList.Of[8]().values
+    comptime dtype = Self.dt
+    comptime SrcEngine = DefaultEngine[element_width=1]
+    comptime DstEngine = DefaultEngine[element_width=1]
+    comptime src_map = vector_map(8, size_of[Self.dt]())
+    comptime dst_map = vector_map(4, size_of[Self.dt]())
+
+    def __call__[
+        T: DType,
+        LD: TensorLayout,
+        ED: TensorEngine,
+        LS: TensorLayout,
+        ES: TensorEngine,
+    ](
+        self,
+        dst: MutTileTensor[T, LD, Engine=ED, ...],
+        src: ImmTileTensor[T, LS, Engine=ES, ...],
+    ):
+        pass
+
+
 def test_copy_pieces_fit() raises:
     comptime Box = _BoxCopy[.float32, 4, 8]
     # A 2-D atom tiles the last two modes of a tile of any rank.
@@ -452,7 +622,7 @@ def test_copy_pieces_fit() raises:
     assert_true(_source_fits[Run, Padded, Mem]())
     # A bulk copy needs 16-byte alignment, not its whole length, so rows
     # padded by 16 bytes fit and rows padded by 8 do not.
-    comptime Bulk = CpAsyncBulk[.bfloat16, 8192, MutUntrackedOrigin]
+    comptime Bulk = CpAsyncBulk[.bfloat16, 8192, MutUnsafeUntrackedOrigin]
     assert_equal(Bulk.dst_map.align, 16)
     assert_equal(Run.dst_map.align, 16)
     assert_true(
@@ -478,6 +648,20 @@ def test_copy_pieces_fit() raises:
             Mem,
         ]()
     )
+
+
+def test_copy_runs_of_any_length() raises:
+    # A bulk copy's run is one value mode, so a 10240-byte run, not a power
+    # of two, fits as one piece. The run must still be contiguous, on either
+    # side.
+    comptime Run10240 = CpAsyncBulk[.bfloat16, 10240, MutUnsafeUntrackedOrigin]
+    assert_true(_pieces_fit[Run10240, type_of(row_major[5120]()), Mem]())
+    assert_true(_pieces_fit[Run10240, type_of(row_major[2, 5120]()), Mem]())
+    assert_true(_source_fits[Run10240, type_of(row_major[3, 5120]()), Mem]())
+    assert_false(_pieces_fit[Run10240, type_of(row_major[4096]()), Mem]())
+    comptime Gapped = type_of(TileLayout(shape=coord[5120], stride=coord[2]))
+    assert_false(_pieces_fit[Run10240, Gapped, Mem]())
+    assert_false(_source_fits[Run10240, Gapped, Mem]())
 
 
 def test_copy_checks_first_piece_alignment() raises:
@@ -507,6 +691,33 @@ def test_copy_checks_first_piece_alignment() raises:
     assert_false(_first_aligned[Run, Run.dst_map](off))
 
 
+def test_copy_rank_3_box() raises:
+    # Each of a 3-D atom's modes is one value mode of its map.
+    comptime Box3 = _Box3Copy[.float32, 2, 4, 8]
+    assert_true(_pieces_fit[Box3, type_of(row_major[2, 4, 8]()), Mem]())
+    assert_true(_pieces_fit[Box3, type_of(row_major[4, 4, 8]()), Mem]())
+    assert_false(_pieces_fit[Box3, type_of(row_major[2, 4, 16]()), Mem]())
+    var src = OwnedGPUTensor[.float32, .generic](row_major[4, 4, 8]())
+    var dst = OwnedGPUTensor[.float32, .generic](row_major[4, 4, 8]())
+    for i in range(128):
+        TileTensor(src)[i // 32, (i // 8) % 4, i % 8] = Float32(i)
+        TileTensor(dst)[i // 32, (i // 8) % 4, i % 8] = -1.0
+    copy(Box3(), TileTensor(dst), TileTensor(src))
+    for i in range(128):
+        assert_equal(
+            TileTensor(dst)[i // 32, (i // 8) % 4, i % 8][0], Float32(i)
+        )
+
+
+def test_copy_refuses_a_partly_fixed_mode() raises:
+    # A value mode is fixed whole or free: extent 4 against an atom mode
+    # of 8 is neither, so the piece has no layout.
+    comptime Half = _HalfFixedRun[.float32]
+    assert_false(_pieces_fit[Half, type_of(row_major[8]()), Mem]())
+    assert_false(_pieces_fit[Half, type_of(row_major[2, 8]()), Mem]())
+    assert_true(_source_fits[Half, type_of(row_major[8]()), Mem]())
+
+
 def test_copy_box_over_rank_3() raises:
     var src = OwnedGPUTensor[.float32, .generic](row_major[2, 8, 16]())
     var dst = OwnedGPUTensor[.float32, .generic](row_major[2, 8, 16]())
@@ -521,7 +732,7 @@ def test_copy_box_over_rank_3() raises:
 
 
 def bulk_rows_kernel(
-    src: Pointer[BFloat16, ImmUntrackedOrigin, address_space=.global]
+    src: Pointer[BFloat16, ImmUnsafeUntrackedOrigin, address_space=.global]
 ):
     # The test binary also elaborates kernels for the host, where
     # cp.async.bulk is unavailable.
@@ -531,7 +742,7 @@ def bulk_rows_kernel(
             1, SharedMemBarrier, address_space=.shared
         ]()
         copy(
-            CpAsyncBulk[.bfloat16, 4096, MutUntrackedOrigin](barrier),
+            CpAsyncBulk[.bfloat16, 4096, MutUnsafeUntrackedOrigin](barrier),
             TileTensor(slot),
             TileTensor(src, row_major[4, 2048]()),
         )
@@ -539,9 +750,7 @@ def bulk_rows_kernel(
 
 def test_copy_rows_ptx() raises:
     # Four rows of 2048 bf16, one 4096-byte bulk copy each.
-    var asm = _compile_code[
-        bulk_rows_kernel, target=get_gpu_target["sm_100a"]()
-    ]().asm
+    var asm = _compile_code[bulk_rows_kernel, target=B200]().asm
     assert_true(
         "cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes" in asm
     )
@@ -573,7 +782,7 @@ def tmem_tileop_kernel(addr: UInt32):
     # is unavailable.
     comptime if _is_sm_100x_or_newer():
         var tile = TileTensor[Engine=TMemEngine](
-            TMemStorage[.float32, MutUntrackedOrigin](addr), AccumLayout
+            TMemStorage[.float32, MutUnsafeUntrackedOrigin](addr), AccumLayout
         )
         var regs = OwnedGPUTensor[.float32, .local](row_major[1, 32]())
         # The TileOps only issue; this kernel, standing in for a building
@@ -591,7 +800,7 @@ def tmem_tileop_kernel(addr: UInt32):
 def tmem_tileop_issue_kernel(addr: UInt32):
     comptime if _is_sm_100x_or_newer():
         var tile = TileTensor[Engine=TMemEngine](
-            TMemStorage[.float32, MutUntrackedOrigin](addr), AccumLayout
+            TMemStorage[.float32, MutUnsafeUntrackedOrigin](addr), AccumLayout
         )
         var regs = OwnedGPUTensor[.float32, .local](row_major[1, 32]())
         tiled_load[threads=128](
@@ -603,17 +812,13 @@ def tmem_tileop_issue_kernel(addr: UInt32):
 
 
 def test_tmem_tileops_do_not_wait() raises:
-    var asm = _compile_code[
-        tmem_tileop_issue_kernel, target=get_gpu_target["sm_100a"]()
-    ]().asm
+    var asm = _compile_code[tmem_tileop_issue_kernel, target=B200]().asm
     assert_true("tcgen05.ld.sync.aligned.32x32b.x16.b32" in asm)
     assert_false("tcgen05.wait" in asm)
 
 
 def test_tmem_tileops_ptx() raises:
-    var asm = _compile_code[
-        tmem_tileop_kernel, target=get_gpu_target["sm_100a"]()
-    ]().asm
+    var asm = _compile_code[tmem_tileop_kernel, target=B200]().asm
     assert_true("tcgen05.ld.sync.aligned.32x32b.x16.b32" in asm)
     assert_true("tcgen05.st.sync.aligned.32x32b.x16.b32" in asm)
     assert_false("32x32b.x32" in asm)

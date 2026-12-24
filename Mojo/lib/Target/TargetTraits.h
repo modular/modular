@@ -32,6 +32,7 @@
 #include "llvm/ADT/StringRef.h"
 
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -190,7 +191,8 @@ public:
 
   /// Errors if this target does not accept `kind` as an emission kind,
   /// naming the kinds it does accept. Non-virtual, as above.
-  ErrorOrSuccess validateEmissionKind(llvm::StringRef kind) const;
+  MODULAR_CXX_EXPORT ErrorOrSuccess
+  validateEmissionKind(llvm::StringRef kind) const;
 
   /// The EmitAs this target's `kind` compiles to; errors like
   /// `validateEmissionKind` if the target does not accept `kind`.
@@ -239,17 +241,26 @@ public:
   /// stays loaded for as long as the registry lives.
   void addPlugins(const TargetTraits *traits);
 
+  /// Loads the compiler plugins and returns the traits they hand back.
+  using PluginLoader = llvm::ArrayRef<const TargetTraits *> (*)();
+
+  /// The registry calls `loader` on its first query and registers each result
+  /// as `addPlugins` does. It waits until then because a host such as the
+  /// `max._core` Python module sets the plugin search path after its libraries
+  /// load.
+  void setPluginLoader(PluginLoader loader);
+
   /// Returns the traits describing `triple`.
   MODULAR_CXX_EXPORT ErrorOr<const TargetTraits *>
   lookup(const llvm::Triple &triple) const;
 
   /// The registered targets, in registration order. A plugin's target is among
   /// them, so a query that walks them answers the same either way.
-  llvm::ArrayRef<const TargetTraits *> targets() const { return allTargets; }
+  MODULAR_CXX_EXPORT llvm::ArrayRef<const TargetTraits *> targets() const;
 
-  /// The registered targets, one per name. A target from `addPlugins`
-  /// shadows a target from `add` with the same name. `lookup` gives a plugin's
-  /// target the same precedence.
+  /// The registered targets, one per name. A plugin's target shadows a target
+  /// from `add` with the same name. `lookup` gives a plugin's target the same
+  /// precedence.
   MODULAR_CXX_EXPORT llvm::SmallVector<const TargetTraits *>
   resolvedTargets() const;
 
@@ -267,7 +278,7 @@ public:
   registerAllDialects(mlir::DialectRegistry &registry) const;
   MODULAR_CXX_EXPORT void loadAllDialects(mlir::MLIRContext *ctx) const;
   MODULAR_CXX_EXPORT void configureContext(mlir::MLIRContext *ctx) const;
-  void registerAllPasses() const;
+  MODULAR_CXX_EXPORT void registerAllPasses() const;
   MODULAR_CXX_EXPORT void
   appendHostLinkArgs(llvm::StringRef accelerator,
                      llvm::SmallVectorImpl<std::string> &args) const;
@@ -276,12 +287,18 @@ private:
   TargetTraitsRegistry() = default;
   friend struct llvm::object_creator<TargetTraitsRegistry>;
 
-  std::vector<const TargetTraits *> allTargets;
-  /// The targets `addPlugins` registered. `allTargets` holds them too.
-  std::vector<const TargetTraits *> pluginTargets;
+  /// Registers the traits `pluginLoader` returns, on the first call only.
+  void loadPlugins() const;
+
+  // `loadPlugins` adds to these from const queries.
+  mutable std::vector<const TargetTraits *> allTargets;
+  /// The plugins' targets. `allTargets` holds them too.
+  mutable std::vector<const TargetTraits *> pluginTargets;
   /// Keeps the owned ones alive. `allTargets` also points into loaded
   /// libraries, which the registry must not delete.
   std::vector<std::unique_ptr<TargetTraits>> ownedTargets;
+  PluginLoader pluginLoader = nullptr;
+  mutable std::once_flag pluginsLoaded;
 };
 
 /// Print one kind-sorted `kind (target, ...) - description` row per distinct

@@ -66,6 +66,36 @@ ParserEvaluationContext::resolveStructOp(TypedAttr typeValue,
   return failure();
 }
 
+/// Read the marker set during field signature resolution. In `var x: Int =
+/// f()`, the parser knows there is a default before it has resolved the call to
+/// `f`.
+FailureOr<bool>
+ParserEvaluationContext::hasStructFieldDefault(ResolvedStructHandle resolved,
+                                               size_t index) {
+  auto fields = static_cast<StructASTDecl *>(resolved.handle)->getFieldDecls();
+  if (index >= fields.size())
+    return ParameterEvaluationContext::hasStructFieldDefault(resolved, index);
+  return fields[index]->hasDefaultValue();
+}
+
+/// Resolve only the requested initializer and leave its struct parameters
+/// unbound for the caller. Inferred defaults already have an IR value because
+/// signature resolution needs it to determine the field type.
+FailureOr<TypedAttr> ParserEvaluationContext::resolveStructFieldDefault(
+    ResolvedStructHandle resolved, size_t index) {
+  auto &decl = *static_cast<StructASTDecl *>(resolved.handle);
+  auto fields = decl.getFieldDecls();
+  if (index >= fields.size())
+    return ParameterEvaluationContext::resolveStructFieldDefault(resolved,
+                                                                 index);
+
+  auto *field = fields[index];
+  if (field->hasDefaultValue() && !field->getOp().getInitValueAttr() &&
+      failed(shared.declResolver->resolveBody(*field, field->getLoc())))
+    return failure();
+  return field->getOp().getInitValueAttr();
+}
+
 FuncInterface
 ParserEvaluationContext::resolveFunctionDecl(SymbolRefAttr symbol) {
   ASTDecl *decl = shared.declResolver->getDeclForFuncSymbol(symbol);

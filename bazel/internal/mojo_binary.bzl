@@ -9,5 +9,5 @@ def mojo_binary(
     _upstream_mojo_binary(
         name = name,
         tags = ["mojo-fixits"] + tags,
-        **kwargs
+        **kwargs,
     )

@@ -13,7 +13,6 @@
 """Registers Idefics3 with the ModuleV3 registry."""
 
 from max.graph.weights import WeightsFormat
-from max.pipelines.architectures.idefics3.tokenizer import Idefics3Tokenizer
 from max.pipelines.context import TextAndVisionContext
 from max.pipelines.lib import GraphRole, SupportedArchitecture
 from max.pipelines.modeling.types import InputModality, PipelineTask
@@ -21,6 +20,7 @@ from max.pipelines.modeling.types import InputModality, PipelineTask
 from .batch_processor import Idefics3ModuleV3BatchProcessor
 from .model_config import Idefics3Config
 from .modules import Idefics3Decoder, Idefics3Vision
+from .tokenizer import Idefics3Tokenizer
 from .weight_adapters import convert_registered_state_dict
 
 idefics3_modulev3_arch = SupportedArchitecture(

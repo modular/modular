@@ -92,11 +92,10 @@ class WithLazyPipelineOptions(click.Command):
         self._options_loaded = False
         super().__init__(*args, **kwargs)
 
-    @staticmethod
-    def _add_options(callback: Callable[_P, _R]) -> Callable[_P, _R]:
+    def _add_options(self, callback: Callable[_P, _R]) -> Callable[_P, _R]:
         from max._entrypoints.cli.config import pipeline_config_options
 
-        return pipeline_config_options(callback)
+        return pipeline_config_options(callback, command=self.name)
 
     def _ensure_options_loaded(self) -> None:
         if self._options_loaded:
@@ -146,14 +145,15 @@ class WithLazyPipelineOptions(click.Command):
 
 
 class WithLazySamplingAndPipelineOptions(WithLazyPipelineOptions):
-    @staticmethod
-    def _add_options(callback: Callable[_P, _R]) -> Callable[_P, _R]:
+    def _add_options(self, callback: Callable[_P, _R]) -> Callable[_P, _R]:
         from max._entrypoints.cli.config import (
             pipeline_config_options,
             sampling_params_options,
         )
 
-        return sampling_params_options(pipeline_config_options(callback))
+        return sampling_params_options(
+            pipeline_config_options(callback, command=self.name)
+        )
 
 
 class ModelGroup(click.Group):
@@ -733,10 +733,10 @@ def cli_pipeline(
     strength: float | None,
     num_images_per_prompt: int,
     output: Path,
-    top_k: int,
+    top_k: int | None,
     top_p: float,
     min_p: float,
-    temperature: float,
+    temperature: float | None,
     frequency_penalty: float,
     presence_penalty: float,
     repetition_penalty: float,
@@ -799,24 +799,6 @@ def cli_pipeline(
         )
         maybe_reexec_under_nsys(profile_output, top_n=profile_top_n)
 
-    params = SamplingParamsInput(
-        top_k=top_k,
-        top_p=top_p,
-        min_p=min_p,
-        temperature=temperature,
-        frequency_penalty=frequency_penalty,
-        presence_penalty=presence_penalty,
-        repetition_penalty=repetition_penalty,
-        # Limit generate default max_new_tokens to 100.
-        max_new_tokens=max_new_tokens or 100,
-        min_new_tokens=min_new_tokens,
-        ignore_eos=ignore_eos,
-        stop=stop,
-        stop_token_ids=stop_token_ids,
-        detokenize=detokenize,
-        seed=seed,
-    )
-
     # Load tokenizer & pipeline.
     from max.pipelines.lib import MAXModelConfig
 
@@ -855,6 +837,26 @@ def cli_pipeline(
             seed=seed if seed is not None else 0,
         )
         return
+    runtime = pipeline_args.runtime
+    params = SamplingParamsInput(
+        top_k=top_k if top_k is not None else runtime.top_k,
+        top_p=top_p,
+        min_p=min_p,
+        temperature=(
+            temperature if temperature is not None else runtime.temperature
+        ),
+        frequency_penalty=frequency_penalty,
+        presence_penalty=presence_penalty,
+        repetition_penalty=repetition_penalty,
+        # Limit generate default max_new_tokens to 100.
+        max_new_tokens=max_new_tokens or 100,
+        min_new_tokens=min_new_tokens,
+        ignore_eos=ignore_eos,
+        stop=stop,
+        stop_token_ids=stop_token_ids,
+        detokenize=detokenize,
+        seed=seed,
+    )
     model_config = MAXModelConfig.from_pipeline_args(pipeline_args)
     generate_text_for_pipeline(
         pipeline_args,
@@ -1074,6 +1076,17 @@ def _parse_partition(
         " engine that runs each stage on its own device."
     ),
 )
+@click.option(
+    "--served-checkpoint",
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    default=None,
+    help=(
+        "The directory of the checkpoint a serving engine loads, when it is"
+        " not the one the pipeline is built from, such as an offline"
+        " conversion of it. The artifact's weight census records this"
+        " checkpoint, which the engine checks the one it serves against."
+    ),
+)
 def cli_export(
     output: Path,
     overwrite: bool,
@@ -1081,17 +1094,18 @@ def cli_export(
     prefill_token_budget: int | None,
     prefill_graph_max_tokens: int,
     pipeline_parallel_partition: list[int] | None,
+    served_checkpoint: Path | None,
     target: str | None,
     **config_kwargs: Any,
 ) -> None:
     """Build the pipeline and export it as a ``.m`` pipeline artifact.
 
-    Takes the same pipeline options as ``serve`` and ``generate`` and builds
-    the pipeline the same way, so the artifact holds the graphs a served
-    pipeline compiles, keyed by role, and the overlap helper graphs a serving
-    engine may load. For an architecture with weight rules, it also holds the
-    rules its checkpoint loads through. With ``--target``, it compiles for
-    that target on virtual devices, so no GPU is needed.
+    Takes the pipeline options that shape the exported graphs. The artifact
+    holds the graphs the built pipeline compiles, keyed by role, and the
+    overlap helper graphs a serving engine may load. For an architecture with
+    weight rules, it also holds the rules its checkpoint loads through. With
+    ``--target``, it compiles for that target on virtual devices, so no GPU is
+    needed.
 
     With ``--quantization-format`` and ``--targets``, the named linears
     quantize inside those graphs via the pipeline's on-the-fly quantization
@@ -1104,6 +1118,10 @@ def cli_export(
     With ``--pipeline-parallel-partition``, the artifact holds the decoder
     cut into pipeline stages: each stage's graphs and KV layout, for an
     engine that runs each stage on its own device.
+
+    With ``--served-checkpoint``, the artifact's weight census names the
+    checkpoint the serving engine loads, for an architecture whose engine
+    serves an offline conversion of the checkpoint it is built from.
     """
     from max._artifact import ArtifactError
     from max._artifact.export import (
@@ -1175,6 +1193,8 @@ def cli_export(
         inputs["pipeline_parallel_partition"] = list(
             pipeline_parallel_partition
         )
+    if served_checkpoint is not None:
+        inputs["served_checkpoint"] = str(served_checkpoint.resolve())
     dest = artifact_path(output)
     # Before the config resolves, so a skip is quick.
     if dest.exists() and not overwrite:
@@ -1218,6 +1238,7 @@ def cli_export(
                 prefill_capture_tokens=prefill_graph_max_tokens,
                 inputs=inputs,
                 overwrite=overwrite,
+                served_checkpoint=served_checkpoint,
             )
         else:
             dest = export_pipeline(
@@ -1228,6 +1249,7 @@ def cli_export(
                 prefill_capture_tokens=prefill_graph_max_tokens,
                 inputs=inputs,
                 overwrite=overwrite,
+                served_checkpoint=served_checkpoint,
             )
     except ArtifactError as e:
         raise click.ClickException(str(e)) from e

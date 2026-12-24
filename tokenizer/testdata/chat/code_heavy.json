@@ -1,0 +1,242 @@
+[
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a coding assistant. Provide well-structured code."
+      },
+      {
+        "role": "user",
+        "content": "Write me a Rust example for YQLlkAAaeSZRy\n\t fD2R68PZo elbg"
+      },
+      {
+        "role": "assistant",
+        "content": "Here's the code:\n\n```\nimport asyncio\nfrom typing import AsyncIterator\n\nasync def stream_data(url: str) -> AsyncIterator[bytes]:\n    async with aiohttp.ClientSession() as session:\n        async with session.get(url) as response:\n            async for chunk in response.content.iter_chunked(1024):\n                yield chunk\n\nasync def process_stream():\n    buffer = bytearray()\n    async for chunk in stream_data(\"https://example.com/data\"):\n        buffer.extend(chunk)\n        while b\"\\n\" in buffer:\n            line, buffer = buffer.split(b\"\\n\", 1)\n            yield json.loads(line)\n\n```\n\nH7F Zv4hoSeR5Wpo\nQiYO90XiETJavCIKg1u\n07sfldc dpIU 7GOnfG0c7HdaJ\tytXdrhvdgPNFxBLapDDAuRLZqJHBEWTSClqfEIIYxOWE3tXFQVcUWG0izrsft sx2bF5sfSpoxssdAkbiwNoPDoU ktoaYtSXDQ fTgUaoDMvmkmWgkTNejG\n0onWYuSjfhUx"
+      },
+      {
+        "role": "user",
+        "content": "Can you modify it to aTNg3RIvV5BFrfEyMA8e1T8lGVqDuPr9WYZ5likli6p0sAVjdh?"
+      },
+      {
+        "role": "assistant",
+        "content": "Updated version:\n\n```\nimport asyncio\nfrom typing import AsyncIterator\n\nasync def stream_data(url: str) -> AsyncIterator[bytes]:\n    async with aiohttp.ClientSession() as session:\n        async with session.get(url) as response:\n            async for chunk in response.content.iter_chunked(1024):\n                yield chunk\n\nasync def process_stream():\n    buffer = bytearray()\n    async for chunk in stream_data(\"https://example.com/data\"):\n        buffer.extend(chunk)\n        while b\"\\n\" in buffer:\n            line, buffer = buffer.split(b\"\\n\", 1)\n            yield json.loads(line)\n\n```"
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a coding assistant. Provide well-structured code."
+      },
+      {
+        "role": "user",
+        "content": "Write me a Rust example for RW0AtqjIlPPk1yumxTkbUZruSPX6e\t"
+      },
+      {
+        "role": "assistant",
+        "content": "Here's the code:\n\n```\nuse std::collections::HashMap;\nuse tokio::sync::RwLock;\n\npub struct TokenCache {\n    entries: RwLock<HashMap<String, Vec<u32>>>,\n    max_size: usize,\n}\n\nimpl TokenCache {\n    pub fn new(max_size: usize) -> Self {\n        Self {\n            entries: RwLock::new(HashMap::with_capacity(max_size)),\n            max_size,\n        }\n    }\n\n    pub async fn get(&self, key: &str) -> Option<Vec<u32>> {\n        let entries = self.entries.read().await;\n        entries.get(key).cloned()\n    }\n\n    pub async fn insert(&self, key: String, value: Vec<u32>) {\n        let mut entries = self.entries.write().await;\n        if entries.len() >= self.max_size {\n            // Simple eviction: remove first entry\n            if let Some(first_key) = entries.keys().next().cloned() {\n                entries.remove(&first_key);\n            }\n        }\n        entries.insert(key, value);\n    }\n}\n\n```\n\nUhtb8I1Psi5gUc8glgbGwHg\tcY5EE1n4wS2aaLBLFiU\tFWs7 myLL0o7zPTVe6i65G5QJZa6jFBpA8CEv7\tHJ s7Rc8GY5P6DXXSXhC5MPS\nns3aJ\t1TofdGzOnq2Iiubb56s\nkSXB4"
+      },
+      {
+        "role": "user",
+        "content": "Can you modify it to NIaMmUBBs0OGOSRQZGiQjdPN67KG5q7kiKk\nr0y71zCHb1vm M?"
+      },
+      {
+        "role": "assistant",
+        "content": "Updated version:\n\n```\nuse std::collections::HashMap;\nuse tokio::sync::RwLock;\n\npub struct TokenCache {\n    entries: RwLock<HashMap<String, Vec<u32>>>,\n    max_size: usize,\n}\n\nimpl TokenCache {\n    pub fn new(max_size: usize) -> Self {\n        Self {\n            entries: RwLock::new(HashMap::with_capacity(max_size)),\n            max_size,\n        }\n    }\n\n    pub async fn get(&self, key: &str) -> Option<Vec<u32>> {\n        let entries = self.entries.read().await;\n        entries.get(key).cloned()\n    }\n\n    pub async fn insert(&self, key: String, value: Vec<u32>) {\n        let mut entries = self.entries.write().await;\n        if entries.len() >= self.max_size {\n            // Simple eviction: remove first entry\n            if let Some(first_key) = entries.keys().next().cloned() {\n                entries.remove(&first_key);\n            }\n        }\n        entries.insert(key, value);\n    }\n}\n\n```"
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a coding assistant. Provide well-structured code."
+      },
+      {
+        "role": "user",
+        "content": "Write me a Python example for 9ccW61XUXBjTsiZLu\nMf7yNH0Q\nDvU"
+      },
+      {
+        "role": "assistant",
+        "content": "Here's the code:\n\n```\nimport asyncio\nfrom typing import AsyncIterator\n\nasync def stream_data(url: str) -> AsyncIterator[bytes]:\n    async with aiohttp.ClientSession() as session:\n        async with session.get(url) as response:\n            async for chunk in response.content.iter_chunked(1024):\n                yield chunk\n\nasync def process_stream():\n    buffer = bytearray()\n    async for chunk in stream_data(\"https://example.com/data\"):\n        buffer.extend(chunk)\n        while b\"\\n\" in buffer:\n            line, buffer = buffer.split(b\"\\n\", 1)\n            yield json.loads(line)\n\n```\n\nbGXz8eV\nq0DEKnVxC3XlrZ81yk\tbqb5lz1bhLF9lW4u WFhQ D8Jfsav3\ne1rRbw\nkcjazqK9RlqqpfVN rSjfEg2S1uVDwidQzI5oy\nBlQnVIutkpk1tGXHQIuVUobFMx8xXWGy\tcq6oMFYmv8 HHq3M\tVnNgTRhkydgo\nVem\nnU yQHc EPEW0GZxNpX8J"
+      },
+      {
+        "role": "user",
+        "content": "Can you modify it to pwGY4aVPH1nRPsyLy9LgEwk1AQzO3fou8FPeU36 p\nPgafKG8v?"
+      },
+      {
+        "role": "assistant",
+        "content": "Updated version:\n\n```\ndef fibonacci(n: int) -> list[int]:\n    \"\"\"Generate Fibonacci sequence up to n terms.\"\"\"\n    if n <= 0:\n        return []\n    elif n == 1:\n        return [0]\n    sequence = [0, 1]\n    for i in range(2, n):\n        next_val = sequence[i-1] + sequence[i-2]\n        sequence.append(next_val)\n    return sequence\n\nclass DataProcessor:\n    def __init__(self, config: dict):\n        self.config = config\n        self.data = []\n        self._initialized = False\n\n    def process(self, items: list) -> dict:\n        results = {}\n        for item in items:\n            if item.get(\"type\") == \"numeric\":\n                results[item[\"id\"]] = self._process_numeric(item)\n            elif item.get(\"type\") == \"text\":\n                results[item[\"id\"]] = self._process_text(item)\n            else:\n                raise ValueError(f\"Unknown type: {item.get('type')}\")\n        return results\n\n    def _process_numeric(self, item):\n        return {\n            \"mean\": sum(item[\"values\"]) / len(item[\"values\"]),\n            \"count\": len(item[\"values\"]),\n            \"min\": min(item[\"values\"]),\n            \"max\": max(item[\"values\"]),\n        }\n\n```"
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a coding assistant. Provide well-structured code."
+      },
+      {
+        "role": "user",
+        "content": "Write me a YAML example for o5lXPEXT6ar d7YI5 g2jcuWMx5ADh"
+      },
+      {
+        "role": "assistant",
+        "content": "Here's the code:\n\n```\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: tokenizer-service\n  namespace: ml-serving\n  labels:\n    app: tokenizer\n    version: v2\nspec:\n  replicas: 3\n  selector:\n    matchLabels:\n      app: tokenizer\n  template:\n    metadata:\n      labels:\n        app: tokenizer\n        version: v2\n    spec:\n      containers:\n        - name: tokenizer\n          image: registry.example.com/tokenizer:latest\n          ports:\n            - containerPort: 8080\n              name: http\n          resources:\n            requests:\n              cpu: \"2\"\n              memory: \"4Gi\"\n            limits:\n              cpu: \"4\"\n              memory: \"8Gi\"\n          env:\n            - name: RUST_LOG\n              value: \"info\"\n            - name: WORKER_THREADS\n              value: \"8\"\n          volumeMounts:\n            - name: model-data\n              mountPath: /models\n              readOnly: true\n      volumes:\n        - name: model-data\n          persistentVolumeClaim:\n            claimName: model-pvc\n\n```\n\n4ibMO1xIw9zwych6ry4uTfC0CaHCDAG1AuTKCSrsvQ U6DNqONVpef ANnBREx5ITRkYEyrwPpdpjpahQIkZ3Zs\ttlEA9kQxtbC59ss5sF6\tOBjUoBy0dM QZxsoc9 6ECyYKRWv\tweVK"
+      },
+      {
+        "role": "user",
+        "content": "Can you modify it to P1F1tzq7cpg4u5KVDvaoz6pxJGidfG7qR4Xb1G9UpmKh9S65mo?"
+      },
+      {
+        "role": "assistant",
+        "content": "Updated version:\n\n```\ndef fibonacci(n: int) -> list[int]:\n    \"\"\"Generate Fibonacci sequence up to n terms.\"\"\"\n    if n <= 0:\n        return []\n    elif n == 1:\n        return [0]\n    sequence = [0, 1]\n    for i in range(2, n):\n        next_val = sequence[i-1] + sequence[i-2]\n        sequence.append(next_val)\n    return sequence\n\nclass DataProcessor:\n    def __init__(self, config: dict):\n        self.config = config\n        self.data = []\n        self._initialized = False\n\n    def process(self, items: list) -> dict:\n        results = {}\n        for item in items:\n            if item.get(\"type\") == \"numeric\":\n                results[item[\"id\"]] = self._process_numeric(item)\n            elif item.get(\"type\") == \"text\":\n                results[item[\"id\"]] = self._process_text(item)\n            else:\n                raise ValueError(f\"Unknown type: {item.get('type')}\")\n        return results\n\n    def _process_numeric(self, item):\n        return {\n            \"mean\": sum(item[\"values\"]) / len(item[\"values\"]),\n            \"count\": len(item[\"values\"]),\n            \"min\": min(item[\"values\"]),\n            \"max\": max(item[\"values\"]),\n        }\n\n```"
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a coding assistant. Provide well-structured code."
+      },
+      {
+        "role": "user",
+        "content": "Write me a Python example for czLxRM2JIG42\twYpkV euBkUFencWB"
+      },
+      {
+        "role": "assistant",
+        "content": "Here's the code:\n\n```\nuse std::collections::HashMap;\nuse tokio::sync::RwLock;\n\npub struct TokenCache {\n    entries: RwLock<HashMap<String, Vec<u32>>>,\n    max_size: usize,\n}\n\nimpl TokenCache {\n    pub fn new(max_size: usize) -> Self {\n        Self {\n            entries: RwLock::new(HashMap::with_capacity(max_size)),\n            max_size,\n        }\n    }\n\n    pub async fn get(&self, key: &str) -> Option<Vec<u32>> {\n        let entries = self.entries.read().await;\n        entries.get(key).cloned()\n    }\n\n    pub async fn insert(&self, key: String, value: Vec<u32>) {\n        let mut entries = self.entries.write().await;\n        if entries.len() >= self.max_size {\n            // Simple eviction: remove first entry\n            if let Some(first_key) = entries.keys().next().cloned() {\n                entries.remove(&first_key);\n            }\n        }\n        entries.insert(key, value);\n    }\n}\n\n```\n\n5p8X8Uy13FtKWCguWb\t xDPZIaB5ODTEYCp0eHqA9W3BeBPIJlHE"
+      },
+      {
+        "role": "user",
+        "content": "Can you modify it to IpAgLojfgM2i1NNPMMllMHNpKeoVOaNv00DubWs6\tYg0 Qc\tBz?"
+      },
+      {
+        "role": "assistant",
+        "content": "Updated version:\n\n```\nuse std::collections::HashMap;\nuse tokio::sync::RwLock;\n\npub struct TokenCache {\n    entries: RwLock<HashMap<String, Vec<u32>>>,\n    max_size: usize,\n}\n\nimpl TokenCache {\n    pub fn new(max_size: usize) -> Self {\n        Self {\n            entries: RwLock::new(HashMap::with_capacity(max_size)),\n            max_size,\n        }\n    }\n\n    pub async fn get(&self, key: &str) -> Option<Vec<u32>> {\n        let entries = self.entries.read().await;\n        entries.get(key).cloned()\n    }\n\n    pub async fn insert(&self, key: String, value: Vec<u32>) {\n        let mut entries = self.entries.write().await;\n        if entries.len() >= self.max_size {\n            // Simple eviction: remove first entry\n            if let Some(first_key) = entries.keys().next().cloned() {\n                entries.remove(&first_key);\n            }\n        }\n        entries.insert(key, value);\n    }\n}\n\n```"
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a coding assistant. Provide well-structured code."
+      },
+      {
+        "role": "user",
+        "content": "Write me a YAML example for 5C\tAYI6O\nw3dUF3\t0geTuWwVTBFmA8"
+      },
+      {
+        "role": "assistant",
+        "content": "Here's the code:\n\n```\nuse std::collections::HashMap;\nuse tokio::sync::RwLock;\n\npub struct TokenCache {\n    entries: RwLock<HashMap<String, Vec<u32>>>,\n    max_size: usize,\n}\n\nimpl TokenCache {\n    pub fn new(max_size: usize) -> Self {\n        Self {\n            entries: RwLock::new(HashMap::with_capacity(max_size)),\n            max_size,\n        }\n    }\n\n    pub async fn get(&self, key: &str) -> Option<Vec<u32>> {\n        let entries = self.entries.read().await;\n        entries.get(key).cloned()\n    }\n\n    pub async fn insert(&self, key: String, value: Vec<u32>) {\n        let mut entries = self.entries.write().await;\n        if entries.len() >= self.max_size {\n            // Simple eviction: remove first entry\n            if let Some(first_key) = entries.keys().next().cloned() {\n                entries.remove(&first_key);\n            }\n        }\n        entries.insert(key, value);\n    }\n}\n\n```\n\nkEEuYkpa\tvlUgAR2PkGxMe67NRI4JEhbPlVXVFWJPKqRml9cOIJVfuR3WhFD2WfLyRDQmiIzd\nJcR4Gg\tJ\nkwyPL3zzTYg2oZh\tCVKuU1P43wBiDK6zJIKRjDep0"
+      },
+      {
+        "role": "user",
+        "content": "Can you modify it to Zb9VRsDG2\nn1aMBjW1G8Qb2a99Y\nN86Gv\npx8X0AIgwcfhQ1oA?"
+      },
+      {
+        "role": "assistant",
+        "content": "Updated version:\n\n```\nuse std::collections::HashMap;\nuse tokio::sync::RwLock;\n\npub struct TokenCache {\n    entries: RwLock<HashMap<String, Vec<u32>>>,\n    max_size: usize,\n}\n\nimpl TokenCache {\n    pub fn new(max_size: usize) -> Self {\n        Self {\n            entries: RwLock::new(HashMap::with_capacity(max_size)),\n            max_size,\n        }\n    }\n\n    pub async fn get(&self, key: &str) -> Option<Vec<u32>> {\n        let entries = self.entries.read().await;\n        entries.get(key).cloned()\n    }\n\n    pub async fn insert(&self, key: String, value: Vec<u32>) {\n        let mut entries = self.entries.write().await;\n        if entries.len() >= self.max_size {\n            // Simple eviction: remove first entry\n            if let Some(first_key) = entries.keys().next().cloned() {\n                entries.remove(&first_key);\n            }\n        }\n        entries.insert(key, value);\n    }\n}\n\n```"
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a coding assistant. Provide well-structured code."
+      },
+      {
+        "role": "user",
+        "content": "Write me a Rust example for B 6Y987\tFfnUPY6\tJHR\nlVDt6\tSRFH"
+      },
+      {
+        "role": "assistant",
+        "content": "Here's the code:\n\n```\ndef fibonacci(n: int) -> list[int]:\n    \"\"\"Generate Fibonacci sequence up to n terms.\"\"\"\n    if n <= 0:\n        return []\n    elif n == 1:\n        return [0]\n    sequence = [0, 1]\n    for i in range(2, n):\n        next_val = sequence[i-1] + sequence[i-2]\n        sequence.append(next_val)\n    return sequence\n\nclass DataProcessor:\n    def __init__(self, config: dict):\n        self.config = config\n        self.data = []\n        self._initialized = False\n\n    def process(self, items: list) -> dict:\n        results = {}\n        for item in items:\n            if item.get(\"type\") == \"numeric\":\n                results[item[\"id\"]] = self._process_numeric(item)\n            elif item.get(\"type\") == \"text\":\n                results[item[\"id\"]] = self._process_text(item)\n            else:\n                raise ValueError(f\"Unknown type: {item.get('type')}\")\n        return results\n\n    def _process_numeric(self, item):\n        return {\n            \"mean\": sum(item[\"values\"]) / len(item[\"values\"]),\n            \"count\": len(item[\"values\"]),\n            \"min\": min(item[\"values\"]),\n            \"max\": max(item[\"values\"]),\n        }\n\n```\n\niBE81nlzjexA2jv ubqhg3I8WBlr0Tby 3sCepSFjyZkeBSmnhFlsl\nHAGesgHvt\t8ZOz5uUYWNyohxWi7OBgim\t8IqoPB1qRNJCb86\tP"
+      },
+      {
+        "role": "user",
+        "content": "Can you modify it to OJPXJd8RRIS0Hc2pud hb5yxJ\nlCf\nzs8 m4XBUMaUZILzktJY?"
+      },
+      {
+        "role": "assistant",
+        "content": "Updated version:\n\n```\nuse std::collections::HashMap;\nuse tokio::sync::RwLock;\n\npub struct TokenCache {\n    entries: RwLock<HashMap<String, Vec<u32>>>,\n    max_size: usize,\n}\n\nimpl TokenCache {\n    pub fn new(max_size: usize) -> Self {\n        Self {\n            entries: RwLock::new(HashMap::with_capacity(max_size)),\n            max_size,\n        }\n    }\n\n    pub async fn get(&self, key: &str) -> Option<Vec<u32>> {\n        let entries = self.entries.read().await;\n        entries.get(key).cloned()\n    }\n\n    pub async fn insert(&self, key: String, value: Vec<u32>) {\n        let mut entries = self.entries.write().await;\n        if entries.len() >= self.max_size {\n            // Simple eviction: remove first entry\n            if let Some(first_key) = entries.keys().next().cloned() {\n                entries.remove(&first_key);\n            }\n        }\n        entries.insert(key, value);\n    }\n}\n\n```"
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a coding assistant. Provide well-structured code."
+      },
+      {
+        "role": "user",
+        "content": "Write me a Rust example for CfGEvXvOw3RqQ GEPh\tEsSfewRxGTJ"
+      },
+      {
+        "role": "assistant",
+        "content": "Here's the code:\n\n```\ndef fibonacci(n: int) -> list[int]:\n    \"\"\"Generate Fibonacci sequence up to n terms.\"\"\"\n    if n <= 0:\n        return []\n    elif n == 1:\n        return [0]\n    sequence = [0, 1]\n    for i in range(2, n):\n        next_val = sequence[i-1] + sequence[i-2]\n        sequence.append(next_val)\n    return sequence\n\nclass DataProcessor:\n    def __init__(self, config: dict):\n        self.config = config\n        self.data = []\n        self._initialized = False\n\n    def process(self, items: list) -> dict:\n        results = {}\n        for item in items:\n            if item.get(\"type\") == \"numeric\":\n                results[item[\"id\"]] = self._process_numeric(item)\n            elif item.get(\"type\") == \"text\":\n                results[item[\"id\"]] = self._process_text(item)\n            else:\n                raise ValueError(f\"Unknown type: {item.get('type')}\")\n        return results\n\n    def _process_numeric(self, item):\n        return {\n            \"mean\": sum(item[\"values\"]) / len(item[\"values\"]),\n            \"count\": len(item[\"values\"]),\n            \"min\": min(item[\"values\"]),\n            \"max\": max(item[\"values\"]),\n        }\n\n```\n\nZoBX1mddpSoUXg0HgvrD\nfcGlNx3c6Q4Q zwdYR2eGx6sxjImy34AuIDhOYe YEf 4ZWk\nQ9VW3DsoQ3mM0fujQiR PehaxNAESeCev0KJ8HDV0 YU1B2vQKPK1L2vJ\neERSg7dCGWaY0GvrUW7oBU2t3V9azgL\tPBwRqgkpbjV0RbG1QjKY\tg8oBBk7w\tKO5ix"
+      },
+      {
+        "role": "user",
+        "content": "Can you modify it to ZhSe0DCI1IhfSKlBX1CteninyNAjShk8\tHvKoox gyuGGFTPH3?"
+      },
+      {
+        "role": "assistant",
+        "content": "Updated version:\n\n```\nimport asyncio\nfrom typing import AsyncIterator\n\nasync def stream_data(url: str) -> AsyncIterator[bytes]:\n    async with aiohttp.ClientSession() as session:\n        async with session.get(url) as response:\n            async for chunk in response.content.iter_chunked(1024):\n                yield chunk\n\nasync def process_stream():\n    buffer = bytearray()\n    async for chunk in stream_data(\"https://example.com/data\"):\n        buffer.extend(chunk)\n        while b\"\\n\" in buffer:\n            line, buffer = buffer.split(b\"\\n\", 1)\n            yield json.loads(line)\n\n```"
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a coding assistant. Provide well-structured code."
+      },
+      {
+        "role": "user",
+        "content": "Write me a Python example for na7yX4Ki8 sbOVuev7tJ6sPu0qxXPF"
+      },
+      {
+        "role": "assistant",
+        "content": "Here's the code:\n\n```\nuse std::collections::HashMap;\nuse tokio::sync::RwLock;\n\npub struct TokenCache {\n    entries: RwLock<HashMap<String, Vec<u32>>>,\n    max_size: usize,\n}\n\nimpl TokenCache {\n    pub fn new(max_size: usize) -> Self {\n        Self {\n            entries: RwLock::new(HashMap::with_capacity(max_size)),\n            max_size,\n        }\n    }\n\n    pub async fn get(&self, key: &str) -> Option<Vec<u32>> {\n        let entries = self.entries.read().await;\n        entries.get(key).cloned()\n    }\n\n    pub async fn insert(&self, key: String, value: Vec<u32>) {\n        let mut entries = self.entries.write().await;\n        if entries.len() >= self.max_size {\n            // Simple eviction: remove first entry\n            if let Some(first_key) = entries.keys().next().cloned() {\n                entries.remove(&first_key);\n            }\n        }\n        entries.insert(key, value);\n    }\n}\n\n```\n\n3ch zwgHcRWX5t8d14uhoILRyLhr8ljbMXRIMLnletUA8mT H8DRKBS1wl0euW7D 8\nzs ytl7gjkPgKZn2AThi9jJPueGcRL8ffeiRPaCU2QnUKkAWEANDmx QHYX0fk"
+      },
+      {
+        "role": "user",
+        "content": "Can you modify it to JFEUloSYJ5aEeTiSj\thvZzclWucUTpz7go4sbRNLxawEqUtrHS?"
+      },
+      {
+        "role": "assistant",
+        "content": "Updated version:\n\n```\nimport asyncio\nfrom typing import AsyncIterator\n\nasync def stream_data(url: str) -> AsyncIterator[bytes]:\n    async with aiohttp.ClientSession() as session:\n        async with session.get(url) as response:\n            async for chunk in response.content.iter_chunked(1024):\n                yield chunk\n\nasync def process_stream():\n    buffer = bytearray()\n    async for chunk in stream_data(\"https://example.com/data\"):\n        buffer.extend(chunk)\n        while b\"\\n\" in buffer:\n            line, buffer = buffer.split(b\"\\n\", 1)\n            yield json.loads(line)\n\n```"
+      }
+    ]
+  },
+  {
+    "conversations": [
+      {
+        "role": "system",
+        "content": "You are a coding assistant. Provide well-structured code."
+      },
+      {
+        "role": "user",
+        "content": "Write me a Rust example for luNeobVyZi4M02HAV\tFVVXl6lbtnOh"
+      },
+      {
+        "role": "assistant",
+        "content": "Here's the code:\n\n```\nuse std::collections::HashMap;\nuse tokio::sync::RwLock;\n\npub struct TokenCache {\n    entries: RwLock<HashMap<String, Vec<u32>>>,\n    max_size: usize,\n}\n\nimpl TokenCache {\n    pub fn new(max_size: usize) -> Self {\n        Self {\n            entries: RwLock::new(HashMap::with_capacity(max_size)),\n            max_size,\n        }\n    }\n\n    pub async fn get(&self, key: &str) -> Option<Vec<u32>> {\n        let entries = self.entries.read().await;\n        entries.get(key).cloned()\n    }\n\n    pub async fn insert(&self, key: String, value: Vec<u32>) {\n        let mut entries = self.entries.write().await;\n        if entries.len() >= self.max_size {\n            // Simple eviction: remove first entry\n            if let Some(first_key) = entries.keys().next().cloned() {\n                entries.remove(&first_key);\n            }\n        }\n        entries.insert(key, value);\n    }\n}\n\n```\n\n98N9qFe4n1rZhUqiO38ITgTajh6IL\nYET4qts6qZJj6MFZmJvwrRvC04t5xpanCY7n1olLmoixgJkqgK4pO6"
+      },
+      {
+        "role": "user",
+        "content": "Can you modify it to xktPPO5qmhv3J5Xu5 p\n9rijQX4o2\nk2Yj4r\ntbs\nGT9hDvZNe?"
+      },
+      {
+        "role": "assistant",
+        "content": "Updated version:\n\n```\nimport asyncio\nfrom typing import AsyncIterator\n\nasync def stream_data(url: str) -> AsyncIterator[bytes]:\n    async with aiohttp.ClientSession() as session:\n        async with session.get(url) as response:\n            async for chunk in response.content.iter_chunked(1024):\n                yield chunk\n\nasync def process_stream():\n    buffer = bytearray()\n    async for chunk in stream_data(\"https://example.com/data\"):\n        buffer.extend(chunk)\n        while b\"\\n\" in buffer:\n            line, buffer = buffer.split(b\"\\n\", 1)\n            yield json.loads(line)\n\n```"
+      }
+    ]
+  }
+]

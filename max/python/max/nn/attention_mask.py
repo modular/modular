@@ -32,6 +32,9 @@ class MHAMaskVariant(str, Enum):
     SLIDING_WINDOW_NONCAUSAL_MASK = 5
     """Each position attends to itself, the previous ``window_size - 1``
     positions, and every later position."""
+    SLIDING_WINDOW_BAND_MASK = 6
+    """Each position attends to itself, the previous ``window_size - 1``
+    positions, and the next ``window_size - 1`` positions."""
 
 
 class AttentionMaskVariant(str, Enum):
@@ -51,3 +54,6 @@ class AttentionMaskVariant(str, Enum):
     SLIDING_WINDOW_NONCAUSAL_MASK = "sliding_window_noncausal"
     """Each position attends to itself, the previous ``window_size - 1``
     positions, and every later position."""
+    SLIDING_WINDOW_BAND_MASK = "sliding_window_band"
+    """Each position attends to itself, the previous ``window_size - 1``
+    positions, and the next ``window_size - 1`` positions."""

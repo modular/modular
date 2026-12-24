@@ -13,6 +13,7 @@
 
 #include "Mojo/ToolCommon/PassManagerConfigOptions.h"
 #include "Mojo/Support/CompilerProfiling.h"
+#include "Mojo/ToolCommon/IRPrintFilter.h"
 #include "Support/Compiler/TimeProfilerTimingManager.h"
 #include "Support/Config.h"
 #include "mlir/Pass/Pass.h"
@@ -45,8 +46,12 @@ PassManagerConfigOptions::configureWithTiming(mlir::PassManager &pm,
   M::configurePassManager(pm);
 
   if (applyPassManagerCLOptions) {
+    if (ErrorOrSuccess err = readAndClearIRPrintCLOptions())
+      return err;
     if (failed(mlir::applyPassManagerCLOptions(pm)))
       return Error("applyPassManagerCLOptions failed during configuring");
+    if (ErrorOrSuccess err = addFilteredIRPrinter(pm))
+      return err;
   }
 
   if (timing)

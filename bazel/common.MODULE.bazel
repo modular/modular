@@ -10,6 +10,7 @@ bazel_dep(name = "curl", version = "8.12.0")
 bazel_dep(name = "fmt", version = "11.2.0")
 bazel_dep(name = "freetype", version = "2.14.1")
 bazel_dep(name = "gazelle", version = "0.51.3")
+bazel_dep(name = "googletest", version = "1.17.0.bcr.2")
 bazel_dep(name = "glfw", version = "3.3.9.bcr.1")
 bazel_dep(name = "google_benchmark", version = "1.9.4")
 bazel_dep(name = "grpc", version = "1.76.0.bcr.1", repo_name = "com_github_grpc_grpc")
@@ -19,7 +20,7 @@ bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "protobuf", version = "33.5", repo_name = "com_google_protobuf")
 bazel_dep(name = "rules_cc", version = "0.2.26")
 bazel_dep(name = "rules_nodejs", version = "6.7.3")
-bazel_dep(name = "rules_mojo")
+bazel_dep(name = "rules_mojo", version = "0.10.0")
 bazel_dep(name = "rules_multirun", version = "0.13.0")
 bazel_dep(name = "rules_pkg", version = "1.0.1")
 bazel_dep(name = "rules_proto", version = "7.1.0")
@@ -41,16 +42,7 @@ bazel_dep(name = "zstd", version = "1.5.7.bcr.1", repo_name = "llvm_zstd")
 # TODO: Bump when deps go past this version
 bazel_dep(name = "nlohmann_json", version = "3.12.0.bcr.1")
 
-bazel_dep(name = "buildifier_prebuilt", version = "8.2.1", dev_dependency = True)
-
-archive_override(
-    module_name = "rules_mojo",
-    integrity = "sha256-H163tN1rg1KpU3Fy9Nz2AttarEAzg0C/RzuboQ71tkA=",
-    strip_prefix = "rules_mojo-db4e1aeddee9abe87155caaaa0c62d593eb7b6ab",
-    urls = [
-        "https://github.com/modular/rules_mojo/archive/db4e1aeddee9abe87155caaaa0c62d593eb7b6ab.tar.gz",
-    ],
-)
+bazel_dep(name = "buildifier_prebuilt", version = "10.3.0.2", dev_dependency = True)
 
 toolchains = use_extension("@rules_rs//rs/toolchains:module_extension.bzl", "toolchains")
 toolchains.toolchain(
@@ -101,6 +93,22 @@ rules_rust.patch(
 register_toolchains(
     "@default_rust_toolchains//...",
     "@rules_rust//extensions/pyo3/toolchains:toolchain",
+)
+
+rules_rust_bindgen = use_extension("@rules_rs//rs:rules_rust_bindgen.bzl", "rules_rust_bindgen")
+use_repo(rules_rust_bindgen, "rules_rust_bindgen")
+
+register_toolchains("@rules_rust_bindgen//:all")
+
+single_version_override(
+    module_name = "rules_rs",
+    patch_strip = 1,
+    patches = [
+        # A path dependency outside the root workspace inherits from its own
+        # workspace's manifest, as rust_kv's crates do, which crate.from_cargo
+        # otherwise reads as having none.
+        "//bazel/public-patches:rules_rs-path-package-workspace.patch",
+    ],
 )
 
 bazel_dep(name = "rules_mypy", version = "0.41.0", dev_dependency = True)
@@ -272,6 +280,82 @@ http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "ht
 
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
 
+# ......................... Hardware plugins ..............................
+
+# Each plugin's toolchains resolve only on its own device platform. They come
+# ahead of the default Mojo toolchains, which would otherwise win.
+register_toolchains(
+    "//plugins/dragonfly/bazel/toolchain:all",
+    "//plugins/example/bazel/toolchain:all",
+    "//plugins/opencl/bazel/toolchain:all",
+)
+
+# Headers only, for //plugins/opencl's driver, which opens the OpenCL
+# runtime at run time. `includes` makes them arrive as `-isystem`.
+http_archive(
+    name = "opencl_headers",
+    build_file_content = """
+load("@rules_cc//cc:defs.bzl", "cc_library")
+cc_library(
+    name = "opencl_headers",
+    hdrs = glob(["CL/*.h"]),
+    defines = ["CL_TARGET_OPENCL_VERSION=300"],
+    includes = ["."],
+    visibility = ["//visibility:public"],
+)""",
+    sha256 = "98f0a3ea26b4aec051e533cb1750db2998ab8e82eda97269ed6efe66ec94a240",
+    strip_prefix = "OpenCL-Headers-2025.07.22",
+    url = "https://github.com/KhronosGroup/OpenCL-Headers/archive/refs/tags/v2025.07.22.tar.gz",
+)
+
+# Weights for the //plugins/dragonfly GPT-2 tests.
+http_archive(
+    name = "gpt2-weights-fp16",
+    build_file_content = """
+filegroup(
+    name = "gpt2-weights-fp16",
+    srcs = glob(["**/gpt2.bin"]),
+    visibility = ["//visibility:public"],
+)""",
+    sha256 = "7468a9a5546e1b06bcabbc6947cb6306ff383f835ff89dc751eed7f1c56a129e",
+    url = "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/gpt2-weights-fp16/1/7468a9a5546e1b06bcabbc6947cb6306ff383f835ff89dc751eed7f1c56a129e/gpt2-weights-fp16.tar.gz",
+)
+
+# Vendored Gemma 4 tokenizer artifact (5.2 MB) — too large to track in git.
+# Hosted via `utils/upload-public-bazel-artifact.sh gemma4-tokenizer 2 …`,
+# which wraps the input file in a `gemma4-tokenizer.tar.gz` tarball. The
+# tarball contains just `gemma4_tokenizer.json.gz` at its root (upload was
+# run from inside the `data/` directory). `http_archive` extracts it; the
+# `genrule` in `tokenizer/crates/tokenizer-core/BUILD.bazel` copies the
+# extracted file to the crate-relative path `data/gemma4_tokenizer.json.gz`
+# so `include_bytes!` in `gemma4.rs` resolves the same way as if the file
+# were in-tree. The `tokenizer/Makefile` `data` target downloads + extracts
+# the same tarball for cargo-only builds (mammoth's Docker multistage).
+http_archive(
+    name = "gemma4_tokenizer_blob",
+    build_file_content = """exports_files(["gemma4_tokenizer.json.gz"])""",
+    sha256 = "1d63b46f96a91f190dd86d633791016f5168b59abcea324b0bbeb2776cb446f3",
+    url = "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/gemma4-tokenizer/2/1d63b46f96a91f190dd86d633791016f5168b59abcea324b0bbeb2776cb446f3/gemma4-tokenizer.tar.gz",
+)
+
+# Qwen3.5-9B's `tokenizer.json` (3.4 MB), hosted because `utils/lint_file_paths.py`
+# caps in-git files at 2 MB. 3.6 and 3.8 share it but for their `<model>_special.json`.
+http_archive(
+    name = "qwen35_tokenizer_blob",
+    build_file_content = """exports_files(["qwen35_tokenizer.json.gz"])""",
+    sha256 = "cbeb10a1d2f0a873a47e137c0a3d4bf95d2308b8621b57480814f2f81bf10d2e",
+    url = "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/qwen35-tokenizer/1/cbeb10a1d2f0a873a47e137c0a3d4bf95d2308b8621b57480814f2f81bf10d2e/qwen35-tokenizer.tar.gz",
+)
+
+# Nemotron-3.5-Lightning's `tokenizer.json` (2.7 MB), hosted because
+# `utils/lint_file_paths.py` caps in-git files at 2 MB.
+http_archive(
+    name = "nemotron_35_lightning_tokenizer_blob",
+    build_file_content = """exports_files(["nemotron_35_lightning_tokenizer.json.gz"])""",
+    sha256 = "9649a6d383b5c2ea07257f83e954485d04b4e677455037acbe1ae4ce41cf0d9d",
+    url = "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/nemotron-35-lightning-tokenizer/1/9649a6d383b5c2ea07257f83e954485d04b4e677455037acbe1ae4ce41cf0d9d/nemotron-35-lightning-tokenizer.tar.gz",
+)
+
 libkineto_repository = use_repo_rule("//bazel/public-patches:libkineto.bzl", "libkineto_repository")
 
 # ......................... NIXL (KV transfer) ................................
@@ -404,46 +488,6 @@ http_archive(
     integrity = "sha256-4Zqotj1uapDuoI6YAefwrvDEi9gTd7PkPGBO6Ek39P4=",
     strip_prefix = "libnvptxcompiler-linux-sbsa-{}-archive".format(NVPTX_COMPILER_VERSION),
     url = "https://developer.download.nvidia.com/compute/cuda/redist/libnvptxcompiler/linux-sbsa/libnvptxcompiler-linux-sbsa-{}-archive.tar.xz".format(NVPTX_COMPILER_VERSION),
-)
-
-CUFILE_VERSION = "1.18.0.66"
-
-http_archive(
-    name = "libcufile_x86_64",
-    build_file_content = """
-load("@rules_cc//cc:defs.bzl", "cc_library")
-cc_library(
-    name = "libcufile",
-    srcs = ["lib/libcufile_static.a"],
-    hdrs = ["include/cufile.h"],
-    includes = ["include"],
-    visibility = ["//visibility:public"],
-)""",
-    patches = [
-        "//bazel/public-patches:cufile.patch",
-    ],
-    sha256 = "be4b6376f9e407176f5bc1802c873a79ba629bc2b0b928a7b059471ef0d90081",
-    strip_prefix = "libcufile-linux-x86_64-{}-archive".format(CUFILE_VERSION),
-    url = "https://developer.download.nvidia.com/compute/cuda/redist/libcufile/linux-x86_64/libcufile-linux-x86_64-{}-archive.tar.xz".format(CUFILE_VERSION),
-)
-
-http_archive(
-    name = "libcufile_aarch64",
-    build_file_content = """
-load("@rules_cc//cc:defs.bzl", "cc_library")
-cc_library(
-    name = "libcufile",
-    srcs = ["lib/libcufile_static.a"],
-    hdrs = ["include/cufile.h"],
-    includes = ["include"],
-    visibility = ["//visibility:public"],
-)""",
-    patches = [
-        "//bazel/public-patches:cufile.patch",
-    ],
-    sha256 = "197ee55e3882016106c6c3007c71a30f01393ec61a2497f1bad0bd411e2edf1a",
-    strip_prefix = "libcufile-linux-sbsa-{}-archive".format(CUFILE_VERSION),
-    url = "https://developer.download.nvidia.com/compute/cuda/redist/libcufile/linux-sbsa/libcufile-linux-sbsa-{}-archive.tar.xz".format(CUFILE_VERSION),
 )
 
 # .........................CUDA Driver and NVML ...............................
@@ -811,6 +855,7 @@ mojo.gpu_toolchains(
         "B100": "b100",
         "B200": "b200",
         "B300": "b300",
+        "VR NVL72": "rubin",
         " RTX 5090": "rtx5090",
         "Laptop GPU": "",
         "RTX 4070 Ti": "",
@@ -853,6 +898,7 @@ mojo.gpu_toolchains(
         "b100": "nvidia:sm_100a",
         "b200": "nvidia:sm_100a",
         "b300": "nvidia:sm_103a",
+        "rubin": "nvidia:sm_107a",
         "h100": "nvidia:sm_90a",
         "h200": "nvidia:sm_90a",
         "l4": "nvidia:sm_89",

@@ -42,13 +42,13 @@ def test_enqueue_compiled_kernel_accepts_closure_argument(
     var captured = Int32(42)
 
     def closure(
-        value: Int32, dst: MutPointer[Int32, MutUntrackedOrigin]
+        value: Int32, dst: MutPointer[Int32, MutUnsafeUntrackedOrigin]
     ) {var captured}:
         dst[] = captured + value
 
     assert_closure_encodable[type_of(closure)]()
 
-    comptime kernel = apply_closure[MutUntrackedOrigin, type_of(closure)]
+    comptime kernel = apply_closure[MutUnsafeUntrackedOrigin, type_of(closure)]
     var compiled = ctx.compile_function[kernel]()
     ctx.enqueue_function(
         compiled,

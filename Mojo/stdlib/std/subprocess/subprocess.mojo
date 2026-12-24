@@ -32,7 +32,7 @@ struct _POpenHandle:
     var _handle: FilePtr
 
     def __init__(out self, var cmd: String, var mode: String = "r") raises:
-        """Construct the _POpenHandle using the command and mode provided.
+        """Constructs the _POpenHandle using the command and mode provided.
 
         Args:
           cmd: The command to open.
@@ -65,7 +65,7 @@ struct _POpenHandle:
             * The data written by the subprocess is not valid UTF-8.
         """
         var len: Int = 0
-        var line = Optional[Pointer[c_char, MutUntrackedOrigin]]()
+        var line = Optional[Pointer[c_char, MutUnsafeUntrackedOrigin]]()
         var res = String()
 
         while True:

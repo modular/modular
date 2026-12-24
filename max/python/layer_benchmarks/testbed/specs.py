@@ -48,14 +48,6 @@ from testbed.harnesses.gemma4_attention import (
     Gemma4AttentionHarness,
     Gemma4AttentionStaticParams,
 )
-from testbed.harnesses.gpt_oss_attention import (
-    GptOssAttentionHarness,
-    GptOssAttentionStaticParams,
-)
-from testbed.harnesses.olmo2_attention import (
-    Olmo2AttentionHarness,
-    Olmo2AttentionStaticParams,
-)
 from testbed.harnesses.qwen2_5vl_attention import (
     Qwen25VLAttentionHarness,
     Qwen25VLAttentionStaticParams,
@@ -65,10 +57,6 @@ from testbed.harnesses.qwen3_attention import (
     Qwen3AttentionStaticParams,
 )
 from testbed.harnesses.rms_norm import RMSNormHarness, RMSNormStaticParams
-from testbed.harnesses.text_encoder import (
-    TextEncoderHarness,
-    TextEncoderStaticParams,
-)
 from testbed.harnesses.wan_vae_attention import (
     WanVaeAttentionHarness,
     WanVaeAttentionStaticParams,
@@ -189,43 +177,6 @@ GEMMA4_ATTENTION = LayerSpec(
     ),
 )
 
-# openai/gpt-oss-120b config.
-GPT_OSS_ATTENTION = LayerSpec(
-    "gpt_oss_attention",
-    GptOssAttentionHarness,
-    GptOssAttentionStaticParams(
-        hidden_size=2880,
-        n_heads=64,
-        n_kv_heads=8,
-        head_dim=64,
-        max_seq_len=131072,
-        rope_theta=150000.0,
-        has_bias=True,
-        layer_type="full_attention",
-        local_window_size=128,
-        rope_factor=32.0,
-        rope_beta_fast=32.0,
-        rope_beta_slow=1.0,
-        rope_original_max_pos=4096,
-        rope_truncate=False,
-    ),
-)
-
-# OLMo-2-7B-like config.
-OLMO2_ATTENTION = LayerSpec(
-    "olmo2_attention",
-    Olmo2AttentionHarness,
-    Olmo2AttentionStaticParams(
-        hidden_size=4096,
-        n_heads=32,
-        n_kv_heads=8,
-        head_dim=128,
-        max_seq_len=4096,
-        rope_theta=500000.0,
-        rms_norm_eps=1e-5,
-    ),
-)
-
 # Qwen2.5-VL-3B config.
 QWEN2_5VL_ATTENTION = LayerSpec(
     "qwen2_5vl_attention",
@@ -260,24 +211,7 @@ RMS_NORM = LayerSpec(
     "rms_norm", RMSNormHarness, RMSNormStaticParams(dim=4096, eps=1e-6)
 )
 
-# Small smoke config; the production WAN 2.2 encoder is dialled in via env
-# vars, which diverge from this spec and so compile in the test (see
-# `layer_mefs.create_runner`).
-TEXT_ENCODER = LayerSpec(
-    "text_encoder",
-    TextEncoderHarness,
-    TextEncoderStaticParams(
-        vocab_size=1000,
-        d_model=256,
-        d_kv=32,
-        d_ff=512,
-        num_layers=2,
-        num_heads=8,
-        embed_seq_len=226,
-    ),
-)
-
-# Smoke config; production tiers come from env vars, as for TEXT_ENCODER.
+# Smoke config; production tiers come from env vars.
 WAN_VAE_ATTENTION = LayerSpec(
     "wan_vae_attention",
     WanVaeAttentionHarness,
@@ -293,12 +227,9 @@ SPECS: Mapping[str, LayerSpec[Any, Any, Any]] = {
         ATTENTION_WITH_ROPE_FP4,
         GEMMA3_ATTENTION,
         GEMMA4_ATTENTION,
-        GPT_OSS_ATTENTION,
-        OLMO2_ATTENTION,
         QWEN2_5VL_ATTENTION,
         QWEN3_ATTENTION,
         RMS_NORM,
-        TEXT_ENCODER,
         WAN_VAE_ATTENTION,
     )
 }

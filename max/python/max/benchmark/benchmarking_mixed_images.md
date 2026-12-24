@@ -40,17 +40,20 @@ remaining requests are unchanged.
 
 ## Flag reference
 
-| Flag                   | Description                                                                                                                                                                        | Default |
-|------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------|
-| `--image-fraction`     | Fraction (`0.0`-`1.0`) of requests (single-turn) or chat sessions (multi-turn) that get at least one image.                                                                        | `0.0`   |
-| `--image-count`        | Distribution for the number of images on a selected request or turn. Accepts a constant or a distribution string such as `DU(1,4)`.                                                | `1`     |
-| `--image-long-side`    | Distribution for each image's longer side, in pixels. Accepts a constant or a distribution string such as `U(224,1024)`.                                                           | `512`   |
-| `--image-aspect-ratio` | Distribution for each image's width divided by height. `1.0` produces square images; values above `1.0` produce landscape images; values below `1.0` produce portrait images.      | `1.0`   |
-| `--image-turn`         | Which user turn(s) in a multi-turn chat session get images: `first`, `last`, or `every`. Ignored for single-turn requests.                                                         | `first` |
-| `--image-num-turns`    | Distribution for the number of user turns in a chat session that gets images. A longer session is cut to the drawn length; a shorter one is kept. Unset keeps sessions as sampled. | unset   |
+| Flag                      | Description                                                                                                                                                                        | Default |
+|---------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------|
+| `--image-fraction`        | Fraction (`0.0`-`1.0`) of requests (single-turn) or chat sessions (multi-turn) that get at least one image.                                                                        | `0.0`   |
+| `--image-count`           | Distribution for the number of images on a selected request or turn. Accepts a constant or a distribution string such as `DU(1,4)`.                                                | `1`     |
+| `--image-long-side`       | Distribution for each image's longer side, in pixels. Accepts a constant or a distribution string such as `U(224,1024)`.                                                           | `512`   |
+| `--image-aspect-ratio`    | Distribution for each image's width divided by height. `1.0` produces square images; values above `1.0` produce landscape images; values below `1.0` produce portrait images.      | `1.0`   |
+| `--image-turn`            | Which user turn(s) in a multi-turn chat session get images: `first`, `last`, or `every`. Ignored for single-turn requests.                                                         | `first` |
+| `--image-num-turns`       | Distribution for the number of user turns in a chat session that gets images. A longer session is cut to the drawn length; a shorter one is kept. Unset keeps sessions as sampled. | unset   |
+| `--image-reuse-fraction`  | Fraction (`0.0`-`1.0`) of the requests or sessions with images whose images come from a shared pool instead of being drawn fresh.                                                  | `0.0`   |
+| `--image-reuse-pool-size` | Number of distinct images in the shared pool.                                                                                                                                      | `64`    |
 
 `--image-fraction` defaults to `0.0`, so none of these flags change behavior
-unless you set it above zero.
+unless you set it above zero. Setting `--image-reuse-fraction` above 0
+without it is an error.
 
 ## Multi-turn sessions
 
@@ -132,6 +135,70 @@ request.
 per-request field the prefix loop never sets, so the benchmark moves the
 constraint from the opening turn to the first turn the session sends. An image
 is part of the message history, so it needs no such move.
+
+## Reuse images across sessions
+
+Production clients often send the same image in more than one session, and
+the server's preprocess cache serves the repeats. By default every session
+draws new images, so a benchmark puts more vision load on the server than
+production does. `--image-reuse-fraction` sets the share of image-bearing
+requests or sessions that take their images from a shared pool instead:
+
+```bash
+max benchmark \
+  --model google/gemma-4-31B-it \
+  --backend modular-chat \
+  --endpoint /v1/chat/completions \
+  --dataset-name sharegpt \
+  --num-prompts 200 \
+  --image-fraction 0.3 \
+  --image-reuse-fraction 0.5 \
+  --image-reuse-pool-size 64
+```
+
+A pooled session keeps its drawn image count, but each image is a seeded pool
+entry with that entry's size and bytes. The share holds in every block of
+image-bearing sessions, apart from refusals: a session whose pooled images
+would exceed the max chat length keeps its fresh images, and the next untried
+image session takes its place (at a share of `1.0`, none can). With
+`--image-turn every`, a session can also repeat a pool entry on a later turn.
+
+Pooled images take their sizes from the pool's entries, so with
+`--image-long-side` or `--image-aspect-ratio` distributions the pooled sizes are
+a pool-size sample of the distribution, not a fresh draw per image. For a wide
+or heavy-tailed distribution, a small pool can shift the mean image tokens, and
+so the encoder load, of the pooled sessions.
+
+A production server has already seen the images that clients send again, so
+their first use in a run hits its preprocess cache. To match that, the benchmark
+primes the pool before each measured run (each load point and `--num-iters`
+iteration): it sends each pool entry that the sampled requests carry once (at
+most `--image-reuse-pool-size` requests per run), in a request with one image, a
+short text prompt, and a one-token output, at up to `--warmup-concurrency`
+requests in flight. Priming also warms the vision encoder cache, which lowers
+TTFT for pooled images. Priming finishes before the benchmark captures its
+baseline server metrics, so the priming requests count in neither the results
+nor the server metric deltas.
+
+After priming, with no eviction and one server process, every pooled image
+hits, so the extra hit rate is at most pooled images / all image parts sent,
+history resends included. The server drops preprocess cache entries that stay
+idle longer than `max_media_preprocess_cache_idle_seconds` (300 s by default).
+Keep the preprocessed pool within the cache budget,
+`max_vision_preprocess_cache_bytes` (10 GiB by default, capped by host memory);
+a pool that overflows it evicts its own entries, and fresh images compete for
+the same space. Priming removes most of the effect of the pool size on the hit
+rate, but not all of it: in a short run, a pool of 256 still hits a few points
+less often than a pool of 64. So pick the pool size once, then raise
+`--image-reuse-fraction` until the server's images encoded per request match
+production's.
+
+A pooled session takes all its images from the pool, and other image sessions
+draw all of theirs fresh, but a real client can mix reused and new images in one
+request. For the same number of fresh images, the total encoder work is the same
+either way, but fresh images arrive in larger bursts per request, so the spread
+of encoder work across requests, and with it the tail latency of image requests,
+can differ from production's.
 
 ## Matching a real image-size distribution
 

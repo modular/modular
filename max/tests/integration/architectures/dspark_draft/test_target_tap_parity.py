@@ -74,7 +74,7 @@ from max.graph import DeviceRef, Graph, TensorType, ops
 from max.graph.weights import load_weights
 from max.nn.kv_cache import MHAKVCacheParams, MultiKVCacheParams
 from max.nn.legacy.comm import Signals
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.legacy.outputs import ReturnHiddenStates
 from max.pipelines.architectures.gemma4.gemma4 import Gemma4TextModel
 from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
     ProportionalScalingParams,

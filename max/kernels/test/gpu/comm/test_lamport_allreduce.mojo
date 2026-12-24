@@ -60,11 +60,12 @@ from comm.allreduce import (
 from comm.allreduce_lamport_rmsnorm import lamport_allreduce_rmsnorm
 from comm.device_query import dispatch_select_comm_config, get_sm_version
 from internal_utils import human_readable_size
-from max.gpu.host import DeviceBuffer, DeviceContext, get_gpu_target
+from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 from max.gpu.primitives.grid_controls import PDLLevel
 from std.memory import bitcast
 from std.testing import assert_equal, assert_true
 from std.utils import StaticTuple
+from std.utils.numerics import nan
 
 # Sizes through the small (Lamport) regime. All must be whole 128-bit packs
 # (simd_width multiples on every target) and within
@@ -83,10 +84,14 @@ comptime test_gpu_counts = (2, 4, 8)
 
 # The two-shot kernel: 8 and 56 elements leave some ranks' partitions short
 # or empty, 144 and 192 rows of a 4096-wide bf16 tensor (1.125 and 1.5 MiB)
-# fit it only at 4 GPUs, and 0 stands for the largest message it takes. A
-# size it cannot take at a rank count is skipped.
+# fit it only at 4 and 8 GPUs, and 0 stands for the largest message it takes.
+# A size it cannot take at a rank count is skipped. The default dispatch never
+# picks it at 8 GPUs.
 comptime two_shot_test_lengths = (8, 56, 8 * 1024, 144 * 4096, 192 * 4096, 0)
-comptime two_shot_test_gpu_counts = (2, 4)
+comptime two_shot_test_gpu_counts = (2, 4, 8)
+
+# The mixed-size sequence: 2 GPUs in presubmit, 8 where the host has them.
+comptime mixed_size_test_gpu_counts = (2, 8)
 
 # Iterations per case: advances `flag` across many generations to exercise the
 # three-buffer rotation and the per-call clear. > 3 so the rotation wraps.
@@ -126,7 +131,7 @@ def lamport_allreduce_test[
     NUM_ITERS generations.
     """
     comptime assert ngpus in (2, 4, 8), "ngpus must be 2, 4, or 8"
-    comptime simd_width = simd_width_of[dtype, get_gpu_target()]()
+    comptime simd_width = simd_width_of[dtype, default_accelerator()]()
 
     var in_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var out_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
@@ -967,6 +972,7 @@ def lamport_coexist_test[
 def lamport_unsynced_skew_test[
     dtype: DType,
     ngpus: Int,
+    shots: Int = 0,
 ](list_of_ctx: List[DeviceContext[]], length: Int) raises:
     """Runs many Lamport allreduces back-to-back with NO cross-rank sync between
     calls, then verifies every call's result in one final pass.
@@ -983,12 +989,16 @@ def lamport_unsynced_skew_test[
 
     Each call uses a DISTINCT input/output slice of one big per-rank buffer, so
     every result survives to a single final verification pass -- no per-call
-    copy-back, hence no per-call sync. Inputs vary per call (value depends on
-    the call index), so a stale cross-generation read is a detectable wrong sum.
+    copy-back, hence no per-call sync. Inputs vary along the row and between
+    calls, so a stale cross-generation read, or a pack from the wrong two-shot
+    partition, is a detectable wrong sum. `shots` picks the kernel as in
+    `_allreduce_lamport_p2p`.
 
     Detection is timing-dependent -- run under `--runs_per_test`.
     """
     comptime assert ngpus in (2, 4, 8), "ngpus must be 2, 4, or 8"
+    # Coprime with every partition size, so all 8 two-shot partitions differ.
+    comptime period = 11
 
     var total = NUM_UNSYNCED_ITERS * length
     var in_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
@@ -1005,15 +1015,14 @@ def lamport_unsynced_skew_test[
         in_dev.append(list_of_ctx[i].enqueue_create_buffer[dtype](total))
         out_dev.append(list_of_ctx[i].enqueue_create_buffer[dtype](total))
 
-        # Fill all iterations' input slices once. Per-call value for rank i is
-        # (i+1) + (it % 5): varies across calls so a stale read of another
-        # generation's slice is a detectable wrong sum, and < 256 so the integer
-        # sum is exact in bf16.
+        out_dev[i].enqueue_fill(nan[dtype]())
+
+        # Element j of call it on rank i: (i + 1) + ((it + j) % period). The
+        # sum over 8 ranks is at most 116, so it is exact in bf16.
         ref h = host[i]
         for it in range(NUM_UNSYNCED_ITERS):
-            var v = Scalar[dtype](Scalar[dtype](i + 1) + Scalar[dtype](it % 5))
             for j in range(length):
-                h[it * length + j] = v
+                h[it * length + j] = Scalar[dtype](i + 1 + (it + j) % period)
         list_of_ctx[i].enqueue_copy(in_dev[i], h)
 
         signal_buffers.append(
@@ -1085,6 +1094,7 @@ def lamport_unsynced_skew_test[
             _allreduce_lamport_p2p[
                 ngpus=ngpus,
                 pdl_level=PDLLevel.OFF,
+                shots=shots,
             ](
                 in_tensors,
                 out_capture[i].layout,
@@ -1103,13 +1113,11 @@ def lamport_unsynced_skew_test[
         list_of_ctx[i].synchronize()
 
     for it in range(NUM_UNSYNCED_ITERS):
-        var expected_accum = Float32(0)
-        for i in range(ngpus):
-            expected_accum += Float32(i + 1) + Float32(it % 5)
-        var expected = Scalar[dtype](expected_accum)
-
-        for i in range(ngpus):
-            for j in range(length):
+        for j in range(length):
+            var expected = Scalar[dtype](
+                ngpus * (ngpus + 1) // 2 + ngpus * ((it + j) % period)
+            )
+            for i in range(ngpus):
                 var got = host[i][it * length + j]
                 try:
                     assert_equal(got, expected)
@@ -1369,17 +1377,21 @@ def main() raises:
         )
 
     # Mixed-size sequence sharing one signal buffer + one advancing flag, to
-    # expose the per-generation clear-extent bug. 2 GPUs is sufficient (the bug
-    # is rank-count independent). Race-dependent -- run under `--runs_per_test`.
-    comptime for dtype_idx in range(len(test_dtypes)):
+    # expose the per-generation clear-extent bug. The bug is rank-count
+    # independent, so presubmit's 2 GPUs show it. Race-dependent -- run under
+    # `--runs_per_test`.
+    comptime for gpu_idx, dtype_idx in product(
+        range(len(mixed_size_test_gpu_counts)), range(len(test_dtypes))
+    ):
+        comptime num_gpus = mixed_size_test_gpu_counts[gpu_idx]
         comptime dtype = test_dtypes[dtype_idx]
-        if DeviceContext.number_of_devices() < 2:
+        if DeviceContext.number_of_devices() < num_gpus:
             continue
         var ctx = List[DeviceContext[]]()
-        for i in range(2):
+        for i in range(num_gpus):
             ctx.append(DeviceContext(device_id=i))
-        print("====lamport-allreduce-mixed-", dtype, "-2")
-        lamport_mixed_size_test[dtype=dtype, ngpus=2](ctx, 112 * 1024)
+        print("====lamport-allreduce-mixed-", dtype, "-", num_gpus)
+        lamport_mixed_size_test[dtype=dtype, ngpus=num_gpus](ctx, 112 * 1024)
 
     # Two-shot and one-shot calls on one signal buffer, in both orders. An odd
     # pack count keeps the two-shot extent, `2 * part_packs`, apart from the
@@ -1462,6 +1474,13 @@ def main() raises:
             ctx.append(DeviceContext(device_id=i))
         print("====lamport-allreduce-unsynced-skew-", dtype, "-", num_gpus)
         lamport_unsynced_skew_test[dtype=dtype, ngpus=num_gpus](ctx, 8 * 1024)
+        print(
+            t"====lamport-allreduce-unsynced-skew-two-shot-{dtype}-{num_gpus}"
+        )
+        # Long enough for the two-shot kernel to launch several blocks a rank.
+        lamport_unsynced_skew_test[dtype=dtype, ngpus=num_gpus, shots=2](
+            ctx, 32 * 1024
+        )
 
     # Counter-wrap regression (KERN-3670): seed the device generation counter
     # just below 2^32 and run a sequence that crosses the uint32 wrap; every

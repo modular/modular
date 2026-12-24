@@ -107,7 +107,7 @@ def main():
             target=CompilationTarget[
                 _mlir_value=ParametricTargetWithTypeListPlugin[Ts]
             ](),
-            emission_kind="llvm",
+            emission_kind=.llvm,
         ]().asm
     )
 
@@ -123,7 +123,7 @@ def main():
             target=CompilationTarget[
                 _mlir_value=ParametricTargetWithTypeListPlugin[Us]
             ](),
-            emission_kind="llvm",
+            emission_kind=.llvm,
         ]().asm
     )
 
@@ -137,6 +137,6 @@ def main():
             target=CompilationTarget[
                 _mlir_value=ParametricTargetWithTypeListPlugin[Ps]
             ](),
-            emission_kind="llvm",
+            emission_kind=.llvm,
         ]().asm
     )

@@ -132,7 +132,7 @@ def arange[
         from layout import TileTensor, row_major
         from layout._fillers import arange
 
-        var storage = Array[Float32, 16](uninitialized=True)
+        var storage = Array[Float32, 16](fill=0.0)
         var tensor = TileTensor(storage, row_major[4, 4]())
         arange(tensor, 0, 0.5, 10)  # Fills with [0, 0.5, 1, 1.5, ...]
         ```
@@ -199,7 +199,7 @@ def random[
         from layout import TileTensor, row_major
         from layout._fillers import random
 
-        var storage = Array[Float32, 16](uninitialized=True)
+        var storage = Array[Float32, 16](fill=0.0)
         var tensor = TileTensor(storage, row_major[4, 4]())
         random(tensor, -1.0, 1.0)  # Fills with random values between -1 and 1
         ```

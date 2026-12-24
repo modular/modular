@@ -21,7 +21,7 @@ in the KV-cache budget (see :mod:`max.pipelines.lib.memory_ledger`).
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -35,12 +35,15 @@ from .vision_encoder_cache import (
 )
 
 if TYPE_CHECKING:
+    from max.nn.kv_cache import KVCacheParamInterface
+
     from .config import PipelineConfig
     from .registry import SupportedArchitecture
 
 __all__ = [
     "FreeMemory",
     "MemoryPlan",
+    "apply_single_alloc_cap",
     "plan_memory",
     "vision_cache_plan",
 ]
@@ -48,6 +51,20 @@ __all__ = [
 logger = logging.getLogger("max.pipelines")
 
 _DEFAULT_BATCH_SIZE = 512
+# A host-only pipeline batches fewer rows: the CPU runs a decode step's
+# matmuls itself, so past a few dozen rows a step grows with the batch. Up to
+# there, batching amortizes the weight reads that bound a decode step, as on
+# an accelerator.
+_DEFAULT_HOST_BATCH_SIZE = 64
+
+
+def _default_batch_size(has_kv: bool, devices: Sequence[Device]) -> int:
+    """The batch size a pipeline plans when the user sets none."""
+    if not has_kv:
+        return 1
+    if devices and all(d.is_host for d in devices):
+        return _DEFAULT_HOST_BATCH_SIZE
+    return _DEFAULT_BATCH_SIZE
 
 
 @dataclass(frozen=True)
@@ -314,6 +331,31 @@ def vision_cache_plan(
     )
 
 
+def apply_single_alloc_cap(
+    params: KVCacheParamInterface,
+    devices: Sequence[Device],
+    cache_bytes: int,
+) -> int:
+    """Caps the KV cache at the devices' largest single allocations.
+
+    The cache is one buffer per device.
+
+    Args:
+        params: The cache's parameters. A cache that maps its pages on demand
+            is exempt.
+        devices: The devices the cache spans.
+        cache_bytes: The uncapped budget.
+
+    Returns:
+        ``cache_bytes``, capped at the sum of
+        :attr:`max.driver.Device.max_single_alloc_size` over ``devices``
+        unless the cache is exempt.
+    """
+    if params.maps_pages_on_demand:
+        return cache_bytes
+    return min(cache_bytes, sum(d.max_single_alloc_size for d in devices))
+
+
 def plan_memory(
     pipeline_config: PipelineConfig,
     arch: SupportedArchitecture,
@@ -373,12 +415,11 @@ def plan_memory(
     has_kv = isinstance(arch_config, ArchConfigWithKVCache)
 
     user_batch = runtime.max_batch_size
-    if user_batch is not None:
-        batch = user_batch
-    elif not has_kv or (len(devices) == 1 and devices[0].is_host):
-        batch = 1
-    else:
-        batch = _DEFAULT_BATCH_SIZE
+    batch = (
+        user_batch
+        if user_batch is not None
+        else _default_batch_size(has_kv, devices)
+    )
     if batch > runtime.max_batch_input_tokens:
         logger.info(
             "max_batch_size of %d cannot be larger than max_batch_input_tokens "
@@ -448,10 +489,7 @@ def plan_memory(
             f"device_memory_utilization={utilization}. Try a smaller model, a "
             "smaller precision, or more devices."
         )
-    # One buffer per device; a device caps its largest allocation.
-    cache_bytes = min(
-        cache_bytes, sum(d.max_single_alloc_size for d in devices)
-    )
+    cache_bytes = apply_single_alloc_cap(params, devices, cache_bytes)
     vision_bytes, vision_plan = vision_cache_plan(
         pipeline_config, vision_row, cache_bytes, len(devices)
     )
@@ -460,6 +498,9 @@ def plan_memory(
         params=params,
         available_cache_memory=kv_bytes,
         model_name=model_config.model_name,
+        # The manager prefills in chunks of this length, or
+        # encodes a prompt whole when it is None.
+        max_num_input_tokens=runtime.max_num_input_tokens,
     )
     if capacity is not None and capacity < max_length:
         logger.warning(

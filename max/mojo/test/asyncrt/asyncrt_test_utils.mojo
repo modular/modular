@@ -15,7 +15,7 @@ from std.sys.defines import get_defined_string
 from std.sys import CompilationTarget
 
 from max.gpu.host import DeviceContext
-from max.gpu.host.info import get_gpu_info, default_accelerator
+from max.gpu.host.info import default_accelerator
 
 comptime api_cfg = get_defined_string["MODULAR_ASYNCRT_DEVICE_CONTEXT_V2"]()
 

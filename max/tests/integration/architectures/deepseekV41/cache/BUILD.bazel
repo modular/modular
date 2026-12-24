@@ -115,3 +115,16 @@ filegroup(
     name = "py_srcs",
     srcs = glob(["**/*.py"]),
 )
+
+# How many rows a CSA2 call's prefill workspace holds, and that every step the
+# host flag sends to the prefill names no more slots than that. Trace only.
+modular_py_test(
+    name = "test_prefill_route",
+    size = "small",
+    srcs = ["test_prefill_route.py"],
+    deps = [
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/architectures/deepseekV41",
+    ],
+)

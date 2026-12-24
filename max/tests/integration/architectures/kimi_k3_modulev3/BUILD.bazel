@@ -193,6 +193,8 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3/dspark",
     ],
     deps = [
+        "//max/python/max/dtype",
+        "//max/python/max/nn/_graph_ops",
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3/dspark",
         "//max/python/max/pipelines/speculative",
@@ -255,6 +257,20 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/speculative",
+    ],
+)
+
+# The KDA layer refuses in-forward checkpoints under a verify binding before
+# any op runs, so this needs no GPU.
+modular_py_test(
+    name = "kda_attention_verify_refusal_tests_cpu",
+    srcs = ["test_kda_attention_verify_refusal.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
     ],
 )
 
@@ -350,7 +366,7 @@ modular_py_test(
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",
-        "//max/python/max/nn/legacy",
+        "//max/python/max/nn",
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
         "//max/python/max/pipelines/lib",
         "//max/tests/integration/test_common:vision_preprocess_parity",
@@ -1011,7 +1027,10 @@ modular_eager_py_test(
     },
     gpu_constraints = ["//:has_gpu"],
     precompile_mefs = True,
-    tags = ["gpu"],
+    tags = [
+        "gpu",
+        "requires-device-graphs",
+    ],
     target_compatible_with = select({
         "@platforms//os:macos": ["@platforms//:incompatible"],
         "//conditions:default": [],
@@ -1183,7 +1202,6 @@ modular_eager_py_test(
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",
-        "//max/python/max/nn:core",
         "//max/python/max/nn/kv_cache",
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
         "//max/python/max/pipelines/lib",
@@ -1220,6 +1238,31 @@ modular_eager_py_test(
     name = "model_kda_shared_pool_tests_gpu",
     size = "enormous",
     srcs = ["test_model_kda_shared_pool.py"],
+    exec_properties = {
+        "test.resources:gpu-memory": "2",
+    },
+    gpu_constraints = ["//:has_gpu"],
+    tags = ["gpu"],
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        requirement("numpy"),
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
+    ],
+)
+
+# The only test that catches the KDA layer reading the wrong row of the
+# whole checkpoint tables: each op reads its layer's row itself, and the
+# kernel tests take one layer's rows by pointer.
+modular_eager_py_test(
+    name = "kda_attention_checkpoints_tests_gpu",
+    size = "enormous",
+    srcs = ["test_kda_attention_checkpoints.py"],
     exec_properties = {
         "test.resources:gpu-memory": "2",
     },
@@ -1343,7 +1386,7 @@ modular_eager_py_test(
 # the gfx950 mixed-verify rollback run in the postsubmit sibling below.
 # K3 does not serve mixed verify yet, and the mixed case nearly doubles
 # this target's MI355 time.
-modular_eager_py_test(
+modular_py_test(
     name = "spec_kda_rollback_tests_gpu",
     size = "enormous",
     srcs = ["test_spec_kda_rollback.py"],
@@ -1355,6 +1398,9 @@ modular_eager_py_test(
         "test.resources:gpu-memory": "2",
     },
     gpu_constraints = ["//:has_gpu"],
+    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    precompile_mefs = True,
+    precompile_shards = 2,
     tags = ["gpu"],
     target_compatible_with = select({
         "@platforms//os:macos": ["@platforms//:incompatible"],
@@ -1363,9 +1409,11 @@ modular_eager_py_test(
     deps = [
         requirement("numpy"),
         "//max/python/max:tensor",
+        "//max/python/max/_interpreter_ops",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",
+        "//max/python/max/nn",
         "//max/python/max/nn/kv_cache",
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
         "//max/python/max/pipelines/speculative",
@@ -1403,6 +1451,7 @@ modular_eager_py_test(
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",
+        "//max/python/max/nn",
         "//max/python/max/nn/kv_cache",
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
         "//max/python/max/pipelines/speculative",
@@ -1438,31 +1487,22 @@ modular_eager_py_test(
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",
+        "//max/python/max/nn",
         "//max/python/max/nn/kv_cache",
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
         "//max/python/max/pipelines/speculative",
     ],
 )
 
-modular_eager_py_test(
-    name = "output_head_tests_gpu",
-    size = "enormous",
+modular_py_test(
+    name = "output_head_tests_cpu",
     srcs = ["test_output_head.py"],
-    exec_properties = {
-        "test.resources:gpu-memory": "2",
-    },
-    gpu_constraints = ["//:has_gpu"],
-    tags = ["gpu"],
-    target_compatible_with = select({
-        "@platforms//os:macos": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),
     deps = [
-        requirement("numpy"),
         "//max/python/max:tensor",
         "//max/python/max/driver",
         "//max/python/max/dtype",
-        "//max/python/max/nn:core",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
     ],
 )
@@ -1627,7 +1667,7 @@ modular_eager_py_test(
         "//max/python/max:tensor",
         "//max/python/max/driver",
         "//max/python/max/dtype",
-        "//max/python/max/nn:core",
+        "//max/python/max/nn",
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
     ],
 )
@@ -1653,24 +1693,30 @@ modular_eager_py_test(
     ],
 )
 
-modular_eager_py_test(
+modular_py_test(
     name = "tp_decoder_layer_tests_gpu",
     size = "enormous",
     srcs = ["test_tp_decoder_layer.py"],
-    env = {"MAX_EAGER_EXECUTOR": "fallback-internal"},
     exec_properties = {
         "test.resources:gpu-1": "0",
         "test.resources:gpu-2": "0.01",
         "test.resources:gpu-memory": "16",
     },
+    gpu_constraints = ["//:has_multi_gpu"],
+    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    precompile_device_count = 2,
+    precompile_mefs = True,
+    precompile_shards = 2,
     tags = ["gpu"],
-    target_compatible_with = ["//:has_multi_gpu"],
     deps = [
         ":moe_test_utils",
         requirement("numpy"),
         "//max/python/max:tensor",
+        "//max/python/max/_interpreter_ops",
         "//max/python/max/driver",
         "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
     ],
 )
@@ -1715,6 +1761,7 @@ modular_eager_py_test(
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
         "//max/python/max/pipelines/lib",
     ],
@@ -1823,10 +1870,7 @@ modular_eager_py_test(
     # MI355-only: 12 heads split across TP2 is 6 MLA heads per rank, a count
     # the NVIDIA SM100 dispatch table (compute_mla_dispatch_scalars_runtime)
     # does not bind.
-    gpu_constraints = ["//:has_gpu"] + select({
-        "//:mi355_gpu": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
+    gpu_constraints = ["//:mi355_gpu"],
     tags = [
         "gpu",
         "postsubmit",

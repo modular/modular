@@ -1804,8 +1804,8 @@ modular_shared_library(
 
 modular_cc_library(
     name = "SafeTensor",
-    srcs = ["lib/Support/SafeTensor/SafeTensor.cpp"],
-    hdrs = ["include/GraphCompiler/Support/SafeTensor/SafeTensor.h"],
+    srcs = glob(["lib/Support/SafeTensor/*.cpp"]),
+    hdrs = glob(["include/GraphCompiler/Support/SafeTensor/*.h"]),
     deps = [
         ":DeviceDriver",
         "//MLRT:Driver/DeviceContext.static",

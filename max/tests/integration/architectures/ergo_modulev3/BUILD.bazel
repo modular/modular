@@ -12,7 +12,7 @@ filegroup(
 )
 
 # hf_config_shims.py is shared by many models, so this catches an edit to
-# another shim, or a transformers upgrade that changes how PretrainedConfig
+# another shim, or a transformers upgrade that changes how PreTrainedConfig
 # keeps these fields.
 modular_py_test(
     name = "test_hf_config_shim",
@@ -21,5 +21,88 @@ modular_py_test(
     deps = [
         "//max/python/max/pipelines/architectures",
         requirement("transformers"),
+    ],
+)
+
+# RoutedSpan (pipelines/lib/reasoning.py) is shared by the parsers that route
+# by token id, so this catches a change to it splitting Ergo's output wrong.
+modular_py_test(
+    name = "test_reasoning",
+    srcs = ["test_reasoning.py"],
+    deps = ["//max/python/max/pipelines/architectures/ergo_modulev3"],
+)
+
+# TextTokenizer (pipelines/lib/tokenizer.py), whose
+# _generate_prompt_and_token_ids and _flatten_message Ergo overrides, and
+# TextGenerationRequestMessage.flatten_content are shared by every text
+# tokenizer, so this catches a change to them reaching the chat template or
+# the encoder around Ergo's control-token handling.
+modular_py_test(
+    name = "test_tokenizer",
+    srcs = ["test_tokenizer.py"],
+    # tokenizers comes with transformers and has no unversioned alias.
+    ignore_unresolved_imports = [
+        "tokenizers.AddedToken",
+        "tokenizers.Tokenizer",
+        "tokenizers.models.BPE",
+    ],
+    deps = [
+        "//max/python/max/pipelines/architectures/ergo_modulev3",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/modeling",
+        requirement("transformers"),
+    ],
+)
+
+# StructuralTagToolParser (pipelines/lib/tool_parsing.py), the vendored
+# xgrammar structural-tag formats, build_xgrammar_tool_grammar and
+# GrammarEnforcementState are shared, so this catches a change to them
+# breaking Ergo's calls, its grammar, or where the grammar ends reasoning.
+modular_py_test(
+    name = "test_tool_parser",
+    srcs = ["test_tool_parser.py"],
+    # tokenizers comes with transformers and has no unversioned alias.
+    ignore_unresolved_imports = [
+        "tokenizers.AddedToken",
+        "tokenizers.Tokenizer",
+        "tokenizers.models.WordLevel",
+    ],
+    deps = [
+        "//max/python/max:_core",
+        "//max/python/max/pipelines/architectures/ergo_modulev3",
+        "//max/python/max/pipelines/context",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/modeling",
+        requirement("numpy"),
+        requirement("transformers"),
+    ],
+)
+
+# Stages the routed-expert combine without compiling. Guards the shared
+# row-indexed MXFP8 quantize, which reads `moe_create_indices`' order to take
+# each slot's token row.
+modular_py_test(
+    name = "test_routed_combine",
+    srcs = ["test_routed_combine.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/mlir",
+        "//max/python/max/pipelines/architectures/ergo_modulev3",
+    ],
+)
+
+# Stages the residual join without compiling. The join picks one of four ops
+# and orders its operands, and a wrong operand of the right shape would run.
+modular_py_test(
+    name = "test_residual_join",
+    srcs = ["test_residual_join.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/mlir",
+        "//max/python/max/pipelines/architectures/ergo_modulev3",
     ],
 )

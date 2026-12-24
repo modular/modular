@@ -40,15 +40,17 @@ from max import tree
 from max.driver import Buffer, Device
 from max.graph import BufferType, TensorType, Value
 from max.nn.legacy.layer import Module
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import TapSpec
 from max.pipelines.context import TextContext
 
 from ..block_driver import BlockBatch, BlockProposer
+from ..block_driver import SpecWatermark as _SpecWatermark
 from ..config import SpeculativeConfig
 from ..driver import SequentialBatch, SequentialProposer
 from ..spec_target import Verified
 from .target_adapter import (
     STAGE_BOUNDARY,
+    LazyByMethod,
     SpecGraphTrace,
     TargetAdapter,
     TracedSpecGraph,
@@ -65,6 +67,7 @@ does, because its latent and indexer stay fully resident."""
 __all__ = [
     "HISPARSE_INPUTS",
     "STAGE_BOUNDARY",
+    "LazyByMethod",
     "SpecGraphTrace",
     "TracedSpecGraph",
     "VerifyFn",
@@ -94,6 +97,7 @@ __all__ = [
     "replay_extra",
     "replay_input_types",
     "sequential_proposer",
+    "served_spec_methods",
     "signal_buffer_index",
     "speculates_on_last_stage",
     "successor_replay",
@@ -104,6 +108,7 @@ __all__ = [
     "verify_commits_long_rows",
     "verify_for",
     "verify_takes_prefill_rows",
+    "watermark",
     "wires_head_score",
 ]
 
@@ -113,9 +118,10 @@ VerifyFn = Callable[[SequentialBatch | BlockBatch], Verified[Any]]
 
 _TARGET_ADAPTERS: Mapping[str, str] = {
     "BeamForCausalLM_ModuleV3": ".beam_modulev3.spec_adapters",
-    "DeepseekV3ForCausalLM": ".deepseekV3.spec_adapters",
-    "DeepseekV4ForCausalLM": ".deepseekV4.spec_adapters",
-    "DeepseekV41ForCausalLM": ".deepseekV41.spec_adapters",
+    "DeepseekV3ForCausalLM": ".deepseekV3_common.spec_adapters",
+    # DFly2's adapter module holds the call, since it depends on the
+    # DSpark trunk's.
+    "DeepseekV41ForCausalLM": ".deepseekV41.dfly_spec_adapters",
     "Gemma4ForConditionalGeneration": ".gemma4.spec_adapters",
     "Gemma4ForConditionalGeneration_ModuleV3": ".gemma4_modulev3.spec_adapters",
     "Gemma4UnifiedForConditionalGeneration": ".gemma4.spec_adapters",
@@ -124,19 +130,17 @@ _TARGET_ADAPTERS: Mapping[str, str] = {
     ),
     "Glm5NextForConditionalGeneration_ModuleV3": ".glm5_next.spec_adapters",
     "GlmMoeDsaForCausalLM": ".glm5_1_modulev3.spec_adapters",
-    "GraniteForCausalLM": ".llama3.spec_adapters",
     "GraniteForCausalLM_ModuleV3": ".llama3_modulev3.spec_adapters",
     "HYV4ForCausalLM": ".hy_v4.spec_adapters",
     "HYV4ForCausalLM_ModuleV3": ".hy_v4.spec_adapters",
     "HYV4VLForConditionalGeneration_ModuleV3": ".hy_v4.vl_spec_adapters",
-    # DFly is Hy4-flash's one method, and its drafter's package holds the
-    # call, since that package depends on the target's.
+    # DFly is Hy4-flash's one method, and the adapter lives in the target's
+    # package, beside the drafter whose graph it builds.
     "HYV4FlashForConditionalGeneration_ModuleV3": (
-        ".dfly_hy_v4_flash.spec_adapters"
+        ".hy_v4_flash.dfly_spec_adapters"
     ),
     "Inkling2ForConditionalGeneration_ModuleV3": ".inkling2.spec_adapters",
     "InklingForConditionalGeneration": ".inkling.spec_adapters",
-    "KimiK25ForConditionalGeneration": ".kimik2_5.spec_adapters",
     "KimiK3ForConditionalGeneration_ModuleV3": (
         ".kimi_k3_modulev3.dspark.spec_adapters"
     ),
@@ -164,12 +168,6 @@ _TARGET_ADAPTERS: Mapping[str, str] = {
         ".qwen3_5_modulev3.spec_adapters"
     ),
     "Qwen4ExpForConditionalGeneration": "qwen4_exp_spec",
-    "UnifiedDSparkMiniMaxM3SparseForConditionalGeneration": (
-        "minimax_m3_dspark.spec_adapters"
-    ),
-    "UnifiedMTPMiniMaxM3SparseForConditionalGeneration": (
-        "minimax_m3_mtp.target_adapter"
-    ),
 }
 
 
@@ -181,7 +179,10 @@ def register_target_adapter(name: str, module: str) -> None:
     """Names the module that holds a custom target's :class:`TargetAdapter`.
 
     Spec decoding then finds the target's call under ``name``, which is an
-    architecture's name or a registered decoder's class name.
+    architecture's name or a registered decoder's class name. A registration
+    for an architecture MAX also adapts takes its place, so a package that
+    extends a built-in target, such as with a text watermark, serves it with
+    its own adapter.
 
     Args:
         name: The target's name.
@@ -192,9 +193,9 @@ def register_target_adapter(name: str, module: str) -> None:
 
 def _adapter_module(target_arch: str) -> str | None:
     """Returns the module of the target's adapter, or ``None``."""
-    if target_arch in _TARGET_ADAPTERS:
-        return _TARGET_ADAPTERS[target_arch]
-    return _REGISTERED_ADAPTERS.get(target_arch)
+    if target_arch in _REGISTERED_ADAPTERS:
+        return _REGISTERED_ADAPTERS[target_arch]
+    return _TARGET_ADAPTERS.get(target_arch)
 
 
 def _target_adapter(target_arch: str) -> TargetAdapter:
@@ -222,12 +223,24 @@ def has_adapter(target_arch: str) -> bool:
     return _adapter_module(target_arch) is not None
 
 
-def _adapter_if_any(target_arch: str) -> TargetAdapter | None:
-    """Returns the target's adapter, or ``None`` if neither name has one."""
+def served_spec_methods(target_arch: str) -> frozenset[str]:
+    """Returns the speculative methods this target serves.
+
+    Read by a target's own config when it sizes caches or refuses a
+    method, so the answer comes from the adapter the registry holds.
+    """
+    adapter = _adapter_if_any(target_arch)
+    return adapter.served_spec_methods if adapter is not None else frozenset()
+
+
+def _adapter_if_any(
+    target_arch: str, method: str | None = None
+) -> TargetAdapter | None:
+    """Returns the method's adapter, or ``None`` if neither name has one."""
     if has_adapter(target_arch) or has_adapter(
         target_arch.removesuffix("_ModuleV3")
     ):
-        return _target_adapter(target_arch)
+        return _adapter(target_arch, method)
     return None
 
 
@@ -241,7 +254,7 @@ def verify_for(
     target_arch: str,
     target: Module,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
     method: str,
 ) -> VerifyFn:
@@ -251,14 +264,14 @@ def verify_for(
         target_arch: The target checkpoint's architecture name.
         target: The module the target's pipeline model built.
         target_config: The config it was built from.
-        hidden_states: The hidden states it was built to return.
+        tap: The hidden-state tap the target was built to return.
         draft_config: The config the draft was built from.
         method: The speculative method the driver builds, which selects
             the target's per-method adapter when it has one (the dfly
             verify, say, over the trunk's DSpark form).
     """
     return _adapter(target_arch, method).verify(
-        target, target_config, hidden_states, draft_config
+        target, target_config, tap, draft_config
     )
 
 
@@ -385,8 +398,8 @@ def verify_commits_long_rows(target_arch: str, method: str) -> bool:
     """Returns whether the target's verify commits a long row.
 
     A long row is longer than one token and its drafts, and the commit must
-    happen in every recurrent leaf under ``method``. Mach's ``gen_mef``
-    writes the answer to the export's sidecar.
+    happen in every recurrent leaf under ``method``. The export records the
+    answer.
     """
     return _adapter(target_arch, method).verify_commits_long_rows
 
@@ -426,14 +439,16 @@ def verifies_per_row(
 
     The layout arguments are the export's; an adapter that declares no
     layout rule serves every layout its method does. A target with no
-    spec adapter wires none.
+    spec adapter wires none. The answer comes from the method's own
+    adapter, not the trunk's.
     """
-    adapter = _adapter_if_any(target_arch)
+    adapter = _adapter_if_any(target_arch, method)
     return (
         adapter is not None
         and method in adapter.per_row_verify_methods
         and per_row_verify_layout_error(
             target_arch,
+            method,
             data_parallel_degree=data_parallel_degree,
             hisparse=hisparse,
             decode_context_parallel_degree=decode_context_parallel_degree,
@@ -465,8 +480,24 @@ def merged_rows_marker(target_arch: str, method: str) -> bool:
     return adapter is not None and method in adapter.merged_rows_marker_methods
 
 
+def watermark(target_arch: str, method: str) -> _SpecWatermark | None:
+    """Returns the text watermark the target's block draft carries.
+
+    Args:
+        target_arch: The target checkpoint's architecture name.
+        method: The speculative method the pairing runs.
+
+    Returns:
+        The watermark a ``speculative.watermark`` export builds under
+        ``method``, or ``None`` when the target provides none.
+    """
+    adapter = _adapter_if_any(target_arch, method)
+    return None if adapter is None else adapter.watermark
+
+
 def per_row_verify_layout_error(
     target_arch: str,
+    method: str,
     *,
     data_parallel_degree: int,
     hisparse: bool,
@@ -476,9 +507,10 @@ def per_row_verify_layout_error(
     """Returns why the target cannot serve per-row verify on this layout.
 
     An adapter with no layout rule serves every layout, so only an
-    adapter that checked layouts apart refuses any.
+    adapter that checked layouts apart refuses any. The answer comes
+    from the method's own adapter, not the trunk's.
     """
-    adapter = _adapter_if_any(target_arch)
+    adapter = _adapter_if_any(target_arch, method)
     if adapter is None or adapter.per_row_verify_layout_error is None:
         return None
     return adapter.per_row_verify_layout_error(
@@ -522,9 +554,10 @@ def wires_head_score(target_arch: str, method: str) -> bool:
 
     A target with no spec adapter wires none. This is a route capability,
     not a model name: the ``head`` score source is exported only where the
-    drafter mounts the head.
+    drafter mounts the head. The answer comes from the method's own
+    adapter, not the trunk's.
     """
-    adapter = _adapter_if_any(target_arch)
+    adapter = _adapter_if_any(target_arch, method)
     return adapter is not None and method in adapter.head_score_methods
 
 
@@ -676,8 +709,23 @@ def block_proposer(
 ) -> BlockProposer[Any, Any] | None:
     """Returns the proposer of a draft that runs on its target's own state.
 
-    ``None`` for every other draft, which its method's proposer runs.
+    ``None`` for every other draft, which its method's proposer runs. The
+    route refuses the ``head`` score source unless the method wires a
+    checkpoint confidence head, so the rule lives here, not in each
+    proposer.
+
+    Raises:
+        ValueError: If the config asks for the ``head`` score source and the
+            method's drafter wires no confidence head.
     """
+    route_error = draft_score_source_route_error(
+        wired_head=wires_head_score(
+            target_arch, speculative.speculative_method or ""
+        ),
+        score_source=speculative.draft_score_source,
+    )
+    if route_error is not None:
+        raise ValueError(route_error)
     return _adapter(target_arch, speculative.speculative_method).block_proposer(
         verify, draft, draft_config, speculative
     )

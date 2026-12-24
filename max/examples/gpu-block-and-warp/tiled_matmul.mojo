@@ -77,13 +77,13 @@ comptime tile_b_layout = row_major[TILE_K, TILE_N]()
 
 def tiled_matmul_kernel(
     matrix_a: ImmTileTensor[
-        float_dtype, type_of(matrix_a_layout), ImmUntrackedOrigin
+        float_dtype, type_of(matrix_a_layout), ImmUnsafeUntrackedOrigin
     ],
     matrix_b: ImmTileTensor[
-        float_dtype, type_of(matrix_b_layout), ImmUntrackedOrigin
+        float_dtype, type_of(matrix_b_layout), ImmUnsafeUntrackedOrigin
     ],
     matrix_c: MutTileTensor[
-        float_dtype, type_of(matrix_c_layout), MutUntrackedOrigin
+        float_dtype, type_of(matrix_c_layout), MutUnsafeUntrackedOrigin
     ],
 ):
     # Thread and block indices

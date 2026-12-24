@@ -161,22 +161,6 @@ def struct():
 def trait():
     pass
 
-# expected-error @+1 {{'__async' cannot be used as a function name in this context}}
-def __async():
-    pass
-
-# expected-error @+1 {{'__await' cannot be used as a function name in this context}}
-def __await():
-    pass
-
-# expected-error @+1 {{'async' cannot be used as a function name in this context}}
-def async():
-    pass
-
-# expected-error @+1 {{'await' cannot be used as a function name in this context}}
-def await():
-    pass
-
 # expected-error @+1 {{'__extension' cannot be used as a function name in this context}}
 def __extension():
     pass
@@ -213,8 +197,8 @@ def yield():
 def __mlir_region():
     pass
 
-# expected-error @+1 {{'__get_address_as_uninit_lvalue' cannot be used as a function name in this context}}
-def __get_address_as_uninit_lvalue():
+# expected-error @+1 {{'__unsafe_assume_referent_lifetime' cannot be used as a function name in this context}}
+def __unsafe_assume_referent_lifetime():
     pass
 
 # expected-error @+1 {{'__get_mvalue_as_litref' cannot be used as a function name in this context}}
@@ -223,10 +207,6 @@ def __get_mvalue_as_litref():
 
 # expected-error @+1 {{'__get_litref_as_mvalue' cannot be used as a function name in this context}}
 def __get_litref_as_mvalue():
-    pass
-
-# expected-error @+1 {{'__get_address_as_owned_value' cannot be used as a function name in this context}}
-def __get_address_as_owned_value():
     pass
 
 # expected-error @+1 {{'origin_of' cannot be used as a function name in this context}}

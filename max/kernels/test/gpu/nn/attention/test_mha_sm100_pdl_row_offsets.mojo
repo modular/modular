@@ -110,10 +110,10 @@ comptime Collection = PagedKVCacheCollection[
     DT,
     KV_PARAMS,
     PAGE,
-    MutUntrackedOrigin,
-    ImmUntrackedOrigin,
-    ImmUntrackedOrigin,
-    MutUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
+    ImmUnsafeUntrackedOrigin,
+    ImmUnsafeUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
 ]
 
 
@@ -124,8 +124,8 @@ def padded_lut_cols(cols: Int) -> Int:
 # `nanosleep` can sleep for less than requested (PTX allows 0 to 2x), so the
 # delay is a `globaltimer` deadline and `nanosleep` only paces the poll.
 def _publish_offsets(
-    dst: MutPointer[Scalar[DType.uint32], MutUntrackedOrigin],
-    src: ImmPointer[Scalar[DType.uint32], ImmUntrackedOrigin],
+    dst: MutPointer[Scalar[DType.uint32], MutUnsafeUntrackedOrigin],
+    src: ImmPointer[Scalar[DType.uint32], ImmUnsafeUntrackedOrigin],
     n: Int32,
     delay_us: Int32,
 ):
@@ -136,26 +136,28 @@ def _publish_offsets(
         llvm_intrinsic["llvm.nvvm.nanosleep", NoneType](Int32(50_000))
     var i = thread_idx.x
     if i < Int(n):
-        dst[unsafe_offset=i] = src[unsafe_offset=i]
+        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
 
 def _probe(
-    seen_before_wait: MutPointer[Scalar[DType.uint32], MutUntrackedOrigin],
-    seen_after_wait: MutPointer[Scalar[DType.uint32], MutUntrackedOrigin],
-    offsets: MutPointer[Scalar[DType.uint32], MutUntrackedOrigin],
+    seen_before_wait: MutPointer[
+        Scalar[DType.uint32], MutUnsafeUntrackedOrigin
+    ],
+    seen_after_wait: MutPointer[Scalar[DType.uint32], MutUnsafeUntrackedOrigin],
+    offsets: MutPointer[Scalar[DType.uint32], MutUnsafeUntrackedOrigin],
     n: Int32,
 ):
     """Records the offsets it sees before and after its PDL wait."""
     var i = thread_idx.x
     if i < Int(n):
-        seen_before_wait[unsafe_offset=i] = offsets.unsafe_offset(
+        seen_before_wait.unsafe_offset(i)[] = offsets.unsafe_offset(
             i
         ).unsafe_load[volatile=True]()
     wait_on_dependent_grids()
     if i < Int(n):
-        seen_after_wait[unsafe_offset=i] = offsets.unsafe_offset(i).unsafe_load[
-            volatile=True
-        ]()
+        seen_after_wait.unsafe_offset(i)[] = offsets.unsafe_offset(
+            i
+        ).unsafe_load[volatile=True]()
 
 
 def _stale_window_opens(ctx: DeviceContext, delay_us: Int) raises:
@@ -374,17 +376,17 @@ struct _Inputs(Movable):
         var cache_tt = (
             TileTensor(self.cache_lengths, row_major(Int64(self.batch)))
             .as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin]()
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         )
         var lut_tt = (
             TileTensor(
                 self.lut, row_major(Int64(self.batch), Int64(self.lut_cols))
             )
             .as_imm()
-            .unsafe_origin_cast[ImmUntrackedOrigin]()
+            .unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         )
         var kv = Collection(
-            blocks_tt.unsafe_origin_cast[MutUntrackedOrigin](),
+            blocks_tt.unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
             cache_tt,
             lut_tt,
             UInt32(self.max_prompt),

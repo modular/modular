@@ -17,7 +17,7 @@ from layout import RowMajorLayout, TileTensor, row_major
 from layout._host_device_tile_tensor import HostDeviceTileTensor
 
 
-trait BaseT(TrivialRegisterPassable):
+trait BaseT(Deinitable, ImplicitlyCopyable, RegisterPassable):
     def get_val(self, idx: Int) -> Float32:
         ...
 

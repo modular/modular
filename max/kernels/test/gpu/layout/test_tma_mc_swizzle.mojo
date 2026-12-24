@@ -82,7 +82,7 @@ def tma_swizzle_multicast_load_kernel[
         alignment=8,
     ]()
     if thread_idx.x == 0:
-        mbar[0].init()
+        mbar[].init()
 
     barrier()
 
@@ -91,7 +91,7 @@ def tma_swizzle_multicast_load_kernel[
     fence_mbarrier_init()
 
     if thread_idx.x == 0:
-        mbar[0].expect_bytes(Int32(expected_bytes))
+        mbar[].expect_bytes(Int32(expected_bytes))
         var slice_cord_y = cluster_idx.y * cluster_tileM + (
             rank_m * subcluster_tileM
         )
@@ -105,14 +105,14 @@ def tma_swizzle_multicast_load_kernel[
         )
         tma_tile.async_multicast_load(
             tile_slice,
-            mbar[0],
+            mbar[],
             (slice_cord_x, slice_cord_y),
             UInt16(tma_multicast_mask),
         )
 
     barrier()
 
-    mbar[0].wait()
+    mbar[].wait()
 
     # Keep every CTA alive until all multicast recipients have finished.
     cluster_sync()

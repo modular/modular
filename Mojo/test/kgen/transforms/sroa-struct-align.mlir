@@ -1,8 +1,8 @@
 // RUN: kgen-opt -sroa -split-input-file -allow-unregistered-dialect %s \
 // RUN:   | FileCheck %s
 
-// SROA aligns each field allocation to the alignment of the struct that its
-// offset preserves.
+// SROA aligns each scalar allocation to the part of the aggregate's alignment
+// that its offset preserves.
 
 module attributes {M.target_info = #M.target<triple="", arch="", features="", data_layout="", simd_bit_width=128>} {
 
@@ -128,11 +128,12 @@ kgen.generator @parametric_align_aligned_struct<a>() {
   hlcf.return
 }
 
-// Each field of a struct without an alignment keeps the parametric allocation
-// alignment.
+// A parametric allocation alignment is no number to give the scalars, and it
+// may resolve to more than the struct's own, so the allocation stays whole.
+// The array and the stack replacers decline it on the same terms.
 // CHECK-LABEL: @parametric_align_unaligned_struct
-// CHECK: pop.stack_allocation 1 x scalar<index> align a
-// CHECK-NEXT: pop.stack_allocation 1 x scalar<index> align a
+// CHECK: pop.stack_allocation 1 x struct<(scalar<index>, scalar<index>)> align a
+// CHECK-NOT: pop.stack_allocation 1 x scalar
 kgen.generator @parametric_align_unaligned_struct<a>() {
   %a = pop.stack_allocation 1 x !kgen.struct<(scalar<index>, scalar<index>)> align a
   %g0 = kgen.struct.gep %a[0] : <struct<(scalar<index>, scalar<index>)>>
@@ -140,4 +141,70 @@ kgen.generator @parametric_align_unaligned_struct<a>() {
   %l0 = pop.load %g0 : !kgen.pointer<scalar<index>>
   %l1 = pop.load %g1 : !kgen.pointer<scalar<index>>
   hlcf.return
+}
+
+// -----
+
+// The array and the stack replacers reduce the alignment by each element's
+// offset, and decline a parametric one, as the struct replacer does. The
+// reduction needs a data layout, which the module above does not state.
+
+module attributes {M.target_info = #M.target<triple = "x86_64-unknown-linux-gnu", arch = "", features = "", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128", simd_bit_width = 128>} {
+
+// CHECK-LABEL: @aligned_array
+// CHECK: pop.stack_allocation 1 x scalar<index> align 64
+// CHECK-NEXT: pop.stack_allocation 1 x scalar<index> align 8
+kgen.func @aligned_array() {
+  %0 = kgen.param.constant: scalar<index> = <0>
+  %1 = kgen.param.constant: scalar<index> = <1>
+  %a = pop.stack_allocation 1 x !pop.array<2, !kgen.scalar<index>> align 64
+  %g0 = pop.array.gep %a[%0] : <array<2, scalar<index>>>
+  %g1 = pop.array.gep %a[%1] : <array<2, scalar<index>>>
+  %l0 = pop.load %g0 : !kgen.pointer<scalar<index>>
+  %l1 = pop.load %g1 : !kgen.pointer<scalar<index>>
+  hlcf.return
+}
+
+// CHECK-LABEL: @aligned_stack_of_two
+// CHECK: pop.stack_allocation 1 x scalar<index> align 64
+// CHECK-NEXT: pop.stack_allocation 1 x scalar<index> align 8
+kgen.func @aligned_stack_of_two() {
+  %0 = kgen.param.constant: scalar<index> = <0>
+  %1 = kgen.param.constant: scalar<index> = <1>
+  %a = pop.stack_allocation 2 x !kgen.scalar<index> align 64
+  %g0 = pop.offset %a[%0] : !kgen.pointer<scalar<index>>
+  %g1 = pop.offset %a[%1] : !kgen.pointer<scalar<index>>
+  %l0 = pop.load %g0 : !kgen.pointer<scalar<index>>
+  %l1 = pop.load %g1 : !kgen.pointer<scalar<index>>
+  hlcf.return
+}
+
+// CHECK-LABEL: @parametric_align_array
+// CHECK: pop.stack_allocation 1 x array<2, scalar<index>> align a
+// CHECK-NOT: pop.stack_allocation 1 x scalar
+kgen.generator @parametric_align_array<a>() {
+  %0 = kgen.param.constant: scalar<index> = <0>
+  %1 = kgen.param.constant: scalar<index> = <1>
+  %p = pop.stack_allocation 1 x !pop.array<2, !kgen.scalar<index>> align a
+  %g0 = pop.array.gep %p[%0] : <array<2, scalar<index>>>
+  %g1 = pop.array.gep %p[%1] : <array<2, scalar<index>>>
+  %l0 = pop.load %g0 : !kgen.pointer<scalar<index>>
+  %l1 = pop.load %g1 : !kgen.pointer<scalar<index>>
+  hlcf.return
+}
+
+// CHECK-LABEL: @parametric_align_stack_of_two
+// CHECK: pop.stack_allocation 2 x scalar<index> align a
+// CHECK-NOT: pop.stack_allocation 1 x scalar
+kgen.generator @parametric_align_stack_of_two<a>() {
+  %0 = kgen.param.constant: scalar<index> = <0>
+  %1 = kgen.param.constant: scalar<index> = <1>
+  %p = pop.stack_allocation 2 x !kgen.scalar<index> align a
+  %g0 = pop.offset %p[%0] : !kgen.pointer<scalar<index>>
+  %g1 = pop.offset %p[%1] : !kgen.pointer<scalar<index>>
+  %l0 = pop.load %g0 : !kgen.pointer<scalar<index>>
+  %l1 = pop.load %g1 : !kgen.pointer<scalar<index>>
+  hlcf.return
+}
+
 }

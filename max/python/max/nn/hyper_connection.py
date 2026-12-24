@@ -19,6 +19,7 @@ from max import functional as F
 from max.driver import accelerator_api
 from max.dtype import DType
 from max.functional import random
+from max.graph import Dim
 from max.nn._graph_ops import mhc_pre_supports
 from max.nn.kernels import hyper_connection_gates
 from max.nn.kernels.hyper_connection import mhc_pre
@@ -26,6 +27,14 @@ from max.tensor import Tensor
 
 from .module import Module
 from .norm import RMSNorm
+
+__all__ = [
+    "HyperConnection",
+    "collapse_streams",
+    "identity_collapse",
+    "identity_pre_mix",
+    "mhc_final_collapse",
+]
 
 
 # `...` because a parameter list cannot mark `forward`'s `norm` optional:
@@ -225,3 +234,50 @@ class HyperConnection(Module[..., tuple[Tensor, Tensor, Tensor]]):
         if norm is not None:
             collapsed = norm(collapsed)
         return post, comb, collapsed
+
+
+def identity_pre_mix(rows: int | Dim, hc_mult: int, ref: Tensor) -> Tensor:
+    """The one-hot collapse mix: ``[rows, 1, 0, 0]``, float32 on ``ref``'s mapping.
+
+    Built from the mapping, never ``ref.device``: a multi-device mesh has
+    no single device, and the mix's rows must follow the stream's
+    placement (per-rank rows under data parallelism).
+    """
+    return F.concat(
+        [
+            F.ones([rows, 1], dtype=DType.float32, device=ref.mapping),
+            F.zeros(
+                [rows, hc_mult - 1], dtype=DType.float32, device=ref.mapping
+            ),
+        ],
+        axis=1,
+    )
+
+
+def collapse_streams(stream: Tensor, pre_mix: Tensor) -> Tensor:
+    """Weighted-sums the streams to one copy, accumulating float32.
+
+    ``sum`` keeps the reduced axis at size 1, so the ``[rows, 1, hidden]``
+    result is squeezed back to a 2-D copy.
+    """
+    return (
+        (pre_mix.unsqueeze(-1) * stream.cast(DType.float32))
+        .sum(axis=1)
+        .squeeze(1)
+    )
+
+
+def identity_collapse(stream: Tensor, hc_mult: int) -> Tensor:
+    """Collapses by copying stream 0 unweighted (the one-hot ``pre_mix``)."""
+    mix = identity_pre_mix(stream.shape[0], hc_mult, stream)
+    return collapse_streams(stream, mix).cast(stream.dtype)
+
+
+def mhc_final_collapse(stream: Tensor, last_ffn_pre: Tensor) -> Tensor:
+    """Collapses the final stream with the last FFN's ``pre`` -- no ``hc_head``.
+
+    The last site's write back leaves the full un-collapsed stream, and
+    the model output is the weighted sum over its stream axis using that
+    layer's own FFN ``pre``. The caller applies the final norm.
+    """
+    return collapse_streams(stream, last_ffn_pre).cast(stream.dtype)

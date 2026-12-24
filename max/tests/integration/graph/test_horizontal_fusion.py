@@ -22,7 +22,8 @@ the unfused form computes the same answer, just with the duplicate load.
 The pass also merges an elementwise producer whose result has other readers
 with its consumer, which input fusion leaves alone. A consumer that reads a
 strided window of the result runs only where the window selects the element.
-Opaque kernels take no part in either merge.
+Opaque kernels take no part in either merge, and a merged kernel never
+moves into an opaque kernel's epilogue.
 """
 
 from __future__ import annotations
@@ -101,12 +102,11 @@ def test_transitive_operand_sharing(session: InferenceSession) -> None:
 
 
 def test_matmul_feeds_two_adds(session: InferenceSession) -> None:
-    """Horizontal fusion leaves a kernel output fusion can still absorb.
+    """An opaque kernel keeps the outputs it declares.
 
-    The two adds share the matmul's result, so they merge first; only then
-    does that result have the single use epilogue fusion requires, and the
-    matmul takes the pair into its epilogue. The intermediate is never
-    materialized -- the matmul's per-element value feeds both adds directly.
+    The two adds share the matmul's result, so they merge into one two-output
+    kernel. That kernel stays apart from the matmul: taking it into the
+    matmul's epilogue would give the matmul a second output.
     """
     with Graph(
         "matmul_feeds_two_adds",
@@ -120,15 +120,12 @@ def test_matmul_feeds_two_adds(session: InferenceSession) -> None:
     b_np = np.random.randn(8, 8).astype(np.float32)
     y_np = np.random.randn(8, 8).astype(np.float32)
     z_np = np.random.randn(8, 8).astype(np.float32)
-    out0, out1 = run_and_verify_fusion(
-        session,
-        graph,
-        a_np,
-        b_np,
-        y_np,
-        z_np,
-        fused=r"mo\.matmul.*mo\.add.*mo\.add",
-    )
+    model = load_and_verify_fusion(session, graph, fused=r"mo\.add.*mo\.add")
+    assert not any(
+        re.search(r"mo\.matmul.*mo\.add", summary)
+        for summary in model.kernel_summaries
+    ), model.kernel_summaries
+    out0, out1 = execute(model, a_np, b_np, y_np, z_np)
     expected = a_np @ b_np
     np.testing.assert_allclose(out0, expected + y_np, rtol=1e-4, atol=1e-4)
     np.testing.assert_allclose(out1, expected + z_np, rtol=1e-4, atol=1e-4)
@@ -162,36 +159,6 @@ def test_add_and_cast_share_operand(session: InferenceSession) -> None:
     )
     np.testing.assert_allclose(out0, a + b, rtol=1e-5, atol=1e-5)
     np.testing.assert_array_equal(out1, a.astype(np.float16))
-
-
-def test_matmul_feeds_add_and_cast(session: InferenceSession) -> None:
-    """The dtype-mixed pair, fused into a matmul's epilogue.
-
-    The two fused destinations disagree on dtype, so the epilogue stores both
-    itself while the matmul accumulates in f32.
-    """
-    with Graph(
-        "matmul_feeds_add_and_cast",
-        input_types=[_f32(8, 8), _f32(8, 8), _f32(8, 8)],
-    ) as graph:
-        a, b, y = (v.tensor for v in graph.inputs)
-        mm = a @ b
-        graph.output(mm + y, ops.cast(mm, DType.float16))
-
-    a_np = np.random.randn(8, 8).astype(np.float32)
-    b_np = np.random.randn(8, 8).astype(np.float32)
-    y_np = np.random.randn(8, 8).astype(np.float32)
-    out0, out1 = run_and_verify_fusion(
-        session, graph, a_np, b_np, y_np, fused=r"mo\.matmul.*mo\.add.*mo\.cast"
-    )
-    expected = a_np @ b_np
-    np.testing.assert_allclose(out0, expected + y_np, rtol=1e-4, atol=1e-4)
-    np.testing.assert_allclose(
-        out1.astype(np.float32),
-        expected.astype(np.float16).astype(np.float32),
-        rtol=1e-2,
-        atol=1e-2,
-    )
 
 
 def test_two_adds_share_operand_dynamic(session: InferenceSession) -> None:
@@ -312,76 +279,6 @@ def test_reader_in_branch_between_siblings(session: InferenceSession) -> None:
         out_t, out_r = execute(model, a, b, c, d, pred_np)
         np.testing.assert_allclose(out_t, a + d, rtol=1e-5, atol=1e-5)
         np.testing.assert_allclose(out_r, branch, rtol=1e-5, atol=1e-5)
-
-
-def test_matmul_feeds_two_adds_dynamic(session: InferenceSession) -> None:
-    """The matmul chain over a symbolic extent.
-
-    `[N, N]` on every operand binds one dim parameter across the matmul, both
-    adds and both outputs, so the horizontal pair and the epilogue edge are
-    matched on a parameter rather than on a constant.
-    """
-    sym = TensorType(DType.float32, ["N", "N"], device=DeviceRef.CPU())
-    with Graph(
-        "matmul_feeds_two_adds_dynamic", input_types=[sym, sym, sym, sym]
-    ) as graph:
-        a, b, y, z = (v.tensor for v in graph.inputs)
-        mm = a @ b
-        graph.output(mm + y, mm + z)
-
-    a_np = np.random.randn(6, 6).astype(np.float32)
-    b_np = np.random.randn(6, 6).astype(np.float32)
-    y_np = np.random.randn(6, 6).astype(np.float32)
-    z_np = np.random.randn(6, 6).astype(np.float32)
-    out0, out1 = run_and_verify_fusion(
-        session,
-        graph,
-        a_np,
-        b_np,
-        y_np,
-        z_np,
-        fused=r"mo\.matmul.*mo\.add.*mo\.add",
-    )
-    expected = a_np @ b_np
-    np.testing.assert_allclose(out0, expected + y_np, rtol=1e-4, atol=1e-4)
-    np.testing.assert_allclose(out1, expected + z_np, rtol=1e-4, atol=1e-4)
-
-
-def test_gather_feeds_two_adds(session: InferenceSession) -> None:
-    """The producer/epilogue chain through a store lambda.
-
-    `mo.matmul` declares `FusedComputeOutputTensor`, so its epilogue is a
-    compute lambda: it returns a value the kernel stores at its own index.
-    `mo.gather` declares `FusedOutputTensor` instead, so the epilogue owns
-    its stores. A multi-output epilogue has to issue one store per
-    destination either way, which the matmul tests only cover on the
-    compute side.
-    """
-    idx_type = TensorType(DType.int64, [4], device=DeviceRef.CPU())
-    with Graph(
-        "gather_feeds_two_adds",
-        input_types=[_f32(6, 4), idx_type, _f32(4, 4), _f32(4, 4)],
-    ) as graph:
-        x, idx, y, z = (v.tensor for v in graph.inputs)
-        g = ops.gather(x, idx, axis=0)
-        graph.output(g + y, g + z)
-
-    x_np = np.random.randn(6, 4).astype(np.float32)
-    idx_np = np.array([0, 2, 5, 1], dtype=np.int64)
-    y_np = np.random.randn(4, 4).astype(np.float32)
-    z_np = np.random.randn(4, 4).astype(np.float32)
-    out0, out1 = run_and_verify_fusion(
-        session,
-        graph,
-        x_np,
-        idx_np,
-        y_np,
-        z_np,
-        fused=r"mo\.gather.*mo\.add.*mo\.add",
-    )
-    expected = x_np[idx_np]
-    np.testing.assert_allclose(out0, expected + y_np, rtol=1e-5, atol=1e-5)
-    np.testing.assert_allclose(out1, expected + z_np, rtol=1e-5, atol=1e-5)
 
 
 def test_matmul_result_read_in_branch(session: InferenceSession) -> None:
@@ -613,44 +510,4 @@ def test_elementwise_result_escapes_through_slice_cast(
     np.testing.assert_allclose(out0, x_np, rtol=1e-5, atol=1e-5)
     np.testing.assert_allclose(
         out1, x_np[:, 1::2].astype(np.float16), rtol=1e-3, atol=1e-3
-    )
-
-
-@pytest.mark.parametrize("device", _DEVICES)
-def test_matmul_pair_escapes_through_slice(
-    session: InferenceSession, device: DeviceRef
-) -> None:
-    """Two adds of a matmul pair as siblings and a relu of a strided window of
-    one joins them through a select; the whole kernel still moves into the
-    matmul's epilogue, so the matmul's result is never stored."""
-    with Graph(
-        "matmul_pair_escapes_through_slice",
-        input_types=[
-            _f32(8, 8, device=device),
-            _f32(8, 16, device=device),
-            _f32(8, 16, device=device),
-            _f32(8, 16, device=device),
-        ],
-    ) as graph:
-        p, q, b, c = (v.tensor for v in graph.inputs)
-        mm = p @ q
-        x = mm + b
-        graph.output(x, mm + c, ops.relu(x[1::2, :]))
-
-    p_np, q_np = (np.random.randn(8, n).astype(np.float32) for n in (8, 16))
-    b_np, c_np = (np.random.randn(8, 16).astype(np.float32) for _ in range(2))
-    out0, out1, out2 = run_and_verify_fusion(
-        session,
-        graph,
-        p_np,
-        q_np,
-        b_np,
-        c_np,
-        fused=r"mo\.matmul.*mo\.add.*mo\.add.*mo\.slice.*mo\.relu",
-    )
-    mm_np = p_np @ q_np
-    np.testing.assert_allclose(out0, mm_np + b_np, rtol=1e-4, atol=1e-4)
-    np.testing.assert_allclose(out1, mm_np + c_np, rtol=1e-4, atol=1e-4)
-    np.testing.assert_allclose(
-        out2, np.maximum(mm_np + b_np, 0)[1::2, :], rtol=1e-4, atol=1e-4
     )

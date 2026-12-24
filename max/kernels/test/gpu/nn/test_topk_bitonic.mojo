@@ -23,13 +23,10 @@ Tests `persistent_topk_block` (`topk_bitonic.mojo`) in isolation:
 
 from std.builtin.device_passable import DeviceTypeEncoder
 from std.collections import Set
-from max.gpu.host import (
-    DeviceContext,
-    DeviceGraph,
-    DeviceGraphBuilder,
-    get_gpu_target,
-)
+from max.gpu.host import DeviceContext, DeviceGraph, DeviceGraphBuilder
+from max.gpu.host.info import H100
 from max.gpu.host.compile import _compile_code
+from max.gpu.host.info import B200, B300, H100
 from std.math import max
 from std.memory import MutOpaquePointer, bitcast
 from std.random import seed
@@ -133,8 +130,8 @@ def _run_and_check(
 
     persistent_topk_block(
         ctx,
-        rebind[ImmPointer[Float32, ImmAnyOrigin]](scores_dev.unsafe_ptr()),
-        rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
+        scores_dev.unsafe_ptr(),
+        idxs_dev.unsafe_ptr(),
         N,
         K,
         total_seq_len=1,
@@ -365,8 +362,8 @@ def test_multi_batch(ctx: DeviceContext) raises:
 
     persistent_topk_block(
         ctx,
-        rebind[ImmPointer[Float32, ImmAnyOrigin]](scores_dev.unsafe_ptr()),
-        rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
+        scores_dev.unsafe_ptr(),
+        idxs_dev.unsafe_ptr(),
         N,
         K,
         total_seq_len=BATCH,
@@ -606,8 +603,8 @@ def _run_and_check_split(
 
     persistent_topk_block_split[ordered=True, deterministic=True](
         ctx,
-        rebind[ImmPointer[Float32, ImmAnyOrigin]](scores_dev.unsafe_ptr()),
-        rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
+        scores_dev.unsafe_ptr(),
+        idxs_dev.unsafe_ptr(),
         N,
         K,
         total_seq_len=B,
@@ -777,10 +774,8 @@ def _run_and_check_block_multirow[
 
     persistent_topk_block(
         ctx,
-        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
-            scores_dev.unsafe_ptr()
-        ),
-        rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
+        scores_dev.unsafe_ptr(),
+        idxs_dev.unsafe_ptr(),
         N,
         K,
         total_seq_len=B,
@@ -1049,10 +1044,8 @@ def _run_split[
 
     persistent_topk_block_split[ordered=ordered, deterministic=deterministic](
         ctx,
-        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
-            scores_dev.unsafe_ptr()
-        ),
-        rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
+        scores_dev.unsafe_ptr(),
+        idxs_dev.unsafe_ptr(),
         N,
         K,
         total_seq_len=B,
@@ -1658,25 +1651,25 @@ def test_unordered_small_n(ctx: DeviceContext) raises:
 struct _MirrorSink(TopkSink):
     """Writes each slot to `out` and a row-dependent image of it to `mirror`."""
 
-    var out: MutPointer[Int32, MutUntrackedOrigin]
-    var mirror: MutPointer[Int32, MutUntrackedOrigin]
+    var out: MutPointer[Int32, MutUnsafeUntrackedOrigin]
+    var mirror: MutPointer[Int32, MutUnsafeUntrackedOrigin]
     var row: Int
 
     @inline(.always)
     def __init__(
         out self,
-        out_ptr: MutPointer[Int32, MutAnyOrigin],
-        mirror: MutPointer[Int32, MutUntrackedOrigin],
+        out_ptr: MutPointer[Int32, _],
+        mirror: MutPointer[Int32, MutUnsafeUntrackedOrigin],
         row: Int,
     ):
-        self.out = out_ptr.unsafe_origin_cast[MutUntrackedOrigin]()
+        self.out = out_ptr.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         self.mirror = mirror
         self.row = row
 
     @inline(.always)
     def store(self, idx: Int, col: Int32):
-        self.out[idx] = col
-        self.mirror[idx] = _mirror_of(col, self.row)
+        self.out.unsafe_offset(idx)[] = col
+        self.mirror.unsafe_offset(idx)[] = _mirror_of(col, self.row)
 
 
 @inline(.always)
@@ -1696,22 +1689,25 @@ struct _MirrorBound(RowBound):
     comptime device_type: AnyType = Self
     comptime Sink = _MirrorSink
 
-    var bounds: ImmPointer[Int32, ImmUntrackedOrigin]
-    var mirror: MutPointer[Int32, MutUntrackedOrigin]
+    var bounds: ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
+    var mirror: MutPointer[Int32, MutUnsafeUntrackedOrigin]
 
     def __init__(
         out self,
-        bounds: ImmPointer[Int32, ImmAnyOrigin],
-        mirror: MutPointer[Int32, MutAnyOrigin],
+        bounds: ImmPointer[Int32, _],
+        mirror: MutPointer[Int32, _],
     ):
-        self.bounds = bounds.unsafe_origin_cast[ImmUntrackedOrigin]()
-        self.mirror = mirror.unsafe_origin_cast[MutUntrackedOrigin]()
+        self.bounds = bounds.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
+        self.mirror = mirror.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
     @inline(.always)
     def row(
-        self, row: Int, out_idxs: MutPointer[Int32, MutAnyOrigin]
+        self, row: Int, out_idxs: MutPointer[Int32, _]
     ) -> Tuple[Int, _MirrorSink]:
-        return (Int(self.bounds[row]), _MirrorSink(out_idxs, self.mirror, row))
+        return (
+            Int(self.bounds.unsafe_offset(row)[]),
+            _MirrorSink(out_idxs, self.mirror, row),
+        )
 
     def _to_device_type(
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
@@ -1762,18 +1758,12 @@ def _run_and_check_bounded[
 
     persistent_topk_block_split[ordered=ordered, deterministic=deterministic](
         ctx,
-        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
-            scores_dev.unsafe_ptr()
-        ),
-        rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
+        scores_dev.unsafe_ptr(),
+        idxs_dev.unsafe_ptr(),
         N,
         K,
         total_seq_len=B,
-        row_bounds=Optional(
-            RowBoundsPtr(
-                rebind[ImmPointer[Int32, ImmAnyOrigin]](bounds_dev.unsafe_ptr())
-            )
-        ),
+        row_bounds=Optional(RowBoundsPtr(bounds_dev.unsafe_ptr())),
     )
     ctx.synchronize()
 
@@ -1827,21 +1817,15 @@ def _run_and_check_bounded[
         ordered=ordered, deterministic=deterministic, RB=_MirrorBound
     ](
         ctx,
-        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
-            scores_dev.unsafe_ptr()
-        ),
-        rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
+        scores_dev.unsafe_ptr(),
+        idxs_dev.unsafe_ptr(),
         N,
         K,
         total_seq_len=B,
         row_bounds=Optional(
             _MirrorBound(
-                rebind[ImmPointer[Int32, ImmAnyOrigin]](
-                    bounds_dev.unsafe_ptr()
-                ),
-                rebind[MutPointer[Int32, MutAnyOrigin]](
-                    mirror_dev.unsafe_ptr()
-                ),
+                bounds_dev.unsafe_ptr(),
+                mirror_dev.unsafe_ptr(),
             )
         ),
     )
@@ -2027,9 +2011,10 @@ def test_bounded_unordered_deterministic(ctx: DeviceContext) raises:
     """The FP8 indexer's opt-in contract, `ordered=False, deterministic=True`.
 
     Its two streaming arms, each against the reference set with poisoned
-    bounds: fewer rows than SMs over a capture-frozen stride (the ranked
-    streaming kernel a captured decode runs, with live counts on both sides
-    of `K`), and more rows than SMs (prefill).
+    bounds: fewer rows than SMs over a capture-frozen stride (the cluster
+    kernel a captured decode runs, with live counts on both sides of `K`),
+    and more rows than SMs (prefill). Both write ascending column order;
+    `test_topk_cluster_det` and `test_topk_det_stride` pin the order.
     """
     comptime K = 2048
     comptime N_DECODE = 65537
@@ -2482,20 +2467,18 @@ def _run_short_row_overrun[
 
     persistent_topk_block_split[ordered=ordered, deterministic=deterministic](
         ctx,
-        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
-            scores_dev.unsafe_ptr()
-        ),
-        rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
+        scores_dev.unsafe_ptr(),
+        idxs_dev.unsafe_ptr(),
         N,
         K,
         total_seq_len=B,
-        row_bounds=Optional(
-            RowBoundsPtr(
-                rebind[ImmPointer[Int32, ImmAnyOrigin]](bounds_dev.unsafe_ptr())
-            )
-        ),
+        row_bounds=Optional(RowBoundsPtr(bounds_dev.unsafe_ptr())),
     )
     ctx.synchronize()
+    # `RowBoundsPtr` holds an untracked pointer, so the launch alone does not
+    # keep the buffers alive until the kernel runs.
+    _ = scores_dev
+    _ = bounds_dev
 
     var idxs_host = ctx.enqueue_create_host_buffer[.int32](total_slots)
     ctx.enqueue_copy(dst_buf=idxs_host, src_buf=idxs_dev)
@@ -2686,38 +2669,22 @@ def _run_and_check_cluster[
         if via_dispatch:
             persistent_topk_block_split[ordered=False, deterministic=False](
                 ctx,
-                rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
-                    scores_dev.unsafe_ptr()
-                ),
-                rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
+                scores_dev.unsafe_ptr(),
+                idxs_dev.unsafe_ptr(),
                 N,
                 K,
                 total_seq_len=B,
-                row_bounds=Optional(
-                    RowBoundsPtr(
-                        rebind[ImmPointer[Int32, ImmAnyOrigin]](
-                            bounds_dev.unsafe_ptr()
-                        )
-                    )
-                ),
+                row_bounds=Optional(RowBoundsPtr(bounds_dev.unsafe_ptr())),
             )
         else:
             topk_cluster_split[RB=RowBoundsPtr](
                 ctx,
-                rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
-                    scores_dev.unsafe_ptr()
-                ),
-                rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
+                scores_dev.unsafe_ptr(),
+                idxs_dev.unsafe_ptr(),
                 N,
                 K,
                 total_seq_len=B,
-                row_bounds=Optional(
-                    RowBoundsPtr(
-                        rebind[ImmPointer[Int32, ImmAnyOrigin]](
-                            bounds_dev.unsafe_ptr()
-                        )
-                    )
-                ),
+                row_bounds=Optional(RowBoundsPtr(bounds_dev.unsafe_ptr())),
                 cluster_size=cluster_size,
                 use_tma=use_tma,
             )
@@ -2725,10 +2692,8 @@ def _run_and_check_cluster[
         if via_dispatch:
             persistent_topk_block_split[ordered=False, deterministic=False](
                 ctx,
-                rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
-                    scores_dev.unsafe_ptr()
-                ),
-                rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
+                scores_dev.unsafe_ptr(),
+                idxs_dev.unsafe_ptr(),
                 N,
                 K,
                 total_seq_len=B,
@@ -2736,10 +2701,8 @@ def _run_and_check_cluster[
         else:
             topk_cluster_split(
                 ctx,
-                rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
-                    scores_dev.unsafe_ptr()
-                ),
-                rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
+                scores_dev.unsafe_ptr(),
+                idxs_dev.unsafe_ptr(),
                 N,
                 K,
                 total_seq_len=B,
@@ -3555,8 +3518,8 @@ def test_topk_cluster_solo(ctx: DeviceContext) raises:
         zs.enqueue_fill(Scalar[dt](1))
         topk_cluster_split(
             ctx,
-            rebind[ImmPointer[Scalar[dt], ImmAnyOrigin]](zs.unsafe_ptr()),
-            rebind[MutPointer[Int32, MutAnyOrigin]](guard_value.unsafe_ptr()),
+            zs.unsafe_ptr(),
+            guard_value.unsafe_ptr(),
             16384,
             0,
             total_seq_len=4,
@@ -3584,8 +3547,8 @@ def test_topk_cluster_sm90_assembles() raises:
         comptime for cs in [2, 8]:
             var obj = _compile_code[
                 _topk_cluster_kernel[dt, cs, False],
-                emission_kind="object",
-                target=get_gpu_target["sm_90a"](),
+                emission_kind=.object,
+                target=H100,
             ]().asm
             assert_true(obj.byte_length() > 0)
     print("PASS test_topk_cluster_sm90_assembles")
@@ -3605,9 +3568,9 @@ def test_topk_cluster_dispatch(ctx: DeviceContext) raises:
     SMs and on other SM counts, so a retune shows up here as a deliberate
     edit.
     """
-    assert_equal(_ctopk_max_rows[148](), 74, "row cap at sms=148")
-    assert_equal(_ctopk_max_rows[160](), 80, "row cap at sms=160")
-    assert_equal(_ctopk_max_rows[132](), 66, "row cap at sms=132")
+    assert_equal(_ctopk_max_rows[B200.gpu_info()](), 74, "row cap at sms=148")
+    assert_equal(_ctopk_max_rows[B300.gpu_info()](), 80, "row cap at sms=160")
+    assert_equal(_ctopk_max_rows[H100.gpu_info()](), 66, "row cap at sms=132")
     # (rows, N, expected cluster size), per SM count.
     var b200: List[Tuple[Int, Int, Int]] = [
         (1, 107232, 16),
@@ -3637,7 +3600,7 @@ def test_topk_cluster_dispatch(ctx: DeviceContext) raises:
     ]
     for t in b200:
         assert_equal(
-            _choose_topk_cluster_size[148](t[0], t[1]),
+            _choose_topk_cluster_size[B200.gpu_info()](t[0], t[1]),
             t[2],
             String("cluster size at rows=", t[0], " N=", t[1], " sms=148"),
         )
@@ -3651,7 +3614,7 @@ def test_topk_cluster_dispatch(ctx: DeviceContext) raises:
     ]
     for t in h100:
         assert_equal(
-            _choose_topk_cluster_size[132](t[0], t[1]),
+            _choose_topk_cluster_size[H100.gpu_info()](t[0], t[1]),
             t[2],
             String("cluster size at rows=", t[0], " N=", t[1], " sms=132"),
         )
@@ -3662,7 +3625,7 @@ def test_topk_cluster_dispatch(ctx: DeviceContext) raises:
     ]
     for t in b300:
         assert_equal(
-            _choose_topk_cluster_size[160](t[0], t[1]),
+            _choose_topk_cluster_size[B300.gpu_info()](t[0], t[1]),
             t[2],
             String("cluster size at rows=", t[0], " N=", t[1], " sms=160"),
         )
@@ -3745,23 +3708,17 @@ def test_topk_cluster_graph_capture(ctx: DeviceContext) raises:
             for b in range(B):
                 buf[b] = Int32(bounds[b])
 
+        var idxs_ptr = idxs_dev.unsafe_ptr()
+
         def build(mut builder: DeviceGraphBuilder) raises {imm}:
             topk_cluster_split[RB=RowBoundsPtr](
                 builder.recording_context(),
-                rebind[ImmPointer[BFloat16, ImmAnyOrigin]](
-                    scores_dev.unsafe_ptr()
-                ),
-                rebind[MutPointer[Int32, MutAnyOrigin]](idxs_dev.unsafe_ptr()),
+                scores_dev.unsafe_ptr(),
+                idxs_ptr,
                 N,
                 K,
                 total_seq_len=B,
-                row_bounds=Optional(
-                    RowBoundsPtr(
-                        rebind[ImmPointer[Int32, ImmAnyOrigin]](
-                            bounds_dev.unsafe_ptr()
-                        )
-                    )
-                ),
+                row_bounds=Optional(RowBoundsPtr(bounds_dev.unsafe_ptr())),
                 cluster_size=8,
                 use_tma=N % 8 == 0,
             )

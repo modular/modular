@@ -12,8 +12,6 @@
 # ===----------------------------------------------------------------------=== #
 
 """Checks bounded FP32 FA2 attention/storage with nonuniform binary inputs."""
-
-from std.collections import OptionalReg
 from std.math import ceildiv, exp
 from std.testing import assert_almost_equal, assert_equal, TestSuite
 
@@ -55,7 +53,7 @@ def _fa2_kernel[
         keys,
         NullMask(),
         0,
-        OptionalReg[ImmutTileTensor1D[dtype]](),
+        Optional[ImmutTileTensor1D[dtype]](),
     )
 
 

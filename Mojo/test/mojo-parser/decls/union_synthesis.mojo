@@ -71,17 +71,35 @@ union Token(Copyable):
     case span(Int, Int)
 
 
-# An enum without cases gets empty case lists and a scalar tag. Lowering
-# replaces a register-passable enum with its tag.
+# An enum without cases gets empty case lists and, having no values, storage of
+# an empty untagged union rather than a tag. Lowering replaces a
+# register-passable enum with its storage.
 # CHECK-LABEL: lit.struct.decl @Uninhabited(!Enum_AnyType_Copyable_Deinitable_EnumLike_Equatable_Hashable_ImplicitlyCopyable_Movable_RegisterPassable_TrivialRegisterPassable) register_passable_trivial
 # CHECK: lit.alias.decl _enum_case_names: param_list<string> = <[]> <hasDocHiddenDecorator>
 # CHECK: lit.alias.decl _enum_case_types: param_list<!AnyType> = <[]> <hasDocHiddenDecorator>
-# CHECK: lit.struct.field __enum_storage : !Scalar_ui8 <isDocHidden>
+# CHECK: lit.struct.field __enum_storage : !kgen.untagged_union<> <isDocHidden>
 # CHECK: kgen.conformance @std::@builtin::@stubs::@EnumLike {
 # CHECK-NEXT: kgen.witness "_enum_case_names" : param_list<string> = []
 # CHECK-NEXT: kgen.witness "_enum_case_types" : param_list<!AnyType> = []
 # CHECK: } <{{.*}}transparentWrapper, isEnum>
 enum Uninhabited:
+    pass
+
+
+# A union without cases has no values either, so it stores the same empty
+# untagged union and no tag. Lowering replaces it with its storage only when it
+# is register-passable.
+# CHECK-LABEL: lit.struct.decl @UninhabitedUnion(!Union_AnyType_Copyable_Deinitable_EnumLike_ImplicitlyCopyable_Movable_RegisterPassable_TrivialRegisterPassable) register_passable_trivial
+# CHECK: lit.struct.field __union_storage : !kgen.untagged_union<> <isDocHidden>
+# CHECK: } <{{.*}}transparentWrapper, isUnion>
+union UninhabitedUnion(TrivialRegisterPassable):
+    pass
+
+
+# CHECK-LABEL: lit.struct.decl @MemoryOnlyUninhabitedUnion(!Union_AnyType_Deinitable_EnumLike_Movable){{$}}
+# CHECK: lit.struct.field __union_storage : !kgen.untagged_union<> <isDocHidden>
+# CHECK: } <sourceName = #MemoryOnlyUninhabitedUnion_name, isUnion>
+union MemoryOnlyUninhabitedUnion:
     pass
 
 
@@ -119,7 +137,7 @@ union Handwritten(Copyable):
 
 
 # CHECK-LABEL: lit.struct.decl @EnumValue(
-# CHECK: lit.alias.decl empty: !EnumValue = <apply_result_slot(
+# CHECK: lit.alias.decl empty: !EnumValue = <{__enum_storage: !Scalar_ui8 = {:scalar<ui8> 0}}>
 # CHECK-NOT: lit.fn @"empty()"
 # CHECK-NOT: kgen.conformance @std::@builtin::@_enum::@__Union
 # CHECK: } <{{.*}}transparentWrapper, isEnum>

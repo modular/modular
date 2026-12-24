@@ -985,6 +985,9 @@ class Graph:
     _context_state: list[contextlib.AbstractContextManager[Graph]]
     _weights: dict[str, _GraphWeight]
     _current_block: mlir.Block
+    # The blocks that ``_block`` left, innermost last, each with whether the
+    # block entered from it lets weights move out of it.
+    _outer_blocks: list[tuple[mlir.Block, bool]]
     _should_verify_ops: bool
     _has_chain_input: bool
     # How the value passed to :meth:`output` nests the outputs; ``None`` for a
@@ -1064,6 +1067,7 @@ class Graph:
             self._mlir_op = mlir.Operation._CAPICreate(op._CAPIPtr)
             self._current_block = self._mlir_op.regions[0].blocks[0]
             self._graph_body = self._current_block
+            self._outer_blocks = []
             self._populate_device_info_mapping()
 
         self._weights = {}
@@ -1341,7 +1345,9 @@ class Graph:
                 CURRENT_GRAPH.reset(token)
 
     @contextlib.contextmanager
-    def _block(self, block: mlir.Block):  # noqa: ANN202
+    def _block(  # noqa: ANN202
+        self, block: mlir.Block, *, hoist_weights: bool = False
+    ):
         """Push ``block`` as the current insertion target, isolating per-block state.
 
         Snapshots ``device_chains`` and the ``_weights`` dedup cache on entry
@@ -1357,13 +1363,31 @@ class Graph:
         previous_block = self._current_block
         previous_weights = self._weights.copy()
         previous_chains = self.device_chains.copy()
+        self._outer_blocks.append((previous_block, hoist_weights))
         self._current_block = block
         try:
             yield self._current_block
         finally:
+            self._outer_blocks.pop()
             self._current_block = previous_block
             self._weights = previous_weights
             self.device_chains = previous_chains
+
+    def _invariant_block(self) -> mlir.Block:
+        """Returns the outermost block that a weight used here can be added to.
+
+        The search starts at the current block and leaves every block entered
+        with ``hoist_weights``, such as the bodies of ``mo.while`` and
+        ``mo.if``, so the weight is computed once instead of on every
+        iteration. The search stops at any other region, such as a
+        per-device ``mo.parallel`` or ``mo.sequence`` body.
+        """
+        block = self._current_block
+        for outer, hoist_weights in reversed(self._outer_blocks):
+            if not hoist_weights:
+                break
+            block = outer
+        return block
 
     @contextlib.contextmanager
     def _pause_verification(self):  # noqa: ANN202
@@ -1748,6 +1772,7 @@ class Graph:
         self._mlir_op = mlir.Operation._CAPICreate(op._CAPIPtr)
         self._graph_body = self._mlir_op.regions[0].blocks[0]
         self._current_block = self._graph_body
+        self._outer_blocks = []
         self._kernel_library = kernel_library
         self._source_extension_paths = list(source_extension_paths)
 
@@ -1927,10 +1952,25 @@ class GraphBlock:
     ``mo.graph`` op (inside a throwaway ``builtin.module``) that hosts its
     block until it's moved into its real owning op. The scratch op is
     deallocated when the :class:`GraphBlock` Python wrapper is.
+
+    Args:
+        arg_types: The types of the block's arguments.
+        hoist_weights: Whether a weight first used in the block is added
+            outside it, in the nearest enclosing block that does not set
+            this. Set it for a block whose ops run the same on every
+            execution, such as a loop body, so that the weight is not
+            loaded again each time. Leave it unset for a block whose ops
+            differ per device.
     """
 
-    def __init__(self, arg_types: Sequence[Type[Any]] = ()) -> None:
+    def __init__(
+        self,
+        arg_types: Sequence[Type[Any]] = (),
+        *,
+        hoist_weights: bool = False,
+    ) -> None:
         self._graph = Graph.current
+        self._hoist_weights = hoist_weights
         # `mlir.Block.create_at_start` wants upstream `mlir.Type`, but
         # `Type.to_mlir()` returns `_core.Type`. Bridge across the CAPI.
         mlir_arg_types = [
@@ -1996,7 +2036,9 @@ class GraphBlock:
         return [operand.type for operand in terminator.operands]
 
     def __enter__(self) -> GraphBlock:
-        self._block_ctx = self._graph._block(self._mlir_block)
+        self._block_ctx = self._graph._block(
+            self._mlir_block, hoist_weights=self._hoist_weights
+        )
         self._block_ctx.__enter__()
         return self
 

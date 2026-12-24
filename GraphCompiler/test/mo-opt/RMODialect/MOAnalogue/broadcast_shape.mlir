@@ -12,7 +12,7 @@ mo.graph @broadcast_shape_ok<D0, D1 -> D2>(%shape0: !mo.tensor<[D0], si64>, %sha
 // -----
 
 mo.graph @broadcast_shape_not_ok<D0, D1, D2>(%shape0: !mo.tensor<[D0], si64>, %shape1: !mo.tensor<[D1, D2], f32>) -> !mo.tensor<[D0], si64> {
-    // expected-error@below {{'rmo.mo.broadcast_shape' op operand #1 must be rank 1 or unranked with signed 64 or signed 32 integer elements, but got '!mo.tensor<[D1, D2], f32>'}}
+    // expected-error@below {{'rmo.mo.broadcast_shape' op operand #1 must be rank 1 and signed 64 or signed 32 integer elements, but got '!mo.tensor<[D1, D2], f32>'}}
     %1 = rmo.mo.broadcast_shape(%shape0, %shape1) : (!mo.tensor<[D0], si64>, !mo.tensor<[D1, D2], f32>) -> !mo.tensor<[D0], si64>
     mo.output %1: !mo.tensor<[D0], si64>
 }

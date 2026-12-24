@@ -35,22 +35,6 @@ struct RegTypeTrivial(TraitForReg, TrivialRegisterPassable):
         pass
 
 
-trait AsyncTrait:
-    __async def foo(self) -> Int:
-        ...
-
-
-struct AsyncStruct(AsyncTrait, Movable where False):
-    __async def foo(self) -> Int:
-        pass
-
-
-# CHECK-LABEL: lit.struct.decl @AsyncStructReg
-struct AsyncStructReg(AsyncTrait, TrivialRegisterPassable):
-    __async def foo(self) -> Int:
-        pass
-
-
 trait Explicit:
     def __int__(self) -> Int:
         ...
@@ -82,12 +66,6 @@ struct Bar(Movable where False):
 # CHECK-LABEL: lit.fn @"construct_implicit_type_explicitly
 def construct_implicit_type_explicitly():
     _ = Bar(Foo())
-
-
-# CHECK-LABEL: lit.fn @"async_trait
-def async_trait[T: AsyncTrait](value: T):
-    # CHECK: lit.async.call[!lit.generator<[2]("self": {{.*}} imm_mem, ?, "__result__": !lit.ref<:meta<!Int> #alias_Int, mut *[0,1]> byref_result) async -> !kgen.none>: #kgen.get_witness
-    _ = value.foo()
 
 
 def take_intable[T: Intable](x: T):

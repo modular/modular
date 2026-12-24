@@ -1,0 +1,64 @@
+[package]
+name = "engine-encoder"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+publish = false
+
+[[bin]]
+name = "mach-encoder"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"
+
+[dependencies]
+engine-core = { path = "../engine-core" }
+# The media handle, its lease book and the transport that registers the rows
+# engines read. Its NIXL transport only with the `rdma` feature.
+engine-disagg = { path = "../engine-disagg" }
+engine-rt = { path = "../engine-rt" }
+engine-server = { path = "../engine-server" }
+engine-telemetry = { path = "../engine-telemetry" }
+embedding-pull = { path = "../embedding-pull" }
+# The SSRF-guarded client that downloads URL images.
+encoder-fetch = { path = "../encoder-fetch", features = ["http"] }
+multimodal = { path = "../multimodal" }
+vision-preprocess = { path = "../vision-preprocess" }
+axum = "0.8"
+# Encodes the synthetic image the tower is timed on before serving.
+image = { version = "0.25", default-features = false, features = ["png"] }
+prometheus = "0.14"
+tokio = { version = "1", features = ["full"] }
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber = { workspace = true, default-features = true, features = ["env-filter", "json"] }
+uuid = { version = "1", features = ["v4"] }
+
+[features]
+hevc = ["engine-core/hevc"]
+# Serves media handle reads from a registered arena over NIXL. Links native
+# libnixl, so it is off by default.
+rdma = ["embedding-pull/rdma", "engine-disagg/nixl"]
+
+[build-dependencies]
+engine-build-helper = { path = "../engine-build-helper" }
+
+[dev-dependencies]
+encoder-fetch = { path = "../encoder-fetch", features = ["test-util"] }
+engine-core = { path = "../engine-core", features = ["test-util"] }
+tower = { version = "0.5", features = ["util"] }
+# Paused clocks, for tests whose deadlines must not race preprocessing.
+tokio = { version = "1", features = ["test-util"] }

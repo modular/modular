@@ -45,6 +45,7 @@ from max.pipelines.architectures.glm5_next.layers.kda import (
     layer_rows,
 )
 from max.pipelines.architectures.glm5_next.model_config import Glm5NextConfig
+from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
 from max.tensor import Tensor, default_device, default_dtype
 from max.tensor.realization_context import ensure_context
 from max.tensor.sharding import DeviceMesh
@@ -211,7 +212,7 @@ def test_conv_weights_keep_the_checkpoint_dtype(stored: DType) -> None:
         )
         for p in "qkv"
     }
-    config.finalize(cast(Any, None), state_dict, cast(Any, None))
+    config.finalize(cast(Any, None), state_dict, ModelOutputConfig())
     mesh = DeviceMesh((CPU(),), (1,), ("tp",))
     with F.lazy(), default_device(mesh), default_dtype(DType.bfloat16):
         layer = KimiDeltaAttention(config)

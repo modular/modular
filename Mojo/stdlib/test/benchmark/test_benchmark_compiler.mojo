@@ -47,21 +47,21 @@ def test_has_asm_side_effect() raises:
     comptime expected_llvm_ir = 'call void asm sideeffect "", "r,~{memory}"'
     assert_true(
         expected_llvm_ir
-        in compile_info[use_keep, emission_kind="llvm-opt"]().asm
+        in compile_info[use_keep, emission_kind=.llvm_opt]().asm
     )
     assert_true(
         expected_llvm_ir
-        in compile_info[use_black_box_ref, emission_kind="llvm-opt"]().asm
+        in compile_info[use_black_box_ref, emission_kind=.llvm_opt]().asm
     )
     assert_true(
         expected_llvm_ir
         in compile_info[
-            use_black_box_ref_not_movable, emission_kind="llvm-opt"
+            use_black_box_ref_not_movable, emission_kind=.llvm_opt
         ]().asm
     )
     assert_true(
         expected_llvm_ir
-        in compile_info[use_black_box_var, emission_kind="llvm-opt"]().asm
+        in compile_info[use_black_box_var, emission_kind=.llvm_opt]().asm
     )
 
 
@@ -77,11 +77,11 @@ def test_black_box_prevents_constant_folding() raises:
     comptime folded_return_value_ir = "ret i64 3"
     assert_false(
         folded_return_value_ir
-        in compile_info[_no_constant_folding, emission_kind="llvm-opt"]().asm,
+        in compile_info[_no_constant_folding, emission_kind=.llvm_opt]().asm,
     )
     assert_true(
         folded_return_value_ir
-        in compile_info[_yes_constant_folding, emission_kind="llvm-opt"]().asm,
+        in compile_info[_yes_constant_folding, emission_kind=.llvm_opt]().asm,
     )
 
 

@@ -25,7 +25,8 @@ from max.graph import DeviceRef
 from max.graph.weights import Weights, WeightsAdapter
 from max.nn.kv_cache import MHAKVCacheParams
 from max.nn.kv_cache.cache_params import KVCacheParamInterface
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.legacy.outputs import legacy_modes
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.context import LogProbabilities, TextContext
 from max.pipelines.lib import (
     KVCacheConfig,
@@ -43,7 +44,7 @@ from max.pipelines.lib.memory_plan import MemoryPlan
 from max.pipelines.lib.utils import parse_state_dict_from_weights
 from max.pipelines.modeling.types import RequestID
 from max.profiler import traced
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 from .batch_processor import MambaBatchProcessor
 from .functional_ops import _get_state_space_paths
@@ -103,10 +104,11 @@ class MambaModel(PipelineModelWithKVCache[TextContext]):
         *,
         memory_plan: MemoryPlan,
         adapter: WeightsAdapter | None = None,
-        return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        logit_row_kind: LogitRows = LogitRows.LAST,
+        taps: tuple[TapSpec, ...] = (),
         max_batch_size: int = 1,
     ) -> None:
+        self.return_logits = legacy_modes(logit_row_kind, taps)[0]
         super().__init__(
             pipeline_config,
             session,
@@ -114,8 +116,8 @@ class MambaModel(PipelineModelWithKVCache[TextContext]):
             kv_cache_config,
             weights,
             adapter=adapter,
-            return_logits=return_logits,
-            return_hidden_states=return_hidden_states,
+            logit_row_kind=logit_row_kind,
+            taps=taps,
             max_batch_size=max_batch_size,
             memory_plan=memory_plan,
         )
@@ -143,14 +145,14 @@ class MambaModel(PipelineModelWithKVCache[TextContext]):
         )
 
     @classmethod
-    def get_num_layers(cls, huggingface_config: AutoConfig) -> int:
+    def get_num_layers(cls, huggingface_config: PreTrainedConfig) -> int:
         """The checkpoint's hidden layer count."""
         return MambaConfig.get_num_layers(huggingface_config)
 
     @classmethod
     def get_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -171,9 +173,15 @@ class MambaModel(PipelineModelWithKVCache[TextContext]):
             page_size=128,
         )
 
+    @property
+    def logits_dtype(self) -> DType:
+        """The dtype of the step model's logits, its first output."""
+        return self._step_model.signature.outputs.layouts[0].dtype
+
     def _load_logprobs_model(self, session: InferenceSession) -> Model:
         graph = log_probabilities_ragged_graph(
             DeviceRef.from_device(self.logprobs_device),
+            logits_dtype=self.logits_dtype,
             levels=_LOGPROBS_HEAP_LEVELS,
         )
         return session.load(graph)

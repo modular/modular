@@ -162,7 +162,7 @@ struct BlockwiseFP8Accumulator[
     comptime RegTileType = TileTensor[
         Self.accum_type,
         Self.AccumLayout,
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         # Register-backed stack tile, never DeviceBuffer-backed, so pin
         # DefaultEngine.
         Engine=DefaultEngine[element_width=1],
@@ -712,7 +712,7 @@ struct BlockwiseFP8SwapAccumulator[
         c_type: DType
     ](
         self,
-        c_ptr: MutPointer[Scalar[c_type], MutUntrackedOrigin],
+        c_ptr: MutPointer[Scalar[c_type], MutUnsafeUntrackedOrigin],
         problem_shape: StaticTuple[Int32, 3],
         n0: Int,
         m0: Int,
@@ -740,7 +740,7 @@ struct BlockwiseFP8SwapAccumulator[
                         var n = n_base + h * 16 + j * 8
                         var m = m_base + r * 8 + i
                         if m < M and n < N:
-                            c_ptr[m * N + n] = self.acc[
+                            c_ptr.unsafe_offset(m * N + n)[] = self.acc[
                                 h * Self.half_size
                                 + r * Self.per_rep
                                 + j * 2

@@ -12,12 +12,10 @@
 # ===----------------------------------------------------------------------=== #
 """Defines a Variant type."""
 
-from std.builtin.rebind import downcast
 from std.format._utils import (
     FormatStruct,
     TypeNames,
 )
-from std.memory import MaybeUninit
 from std.hash.hasher import Hasher
 from std.reflection import call_location
 from std.traits import (
@@ -25,9 +23,7 @@ from std.traits import (
     is_trivially_deinitable,
     is_trivially_movable,
 )
-from ._nicheable import UnsafeNicheable, NicheIndex, UnsafeCustomNicheStorage
 from std.os import abort
-from std.sys import align_of, size_of
 
 # ===----------------------------------------------------------------------=== #
 # Variant Storages
@@ -45,23 +41,15 @@ def _get_type_index[T: AnyType, *Ts: AnyType]() -> Int:
 
 
 trait _VariantStorage(Copyable, Deinitable):
-    """Internal storage backend for `Variant`.
-
-    This trait abstracts over the two concrete storage strategies:
-
-    - `_DefaultVariantStorage`: general discriminated-union storage backed by
-      an MLIR `kgen.variant` allocation with an explicit integer discriminant.
-    - `_NichedOptionalStorage`: niche-optimized storage for two-type variants
-      where one type is `UnsafeNicheable` and the other is zero-sized; encodes
-      the active type in an invalid bit pattern rather than a separate tag byte.
-    """
+    """Internal storage backend for `Variant`, implemented by
+    `_DefaultVariantStorage`."""
 
     def __init__[U: Movable](out self, var value: U):
-        """Initialize storage with a value of type `U`."""
+        """Initializes storage with a value of type `U`."""
         ...
 
     def __init__(out self, *, unsafe_uninitialized: Tuple[]):
-        """Create storage whose active-type slot is left uninitialized.
+        """Creates storage whose active-type slot is left uninitialized.
 
         The caller must mark the active type with `unsafe_set_active` and then
         write a valid value into `unsafe_ptr` before the storage is read or
@@ -69,12 +57,11 @@ trait _VariantStorage(Copyable, Deinitable):
         ...
 
     def unsafe_set_active[U: AnyType](mut self):
-        """Mark `U` as the active type without writing its value.
+        """Marks `U` as the active type without writing its value.
 
         Used together with `unsafe_uninitialized` and `unsafe_ptr` to populate
-        storage in place. The caller must emplace a valid `U` (or, for the
-        empty type of a niche-optimized variant, leave the encoded niche
-        untouched) immediately afterwards."""
+        storage in place. The caller must emplace a valid `U` immediately
+        afterwards."""
         ...
 
     def unwrap[U: Movable](deinit self) -> U:
@@ -82,198 +69,21 @@ trait _VariantStorage(Copyable, Deinitable):
         return self.unsafe_ptr[U]().unsafe_take_pointee()
 
     def unsafe_discard(deinit self):
-        """Consume this storage without reading or destroying the held value.
+        """Consumes this storage without reading or destroying the held value.
 
         Safety: the held value must already have been destroyed or moved out;
         the active slot is treated as uninitialized."""
         pass
 
     def isa[U: AnyType](self) -> Bool:
-        """Return `True` if the currently active type is `U`."""
+        """Returns `True` if the currently active type is `U`."""
         ...
 
     def unsafe_ptr[U: AnyType](ref self) -> Pointer[U, origin_of(self)]:
-        """Return a raw pointer to the stored data interpreted as type `U`.
+        """Returns a raw pointer to the stored data interpreted as type `U`.
 
         Safety: the caller must ensure `U` matches the active type."""
         ...
-
-
-trait _NicheStorage(Defaultable, Deinitable):
-    """Internal abstraction over niche backing storage backends."""
-
-    def as_uninit[
-        T: AnyType
-    ](ref self) -> Pointer[MaybeUninit[T], origin_of(self)]:
-        ...
-
-
-struct _DefaultNicheStorage[T: AnyType](
-    Defaultable, not Movable, _NicheStorage
-):
-    """Default niche backing: stores the value in `MaybeUninit[T]`
-    (lowers to `kgen.untagged_union<T>`)."""
-
-    var _memory: MaybeUninit[Self.T]
-
-    @inline(.always)
-    def __init__(out self):
-        self._memory = {}
-
-    def __deinit__(deinit self):
-        self._memory^.unsafe_forget()
-
-    @inline(.always)
-    def as_uninit[
-        U: AnyType
-    ](ref self) -> Pointer[MaybeUninit[U], origin_of(self)]:
-        comptime assert Self.T == U
-        return (
-            Pointer(to=self._memory)
-            .unsafe_bitcast[MaybeUninit[U]]()
-            .unsafe_origin_cast[origin_of(self)]()
-        )
-
-
-struct _CustomNicheStorage[Storage: UnsafeCustomNicheStorage](
-    Defaultable, _NicheStorage
-):
-    """Niche backing that delegates to the user-provided `Storage` type,
-    allowing the nicheable type to control what MLIR type the storage lowers
-    to."""
-
-    var _memory: Self.Storage.NicheStorage
-
-    @inline(.always)
-    def __init__(out self):
-        __mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(self))
-
-    @inline(.always)
-    def as_uninit[
-        T: AnyType
-    ](ref self) -> Pointer[MaybeUninit[T], origin_of(self)]:
-        comptime assert (
-            size_of[Self.Storage.NicheStorage]() == size_of[MaybeUninit[T]]()
-        ), "Custom storage must be the same size as Self"
-        comptime assert (
-            align_of[Self.Storage.NicheStorage]() == align_of[MaybeUninit[T]]()
-        ), "Custom storage must have the the same alignment as Self"
-        return (
-            Pointer(to=self._memory)
-            .unsafe_bitcast[MaybeUninit[T]]()
-            .unsafe_origin_cast[origin_of(self)]()
-        )
-
-
-comptime _NicheStorageFor[T: AnyType] = _CustomNicheStorage[T] if conforms_to(
-    T, UnsafeCustomNicheStorage
-) else _DefaultNicheStorage[T]
-
-
-struct _NichedOptionalStorage[
-    T: UnsafeNicheable, EmptyType: TrivialRegisterPassable
-](
-    Copyable,
-    RegisterPassable where conforms_to(T, RegisterPassable),
-    _VariantStorage,
-):
-    """Optimized storage for two-type variants where one type is `UnsafeNicheable`
-    and the other is zero-sized & `TrivialRegisterPassable` (e.g. `NoneType`).
-
-    Instead of storing a discriminant tag, the niche of `T` (an invalid bit
-    pattern) is repurposed to encode the "empty" state, eliminating the extra
-    byte of overhead that `_DefaultVariantStorage` would require."""
-
-    comptime __unsafe_is_trivially_deinitable = is_trivially_deinitable[Self.T]
-    comptime __unsafe_is_trivially_copyable = is_trivially_copyable[Self.T]
-    comptime __unsafe_is_trivially_movable = is_trivially_movable[Self.T]
-
-    var _memory: _NicheStorageFor[Self.T]
-
-    @staticmethod
-    def _check[U: AnyType]():
-        comptime assert U == Self.T or U == Self.EmptyType, "unexpected type"
-
-    @inline(.always)
-    def __init__(out self):
-        comptime assert (
-            Self.T.niche_count() > 0
-        ), "UnsafeNicheable must specify at least 1 invalid bit pattern"
-        self._memory = {}
-        Self.T.write_niche[index=0](self._memory.as_uninit[Self.T]())
-
-    @inline(.always)
-    def __init__[U: Movable](out self, var value: U):
-        Self._check[U]()
-        comptime if U == Self.T:
-            self._memory = {}
-            self._memory.as_uninit[U]()[].unsafe_write(value^)
-        else:
-            # This is the empty "none" type. `U` is refined to
-            # `TrivialRegisterPassable` above, so an explicit `^` transfer of
-            # `value` is a no-op the compiler rejects; a plain discard suffices.
-            comptime assert conforms_to(U, TrivialRegisterPassable)
-            _ = value
-            self = Self()
-
-    @inline(.always)
-    def __init__(out self, *, unsafe_uninitialized: Tuple[]):
-        self._memory = {}
-
-    @inline(.always)
-    def unsafe_set_active[U: AnyType](mut self):
-        Self._check[U]()
-        comptime if U != Self.T:
-            # The empty ("none") type is encoded by the niche; the nicheable
-            # type becomes active simply by writing a valid value into it, so
-            # only the empty case needs to stamp the niche here.
-            Self.T.write_niche[index=0](self._memory.as_uninit[Self.T]())
-
-    @inline(.always)
-    def __init__(out self, *, deinit move: Self):
-        comptime assert conforms_to(Self.T, Movable)
-        if move.isa[Self.T]():
-            self = Self(move.unsafe_ptr[Self.T]().unsafe_take_pointee())
-        else:
-            self = Self()
-
-    @inline(.always)
-    def __init__(out self, *, copy: Self):
-        comptime assert conforms_to(Self.T, Copyable)
-        if copy.isa[Self.T]():
-            self = Self(copy.unsafe_ptr[Self.T]()[].copy())
-        else:
-            self = Self()
-
-    @inline(.always)
-    def __deinit__(deinit self):
-        comptime assert conforms_to(Self.T, Deinitable)
-        if self.isa[Self.T]():
-            self._memory.as_uninit[
-                Self.T
-            ]()[].unsafe_ptr().unsafe_deinit_pointee()
-
-    @inline(.always)
-    def isa[U: AnyType](self) -> Bool:
-        Self._check[U]()
-        var niche = Self.T.classify_niche(self._memory.as_uninit[Self.T]())
-        var is_some = niche == .not_a_niche
-        comptime if U == Self.T:
-            return is_some
-        else:
-            return not is_some
-
-    @inline(.always)
-    def unsafe_ptr[U: AnyType](ref self) -> Pointer[U, origin_of(self)]:
-        Self._check[U]()
-        # The niche backing only has a slot for `Self.T`, so address that slot
-        # and bitcast. When `U` is the zero-sized empty type, the slot's
-        # location is still a valid `U` address.
-        return (
-            self._memory.as_uninit[Self.T]()
-            .unsafe_bitcast[U]()
-            .unsafe_origin_cast[origin_of(self)]()
-        )
 
 
 struct _DefaultVariantStorage[*Ts: AnyType](
@@ -284,8 +94,7 @@ struct _DefaultVariantStorage[*Ts: AnyType](
     """General-purpose discriminated-union storage for `Variant`.
 
     Stores all possible types in a single MLIR `kgen.variant` allocation and
-    tracks the active type via an integer discriminant. Used whenever the
-    variant types do not qualify for the niche-optimized path."""
+    tracks the active type via an integer discriminant."""
 
     comptime __unsafe_is_trivially_deinitable = Self.Ts.all[
         is_trivially_deinitable
@@ -407,42 +216,6 @@ struct _DefaultVariantStorage[*Ts: AnyType](
             ](storage._get_kgen_pointer())
         }
 
-
-# TODO(MOCO-3653): size_of[T]() == 0 does not work correctly in some cases when
-# an `Optional` is used as a comptime parameter's field.
-comptime _is_empty_type[T: AnyType]: Bool = reflect[
-    T
-].field_count() == 0 and conforms_to(T, TrivialRegisterPassable)
-"""True if `T` is a zero-sized, trivially passable type (i.e. carries no state,
-like `NoneType`). Used to identify the "empty" type of a niche-optimized variant."""
-
-comptime _is_nicheable_pair[T: AnyType, U: AnyType]: Bool = conforms_to(
-    T, UnsafeNicheable
-) and _is_empty_type[U]
-"""True if `T` is `UnsafeNicheable` and `U` is an empty type. Called twice with
-swapped args by `_is_niche_eligible` to handle either ordering."""
-
-comptime _is_niche_eligible[*Ts: AnyType]: Bool = (Ts.length == 2) and (
-    _is_nicheable_pair[Ts[0], Ts[1]] or _is_nicheable_pair[Ts[1], Ts[0]]
-)
-"""True if `Ts` qualifies for niche-optimized storage: exactly two types
-where one is `UnsafeNicheable` and the other is an empty type."""
-
-comptime _NichedStorageFor[*Ts: AnyType] = _NichedOptionalStorage[
-    Ts[0],
-    downcast[Ts[1], TrivialRegisterPassable],
-] if conforms_to(Ts[0], UnsafeNicheable) else _NichedOptionalStorage[
-    downcast[Ts[1], UnsafeNicheable],
-    downcast[Ts[0], TrivialRegisterPassable],
-]
-"""Resolves to the concrete `_NichedOptionalStorage[T]` for the eligible type,
-regardless of which position the `UnsafeNicheable` type occupies in `Ts`."""
-
-comptime _VariantStorageFor[*Ts: AnyType] = _NichedStorageFor[
-    *Ts
-] if _is_niche_eligible[*Ts] else _DefaultVariantStorage[*Ts]
-"""Selects the storage strategy for `Variant[*Ts]`: niche-optimized storage
-when eligible, falling back to the general discriminant-tagged storage."""
 
 # ===----------------------------------------------------------------------=== #
 # Variant
@@ -571,7 +344,7 @@ struct Variant[*Ts: AnyType](
             implement `Copyable` enable copy semantics for the variant.
     """
 
-    comptime _Storage: _VariantStorage = _VariantStorageFor[*Self.Ts]
+    comptime _Storage: _VariantStorage = _DefaultVariantStorage[*Self.Ts]
 
     comptime __unsafe_is_trivially_deinitable = is_trivially_deinitable[
         Self._Storage
@@ -601,7 +374,7 @@ struct Variant[*Ts: AnyType](
 
     @implicit
     def __init__[T: Movable](out self, var value: T):
-        """Create a variant with one of the types.
+        """Creates a variant with one of the types.
 
         Parameters:
             T: The type to initialize the variant to. Generally this should
@@ -614,7 +387,7 @@ struct Variant[*Ts: AnyType](
         self._storage = Self._Storage(value^)
 
     def __init__[T: AnyType, //, F: def() -> T](out self, *, init_with: F):
-        """Create a variant holding a `T` produced in place by a closure.
+        """Creates a variant holding a `T` produced in place by a closure.
 
         The value returned by `init_with` is constructed directly into the
         variant's storage without being moved, so this is the only way to
@@ -657,7 +430,7 @@ struct Variant[*Ts: AnyType](
     def __deinit__(
         deinit self,
     ) where Self.Ts.all_conforms_to[Deinitable]():
-        """Destroy the variant, running the destructor of the currently held value.
+        """Destroys the variant, running the destructor of the currently held value.
 
         Constraints:
             All types in `Ts` must conform to `Deinitable`.
@@ -672,7 +445,7 @@ struct Variant[*Ts: AnyType](
     def __getitem_param__[
         T: AnyType
     ](ref self) -> ref[Self._InteriorOrigin[origin_of(self)]] T:
-        """Get the value out of the variant as a type-checked type.
+        """Gets the value out of the variant as a type-checked type.
 
         This explicitly check that your value is of that type!
         If you haven't verified the type correctness at runtime, the program
@@ -784,7 +557,7 @@ struct Variant[*Ts: AnyType](
     def write_repr_to(
         self, mut writer: Some[Writer]
     ) where Self.Ts.all_conforms_to[Writable]():
-        """Write the string representation of the Variant.
+        """Writes the string representation of the Variant.
 
         Args:
             writer: The object to write to.
@@ -801,7 +574,7 @@ struct Variant[*Ts: AnyType](
 
     @inline(.always)
     def unwrap[T: Movable](deinit self) -> T:
-        """Take the current value of the variant with the provided type.
+        """Takes the current value of the variant with the provided type.
 
         The caller takes ownership of the underlying value.
 
@@ -846,7 +619,7 @@ struct Variant[*Ts: AnyType](
         Tin: Movable & Deinitable,
         Tout: Movable,
     ](mut self, var value: Tin) -> Tout:
-        """Replace the current value of the variant with the provided type.
+        """Replaces the current value of the variant with the provided type.
 
         The caller takes ownership of the underlying value.
 
@@ -901,7 +674,7 @@ struct Variant[*Ts: AnyType](
     def set[
         T: Movable
     ](mut self, var value: T) where Self.Ts.all_conforms_to[Deinitable]():
-        """Set the variant value.
+        """Sets the variant value.
 
         This will call the destructor on the old value, and update the variant's
         internal type and data to the new value.
@@ -915,7 +688,7 @@ struct Variant[*Ts: AnyType](
         self = Self(value^)
 
     def set[T: AnyType, //, F: def() -> T](mut self, *, init_with: F):
-        """Replace the variant's value with a `T` produced in place by a closure.
+        """Replaces the variant's value with a `T` produced in place by a closure.
 
         Destroys the currently held value, then constructs the closure's return
         value directly into the variant's storage without moving it. This is the
@@ -972,7 +745,7 @@ struct Variant[*Ts: AnyType](
         )
 
     def isa[T: AnyType](self) -> Bool:
-        """Check if the variant contains the required type.
+        """Checks if the variant contains the required type.
 
         Parameters:
             T: The type to check.
@@ -986,7 +759,7 @@ struct Variant[*Ts: AnyType](
     def unsafe_get[
         T: AnyType
     ](ref self) -> ref[Self._InteriorOrigin[origin_of(self)]] T:
-        """Get the value out of the variant as a type-checked type.
+        """Gets the value out of the variant as a type-checked type.
 
         This doesn't explicitly check that your value is of that type!
         If you haven't verified the type correctness at runtime, you'll get
@@ -1022,7 +795,7 @@ struct Variant[*Ts: AnyType](
 
     @doc_hidden
     def __init__(out self, *, unsafe_uninitialized: Tuple[]):
-        """Create a variant whose active-type slot is left uninitialized.
+        """Creates a variant whose active-type slot is left uninitialized.
 
         Args:
             unsafe_uninitialized: Tag to select this constructor.
@@ -1030,7 +803,7 @@ struct Variant[*Ts: AnyType](
         self._storage = Self._Storage(unsafe_uninitialized=())
 
     def _unsafe_set_active[T: AnyType](mut self):
-        """Mark `T` as the active type without writing its value.
+        """Marks `T` as the active type without writing its value.
 
         Parameters:
             T: The type to mark active. Must be one of the variant's types.
@@ -1039,7 +812,7 @@ struct Variant[*Ts: AnyType](
         self._storage.unsafe_set_active[T]()
 
     def _unsafe_ptr[T: AnyType](ref self) -> Pointer[T, origin_of(self)]:
-        """Return a raw pointer to the active slot interpreted as type `T`.
+        """Returns a raw pointer to the active slot interpreted as type `T`.
 
         Parameters:
             T: The type to interpret the slot as. Must be the active type.
@@ -1054,7 +827,7 @@ struct Variant[*Ts: AnyType](
 
     @staticmethod
     def is_type_supported[T: Movable]() -> Bool:
-        """Check if a type can be used by the `Variant`.
+        """Checks if a type can be used by the `Variant`.
 
         Parameters:
             T: The type of the value to check support for.
@@ -1083,7 +856,7 @@ struct Variant[*Ts: AnyType](
         return Self.Ts.contains[T]()
 
     def deinit_with[T: AnyType, F: def(var T)](deinit self, deinit_func: F, /):
-        """Deinitialize a value contained in this Variant in-place using a caller
+        """Deinitializes a value contained in this Variant in-place using a caller
         provided destructor function.
 
         This method can be used to deinitialize types that do not conform to

@@ -35,7 +35,7 @@ def _compile_info[
     func: func_type,
     /,
     emission_kind: Int = 0,
-    target: CompilationTarget = A100.target,
+    target: CompilationTarget = A100,
     compile_options: StaticString = "denormal-fp-math-f32=not-a-denormal-mode",
 ]() -> Info:
     var info = __mlir_op.`kgen.compile_offload`[

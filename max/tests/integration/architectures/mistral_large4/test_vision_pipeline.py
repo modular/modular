@@ -43,7 +43,7 @@ import pytest
 from max.driver import CPU
 from max.dtype import DType
 from max.graph import DeviceRef
-from max.nn.legacy.transformer import ReturnLogits
+from max.nn.outputs import TapSpec
 from max.pipelines.architectures.mistral_large4_modulev3.arch import (
     mistral_large4_modulev3_arch,
 )
@@ -86,7 +86,7 @@ from max.pipelines.lib.vision_encoder_cache import (
 from max.pipelines.modeling.types import InputModality
 from max.tensor.sharding import DeviceMesh
 from safetensors import safe_open
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 _TESTDATA = Path("max/tests/integration/architectures/mistral_large4/testdata")
 FIXTURE_ROOT = Path(
@@ -271,9 +271,9 @@ def _fake_pipeline_config() -> Any:
     return SimpleNamespace(
         model=SimpleNamespace(
             kv_cache=SimpleNamespace(enable_prefix_caching=False),
-            huggingface_config=PretrainedConfig(
+            huggingface_config=PreTrainedConfig(
                 eos_token_id=None,
-                text_config=PretrainedConfig(vocab_size=204800),
+                text_config=PreTrainedConfig(vocab_size=204800),
             ),
             generation_config=SimpleNamespace(eos_token_id=None),
         ),
@@ -422,9 +422,9 @@ def test_the_processor_pixels_match_the_goldens(case: dict[str, Any]) -> None:
 
 def _vision_hf_config() -> Any:
     """The multimodal HF config shape the vision-cache facts read."""
-    return PretrainedConfig(
-        text_config=PretrainedConfig(hidden_size=6144),
-        vision_config=PretrainedConfig(patch_size=14, image_size=1540),
+    return PreTrainedConfig(
+        text_config=PreTrainedConfig(hidden_size=6144),
+        vision_config=PreTrainedConfig(patch_size=14, image_size=1540),
         spatial_merge_size=2,
     )
 
@@ -546,11 +546,12 @@ def test_finalize_refuses_a_towerless_checkpoint() -> None:
         _config(None).finalize(None, {}, ModelOutputConfig())
 
     config = _config(VISION_CONFIG)
+    tap = TapSpec(layers=(-1,), final_norm=True)
     config.finalize(
         None,
         {},
-        ModelOutputConfig(return_logits=ReturnLogits.VARIABLE),
+        ModelOutputConfig(taps=(tap,)),
     )
     assert config.quant_config is not None
     assert config.quant_config.is_nvfp4
-    assert config.return_logits is ReturnLogits.VARIABLE
+    assert config.taps == (tap,)

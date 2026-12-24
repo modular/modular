@@ -17,6 +17,7 @@ from max.pipelines.context import TextContext
 from max.pipelines.lib import GraphRole, SupportedArchitecture, TextTokenizer
 from max.pipelines.modeling.types import PipelineTask
 
+from ..llama3_modulev3 import weight_adapters as llama3_modulev3_weight_adapters
 from . import weight_adapters
 from .model_config import Qwen2Config
 from .qwen2 import Qwen2
@@ -38,6 +39,7 @@ qwen2_modulev3_arch = SupportedArchitecture(
     multi_gpu_supported=True,
     weight_adapters={
         WeightsFormat.safetensors: weight_adapters.convert_safetensor_state_dict,
+        WeightsFormat.gguf: llama3_modulev3_weight_adapters.convert_gguf_state_dict,
     },
     config=Qwen2Config,
     supports_overlap_scheduler=False,

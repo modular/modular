@@ -12,6 +12,19 @@
 # ===----------------------------------------------------------------------=== #
 # test_inline_mlir.mojo
 # Tests for inline-mlir.mdx code examples.
+#
+# Compiler verified: 2026-12-16, Mojo 1.3.0.dev2026121017 (07012fe3)
+# Last updated: 2026-12-16 (DOCS-3198: 1.3 accuracy pass)
+#
+# Not tested:
+#   - Compile errors: a dialect type without `!`, a keyword operand in a
+#     bracket list, an unregistered operation, an op whose result type
+#     can't be inferred without `_type`, a backtick spanning lines.
+#   - `__mlir_region` examples: a region ending in `hlcf.continue` gets a
+#     spurious unreachable-code warning, which fails under -Werror.
+#   - NVVM operations (`nvvm.fence.mbarrier.init`, `cp.async.bulk`): GPU
+#     only; checked against max/mojo/max/gpu/memory/memory.mojo.
+#   - `pop.load` with an atomic ordering (covered by the stdlib's Atomic).
 from std.testing import assert_equal
 
 
@@ -483,6 +496,71 @@ def test_counter_add() raises:
     assert_equal(c.value(), 3)
 
 
+# --- Attribute forms fixed for 1.3 ---
+
+
+def test_hex_attribute() raises:
+    # Hexadecimal is MLIR literal syntax; binary and octal aren't.
+    assert_equal(Int(mlir_value=__mlir_attr.`0xFF : index`), 255)
+
+
+def lower_bound[a: __mlir_type.index]() -> Int:
+    comptime new_lower = __mlir_attr[
+        `#kgen.param.expr<max, `, a, `, `, __mlir_attr.`42 : index`, `> : index`
+    ]
+    return Int(mlir_value=new_lower)
+
+
+def test_param_expr_max() raises:
+    assert_equal(lower_bound[__mlir_attr.`5 : index`](), 42)
+    assert_equal(lower_bound[__mlir_attr.`50 : index`](), 50)
+
+
+struct SIMDStorage[dtype: DType, length: SIMDLength]:
+    # Same storage form as the stdlib SIMD: !kgen.simd<length, dtype>
+    comptime _mlir_type = __mlir_type[
+        `!kgen.simd<`,
+        Self.length._mlir_value,
+        `, `,
+        Self.dtype._mlir_value,
+        `>`,
+    ]
+    var _mlir_value: Self._mlir_type
+
+    def __init__(out self, value: SIMD[Self.dtype, Self.length]):
+        self._mlir_value = rebind[Self._mlir_type](value._mlir_value)
+
+    def get(self) -> SIMD[Self.dtype, Self.length]:
+        return SIMD[Self.dtype, Self.length](
+            mlir_value=rebind[SIMD[Self.dtype, Self.length]._mlir_type](
+                self._mlir_value
+            )
+        )
+
+
+def test_bracket_simd_storage() raises:
+    var stored = SIMDStorage[.float32, 4](SIMD[.float32, 4](1.5))
+    assert_equal(stored.get(), SIMD[.float32, 4](1.5))
+
+
+def to_i64(value: Int) -> __mlir_type.i64:
+    return __mlir_op.`index.castu`[_type=__mlir_type.i64](
+        value.__mlir_index__()
+    )
+
+
+def test_properties_llvm_add() raises:
+    # The one-line _properties form from the page.
+    var r = __mlir_op.`llvm.add`[
+        _type=__mlir_type.i64,
+        _properties=__mlir_attr.`{overflowFlags = #llvm.overflow<nsw>}`,
+    ](to_i64(19), to_i64(23))
+    var total = Int(
+        mlir_value=__mlir_op.`index.castu`[_type=__mlir_type.index](r)
+    )
+    assert_equal(total, 42)
+
+
 def main() raises:
     test_hello_mlir()
     test_mlir_type_dot_syntax()
@@ -510,3 +588,7 @@ def main() raises:
     test_clamp()
     test_counter_increment()
     test_counter_add()
+    test_hex_attribute()
+    test_param_expr_max()
+    test_bracket_simd_storage()
+    test_properties_llvm_add()

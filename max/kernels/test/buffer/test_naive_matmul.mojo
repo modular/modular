@@ -84,8 +84,11 @@ def _test_my_naive_matmul[
         for n in range(size):
             var c_val: Scalar[dtype] = 0
             for k in range(size):
-                c_val += a[m * size + k] * b[k * size + n]
-            c[m * size + n] = c_val
+                c_val += (
+                    a.unsafe_offset(m * size + k)[]
+                    * b.unsafe_offset(k * size + n)[]
+                )
+            c.unsafe_offset(m * size + n)[] = c_val
 
 
 def fill_a[size: Int](buf: MutPointer[Float32, _]):
@@ -93,7 +96,7 @@ def fill_a[size: Int](buf: MutPointer[Float32, _]):
 
     for i in range(size):
         for j in range(size):
-            buf[i * size + j] = Float32(i + 2 * j)
+            buf.unsafe_offset(i * size + j)[] = Float32(i + 2 * j)
 
 
 def fill_b[size: Int](buf: MutPointer[Float32, _]):
@@ -101,14 +104,14 @@ def fill_b[size: Int](buf: MutPointer[Float32, _]):
 
     for i in range(size):
         for j in range(size):
-            buf[i * size + j] = Float32(i // (j + 1) + j)
+            buf.unsafe_offset(i * size + j)[] = Float32(i // (j + 1) + j)
 
 
 def print_matrix[size: Int](buf: ImmPointer[Float32, _]):
     """Prints each element of the input matrix, element-wise."""
     for i in range(size):
         for j in range(size):
-            print(buf[i * size + j])
+            print(buf.unsafe_offset(i * size + j)[])
 
 
 # CHECK-LABEL: _test_naive_matmul

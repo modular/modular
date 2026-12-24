@@ -25,11 +25,10 @@ import pytest
 import torch
 from max.driver import Accelerator, accelerator_api, accelerator_count
 from max.dtype import DType
+from max.graph import DeviceRef, TensorType
+from max.nn import Module
 from max.nn.common_layers import quant_ops
-from max.nn.common_layers.quant_tensor import (
-    MXFP8Quantizer,
-    MXFP8Tensor,
-)
+from max.nn.common_layers.quant_tensor import MXFP8Quantizer
 from max.tensor import Tensor
 from test_common.graph_utils import is_b100_b200
 
@@ -75,15 +74,40 @@ def _scaled_weight(n: int, k: int, seed: int) -> torch.Tensor:
     )
 
 
-def _dequantize(weight: MXFP8Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+class _QuantizeMXFP8(Module[[Tensor], tuple[Tensor, Tensor]]):
+    def forward(self, w: Tensor) -> tuple[Tensor, Tensor]:
+        quantized = MXFP8Quantizer(w).quant_tensor
+        return (
+            quantized.weight.cast(DType.float32),
+            quantized.weight_scale.cast(DType.float32),
+        )
+
+
+class _MatmulAndQuantizeMXFP8(
+    Module[[Tensor, Tensor], tuple[Tensor, Tensor, Tensor]]
+):
+    def forward(self, x: Tensor, w: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+        weight = MXFP8Quantizer(w)
+        out = quant_ops.matmul(x, weight).cast(DType.float32)
+        quantized = weight.quant_tensor
+        return (
+            out,
+            quantized.weight.cast(DType.float32),
+            quantized.weight_scale.cast(DType.float32),
+        )
+
+
+def _dequantize(
+    values_f32: Tensor, scales_f32: Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
     """Returns the float32 weight a container encodes, and its block scales.
 
     Both leaves are cast on device: ``float8_e8m0fnu`` is exponent-only, so
     its float value *is* the scale, and casting to an integer type would
     discard the encoding rather than reveal it.
     """
-    values = torch.from_dlpack(weight.weight.cast(DType.float32)).cpu()
-    scales = torch.from_dlpack(weight.weight_scale.cast(DType.float32)).cpu()
+    values = torch.from_dlpack(values_f32).cpu()
+    scales = torch.from_dlpack(scales_f32).cpu()
     return values * scales.repeat_interleave(_MX_BLOCK, dim=-1), scales
 
 
@@ -96,16 +120,18 @@ def test_mxfp8_quantizer_round_trips_the_weight() -> None:
     """
     _skip_if_not_supported()
     n, k = 192, 160
+    device = Accelerator()
+    compiled = _QuantizeMXFP8().compile(
+        TensorType(DType.bfloat16, [n, k], device=DeviceRef.from_device(device))
+    )
+
     w_host = _scaled_weight(n, k, seed=31)
+    values_f32, scales_f32 = compiled(Tensor.from_dlpack(w_host).to(device))
 
-    quantizer = MXFP8Quantizer(Tensor.from_dlpack(w_host).to(Accelerator()))
-    # Eager first use: the quantizer's functional ops run outside any graph.
-    quantized = quantizer.quant_tensor
+    assert list(values_f32.shape) == [n, k]
+    assert list(scales_f32.shape) == [n, k // _MX_BLOCK]
 
-    assert list(quantized.weight.shape) == [n, k]
-    assert list(quantized.weight_scale.shape) == [n, k // _MX_BLOCK]
-
-    got, scales = _dequantize(quantized)
+    got, scales = _dequantize(values_f32, scales_f32)
     expected = w_host.float()
     per_element_scale = scales.repeat_interleave(_MX_BLOCK, dim=-1)
     # Round-to-nearest within E4M3's range, plus the subnormal step at the
@@ -130,17 +156,23 @@ def test_mxfp8_matmul_matches_a_dequantized_reference() -> None:
     _skip_if_not_supported()
     m, n, k = 8, 192, 384
     device = Accelerator()
+    device_ref = DeviceRef.from_device(device)
+    compiled = _MatmulAndQuantizeMXFP8().compile(
+        TensorType(DType.bfloat16, [m, k], device=device_ref),
+        TensorType(DType.bfloat16, [n, k], device=device_ref),
+    )
+
     generator = torch.Generator().manual_seed(17)
     x_host = torch.randn(m, k, generator=generator).to(torch.bfloat16)
     w_host = _scaled_weight(n, k, seed=19)
 
-    weight = MXFP8Quantizer(Tensor.from_dlpack(w_host).to(device))
-    x = Tensor.from_dlpack(x_host).to(device)
+    out, values_f32, scales_f32 = compiled(
+        Tensor.from_dlpack(x_host).to(device),
+        Tensor.from_dlpack(w_host).to(device),
+    )
+    got = torch.from_dlpack(out).cpu()
 
-    out = quant_ops.matmul(x, weight)
-    got = torch.from_dlpack(out.cast(DType.float32)).cpu()
-
-    w_dequantized, _ = _dequantize(weight.quant_tensor)
+    w_dequantized, _ = _dequantize(values_f32, scales_f32)
     expected = x_host.float() @ w_dequantized.T
 
     # Each activation is off by at most half an ulp, as for the weight, plus

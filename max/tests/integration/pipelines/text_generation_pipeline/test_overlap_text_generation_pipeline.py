@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, call, patch
 
 import numpy as np
 import pytest
+from max.nn.outputs import LogitRows
 from max.pipelines.context import (
     ImageMetadata,
     StructuredOutputRegionDelimiters,
@@ -960,7 +961,7 @@ class TestAdvanceFsmAndComputeBitmasks:
                 context_batch=[ctx],
                 accepted_draft_tokens=np.zeros((1, 2), dtype=np.int64),
                 num_accepted=np.zeros(1, dtype=np.int32),
-                bonus_tokens=np.array([5], dtype=np.int64),
+                bonus_tokens=np.array([5], dtype=np.int32),
                 next_draft_tokens=np.array([[10, 11]], dtype=np.int64),
                 bitmask_out=bitmask_out,
             )
@@ -981,7 +982,7 @@ class TestAdvanceFsmAndComputeBitmasks:
                 context_batch=[ctx],
                 accepted_draft_tokens=np.array([[7, 8]], dtype=np.int64),
                 num_accepted=np.array([2], dtype=np.int32),
-                bonus_tokens=np.array([9], dtype=np.int64),
+                bonus_tokens=np.array([9], dtype=np.int32),
                 next_draft_tokens=np.array([[10, 11]], dtype=np.int64),
                 bitmask_out=bitmask_out,
             )
@@ -1005,7 +1006,7 @@ class TestAdvanceFsmAndComputeBitmasks:
                 context_batch=[ctx],
                 accepted_draft_tokens=np.array([[7, 8]], dtype=np.int64),
                 num_accepted=np.array([0], dtype=np.int32),
-                bonus_tokens=np.array([9], dtype=np.int64),
+                bonus_tokens=np.array([9], dtype=np.int32),
                 next_draft_tokens=np.array([[10]], dtype=np.int64),
                 bitmask_out=bitmask_out,
             )
@@ -1029,7 +1030,7 @@ class TestAdvanceFsmAndComputeBitmasks:
                 context_batch=[ctx],
                 accepted_draft_tokens=np.zeros((1, 0), dtype=np.int64),
                 num_accepted=np.zeros(1, dtype=np.int32),
-                bonus_tokens=np.array([5], dtype=np.int64),
+                bonus_tokens=np.array([5], dtype=np.int32),
                 next_draft_tokens=np.array([[10, 11]], dtype=np.int64),
                 bitmask_out=bitmask_out,
             )
@@ -1062,7 +1063,7 @@ class TestAdvanceFsmAndComputeBitmasks:
                 context_batch=[ctx],
                 accepted_draft_tokens=np.zeros((1, 0), dtype=np.int64),
                 num_accepted=np.zeros(1, dtype=np.int32),
-                bonus_tokens=np.array([5], dtype=np.int64),
+                bonus_tokens=np.array([5], dtype=np.int32),
                 next_draft_tokens=np.array([[10, 11]], dtype=np.int64),
                 bitmask_out=bitmask_out,
             )
@@ -1099,7 +1100,7 @@ class TestAdvanceFsmAndComputeBitmasks:
                 context_batch=[ctx],
                 accepted_draft_tokens=np.zeros((1, 0), dtype=np.int64),
                 num_accepted=np.zeros(1, dtype=np.int32),
-                bonus_tokens=np.array([5], dtype=np.int64),
+                bonus_tokens=np.array([5], dtype=np.int32),
                 next_draft_tokens=np.array([[10, 11]], dtype=np.int64),
                 bitmask_out=bitmask_out,
             )
@@ -1133,7 +1134,7 @@ class TestAdvanceFsmAndComputeBitmasks:
                 context_batch=[ctx_prod],
                 accepted_draft_tokens=np.zeros((1, 0), dtype=np.int64),
                 num_accepted=np.zeros(1, dtype=np.int32),
-                bonus_tokens=np.array([5], dtype=np.int64),
+                bonus_tokens=np.array([5], dtype=np.int32),
                 next_draft_tokens=np.array([[10, 11]], dtype=np.int64),
                 bitmask_out=bitmask_out,
                 output_context_batch=[ctx_extra, ctx_prod],
@@ -1158,7 +1159,7 @@ class TestAdvanceFsmAndComputeBitmasks:
                 context_batch=[ctx],
                 accepted_draft_tokens=np.zeros((1, 0), dtype=np.int64),
                 num_accepted=np.zeros(1, dtype=np.int32),
-                bonus_tokens=np.array([5], dtype=np.int64),
+                bonus_tokens=np.array([5], dtype=np.int32),
                 next_draft_tokens=np.array([[10, 11]], dtype=np.int64),
                 bitmask_out=bitmask_out,
                 output_context_batch=[ctx],
@@ -1217,7 +1218,7 @@ class TestAdvanceFsmAndComputeBitmasks:
                     context_batch=[ctx_a, ctx_b],
                     accepted_draft_tokens=np.zeros((2, 0), dtype=np.int64),
                     num_accepted=np.zeros(2, dtype=np.int32),
-                    bonus_tokens=np.array([5, 6], dtype=np.int64),
+                    bonus_tokens=np.array([5, 6], dtype=np.int32),
                     next_draft_tokens=next_draft_tokens,
                     bitmask_out=bitmask_out,
                     # Consumer reorders to [b, a].
@@ -1248,7 +1249,7 @@ class TestBuildBitmaskCallback:
             max_length=100,
             tokens=TokenBuffer(np.array([1])),
         )
-        bonus_np = np.array([5], dtype=np.int64)
+        bonus_np = np.array([5], dtype=np.int32)
         num_acc_np = np.zeros(1, dtype=np.int64)
         draft_np = np.zeros((1, 2), dtype=np.int64)
         next_draft_np = np.zeros((1, 2), dtype=np.int64)
@@ -2853,6 +2854,8 @@ def _captured_dispatch_fixture(
     runner._kv_params.graph_capture_probe_cache_lengths.return_value = [128]
     runner._is_spec_decode = False
     runner._compiled = None
+    runner._logit_row_kind = LogitRows.LAST
+    runner._tap_count = 0
     runner._records = {}
     runner.graph_entries = {}
     runner._host_input_guard_mode = "abort" if host or pinned else None

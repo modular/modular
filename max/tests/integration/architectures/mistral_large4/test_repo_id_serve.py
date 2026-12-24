@@ -54,7 +54,7 @@ from max.pipelines.architectures.mistral_large4_modulev3.model_config import (
 from max.pipelines.lib import MAXModelConfig, _hf_config
 from max.pipelines.lib._hf_config import load_huggingface_config
 from max.pipelines.weights.hf_utils import HuggingFaceRepo
-from transformers import PretrainedConfig
+from transformers import PreTrainedConfig
 
 _TESTDATA = Path(__file__).parent / "testdata"
 
@@ -419,7 +419,7 @@ def test_a_config_json_auto_config_rejects_takes_the_raw_fallback(
 
     config = load_huggingface_config(HuggingFaceRepo(str(directory)))
 
-    assert type(config) is PretrainedConfig
+    assert type(config) is PreTrainedConfig
     assert config.latent_channels == 16
 
 

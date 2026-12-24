@@ -51,7 +51,7 @@ trait Movable:
 
     @stable(since="1.0")
     def __init__(out self, *, deinit move: Self):
-        """Create a new instance of the value by moving the value of another.
+        """Creates a new instance of the value by moving the value of another.
 
         Args:
             move: The value to move.
@@ -92,9 +92,3 @@ Evaluates to `False` for non-`Movable` types.
 Parameters:
     T: The type to check.
 """
-
-
-@doc_hidden
-@deprecated(use=is_trivially_movable)
-comptime IsTriviallyMovable[T: AnyType] = is_trivially_movable[T]
-"""Alias for `is_trivially_movable`."""

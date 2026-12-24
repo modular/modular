@@ -27,7 +27,7 @@ comptime INF_DIST = Float32.max
 
 
 def floyd_warshall_kernel(
-    A: MutPointer[Float32, MutUntrackedOrigin],
+    A: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     num_vertices_dev: Int32,
     curr_k_dev: Int32,
 ):
@@ -59,29 +59,29 @@ def floyd_warshall_kernel(
 
     # Thread 0 loads A[i][k] into shared memory once for the whole block
     if thread_idx.x == 0:
-        k_row_shared[0] = A[i * num_vertices + curr_k]
+        k_row_shared[] = A.unsafe_offset(i * num_vertices + curr_k)[]
 
     barrier()
 
     # Get k_row from shared memory
-    var k_row = k_row_shared[0]
+    var k_row = k_row_shared[]
 
     # Early exit if no path through curr_k from row i
     if k_row == INF_DIST:
         return
 
     # Each thread loads its own A[k][j]
-    var k_col = A[curr_k * num_vertices + j]
+    var k_col = A.unsafe_offset(curr_k * num_vertices + j)[]
 
     # Early exit if no path through curr_k to column j
     if k_col == INF_DIST:
         return
 
-    var curr_cost = A[i * num_vertices + j]
+    var curr_cost = A.unsafe_offset(i * num_vertices + j)[]
     var intermediate_cost = k_row + k_col
 
     if intermediate_cost < curr_cost:
-        A[i * num_vertices + j] = intermediate_cost
+        A.unsafe_offset(i * num_vertices + j)[] = intermediate_cost
 
 
 # ========================== CPU REFERENCE ==========================
@@ -100,11 +100,13 @@ def cpu_floyd_warshall(dist: MutPointer[Float32, _], V: Int):
             var idx_ik = i * V + k
             var idx_kj = k * V + j
 
-            var current_dist = dist[idx_ij]
-            var new_dist = dist[idx_ik] + dist[idx_kj]
+            var current_dist = dist.unsafe_offset(idx_ij)[]
+            var new_dist = (
+                dist.unsafe_offset(idx_ik)[] + dist.unsafe_offset(idx_kj)[]
+            )
 
             if current_dist > new_dist:
-                dist[idx_ij] = new_dist
+                dist.unsafe_offset(idx_ij)[] = new_dist
 
 
 def initialize_dist(dist: MutPointer[Float32, _], V: Int):
@@ -116,9 +118,9 @@ def initialize_dist(dist: MutPointer[Float32, _], V: Int):
     """
     for i, j in product(range(V), range(V)):
         if i == j:
-            dist[i * V + j] = 0.0
+            dist.unsafe_offset(i * V + j)[] = 0.0
         else:
-            dist[i * V + j] = INF_DIST
+            dist.unsafe_offset(i * V + j)[] = INF_DIST
 
 
 def print_dist(dist: Pointer[Float32, _], V: Int, title: String):
@@ -134,7 +136,7 @@ def print_dist(dist: Pointer[Float32, _], V: Int, title: String):
     for i in range(max_print):
         var row_str = String("")
         for j in range(max_print):
-            var d = dist[i * V + j]
+            var d = dist.unsafe_offset(i * V + j)[]
             if d == INF_DIST:
                 row_str += "  INF "
             else:

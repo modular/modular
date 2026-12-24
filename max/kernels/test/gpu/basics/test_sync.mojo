@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import H100
 from max.gpu.host.compile import _compile_code
 from max.gpu.sync import (
     cp_async_bulk_commit_group,
@@ -33,7 +33,7 @@ def test_cp_async_bulk_wait_group():
     print(
         _compile_code[
             cp_async_bulk_wait_group_kernel[2],
-            target=get_gpu_target["sm_90"](),
+            target=H100,
         ]()
     )
 
@@ -49,7 +49,7 @@ def test_cp_async_bulk_commit_group():
     print(
         _compile_code[
             cp_async_bulk_commit_group_kernel,
-            target=get_gpu_target["sm_90"](),
+            target=H100,
         ]()
     )
 
@@ -65,7 +65,7 @@ def test_named_barrier():
     print(
         _compile_code[
             test_test_named_barrier_kernel,
-            target=get_gpu_target["sm_90"](),
+            target=H100,
         ]()
     )
 

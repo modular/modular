@@ -17,7 +17,7 @@ and vectorized load/store operations when compiled for NVIDIA GPUs, and the
 alignment the accesses promise when compiled for a CPU host.
 """
 
-from max.gpu.host import get_gpu_target
+from max.gpu.host.info import A100
 from max.gpu.host.compile import _compile_code
 from std.compile import compile_info
 from std.testing import assert_false, assert_true, TestSuite
@@ -31,7 +31,6 @@ from layout import (
 
 # Target SM80 (Ampere) explicitly so the test cross-compiles to NVIDIA PTX
 # regardless of the host GPU.
-comptime _SM80 = get_gpu_target["sm_80"]()
 
 comptime _4x4 = RowMajorLayout[ComptimeInt[4], ComptimeInt[4]]
 
@@ -43,7 +42,11 @@ comptime _4x4 = RowMajorLayout[ComptimeInt[4], ComptimeInt[4]]
 
 def global_load_store_kernel(
     tensor: TileTensor[
-        mut=True, .float32, _4x4, MutUntrackedOrigin, address_space=.global
+        mut=True,
+        .float32,
+        _4x4,
+        MutUnsafeUntrackedOrigin,
+        address_space=.global,
     ],
 ):
     """Load and store through a TileTensor backed by global memory."""
@@ -52,9 +55,15 @@ def global_load_store_kernel(
 
 
 def shared_load_kernel(
-    src: TileTensor[.float32, _4x4, MutUntrackedOrigin, address_space=.shared],
+    src: TileTensor[
+        .float32, _4x4, MutUnsafeUntrackedOrigin, address_space=.shared
+    ],
     dst: TileTensor[
-        mut=True, .float32, _4x4, MutUntrackedOrigin, address_space=.global
+        mut=True,
+        .float32,
+        _4x4,
+        MutUnsafeUntrackedOrigin,
+        address_space=.global,
     ],
 ):
     """Load from a shared-memory TileTensor, store to global."""
@@ -64,9 +73,15 @@ def shared_load_kernel(
 
 def shared_store_kernel(
     dst: TileTensor[
-        mut=True, .float32, _4x4, MutUntrackedOrigin, address_space=.shared
+        mut=True,
+        .float32,
+        _4x4,
+        MutUnsafeUntrackedOrigin,
+        address_space=.shared,
     ],
-    src: TileTensor[.float32, _4x4, MutUntrackedOrigin, address_space=.global],
+    src: TileTensor[
+        .float32, _4x4, MutUnsafeUntrackedOrigin, address_space=.global
+    ],
 ):
     """Load from global, store to a shared-memory TileTensor."""
     var val = src.load(coord[0, 0])
@@ -74,9 +89,15 @@ def shared_store_kernel(
 
 
 def invariant_load_kernel(
-    src: TileTensor[.float32, _4x4, ImmUntrackedOrigin, address_space=.global],
+    src: TileTensor[
+        .float32, _4x4, ImmUnsafeUntrackedOrigin, address_space=.global
+    ],
     dst: TileTensor[
-        mut=True, .float32, _4x4, MutUntrackedOrigin, address_space=.global
+        mut=True,
+        .float32,
+        _4x4,
+        MutUnsafeUntrackedOrigin,
+        address_space=.global,
     ],
 ):
     """Invariant load should produce a non-coherent (ld.global.nc) instruction.
@@ -87,7 +108,11 @@ def invariant_load_kernel(
 
 def vectorized_load_store_kernel(
     tensor: TileTensor[
-        mut=True, .float32, _4x4, MutUntrackedOrigin, address_space=.global
+        mut=True,
+        .float32,
+        _4x4,
+        MutUnsafeUntrackedOrigin,
+        address_space=.global,
     ],
 ):
     """Width-4 load/store should produce vectorized (v4) instructions."""
@@ -96,7 +121,7 @@ def vectorized_load_store_kernel(
 
 
 def host_scalar_kernel(
-    tensor: TileTensor[mut=True, DType.float16, _4x4, MutUntrackedOrigin],
+    tensor: TileTensor[mut=True, DType.float16, _4x4, MutUnsafeUntrackedOrigin],
 ):
     """Scalar access taking whatever alignment the off-GPU default promises."""
     var val = tensor.load(coord[0, 0])
@@ -104,7 +129,7 @@ def host_scalar_kernel(
 
 
 def host_scalar_byte_aligned_kernel(
-    tensor: TileTensor[mut=True, DType.float16, _4x4, MutUntrackedOrigin],
+    tensor: TileTensor[mut=True, DType.float16, _4x4, MutUnsafeUntrackedOrigin],
 ):
     """The same access asking for byte alignment, as the control arm."""
     var val = tensor.load[alignment=1](coord[0, 0])
@@ -118,7 +143,7 @@ def host_scalar_byte_aligned_kernel(
 
 def test_tile_tensor_global_load_store() raises:
     """Global-memory TileTensor load/store emits ld.global and st.global."""
-    var asm = _compile_code[global_load_store_kernel, target=_SM80]()
+    var asm = _compile_code[global_load_store_kernel, target=A100]()
     assert_true(
         "ld.global" in asm,
         "expected ld.global for TileTensor global load",
@@ -131,7 +156,7 @@ def test_tile_tensor_global_load_store() raises:
 
 def test_tile_tensor_shared_load() raises:
     """Shared-memory TileTensor load emits ld.shared."""
-    var asm = _compile_code[shared_load_kernel, target=_SM80]()
+    var asm = _compile_code[shared_load_kernel, target=A100]()
     assert_true(
         "ld.shared" in asm,
         "expected ld.shared for TileTensor shared-memory load",
@@ -140,7 +165,7 @@ def test_tile_tensor_shared_load() raises:
 
 def test_tile_tensor_shared_store() raises:
     """Shared-memory TileTensor store emits st.shared."""
-    var asm = _compile_code[shared_store_kernel, target=_SM80]()
+    var asm = _compile_code[shared_store_kernel, target=A100]()
     assert_true(
         "st.shared" in asm,
         "expected st.shared for TileTensor shared-memory store",
@@ -149,7 +174,7 @@ def test_tile_tensor_shared_store() raises:
 
 def test_tile_tensor_invariant_load() raises:
     """Invariant TileTensor load emits ld.global.nc (non-coherent)."""
-    var asm = _compile_code[invariant_load_kernel, target=_SM80]()
+    var asm = _compile_code[invariant_load_kernel, target=A100]()
     assert_true(
         "ld.global.nc" in asm,
         "expected ld.global.nc for invariant TileTensor load",
@@ -158,7 +183,7 @@ def test_tile_tensor_invariant_load() raises:
 
 def test_tile_tensor_vectorized_load_store() raises:
     """Width-4 TileTensor load/store emits v4 vectorized instructions."""
-    var asm = _compile_code[vectorized_load_store_kernel, target=_SM80]()
+    var asm = _compile_code[vectorized_load_store_kernel, target=A100]()
     assert_true(
         ".v4." in asm,
         "expected .v4. for vectorized TileTensor load/store",
@@ -173,7 +198,7 @@ def test_tile_tensor_off_gpu_access_is_element_aligned() raises:
     loads plus shift/or, which also defeats post-increment addressing. Every
     element-typed allocation already satisfies element alignment.
     """
-    var ir = String(compile_info[host_scalar_kernel, emission_kind="llvm"]())
+    var ir = String(compile_info[host_scalar_kernel, emission_kind=.llvm]())
     assert_true(
         "load half" in ir,
         "expected a scalar fp16 load in the host IR",
@@ -196,7 +221,7 @@ def test_tile_tensor_off_gpu_alignment_is_still_overridable() raises:
     would have no way to say so.
     """
     var ir = String(
-        compile_info[host_scalar_byte_aligned_kernel, emission_kind="llvm"]()
+        compile_info[host_scalar_byte_aligned_kernel, emission_kind=.llvm]()
     )
     assert_true(
         "align 1" in ir,

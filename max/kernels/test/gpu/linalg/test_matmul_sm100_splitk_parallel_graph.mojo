@@ -69,13 +69,13 @@ def _run(
 
 def _untracked(
     buf: DeviceBuffer[dtype],
-) -> MutPointer[Scalar[dtype], MutUntrackedOrigin]:
+) -> MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin]:
     # vendor BLAS takes a mutable output tensor; the caller keeps every
     # buffer alive past the call.
     return (
         buf.unsafe_ptr()
         .unsafe_mut_cast[True]()
-        .unsafe_origin_cast[MutUntrackedOrigin]()
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     )
 
 

@@ -344,7 +344,7 @@ struct HopperMatmulSM90Kernel[
     comptime AccumRegTile = TileTensor[
         Self.accum_type,
         type_of(Self.AccumRegTileLayout),
-        MutUntrackedOrigin,
+        MutUnsafeUntrackedOrigin,
         address_space=.local,
     ]
 
@@ -563,14 +563,14 @@ struct HopperMatmulSM90Kernel[
         comptime for i in range(Self.adjusted_num_pipeline_stages):
             comptime if Self.cluster_size > 1:
                 if warp_group_thread_idx < Self.cluster_size:
-                    _ = rebind[MbarPtr](pipeline.consumer_mbar(UInt32(i)))[
-                        0
-                    ].arrive_cluster(UInt32(warp_group_thread_idx))
+                    _ = rebind[MbarPtr](
+                        pipeline.consumer_mbar(UInt32(i))
+                    )[].arrive_cluster(UInt32(warp_group_thread_idx))
             else:
                 if warp_group_thread_idx == 0:
-                    _ = rebind[MbarPtr](pipeline.consumer_mbar(UInt32(i)))[
-                        0
-                    ].arrive()
+                    _ = rebind[MbarPtr](
+                        pipeline.consumer_mbar(UInt32(i))
+                    )[].arrive()
 
     @staticmethod
     @inline(.always)
@@ -591,7 +591,7 @@ struct HopperMatmulSM90Kernel[
             comptime if Self.hilbert_swizzle:
                 # Hilbert curve ordering maximizes spatial locality
                 var linear = UInt32(block_idx.y * grid_dim.x + block_idx.x)
-                var packed = lut_ptr.unsafe_value()[linear]
+                var packed = lut_ptr.unsafe_value().unsafe_offset(linear)[]
                 var new_x = packed & 0xFFFF
                 var new_y = packed >> 16
                 return (new_x, new_y)

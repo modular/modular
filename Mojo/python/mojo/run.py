@@ -11,12 +11,46 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from __future__ import annotations
+
 import os
 import shutil
 import subprocess
+import sys
+import sysconfig
+from pathlib import Path
 from typing import Any
 
 from ._package_root import get_package_root
+
+
+def _python_library() -> str | None:
+    """Returns the shared Python library of the running interpreter, or None
+    if it has none, such as a statically linked Python."""
+    config = sysconfig.get_config_vars()
+    version = f"{config.get('py_version_short')}{config.get('ABIFLAGS') or ''}"
+    extension = "dylib" if sys.platform == "darwin" else "so"
+    names = [
+        config.get("LDLIBRARY"),
+        config.get("INSTSONAME"),
+        f"libpython{version}.{extension}",
+    ]
+    dirs = [
+        config.get("LIBDIR"),
+        config.get("LIBPL"),
+        # A Python that moved after its build, as uv's do, can still report
+        # its build-time LIBDIR.
+        str(Path(sys.base_prefix) / "lib"),
+        # A macOS framework names its library relative to the frameworks
+        # directory.
+        config.get("PYTHONFRAMEWORKPREFIX"),
+    ]
+    for dir in filter(None, dirs):
+        for name in filter(None, names):
+            library = Path(dir) / name
+            if library.suffix != ".a" and library.is_file():
+                return str(library.resolve())
+    return None
 
 
 def _sdk_default_env() -> dict[str, str]:
@@ -35,6 +69,12 @@ def _sdk_default_env() -> dict[str, str]:
     # ->
     # bin/mblack
     extra_env = {}
+
+    # lldb embeds a Python it finds at startup; use this one, so its scripts
+    # see the same Python as the Mojo tools.
+    if python_library := _python_library():
+        extra_env["LLDB_PYTHON_LIBRARY"] = python_library
+
     maybe_mblack_path = root.parent.parent.parent.parent / "bin/mblack"
     if maybe_mblack_path.exists():
         extra_env["MODULAR_MOJO_MAX_MBLACK_PATH"] = str(maybe_mblack_path)

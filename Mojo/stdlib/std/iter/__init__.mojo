@@ -46,7 +46,7 @@ for num, letter in zip(numbers, letters):
 
 # Map a function over an iterable
 var values = [1, 2, 3, 4]
-for squared in map[lambda (x: Int) -> Int: x * x](values):
+for squared in map(values, lambda (x: Int) -> Int: x * x):
     print(squared)
 ```
 """
@@ -642,7 +642,7 @@ struct _ZipIterator[origin: Origin, *Ts: Iterator](
         origin: The origin from which the inner iterators were produced.
             Used by the `zip()` factory overloads to thread lifetime info
             into the borrowed iterator types in `Ts`, and set to
-            `MutUntrackedOrigin` by the owning overload since its iterators
+            `MutUnsafeUntrackedOrigin` by the owning overload since its iterators
             own their data.
         Ts: The inner iterator types being zipped. Each must conform to
             `Iterator` and its `Element` must be `Deinitable`.
@@ -689,7 +689,7 @@ struct _ZipIterator[origin: Origin, *Ts: Iterator](
                 if i < initialized:
                     Pointer(to=res[i]).unsafe_deinit_pointee()
 
-            std.memory.forget_deinit(res^)
+            std.memory.unsafe_forget_deinit(res^)
             raise
 
     def bounds(self) -> Tuple[Int, Optional[Int]]:
@@ -746,7 +746,7 @@ def zip[
 ](
     var *iterables: *Ts,
     out res: _ZipIterator[
-        MutUntrackedOrigin, *_iterable_owned_to_iterator[*Ts]
+        MutUnsafeUntrackedOrigin, *_iterable_owned_to_iterator[*Ts]
     ],
 ) where res.Ts.all_conforms_to[Deinitable]():
     """Returns an iterator that yields tuples of the elements of the original
@@ -1201,7 +1201,7 @@ def chain[
     *iterables: *Ts,
     out res: _ChainedIterator[*_iterable_to_iterator[iterables.origin, *Ts]],
 ) where _all_yield_same_ref[iterables.origin, *Ts]:
-    """Chain multiple iterables that return the same type.
+    """Chains multiple iterables that return the same type.
 
     Parameters:
         Ts: The iterator types.
@@ -1227,7 +1227,7 @@ def chain[
     var *iterables: *Ts,
     out res: _ChainedIterator[*_iterable_owned_to_iterator[*Ts]],
 ) where _all_yield_same_owned[*Ts]:
-    """Chain multiple iterables that return the same type.
+    """Chains multiple iterables that return the same type.
 
     Parameters:
         Ts: The iterator types.

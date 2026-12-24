@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from max.pipelines.lib import MAXModelConfig, PipelineConfig
+from max.pipelines.lib.interfaces.arch_config import TapLayers
 from max.pipelines.modeling.config_enums import SupportedEncoding
 from typing_extensions import Self
 
@@ -33,6 +34,7 @@ class D1Config(Lfm3VlConfig):
     LFM3-VL's config, and the speech encoder's when the checkpoint hears.
     """
 
+    tap_layers: ClassVar[TapLayers] = TapLayers.NONE
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {"bfloat16"}
 
     encoder: Lfm3AudioEncoderConfig | None = None

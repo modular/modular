@@ -20,7 +20,7 @@ from max._driver.max_license.hal.execution_config.gpu_execution_config import (
 from max._driver.max_license.hal.queue import Queue
 
 
-def scale(x: Float32, result: MutPointer[Float32, MutUntrackedOrigin]):
+def scale(x: Float32, result: MutPointer[Float32, MutUnsafeUntrackedOrigin]):
     result[] = 2 * x
 
 
@@ -30,7 +30,7 @@ def launch[target: CompilationTarget](queue: Queue[target]) raises:
     # CHECK: HAL `Queue.execute` does not support `constant_memory` mappings.
     queue.compile_and_execute[scale](
         Float32(1),
-        MutPointer[Float32, MutUntrackedOrigin](unsafe_from_address=8),
+        MutPointer[Float32, MutUnsafeUntrackedOrigin](unsafe_from_address=8),
         execution_config=GPUExecutionConfiguration[has_constant_memory=True](
             grid_dim=1, block_dim=1
         ),

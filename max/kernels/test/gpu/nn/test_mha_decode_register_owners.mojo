@@ -12,8 +12,6 @@
 # ===----------------------------------------------------------------------=== #
 
 """Checks non-pipelined decoding register owners against host attention."""
-
-from std.collections import OptionalReg
 from std.math import exp
 from std.sys import size_of
 from std.testing import assert_almost_equal, assert_equal
@@ -62,7 +60,7 @@ def _decode_kernel[
         1,
         NullMask(),
         0,
-        OptionalReg[ImmutTileTensor1D[dtype]](),
+        Optional[ImmutTileTensor1D[dtype]](),
     )
 
 

@@ -12,13 +12,18 @@
 # ===----------------------------------------------------------------------=== #
 """Registers Ergo (``ErgoForCausalLM``) on ModuleV3."""
 
+from pathlib import Path
+
 from max.graph.weights import WeightsFormat
 from max.pipelines.context import TextContext
-from max.pipelines.lib import GraphRole, SupportedArchitecture, TextTokenizer
+from max.pipelines.lib import GraphRole, SupportedArchitecture
 from max.pipelines.modeling.types import PipelineTask
 
 from .ergo import Ergo
 from .model_config import ErgoConfig
+from .reasoning import ErgoReasoningParser  # noqa: F401  registers "ergo"
+from .tokenizer import ErgoTokenizer
+from .tool_parser import ErgoToolParser  # noqa: F401  registers "ergo"
 from .weight_adapters import ergo_weight_rules
 
 ergo_modulev3_arch = SupportedArchitecture(
@@ -29,10 +34,13 @@ ergo_modulev3_arch = SupportedArchitecture(
     default_encoding=ErgoConfig.DEFAULT_ENCODING,
     supported_encodings=ErgoConfig.SUPPORTED_ENCODINGS,
     modules={GraphRole.DECODER: Ergo},
-    tokenizer=TextTokenizer,
+    tokenizer=ErgoTokenizer,
+    reasoning_parser="ergo",
+    tool_parser="ergo",
     context_type=TextContext,
     weight_rules=ergo_weight_rules,
     use_weight_rules=True,
     config=ErgoConfig,
     multi_gpu_supported=True,
+    format_spec=Path(__file__).parent / "formatspec.json",
 )

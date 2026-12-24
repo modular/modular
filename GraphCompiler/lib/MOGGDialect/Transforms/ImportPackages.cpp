@@ -27,6 +27,7 @@
 #include "Mojo/MojoParser/SharedState.h"
 #include "Mojo/Support/MojoPrecompiledFile.h"
 #include "Mojo/ToolCommon/CompilationOptions.h"
+#include "Mojo/ToolCommon/InitAllDialects.h"
 #include "Support/ErrorOr.h"
 #include "Support/Filesystem/Paths.h"
 #include "Support/MDialect/MAttrs.h"
@@ -77,8 +78,8 @@ getStdlibStructParamNames(mlir::SymbolRefAttr symbol) {
   static constexpr llvm::StringRef kIndexListParams[] = {kParameterSize,
                                                          kParameterElementType};
   static constexpr llvm::StringRef kTileTensorParams[] = {
-      kParameterMut,           kParameterDType,   kParameterLayoutType,
-      kParameterOrigin,        kParameterStorage, kParameterAddressSpace,
+      kParameterMut,           kParameterDType,  kParameterLayoutType,
+      kParameterOrigin,        kParameterEngine, kParameterAddressSpace,
       kParameterLinearIdxType, "origin_mut",
   };
   auto leaf = symbol.getLeafReference().strref();
@@ -421,7 +422,8 @@ static constexpr UnfusedExecuteRegistration kUnfusedExecuteRegistrations[] = {
     {"matmul.grouped.ragged"},
     {"mo.matmul"},
     {"mo.matmul", R"(type("cpu"))"},
-    {"mo.matmul", R"(type("gpu"))"},
+    {"mo.matmul",
+     R"((type("gpu") & api("cuda")) | (type("gpu") & api("hip")) | (type("gpu") & api("metal")))"},
     // Graph compiler test kernels (`GraphCompiler/test/kernels`).
     {"trait_unfused_execute"},
     {"unfused_invalid_both_fused"},
@@ -843,6 +845,20 @@ struct ImportPackagesPass
     : public impl::ImportPackagesBase<ImportPackagesPass> {
   using Base::Base;
 
+  // A package carries the dialects of every backend this build links,
+  // plugins included, and the context settings those backends need (the
+  // Trainium backend's NISA ops are unregistered, for example). Load the
+  // dialects before the pipeline goes multi-threaded, and apply the settings
+  // when the pass manager loads this pass's dialects, since they cannot change
+  // later.
+  void getDependentDialects(mlir::DialectRegistry &registry) const override {
+    Base::getDependentDialects(registry);
+    M::registerAllKGENDialects(registry);
+    registry.addExtension(+[](mlir::MLIRContext *ctx, MOGG::MOGGDialect *) {
+      M::configureKGENContext(ctx);
+    });
+  }
+
   // Emit mogg.kernel.decl ops for @extensibility.register kernels and
   // mogg.primitive.decl ops for @register_internal primitives found in `pkg`.
   // `isUserDefined` sets the is_user_defined
@@ -929,20 +945,6 @@ struct ImportPackagesPass
       bool contractFailed = false;
       if (distillTraitArgs) {
         for (mlir::Type argType : fn.getArgumentTypes()) {
-          if (isShapeFunc) {
-            if (auto legacyType = getLegacyTensorArgType(argType)) {
-              mlir::emitError(fn.getLoc())
-                  << "shape-function tensor arguments must use tensor traits "
-                     "instead of '"
-                  << legacyType.getSymbol().getLeafReference().getValue()
-                  << "'; use 'Some[Tensor]' for shapes, 'Some[TileTensorable]' "
-                     "for element values, or 'TensorTuple' for variadic "
-                     "operands";
-              contractFailed = true;
-              contractAttrs.push_back(mlir::UnitAttr::get(ctx));
-              continue;
-            }
-          }
           if (getTensorArgPackTraitType(argType)) {
             mlir::emitError(fn.getLoc())
                 << "variadic packs of tensor-trait arguments are not "
@@ -1209,9 +1211,8 @@ struct ImportPackagesPass
       // so each primitive's Mojo function needs a unique one.
       mlir::StringAttr symName = primitiveNames[index].first;
       // Primitives are identified by registration string, so skip the
-      // slot-name mapping (it fails for wrapper tensor structs like
-      // ManagedTensorSlice). They accept any arguments, so skip the trait
-      // contract too.
+      // slot-name mapping (it fails for wrapper tensor structs). They accept
+      // any arguments, so skip the trait contract too.
       auto primFunctionAttr = buildFunctionAttr(
           prim.func, /*computeResultParams=*/false,
           /*strictResultParams=*/false, /*distillTraitArgs=*/false);

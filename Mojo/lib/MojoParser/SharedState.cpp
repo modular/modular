@@ -1111,11 +1111,6 @@ ASTType SharedState::getCachedBuiltinType(const ImportPath &path,
   return getTypeCheckErrorType();
 }
 
-ASTDecl *SharedState::getBuiltinCoroutineType(llvm::SMLoc loc) {
-  return getCachedBuiltinTypeDecl({"std", "builtin", "_coroutine"}, "Coroutine",
-                                  loc);
-}
-
 TraitASTDecl *SharedState::getBuiltinDevicePassableTrait(llvm::SMLoc loc) {
   ModuleASTDecl &devicePassableModule =
       importModule({"std", "builtin", "device_passable"},
@@ -1588,6 +1583,8 @@ SharedState::resolveDeclFromBytecode(ASTDecl &decl,
             })
             .Case([&](StructFieldOp field) {
               refWalker.walk(field.getType());
+              if (TypedAttr init = field.getInitValueAttr())
+                refWalker.walk(init);
               return mlir::success();
             })
             .Default([](auto) { return mlir::success(); });
@@ -1984,6 +1981,22 @@ void SharedState::addCaptureToScope(ASTDecl &scope, ASTDecl *captureDecl,
 void SharedState::setDefaultCaptureForScope(ASTDecl &scope,
                                             CaptureConvention convention) {
   getImpl().captureConventionForScope[&scope] = convention;
+}
+
+void SharedState::moveCapturesToScope(ASTDecl &from, ASTDecl &to) {
+  Impl &impl = getImpl();
+  if (auto it = impl.capturesInScope.find(&from);
+      it != impl.capturesInScope.end()) {
+    llvm::MapVector<StringRef, Capture> captures = std::move(it->second);
+    impl.capturesInScope.erase(it);
+    impl.capturesInScope[&to] = std::move(captures);
+  }
+  if (auto it = impl.captureConventionForScope.find(&from);
+      it != impl.captureConventionForScope.end()) {
+    CaptureConvention convention = it->second;
+    impl.captureConventionForScope.erase(it);
+    impl.captureConventionForScope[&to] = convention;
+  }
 }
 
 CaptureConvention SharedState::defaultCaptureConventionInScope(ASTDecl &decl) {
@@ -2691,11 +2704,8 @@ FailureOr<TypedAttr> BuiltinFunctionFolder::fold(Operation &op) {
         if (cmpOp.getPred() == KGEN::CmpPredicate::NE) {
           // Splat a boolean 'true' value to the same width as the comparison.
           // This avoids us having to introspect the return type.
-          KGEN::SIMDAttr oneVal = KGEN::SIMDAttr::get(
-              KGEN::DTypeValue(true, DType::kBool),
-              SIMDType::get(
-                  /*size=*/1,
-                  DTypeConstantAttr::get(cmpOp.getContext(), DType::kBool)));
+          KGEN::SIMDAttr oneVal =
+              KGEN::SIMDAttr::getScalarBool(cmpOp.getContext(), true);
           auto oneVecVal =
               KGEN::SIMDSplatAttr::get(oneVal, cast<SIMDType>(resultType));
           cmp = ParamOperatorAttr::get(POC::Xor, cmp, oneVecVal);
@@ -2815,9 +2825,7 @@ FailureOr<TypedAttr> BuiltinFunctionFolder::fold(Operation &op) {
     //   lit.load.consume %tmp
     // Which happens in ctors for builtin operations.  Ignore anything more
     // complex.
-    ASTDecl *decl = ASTType(eltType).getDecl(shared);
-    if (decl &&
-        ASTType(eltType).isTrivialRegisterType(decl->getLoc(), shared)) {
+    if (ASTDecl *decl = ASTType(eltType).getDecl(shared)) {
       // A struct with no fields never get initialized, so it has to start as a
       // pre-built value.
       auto *structDecl = dyn_cast<StructASTDecl>(decl);
@@ -2942,11 +2950,7 @@ FailureOr<TypedAttr> BuiltinFunctionFolder::fold(Operation &op) {
           LIT::MojoVersionPatchOp>(op)) {
     const ProjectVersion version = M::getMojoVersion();
     auto foldVersionOp = [&](int64_t number) -> TypedAttr {
-      return KGEN::SIMDAttr::get(
-          KGEN::DTypeValue(number, KGENDType::index),
-          SIMDType::get(
-              /*size=*/1,
-              DTypeConstantAttr::get(op.getContext(), KGENDType::index)));
+      return KGEN::SIMDAttr::getScalarIndex(op.getContext(), number);
     };
 
     if (isa<LIT::MojoVersionMajorOp>(op))

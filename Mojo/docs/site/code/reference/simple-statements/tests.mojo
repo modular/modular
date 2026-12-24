@@ -13,17 +13,26 @@
 # tests.mojo
 # Tests for simple-statements.mdx code examples.
 #
+# Compiler verified: 2026-12-15, Mojo 1.3.0.dev2026121017 (07012fe3)
+# Last updated: 2026-12-22 (DOCS-3218: assert statement tests)
+#
 # Not tested (intentional errors, warning-only forms, interactive
 # constructs, or style counter-examples):
 #   - `x + y` unused-result example (warning only, no runtime behavior)
 #   - `print("hello")` / `trigger()` side-effect placeholders (no
 #     observable state to assert)
-#   - `import numpy as np` (Python interop setup out of scope)
+#   - Compile errors: an import in a struct body or inside runtime `if` or
+#     `for`; `+=` on a type with `__add__()` but no `__iadd__()`; raising
+#     `Error` from a `raises T` function; chained assignment of a type that
+#     isn't `ImplicitlyCopyable`; a body that holds only a docstring
 #   - `from std.math import *` (wildcard import is an anti-pattern to
 #     check into source)
 #   - `var x` alone (intentional error: must have type or initializer)
 #   - Module-scope bare `return 42` (intentional error)
 #   - Module-scope `raise Error("oops")` outside try (intentional error)
+#   - Module-scope `assert True` (intentional error)
+#   - A failing `assert` at each `-D ASSERT` level (aborts the process;
+#     verified by hand on Mojo 1.4.0.dev2026122109)
 #   - `var temperature, name = 98.6, "Bob"` counter-example (style
 #     guidance only; both forms compile)
 #   - `x @= m` matmul augmented op (requires a struct with
@@ -212,7 +221,7 @@ def _list_shape(values: List[Int]) -> String:
         case [first, *rest]:
             return String("first: ", first, " ", len(rest), " remain")
         case _:
-            return "unreachable"
+            return "other"
 
 
 def test_list_patterns() raises:
@@ -371,6 +380,30 @@ def test_bare_reraise() raises:
     assert_equal(raised, True)
 
 
+# --- assert statement ---
+
+
+def read_header(packet: List[UInt8]) -> UInt8:
+    assert len(packet) >= 4
+    assert packet[0] == 0x7E, t"bad frame marker: {packet[0]}"
+    return packet[1]
+
+
+def record_check(mut count: Int) -> Bool:
+    count += 1
+    return True
+
+
+def test_assert_passing() raises:
+    assert_equal(read_header([0x7E, 0x01, 0x00, 0x00]), 1)
+
+
+def test_assert_condition_always_evaluated() raises:
+    var count = 0
+    assert record_check(count)
+    assert_equal(count, 1)
+
+
 # --- break / continue ---
 
 
@@ -411,13 +444,51 @@ comptime Permissive = ImplicitlyCopyable & Deinitable
 
 
 trait SimpleTrait(Writable):
-    comptime Element = Permissive
+    comptime Element: Permissive
+
+
+@fieldwise_init
+struct Reading(SimpleTrait):
+    comptime Element = Int  # a conformer supplies the associated type
+    var value: Int
+
+
+def first_element[T: SimpleTrait](item: T) -> String:
+    return String(reflect[T.Element].name())
 
 
 def test_comptime_trait_declared() raises:
-    # No runtime assertion needed; module-scope declarations above are
-    # what's under test.
-    pass
+    # Reading's Element is Int, so the associated type resolves to Int.
+    assert_equal(first_element(Reading(3)), String(reflect[Int].name()))
+
+
+# --- Import placement ---
+
+
+def test_import_in_comptime_if() raises:
+    comptime if True:
+        from std.math import sqrt
+
+        assert_equal(sqrt(16.0), 4.0)
+
+
+# --- Typed raise ---
+
+
+@fieldwise_init
+struct CodeError(Writable):
+    var code: Int
+
+
+def fail_with_code() raises CodeError:
+    raise CodeError(7)
+
+
+def test_raise_typed() raises:
+    try:
+        fail_with_code()
+    except e:
+        assert_equal(e.code, 7)  # e is a CodeError
 
 
 def main() raises:
@@ -451,6 +522,10 @@ def main() raises:
     test_validate_raises()
     test_mitigate_risk_no_raise()
     test_bare_reraise()
+    test_assert_passing()
+    test_assert_condition_always_evaluated()
     test_break_continue()
     test_comptime_constants()
     test_comptime_trait_declared()
+    test_import_in_comptime_if()
+    test_raise_typed()

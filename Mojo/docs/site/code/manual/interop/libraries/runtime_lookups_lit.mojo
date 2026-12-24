@@ -10,7 +10,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Tests "Call runtime lookups" in interop/libraries.mdx: link libcustom with
+# Tests "Look up functions in libraries already linked" in
+# interop/libraries.mdx: link libcustom with
 # the page's options (including --no-as-needed on Linux), then look up
 # custom_abs() through a handle to the process. Without linking, the lookup
 # raises an error the program catches.
@@ -35,12 +36,11 @@ from std.ffi import OwnedDLHandle, c_int
 def main():
     try:
         # No path: a handle to the libraries already in the process
-        var process = (
-            OwnedDLHandle()
-        )  # Open a handle to the process's libraries
-        var custom_abs = process.get_function[c_int](
-            "custom_abs"
-        )  # Fetch by name
+        # `mojo format` splits these lines; keep the page's form.
+        # fmt: off
+        var process = OwnedDLHandle()  # Open a handle to the process's libraries
+        var custom_abs = process.get_function[c_int]("custom_abs")  # Fetch by name
+        # fmt: on
         var n = custom_abs(c_int(-65))  # Call
         print(t"custom_abs returned 65: {n == 65}")  # True
     except:

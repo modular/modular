@@ -279,7 +279,7 @@ apple_genrule(
         "child_portServer.h",
         "child_portUser.c",
     ],
-    cmd = "mkdir -p $$(dirname $(location :{name}User.c)) && $(location :mig) --arch arm64 --sdk $$SDKROOT $(SRCS) $(location :{name}User.c) $(location :{name}Server.c) $(location :{name}.h) $(location :{name}Server.h)".format(
+    cmd = "mkdir -p $$(dirname $(execpath :{name}User.c)) && $(execpath :mig) --arch arm64 --sdk $$SDKROOT $(SRCS) $(execpath :{name}User.c) $(execpath :{name}Server.c) $(execpath :{name}.h) $(execpath :{name}Server.h)".format(
         name = "child_port",
     ),
     target_compatible_with = ["@platforms//os:macos"],
@@ -304,7 +304,7 @@ _MIG_SRCS = [
                 "Server.h",
             ]
         ],
-        cmd = "mkdir -p $$(dirname $(location :{name}User.c)) && $(location :mig) --arch arm64 --sdk $$SDKROOT $$SDKROOT/usr/include/mach/{name}.defs $(location :{name}User.c) $(location :{name}Server.c) $(location :{name}.h) $(location :{name}Server.h)".format(
+        cmd = "mkdir -p $$(dirname $(execpath :{name}User.c)) && $(execpath :mig) --arch arm64 --sdk $$SDKROOT $$SDKROOT/usr/include/mach/{name}.defs $(execpath :{name}User.c) $(execpath :{name}Server.c) $(execpath :{name}.h) $(execpath :{name}Server.h)".format(
             name = name,
         ),
         target_compatible_with = ["@platforms//os:macos"],

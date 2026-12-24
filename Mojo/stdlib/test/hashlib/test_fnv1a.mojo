@@ -62,7 +62,7 @@ def test_avalanche() raises:
     hashes.append(hash_bytes[Fnv1a](buffer))
 
     for i in range(256):
-        unsafe_memset_zero(buffer.unsafe_ptr(), 256)
+        unsafe_memset_zero(buffer.ptr(), 256)
         var v = 1 << (i & 7)
         buffer[i >> 3] = UInt8(v)
         hashes.append(hash_bytes[Fnv1a](buffer))

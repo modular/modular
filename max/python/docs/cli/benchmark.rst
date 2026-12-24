@@ -284,10 +284,9 @@
       excludes the ramp up and ramp down. Otherwise, each defaults to `0`.
 
     - `--steady-state-filtering` / `--no-steady-state-filtering`: Report
-      metrics over an automatically detected steady-state window, and
-      reject per-request latency outliers. With
-      `--no-steady-state-filtering`, metrics cover every successful request
-      left after the skip options. Enabled by default.
+      metrics over every request in an automatically detected steady-state
+      window. With `--no-steady-state-filtering`, metrics cover every
+      successful request left after the skip options. Enabled by default.
 
     - `--ignore-first-turn-stats`: Leave the first turn of each multiturn
       chat session out of the metrics.
@@ -322,7 +321,8 @@
       `--warmup-delay-biased`. Default: `0` (off).
 
     - `--warmup-concurrency`: Maximum requests in flight during
-      `--warm-shared-prefix` priming and multiturn warmup. Default: `128`.
+      `--warm-shared-prefix` priming, image-pool priming, and multiturn
+      warmup. Default: `128`.
 
     ### Dataset selection
 
@@ -591,6 +591,16 @@
     - `--image-num-turns`: Number of turns to keep in a session selected
       for images, as a constant or a distribution string. Longer sessions
       are cut to this length. Default: unset (sessions keep their length).
+
+    - `--image-reuse-fraction`: Fraction (`0.0`–`1.0`) of the image-bearing
+      requests or sessions (see `--image-fraction`) whose images come from a
+      shared pool, so the same bytes reach the server in several sessions.
+      Before each measured run, the benchmark sends each pool image the
+      sampled requests carry once, to warm the server's image caches.
+      Default: `0.0` (every image is drawn fresh).
+
+    - `--image-reuse-pool-size`: Number of distinct images in the shared
+      pool. Default: `64`.
 
     The distribution strings use the same format as `--random-input-len`.
 

@@ -40,9 +40,9 @@ def cond(val: UInt32) -> Bool:
 
 # ========================== KERNEL CODE ==========================
 def filter_kernel(
-    input: ImmPointer[UInt32, ImmUntrackedOrigin],
-    output: MutPointer[UInt32, MutUntrackedOrigin],
-    output_size: MutPointer[UInt32, MutUntrackedOrigin],
+    input: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    output_size: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     N: UInt32,
 ):
     """Figure 12.4: Unstable filter using cooperative groups pattern.
@@ -60,7 +60,7 @@ def filter_kernel(
     var val: UInt32 = 0
     var passes = False
     if UInt32(i) < N:
-        val = input[i]
+        val = input.unsafe_offset(i)[]
         passes = cond(val)
 
     # Create coalesced group (threads that passed the condition)
@@ -85,7 +85,7 @@ def filter_kernel(
         j = UInt32(shuffle_idx(Int32(j), UInt32(leader)))
 
         # Each thread writes at its rank offset
-        output[Int(j) + thread_rank] = val
+        output.unsafe_offset(Int(j) + thread_rank)[] = val
 
 
 def main() raises:

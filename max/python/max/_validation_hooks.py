@@ -22,7 +22,7 @@ reach.
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
@@ -45,7 +45,7 @@ def active_validator() -> EagerUsageValidator | None:
 
 
 @contextlib.contextmanager
-def register(validator: EagerUsageValidator) -> Iterator[None]:
+def register(validator: EagerUsageValidator) -> Generator[None]:
     """Registers the validator."""
     token = VALIDATORS.set((*VALIDATORS.get(), validator))
     try:

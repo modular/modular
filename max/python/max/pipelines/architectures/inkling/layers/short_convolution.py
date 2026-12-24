@@ -18,7 +18,10 @@ from max import functional as F
 from max.dtype import DType
 from max.graph import BufferValue, DeviceRef, TensorType, TensorValue, ops
 from max.nn import Module
-from max.nn._graph_ops.state_space import short_conv_ring
+from max.nn._graph_ops.state_space import (
+    ring_checkpoint_operands,
+    short_conv_ring,
+)
 from max.nn.kv_cache import KVCacheParams, PagedCacheValues
 from max.nn.norm import RMSNorm
 from max.nn.norm.rms_norm import rms_norm
@@ -51,6 +54,9 @@ def fused_qk_rms_norm_short_conv_ragged(
     apply_log_scaling: bool,
     commit: bool,
     multiply_before_cast: bool = True,
+    checkpoint_tokens: TensorValue | None = None,
+    k_checkpoint_rows: TensorValue | None = None,
+    v_checkpoint_rows: TensorValue | None = None,
 ) -> TensorValue:
     """Runs a short-conv attention block's prologue in one GPU launch.
 
@@ -59,7 +65,10 @@ def fused_qk_rms_norm_short_conv_ragged(
     conv rings; K is then RMSNormed; both are stored into the paged KV
     cache. Exact for any chunk length. With ``commit``, each sequence's last
     ``ring_len`` K and V conv inputs are written into the rings in the same
-    launch; without it the rings are only read.
+    launch; without it the rings are only read. With the in-forward
+    checkpoint operands, each requested row's K and V rings, as of after its
+    first ``t`` tokens, also land in its checkpoint slots, as
+    :func:`~max.nn._graph_ops.state_space.short_conv_ring` writes them.
 
     Args:
         kv_params: The KV cache parameters.
@@ -88,12 +97,31 @@ def fused_qk_rms_norm_short_conv_ragged(
         commit: Whether to commit the K and V conv inputs to their rings.
         multiply_before_cast: Whether to multiply by gamma before casting to
             the output dtype.
+        checkpoint_tokens: The int32 ``[batch, C]`` in-forward checkpoint
+            offsets, ``-1`` for none. Comes with both checkpoint row tables.
+        k_checkpoint_rows: The uint32 ``[num_layers, batch, C]`` slots of
+            ``k_conv_ring`` that take K's checkpoints, read at ``k_layer_row``.
+        v_checkpoint_rows: The same for ``v_conv_ring``.
 
     Returns:
         The normalized query, ``[total_tokens, q_num_heads, head_dim]``.
     """
+    k_checkpoints = ring_checkpoint_operands(
+        "fused_qk_rms_norm_short_conv",
+        checkpoint_tokens,
+        k_checkpoint_rows,
+        k_conv_rows,
+    )
+    v_checkpoints = ring_checkpoint_operands(
+        "fused_qk_rms_norm_short_conv",
+        checkpoint_tokens,
+        v_checkpoint_rows,
+        v_conv_rows,
+    )
     return ops.inplace_custom(
-        "kv_cache.fused_qk_rms_norm_short_conv.ragged.paged",
+        "kv_cache.fused_qk_rms_norm_short_conv_checkpoint.ragged.paged"
+        if k_checkpoints
+        else "kv_cache.fused_qk_rms_norm_short_conv.ragged.paged",
         device=qkvr.device,
         values=[
             qkvr,
@@ -113,6 +141,8 @@ def fused_qk_rms_norm_short_conv_ragged(
             log_scaling,
             ops.constant(epsilon, DType.float32, device=DeviceRef.CPU()),
             layer_idx,
+            *k_checkpoints,
+            *v_checkpoints[1:],
         ],
         out_types=[
             TensorType(
@@ -172,8 +202,15 @@ class ShortConvolution(Module[..., Tensor]):
         layer_row: Tensor,
         input_row_offsets: Tensor,
         positions: Tensor,
+        checkpoint_tokens: Tensor | None = None,
+        checkpoint_rows: Tensor | None = None,
     ) -> Tensor:
-        """Returns ``x + conv(x)``, with no known placement."""
+        """Returns ``x + conv(x)``, with no known placement.
+
+        With ``checkpoint_tokens`` (``[batch, C]``) and ``checkpoint_rows``
+        (the leaf's ``[num_layers, batch, C]`` table, read at ``layer_row``),
+        also writes the in-forward checkpoints they ask for.
+        """
         return _short_conv_ring(
             x,
             self.taps,
@@ -183,4 +220,6 @@ class ShortConvolution(Module[..., Tensor]):
             conv_rows,
             layer_row,
             commit=self.commit_conv_state,
+            checkpoint_tokens=checkpoint_tokens,
+            checkpoint_rows=checkpoint_rows,
         )

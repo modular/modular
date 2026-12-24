@@ -76,6 +76,7 @@ from ._plugin import (
     DefaultLayoutPlugin,
     DeviceGlobalAddressSpace,
     DeviceTensorEngine,
+    GlobalAddressSpaceForTarget,
     LayoutPluginForTarget,
     LayoutPluginHooks,
     TensorEngineForTarget,

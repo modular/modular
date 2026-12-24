@@ -1,0 +1,120 @@
+[package]
+name = "engine-dkv"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license-file = "../../../../Licenses/MAX_LICENSE"
+publish = false
+autotests = false
+description = "Bridges mach's KV cache device buffers to the external dKV cache connector."
+
+[dependencies]
+# The engine's KV seam: the two-sided `KVConnector` the manager drives, plus
+# `GroupBlockOps`/`KvBlockOp`. Optional so the default (NIXL-free) build stays
+# dependency-light; enabled with `dkv`. engine-kv never depends on engine-dkv,
+# so this is acyclic.
+engine-kv = { path = "../engine-kv", optional = true }
+# `RequestId`, named in the `KVConnector` trait signatures engine-dkv implements.
+engine-core = { path = "../engine-core", optional = true }
+# The real dKV connector links native libnixl (via nixl-sys) and pulls in the
+# dkv-client/proto/memxfer graph, so these are OFF by default. Enabling the
+# `dkv` feature is the only thing that makes the standard mach build require
+# NIXL.
+dkv-connector = { path = "../../../../dkv/dkv-connector", optional = true }
+# NIXL agent construction (Agent/AgentConfig) for a group's own agent, which a
+# dKV-only engine uses.
+dkv-memxfer = { path = "../../../../dkv/dkv-memxfer", optional = true }
+# The engine's shared NIXL fabric, which every group's connector posts through
+# (`FabricAgent`) alongside P/D disaggregation, and the transport resolution
+# both kinds of agent use.
+dkv-fabric = { path = "../../../../dkv/dkv-fabric", optional = true }
+# Source of truth for the `GroupId` wire discriminant (default full-attention
+# group id) passed to the connector's load/offload; already in-graph via
+# dkv-connector, so enabling it directly adds nothing to the build.
+dkv-proto = { path = "../../../../dkv/dkv-proto", optional = true }
+# The device backend the process selected, so a store's teardown can tell the
+# MAX driver backend apart. dkv-connector already builds it with its backends,
+# so this adds nothing to the build and enables no feature of its own.
+dkv-device = { path = "../../../../dkv/dkv-device", optional = true, default-features = false }
+# Exports the connectors' cumulative transfer metrics as `dkv.connector.*`
+# OTel instruments on the engine's shared meter provider. Only with `dkv`.
+engine-telemetry = { path = "../engine-telemetry", optional = true }
+# Per-connector unique NIXL agent name (CLIN-1343: avoids listener collisions).
+uuid = { version = "1", features = ["v4"], optional = true }
+# Runtime that drives the connector's async load/offload from mach's
+# synchronous engine thread, plus `sync` for the per-connector `Mutex` the
+# background heartbeat poller shares. `time` drives the metrics exporter
+# interval. Only pulled in with the `dkv` feature.
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time"], optional = true }
+# `CancellationToken` to stop the per-connector heartbeat pollers at teardown,
+# mirroring the pyo3 shim's poller lifecycle. Only with `dkv`.
+tokio-util = { version = "0.7", default-features = false, optional = true }
+# Best-effort diagnostics when a load/offload batch is truncated (e.g. a
+# page_id that does not fit the connector's u32 block id).
+tracing = { workspace = true, optional = true }
+# Concurrent per-group lookups/transfers: `join_all` overlaps each group's
+# connector RPC on the wire instead of awaiting them back-to-back, so the
+# lookup phase costs ~max(RPC) rather than sum(RPC). Only with `dkv`.
+futures = { version = "0.3", optional = true }
+# The page-hash scheme id and the SHA-256 that fingerprint a store's layout
+# and identity (`kv_config_hash` v5). Tiny and dependency-light, so not
+# feature-gated.
+block-hash = { path = "../block-hash" }
+sha2 = "0.10"
+
+[build-dependencies]
+# Emits the libmax rpath; every mach crate that transitively links libmax
+# carries this. engine-dkv links it (via engine-core/engine-kv) only under `dkv`,
+# so build.rs gates the emit on that feature.
+engine-build-helper = { path = "../engine-build-helper" }
+
+[features]
+default = []
+dkv = [
+    "dep:engine-kv",
+    "dep:engine-core",
+    "dep:engine-telemetry",
+    "dep:dkv-connector",
+    "dep:dkv-memxfer",
+    "dep:dkv-fabric",
+    "dep:dkv-proto",
+    "dep:dkv-device",
+    "dep:uuid",
+    "dep:tokio",
+    "dep:tokio-util",
+    "dep:tracing",
+    "dep:futures",
+]
+
+[dev-dependencies]
+prost = "0.14"
+# Serializes the cache hints the peer-routing tests send.
+serde_json = { workspace = true }
+zeromq = "0.5"
+# The unified cache over a FakeBridge (`UnifiedKvCache::for_test`) and its
+# pool test drivers, for the per-leaf tier tests.
+engine-kv = { path = "../engine-kv", features = ["test-util"] }
+engine-core = { path = "../engine-core", features = ["test-util"] }
+page-hash = { path = "../page-hash" }
+# A fabric over in-memory agents, so registering on the shared fabric is
+# testable without NIXL or a GPU.
+dkv-fabric = { path = "../../../../dkv/dkv-fabric", features = ["test-util"] }
+# Paused-time coverage of the metrics exporter loop
+# (`#[tokio::test(start_paused = true)]`).
+tokio = { version = "1", features = ["macros", "rt", "test-util", "time"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["dkv"]
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+# Its fix, `assert_eq!(x, [] as [T; 0])`, reads worse than `x.is_empty()`.
+assert_is_empty = "allow"

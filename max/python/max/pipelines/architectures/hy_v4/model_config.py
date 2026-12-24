@@ -29,6 +29,7 @@ from max.nn.kv_cache import (
     MLAKVCacheParams,
     MultiKVCacheParams,
 )
+from max.nn.outputs import TapSpec
 from max.nn.quant_config import QuantConfig
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import (
@@ -41,6 +42,7 @@ from max.pipelines.lib.config.model_config import _select_quantization_encoding
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ModelOutputConfig,
+    TapLayers,
 )
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from max.pipelines.lib.registration_runtime import (
@@ -53,7 +55,7 @@ from max.pipelines.modeling.config_enums import (
     supported_encoding_dtype,
 )
 from max.pipelines.weights.quant import parse_quant_config
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 
@@ -89,6 +91,7 @@ class HYV4Config(ArchConfigWithKVCache, DeploymentConfig):
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "float8_e4m3fn"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {"float8_e4m3fn"}
+    tap_layers: ClassVar[TapLayers] = TapLayers.FINAL
 
     dtype: DType
     kv_params: KVCacheParamInterface
@@ -128,6 +131,9 @@ class HYV4Config(ArchConfigWithKVCache, DeploymentConfig):
     rope_theta: float
     max_position_embeddings: int
     num_nextn_predict_layers: int
+    taps: tuple[TapSpec, ...] = ()
+    """The hidden-state taps the decoder returns, one output each."""
+
     dfly_draft: bool = False
     """Whether the layers are the DFly2 drafter's: each attends with its
     target layer's top-k and has no indexer, and block FP8 covers every
@@ -135,17 +141,17 @@ class HYV4Config(ArchConfigWithKVCache, DeploymentConfig):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> Self:
-        """Completes checkpoint quantization before the decoder is built."""
-        del outputs
+        """Completes checkpoint quantization and the output requirements."""
         return replace(
             self,
             quant_config=parse_quant_config(
                 huggingface_config, dict(state_dict), self.dtype
             ),
+            taps=outputs.taps,
         )
 
     def apply_runtime(self, runtime: ModuleRuntime) -> Self:
@@ -222,7 +228,7 @@ class HYV4Config(ArchConfigWithKVCache, DeploymentConfig):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig,
     ) -> int:
         """The checkpoint's context length, bounded by the config's."""
@@ -234,7 +240,7 @@ class HYV4Config(ArchConfigWithKVCache, DeploymentConfig):
 
     @staticmethod
     def construct_kv_params(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -451,7 +457,7 @@ class HYV4VLConfig(HYV4Config):
     @override
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: Mapping[str, Any],
         outputs: ModelOutputConfig,
     ) -> Self:

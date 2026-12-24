@@ -70,7 +70,7 @@ def _small(i: Int, salt: Int, span: Int) -> Int:
     return (h >> 9) % (2 * span + 1) - span
 
 
-def _fill[tf32_random: Bool](buf: HostBuffer[.float32], n: Int, salt: Int):
+def _fill[tf32_random: Bool](mut buf: HostBuffer[.float32], n: Int, salt: Int):
     for i in range(n):
         comptime if tf32_random:
             # k / 1024 for |k| < 1024: eleven significant bits, exact in tf32.
@@ -82,9 +82,9 @@ def _fill[tf32_random: Bool](buf: HostBuffer[.float32], n: Int, salt: Int):
 def _ref_conv[
     ALayout: TensorLayout, FLayout: TensorLayout, OLayout: TensorLayout
 ](
-    act: ImmTileTensor[.float32, ALayout, ImmUntrackedOrigin],
-    filt: ImmTileTensor[.float32, FLayout, ImmUntrackedOrigin],
-    dst: MutTileTensor[.float32, OLayout, MutUntrackedOrigin],
+    act: ImmTileTensor[.float32, ALayout, ImmUnsafeUntrackedOrigin],
+    filt: ImmTileTensor[.float32, FLayout, ImmUnsafeUntrackedOrigin],
+    dst: MutTileTensor[.float32, OLayout, MutUnsafeUntrackedOrigin],
     stride: Int32,
 ):
     """One thread per output element: FCRS filter, NHWC tensors, a 14 x 14
@@ -117,11 +117,11 @@ def _count_bad[
     BiasLayout: TensorLayout,
     BadLayout: TensorLayout,
 ](
-    got: ImmTileTensor[.float32, MLayout, ImmUntrackedOrigin],
-    expect: ImmTileTensor[.float32, MLayout, ImmUntrackedOrigin],
-    bias: ImmTileTensor[.float32, BiasLayout, ImmUntrackedOrigin],
-    src: ImmTileTensor[.float32, MLayout, ImmUntrackedOrigin],
-    bad: MutTileTensor[.uint32, BadLayout, MutUntrackedOrigin],
+    got: ImmTileTensor[.float32, MLayout, ImmUnsafeUntrackedOrigin],
+    expect: ImmTileTensor[.float32, MLayout, ImmUnsafeUntrackedOrigin],
+    bias: ImmTileTensor[.float32, BiasLayout, ImmUnsafeUntrackedOrigin],
+    src: ImmTileTensor[.float32, MLayout, ImmUnsafeUntrackedOrigin],
+    bad: MutTileTensor[.uint32, BadLayout, MutUnsafeUntrackedOrigin],
     mode: Int32,
 ):
     """Counts the outputs, viewed `[pixels, channels]`, that differ from the
@@ -287,7 +287,7 @@ def run_problem[
     # The storing closure writes through a view of its own: it may not borrow
     # the tensor `conv_gpu` receives alongside it.
     var out_view = TileTensor(
-        out_dev.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        out_dev.unsafe_ptr().unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
         row_major(batch, out_size, out_size, cout),
     )
     # `conv_gpu` takes its residual source as an any-origin pointer.

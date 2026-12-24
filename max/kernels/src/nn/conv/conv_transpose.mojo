@@ -751,12 +751,14 @@ struct ConvTransposedPacked[
         var g = self.conv_shape.f_to_group(f_tile_offset)
 
         # Filter pointer to the current cf tile offset location.
-        var filter_ptr: ImmPointer[Scalar[Self.filter_type], ImmUntrackedOrigin]
+        var filter_ptr: ImmPointer[
+            Scalar[Self.filter_type], ImmUnsafeUntrackedOrigin
+        ]
 
         # Move the pointer to the current group's start.
         filter_ptr = _get_group_filter_base(
             self.filter.as_imm(), g, self.conv_shape.f_per_group()
-        ).unsafe_origin_cast[ImmUntrackedOrigin]()
+        ).unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         # Move the pointer to (c_tile_offset, f_tile_offset) mapped in
         # current group.
         filter_ptr = filter_ptr.unsafe_offset(
@@ -1635,7 +1637,7 @@ def conv_transposed_cpu[
         var packed_filter_ptr = (
             filter.unsafe_ptr()
             .unsafe_mut_cast[True]()
-            .unsafe_origin_cast[MutUntrackedOrigin]()
+            .unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         )
         var packed_filter_shape: DynamicCoord[DType.int, packed_filter_rank]
 
@@ -1681,7 +1683,9 @@ def conv_transposed_cpu[
 
         # FIXME: The epilogue captures output while the convolution also takes
         # it mutably; each row is read only after convolution writes it.
-        var output_untracked = output.unsafe_origin_cast[MutUntrackedOrigin]()
+        var output_untracked = output.unsafe_origin_cast[
+            MutUnsafeUntrackedOrigin
+        ]()
 
         # The closure updates a row segment of the output.
         @inline(.always)

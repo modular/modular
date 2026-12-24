@@ -58,9 +58,9 @@ from layout import Coord, TensorEngine, TensorLayout, TileTensor, row_major
 
 from linalg.utils import (
     ElementwiseComputeFn,
-    ElementwiseEpilogueFn,
+    ElementwiseOutputEpilogueFn,
     no_compute_fn,
-    no_epilogue_fn,
+    no_output_epilogue_fn,
 )
 
 from nn.conv.gpu.amd.amd_4wave_conv import amd_4wave_conv
@@ -167,7 +167,9 @@ def _transpose_fcqrs_to_fk_kpad[
 
 
 def dispatch_amd_4wave_conv3d[
-    EpilogueFnType: ElementwiseEpilogueFn = type_of(no_epilogue_fn),
+    EpilogueFnType: ElementwiseOutputEpilogueFn = type_of(
+        no_output_epilogue_fn
+    ),
     ComputeFnType: ElementwiseComputeFn = type_of(no_compute_fn),
     //,
     input_type: DType,
@@ -191,7 +193,7 @@ def dispatch_amd_4wave_conv3d[
     symmetric_padding: Coord[Int, Int, Int],
     num_groups: Int,
     ctx: DeviceContext,
-    epilogue_fn: EpilogueFnType = no_epilogue_fn,
+    epilogue_fn: EpilogueFnType = no_output_epilogue_fn,
     compute_fn: ComputeFnType = no_compute_fn,
 ) raises -> Bool:
     """Try to dispatch a Conv3D to `amd_4wave_conv` on MI355X. Returns
@@ -238,8 +240,9 @@ def dispatch_amd_4wave_conv3d[
         ctx: `DeviceContext` used to enqueue the transpose and
             conv kernels.
         epilogue_fn: Stores each output chunk at a 2D coordinate
-            `(m, n)`, where `m` is the flattened NDHW output row and `n`
-            is the output channel. Used when `has_epilogue_fn` is set.
+            `(m, n)` of the 2D output view it receives, where `m` is the
+            flattened NDHW output row and `n` is the output channel. Used
+            when `has_epilogue_fn` is set.
         compute_fn: Transforms each output chunk at the same 2D
             coordinate. Used when `has_compute_fn` is set.
     """

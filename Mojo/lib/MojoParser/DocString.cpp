@@ -382,10 +382,10 @@ static SmallVector<StringAttr> getFunctionParameterNames(FnOp funcOp) {
 }
 
 /// Return if the given function is expecting results.
-static bool doesFunctionHaveResults(FnOp funcOp) {
+static bool doesFunctionHaveResults(FnOp funcOp, SharedState &shared) {
   auto resultType = funcOp.getUserResultType();
   return !ASTType(resultType).isNoneType() &&
-         !sugarIsa<KGEN::NeverType>(resultType);
+         !ASTType(resultType).isUninhabited(shared);
 }
 
 /// Return the names of the parameters to the given alias. Parametric aliases
@@ -780,7 +780,7 @@ private:
         {DocString::kSectionRaises, nullptr},
     };
     ArrayRef<StringRef> description = docStr->getDescription();
-    bool hasResults = doesFunctionHaveResults(funcOp);
+    bool hasResults = doesFunctionHaveResults(funcOp, sharedState);
     bool canThrow = funcOp.getFuncTypeGenerator().isThrows();
 
     auto processFn = [&](StringRef section, const char *loc) mutable {
@@ -1085,7 +1085,7 @@ private:
   void generateDecl(ASTDecl &decl, FnOp funcOp) {
     processParameters(getFunctionParameterNames(funcOp));
     processArguments(getFunctionArgumentNames(funcOp));
-    if (doesFunctionHaveResults(funcOp))
+    if (doesFunctionHaveResults(funcOp, decl.getShared()))
       os << "\n\n" << DocString::kSectionReturns << ":\n    [description].";
     if (funcOp.isThrows())
       os << "\n\n" << DocString::kSectionRaises << ":\n    [description].";

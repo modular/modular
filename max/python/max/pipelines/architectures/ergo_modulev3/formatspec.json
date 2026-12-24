@@ -1,0 +1,53 @@
+{
+  "argument_syntax": "json",
+  "call": {
+    "begin": {
+      "id": 10,
+      "text": "<ctrl3>"
+    },
+    "end": {
+      "id": 11,
+      "text": "<ctrl4>"
+    },
+    "name_layout": {
+      "args_key": "arguments",
+      "echoes_name": false,
+      "kind": "json_frame",
+      "message_start": null,
+      "name_key": "name",
+      "text_start": null
+    },
+    "section": null,
+    "sep": null
+  },
+  "delivery": {
+    "kind": "id",
+    "string_delim": null
+  },
+  "format": "formatspec.spec",
+  "json_whitespace": "compact",
+  "reasoning": {
+    "close": {
+      "id": 9,
+      "text": "<ctrl2>"
+    },
+    "default": "on",
+    "exit_on_call_markers": false,
+    "open": {
+      "id": 8,
+      "text": "<ctrl1>"
+    },
+    "prompt_start": "prefilled_when_on"
+  },
+  "spec_version": 1,
+  "terminators": [
+    {
+      "id": 248,
+      "text": "<ctrl100>"
+    },
+    {
+      "id": 1,
+      "text": "<eos>"
+    }
+  ]
+}

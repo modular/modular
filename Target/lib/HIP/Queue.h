@@ -28,7 +28,7 @@ struct M_driver_queue {
       : context(context), stream(stream) {}
 
   [[nodiscard]] static DriverResult<M_driver_queue_t>
-  create(M_driver_context &ctx);
+  create(M_driver_context &ctx, int priority = 0);
 
   static M_driver_status_t destroy(M_driver_queue_t queue);
 
@@ -60,6 +60,7 @@ struct M_driver_queue {
       M_DRIVER_FLAG_CONDITION_GEQ | M_DRIVER_FLAG_CONDITION_EQ;
   M_driver_status_t waitFlag(M_driver_flag_t flag, uint64_t value,
                              M_driver_flag_condition_t condition);
+  M_driver_status_t signalFlag(M_driver_flag_t flag, uint64_t value);
 
   M_driver_status_t synchronize();
 };

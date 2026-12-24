@@ -224,31 +224,6 @@ def test_rejects_a_batch_size_before_building(
     assert builds == []
 
 
-def test_rejects_video_models_before_building(
-    tmp_path: Path, builds: list[PipelineTask]
-) -> None:
-    model_path = _diffusers_dir(tmp_path, "WanPipeline")
-    with pytest.raises(ValueError) as error:
-        _load(model_path)
-    assert str(error.value).startswith(
-        "AutoModel does not support video generation. The model uses "
-        "WanContext, which holds video frames, and AutoModel returns images."
-    )
-    assert builds == []
-
-
-def test_video_error_wins_over_text_only_settings(
-    tmp_path: Path, builds: list[PipelineTask]
-) -> None:
-    model_path = _diffusers_dir(tmp_path, "WanPipeline")
-    with pytest.raises(ValueError) as error:
-        AutoModel(model_path, devices="cpu", max_batch_size=2)
-    assert str(error.value).startswith(
-        "AutoModel does not support video generation."
-    )
-    assert builds == []
-
-
 def test_close_releases_without_a_kv_cache(
     image_model_path: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

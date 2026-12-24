@@ -23,6 +23,7 @@ from std.memory import (
 from std.ffi import CStringSpan, c_char, external_call
 import std.format._utils as fmt
 from std.sys import is_gpu
+from std.utils._nicheable import _FieldNicheable
 
 
 # ===-----------------------------------------------------------------------===#
@@ -30,7 +31,7 @@ from std.sys import is_gpu
 # ===-----------------------------------------------------------------------===#
 
 
-struct StackTrace(ImplicitlyCopyable, Movable, Writable):
+struct StackTrace(ImplicitlyCopyable, Movable, Writable, _FieldNicheable):
     """Holds a stack trace captured at a specific location.
 
     A `StackTrace` instance always contains a valid stack trace. Use the
@@ -46,12 +47,14 @@ struct StackTrace(ImplicitlyCopyable, Movable, Writable):
     """A reference-counted, owning pointer to a null-terminated C string
     containing the stack trace."""
 
+    comptime _kgen_niched_field_name = "_data".value
+
     def __init__(
         out self,
         *,
-        unsafe_from_raw_pointer: Pointer[UInt8, MutUntrackedOrigin],
+        unsafe_from_raw_pointer: Pointer[UInt8, MutUnsafeUntrackedOrigin],
     ):
-        """Construct a StackTrace from a raw pointer to a C string.
+        """Constructs a StackTrace from a raw pointer to a C string.
 
         Args:
             unsafe_from_raw_pointer: A pointer to a null-terminated C string
@@ -68,7 +71,7 @@ struct StackTrace(ImplicitlyCopyable, Movable, Writable):
     @staticmethod
     @inline(.never)
     def collect_if_enabled(depth: Int = 0) -> Optional[StackTrace]:
-        """Collect a stack trace if enabled by configuration.
+        """Collects a stack trace if enabled by configuration.
 
         This method checks the `max-debug.stack-trace-on-error` Config key
         (settable via the `MODULAR_DEBUG=stack-trace-on-error` environment
@@ -91,7 +94,7 @@ struct StackTrace(ImplicitlyCopyable, Movable, Writable):
         if depth < 0:
             return None
 
-        var buffer = Optional[Pointer[UInt8, MutUntrackedOrigin]]()
+        var buffer = Optional[Pointer[UInt8, MutUnsafeUntrackedOrigin]]()
         var num_bytes = external_call[
             "KGEN_CompilerRT_GetStackTrace", SIMDLength
         ](Pointer(to=buffer), depth)
@@ -164,7 +167,7 @@ struct Error(
     @inline(.always)
     @implicit
     def __init__(out self, var value: String, *, depth: Int = -1):
-        """Construct an Error object with a given String.
+        """Constructs an Error object with a given String.
 
         Args:
             value: The error message.
@@ -177,7 +180,7 @@ struct Error(
     @inline(.always)
     @implicit
     def __init__(out self, value: StringLiteral):
-        """Construct an Error object with a given string literal.
+        """Constructs an Error object with a given string literal.
 
         Args:
             value: The error message.
@@ -188,7 +191,7 @@ struct Error(
     @implicit
     @inline(.never)
     def __init__[*Ts: Writable](out self, *args: *Ts):
-        """Construct an Error by concatenating a sequence of Writable arguments.
+        """Constructs an Error by concatenating a sequence of Writable arguments.
 
         Args:
             args: A sequence of Writable arguments.

@@ -7,14 +7,14 @@ module(
 
 include("//bazel:common.MODULE.bazel")
 
-# The internal build resolves every Rust crate from one third-party manifest
-# that does not ship here, so this build resolves rust_kv's crates from
-# rust_kv's own Cargo.lock under the same repo name.
+# The third-party crates every Bazel-built Rust target uses: the internal
+# repo's Cargo workspace and lockfile with only the public members, which
+# //bazel/rust:gen_oss_cargo_workspace generates.
 crate = use_extension("@rules_rs//rs:extensions.bzl", "crate")
 crate.from_cargo(
     name = "crates",
-    cargo_lock = "//rust_kv:Cargo.lock",
-    cargo_toml = "//rust_kv:Cargo.toml",
+    cargo_lock = "//:Cargo.lock",
+    cargo_toml = "//:Cargo.toml",
     platform_triples = [
         "aarch64-apple-darwin",
         "aarch64-unknown-linux-gnu",
@@ -22,11 +22,12 @@ crate.from_cargo(
     ],
 )
 crate.annotation(
-    # Build ring's C and assembly hermetically instead of through its build
-    # script, as the internal build does (bazel/third-party/ring.BUILD).
-    additive_build_file = "//bazel/rust:ring.BUILD",
+    # Make ring build deterministically.
+    # See https://github.com/bazelbuild/rules_rust/issues/3547
+    additive_build_file = "//bazel/public-patches:ring.BUILD",
     crate = "ring",
     extra_aliased_targets = {"ring-cc": "ring-cc"},
+    # Does a bunch of nonhermetic stuff
     gen_build_script = "off",
     repositories = ["crates"],
     deps = ["@crates//:ring-cc"],
@@ -35,7 +36,17 @@ use_repo(crate, "crates")
 
 mojo_aliases = use_repo_rule("//bazel:mojo_aliases.bzl", "mojo_aliases")
 
-mojo_aliases(name = "mojo")
+mojo_aliases(
+    name = "mojo",
+    # A HAL build, and each hardware plugin's platform, selects its own `max`
+    # and `std`. The internal MODULE.bazel has the same overrides, plus arms
+    # for its private plugins.
+    overrides = {
+        "hal_device_context_max": 'select({"@@//plugins/example:hal_enabled_setting": "@@//plugins/example/max/mojo/max_hal:max", "@@//plugins/opencl:hal_enabled_setting": "@@//plugins/opencl/max/mojo/max_hal:max", "//conditions:default": "@@//max/mojo/max/_driver/max_license:max"})',
+        "max_mojo": 'select({"@@//plugins/example:hal_enabled_setting": "@@//plugins/example/max/mojo/max_hal:max", "@@//plugins/opencl:hal_enabled_setting": "@@//plugins/opencl/max/mojo/max_hal:max", "@@//:hal_device_context_enabled": "@@//max/mojo/max/_driver/max_license:max", "//conditions:default": "@@//max/mojo/max"})',
+        "std": 'select({"@@//:hal_device_context_enabled": "@@//max/mojo/max/_driver/max_license:std", "//conditions:default": "@@//Mojo/stdlib/std:std"})',
+    },
+)
 
 macos_sysroot_repository = use_repo_rule("//bazel/internal/cc-toolchain:macos_sysroot_repository.bzl", "macos_sysroot_repository")
 
@@ -53,8 +64,9 @@ link_hack(
 
 register_toolchains(
     "//bazel/internal:nvptx_mojo_toolchain",
-    "//bazel/internal:linux_mojo_toolchain",
-    "//bazel/internal:macos_mojo_toolchain",
+    "//bazel/internal:amdgpu_mojo_toolchain",
+    "//bazel/internal:metal_mojo_toolchain",
+    "//bazel/internal:mojo_toolchain",
     "//bazel/internal/cc-toolchain:all",
     "//bazel/internal:mojo_copts_toolchain",
     "//bazel/internal:pyo3_toolchain",

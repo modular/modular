@@ -46,7 +46,8 @@ from max.nn._graph_ops.state_space.kimi_delta import (
     kda_chunk_predicate,
     kda_chunk_servable,
     kda_gate_mode,
-    kda_sm100_long_rows_servable,
+    kda_verify_commits_prompt_rows,
+    kda_verify_ring_chunks_long_rows,
 )
 from max.nn.common_layers.linear import col_parallel, row_parallel
 from max.nn.common_layers.mesh_axis import TP
@@ -76,9 +77,9 @@ __all__ = [
     "KdaStateAccess",
     "KdaVerify",
     "KimiDeltaAttention",
+    "carries_prompt_row",
     "kda_core",
     "layer_rows",
-    "verify_commits_prompt_rows",
     "verify_width_operand",
 ]
 
@@ -87,9 +88,9 @@ __all__ = [
 class KdaStateAccess:
     """One KDA layer's view of the two state pools.
 
-    Each pool travels with the ``[num_kda_layers, batch_size]`` rows of every
-    layer, and the layer reads its own rows by ``layer``, so the same layer
-    body can serve every KDA layer.
+    Each pool travels with a ``*_rows`` table, and the layer reads its own row
+    of it. The tables hold every KDA layer's row when the layers are inline.
+    A shared layer body gets tables of one row, its caller's, and reads row 0.
     """
 
     conv_pool: Tensor
@@ -97,11 +98,21 @@ class KdaStateAccess:
     recurrent_pool: Tensor
     recurrent_rows: Tensor
     layer: Tensor
-    """int64 CPU scalar: this layer's position among the KDA layers."""
+    """int64 CPU scalar: this layer's row of the tables."""
     position: int | None = None
-    """``layer`` as a Python int, set when the layers do not share a
-    subgraph. The layer then reads its rows by a static slice, which the
-    compiler passes as a view of the table rather than a kernel."""
+    """``layer`` as a Python int, when it is known at graph build. The layer
+    then reads its rows by a static slice, which the compiler passes as a
+    view of the table rather than a kernel."""
+    checkpoint_tokens: Tensor | None = None
+    """int32 ``[batch_size, C]``: the in-forward checkpoints the engine asks
+    of each row, as token offsets into the row, ``-1`` for none. Set with
+    both checkpoint row tables, when the cache checkpoints in the forward."""
+    conv_checkpoint_rows: Tensor | None = None
+    """uint32 ``[num_kda_layers or 1, batch_size, C]``: the conv pool rows
+    that take each checkpoint."""
+    recurrent_checkpoint_rows: Tensor | None = None
+    """uint32 ``[num_kda_layers or 1, batch_size, C]``: the recurrent pool
+    rows that take each checkpoint."""
 
 
 _Captured = TypeVar("_Captured")
@@ -140,6 +151,13 @@ class KdaVerify:
     captures: list[list[KdaReplayInputs]]
     """Per-device sink every KDA layer appends its replay inputs to, in
     schedule order."""
+    carries_prompt_row: list[Tensor]
+    """Per device, whether this step's verify carries a prompt row.
+
+    One predicate for every KDA layer: built per layer, it would be host
+    work before each layer's cond on every step, and a prefill step never
+    reads it.
+    """
     mixed_step_split: Tensor | None = None
     """The step's host split record (``kv_cache.mixed_step_split``), which
     names the rows a mixed verify's prompt rows lie in; ``None`` for none."""
@@ -174,45 +192,69 @@ def layer_rows(
     return rows[(slice(layer, layer + 1), 1), :].squeeze(0)
 
 
-_chunk_predicate = F.functional(kda_chunk_predicate)
+def layer_checkpoint_rows(
+    rows: Tensor, layer: Tensor, position: int | None = None
+) -> Tensor:
+    """Row ``layer`` of a ``[num_layers, batch_size, C]`` table."""
+    if position is not None:
+        return rows[position]
+    return rows[(slice(layer, layer + 1), 1), :, :].squeeze(0)
 
 
-def verify_commits_prompt_rows(
-    num_heads: int, head_dim: int, gate_mode: KdaGateMode, pool_dtype: DType
-) -> bool:
-    """Returns whether a KDA verify with drafts commits a prompt row riding it.
+class _Checkpoints(NamedTuple):
+    """One layer's in-forward checkpoint operands, each ``[batch_size, C]``."""
 
-    Only the K-group verify, which serves the ``"safe"`` gate over a float32
-    pool, routes a mixed step to ``kda_mixed_conv`` and
-    ``kda_verify_ring_mixed``, whose SM100 prefill commits the row at the
-    head counts it is built for. The spec adapter declares prompt rows from
-    this too, so the export and the layer agree. Every KDA op ships in one
-    kernel package, so this skips the K-group op's kernel-library check and
-    holds outside a graph.
+    tokens: Tensor
+    conv_rows: Tensor
+    recurrent_rows: Tensor
 
-    Args:
-        num_heads: KDA heads one device runs.
-        head_dim: Key and value head width.
-        gate_mode: The layer's forget-gate form.
-        pool_dtype: Dtype of the recurrent state pool.
+
+def _layer_checkpoints(
+    tokens: Tensor | None,
+    conv_rows: Tensor | None,
+    recurrent_rows: Tensor | None,
+    layer: Tensor,
+    position: int | None,
+) -> _Checkpoints | None:
+    """Slices this layer's checkpoint rows, or returns ``None`` without any.
+
+    Sliced outside the callers' conditionals, as the live rows are.
     """
-    return (
-        gate_mode == "safe"
-        and pool_dtype == DType.float32
-        and kda_sm100_long_rows_servable(num_heads, head_dim)
+    if tokens is None and conv_rows is None and recurrent_rows is None:
+        return None
+    if tokens is None or conv_rows is None or recurrent_rows is None:
+        raise ValueError(
+            "KDA checkpoints need checkpoint_tokens and both pools' rows"
+        )
+    return _Checkpoints(
+        tokens=tokens,
+        conv_rows=layer_checkpoint_rows(conv_rows, layer, position),
+        recurrent_rows=layer_checkpoint_rows(recurrent_rows, layer, position),
     )
 
 
-def _carries_prompt_row(
-    verify_width: Tensor, total_tokens: Tensor, batch_size: Tensor
+_chunk_predicate = F.functional(kda_chunk_predicate)
+
+
+def carries_prompt_row(
+    draft_width: DimLike, total_tokens: DimLike, batch_size: DimLike
 ) -> Tensor:
     """Returns whether a verify with drafts carries a prompt row.
 
     Every decode row is one token and its ``K`` drafts, so a step with more
     tokens than that mixes in a prompt chunk.
+
+    Args:
+        draft_width: The step's draft width ``K``.
+        total_tokens: The device's token count.
+        batch_size: The device's row count.
+
+    Returns:
+        A scalar bool tensor, the :attr:`KdaVerify.carries_prompt_row` entry.
     """
-    k = F.shape_to_tensor(verify_width.shape)[0]
-    return F.logical_and(k > 0, total_tokens > batch_size * (k + 1))
+    shape = F.shape_to_tensor([draft_width, total_tokens, batch_size])
+    width, total, batch = shape[0], shape[1], shape[2]
+    return F.logical_and(width > 0, total > batch * (width + 1))
 
 
 class _KdaOperands(NamedTuple):
@@ -343,22 +385,12 @@ def _split_heads(
 
 def _capture_replay(
     capture: CaptureSink[KdaReplayInputs] | None,
-    qkv: Tensor,
-    conv_weight: Tensor,
-    operands: _KdaOperands,
     qkv_window: Tensor | None,
 ) -> None:
     """Appends the layer's replay inputs to ``capture``, if any."""
     if capture is not None:
-        capture.items.append(
-            KdaReplayInputs(
-                qkv=qkv,
-                conv_weight=conv_weight,
-                raw_gate=operands.raw_gate,
-                beta_logits=operands.beta_logits,
-                qkv_window=qkv_window,
-            )
-        )
+        assert qkv_window is not None, "a capture needs a verify"
+        capture.items.append(KdaReplayInputs(qkv_window=qkv_window))
 
 
 def _chunk_core(
@@ -369,6 +401,7 @@ def _chunk_core(
     recurrent_pool: Tensor,
     gate_mode: KdaGateMode,
     out_shape: list[DimLike],
+    checkpoints: _Checkpoints | None,
 ) -> Tensor:
     """Runs ``kda_chunk`` on bf16 q, k and v; returns the float32 readout."""
     # Both vendors' chunk ops take bf16 q/k/v, so this branch rounds at the op
@@ -391,6 +424,10 @@ def _chunk_core(
         gate_mode=gate_mode,
         beta_mode="logits",
         state_layout=STATE_LAYOUT,
+        checkpoint_tokens=None if checkpoints is None else checkpoints.tokens,
+        checkpoint_rows=(
+            None if checkpoints is None else checkpoints.recurrent_rows
+        ),
     ).cast(DType.float32)
     return F.rebind(out, out_shape, "kda chunk output rebind")
 
@@ -429,6 +466,7 @@ def _kgroup_conv_verify(
     input_row_offsets: Tensor,
     layer: Tensor,
     verify_width: Tensor,
+    carries_prompt_row: Tensor,
     head_shape: list[int],
     gate_mode: KdaGateMode,
     capture: CaptureSink[KdaReplayInputs] | None,
@@ -437,6 +475,7 @@ def _kgroup_conv_verify(
     norm_weight: Tensor,
     norm_eps: float,
     mixed_step_split: Tensor | None,
+    checkpoints: _Checkpoints | None,
 ) -> Tensor:
     """Runs a verify's conv, recurrence and gated norm on the K-group conv op.
 
@@ -446,9 +485,13 @@ def _kgroup_conv_verify(
     come out of one ``kda_chunk_conv`` launch, then :func:`_gated_norm`'s
     norm. Both ops take ``qkv`` in the model dtype and widen it themselves,
     which is exact, so the layer casts none of it. Where
-    :func:`verify_commits_prompt_rows` holds, a verify that carries a prompt
-    row takes ``kda_mixed_conv`` and ``kda_verify_ring_mixed`` instead, whose
-    SM100 prefill commits the rows of ``mixed_step_split``'s prefill view.
+    :func:`kda_verify_commits_prompt_rows` holds, a verify that carries a
+    prompt row takes ``kda_mixed_conv`` and ``kda_verify_ring_mixed`` instead,
+    whose prompt rows reach the SM100 split prefill's view from
+    ``mixed_step_split`` where it is built for the head count, the fused
+    kernel over the whole batch elsewhere. ``checkpoints`` reach the chunk
+    and mixed branches, the only ones a prompt row takes; only the split
+    prefill writes them, and a request where it does not run raises.
     Returns the normalized readout, ``[total_tokens, heads * head_dim]`` in
     ``qkv``'s dtype.
     """
@@ -513,6 +556,11 @@ def _kgroup_conv_verify(
         )
         return [normed(out), window]
 
+    checkpoint_tokens = None if checkpoints is None else checkpoints.tokens
+    conv_checkpoint_rows = (
+        None if checkpoints is None else checkpoints.conv_rows
+    )
+
     def chunk() -> list[Tensor]:
         q, k, v, window = kda_chunk_conv(
             qkv,
@@ -524,9 +572,18 @@ def _kgroup_conv_verify(
             num_key_heads=head_shape[1],
             num_value_heads=head_shape[1],
             head_dim=head_shape[2],
+            checkpoint_tokens=checkpoint_tokens,
+            checkpoint_rows=conv_checkpoint_rows,
         )
         core = _chunk_core(
-            q, k, v, operands, recurrent_pool, gate_mode, out_shape
+            q,
+            k,
+            v,
+            operands,
+            recurrent_pool,
+            gate_mode,
+            out_shape,
+            checkpoints,
         )
         return [gated_norm(core), window]
 
@@ -542,6 +599,8 @@ def _kgroup_conv_verify(
             num_key_heads=head_shape[1],
             num_value_heads=head_shape[1],
             head_dim=head_shape[2],
+            checkpoint_tokens=checkpoint_tokens,
+            checkpoint_rows=conv_checkpoint_rows,
         )
         core = kda_verify_ring_mixed(
             *verify_qkv,
@@ -559,6 +618,10 @@ def _kgroup_conv_verify(
             output_dtype=DType.float32,
             gate_mode=gate_mode,
             mixed_step_split=mixed_step_split,
+            checkpoint_tokens=checkpoint_tokens,
+            checkpoint_rows=(
+                None if checkpoints is None else checkpoints.recurrent_rows
+            ),
         )
         return [
             gated_norm(F.rebind(core, out_shape, "kda mixed verify rebind")),
@@ -574,19 +637,25 @@ def _kgroup_conv_verify(
         TensorType(DType.float32, [window_rows, qkv.shape[1]], device),
     ]
 
-    def verify() -> list[Tensor]:
-        if not verify_commits_prompt_rows(
-            head_shape[1], head_shape[2], gate_mode, recurrent_pool.dtype
-        ):
-            return ring()
-        return F.cond(
-            _carries_prompt_row(verify_width, total_tokens, batch_size),
-            out_types,
-            mixed,
-            ring,
+    commits_prompt_rows = kda_verify_commits_prompt_rows(
+        head_shape[2], gate_mode, recurrent_pool.dtype
+    )
+    chunked = kda_chunk_servable(head_shape[2], gate_mode, recurrent_pool.dtype)
+    if checkpoints is not None and not (commits_prompt_rows and chunked):
+        raise ValueError(
+            "KDA in-forward checkpoints need the chunk prefill and the mixed"
+            " verify, which this layer's heads, gate or pool rule out"
         )
 
-    if kda_chunk_servable(head_shape[2], gate_mode, recurrent_pool.dtype):
+    # The ring branch takes no checkpoints. A row that asks for one is a
+    # prompt row longer than a page, which a draft-free step sends to the
+    # chunk branch and a verify step to the mixed one.
+    def verify() -> list[Tensor]:
+        if not commits_prompt_rows:
+            return ring()
+        return F.cond(carries_prompt_row, out_types, mixed, ring)
+
+    if chunked:
         # As in `kda_core`: a draft-free prefill takes the chunk kernel.
         no_drafts = F.equal(F.shape_to_tensor(verify_width.shape)[0], 0)
         out, window = F.cond(
@@ -600,7 +669,7 @@ def _kgroup_conv_verify(
         )
     else:
         out, window = verify()
-    _capture_replay(capture, qkv, conv_weight, operands, window)
+    _capture_replay(capture, window)
     return out
 
 
@@ -632,6 +701,10 @@ def kda_core(
     capture: CaptureSink[KdaReplayInputs] | None = None,
     position: int | None = None,
     mixed_step_split: Tensor | None = None,
+    carries_prompt_row: Tensor | None = None,
+    checkpoint_tokens: Tensor | None = None,
+    conv_checkpoint_rows: Tensor | None = None,
+    recurrent_checkpoint_rows: Tensor | None = None,
 ) -> Tensor:
     """Runs one device's heads: conv, recurrence, gated norm.
 
@@ -643,7 +716,14 @@ def kda_core(
     except under a verify (``verify_width`` set), which records the
     recurrence into ``ring_pool`` and appends its replay inputs to
     ``capture`` for the rollback. ``mixed_step_split`` is the step's split
-    record, which names a mixed verify's prompt rows.
+    record, which names a mixed verify's prompt rows, and
+    ``carries_prompt_row`` its prompt-row predicate, one per step rather than
+    one per layer.
+
+    With ``checkpoint_tokens`` and both pools' ``[num_kda_layers,
+    batch_size, C]`` checkpoint row tables, the conv and the recurrence also
+    write each requested checkpoint into its rows. A path that cannot write
+    one raises here, at graph build, rather than skip it.
     """
     dtype = q.dtype
     qkv_dim = int(q.shape[-1])
@@ -659,10 +739,18 @@ def kda_core(
         .cast(DType.float32)
     )
     conv_slots = layer_rows(conv_rows, layer, position).cast(DType.uint32)
+    checkpoints = _layer_checkpoints(
+        checkpoint_tokens,
+        conv_checkpoint_rows,
+        recurrent_checkpoint_rows,
+        layer,
+        position,
+    )
     if verify_width is not None and kda_verify_ring_kgroup_conv_servable(
         head_dim, gate_mode, recurrent_pool.dtype
     ):
         assert ring_pool is not None and ring_rows is not None
+        assert carries_prompt_row is not None
         return _kgroup_conv_verify(
             qkv,
             conv_weight,
@@ -679,6 +767,7 @@ def kda_core(
             input_row_offsets,
             layer,
             verify_width,
+            carries_prompt_row,
             head_shape,
             gate_mode,
             capture,
@@ -687,10 +776,28 @@ def kda_core(
             norm_weight,
             norm_eps,
             mixed_step_split,
+            checkpoints,
+        )
+    chunked = kda_chunk_servable(head_dim, gate_mode, recurrent_pool.dtype)
+    if checkpoints is not None and (verify_width is not None or not chunked):
+        # The verify conv and `kda_decode` take no checkpoints, and without
+        # the chunk op a prompt row runs through `kda_decode`.
+        raise ValueError(
+            "KDA in-forward checkpoints need the chunk prefill and, under a"
+            " verify, the K-group conv op"
         )
     qkv = qkv.cast(DType.float32)
     qkv_window: Tensor | None = None
     if verify_width is None:
+        # The op reads the whole conv table at the layer row, so no per-layer
+        # slice of it is materialized.
+        ck_tokens: Tensor | None = None
+        ck_rows: Tensor | None = None
+        ck_layer: Tensor | None = None
+        if checkpoints is not None:
+            ck_tokens = checkpoints.tokens
+            ck_rows = conv_checkpoint_rows
+            ck_layer = layer.cast(DType.uint32)
         conv_out = gated_delta_conv1d_fwd(
             qkv_input_ragged=qkv,
             conv_weight=conv_weight,
@@ -698,6 +805,9 @@ def kda_core(
             slot_idx=conv_slots,
             input_row_offsets=input_row_offsets.cast(DType.uint32),
             silu=True,
+            checkpoint_tokens=ck_tokens,
+            checkpoint_rows=ck_rows,
+            checkpoint_layer=ck_layer,
         )
     else:
         conv_out, qkv_window = gated_delta_conv1d_verify_fwd(
@@ -725,7 +835,7 @@ def kda_core(
     )
     raw_gate, beta_logits, a_log, dt_bias, cu_seqlens, state_indices = operands
     out_shape: list[DimLike] = [q.shape[0], *head_shape[1:]]
-    _capture_replay(capture, qkv, conv_weight, operands, qkv_window)
+    _capture_replay(capture, qkv_window)
 
     def decode() -> Tensor:
         return kda_decode(
@@ -749,14 +859,16 @@ def kda_core(
             pin_fma=True,
         )
 
-    def chunk(qkv_io: tuple[Tensor, Tensor, Tensor] | None = None) -> Tensor:
-        q_io, k_io, v_io = qkv_io or (
+    def chunk() -> Tensor:
+        return _chunk_core(
             q.cast(DType.bfloat16),
             k.cast(DType.bfloat16),
             v.cast(DType.bfloat16),
-        )
-        return _chunk_core(
-            q_io, k_io, v_io, operands, recurrent_pool, gate_mode, out_shape
+            operands,
+            recurrent_pool,
+            gate_mode,
+            out_shape,
+            checkpoints,
         )
 
     # Sliced here rather than in the branch: mo-symbolic-optimize merges the
@@ -787,6 +899,9 @@ def kda_core(
             gate_mode=gate_mode,
             beta_mode="logits",
             state_layout=STATE_LAYOUT,
+            chunk_long_rows=kda_verify_ring_chunks_long_rows(
+                head_dim, gate_mode, recurrent_pool.dtype
+            ),
             kgroup=True,
         )
         return F.rebind(out, out_shape, "kda verify output rebind")
@@ -797,8 +912,8 @@ def kda_core(
     # does the device graph captured for it: `F.cond` branches are separate
     # regions, which also keeps NVIDIA `kda_chunk`'s host readback of
     # `cu_seqlens` out of it. A mixed prefill+decode batch takes the chunk
-    # branch whole, decode rows included.
-    chunked = kda_chunk_servable(head_dim, gate_mode, recurrent_pool.dtype)
+    # branch whole, decode rows included. A row that asks for a checkpoint
+    # is longer than a page, so its batch never takes the decode branch.
     total_tokens = F.shape_to_tensor(q.shape)[0]
     batch_size = F.shape_to_tensor(input_row_offsets.shape)[0] - 1
     out_types = [
@@ -818,21 +933,16 @@ def kda_core(
         # forward's chunked kernel. A verify stays on the sequential
         # recurrence, whose arithmetic the ring records and the fold replays.
         no_drafts = F.equal(F.shape_to_tensor(verify_width.shape)[0], 0)
-        # TODO(KERN-3993): every verify computes this bf16 cast, and only the
-        # chunk branch reads it. The cast alone cannot move into that branch:
-        # mo-hoist-param-exprs then leaves its result on the outer token dim
-        # and the graph fails to verify (KERN-3879). Make the conv inside each
-        # branch too, as `_kgroup_conv_verify` does. One cast of the whole
-        # conv output rides in the q/k/v split's kernel; casting q, k and v
-        # apart launches two more kernels per layer.
-        conv_io = conv_out.cast(DType.bfloat16)
+        # The chunk branch rounds q, k and v to bf16 itself: a cast of the
+        # conv output out here would launch on every verify, and only that
+        # branch reads it.
         (core,) = F.cond(
             F.logical_and(
                 no_drafts,
                 _chunk_predicate(total_tokens, batch_size),
             ),
             out_types,
-            lambda: [chunk(_split_heads(conv_io, head_shape))],
+            lambda: [chunk()],
             lambda: [verify_ring()],
         )
     else:
@@ -961,6 +1071,14 @@ class KimiDeltaAttention(Module[[Tensor, KdaStateAccess, Tensor], Tensor]):
             mixed_step_split=None
             if verify is None
             else verify.mixed_step_split,
+            carries_prompt_row=(
+                None
+                if verify is None
+                else PerShard(t for t in verify.carries_prompt_row)
+            ),
+            checkpoint_tokens=state.checkpoint_tokens,
+            conv_checkpoint_rows=state.conv_checkpoint_rows,
+            recurrent_checkpoint_rows=state.recurrent_checkpoint_rows,
         )
         return self.o_proj(normed)
 

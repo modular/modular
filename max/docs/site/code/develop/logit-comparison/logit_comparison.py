@@ -34,7 +34,7 @@ from max.pipelines.lib.generate import GenerateIterator
 from max.pipelines.modeling.types import RequestID, TextGenerationRequest
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-MODEL_PATH = "Qwen/Qwen3-0.6B-Base"
+MODEL_PATH = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
 CUSTOM_ARCHITECTURES: list[str] = []
 PROMPTS = [
     "The capital of France is",

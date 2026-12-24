@@ -133,7 +133,7 @@ def add(value: Int) -> Int:
     return value + 7
 
 
-# LLVM-DAG: @global_constant{{(_[0-9]+)?}} = internal constant <{{.*}}ptr @{{.*}}::add{{.*}}i8 1, [7 x i8] zeroinitializer{{.*}}align 16
+# LLVM-DAG: @global_constant{{(_[0-9]+)?}} = internal constant <{{.*}}ptr @{{.*}}::add{{.*}}i8 1, [15 x i8] zeroinitializer{{.*}}align 16
 @export
 def read_event() abi(.mojo) -> Pointer[Event, ImmStaticOrigin]:
     return Pointer(to=global_constant[Event.callback(Callback(add, 11, 23))]())
@@ -146,7 +146,7 @@ def read_named() abi(.mojo) -> Pointer[Action, ImmStaticOrigin]:
 
 
 # LLVM-DAG: @global_constant{{(_[0-9]+)?}} = internal constant <{{.*}}i8 5{{.*}}ptr @{{.*}}::add{{.*}}align 8
-# TYPE-DAG: getelementptr { { i64, ptr, i64, i64 }, i8 }
+# TYPE-DAG: getelementptr i8, ptr %{{[0-9]+}}, i64 32
 @export
 def read_action() abi(.mojo) -> Pointer[Action, ImmStaticOrigin]:
     return Pointer(to=global_constant[Action.call(5, Callback(add, 11, 23))]())

@@ -27,20 +27,27 @@ from std.reflection import SourceLocation, call_location
 from std.sys.info import CompilationTarget
 
 from max._driver.max_license.hal import Event, Stream
-from max._driver.max_license.hal.extensions.completion_flag import FlagCondition
-from max._driver.max_license.hal.extensions.traits import (
-    SupportsCompletionFlagResetV1,
-    SupportsCompletionFlagV1,
+from max._driver.max_license.hal.extensions.completion_flag import (
+    FlagCondition,
+    RawPluginCompletionFlag,
+    RawPluginCompletionFlagReset,
 )
-from max._driver.max_license.hal.plugins import FlagHandle
 from max._driver.max_license.hal.extensions.traits import (
-    SupportsPeerAccessV1,
+    extension,
+    try_extension,
+)
+from max._driver.max_license.hal.plugins import (
+    FlagHandle,
+    M_driver_dim,
+    M_driver_queue_execute_config_gpu,
+)
+from max._driver.max_license.hal.extensions.peer_access import (
+    RawPluginPeerAccess,
 )
 from max._driver.max_license.hal.event import EVENT_FLAG_CPU_VISIBLE
 from max._driver.max_license.hal.context import (
     _comptime_assert_known_static_target,
 )
-from max._driver.max_license.hal.execution_config import _config_dumps
 from .device_context import use_legacy_backend
 from max.gpu.host._legacy.device_context import (
     LegacyCompletionFlag,
@@ -55,7 +62,6 @@ from max.gpu.host._legacy.device_context import (
 from max.gpu.host._driver_handles import (
     _CompletionFlagPtr as _LegacyCompletionFlagPtr,
 )
-from max.gpu.host._driver_common import _check_dim_in_range
 from max.gpu.host._legacy.constant_memory_mapping import ConstantMemoryMapping
 from max.gpu.host._legacy.device_attribute import DeviceAttribute
 from max.gpu.host._legacy.dim import Dim
@@ -444,7 +450,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -468,20 +474,23 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             If the launch fails.
         """
         comptime guard not use_legacy_backend() else:
-            _check_dim_in_range["DeviceStream.enqueue_function", "grid_dim"](
-                grid_dim, location=call_location()
+            var grid = M_driver_dim.checked[
+                "DeviceStream.enqueue_function", "grid_dim"
+            ](grid_dim, location=call_location())
+            var block = M_driver_dim.checked[
+                "DeviceStream.enqueue_function", "block_dim"
+            ](block_dim, location=call_location())
+            var config = M_driver_queue_execute_config_gpu(
+                grid=grid,
+                block=block,
+                shared_mem_bytes=UInt32(shared_mem_bytes.or_else(0)),
+                attributes_list=attributes,
+                cluster_dim=cluster_dim,
             )
-            _check_dim_in_range["DeviceStream.enqueue_function", "block_dim"](
-                block_dim, location=call_location()
-            )
-            f._impl._call_with_pack_checked(
+            f._impl._legacy_call_with_pack_checked(
                 self._impl,
                 *args,
-                grid_dim=grid_dim,
-                block_dim=block_dim,
-                cluster_dim=cluster_dim,
-                shared_mem_bytes=shared_mem_bytes,
-                attributes=attributes^,
+                config=config,
                 constant_memory=constant_memory^,
                 location=call_location(),
             )
@@ -538,7 +547,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
             DeviceContext[Self.target].MaxPlugin.FunctionWrapper,
             target=Self.target,
         ](self._impl._ctx)
-        gpu_f._dump[_config_dumps[ExecutionConfigType]()]()
+        gpu_f._dump()
         gpu_f._do_call_with_pack_checked(
             self._impl._stream[],
             execution_config,
@@ -595,7 +604,7 @@ struct DeviceStream[target: CompilationTarget = default_accelerator()](
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
-        cluster_dim: OptionalReg[Dim] = None,
+        cluster_dim: Optional[Dim] = None,
         shared_mem_bytes: OptionalReg[Int] = None,
         var attributes: List[LaunchAttribute] = [],
         var constant_memory: List[ConstantMemoryMapping] = [],
@@ -801,24 +810,16 @@ struct _CompletionFlagBox(Movable):
     var ctx: DeviceContext[]
     var flag: FlagHandle
 
-    @staticmethod
-    def _flags[E: SupportsCompletionFlagV1](ext: E) raises -> E.FlagGroup:
-        if case .some(flags) = ext.completion_flag():
-            return flags
-        raise Error("completion flags are not supported on this device")
-
     def __init__(out self, ctx: DeviceContext[]) raises:
         # `reset` must not fail later inside a driver callback.
         if not ctx.supports_flag_wait():
             raise Error("completion flags are not supported on this device")
         var hal = ctx.unwrap_hal()
         comptime Ext = type_of(hal._context[].extensions())
-        comptime if conforms_to(Ext, SupportsCompletionFlagV1):
+        comptime if Ext.has[RawPluginCompletionFlag]():
             ref hal_ctx = hal._context[]
-            var flags = Self._flags(hal_ctx.extensions())
-            self.flag = flags.create(
-                hal_ctx._core[]._raw[], hal_ctx._core[]._handle
-            )
+            var flags = extension[RawPluginCompletionFlag](hal_ctx.extensions())
+            self.flag = flags.create(hal_ctx.raw_driver()[], hal_ctx.handle())
             self.ctx = ctx
             return
         raise Error("completion flags are not supported on this device")
@@ -826,22 +827,22 @@ struct _CompletionFlagBox(Movable):
     def __deinit__(deinit self):
         var hal = self.ctx.unwrap_hal()
         comptime Ext = type_of(hal._context[].extensions())
-        comptime if conforms_to(Ext, SupportsCompletionFlagV1):
+        comptime if Ext.has[RawPluginCompletionFlag]():
             ref hal_ctx = hal._context[]
             try:
-                Self._flags(hal_ctx.extensions()).destroy(
-                    hal_ctx._core[]._raw[], hal_ctx._core[]._handle, self.flag
-                )
+                extension[RawPluginCompletionFlag](
+                    hal_ctx.extensions()
+                ).destroy(hal_ctx.raw_driver()[], hal_ctx.handle(), self.flag)
             except e:
                 print("warning: failed to destroy completion flag:", e)
 
     def signal(self, value: UInt64) raises:
         var hal = self.ctx.unwrap_hal()
         comptime Ext = type_of(hal._context[].extensions())
-        comptime if conforms_to(Ext, SupportsCompletionFlagV1):
+        comptime if Ext.has[RawPluginCompletionFlag]():
             ref hal_ctx = hal._context[]
-            Self._flags(hal_ctx.extensions()).signal(
-                hal_ctx._core[]._raw[], self.flag, value
+            extension[RawPluginCompletionFlag](hal_ctx.extensions()).signal(
+                hal_ctx.raw_driver()[], self.flag, value
             )
             return
         raise Error("completion flags are not supported on this device")
@@ -849,20 +850,22 @@ struct _CompletionFlagBox(Movable):
     def load(self) raises -> UInt64:
         var hal = self.ctx.unwrap_hal()
         comptime Ext = type_of(hal._context[].extensions())
-        comptime if conforms_to(Ext, SupportsCompletionFlagV1):
+        comptime if Ext.has[RawPluginCompletionFlag]():
             ref hal_ctx = hal._context[]
-            return Self._flags(hal_ctx.extensions()).load(
-                hal_ctx._core[]._raw[], self.flag
-            )
+            return extension[RawPluginCompletionFlag](
+                hal_ctx.extensions()
+            ).load(hal_ctx.raw_driver()[], self.flag)
         raise Error("completion flags are not supported on this device")
 
     def reset(self) raises:
         var hal = self.ctx.unwrap_hal()
         comptime Ext = type_of(hal._context[].extensions())
-        comptime if conforms_to(Ext, SupportsCompletionFlagResetV1):
+        comptime if Ext.has[RawPluginCompletionFlagReset]():
             ref hal_ctx = hal._context[]
-            if case .some(reset) = hal_ctx.extensions().completion_flag_reset():
-                reset.reset(hal_ctx._core[]._raw[], self.flag)
+            if case .some(reset) = try_extension[RawPluginCompletionFlagReset](
+                hal_ctx.extensions()
+            ):
+                reset.reset(hal_ctx.raw_driver()[], self.flag)
                 return
         raise Error("completion flag reset is not supported on this device")
 
@@ -958,9 +961,11 @@ struct CompletionFlag(ImplicitlyCopyable):
         self._impl = Self._HAL(
             external_call[
                 "AsyncRT_CompletionFlag_mojoBox",
-                Pointer[ArcPointer[_CompletionFlagBox], MutUntrackedOrigin],
+                Pointer[
+                    ArcPointer[_CompletionFlagBox], MutUnsafeUntrackedOrigin
+                ],
             ](
-                OpaquePointer[MutUntrackedOrigin](
+                OpaquePointer[MutUnsafeUntrackedOrigin](
                     unsafe_from_address=unsafe_from_address
                 )
             )[]
@@ -1302,16 +1307,17 @@ struct Device[target: CompilationTarget, origin: ImmOrigin]:
         if self.id == peer.id:
             return False
         comptime Ext = type_of(ctx._device[].extensions())
-        comptime if conforms_to(Ext, SupportsPeerAccessV1):
-            return (
-                ctx._device[]
-                .extensions()
-                .can_access_peer(
+        comptime if Ext.has[RawPluginPeerAccess]():
+            # A non-vendor `.so` may lack the group, and then no pair has
+            # peer access.
+            if case .some(group) = (
+                try_extension[RawPluginPeerAccess](ctx._device[].extensions())
+            ):
+                return group.can_access_peer(
                     ctx._device[].raw_driver()[],
                     ctx._device[].handle(),
                     peer_ctx._device[].handle(),
                 )
-            )
         return False
 
 
@@ -1392,12 +1398,11 @@ struct DeviceContextArray[
         """
         self.device_contexts = {uninitialized = True}
         var ptr = self.device_contexts.unsafe_ptr()
-        comptime for i in range(__literal_size__):
-            ptr.unsafe_offset(i).unsafe_write_move_from(
-                Pointer(to=device_contexts[i])
-            )
-        # Do not destroy the elements when their backing storage goes away.
-        device_contexts^._annihilate()
+
+        def init_elt(idx: Int, var elt: DeviceContext[Self.target]) {ptr}:
+            ptr.unsafe_offset(idx).unsafe_write(elt^)
+
+        device_contexts^.consume_elements(init_elt)
 
     def __getitem_param__[index: Int](self) -> DeviceContext[Self.target]:
         """Returns the context at a compile-time index.

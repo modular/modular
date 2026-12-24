@@ -91,10 +91,7 @@ const KGEN::CompilationOptions &MojoParserContext::getCompilationOptions() {
 // Driver
 //===----------------------------------------------------------------------===//
 
-/// Return the package name to use for the given Mojo source package directory.
-/// A directory's whole name is the package name: any periods in it belong to
-/// the name itself (importable via an escaped identifier), not an extension.
-static std::string getNameForSourcePackage(const std::filesystem::path &path) {
+std::string M::getNameForSourcePackage(const std::filesystem::path &path) {
   // FIXME: This is kind of a huge hack, but works around the fact that the
   // Mojo standard library was open sourced with a different package name than
   // the directory, and our tools aren't ready to support that yet. Until we can

@@ -55,11 +55,11 @@ def poison_lds_kernel[nbytes: Int]():
     var p_storage = Array[Int64, nbytes // 8](uninitialized=True)
     var p = p_storage.unsafe_ptr()
     for i in range(thread_idx.x, nbytes // 8, BLOCK):
-        p[i] = Int64(0x0BADF00DDEADBEEF)
+        p.unsafe_offset(i)[] = Int64(0x0BADF00DDEADBEEF)
     barrier()
     # Keep the stores from being folded away.
     if thread_idx.x == 0 and block_idx.x == 0xFFFFFFFF:
-        print(p[0])
+        print(p[])
 
 
 def check_degenerate_row(

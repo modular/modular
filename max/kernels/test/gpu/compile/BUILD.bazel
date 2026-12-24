@@ -7,7 +7,6 @@ _LIT_TESTS = [
     "test_amd_asan_oob.mojo",
     "test_amd_block_sync_lds.mojo",
     "test_attribute_launch_config_target.mojo",
-    "test_compile_via_param.mojo",
     "test_elementwise_trace_description.mojo",
 ]
 
@@ -19,7 +18,23 @@ _FILECHECK_TESTS = [
     "test_compile_to_llvm_codegen.mojo",
 ]
 
+# Tests that compile kernels for an NVIDIA GPU on every GPU host. The host
+# compiler has no NVIDIA target, so their builds load the NVPTX compiler plugin.
+_NVIDIA_CODEGEN_TESTS = [
+    "test_compile_nvptx_debuginfo.mojo",
+    "test_compile_to_llvm_codegen.mojo",
+    "test_multimem.mojo",
+    "test_register_intrinsics.mojo",
+    "test_time.mojo",
+]
+
 _EXTRA_COPTS = {
+    "test_compile_nvptx.mojo": [
+        "-D",
+        "DUMP_ACCEL=TRUE",
+        "-D",
+        "DUMP_ACCEL_FORMS=vendor_ir",
+    ],
     "test_compile_nvptx_debuginfo.mojo": [
         "-debug-level",
         "full",
@@ -59,6 +74,7 @@ _CPU_TESTS = [
         size = "large",
         srcs = [src],
         copts = IGNORED_POINTER_DEPRECATIONS_COPTS + _EXTRA_COPTS.get(src, []),
+        override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target" if src in _NVIDIA_CODEGEN_TESTS else None,
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"] + _EXTRA_CONSTRAINTS.get(src, []) + select({
             "//:b200_gpu": ["@platforms//:incompatible"],
@@ -81,6 +97,7 @@ _CPU_TESTS = [
         exec_properties = {
             "test.resources:gpu-memory": "1",
         },
+        override_toolchain = "//bazel/internal:nvptx_mojo_toolchain_target" if src in _NVIDIA_CODEGEN_TESTS else None,
         tags = ["gpu"],
         target_compatible_with = ["//:has_gpu"] + _EXTRA_CONSTRAINTS.get(src, []),
         deps = [
@@ -116,6 +133,12 @@ lit_tests(
     name = "lit",
     size = "large",
     srcs = _LIT_TESTS,
+    # The NVIDIA tests here run on every GPU host. The toolchain provides the
+    # plugin only to NVIDIA builds.
+    data = ["//bazel/internal:mojo_compiler_nvptx_plugin"],
+    env = {
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //bazel/internal:mojo_compiler_nvptx_plugin)",
+    },
     gpu_constraints = ["//:has_gpu"],
     mojo_deps = [
         "//max:max_mojo",

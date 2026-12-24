@@ -172,7 +172,9 @@ redact_results() {
     # As root, a file that still cannot be scrubbed is deleted and listed in
     # $OUT/REMOVED_UNSCRUBBABLE_FILES.txt rather than failing the whole run.
     echo "Retrying the scrub as root for the files above" >&2
-    if ! sudo -n --preserve-env=OPENAI_API_KEY python3 -I "$here/deepswe_redact.py" \
+    local as_root=(sudo -n --preserve-env=OPENAI_API_KEY)
+    [ "$(id -u)" -ne 0 ] || as_root=()
+    if ! "${as_root[@]}" python3 -I "$here/deepswe_redact.py" \
       --remove-unscrubbable "$OUT"; then
       echo "ERROR: could not scrub or delete every file under $OUT that may hold the API key; do not share it" >&2
       [ "$rc" -ne 0 ] || rc=1

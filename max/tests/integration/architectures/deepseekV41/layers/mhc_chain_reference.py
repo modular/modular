@@ -41,9 +41,9 @@ from max import functional as F
 from max.driver import Accelerator, Device, DLPackArray, accelerator_count
 from max.dtype import DType
 from max.graph import DeviceRef
+from max.nn.hyper_connection import mhc_final_collapse
 from max.nn.module import Module
 from max.pipelines.architectures.deepseekV41.layers.mhc import (
-    mhc_final_collapse,
     mhc_initial,
     mhc_post,
     mhc_pre,

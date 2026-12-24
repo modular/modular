@@ -91,7 +91,7 @@ struct SymbolicOptimizationPass
             .failed())
       return failure();
 
-    return applyCorePatternsPlusExtraPatterns<SplitToSlicePattern<true>>();
+    return applyCorePatternsPlusExtraPatterns<SplitToSlicePattern>();
   }
 
   void runOnOperation() override {

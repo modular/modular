@@ -92,8 +92,8 @@ def swiglu_reference(
     var H = N // 2
     for m in range(M):
         for h in range(H):
-            var gate = full_ptr[m * N + 2 * h]
-            var up = full_ptr[m * N + 2 * h + 1]
+            var gate = full_ptr.unsafe_offset(m * N + 2 * h)[]
+            var up = full_ptr.unsafe_offset(m * N + 2 * h + 1)[]
             var sigmoid = recip(Float32(1.0) + exp(-gate))
             var result = gate * sigmoid * up
             ref_ptr.unsafe_store(m * H + h, result.cast[.bfloat16]())

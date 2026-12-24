@@ -25,7 +25,7 @@ from std.sys._assembly import inlined_assembly
 from std.bit import count_leading_zeros, log2_floor
 
 from std.atomic import Atomic, Ordering
-from shmem.ep_comm import BLOCK_SCOPE
+from max.gpu.sync import BLOCK_SCOPE
 from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,
     WARP_SIZE,
@@ -36,11 +36,7 @@ from max.gpu import (
 )
 from max.gpu.memory import external_memory
 from max.gpu.sync import barrier
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 import max.gpu.primitives.block as block
 import max.gpu.primitives.warp as warp
 from max.gpu.host import DeviceContext, default_accelerator
@@ -77,17 +73,17 @@ trait TopkSink(TrivialRegisterPassable):
 struct PlainSink(TopkSink):
     """Writes the selected columns to one int32 buffer."""
 
-    var out_idxs: MutPointer[Int32, MutUntrackedOrigin]
+    var out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin]
     """Flat `[rows, K]` output buffer."""
 
     @inline(.always)
-    def __init__(out self, out_idxs: MutPointer[Int32, MutAnyOrigin]):
+    def __init__(out self, out_idxs: MutPointer[Int32, _]):
         """Wraps an output buffer.
 
         Args:
             out_idxs: Flat `[rows, K]` output buffer.
         """
-        self.out_idxs = out_idxs.unsafe_origin_cast[MutUntrackedOrigin]()
+        self.out_idxs = out_idxs.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
     @inline(.always)
     def store(self, idx: Int, col: Int32):
@@ -97,7 +93,7 @@ struct PlainSink(TopkSink):
             idx: Flat output slot.
             col: Selected column, or `-1`.
         """
-        self.out_idxs[idx] = col
+        self.out_idxs.unsafe_offset(idx)[] = col
 
 
 trait RowBound(DevicePassable, TrivialRegisterPassable):
@@ -113,7 +109,7 @@ trait RowBound(DevicePassable, TrivialRegisterPassable):
     """Sink type the kernels write the row's selections through."""
 
     def row(
-        self, row: Int, out_idxs: MutPointer[Int32, MutAnyOrigin]
+        self, row: Int, out_idxs: MutPointer[Int32, _]
     ) -> Tuple[Int, Self.Sink]:
         """Returns the live leading column count of `row` and its sink.
 
@@ -138,21 +134,21 @@ struct RowBoundsPtr(RowBound):
     comptime Sink = PlainSink
     """Selections go to the output buffer unchanged."""
 
-    var bounds: ImmPointer[Int32, ImmUntrackedOrigin]
+    var bounds: ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
     """Device pointer to one int32 bound per row."""
 
     @inline(.always)
-    def __init__(out self, bounds: ImmPointer[Int32, ImmAnyOrigin]):
+    def __init__(out self, bounds: ImmPointer[Int32, _]):
         """Wraps a device buffer of per-row bounds.
 
         Args:
             bounds: Device pointer to one int32 bound per row.
         """
-        self.bounds = bounds.unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.bounds = bounds.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
 
     @inline(.always)
     def row(
-        self, row: Int, out_idxs: MutPointer[Int32, MutAnyOrigin]
+        self, row: Int, out_idxs: MutPointer[Int32, _]
     ) -> Tuple[Int, PlainSink]:
         """Returns `bounds[row]` and a plain sink.
 
@@ -163,7 +159,7 @@ struct RowBoundsPtr(RowBound):
         Returns:
             The stored bound and a sink over `out_idxs`.
         """
-        return (Int(self.bounds[row]), PlainSink(out_idxs))
+        return (Int(self.bounds.unsafe_offset(row)[]), PlainSink(out_idxs))
 
     def _to_device_type(
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
@@ -265,7 +261,7 @@ def _widen_score[in_dtype: DType](v: Scalar[in_dtype]) -> Float32:
 def _load4_scores[
     in_dtype: DType, //
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
     base: Int,
     index_base: Int,
     local0: Int,
@@ -306,7 +302,7 @@ def _load4_scores[
     var ii = SIMD[.int32, _PTOPK_ITEMS](Int32(-1))
     comptime for j in range(_PTOPK_ITEMS):
         if local0 + j < count:
-            vv[j] = _widen_score[in_dtype](in_scores[off + j])
+            vv[j] = _widen_score[in_dtype](in_scores.unsafe_offset(off + j)[])
             ii[j] = Int32(col0 + j)
     return (vv, ii)
 
@@ -501,14 +497,14 @@ def _bitonic_sort_desc[
     var sw3 = (e3 & ~31) | ((e3 ^ (e3 >> 5)) & 31)
 
     comptime for s in range(8, _PTOPK_LOG2 + 1):  # stages 8..11
-        smem_v[sw0] = v0
-        smem_i[sw0] = i0
-        smem_v[sw1] = v1
-        smem_i[sw1] = i1
-        smem_v[sw2] = v2
-        smem_i[sw2] = i2
-        smem_v[sw3] = v3
-        smem_i[sw3] = i3
+        smem_v.unsafe_offset(sw0)[] = v0
+        smem_i.unsafe_offset(sw0)[] = i0
+        smem_v.unsafe_offset(sw1)[] = v1
+        smem_i.unsafe_offset(sw1)[] = i1
+        smem_v.unsafe_offset(sw2)[] = v2
+        smem_i.unsafe_offset(sw2)[] = i2
+        smem_v.unsafe_offset(sw3)[] = v3
+        smem_i.unsafe_offset(sw3)[] = i3
         barrier()
 
         comptime for h in reversed(range(8, s + 1)):  # h = s..8
@@ -520,25 +516,25 @@ def _bitonic_sort_desc[
                 if (ei & stride) == 0:
                     var si = (ei & ~31) | ((ei ^ (ei >> 5)) & 31)
                     var sj = (ej & ~31) | ((ej ^ (ej >> 5)) & 31)
-                    var vi = smem_v[si]
-                    var vj = smem_v[sj]
-                    var ii = smem_i[si]
-                    var ij = smem_i[sj]
+                    var vi = smem_v.unsafe_offset(si)[]
+                    var vj = smem_v.unsafe_offset(sj)[]
+                    var ii = smem_i.unsafe_offset(si)[]
+                    var ij = smem_i.unsafe_offset(sj)[]
                     if _ranks_below[tiebreak](vi, ii, vj, ij) == want_d:
-                        smem_v[si] = vj
-                        smem_v[sj] = vi
-                        smem_i[si] = ij
-                        smem_i[sj] = ii
+                        smem_v.unsafe_offset(si)[] = vj
+                        smem_v.unsafe_offset(sj)[] = vi
+                        smem_i.unsafe_offset(si)[] = ij
+                        smem_i.unsafe_offset(sj)[] = ii
             barrier()
 
-        v0 = smem_v[sw0]
-        i0 = smem_i[sw0]
-        v1 = smem_v[sw1]
-        i1 = smem_i[sw1]
-        v2 = smem_v[sw2]
-        i2 = smem_i[sw2]
-        v3 = smem_v[sw3]
-        i3 = smem_i[sw3]
+        v0 = smem_v.unsafe_offset(sw0)[]
+        i0 = smem_i.unsafe_offset(sw0)[]
+        v1 = smem_v.unsafe_offset(sw1)[]
+        i1 = smem_i.unsafe_offset(sw1)[]
+        v2 = smem_v.unsafe_offset(sw2)[]
+        i2 = smem_i.unsafe_offset(sw2)[]
+        v3 = smem_v.unsafe_offset(sw3)[]
+        i3 = smem_i.unsafe_offset(sw3)[]
 
         comptime for h in reversed(range(3, 8)):  # h = 7..3
             comptime stride = 1 << (h - 1)
@@ -651,14 +647,14 @@ def _bitonic_merge_desc[
     var sw2 = (e2 & ~31) | ((e2 ^ (e2 >> 5)) & 31)
     var sw3 = (e3 & ~31) | ((e3 ^ (e3 >> 5)) & 31)
 
-    smem_v[sw0] = v0
-    smem_i[sw0] = i0
-    smem_v[sw1] = v1
-    smem_i[sw1] = i1
-    smem_v[sw2] = v2
-    smem_i[sw2] = i2
-    smem_v[sw3] = v3
-    smem_i[sw3] = i3
+    smem_v.unsafe_offset(sw0)[] = v0
+    smem_i.unsafe_offset(sw0)[] = i0
+    smem_v.unsafe_offset(sw1)[] = v1
+    smem_i.unsafe_offset(sw1)[] = i1
+    smem_v.unsafe_offset(sw2)[] = v2
+    smem_i.unsafe_offset(sw2)[] = i2
+    smem_v.unsafe_offset(sw3)[] = v3
+    smem_i.unsafe_offset(sw3)[] = i3
     barrier()
 
     # Cross-warp substages (stride >= 128) go through swizzled SMEM; direction
@@ -671,22 +667,25 @@ def _bitonic_merge_desc[
             if (ei & stride) == 0:
                 var si = (ei & ~31) | ((ei ^ (ei >> 5)) & 31)
                 var sj = (ej & ~31) | ((ej ^ (ej >> 5)) & 31)
-                var vi = smem_v[si]
-                var vj = smem_v[sj]
+                var vi = smem_v.unsafe_offset(si)[]
+                var vj = smem_v.unsafe_offset(sj)[]
                 if vi < vj:
-                    smem_v[si] = vj
-                    smem_v[sj] = vi
-                    smem_i[si], smem_i[sj] = smem_i[sj], smem_i[si]
+                    smem_v.unsafe_offset(si)[] = vj
+                    smem_v.unsafe_offset(sj)[] = vi
+                    smem_i.unsafe_offset(si)[], smem_i.unsafe_offset(sj)[] = (
+                        smem_i.unsafe_offset(sj)[],
+                        smem_i.unsafe_offset(si)[],
+                    )
         barrier()
 
-    v0 = smem_v[sw0]
-    i0 = smem_i[sw0]
-    v1 = smem_v[sw1]
-    i1 = smem_i[sw1]
-    v2 = smem_v[sw2]
-    i2 = smem_i[sw2]
-    v3 = smem_v[sw3]
-    i3 = smem_i[sw3]
+    v0 = smem_v.unsafe_offset(sw0)[]
+    i0 = smem_i.unsafe_offset(sw0)[]
+    v1 = smem_v.unsafe_offset(sw1)[]
+    i1 = smem_i.unsafe_offset(sw1)[]
+    v2 = smem_v.unsafe_offset(sw2)[]
+    i2 = smem_i.unsafe_offset(sw2)[]
+    v3 = smem_v.unsafe_offset(sw3)[]
+    i3 = smem_i.unsafe_offset(sw3)[]
 
     # Sub-warp substages (stride 64..4) via register shuffles, no barrier.
     comptime for h in reversed(range(3, 8)):
@@ -720,6 +719,35 @@ def _bitonic_merge_desc[
         i2, i3 = i3, i2
 
 
+@inline(.always)
+def _sort_columns_asc[
+    sv_origin: MutOrigin,
+    si_origin: MutOrigin,
+](
+    mut i0: Int32,
+    mut i1: Int32,
+    mut i2: Int32,
+    mut i3: Int32,
+    smem_v: MutPointer[Float32, sv_origin, address_space=.shared],
+    smem_i: MutPointer[Int32, si_origin, address_space=.shared],
+    tid: Int,
+):
+    """Sorts `_PTOPK_TOTAL` columns ascending, with the `-1` padding last.
+
+    Thread `t` owns canonical elements `4t..4t+3` in registers on entry and
+    holds them sorted on exit, like `_bitonic_sort_desc`, which this runs on
+    one constant score: its tie-break then orders by index, compared unsigned,
+    so a live column sorts before the `-1` of a padding slot.
+    """
+    var v0 = Float32(0)
+    var v1 = Float32(0)
+    var v2 = Float32(0)
+    var v3 = Float32(0)
+    _bitonic_sort_desc[tiebreak=True](
+        v0, v1, v2, v3, i0, i1, i2, i3, smem_v, smem_i, tid
+    )
+
+
 # ===----------------------------------------------------------------------=== #
 # GPU kernels
 # ===----------------------------------------------------------------------=== #
@@ -727,26 +755,29 @@ def _bitonic_merge_desc[
 
 @__name(t"persistent_topk_2048_{in_dtype}")
 def _persistent_topk_2048_kernel[
-    in_dtype: DType, tiebreak: Bool = False
+    in_dtype: DType, tiebreak: Bool = False, by_column: Bool = False
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
 ):
     """Block-wide bitonic top-k for `N <= _PTOPK_TOTAL` (one block per row)."""
     with PDL():
-        _persistent_topk_2048_impl[tiebreak=tiebreak](
+        _persistent_topk_2048_impl[tiebreak=tiebreak, by_column=by_column](
             in_scores, PlainSink(out_idxs), N, K, Int(N)
         )
 
 
 @__name(t"persistent_topk_2048_bounded_{in_dtype}")
 def _persistent_topk_2048_bounded_kernel[
-    in_dtype: DType, RB: RowBound, tiebreak: Bool = False
+    in_dtype: DType,
+    RB: RowBound,
+    tiebreak: Bool = False,
+    by_column: Bool = False,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
     row_bounds: RB,
@@ -760,21 +791,28 @@ def _persistent_topk_2048_bounded_kernel[
     """
     with PDL():
         var bound, sink = row_bounds.row(block_idx.x, out_idxs)
-        _persistent_topk_2048_impl[tiebreak=tiebreak](
+        _persistent_topk_2048_impl[tiebreak=tiebreak, by_column=by_column](
             in_scores, sink, N, K, min(Int(N), max(0, bound))
         )
 
 
 @inline(.always)
 def _persistent_topk_2048_impl[
-    in_dtype: DType, S: TopkSink, //, tiebreak: Bool = False
+    in_dtype: DType,
+    S: TopkSink,
+    //,
+    tiebreak: Bool = False,
+    by_column: Bool = False,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
     sink: S,
     N: Int32,
     K: Int32,
     count: Int,
 ):
+    """The single-block select. With `by_column` the `K` selected columns are
+    written in ascending column order instead of the ranked order, `-1` after
+    the last live one."""
     var tid = thread_idx.x
     var token = block_idx.x
 
@@ -816,6 +854,61 @@ def _persistent_topk_2048_impl[
         v0, v1, v2, v3, i0, i1, i2, i3, smem_v, smem_i, tid
     )
 
+    comptime if by_column:
+        # The sort left the winners in slots `0..K`. Each takes the slot of
+        # its rank among the winners' columns, which a flag per column and a
+        # prefix sum give without a second sort; the slots past the last
+        # winner are `-1`.
+        barrier()
+        smem_i.unsafe_offset(e0)[] = 0
+        smem_i.unsafe_offset(e1)[] = 0
+        smem_i.unsafe_offset(e2)[] = 0
+        smem_i.unsafe_offset(e3)[] = 0
+        barrier()
+        if e0 < _K and i0 >= 0:
+            smem_i.unsafe_offset(Int(i0))[] = 1
+        if e1 < _K and i1 >= 0:
+            smem_i.unsafe_offset(Int(i1))[] = 1
+        if e2 < _K and i2 >= 0:
+            smem_i.unsafe_offset(Int(i2))[] = 1
+        if e3 < _K and i3 >= 0:
+            smem_i.unsafe_offset(Int(i3))[] = 1
+        barrier()
+        var f0 = smem_i.unsafe_offset(e0)[] != 0
+        var f1 = smem_i.unsafe_offset(e1)[] != 0
+        var f2 = smem_i.unsafe_offset(e2)[] != 0
+        var f3 = smem_i.unsafe_offset(e3)[] != 0
+        var local = UInt32(Int(f0) + Int(f1) + Int(f2) + Int(f3))
+        var inclusive = block.prefix_sum[block_size=_PTOPK_BLOCK](local)
+        # Every thread has read its flags before it leaves the scan's
+        # barriers, so the last one may reuse a flag cell for the total.
+        if tid == _PTOPK_BLOCK - 1:
+            smem_i[] = Int32(inclusive)
+        barrier()
+        var total = Int(smem_i[])
+        var base = token * _K
+        var slot = Int(inclusive - local)
+        if f0:
+            sink.store(base + slot, Int32(e0))
+            slot += 1
+        if f1:
+            sink.store(base + slot, Int32(e1))
+            slot += 1
+        if f2:
+            sink.store(base + slot, Int32(e2))
+            slot += 1
+        if f3:
+            sink.store(base + slot, Int32(e3))
+        if e0 >= total and e0 < _K:
+            sink.store(base + e0, Int32(-1))
+        if e1 >= total and e1 < _K:
+            sink.store(base + e1, Int32(-1))
+        if e2 >= total and e2 < _K:
+            sink.store(base + e2, Int32(-1))
+        if e3 >= total and e3 < _K:
+            sink.store(base + e3, Int32(-1))
+        return
+
     var base = token * _K
     if e0 < _K:
         sink.store(base + e0, i0)
@@ -831,8 +924,8 @@ def _persistent_topk_2048_impl[
 def _streaming_topk_kernel[
     in_dtype: DType
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
 ):
@@ -966,13 +1059,13 @@ def _streaming_topk_kernel[
             width=_PTOPK_ITEMS, alignment=_V4_ALIGN
         ](e0)
         if e0 < _K:
-            out_idxs[base + e0] = out_i[0]
+            out_idxs.unsafe_offset(base + e0)[] = out_i[0]
         if e1 < _K:
-            out_idxs[base + e1] = out_i[1]
+            out_idxs.unsafe_offset(base + e1)[] = out_i[1]
         if e2 < _K:
-            out_idxs[base + e2] = out_i[2]
+            out_idxs.unsafe_offset(base + e2)[] = out_i[2]
         if e3 < _K:
-            out_idxs[base + e3] = out_i[3]
+            out_idxs.unsafe_offset(base + e3)[] = out_i[3]
 
 
 # Digit widths of the radix select, per round of a key half: 12 bits, then 10
@@ -1334,7 +1427,7 @@ def _phi_of[
 def _load_scan_group[
     in_dtype: DType, //, scan_items: Int
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
     off: Int,
     local0: Int,
     count: Int,
@@ -1380,7 +1473,7 @@ def _load_scan_group[
     comptime for j in range(scan_items):
         if local0 + j < count:
             v[j] = bitcast[bits_dtype, 1](
-                SIMD[in_dtype, 1](in_scores[off + j])
+                SIMD[in_dtype, 1](in_scores.unsafe_offset(off + j)[])
             )[0]
     return v
 
@@ -1389,7 +1482,7 @@ def _load_scan_group[
 def _phi4[
     in_dtype: DType, //, phi_dtype: DType
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
     off: Int,
     local0: Int,
     count: Int,
@@ -1417,7 +1510,7 @@ def _phi4[
         comptime for j in range(_PTOPK_ITEMS):
             if local0 + j < count:
                 v[j] = bitcast[bits_dtype, 1](
-                    SIMD[in_dtype, 1](in_scores[off + j])
+                    SIMD[in_dtype, 1](in_scores.unsafe_offset(off + j)[])
                 )[0]
     return _phi_of[in_dtype, phi_dtype, _PTOPK_ITEMS](v)
 
@@ -1464,13 +1557,13 @@ def _hsel_block_scan[
     var wid = Int(warp_id())
     var inc = warp.prefix_sum(val)
     if lane == WARP_SIZE - 1:
-        wsum[wid] = inc
+        wsum.unsafe_offset(wid)[] = inc
     barrier()
     # Every warp sums the totals of the warps before it. A warp shares one `wid`,
     # so masking by it leaves each warp reducing exactly its own prefix.
     var mine = UInt32(0)
     if lane < n_warps:
-        mine = wsum[lane]
+        mine = wsum.unsafe_offset(lane)[]
     return inc + _warp_sum_u32(mine if lane < wid else UInt32(0))
 
 
@@ -1641,17 +1734,17 @@ struct _TagOut(_ResOut):
     comptime tagged = True
     comptime direct = False
 
-    var tags: ImmPointer[Int32, ImmUntrackedOrigin]
+    var tags: ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
     """One int32 per score, at the score's offset."""
 
     @inline(.always)
-    def __init__(out self, tags: ImmPointer[Int32, ImmAnyOrigin]):
+    def __init__(out self, tags: ImmPointer[Int32, _]):
         """Wraps the tag buffer.
 
         Args:
             tags: One int32 per score, at the score's offset.
         """
-        self.tags = tags.unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.tags = tags.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
 
     @inline(.always)
     def load4(
@@ -1675,7 +1768,7 @@ struct _TagOut(_ResOut):
         elif local0 < count:
             comptime for j in range(_PTOPK_ITEMS):
                 if local0 + j < count:
-                    v[j] = self.tags[off + j]
+                    v[j] = self.tags.unsafe_offset(off + j)[]
         return v
 
     @inline(.always)
@@ -1697,9 +1790,9 @@ struct _ScoredOut(_ResOut):
     comptime tagged = False
     comptime direct = True
 
-    var cols: MutPointer[Int32, MutUntrackedOrigin]
+    var cols: MutPointer[Int32, MutUnsafeUntrackedOrigin]
     """Candidate columns."""
-    var scores: MutPointer[Float32, MutUntrackedOrigin]
+    var scores: MutPointer[Float32, MutUnsafeUntrackedOrigin]
     """Candidate scores, laid out as `cols`."""
     var col0: Int32
     """The first row column of the block's columns."""
@@ -1707,8 +1800,8 @@ struct _ScoredOut(_ResOut):
     @inline(.always)
     def __init__(
         out self,
-        cols: MutPointer[Int32, MutAnyOrigin],
-        scores: MutPointer[Float32, MutAnyOrigin],
+        cols: MutPointer[Int32, _],
+        scores: MutPointer[Float32, _],
         col0: Int,
     ):
         """Wraps the candidate buffers.
@@ -1718,8 +1811,8 @@ struct _ScoredOut(_ResOut):
             scores: Candidate scores.
             col0: The first row column of the block's columns.
         """
-        self.cols = cols.unsafe_origin_cast[MutUntrackedOrigin]()
-        self.scores = scores.unsafe_origin_cast[MutUntrackedOrigin]()
+        self.cols = cols.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+        self.scores = scores.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
         self.col0 = Int32(col0)
 
     @inline(.always)
@@ -1750,8 +1843,8 @@ struct _ScoredOut(_ResOut):
         # `_phi` set the top bit of a positive score's bits and inverted a
         # negative's, so the top bit says which to undo.
         var b = (phi ^ UInt32(0x80000000)) if (phi >> 31) != 0 else ~phi
-        self.cols[idx] = col + self.col0
-        self.scores[idx] = bitcast[.float32, 1](b)[0]
+        self.cols.unsafe_offset(idx)[] = col + self.col0
+        self.scores.unsafe_offset(idx)[] = bitcast[.float32, 1](b)[0]
 
 
 @__name(t"histsel_topk_{in_dtype}")
@@ -1769,9 +1862,10 @@ def _histsel_topk_kernel[
     sig_bits: Int = _hsel_sig_bits[in_dtype](),
     phi_dtype: DType = _hsel_phi_dtype[in_dtype](),
     scan_items: Int = _HSEL_SCAN_ITEMS,
+    by_column: Bool = False,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
     trace_buf: TraceBufT,
@@ -1791,6 +1885,7 @@ def _histsel_topk_kernel[
             sig_bits,
             phi_dtype,
             scan_items,
+            by_column,
         ](in_scores, PlainSink(out_idxs), N, K, Int(N), trace_buf)
 
 
@@ -1809,10 +1904,11 @@ def _histsel_topk_bounded_kernel[
     sig_bits: Int = _hsel_sig_bits[in_dtype](),
     phi_dtype: DType = _hsel_phi_dtype[in_dtype](),
     scan_items: Int = _HSEL_SCAN_ITEMS,
+    by_column: Bool = False,
     RB: RowBound = RowBoundsPtr,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
     row_bounds: RB,
@@ -1842,6 +1938,7 @@ def _histsel_topk_bounded_kernel[
             sig_bits,
             phi_dtype,
             scan_items,
+            by_column,
         ](in_scores, sink, N, K, min(Int(N), max(0, bound)), trace_buf)
 
 
@@ -1862,8 +1959,9 @@ def _histsel_topk_impl[
     sig_bits: Int = _hsel_sig_bits[in_dtype](),
     phi_dtype: DType = _hsel_phi_dtype[in_dtype](),
     scan_items: Int = _HSEL_SCAN_ITEMS,
+    by_column: Bool = False,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
     sink: S,
     N: Int32,
     K: Int32,
@@ -1891,6 +1989,11 @@ def _histsel_topk_impl[
     superset when the caller allows slack (see `_HSEL_SEL_CAP`). One pass appends
     those columns and one counting rank puts them in order and drops the slack.
 
+    `by_column` replaces the rank by a sort of the selected columns, so the row
+    is written in ascending column order, not ranked. It needs the exact-fit
+    `sel_cap`: the sort holds the `K` columns the rounds landed on, not a
+    superset to drop slack from.
+
     `prefetch` runs the row scan one group ahead. A thread consumes its group the
     instruction after it lands, so without it the scan holds one 128-bit load in
     flight per thread and settles at ~2.3 TB/s -- Little's law, not bandwidth,
@@ -1907,7 +2010,7 @@ def _histsel_topk_impl[
     @__address_space(.shared)
     var hist_storage = Array[UInt32, _HSEL_BINS + 1](uninitialized=True)
     var hist = hist_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     var sel_k = unsafe_stack_allocation[
         sel_cap,
@@ -1925,7 +2028,9 @@ def _histsel_topk_impl[
     var wcur = wcur_storage.unsafe_ptr()
     @__address_space(.shared)
     var wor_storage = Array[UInt64, 2 * _HSEL_WARPS + 2](uninitialized=True)
-    var wor = wor_storage.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var wor = wor_storage.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
     var cand = external_memory[
         Int32,
         address_space=.shared,
@@ -1949,10 +2054,10 @@ def _histsel_topk_impl[
             )
 
     if tid == 0:
-        ctl[3] = 0
-        ctl[4] = 0
+        ctl.unsafe_offset(3)[] = 0
+        ctl.unsafe_offset(4)[] = 0
     if tid < _HSEL_WARPS:
-        wcur[tid] = 0
+        wcur.unsafe_offset(tid)[] = 0
     # Only a select-all row needs this: it skips every round below, and with them
     # the barriers that would otherwise order this store ahead of the claims.
     # `select_all` is block-uniform, so the barrier is not divergent.
@@ -2025,7 +2130,7 @@ def _histsel_topk_impl[
                 else:
                     var z = tid
                     while z < nbins:
-                        hist[z] = 0
+                        hist.unsafe_offset(z)[] = 0
                         z += _PTOPK_BLOCK
                     barrier()
 
@@ -2040,12 +2145,14 @@ def _histsel_topk_impl[
                         var col = 0
                         var sc = Scalar[in_dtype](0)
                         if i < wn:
-                            col = Int(cand[wbase + i])
-                            sc = in_scores[row + col]
+                            col = Int(cand.unsafe_offset(wbase + i)[])
+                            sc = in_scores.unsafe_offset(row + col)[]
                         while i < wn:
                             var ni = i + WARP_SIZE
-                            var ncol = Int(cand[wbase + min(ni, wn - 1)])
-                            var nsc = in_scores[row + ncol]
+                            var ncol = Int(
+                                cand.unsafe_offset(wbase + min(ni, wn - 1))[]
+                            )
+                            var nsc = in_scores.unsafe_offset(row + ncol)[]
                             var ph = _phi_of[in_dtype, phi_dtype, 1](
                                 bitcast[_score_bits[in_dtype](), 1](
                                     SIMD[in_dtype, 1](sc)
@@ -2112,7 +2219,9 @@ def _histsel_topk_impl[
                                         # so nothing reads `cand` afterwards and
                                         # the overflow can be dropped.
                                         if slot < _HSEL_WARP_CAP:
-                                            cand[wbase + slot] = Int32(base + j)
+                                            cand.unsafe_offset(
+                                                wbase + slot
+                                            )[] = Int32(base + j)
                                         if ph[j] <= shi:
                                             _ = Atomic[
                                                 UInt32, scope=BLOCK_SCOPE
@@ -2160,7 +2269,7 @@ def _histsel_topk_impl[
                     var local = UInt32(0)
                     if top >= 0:
                         comptime for j in range(run):
-                            local += hist[top - j]
+                            local += hist.unsafe_offset(top - j)[]
                     var inclusive = block.prefix_sum[block_size=_PTOPK_BLOCK](
                         local
                     )
@@ -2170,17 +2279,19 @@ def _histsel_topk_impl[
                         var acc = exclusive
                         var split = top
                         while True:
-                            acc += hist[split]
+                            acc += hist.unsafe_offset(split)[]
                             if acc >= uneed:
                                 break
                             split -= 1
-                        ctl[0] = UInt32(split)
-                        ctl[1] = acc - hist[split]
-                        ctl[2] = acc
+                        ctl[] = UInt32(split)
+                        ctl.unsafe_offset(1)[] = (
+                            acc - hist.unsafe_offset(split)[]
+                        )
+                        ctl.unsafe_offset(2)[] = acc
                     barrier()
 
                     comptime if half == 0:
-                        slo += Scalar[phi_dtype](Int(ctl[0])) << Scalar[
+                        slo += Scalar[phi_dtype](Int(ctl[])) << Scalar[
                             phi_dtype
                         ](w_out)
                         shi = slo + (
@@ -2188,7 +2299,7 @@ def _histsel_topk_impl[
                             - 1
                         )
                     else:
-                        clo += UInt32(Int(ctl[0])) << UInt32(w_out)
+                        clo += UInt32(Int(ctl[])) << UInt32(w_out)
                         chi = clo + ((UInt32(1) << UInt32(w_out)) - 1)
                     # Hand the rest to the rank once the columns at or above the
                     # bracket fit `sel_k`; that sum is exactly what the append's
@@ -2196,9 +2307,9 @@ def _histsel_topk_impl[
                     # fit -- the append walks the list round 1 parks, so handing
                     # over before it exists costs a second pass over the row.
                     var msel = _K
-                    var fits = Int(ctl[2]) == need
+                    var fits = Int(ctl.unsafe_offset(2)[]) == need
                     comptime if sel_cap > _PTOPK_TOTAL and rr >= 1:
-                        msel = _K - need + Int(ctl[2])
+                        msel = _K - need + Int(ctl.unsafe_offset(2)[])
                         fits = msel <= sel_cap
                     if fits:
                         comptime if half == 0:
@@ -2208,9 +2319,9 @@ def _histsel_topk_impl[
                         m_sel = msel
                         found = True
                     else:
-                        need -= Int(ctl[1])
+                        need -= Int(ctl.unsafe_offset(1)[])
                     comptime if rr == 1:
-                        wn = Int(wcur[Int(warp_id())])
+                        wn = Int(wcur.unsafe_offset(Int(warp_id()))[])
                         if wn > _HSEL_WARP_CAP:
                             _ = Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[
                                 ordering=.relaxed
@@ -2218,7 +2329,7 @@ def _histsel_topk_impl[
                     # The next round's zeroing must not race the reads above.
                     barrier()
                     comptime if rr == 1:
-                        parked = ctl[4] == 0
+                        parked = ctl.unsafe_offset(4)[] == 0
 
                     comptime if enable_trace:
                         if tid == 0:
@@ -2248,12 +2359,12 @@ def _histsel_topk_impl[
         var col = 0
         var sc = Scalar[in_dtype](0)
         if i < wn:
-            col = Int(cand[wbase + i])
-            sc = in_scores[row + col]
+            col = Int(cand.unsafe_offset(wbase + i)[])
+            sc = in_scores.unsafe_offset(row + col)[]
         while i < wn:
             var ni = i + WARP_SIZE
-            var ncol = Int(cand[wbase + min(ni, wn - 1)])
-            var nsc = in_scores[row + ncol]
+            var ncol = Int(cand.unsafe_offset(wbase + min(ni, wn - 1))[])
+            var nsc = in_scores.unsafe_offset(row + ncol)[]
             var ph = _phi_of[in_dtype, phi_dtype, 1](
                 bitcast[_score_bits[in_dtype](), 1](SIMD[in_dtype, 1](sc))
             )[0]
@@ -2265,7 +2376,7 @@ def _histsel_topk_impl[
                     ](ctl.unsafe_offset(3), UInt32(1))
                 )
                 if pos < sel_cap:
-                    sel_k[pos] = _pack_key(ph, rc)
+                    sel_k.unsafe_offset(pos)[] = _pack_key(ph, rc)
             col = ncol
             sc = nsc
             i = ni
@@ -2296,7 +2407,7 @@ def _histsel_topk_impl[
                         ](ctl.unsafe_offset(3), UInt32(1))
                     )
                     if pos < sel_cap:
-                        sel_k[pos] = _pack_key(ph[j], rc)
+                        sel_k.unsafe_offset(pos)[] = _pack_key(ph[j], rc)
             base += scan_step
 
     comptime if enable_trace:
@@ -2323,6 +2434,48 @@ def _histsel_topk_impl[
                 UInt64(global_perf_counter_ns()),
             )
 
+    comptime if by_column:
+        comptime assert (
+            sel_cap == _PTOPK_TOTAL
+        ), "the column sort holds exactly `K` columns"
+        # The append's columns are the row's selection in arrival order, which
+        # the sort turns into the one order that does not depend on it.
+        # `cand` is dead here, and the sort's scratch takes its first 16 KB.
+        var sort_v = cand.unsafe_bitcast[Float32]()
+        var sort_i = cand.unsafe_offset(_PTOPK_TOTAL)
+        var c0 = Int32(-1)
+        var c1 = Int32(-1)
+        var c2 = Int32(-1)
+        var c3 = Int32(-1)
+        if tid * 4 < m_sel:
+            c0 = _key_column(sel_k.unsafe_offset(tid * 4)[])
+        if tid * 4 + 1 < m_sel:
+            c1 = _key_column(sel_k.unsafe_offset(tid * 4 + 1)[])
+        if tid * 4 + 2 < m_sel:
+            c2 = _key_column(sel_k.unsafe_offset(tid * 4 + 2)[])
+        if tid * 4 + 3 < m_sel:
+            c3 = _key_column(sel_k.unsafe_offset(tid * 4 + 3)[])
+        _sort_columns_asc(c0, c1, c2, c3, sort_v, sort_i, tid)
+        if tid * 4 < _K:
+            sink.store(token * _K + tid * 4, c0)
+        if tid * 4 + 1 < _K:
+            sink.store(token * _K + tid * 4 + 1, c1)
+        if tid * 4 + 2 < _K:
+            sink.store(token * _K + tid * 4 + 2, c2)
+        if tid * 4 + 3 < _K:
+            sink.store(token * _K + tid * 4 + 3, c3)
+        comptime if enable_trace:
+            if tid == 0:
+                trace_buf.store(
+                    token * HSEL_TRACE_EVENTS + 14,
+                    UInt64(global_perf_counter_ns()),
+                )
+                trace_buf.store(
+                    token * HSEL_TRACE_EVENTS + 15,
+                    UInt64(global_perf_counter_ns()),
+                )
+        return
+
     # The cheap contract is the append's own output read back out. `sel_cap` of
     # `_PTOPK_TOTAL` makes the rounds land on `K` exactly, so `sel_k` already
     # holds the `K` columns and the only thing the rank adds is their order.
@@ -2342,7 +2495,8 @@ def _histsel_topk_impl[
         while q < _K:
             sink.store(
                 token * _K + q,
-                _key_column(sel_k[q]) if q < m_sel else Int32(-1),
+                _key_column(sel_k.unsafe_offset(q)[]) if q
+                < m_sel else Int32(-1),
             )
             q += _PTOPK_BLOCK
         comptime if enable_trace:
@@ -2519,7 +2673,7 @@ def _hsel_digit_of[
         return e
     if not use_bin:
         return e
-    var d = (dmap[_hsel_coarse_bin(key)] << UInt32(left)) | (
+    var d = (dmap.unsafe_offset(_hsel_coarse_bin(key))[] << UInt32(left)) | (
         UInt32(e) >> UInt32(rank_bits - left)
     )
     return Int(d >> UInt32(right))
@@ -2588,7 +2742,7 @@ def _hsel_rank_write[
     var mine = SIMD[.uint64, items](0)
     comptime for i in range(items):
         if p0 + i < M:
-            mine[i] = sel_k[p0 + i]
+            mine[i] = sel_k.unsafe_offset(p0 + i)[]
 
     # Which bits the keys disagree on, measured against slot 0 -- always a real
     # key, since `M >= K >= 1` -- or, under `bin_digit`, against a representative
@@ -2602,10 +2756,10 @@ def _hsel_rank_write[
     comptime if bin_digit:
         comptime for i in range(items):
             if p0 + i < M:
-                banchor[_hsel_coarse_bin(mine[i])] = mine[i]
+                banchor.unsafe_offset(_hsel_coarse_bin(mine[i]))[] = mine[i]
         barrier()
 
-    var anchor = sel_k[0]
+    var anchor = sel_k[]
     var vary = UInt64(0)
     var vphi = UInt32(0)
     comptime for i in range(items):
@@ -2613,7 +2767,11 @@ def _hsel_rank_write[
             vary |= mine[i] ^ anchor
             comptime if bin_digit:
                 vphi |= UInt32(
-                    (mine[i] ^ banchor[_hsel_coarse_bin(mine[i])]) >> UInt64(32)
+                    (
+                        mine[i]
+                        ^ banchor.unsafe_offset(_hsel_coarse_bin(mine[i]))[]
+                    )
+                    >> UInt64(32)
                 )
     # A step per lane-halving, so lane 0 below holds the whole warp's mask. A
     # narrower one leaves out positions the keys differ at, and the digit built
@@ -2623,9 +2781,9 @@ def _hsel_rank_write[
         comptime if bin_digit:
             vphi |= warp.shuffle_xor(vphi, UInt32(1 << sp))
     if Int(lane_id()) == 0:
-        wor[Int(warp_id())] = vary
+        wor.unsafe_offset(Int(warp_id()))[] = vary
         comptime if bin_digit:
-            wor[nwarps + 2 + Int(warp_id())] = UInt64(vphi)
+            wor.unsafe_offset(nwarps + 2 + Int(warp_id()))[] = UInt64(vphi)
     barrier()
     # Which mask the digit's positions come from. The per-bin mask separates keys
     # inside a bin, but it only wins where the plain mask would have spent its
@@ -2640,15 +2798,15 @@ def _hsel_rank_write[
             # digit must stay off.
             var vp = UInt64(0)
             comptime for w in range(nwarps):
-                vp |= wor[nwarps + 2 + w]
-            cur[0] = (
+                vp |= wor.unsafe_offset(nwarps + 2 + w)[]
+            cur[] = (
                 UInt32(1) if nocc > 0
                 and vp == 0
                 and _hsel_bin_shifts(nocc, nbins, rank_bits)[0]
                 > 0 else UInt32(0)
             )
         barrier()
-        use_bin = cur[0] == 1
+        use_bin = cur[] == 1
 
     # Only now, and only if the digit will use it, is the per-bin mask worth its
     # own reduction and the bin numbering worth its scan.
@@ -2656,36 +2814,40 @@ def _hsel_rank_write[
         var vbin = UInt64(0)
         comptime for i in range(items):
             if p0 + i < M:
-                vbin |= mine[i] ^ banchor[_hsel_coarse_bin(mine[i])]
+                vbin |= (
+                    mine[i] ^ banchor.unsafe_offset(_hsel_coarse_bin(mine[i]))[]
+                )
         comptime for sp in range(log2_floor(WARP_SIZE)):
             vbin |= warp.shuffle_xor(vbin, UInt32(1 << sp))
         if Int(lane_id()) == 0:
-            wor[Int(warp_id())] = vbin
+            wor.unsafe_offset(Int(warp_id()))[] = vbin
         # Turn round 0's occupancy flags into dense numbers in place.
         comptime brun = _HSEL_BINS // nthreads
         var b0 = tid * brun
         var flag = SIMD[.uint32, brun](0)
         var nloc = UInt32(0)
         comptime for j in range(brun):
-            flag[j] = dmap[b0 + j]
+            flag[j] = dmap.unsafe_offset(b0 + j)[]
             nloc += flag[j]
         var binc = block.prefix_sum[block_size=nthreads](nloc)
         var g = binc - nloc
         comptime for j in range(brun):
-            dmap[b0 + j] = g
+            dmap.unsafe_offset(b0 + j)[] = g
             g += flag[j]
     barrier()
 
     if tid == 0:
         var v = UInt64(0)
         comptime for w in range(nwarps):
-            v |= wor[w]
+            v |= wor.unsafe_offset(w)[]
         var pk = _hsel_vary_positions[rank_bits](v)
-        wor[nwarps] = pk[0]
-        wor[nwarps + 1] = pk[1]
+        wor.unsafe_offset(nwarps)[] = pk[0]
+        wor.unsafe_offset(nwarps + 1)[] = pk[1]
     barrier()
 
-    var packed = SIMD[.uint64, 2](wor[nwarps], wor[nwarps + 1])
+    var packed = SIMD[.uint64, 2](
+        wor.unsafe_offset(nwarps)[], wor.unsafe_offset(nwarps + 1)[]
+    )
     var sh = (0, 0)
     comptime if bin_digit:
         sh = _hsel_bin_shifts(nocc, nbins, rank_bits)
@@ -2706,7 +2868,7 @@ def _hsel_rank_write[
 
     var z = tid
     while z < nbins + 1:
-        hist[z] = 0
+        hist.unsafe_offset(z)[] = 0
         z += nthreads
     barrier()
 
@@ -2733,7 +2895,7 @@ def _hsel_rank_write[
     var local = UInt32(0)
     if top >= 0:
         comptime for j in range(run):
-            cnt[j] = hist[top - j]
+            cnt[j] = hist.unsafe_offset(top - j)[]
             local += cnt[j]
     var inclusive = block.prefix_sum[block_size=nthreads](local)
     # `acc` before the add is the count of keys in strictly higher bins, which is
@@ -2742,9 +2904,9 @@ def _hsel_rank_write[
     var acc = inclusive - local
     if top >= 0:
         comptime for j in range(run):
-            cur[top - j] = acc
+            cur.unsafe_offset(top - j)[] = acc
             acc += cnt[j]
-            hist[top - j] = acc
+            hist.unsafe_offset(top - j)[] = acc
     barrier()
 
     comptime if enable_trace:
@@ -2761,7 +2923,7 @@ def _hsel_rank_write[
                     cur.unsafe_offset(Int(dig[i])), UInt32(1)
                 )
             )
-            sel_k[p] = mine[i]
+            sel_k.unsafe_offset(p)[] = mine[i]
     barrier()
 
     comptime if enable_trace:
@@ -2800,7 +2962,7 @@ def _hsel_rank_write[
             key = 0
             b = 0
             if live:
-                key = sel_k[slot]
+                key = sel_k.unsafe_offset(slot)[]
                 b = _hsel_digit_of[rank_bits, bin_digit](
                     key, packed, dmap, sh[0], sh[1], use_bin
                 )
@@ -2809,8 +2971,8 @@ def _hsel_rank_write[
             key = mine[i]
             b = Int(dig[i])
         if live:
-            var lo_p = Int(hist[b + 1])
-            var hi_p = Int(hist[b])
+            var lo_p = Int(hist.unsafe_offset(b + 1)[])
+            var hi_p = Int(hist.unsafe_offset(b)[])
             var r = lo_p
             # A warp's lanes hold consecutive slots, so on a run wider than the
             # warp they share `j` and this read is one broadcast serving 32
@@ -2818,7 +2980,7 @@ def _hsel_rank_write[
             # measured *worse* everywhere: the loads were never the serial part.
             # The phase's cost is the run width, and only a finer digit moves it.
             for j in range(lo_p, hi_p):
-                if sel_k[j] > key:
+                if sel_k.unsafe_offset(j)[] > key:
                     r += 1
             # Ranks at or past `K` belong to the keys the select handed over as
             # slack; leaving them unwritten is what discards them. A caller
@@ -2826,9 +2988,9 @@ def _hsel_rank_write[
             # and the instantiation keeps its old register count.
             comptime if slots > _PTOPK_TOTAL:
                 if r < K:
-                    stage[r] = UInt32(Int(_key_column(key)))
+                    stage.unsafe_offset(r)[] = UInt32(Int(_key_column(key)))
             else:
-                stage[r] = UInt32(Int(_key_column(key)))
+                stage.unsafe_offset(r)[] = UInt32(Int(_key_column(key)))
 
     comptime if enable_trace:
         if tid == 0:
@@ -2843,7 +3005,7 @@ def _hsel_rank_write[
         # `M < K` only under a per-row bound with fewer live columns than
         # selections; ranks exist for the `M` live keys and the tail is `-1`.
         if q < M:
-            sink.store(out_base + q, Int32(Int(stage[q])))
+            sink.store(out_base + q, Int32(Int(stage.unsafe_offset(q)[])))
         else:
             sink.store(out_base + q, Int32(-1))
         q += nthreads
@@ -2866,9 +3028,10 @@ def _histsel_resident_kernel[
     in_dtype: DType = .float32,
     sig_bits: Int = _hsel_sig_bits[in_dtype](),
     phi_dtype: DType = _hsel_phi_dtype[in_dtype](),
+    by_column: Bool = False,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
     trace_buf: TraceBufT,
@@ -2885,6 +3048,7 @@ def _histsel_resident_kernel[
             res_vecs,
             sig_bits,
             phi_dtype,
+            by_column=by_column,
         ](
             in_scores,
             PlainSink(out_idxs),
@@ -2914,10 +3078,11 @@ def _histsel_resident_bounded_kernel[
     in_dtype: DType = .float32,
     sig_bits: Int = _hsel_sig_bits[in_dtype](),
     phi_dtype: DType = _hsel_phi_dtype[in_dtype](),
+    by_column: Bool = False,
     RB: RowBound = RowBoundsPtr,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
     row_bounds: RB,
@@ -2941,6 +3106,7 @@ def _histsel_resident_bounded_kernel[
             res_vecs,
             sig_bits,
             phi_dtype,
+            by_column=by_column,
         ](
             in_scores,
             sink,
@@ -2969,8 +3135,9 @@ def _histsel_resident_impl[
     sig_bits: Int = _hsel_sig_bits[in_dtype](),
     phi_dtype: DType = _hsel_phi_dtype[in_dtype](),
     range_digit: Bool = False,
+    by_column: Bool = False,
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
     sink: S,
     N: Int32,
     K: Int32,
@@ -3004,6 +3171,15 @@ def _histsel_resident_impl[
     gather is one, since `SparseCausalLogical` decides causality by looking a
     slot's key position up instead of counting slots.
 
+    `by_column` is the unordered deterministic contract's one slot order:
+    ascending column, so a column's slot is its position among the selected
+    columns. The compaction already has both counts that give it, the columns
+    above the plateau and the plateau's, and the plateau's cut is the first
+    `K - n_above` of them in column order, so each column's slot is the
+    greater columns before it plus the plateau's kept before it. Without it
+    the greater columns come first and the plateau after, each in column
+    order. It writes through `sink`, so it needs `_ColumnOut`.
+
     `range_digit` replaces the fixed round-0 digit, the top 12 bits of the
     key, which puts a row whose scores share an exponent into a handful of bins
     and serializes the histogram's atomics on them. Round 0 instead splits the
@@ -3024,7 +3200,7 @@ def _histsel_resident_impl[
     @__address_space(.shared)
     var hist_storage = Array[UInt32, _HSEL_BINS + 1](uninitialized=True)
     var hist = hist_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     # Everything the rank needs is dead weight under the cheap contract, which
     # compacts straight from registers to the output and never packs a key.
@@ -3051,7 +3227,9 @@ def _histsel_resident_impl[
     var cur = cur_storage.unsafe_ptr()
     @__address_space(.shared)
     var wor_storage = Array[UInt64, wor_n](uninitialized=True)
-    var wor = wor_storage.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var wor = wor_storage.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
     # The one-barrier block scan is taken wherever it measured faster, which is
     # every instantiation except the ordered per-bin digit -- there it loses to the
     # stdlib's, so that one keeps the stdlib scan and needs no scratch at all.
@@ -3072,12 +3250,12 @@ def _histsel_resident_impl[
     @__address_space(.shared)
     var dmap_storage = Array[UInt32, nbin_aux](uninitialized=True)
     var dmap = dmap_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     @__address_space(.shared)
     var banchor_storage = Array[UInt64, nbin_aux](uninitialized=True)
     var banchor = banchor_storage.unsafe_ptr().unsafe_origin_cast[
-        MutUntrackedOrigin
+        MutUnsafeUntrackedOrigin
     ]()
     # Each warp's largest and smallest key, for the range digit.
     comptime rmm_n = 2 * (_HSEL_RES_BLOCK // WARP_SIZE) if range_digit else 1
@@ -3119,7 +3297,7 @@ def _histsel_resident_impl[
             return
 
     if tid == 0:
-        ctl[3] = 0
+        ctl.unsafe_offset(3)[] = 0
     # Only a select-all row needs this: it skips every round below, and with them
     # the barriers that would otherwise order this store ahead of the claims.
     # `select_all` is block-uniform, so the barrier is not divergent.
@@ -3145,6 +3323,10 @@ def _histsel_resident_impl[
         ) and deterministic, (
             "only the deterministic unordered compaction writes through `tags`"
         )
+    comptime if by_column:
+        comptime assert (
+            (not ordered) and deterministic and not (Tg.tagged or Tg.direct)
+        ), "the column order is the unordered deterministic compaction's"
     comptime if Tg.tagged:
         comptime for v in range(res_vecs):
             var c0 = tid * _PTOPK_ITEMS + v * res_step
@@ -3203,19 +3385,19 @@ def _histsel_resident_impl[
         var wmax = warp.max(pmax)
         var wmin = warp.min(pmin)
         if lane == 0:
-            rmm[wid] = wmax
-            rmm[n_warps + wid] = wmin
+            rmm.unsafe_offset(wid)[] = wmax
+            rmm.unsafe_offset(n_warps + wid)[] = wmin
         var z = tid
         while z < _HSEL_BINS:
-            hist[z] = 0
+            hist.unsafe_offset(z)[] = 0
             z += _HSEL_RES_BLOCK
         barrier()
 
         var xmax = UInt32(0)
         var xmin = UInt32.max
         if lane < n_warps:
-            xmax = rmm[lane]
-            xmin = rmm[n_warps + lane]
+            xmax = rmm.unsafe_offset(lane)[]
+            xmin = rmm.unsafe_offset(n_warps + lane)[]
         var hi = warp.max(xmax)
         var lo = warp.min(xmin)
         # The digit spans the narrowest window every warp reaches into: one
@@ -3267,7 +3449,7 @@ def _histsel_resident_impl[
             var top0 = _HSEL_BINS - 1 - tid * run0
             var local0 = UInt32(0)
             comptime for j in range(run0):
-                local0 += hist[top0 - j]
+                local0 += hist.unsafe_offset(top0 - j)[]
             var inc0 = _hsel_split_scan[_HSEL_RES_BLOCK, True](local0, wscan)
             var exc0 = inc0 - local0
             var uneed0 = UInt32(need)
@@ -3275,33 +3457,39 @@ def _histsel_resident_impl[
                 var acc = exc0
                 var split = top0
                 while True:
-                    acc += hist[split]
+                    acc += hist.unsafe_offset(split)[]
                     if acc >= uneed0:
                         break
                     split -= 1
-                ctl[0] = UInt32(split)
-                ctl[1] = acc - hist[split]
-                ctl[2] = acc
+                ctl[] = UInt32(split)
+                ctl.unsafe_offset(1)[] = acc - hist.unsafe_offset(split)[]
+                ctl.unsafe_offset(2)[] = acc
             barrier()
 
-            var b0 = UInt64(ctl[0])
+            var b0 = UInt64(ctl[])
             if b0 > 0:
                 nlo = UInt32(UInt64(lb) + (b0 << UInt64(s0)))
             if b0 < UInt64(_HSEL_BINS - 1):
                 var e = UInt64(lb) + ((b0 + 1) << UInt64(s0)) - 1
                 if e < UInt64(hi):
                     nhi = UInt32(e)
-            if Int(ctl[2]) == need:
+            if Int(ctl.unsafe_offset(2)[]) == need:
                 nhi = nlo
                 found = True
             else:
-                need -= Int(ctl[1])
+                need -= Int(ctl.unsafe_offset(1)[])
             comptime if enable_trace:
                 if tid == 0:
                     trace_buf.store(
                         token * HSEL_TRACE_EVENTS + 23,
-                        (UInt64(Int(ctl[2]) - Int(ctl[1])) << UInt64(40))
-                        | (UInt64(ctl[2]) << UInt64(20))
+                        (
+                            UInt64(
+                                Int(ctl.unsafe_offset(2)[])
+                                - Int(ctl.unsafe_offset(1)[])
+                            )
+                            << UInt64(40)
+                        )
+                        | (UInt64(ctl.unsafe_offset(2)[]) << UInt64(20))
                         | UInt64(UInt32(need)),
                     )
             barrier()
@@ -3324,11 +3512,11 @@ def _histsel_resident_impl[
                 )
                 var zz = tid
                 while zz < t_bins:
-                    hist[zz] = 0
+                    hist.unsafe_offset(zz)[] = 0
                     zz += _HSEL_RES_BLOCK
                 if tid == 0:
-                    ctl[6] = UInt32(0)
-                    ctl[7] = UInt32.max
+                    ctl.unsafe_offset(6)[] = UInt32(0)
+                    ctl.unsafe_offset(7)[] = UInt32.max
                 barrier()
 
                 var qmax = UInt32(0)
@@ -3357,8 +3545,8 @@ def _histsel_resident_impl[
 
                 # A bracket holding one distinct key is answered: that key is
                 # the K-th largest, whatever the counts.
-                if ctl[6] == ctl[7]:
-                    nlo = ctl[6]
+                if ctl.unsafe_offset(6)[] == ctl.unsafe_offset(7)[]:
+                    nlo = ctl.unsafe_offset(6)[]
                     nhi = nlo
                 else:
                     comptime if enable_trace:
@@ -3370,7 +3558,7 @@ def _histsel_resident_impl[
                     var topr = t_bins - 1 - tid
                     var localr = UInt32(0)
                     if topr >= 0:
-                        localr = hist[topr]
+                        localr = hist.unsafe_offset(topr)[]
                     var incr = _hsel_split_scan[_HSEL_RES_BLOCK, True](
                         localr, wscan
                     )
@@ -3380,34 +3568,39 @@ def _histsel_resident_impl[
                         var acc = excr
                         var split = topr
                         while True:
-                            acc += hist[split]
+                            acc += hist.unsafe_offset(split)[]
                             if acc >= uneedr:
                                 break
                             split -= 1
-                        ctl[0] = UInt32(split)
-                        ctl[1] = acc - hist[split]
-                        ctl[2] = acc
+                        ctl[] = UInt32(split)
+                        ctl.unsafe_offset(1)[] = (
+                            acc - hist.unsafe_offset(split)[]
+                        )
+                        ctl.unsafe_offset(2)[] = acc
                     barrier()
 
-                    var br = UInt64(ctl[0])
+                    var br = UInt64(ctl[])
                     var olo = UInt64(nlo)
                     nlo = UInt32(olo + (br << UInt64(s)))
                     var e = olo + ((br + 1) << UInt64(s)) - 1
                     if e < UInt64(nhi):
                         nhi = UInt32(e)
-                    if Int(ctl[2]) == need:
+                    if Int(ctl.unsafe_offset(2)[]) == need:
                         nhi = nlo
                     else:
-                        need -= Int(ctl[1])
+                        need -= Int(ctl.unsafe_offset(1)[])
                     comptime if enable_trace:
                         if tid == 0:
                             trace_buf.store(
                                 token * HSEL_TRACE_EVENTS + 23 + r,
                                 (
-                                    UInt64(Int(ctl[2]) - Int(ctl[1]))
+                                    UInt64(
+                                        Int(ctl.unsafe_offset(2)[])
+                                        - Int(ctl.unsafe_offset(1)[])
+                                    )
                                     << UInt64(40)
                                 )
-                                | (UInt64(ctl[2]) << UInt64(20))
+                                | (UInt64(ctl.unsafe_offset(2)[]) << UInt64(20))
                                 | UInt64(UInt32(need)),
                             )
                     barrier()
@@ -3450,7 +3643,7 @@ def _histsel_resident_impl[
                 else:
                     var z = tid
                     while z < nbins:
-                        hist[z] = 0
+                        hist.unsafe_offset(z)[] = 0
                         z += _HSEL_RES_BLOCK
                     # The cheap contract's single-valued question, asked of the
                     # bracket this round is about to split. It rides the histogram's
@@ -3471,8 +3664,8 @@ def _histsel_resident_impl[
                     ) and half == 0 and r > 0
                     comptime if fold_bracket:
                         if tid == 0:
-                            ctl[6] = UInt32(0)
-                            ctl[7] = UInt32.max
+                            ctl.unsafe_offset(6)[] = UInt32(0)
+                            ctl.unsafe_offset(7)[] = UInt32.max
                     barrier()
 
                     # Zero-extended to 32 bits and kept there: the block
@@ -3519,8 +3712,8 @@ def _histsel_resident_impl[
 
                     var folded = False
                     comptime if fold_bracket:
-                        if ctl[6] == ctl[7]:
-                            t_phi = ctl[6].cast[phi_dtype]()
+                        if ctl.unsafe_offset(6)[] == ctl.unsafe_offset(7)[]:
+                            t_phi = ctl.unsafe_offset(6)[].cast[phi_dtype]()
                             found = True
                             folded = True
 
@@ -3544,7 +3737,7 @@ def _histsel_resident_impl[
                         var local = UInt32(0)
                         if top >= 0:
                             comptime for j in range(run):
-                                local += hist[top - j]
+                                local += hist.unsafe_offset(top - j)[]
                         var inclusive = _hsel_split_scan[
                             _HSEL_RES_BLOCK, one_barrier_scan
                         ](local, wscan)
@@ -3561,13 +3754,15 @@ def _histsel_resident_impl[
                             var acc = exclusive
                             var split = top
                             while True:
-                                acc += hist[split]
+                                acc += hist.unsafe_offset(split)[]
                                 if acc >= uneed:
                                     break
                                 split -= 1
-                            ctl[0] = UInt32(split)
-                            ctl[1] = acc - hist[split]
-                            ctl[2] = acc
+                            ctl[] = UInt32(split)
+                            ctl.unsafe_offset(1)[] = (
+                                acc - hist.unsafe_offset(split)[]
+                            )
+                            ctl.unsafe_offset(2)[] = acc
                         barrier()
 
                         comptime if enable_trace:
@@ -3579,7 +3774,7 @@ def _histsel_resident_impl[
                                     )
 
                         comptime if half == 0:
-                            slo += Scalar[phi_dtype](Int(ctl[0])) << Scalar[
+                            slo += Scalar[phi_dtype](Int(ctl[])) << Scalar[
                                 phi_dtype
                             ](w_out)
                             shi = slo + (
@@ -3590,7 +3785,7 @@ def _histsel_resident_impl[
                                 - 1
                             )
                         else:
-                            clo += UInt32(Int(ctl[0])) << UInt32(w_out)
+                            clo += UInt32(Int(ctl[])) << UInt32(w_out)
                             chi = clo + ((UInt32(1) << UInt32(w_out)) - 1)
                         # Hand over as soon as the columns at or above the bracket fit
                         # `sel_k`, and from round 0 unlike `_histsel_topk_kernel`: the
@@ -3608,14 +3803,14 @@ def _histsel_resident_impl[
                             var occ = SIMD[.uint32, orun](0)
                             var nloc = UInt32(0)
                             comptime for j in range(orun):
-                                if hist[b0 + j] > 0:
+                                if hist.unsafe_offset(b0 + j)[] > 0:
                                     occ[j] = 1
                                     nloc += 1
                             # Flags only: turning them into dense numbers is a block
                             # scan, and whether the digit will read them is not knowable
                             # until the keys are parked, so the rank does that itself.
                             comptime for j in range(orun):
-                                dmap[b0 + j] = occ[j]
+                                dmap.unsafe_offset(b0 + j)[] = occ[j]
                             nocc = Int(
                                 block.sum[
                                     block_size=_HSEL_RES_BLOCK, broadcast=True
@@ -3625,9 +3820,9 @@ def _histsel_resident_impl[
                         # A caller that gave no slack gets the old exact-fit test and
                         # the old code -- see the dispatch for when that is chosen.
                         var msel = _K
-                        var fits = Int(ctl[2]) == need
+                        var fits = Int(ctl.unsafe_offset(2)[]) == need
                         comptime if sel_cap > _PTOPK_TOTAL:
-                            msel = _K - need + Int(ctl[2])
+                            msel = _K - need + Int(ctl.unsafe_offset(2)[])
                             fits = msel <= sel_cap
                         if fits:
                             comptime if half == 0:
@@ -3637,17 +3832,23 @@ def _histsel_resident_impl[
                             m_sel = msel
                             found = True
                         else:
-                            need -= Int(ctl[1])
+                            need -= Int(ctl.unsafe_offset(1)[])
 
                         comptime if enable_trace:
                             if tid == 0:
                                 trace_buf.store(
                                     token * HSEL_TRACE_EVENTS + 23 + rr,
                                     (
-                                        UInt64(Int(ctl[2]) - Int(ctl[1]))
+                                        UInt64(
+                                            Int(ctl.unsafe_offset(2)[])
+                                            - Int(ctl.unsafe_offset(1)[])
+                                        )
                                         << UInt64(40)
                                     )
-                                    | (UInt64(ctl[2]) << UInt64(20))
+                                    | (
+                                        UInt64(ctl.unsafe_offset(2)[])
+                                        << UInt64(20)
+                                    )
                                     | UInt64(UInt32(need)),
                                 )
 
@@ -3812,7 +4013,7 @@ def _histsel_resident_impl[
         comptime for v in range(res_vecs):
             inc[v] = warp.prefix_sum(local[v])
             if lane == WARP_SIZE - 1:
-                wscan[v * wscan_warps + wid] = inc[v]
+                wscan.unsafe_offset(v * wscan_warps + wid)[] = inc[v]
 
         comptime if enable_trace:
             if tid == 0:
@@ -3839,7 +4040,7 @@ def _histsel_resident_impl[
         comptime for v in range(res_vecs):
             var mine = UInt32(0)
             if lane < wscan_warps:
-                mine = wscan[v * wscan_warps + lane]
+                mine = wscan.unsafe_offset(v * wscan_warps + lane)[]
             pref[v] = (
                 inc[v]
                 - local[v]
@@ -3874,14 +4075,18 @@ def _histsel_resident_impl[
                     out_c = tg[v * _PTOPK_ITEMS + j]
                 var key = ph[v * _PTOPK_ITEMS + j].cast[.uint32]()
                 if (gmask[v] >> UInt32(j)) & UInt32(1) != 0:
-                    comptime if Tg.direct:
+                    comptime if by_column:
+                        sink.store(obase + gp + min(ep, need_eq), out_c)
+                    elif Tg.direct:
                         tags.put(obase + gp, out_c, key)
                     else:
                         sink.store(obase + gp, out_c)
                     gp += 1
                 elif (emask[v] >> UInt32(j)) & UInt32(1) != 0:
                     if ep < need_eq:
-                        comptime if Tg.direct:
+                        comptime if by_column:
+                            sink.store(obase + gp + ep, out_c)
+                        elif Tg.direct:
                             tags.put(obase + n_above + ep, out_c, key)
                         else:
                             sink.store(obase + n_above + ep, out_c)
@@ -3913,7 +4118,7 @@ def _histsel_resident_impl[
                     ](ctl.unsafe_offset(3), UInt32(1))
                 )
                 if pos < sel_cap:
-                    sel_k[pos] = _pack_key(p, rc)
+                    sel_k.unsafe_offset(pos)[] = _pack_key(p, rc)
 
     comptime if enable_trace:
         if tid == 0:
@@ -3983,9 +4188,9 @@ def _histsel_resident_impl[
 def _split_partial_kernel[
     in_dtype: DType
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    part_v: MutPointer[Float32, MutAnyOrigin],
-    part_i: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    part_v: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    part_i: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N_dev: Int32,
     slice_len_dev: Int32,
     S_dev: Int32,
@@ -4035,9 +4240,6 @@ def _split_partial_kernel[
     ]()
 
     var e0 = tid * 4
-    var e1 = tid * 4 + 1
-    var e2 = tid * 4 + 2
-    var e3 = tid * 4 + 3
 
     var neg_inf = min_or_neg_inf[.float32]()
     champ_v.unsafe_store[width=_PTOPK_ITEMS, alignment=_V4_ALIGN](
@@ -4134,10 +4336,10 @@ def _split_partial_kernel[
 
 @__name(t"reduce_partials_topk")
 def _reduce_partials_kernel(
-    in_v: ImmPointer[Float32, ImmAnyOrigin],
-    in_i: ImmPointer[Int32, ImmAnyOrigin],
-    out_v: MutPointer[Float32, MutAnyOrigin],
-    out_i: MutPointer[Int32, MutAnyOrigin],
+    in_v: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    in_i: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
+    out_v: MutPointer[Float32, MutUnsafeUntrackedOrigin],
+    out_i: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     count_in_dev: Int32,
     count_out_dev: Int32,
     g_dev: Int32,
@@ -4188,26 +4390,20 @@ def _reduce_partials_kernel(
     ]()
 
     var e0 = tid * 4
-    var e1 = tid * 4 + 1
-    var e2 = tid * 4 + 2
-    var e3 = tid * 4 + 3
 
     var first = grp * g
     var n_parts = min(g, count_in - first)
 
     # Seed the champion with the group's first partial.
     var base0 = (row * count_in + first) * _TILE
-    # Seeded to keep definite-assignment happy; the half-cleaner overwrites all
-    # four before the merge reads them.
-    var neg_inf = min_or_neg_inf[.float32]()
-    var v0 = neg_inf
-    var v1 = neg_inf
-    var v2 = neg_inf
-    var v3 = neg_inf
-    var i0 = Int32(-1)
-    var i1 = Int32(-1)
-    var i2 = Int32(-1)
-    var i3 = Int32(-1)
+    var v0: Float32
+    var v1: Float32
+    var v2: Float32
+    var v3: Float32
+    var i0: Int32
+    var i1: Int32
+    var i2: Int32
+    var i3: Int32
     with PDL():
         champ_v.unsafe_store[width=_PTOPK_ITEMS, alignment=_V4_ALIGN](
             e0,
@@ -4278,9 +4474,9 @@ def _reduce_partials_kernel(
 
 @__name(t"merge_partials_topk")
 def _merge_partials_kernel(
-    part_v: ImmPointer[Float32, ImmAnyOrigin],
-    part_i: ImmPointer[Int32, ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    part_v: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    part_i: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     count_dev: Int32,
     K_dev: Int32,
 ):
@@ -4333,17 +4529,14 @@ def _merge_partials_kernel(
 
     # Seed the champion with partial 0.
     var base0 = (row * count) * _TILE
-    # Seeded to keep definite-assignment happy; the half-cleaner below
-    # overwrites all four before the merge reads them.
-    var neg_inf = min_or_neg_inf[.float32]()
-    var v0 = neg_inf
-    var v1 = neg_inf
-    var v2 = neg_inf
-    var v3 = neg_inf
-    var i0 = Int32(-1)
-    var i1 = Int32(-1)
-    var i2 = Int32(-1)
-    var i3 = Int32(-1)
+    var v0: Float32
+    var v1: Float32
+    var v2: Float32
+    var v3: Float32
+    var i0: Int32
+    var i1: Int32
+    var i2: Int32
+    var i3: Int32
     with PDL():
         champ_v.unsafe_store[width=_PTOPK_ITEMS, alignment=_V4_ALIGN](
             e0,
@@ -4407,13 +4600,13 @@ def _merge_partials_kernel(
             width=_PTOPK_ITEMS, alignment=_V4_ALIGN
         ](e0)
         if e0 < _K:
-            out_idxs[base + e0] = out_i[0]
+            out_idxs.unsafe_offset(base + e0)[] = out_i[0]
         if e1 < _K:
-            out_idxs[base + e1] = out_i[1]
+            out_idxs.unsafe_offset(base + e1)[] = out_i[1]
         if e2 < _K:
-            out_idxs[base + e2] = out_i[2]
+            out_idxs.unsafe_offset(base + e2)[] = out_i[2]
         if e3 < _K:
-            out_idxs[base + e3] = out_i[3]
+            out_idxs.unsafe_offset(base + e3)[] = out_i[3]
 
 
 # ===----------------------------------------------------------------------=== #
@@ -4484,11 +4677,11 @@ def _hsplit_edge(count: Int, slices: Int, s: Int) -> Int:
 struct _SplitCandSink[in_dtype: DType](TopkSink):
     """Writes a slice's selections as row columns plus their scores."""
 
-    var cols: MutPointer[Int32, MutUntrackedOrigin]
+    var cols: MutPointer[Int32, MutUnsafeUntrackedOrigin]
     """Candidate columns, `[rows * slices, K]`."""
-    var scores: MutPointer[Scalar[Self.in_dtype], MutUntrackedOrigin]
+    var scores: MutPointer[Scalar[Self.in_dtype], MutUnsafeUntrackedOrigin]
     """Candidate scores, laid out as `cols`."""
-    var src: ImmPointer[Scalar[Self.in_dtype], ImmUntrackedOrigin]
+    var src: ImmPointer[Scalar[Self.in_dtype], ImmUnsafeUntrackedOrigin]
     """The slice's first score."""
     var col0: Int32
     """The slice's first column."""
@@ -4496,9 +4689,9 @@ struct _SplitCandSink[in_dtype: DType](TopkSink):
     @inline(.always)
     def __init__(
         out self,
-        cols: MutPointer[Int32, MutAnyOrigin],
-        scores: MutPointer[Scalar[Self.in_dtype], MutAnyOrigin],
-        src: ImmPointer[Scalar[Self.in_dtype], ImmAnyOrigin],
+        cols: MutPointer[Int32, _],
+        scores: MutPointer[Scalar[Self.in_dtype], _],
+        src: ImmPointer[Scalar[Self.in_dtype], _],
         col0: Int,
     ):
         """Wraps the candidate buffers for one slice.
@@ -4509,9 +4702,9 @@ struct _SplitCandSink[in_dtype: DType](TopkSink):
             src: The slice's first score.
             col0: The slice's first column.
         """
-        self.cols = cols.unsafe_origin_cast[MutUntrackedOrigin]()
-        self.scores = scores.unsafe_origin_cast[MutUntrackedOrigin]()
-        self.src = src.unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.cols = cols.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+        self.scores = scores.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+        self.src = src.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         self.col0 = Int32(col0)
 
     @inline(.always)
@@ -4523,11 +4716,13 @@ struct _SplitCandSink[in_dtype: DType](TopkSink):
             col: Slice-local column, or `-1`.
         """
         if col >= 0:
-            self.cols[idx] = col + self.col0
-            self.scores[idx] = self.src[Int(col)]
+            self.cols.unsafe_offset(idx)[] = col + self.col0
+            self.scores.unsafe_offset(idx)[] = self.src.unsafe_offset(
+                Int(col)
+            )[]
         else:
-            self.cols[idx] = -1
-            self.scores[idx] = bitcast[Self.in_dtype, 1](
+            self.cols.unsafe_offset(idx)[] = -1
+            self.scores.unsafe_offset(idx)[] = bitcast[Self.in_dtype, 1](
                 _score_pad[Self.in_dtype, 1]()
             )[0]
 
@@ -4535,22 +4730,20 @@ struct _SplitCandSink[in_dtype: DType](TopkSink):
 struct _SplitMergeSink[Inner: TopkSink](TopkSink):
     """Maps a merge's candidate positions back to row columns."""
 
-    var cols: ImmPointer[Int32, ImmUntrackedOrigin]
+    var cols: ImmPointer[Int32, ImmUnsafeUntrackedOrigin]
     """The row's candidate columns."""
     var inner: Self.Inner
     """The row's output sink."""
 
     @inline(.always)
-    def __init__(
-        out self, cols: ImmPointer[Int32, ImmAnyOrigin], inner: Self.Inner
-    ):
+    def __init__(out self, cols: ImmPointer[Int32, _], inner: Self.Inner):
         """Wraps a row's candidate columns and its output sink.
 
         Args:
             cols: The row's candidate columns.
             inner: The row's output sink.
         """
-        self.cols = cols.unsafe_origin_cast[ImmUntrackedOrigin]()
+        self.cols = cols.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
         self.inner = inner
 
     @inline(.always)
@@ -4564,7 +4757,7 @@ struct _SplitMergeSink[Inner: TopkSink](TopkSink):
             idx: Flat output slot.
             col: Candidate position.
         """
-        self.inner.store(idx, self.cols[Int(col)])
+        self.inner.store(idx, self.cols.unsafe_offset(Int(col))[])
 
 
 @__llvm_metadata(
@@ -4576,10 +4769,10 @@ struct _SplitMergeSink[Inner: TopkSink](TopkSink):
 def _hsplit_slice_kernel[
     in_dtype: DType, RB: RowBound
 ](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
-    cand_cols: MutPointer[Int32, MutAnyOrigin],
-    cand_scores: MutPointer[Scalar[in_dtype], MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    cand_cols: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    cand_scores: MutPointer[Scalar[in_dtype], MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
     slices: Int32,
@@ -4625,7 +4818,7 @@ def _hsplit_slice_kernel[
                 NullTrace(),
                 _ScoredOut(
                     cand_cols,
-                    rebind[MutPointer[Float32, MutAnyOrigin]](cand_scores),
+                    cand_scores.unsafe_bitcast[Float32](),
                     c0,
                 ),
             )
@@ -4658,9 +4851,9 @@ def _hsplit_slice_kernel[
 def _hsplit_merge_kernel[
     in_dtype: DType, RB: RowBound, resident: Bool
 ](
-    cand_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    cand_cols: ImmPointer[Int32, ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    cand_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    cand_cols: ImmPointer[Int32, ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
     N: Int32,
     K: Int32,
     slices: Int32,
@@ -4743,10 +4936,10 @@ def _histsel_split_topk[
     in_dtype: DType, //, RB: RowBound
 ](
     ctx: DeviceContext,
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
-    cand_cols: MutPointer[Int32, MutAnyOrigin],
-    cand_scores: MutPointer[Scalar[in_dtype], MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
+    out_idxs: MutPointer[Int32, _],
+    cand_cols: MutPointer[Int32, _],
+    cand_scores: MutPointer[Scalar[in_dtype], _],
     N: Int,
     K: Int,
     rows: Int,
@@ -4758,50 +4951,64 @@ def _histsel_split_topk[
 
     `cand_cols` and `cand_scores` hold `rows * slices * K` entries each.
     """
+    var scores_k = in_scores.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
+    var out_k = out_idxs.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+    var cols_k = cand_cols.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+    var cscores_k = cand_scores.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     ctx.enqueue_function[_hsplit_slice_kernel[in_dtype, RB]](
-        in_scores,
-        out_idxs,
-        cand_cols,
-        cand_scores,
+        scores_k,
+        out_k,
+        cols_k,
+        cscores_k,
         Int32(N),
         Int32(K),
         Int32(slices),
         Int32(slice_len),
         row_bounds,
-        grid_dim=rows * slices,
-        block_dim=_HSEL_RES_BLOCK,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=rows * slices,
+            block_dim=_HSEL_RES_BLOCK,
+            pdl_level=PDLLevel.ON,
+        ),
     )
-    var c_scores = cand_scores.as_imm().as_unsafe_any_origin()
-    var c_cols = cand_cols.as_imm().as_unsafe_any_origin()
+    var c_scores = cand_scores.as_imm().unsafe_origin_cast[
+        ImmUnsafeUntrackedOrigin
+    ]()
+    var c_cols = cand_cols.as_imm().unsafe_origin_cast[
+        ImmUnsafeUntrackedOrigin
+    ]()
     if slices * K <= _HSEL_RES_MAX_WIDE:
         ctx.enqueue_function[_hsplit_merge_kernel[in_dtype, RB, True]](
             c_scores,
             c_cols,
-            out_idxs,
+            out_k,
             Int32(N),
             Int32(K),
             Int32(slices),
             Int32(slice_len),
             row_bounds,
-            grid_dim=rows,
-            block_dim=_HSEL_RES_BLOCK,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=rows,
+                block_dim=_HSEL_RES_BLOCK,
+                pdl_level=PDLLevel.ON,
+            ),
         )
         return
     ctx.enqueue_function[_hsplit_merge_kernel[in_dtype, RB, False]](
         c_scores,
         c_cols,
-        out_idxs,
+        out_k,
         Int32(N),
         Int32(K),
         Int32(slices),
         Int32(slice_len),
         row_bounds,
-        grid_dim=rows,
-        block_dim=_PTOPK_BLOCK,
-        shared_mem_bytes=_HSEL_SMEM_BYTES,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=rows,
+            block_dim=_PTOPK_BLOCK,
+            shared_mem_bytes=_HSEL_SMEM_BYTES,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
 
@@ -4813,11 +5020,7 @@ def _histsel_split_topk[
 @inline(.always)
 def _assert_scores_16b_aligned[
     in_dtype: DType, //
-](
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    N: Int,
-    total_seq_len: Int,
-):
+](in_scores: ImmPointer[Scalar[in_dtype], _], N: Int, total_seq_len: Int,):
     # `N == 0` is reachable -- a `kpool` batch of empty caches sizes the score
     # matrix at zero columns -- and a zero-byte allocation has no alignment.
     debug_assert(
@@ -4831,11 +5034,15 @@ def _assert_scores_16b_aligned[
 
 
 def persistent_topk_block[
-    in_dtype: DType, //, RB: RowBound = RowBoundsPtr, tiebreak: Bool = False
+    in_dtype: DType,
+    //,
+    RB: RowBound = RowBoundsPtr,
+    tiebreak: Bool = False,
+    by_column: Bool = False,
 ](
     ctx: DeviceContext,
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
+    out_idxs: MutPointer[Int32, _],
     N: Int,
     K: Int,
     total_seq_len: Int,
@@ -4871,6 +5078,9 @@ def persistent_topk_block[
         tiebreak: Whether the single-block sort orders tied scores by
             ascending column, which is the ranked select's slot order
             (defaults to `False`). Without it the sort network decides.
+        by_column: Whether the `K` selected columns are written in ascending
+            column order instead of descending score (defaults to `False`).
+            Only the single-block sort takes it.
 
     Args:
         ctx: Device context.
@@ -4889,33 +5099,41 @@ def persistent_topk_block[
             here; wider rows go through `persistent_topk_block_split`.
     """
     _assert_scores_16b_aligned(in_scores, N, total_seq_len)
+    var scores_k = in_scores.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
+    var out_k = out_idxs.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
     if N <= PERSISTENT_TOPK_MAX_N:
         if case .some(row_bounds) = row_bounds:
             ctx.enqueue_function[
                 _persistent_topk_2048_bounded_kernel[
-                    in_dtype, RB, tiebreak=tiebreak
+                    in_dtype, RB, tiebreak=tiebreak, by_column=by_column
                 ]
             ](
-                in_scores,
-                out_idxs,
+                scores_k,
+                out_k,
                 Int32(N),
                 Int32(K),
                 row_bounds,
-                grid_dim=total_seq_len,
-                block_dim=_PTOPK_BLOCK,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=total_seq_len,
+                    block_dim=_PTOPK_BLOCK,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
         else:
             ctx.enqueue_function[
-                _persistent_topk_2048_kernel[in_dtype, tiebreak=tiebreak]
+                _persistent_topk_2048_kernel[
+                    in_dtype, tiebreak=tiebreak, by_column=by_column
+                ]
             ](
-                in_scores,
-                out_idxs,
+                scores_k,
+                out_k,
                 Int32(N),
                 Int32(K),
-                grid_dim=total_seq_len,
-                block_dim=_PTOPK_BLOCK,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=total_seq_len,
+                    block_dim=_PTOPK_BLOCK,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
     else:
         if row_bounds:
@@ -4927,13 +5145,15 @@ def persistent_topk_block[
                 )
             )
         ctx.enqueue_function[_streaming_topk_kernel[in_dtype]](
-            in_scores,
-            out_idxs,
+            scores_k,
+            out_k,
             Int32(N),
             Int32(K),
-            grid_dim=total_seq_len,
-            block_dim=_PTOPK_BLOCK,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=total_seq_len,
+                block_dim=_PTOPK_BLOCK,
+                pdl_level=PDLLevel.ON,
+            ),
         )
 
 
@@ -4972,6 +5192,12 @@ def topk_det_cluster_route[
     (`topk_cluster_det_cluster_size`), which also keeps the rows below the
     SM count. At one CTA a long row is slower than the ranked select.
 
+    Every row the route takes is written in ascending column order, which
+    skips the ranking the ranked select's slot order needs. That is the one
+    slot order of this contract on every route, so the rows that keep the
+    other kernels get it too. `ordered=True` never takes the route, so its
+    slots stay ranked.
+
     Parameters:
         in_dtype: Element type of the score buffer.
         ordered: The launch's `ordered` contract.
@@ -4998,9 +5224,9 @@ def topk_det_cluster_route[
                 topk_cluster_det_cluster_size,
             )
 
-            var cs = topk_cluster_det_cluster_size[
-                ctx.default_device_info.sm_count
-            ](total_seq_len)
+            var cs = topk_cluster_det_cluster_size[ctx.default_device_info](
+                total_seq_len
+            )
             if (
                 bounded
                 and N > _HSEL_RES_MAX_WIDE
@@ -5012,19 +5238,263 @@ def topk_det_cluster_route[
     return 0
 
 
-def persistent_topk_block_split[
+# ===----------------------------------------------------------------------=== #
+# Apple GPUs
+# ===----------------------------------------------------------------------=== #
+
+# Metal gives a threadgroup 32 KB of static threadgroup memory and no dynamic
+# allocation, so none of the selects above fit: the candidate list alone is
+# 128 KB. This select spends 19 KB -- the 2048-key sort buffer, a digit
+# histogram, and the scan scratch -- and re-reads the row once per digit
+# instead of parking candidates.
+comptime _APPLE_TOPK_BLOCK: Int = 512
+comptime _APPLE_TOPK_DIGIT_BITS: Int = 8
+comptime _APPLE_TOPK_BINS: Int = 1 << _APPLE_TOPK_DIGIT_BITS
+
+
+@inline(.always)
+def _apple_topk_impl[
+    in_dtype: DType, S: TopkSink, //, by_column: Bool = False
+](
+    in_scores: ImmPointer[Scalar[in_dtype], _],
+    sink: S,
+    N: Int,
+    K: Int,
+    count: Int,
+):
+    """Top-K of the first `count` columns of the row, one block per row.
+
+    Writes the ranked contract: descending `_phi`, ties by ascending column,
+    `-1` past the live columns. Four 8-bit radix rounds find the K-th largest
+    `_phi`; a pass then gathers the columns above it and the first columns
+    equal to it, and a bitonic sort in threadgroup memory ranks them. With
+    `by_column` the same columns are written in ascending column order: the
+    sort key is the column itself.
+    """
+    comptime block = _APPLE_TOPK_BLOCK
+    var tid = thread_idx.x
+    var row = block_idx.x * N
+
+    var keys = unsafe_stack_allocation[
+        _PTOPK_TOTAL, UInt64, address_space=.shared
+    ]()
+    var hist = unsafe_stack_allocation[
+        _APPLE_TOPK_BINS, UInt32, address_space=.shared
+    ]()
+    var flags = unsafe_stack_allocation[block, UInt32, address_space=.shared]()
+    # [0] the threshold's digits so far, [1] columns still to place at it,
+    # [2] append cursor for columns above it, [3] columns at it seen so far.
+    var ctl = unsafe_stack_allocation[4, UInt32, address_space=.shared]()
+
+    var k_eff = min(K, count)
+    if tid == 0:
+        ctl[] = 0
+        ctl.unsafe_offset(1)[] = UInt32(k_eff)
+        ctl.unsafe_offset(2)[] = 0
+        ctl.unsafe_offset(3)[] = 0
+    # Keys are stored complemented so an ascending sort ranks descending, and
+    # an unfilled slot stays the maximum, which sorts last.
+    for i in range(tid, _PTOPK_TOTAL, block):
+        keys.unsafe_offset(i)[] = UInt64.max
+    barrier()
+
+    if k_eff > 0:
+        for round in range(32 // _APPLE_TOPK_DIGIT_BITS):
+            var shift = UInt64(32 - _APPLE_TOPK_DIGIT_BITS * (round + 1))
+            var prefix = UInt64(ctl[])
+            for b in range(tid, _APPLE_TOPK_BINS, block):
+                hist.unsafe_offset(b)[] = 0
+            barrier()
+            for c in range(tid, count, block):
+                var phi = UInt64(
+                    _phi(
+                        _widen_score[in_dtype](
+                            in_scores.unsafe_offset(row + c)[]
+                        )
+                    )
+                )
+                if (phi >> (shift + UInt64(_APPLE_TOPK_DIGIT_BITS))) == prefix:
+                    _ = Atomic[UInt32].fetch_add[ordering=.relaxed](
+                        hist.unsafe_offset(
+                            Int((phi >> shift) & UInt64(_APPLE_TOPK_BINS - 1))
+                        ),
+                        UInt32(1),
+                    )
+            barrier()
+            if tid == 0:
+                var remaining = ctl.unsafe_offset(1)[]
+                var digit = _APPLE_TOPK_BINS - 1
+                while hist.unsafe_offset(digit)[] < remaining:
+                    remaining -= hist.unsafe_offset(digit)[]
+                    digit -= 1
+                ctl[] = (ctl[] << UInt32(_APPLE_TOPK_DIGIT_BITS)) | UInt32(
+                    digit
+                )
+                ctl.unsafe_offset(1)[] = remaining
+            barrier()
+
+        var threshold = ctl[]
+        var at_threshold = Int(ctl.unsafe_offset(1)[])
+        var above = k_eff - at_threshold
+        for base in range(0, count, block):
+            var c = base + tid
+            var phi = UInt32(0)
+            var live = c < count
+            if live:
+                phi = _phi(
+                    _widen_score[in_dtype](in_scores.unsafe_offset(row + c)[])
+                )
+            var is_above = live and phi > threshold
+            var is_at = live and phi == threshold
+            var key = ~(
+                (UInt64(phi) << 32) | UInt64(UInt32(0xFFFFFFFF) - UInt32(c))
+            )
+            comptime if by_column:
+                key = UInt64(c)
+            if is_above:
+                var pos = Atomic[UInt32].fetch_add[ordering=.relaxed](
+                    ctl.unsafe_offset(2), UInt32(1)
+                )
+                keys.unsafe_offset(Int(pos))[] = key
+            # Inclusive scan of the at-threshold flags: the first
+            # `at_threshold` of them in column order are kept.
+            flags.unsafe_offset(tid)[] = UInt32(1) if is_at else UInt32(0)
+            var offset = 1
+            while offset < block:
+                barrier()
+                var left = UInt32(0)
+                if tid >= offset:
+                    left = flags.unsafe_offset(tid - offset)[]
+                barrier()
+                flags.unsafe_offset(tid)[] += left
+                offset <<= 1
+            barrier()
+            if is_at:
+                var rank = (
+                    Int(ctl.unsafe_offset(3)[] + flags.unsafe_offset(tid)[]) - 1
+                )
+                if rank < at_threshold:
+                    keys.unsafe_offset(above + rank)[] = key
+            barrier()
+            if tid == 0:
+                ctl.unsafe_offset(3)[] += flags.unsafe_offset(block - 1)[]
+            barrier()
+
+    var stage = 2
+    while stage <= _PTOPK_TOTAL:
+        var span = stage >> 1
+        while span > 0:
+            barrier()
+            for p in range(tid, _PTOPK_TOTAL // 2, block):
+                var i = ((p & ~(span - 1)) << 1) | (p & (span - 1))
+                var j = i + span
+                var ascending = (i & stage) == 0
+                if (
+                    keys.unsafe_offset(i)[] > keys.unsafe_offset(j)[]
+                ) == ascending:
+                    var t = keys.unsafe_offset(i)[]
+                    keys.unsafe_offset(i)[] = keys.unsafe_offset(j)[]
+                    keys.unsafe_offset(j)[] = t
+            span >>= 1
+        stage <<= 1
+    barrier()
+
+    for s in range(tid, K, block):
+        var key = ~keys.unsafe_offset(s)[]
+        var col = Int32(-1)
+        if keys.unsafe_offset(s)[] != UInt64.max:
+            comptime if by_column:
+                col = Int32(keys.unsafe_offset(s)[])
+            else:
+                col = Int32(UInt32(0xFFFFFFFF) - UInt32(key & 0xFFFFFFFF))
+        sink.store(block_idx.x * K + s, col)
+
+
+def _apple_topk_kernel[
+    in_dtype: DType, by_column: Bool = False
+](
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    N: Int32,
+    K: Int32,
+):
+    """`_apple_topk_impl` over the full row width `N`."""
+    _apple_topk_impl[by_column](
+        in_scores, PlainSink(out_idxs), Int(N), Int(K), Int(N)
+    )
+
+
+def _apple_topk_bounded_kernel[
+    in_dtype: DType, RB: RowBound, by_column: Bool = False
+](
+    in_scores: ImmPointer[Scalar[in_dtype], ImmUnsafeUntrackedOrigin],
+    out_idxs: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    N: Int32,
+    K: Int32,
+    row_bounds: RB,
+):
+    """`_apple_topk_impl` over the first `row_bounds(row)` columns."""
+    var bound, sink = row_bounds.row(block_idx.x, out_idxs)
+    _apple_topk_impl[by_column](
+        in_scores, sink, Int(N), Int(K), min(Int(N), max(0, bound))
+    )
+
+
+def _apple_topk_launch[
+    in_dtype: DType, //, RB: RowBound, by_column: Bool = False
+](
+    ctx: DeviceContext,
+    in_scores: ImmPointer[Scalar[in_dtype], _],
+    out_idxs: MutPointer[Int32, _],
+    N: Int,
+    K: Int,
+    total_seq_len: Int,
+    row_bounds: Optional[RB],
+) raises:
+    var scores_k = in_scores.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
+    var out_k = out_idxs.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+    if total_seq_len == 0:
+        return
+    if K > _PTOPK_TOTAL:
+        raise Error(
+            String(t"Apple top-k supports K <= {_PTOPK_TOTAL}, got K = {K}")
+        )
+    if case .some(rb) = row_bounds:
+        ctx.enqueue_function[
+            _apple_topk_bounded_kernel[in_dtype, RB, by_column]
+        ](
+            scores_k,
+            out_k,
+            Int32(N),
+            Int32(K),
+            rb,
+            grid_dim=total_seq_len,
+            block_dim=_APPLE_TOPK_BLOCK,
+        )
+    else:
+        ctx.enqueue_function[_apple_topk_kernel[in_dtype, by_column]](
+            scores_k,
+            out_k,
+            Int32(N),
+            Int32(K),
+            grid_dim=total_seq_len,
+            block_dim=_APPLE_TOPK_BLOCK,
+        )
+
+
+def _persistent_topk_block_split[
     in_dtype: DType,
     //,
     ordered: Bool = False,
-    deterministic: Bool = False,
+    deterministic: Bool = True,
     sig_bits: Int = _hsel_sig_bits[in_dtype](),
     phi_dtype: DType = _hsel_phi_dtype[in_dtype](),
     scan_items: Int = _hsel_prefetch_scan_items[in_dtype, phi_dtype](),
     RB: RowBound = RowBoundsPtr,
 ](
     ctx: DeviceContext,
-    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
-    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    in_scores: ImmPointer[Scalar[in_dtype], _],
+    out_idxs: MutPointer[Int32, _],
     N: Int,
     K: Int,
     total_seq_len: Int,
@@ -5048,9 +5518,14 @@ def persistent_topk_block_split[
     promises. Under `ordered=False, deterministic=True`, bounded bf16 rows
     past the widest resident row, few enough that each gets a cluster of at
     least two CTAs, take `nn/attention/gpu/nvidia/topk_cluster_det.mojo`
-    instead, which writes the same output as the ranked select it replaces,
-    slot for slot. Every other contract and shape keeps the kernels this
-    docstring otherwise describes.
+    instead (`topk_det_cluster_route`). It selects the same `K` columns as the
+    ranked select it replaces, including ties, but writes them in ascending
+    column order, which is the slot order of every route under that
+    contract: the single-block sort, the register-resident select and the
+    streaming select write it too, by a second sort, by position or by a sort
+    of the selected columns, in place of their rank. Every other contract
+    keeps the kernels this docstring otherwise describes, in their own slot
+    order.
 
     On AMD gfx950, bounded rows of the same contract that under-fill the GPU and are
     wider than the resident select take the row-split select
@@ -5067,21 +5542,26 @@ def persistent_topk_block_split[
             strong contract: descending score, ties by ascending column.
             `False` promises the `K` columns in an unspecified order, and leaves
             whether that order and set repeat from run to run to
-            `deterministic`. Only shapes that have a cheaper path take one; the
-            rest stay ordered, which satisfies the weaker promise too.
+            `deterministic`, which then fixes the order to ascending column.
+            Only shapes that have a cheaper path take one; the rest stay
+            ordered, which satisfies the weaker promise too.
         deterministic: Whether one input must always give one output: the same
-            `K` columns in the same slots on every run (defaults to `False`).
-            With `True` every route writes the ordered contract's slots, so
-            the output depends on each row's live scores alone and not on
-            `N`. That matters under graph capture, where `N` is the
-            capture-time bound and picks a different route than the real
-            length picks in an eager step. `False` drops the
+            `K` columns in the same slots on every run (defaults to `True`).
+            With `True` the set is the ordered contract's, and under
+            `ordered=False` every route writes it in ascending column order,
+            so the output depends on each row's live scores alone and not on
+            `N` or the batch size. That matters under graph capture, where
+            `N` is the capture-time bound and picks a different route than
+            the real length picks in an eager step. With `ordered=True` the
+            slots are the ranked order, which is as route-independent. `False`
+            drops the
             guarantee: slots are filled in the order threads arrive, and when
             more columns tie at the threshold than there are slots left, which
             of them survive is decided by the order the block's warps reach a
             cursor. In exchange the tail needs no ranking pass and few rows may
-            take the cluster-cooperative kernel. Only meaningful together with
-            `ordered=False`; the ordered path is deterministic by construction.
+            take the cluster-cooperative kernel. Under `ordered=True` it only
+            makes the single-block sort break ties by ascending column; the
+            other ordered routes are deterministic by construction.
         sig_bits: How many of a key half's register a score can occupy, which is
             what sets the radix select's round count. Defaults to
             `_hsel_sig_bits[in_dtype]()` -- 16 at bf16 and 32 at f32 -- so a
@@ -5125,10 +5605,15 @@ def persistent_topk_block_split[
             histogram-select family) and on the 2048 single-block path.
     """
     _assert_scores_16b_aligned(in_scores, N, total_seq_len)
+    var scores_k = in_scores.unsafe_origin_cast[ImmUnsafeUntrackedOrigin]()
+    var out_k = out_idxs.unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+    # The reproducible contract without a rank writes one slot order on every
+    # route: ascending column.
+    comptime by_column = (not ordered) and deterministic
     if persistent_topk_is_single_block(N):
-        persistent_topk_block[RB=RB, tiebreak=deterministic](
-            ctx, in_scores, out_idxs, N, K, total_seq_len, row_bounds
-        )
+        persistent_topk_block[
+            RB=RB, tiebreak=deterministic, by_column=by_column
+        ](ctx, in_scores, out_idxs, N, K, total_seq_len, row_bounds)
         return
 
     # Cluster-cooperative tier: rows that under-fill the GPU, where one CTA
@@ -5152,8 +5637,7 @@ def persistent_topk_block_split[
             var sm_count = ctx.device().multiprocessor_count()
             if (
                 total_seq_len > 0
-                and total_seq_len
-                <= _ctopk_max_rows[ctx.default_device_info.sm_count]()
+                and total_seq_len <= _ctopk_max_rows[ctx.default_device_info]()
                 and total_seq_len < sm_count
                 and K <= PERSISTENT_TOPK_MAX_N
             ):
@@ -5165,14 +5649,15 @@ def persistent_topk_block_split[
                     K,
                     total_seq_len,
                     row_bounds,
-                    _choose_topk_cluster_size[ctx.default_device_info.sm_count](
+                    _choose_topk_cluster_size[ctx.default_device_info](
                         total_seq_len, N
                     ),
                 )
                 return
-        # The reproducible contract's cluster kernel writes the ranked
-        # streaming select's output slot for slot, for the rows
-        # `topk_det_cluster_route` names.
+        # The reproducible contract's cluster kernel selects the ranked
+        # streaming select's set for the rows `topk_det_cluster_route`
+        # names. Without `ordered`, only the set and its reproducibility are
+        # promised, so it writes the set in column order, which needs no sort.
         comptime if (
             (not ordered) and deterministic and in_dtype == DType.bfloat16
         ):
@@ -5187,15 +5672,14 @@ def persistent_topk_block_split[
                 if cs > 0:
                     topk_cluster_det(
                         ctx,
-                        rebind[ImmPointer[BFloat16, ImmUntrackedOrigin]](
-                            in_scores
-                        ),
-                        rebind[MutPointer[Int32, MutUntrackedOrigin]](out_idxs),
+                        in_scores.unsafe_bitcast[BFloat16](),
+                        out_idxs,
                         N,
                         K,
                         total_seq_len,
                         rb,
                         cs,
+                        by_column=True,
                     )
                     return
 
@@ -5212,13 +5696,14 @@ def persistent_topk_block_split[
         # wider the payload the more that is true, which is why the width below is
         # chosen by `N` rather than fixed at the widest that fits.
         @inline(.always)
-        @__allow_legacy_any_origin_fields
         def launch_resident[res_vecs: Int]() raises {imm}:
-            comptime if not ordered and not deterministic:
+            comptime if not ordered:
                 # With no rank to feed there is no reason to hand over a superset
                 # and no reason for the per-bin digit -- both exist only to make
                 # ranking cheap. `sel_cap` of `_PTOPK_TOTAL` is what asks the
-                # rounds to land exactly on `K` instead.
+                # rounds to land exactly on `K` instead. Under `deterministic`
+                # the compaction places the columns by position, so the output
+                # is the same on every launch, in ascending column order.
                 if case .some(row_bounds) = row_bounds:
                     ctx.enqueue_function[
                         _histsel_resident_bounded_kernel[
@@ -5231,17 +5716,20 @@ def persistent_topk_block_split[
                             in_dtype=in_dtype,
                             sig_bits=sig_bits,
                             phi_dtype=phi_dtype,
+                            by_column=by_column,
                         ]
                     ](
-                        in_scores,
-                        out_idxs,
+                        scores_k,
+                        out_k,
                         Int32(N),
                         Int32(K),
                         row_bounds,
                         NullTrace(),
-                        grid_dim=total_seq_len,
-                        block_dim=_HSEL_RES_BLOCK,
-                        attributes=pdl_launch_attributes(PDLLevel.ON),
+                        execution_config=pdl_launch_config(
+                            grid_dim=total_seq_len,
+                            block_dim=_HSEL_RES_BLOCK,
+                            pdl_level=PDLLevel.ON,
+                        ),
                     )
                     return
                 ctx.enqueue_function[
@@ -5254,16 +5742,19 @@ def persistent_topk_block_split[
                         in_dtype=in_dtype,
                         sig_bits=sig_bits,
                         phi_dtype=phi_dtype,
+                        by_column=by_column,
                     ]
                 ](
-                    in_scores,
-                    out_idxs,
+                    scores_k,
+                    out_k,
                     Int32(N),
                     Int32(K),
                     NullTrace(),
-                    grid_dim=total_seq_len,
-                    block_dim=_HSEL_RES_BLOCK,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=total_seq_len,
+                        block_dim=_HSEL_RES_BLOCK,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 return
 
@@ -5287,15 +5778,17 @@ def persistent_topk_block_split[
                             phi_dtype=phi_dtype,
                         ]
                     ](
-                        in_scores,
-                        out_idxs,
+                        scores_k,
+                        out_k,
                         Int32(N),
                         Int32(K),
                         row_bounds,
                         NullTrace(),
-                        grid_dim=total_seq_len,
-                        block_dim=_HSEL_RES_BLOCK,
-                        attributes=pdl_launch_attributes(PDLLevel.ON),
+                        execution_config=pdl_launch_config(
+                            grid_dim=total_seq_len,
+                            block_dim=_HSEL_RES_BLOCK,
+                            pdl_level=PDLLevel.ON,
+                        ),
                     )
                     return
                 ctx.enqueue_function[
@@ -5307,14 +5800,16 @@ def persistent_topk_block_split[
                         phi_dtype=phi_dtype,
                     ]
                 ](
-                    in_scores,
-                    out_idxs,
+                    scores_k,
+                    out_k,
                     Int32(N),
                     Int32(K),
                     NullTrace(),
-                    grid_dim=total_seq_len,
-                    block_dim=_HSEL_RES_BLOCK,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=total_seq_len,
+                        block_dim=_HSEL_RES_BLOCK,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 return
             # Below the crossover the rank's runs would go wide, so this
@@ -5333,15 +5828,17 @@ def persistent_topk_block_split[
                         phi_dtype=phi_dtype,
                     ]
                 ](
-                    in_scores,
-                    out_idxs,
+                    scores_k,
+                    out_k,
                     Int32(N),
                     Int32(K),
                     row_bounds,
                     NullTrace(),
-                    grid_dim=total_seq_len,
-                    block_dim=_HSEL_RES_BLOCK,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=total_seq_len,
+                        block_dim=_HSEL_RES_BLOCK,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 return
             ctx.enqueue_function[
@@ -5354,14 +5851,16 @@ def persistent_topk_block_split[
                     phi_dtype=phi_dtype,
                 ]
             ](
-                in_scores,
-                out_idxs,
+                scores_k,
+                out_k,
                 Int32(N),
                 Int32(K),
                 NullTrace(),
-                grid_dim=total_seq_len,
-                block_dim=_HSEL_RES_BLOCK,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=total_seq_len,
+                    block_dim=_HSEL_RES_BLOCK,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
 
         if not hsel_fills_gpu:
@@ -5372,9 +5871,8 @@ def persistent_topk_block_split[
             # row saves the streaming select a re-read per round, which is what
             # pays for the registers; with a rank to run as well it measured
             # slower than streaming, so the ordered contract keeps streaming here
-            # and is unchanged by this. So does the deterministic one, which
-            # writes the ordered contract's slots.
-            comptime if not ordered and not deterministic:
+            # and is unchanged by this.
+            comptime if not ordered:
                 if N <= _HSEL_RES_MAX_WIDE:
                     launch_resident[_HSEL_RES_VECS_WIDE]()
                     return
@@ -5391,18 +5889,21 @@ def persistent_topk_block_split[
         # already sit above the two-blocks-per-SM register ceiling, so a wider
         # group buys them no parallelism and only raises pressure.
         if not hsel_fills_gpu:
-            comptime if (not ordered) and (not deterministic):
+            comptime if not ordered:
                 # AMD has no clusters to spread a row over, so the row-split
                 # select spreads it over blocks instead (see
                 # `_histsel_split_topk`). Its set is the select's below, so
-                # only the slot order of this contract changes. gfx950 only:
+                # only the slot order of this contract changes, and its slots
+                # are the merge's, not the column order, so the reproducible
+                # contract keeps the single-launch select. gfx950 only:
                 # it is the one AMD part the split was measured on. The
                 # accelerator string, as the indexer's AMD scorer reads it:
                 # host-side target predicates see the host triple. The split's
                 # kernels run the dtype's default schedule, so a caller that
                 # forces one keeps the single-launch select.
                 comptime if (
-                    default_accelerator().is_amd_gpu()
+                    (not deterministic)
+                    and default_accelerator().is_amd_gpu()
                     and "gfx950" in _accelerator_arch()
                     and sig_bits == _hsel_sig_bits[in_dtype]()
                     and phi_dtype == _hsel_phi_dtype[in_dtype]()
@@ -5423,8 +5924,8 @@ def persistent_topk_block_split[
                                 ctx,
                                 in_scores,
                                 out_idxs,
-                                cols.unsafe_ptr().as_unsafe_any_origin(),
-                                scores.unsafe_ptr().as_unsafe_any_origin(),
+                                cols.unsafe_ptr(),
+                                scores.unsafe_ptr(),
                                 N,
                                 K,
                                 total_seq_len,
@@ -5444,22 +5945,25 @@ def persistent_topk_block_split[
                             scan_items=scan_items,
                             tail_bits=_HSEL_TAIL_BITS,
                             ordered=False,
-                            deterministic=False,
+                            deterministic=deterministic,
+                            by_column=by_column,
                             in_dtype=in_dtype,
                             sig_bits=sig_bits,
                             phi_dtype=phi_dtype,
                         ]
                     ](
-                        in_scores,
-                        out_idxs,
+                        scores_k,
+                        out_k,
                         Int32(N),
                         Int32(K),
                         row_bounds,
                         NullTrace(),
-                        grid_dim=total_seq_len,
-                        block_dim=_PTOPK_BLOCK,
-                        shared_mem_bytes=_HSEL_SMEM_BYTES,
-                        attributes=pdl_launch_attributes(PDLLevel.ON),
+                        execution_config=pdl_launch_config(
+                            grid_dim=total_seq_len,
+                            block_dim=_PTOPK_BLOCK,
+                            shared_mem_bytes=_HSEL_SMEM_BYTES,
+                            pdl_level=PDLLevel.ON,
+                        ),
                     )
                     return
                 ctx.enqueue_function[
@@ -5469,21 +5973,24 @@ def persistent_topk_block_split[
                         scan_items=scan_items,
                         tail_bits=_HSEL_TAIL_BITS,
                         ordered=False,
-                        deterministic=False,
+                        deterministic=deterministic,
+                        by_column=by_column,
                         in_dtype=in_dtype,
                         sig_bits=sig_bits,
                         phi_dtype=phi_dtype,
                     ]
                 ](
-                    in_scores,
-                    out_idxs,
+                    scores_k,
+                    out_k,
                     Int32(N),
                     Int32(K),
                     NullTrace(),
-                    grid_dim=total_seq_len,
-                    block_dim=_PTOPK_BLOCK,
-                    shared_mem_bytes=_HSEL_SMEM_BYTES,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=total_seq_len,
+                        block_dim=_PTOPK_BLOCK,
+                        shared_mem_bytes=_HSEL_SMEM_BYTES,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 return
             if case .some(row_bounds) = row_bounds:
@@ -5501,16 +6008,18 @@ def persistent_topk_block_split[
                         phi_dtype=phi_dtype,
                     ]
                 ](
-                    in_scores,
-                    out_idxs,
+                    scores_k,
+                    out_k,
                     Int32(N),
                     Int32(K),
                     row_bounds,
                     NullTrace(),
-                    grid_dim=total_seq_len,
-                    block_dim=_PTOPK_BLOCK,
-                    shared_mem_bytes=_HSEL_SMEM_BYTES,
-                    attributes=pdl_launch_attributes(PDLLevel.ON),
+                    execution_config=pdl_launch_config(
+                        grid_dim=total_seq_len,
+                        block_dim=_PTOPK_BLOCK,
+                        shared_mem_bytes=_HSEL_SMEM_BYTES,
+                        pdl_level=PDLLevel.ON,
+                    ),
                 )
                 return
             ctx.enqueue_function[
@@ -5526,15 +6035,17 @@ def persistent_topk_block_split[
                     phi_dtype=phi_dtype,
                 ]
             ](
-                in_scores,
-                out_idxs,
+                scores_k,
+                out_k,
                 Int32(N),
                 Int32(K),
                 NullTrace(),
-                grid_dim=total_seq_len,
-                block_dim=_PTOPK_BLOCK,
-                shared_mem_bytes=_HSEL_SMEM_BYTES,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=total_seq_len,
+                    block_dim=_PTOPK_BLOCK,
+                    shared_mem_bytes=_HSEL_SMEM_BYTES,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
             return
 
@@ -5545,21 +6056,24 @@ def persistent_topk_block_split[
                     RB=RB,
                     ordered=ordered,
                     deterministic=deterministic,
+                    by_column=by_column,
                     in_dtype=in_dtype,
                     sig_bits=sig_bits,
                     phi_dtype=phi_dtype,
                 ]
             ](
-                in_scores,
-                out_idxs,
+                scores_k,
+                out_k,
                 Int32(N),
                 Int32(K),
                 row_bounds,
                 NullTrace(),
-                grid_dim=total_seq_len,
-                block_dim=_PTOPK_BLOCK,
-                shared_mem_bytes=_HSEL_SMEM_BYTES,
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=total_seq_len,
+                    block_dim=_PTOPK_BLOCK,
+                    shared_mem_bytes=_HSEL_SMEM_BYTES,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
             return
         ctx.enqueue_function[
@@ -5567,20 +6081,23 @@ def persistent_topk_block_split[
                 NullTrace,
                 ordered=ordered,
                 deterministic=deterministic,
+                by_column=by_column,
                 in_dtype=in_dtype,
                 sig_bits=sig_bits,
                 phi_dtype=phi_dtype,
             ]
         ](
-            in_scores,
-            out_idxs,
+            scores_k,
+            out_k,
             Int32(N),
             Int32(K),
             NullTrace(),
-            grid_dim=total_seq_len,
-            block_dim=_PTOPK_BLOCK,
-            shared_mem_bytes=_HSEL_SMEM_BYTES,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=total_seq_len,
+                block_dim=_PTOPK_BLOCK,
+                shared_mem_bytes=_HSEL_SMEM_BYTES,
+                pdl_level=PDLLevel.ON,
+            ),
         )
         return
 
@@ -5605,19 +6122,25 @@ def persistent_topk_block_split[
     # Phase 1: fan the streaming fold across `rows * S` blocks into buffer A.
     var buf_a_v = ctx.enqueue_create_buffer[.float32](part_count)
     var buf_a_i = ctx.enqueue_create_buffer[.int32](part_count)
-    var a_v = rebind[MutPointer[Float32, MutAnyOrigin]](buf_a_v.unsafe_ptr())
-    var a_i = rebind[MutPointer[Int32, MutAnyOrigin]](buf_a_i.unsafe_ptr())
+    var a_v = buf_a_v.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
+    var a_i = buf_a_i.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
 
     ctx.enqueue_function[_split_partial_kernel[in_dtype]](
-        in_scores,
+        scores_k,
         a_v,
         a_i,
         Int32(N),
         Int32(slice_len),
         Int32(S),
-        grid_dim=total_seq_len * S,
-        block_dim=_PTOPK_BLOCK,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=total_seq_len * S,
+            block_dim=_PTOPK_BLOCK,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
     # Phase 2: reduce the `S` partials per row toward `_MERGE_FANIN` via parallel
@@ -5640,22 +6163,28 @@ def persistent_topk_block_split[
     var buf_b_i = ctx.enqueue_create_buffer[.int32](
         part_count if do_reduce else 1
     )
-    var dst_v = rebind[MutPointer[Float32, MutAnyOrigin]](buf_b_v.unsafe_ptr())
-    var dst_i = rebind[MutPointer[Int32, MutAnyOrigin]](buf_b_i.unsafe_ptr())
+    var dst_v = buf_b_v.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
+    var dst_i = buf_b_i.unsafe_ptr().unsafe_origin_cast[
+        MutUnsafeUntrackedOrigin
+    ]()
 
     while count > _MERGE_FANIN:
         var count_out = ceildiv(count, _MERGE_FANIN)
         ctx.enqueue_function[_reduce_partials_kernel](
-            rebind[ImmPointer[Float32, ImmAnyOrigin]](src_v),
-            rebind[ImmPointer[Int32, ImmAnyOrigin]](src_i),
+            src_v.as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+            src_i.as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
             dst_v,
             dst_i,
             Int32(count),
             Int32(count_out),
             Int32(_MERGE_FANIN),
-            grid_dim=total_seq_len * count_out,
-            block_dim=_PTOPK_BLOCK,
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=total_seq_len * count_out,
+                block_dim=_PTOPK_BLOCK,
+                pdl_level=PDLLevel.ON,
+            ),
         )
         var tv = src_v
         src_v = dst_v
@@ -5666,17 +6195,61 @@ def persistent_topk_block_split[
         count = count_out
 
     ctx.enqueue_function[_merge_partials_kernel](
-        rebind[ImmPointer[Float32, ImmAnyOrigin]](src_v),
-        rebind[ImmPointer[Int32, ImmAnyOrigin]](src_i),
-        out_idxs,
+        src_v.as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        src_i.as_imm().unsafe_origin_cast[ImmUnsafeUntrackedOrigin](),
+        out_k,
         Int32(count),
         Int32(K),
-        grid_dim=total_seq_len,
-        block_dim=_PTOPK_BLOCK,
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=total_seq_len,
+            block_dim=_PTOPK_BLOCK,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
     _ = buf_a_v
     _ = buf_a_i
     _ = buf_b_v
     _ = buf_b_i
+
+
+def persistent_topk_block_split[
+    in_dtype: DType,
+    //,
+    ordered: Bool = False,
+    deterministic: Bool = True,
+    sig_bits: Int = _hsel_sig_bits[in_dtype](),
+    phi_dtype: DType = _hsel_phi_dtype[in_dtype](),
+    scan_items: Int = _hsel_prefetch_scan_items[in_dtype, phi_dtype](),
+    RB: RowBound = RowBoundsPtr,
+](
+    ctx: DeviceContext,
+    in_scores: ImmPointer[Scalar[in_dtype], _],
+    out_idxs: MutPointer[Int32, _],
+    N: Int,
+    K: Int,
+    total_seq_len: Int,
+    row_bounds: Optional[RB] = None,
+) raises:
+    """Launches bitonic top-k, splitting the N dimension when rows under-fill
+    the GPU.
+
+    Takes the arguments and promises the output of `_persistent_topk_block_split`,
+    which documents the parameters. Apple GPUs run `_apple_topk_impl` for every
+    contract, which writes the ranked order, or ascending column order under
+    `ordered=False, deterministic=True`, so `ordered` and `deterministic` hold
+    there by construction; every other target runs the selects above.
+    """
+    comptime if ctx.target.is_apple_gpu():
+        _apple_topk_launch[by_column=(not ordered) and deterministic](
+            ctx, in_scores, out_idxs, N, K, total_seq_len, row_bounds
+        )
+    else:
+        _persistent_topk_block_split[
+            ordered=ordered,
+            deterministic=deterministic,
+            sig_bits=sig_bits,
+            phi_dtype=phi_dtype,
+            scan_items=scan_items,
+            RB=RB,
+        ](ctx, in_scores, out_idxs, N, K, total_seq_len, row_bounds)

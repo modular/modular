@@ -10,8 +10,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Check enum and union sizes, alignments and tag offsets, including tags in a
-# union's tail padding.
+# Check enum and union sizes, alignments and tag offsets, including a tag after
+# a union whose largest member is smaller than the union's alignment requires.
 # RUN: %mojo %s | FileCheck %s
 
 from std.builtin._enum import __Union, __UnionStorage
@@ -20,6 +20,10 @@ from std.sys import align_of, size_of
 
 
 enum Empty(Copyable):
+    pass
+
+
+union EmptyUnion:
     pass
 
 
@@ -81,12 +85,14 @@ def report[T: __Union](name: String):
 
 
 def main():
-    comptime assert reflect[Empty].field_types()[0] == UInt8
     comptime assert reflect[Flags].field_types()[0] == UInt8
     comptime assert conforms_to(Empty, TrivialRegisterPassable)
     comptime assert conforms_to(Phantom[List[Int]], TrivialRegisterPassable)
-    # CHECK: Empty 1 1 0
+    # An enum without cases has no values, so it stores nothing.
+    # CHECK: Empty 0 1 0
     print("Empty", size_of[Empty](), align_of[Empty](), 0)
+    # CHECK-NEXT: EmptyUnion 0 1 0
+    print("EmptyUnion", size_of[EmptyUnion](), align_of[EmptyUnion](), 0)
     # CHECK-NEXT: Flags 1 1 0
     print("Flags", size_of[Flags](), align_of[Flags](), 0)
     # CHECK-NEXT: Byte 2 1 1
@@ -99,7 +105,7 @@ def main():
     report[Pair]("Pair")
     # CHECK-NEXT: Aligned 128 64 64
     report[Aligned]("Aligned")
-    # CHECK-NEXT: Uneven 64 32 40
+    # CHECK-NEXT: Uneven 96 32 64
     report[Uneven]("Uneven")
     # CHECK-NEXT: Nested 40 8 32
     report[Nested]("Nested")

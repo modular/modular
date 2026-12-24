@@ -28,6 +28,7 @@ namespace M::KGEN::LIT {
 class AliasASTDecl;
 class DefASTDecl;
 class StructASTDecl;
+class StructFieldASTDecl;
 
 /// This struct bundles up analysis of the value members of a struct.
 class ValueInfo {
@@ -98,20 +99,20 @@ public:
   /// provided fnDecl is marked erroneous. Otherwise returns success().
   LogicalResult populateDefaultedTraitFunction(DefASTDecl &fnDecl);
 
-  /// Add a attribute initializer method for this struct with a body.
-  FnOp synthesizeFieldwiseInit();
+  /// Register the initializer in the struct before resolving its signature.
+  void declareFieldwiseInitializer(SMLoc loc, bool isImplicit);
 
-  /// This synthesizes an __init__ method that accepts values for every field of
-  /// a struct, making it easy for external clients to initialize it.
-  /// The `injectedFields` argument can be specified when creating an init
-  /// method for memory-only types where not all fields are initialized, though
-  /// this requires manual modification of the returned FnOp to initialize any
-  /// omitted fields.
-  FnOp synthesizeFieldwiseInit(ArrayRef<Type> argTypes,
-                               ArrayRef<ArgConvention> argConventions,
-                               PogListAttr argListAttrs,
-                               // None or Self if register passable.
-                               ASTType litReturnType);
+  /// Resolve pending defaults and create a fieldwise initializer signature
+  /// from the fields in declaration order, with keyword-only arguments
+  /// starting at `keywordOnlyStart`.
+  LogicalResult
+  synthesizeFieldwiseInitSignature(DefASTDecl &decl,
+                                   ArrayRef<StructFieldASTDecl *> fields,
+                                   size_t keywordOnlyStart);
+
+  /// Initialize fields in declaration order from the previously bound
+  /// arguments.
+  LogicalResult populateFieldwiseInit(DefASTDecl &decl);
 
   /// Create a FnOp within the scope of the given Struct. The body is not
   /// populated. `suffix` is appended to the mangled function name.

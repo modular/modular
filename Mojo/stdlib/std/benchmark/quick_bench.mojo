@@ -49,7 +49,7 @@ struct QuickBench:
 
     @inline(.always)
     def run[
-        T: TrivialRegisterPassable, //
+        T: Deinitable, //
     ](
         mut self,
         func: Some[def() -> T],

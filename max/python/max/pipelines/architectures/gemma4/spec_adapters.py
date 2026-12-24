@@ -25,11 +25,12 @@ from typing import TYPE_CHECKING, Any
 
 from max.graph import TensorValue
 from max.nn.legacy.layer import Module
+from max.nn.legacy.outputs import ReturnHiddenStates, legacy_modes
 from max.nn.legacy.transformer.transformer import (
     captures_by_device,
     fuse_captured_hidden_states,
 )
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
 from max.pipelines.speculative.block_driver import BlockBatch
 from max.pipelines.speculative.driver import SequentialBatch
 from max.pipelines.speculative.spec_adapters.target_adapter import (
@@ -52,7 +53,7 @@ PRIMARY_KV = _FULL_KV
 def verify(
     target: Module,
     target_config: Any,
-    hidden_states: ReturnHiddenStates,
+    tap: TapSpec,
     draft_config: Any,
 ) -> VerifyFn:
     """Returns the verify of a Gemma 4 language model.
@@ -63,6 +64,7 @@ def verify(
             MTP assistant reads.
     """
     del target_config, draft_config
+    _, hidden_states = legacy_modes(LogitRows.VERIFY, (tap,))
     if hidden_states not in (
         ReturnHiddenStates.SELECTED_LAYERS,
         ReturnHiddenStates.ALL_NORMALIZED,
@@ -80,10 +82,11 @@ def _verify(
     # Gemma 4's embedding and head use collectives unconditionally, so the
     # entry point is the distributed one: every argument arrives as a
     # per-device list.
-    # A step with images to encode verifies no drafts, mixed or not
-    # (`_should_verify_drafts` in overlap_text_generation.py), so the scatter
-    # indices hold in the merged sequence. A graph without image inputs
-    # merges none.
+    # The scatter indices address the merged window: on a fixed-width verify
+    # step Mach moves them past the drafts of the rows ahead, it keeps images off
+    # a per-row verify step, and the Python engine verifies no drafts on a step
+    # with images.
+    # A graph without image inputs merges none.
     images = batch.vision_embeddings or None
     image_indices = batch.vision_scatter_indices or None
     if isinstance(batch, SequentialBatch):

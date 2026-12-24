@@ -73,7 +73,7 @@ def _get_grid_shape[
 ](num_tiles_n: Int) -> Tuple[Int, Int]:
     # Hardcode values on purpose until we move this inside tile scheduler
     # in a more robust way.
-    comptime h100_num_SMs = H100.sm_count
+    comptime h100_num_SMs = H100.gpu_info().sm_count
     var num_blocks_n = min(num_tiles_n, h100_num_SMs)
     var adjusted_grid_shape = (num_blocks_n, h100_num_SMs // num_blocks_n)
 
@@ -90,7 +90,7 @@ def _is_valid_grid_shape[
     grid_shape: Tuple[Int, Int], cluster_shape: Tuple[Int, Int, Int]
 ](num_tiles_n: Int) -> Bool:
     comptime assert (
-        grid_shape[0] * grid_shape[1] <= H100.sm_count
+        grid_shape[0] * grid_shape[1] <= H100.gpu_info().sm_count
     ), "Total grid size exceed number of SMs in H100."
 
     if not _is_valid_cluster_shape[cluster_shape](grid_shape, num_tiles_n):
@@ -353,7 +353,9 @@ def warp_specialize_gemm_with_multicasting[
     # The epilogue owns every store, so the kernel never dereferences C;
     # it reads only C's shape, and C's TMA descriptor is encoded over a
     # null address.
-    var c_ptr: Optional[MutPointer[Scalar[c_type], MutUntrackedOrigin]] = None
+    var c_ptr: Optional[
+        MutPointer[Scalar[c_type], MutUnsafeUntrackedOrigin]
+    ] = None
     var c_shape_only = TileTensor(
         c_ptr._unsafe_nullable(), row_major(c_shape[0], Idx[N])
     )
@@ -465,7 +467,8 @@ def _warp_specialize_gemm_with_multicasting_impl[
         ), "Grid shape must be provided for DS scheduler"
         comptime ds_grid_shape = grid_shape.value()
         comptime assert (
-            ds_grid_shape[0] <= H100.sm_count and ds_grid_shape[1] == 1
+            ds_grid_shape[0] <= H100.gpu_info().sm_count
+            and ds_grid_shape[1] == 1
         ), "Deepseek scheduler only accepts grid shape with 1 column"
 
     elif case .some(grid_override) = grid_shape:
@@ -639,7 +642,7 @@ def _warp_specialize_gemm_with_multicasting_impl[
     comptime smem_size = matmul_kernel_regular[].SMem.storage_size() if not swapAB else matmul_kernel_swapAB.SMem.storage_size()
 
     comptime assert (
-        smem_size <= H100.shared_memory_per_multiprocessor - 1024
+        smem_size <= H100.gpu_info().shared_memory_per_multiprocessor - 1024
     ), "requested SMEM size exceeds 227KB limit."
 
     # TMA requires stride (K) multiple of 16B. If not satisfied,
@@ -828,7 +831,7 @@ def _get_c_smem_shape[
     comptime WG_BM = BM
     comptime MAX_WG_BN = 128  # a cap on the shared memory size
 
-    comptime available_smem_size: Int = H100.shared_memory_per_multiprocessor - 1024
+    comptime available_smem_size: Int = H100.gpu_info().shared_memory_per_multiprocessor - 1024
 
     comptime assert not swapAB or (
         a_type == b_type == c_type == .bfloat16
@@ -1099,7 +1102,7 @@ def warp_specialize_gemm_with_multicasting_splitk[
     comptime smem_size = matmul_kernel.SMem.storage_size()
 
     comptime assert (
-        smem_size <= H100.shared_memory_per_multiprocessor - 1024
+        smem_size <= H100.gpu_info().shared_memory_per_multiprocessor - 1024
     ), "requested SMEM size exceeds 227KB limit."
 
     comptime kernel = matmul_kernel.run_splitk[

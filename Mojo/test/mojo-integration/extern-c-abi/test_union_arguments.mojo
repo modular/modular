@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 # RUN: mkdir -p %t.dir
-# RUN: mojo build -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t.dir/test_union_arguments
+# RUN: mojo build -Xlinker %S/libc_abi_reference.lo %s -o %t.dir/test_union_arguments
 # RUN: %t.dir/test_union_arguments | FileCheck %s
 #
 # A union crossing the C boundary by value, in argument and result

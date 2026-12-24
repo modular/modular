@@ -17,9 +17,9 @@
 
 namespace M::KGEN {
 
-const AMDGPUTraits &AMDGPUTraits::get() {
-  static const AMDGPUTraits instance;
-  return instance;
+const AMDGPUTraits &getAMDGPUTraits() {
+  static const AMDGPUTraits traits;
+  return traits;
 }
 
 std::optional<unsigned>
@@ -55,12 +55,5 @@ llvm::ArrayRef<TargetTraits::AcceleratorArch>
 AMDGPUTraits::supportedAcceleratorArchs() const {
   return kAMDGPUAcceleratorArchs;
 }
-
-namespace {
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wglobal-constructors"
-RegisterTargetTraits<AMDGPUTraits> registerAMDGPUTraits;
-#pragma GCC diagnostic pop
-} // namespace
 
 } // namespace M::KGEN

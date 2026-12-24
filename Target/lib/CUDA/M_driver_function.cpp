@@ -18,19 +18,18 @@
 
 #include "HAL/M_driver_bundle.h"
 #include "HAL/M_driver_common.h"
+#include "Target/lib/Support/Validate.h"
 #include "llvm/ADT/StringRef.h"
+
+using M::Target::checkArgs;
 
 M_driver_status_t
 M_driver_bundle_load(M_driver_context_t context,
                      M_driver_static_bundle_t bundle,
                      M_driver_bundle_compilation_options_t opts,
                      M_driver_runtime_bundle_t *runtime_bundle) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (bundle == nullptr)
-    return M_DRIVER_STATUS_BAD_BUNDLE;
-  if (runtime_bundle == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(context, bundle, runtime_bundle))
+    return status;
 
   DriverResult<M_driver_runtime_bundle_t> result =
       M_driver_runtime_bundle::load(*context, bundle, opts);
@@ -42,10 +41,8 @@ M_driver_bundle_load(M_driver_context_t context,
 
 M_driver_status_t M_driver_bundle_unload(M_driver_context_t context,
                                          M_driver_runtime_bundle_t bundle) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (bundle == nullptr)
-    return M_DRIVER_STATUS_BAD_BUNDLE;
+  if (M_driver_status_t status = checkArgs(context, bundle))
+    return status;
   return M_driver_runtime_bundle::unload(*context, bundle);
 }
 
@@ -54,12 +51,9 @@ M_driver_status_t M_driver_function_load(M_driver_context_t context,
                                          const char *function_name,
                                          uint64_t function_name_len,
                                          M_driver_function_t *function) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (bundle == nullptr)
-    return M_DRIVER_STATUS_BAD_BUNDLE;
-  if (function == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status =
+          checkArgs(context, bundle, function_name, function))
+    return status;
 
   DriverResult<M_driver_function_t> result = M_driver_function::load(
       *context, bundle, function_name, function_name_len);
@@ -71,10 +65,8 @@ M_driver_status_t M_driver_function_load(M_driver_context_t context,
 
 M_driver_status_t M_driver_function_unload(M_driver_context_t context,
                                            M_driver_function_t function) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (function == nullptr)
-    return M_DRIVER_STATUS_BAD_FUNCTION;
+  if (M_driver_status_t status = checkArgs(context, function))
+    return status;
   return M_driver_function::unload(*context, function);
 }
 
@@ -82,12 +74,9 @@ M_driver_status_t M_driver_function_property(M_driver_context_t context,
                                              M_driver_function_t function,
                                              const char *property_name,
                                              void *value) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (function == nullptr)
-    return M_DRIVER_STATUS_BAD_FUNCTION;
-  if (property_name == nullptr || value == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status =
+          checkArgs(context, function, property_name, value))
+    return status;
   if (llvm::StringRef(property_name) ==
       M_DRIVER_FUNCTION_PROPERTY_NATIVE_HANDLE) {
     M_driver_native_handle_t handle = 0;
@@ -104,10 +93,8 @@ M_driver_status_t M_driver_function_set_attribute(M_driver_context_t context,
                                                   M_driver_function_t function,
                                                   int32_t attribute,
                                                   int32_t value) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (function == nullptr)
-    return M_DRIVER_STATUS_BAD_FUNCTION;
+  if (M_driver_status_t status = checkArgs(context, function))
+    return status;
   return function->setAttribute(*context, attribute, value);
 }
 
@@ -115,10 +102,8 @@ M_driver_status_t M_driver_function_occupancy_max_active_blocks(
     M_driver_context_t context, M_driver_function_t function,
     int32_t block_size, uint64_t dynamic_shared_memory_bytes,
     int32_t *num_blocks) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (function == nullptr)
-    return M_DRIVER_STATUS_BAD_FUNCTION;
+  if (M_driver_status_t status = checkArgs(context, function, num_blocks))
+    return status;
   return function->occupancyMaxActiveBlocks(
       *context, block_size, dynamic_shared_memory_bytes, num_blocks);
 }

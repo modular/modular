@@ -660,8 +660,6 @@ def generate_tokens(
         "__enum": ENUM,
         "union": UNION,
         "__union": UNION,
-        "__async": ASYNC,
-        "__await": AWAIT,
     }
 
     strstart: tuple[int, int]
@@ -969,9 +967,8 @@ def generate_tokens(
                         yield (tok_type, token, spos, epos, line)
                         continue
 
-                    # Bare `async` / `await` are warned-on Mojo spellings of
-                    # `__async` / `__await` but still format as keywords.
-                    if token in ("async", "await"):
+                    # Mojo has no `async` or `await` keyword.
+                    if token in ("async", "await") and not has_mojo_keywords:
                         if async_keywords or async_def:
                             yield (
                                 ASYNC if token == "async" else AWAIT,
@@ -983,7 +980,11 @@ def generate_tokens(
                             continue
 
                     tok = (NAME, token, spos, epos, line)
-                    if token == "async" and not stashed:
+                    if (
+                        token == "async"
+                        and not stashed
+                        and not has_mojo_keywords
+                    ):
                         stashed = tok
                         continue
 

@@ -1,0 +1,84 @@
+Dragonfly: the MAX plugin for Qualcomm Cloud AI accelerators
+
+Copyright (c) 2026, Modular Inc. All rights reserved.
+Licensed under the MAX License: https://modular.com/legal/max-license.
+
+The MAX License applies to every file in this software that does not carry
+a different notice. The files listed below are not covered by the MAX
+License. Each one keeps the notice of its owner.
+
+1. Qualcomm Cloud AI SDK declarations
+
+This software contains declarations (type names, structure layouts,
+enumeration values, constants and function signatures) reproduced from the
+headers of the Qualcomm Cloud AI Platform SDK, so that it matches the binary
+interface of the SDK runtime and device libraries, and a small amount of code
+derived from those headers. This material is:
+
+  Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+  All rights reserved.
+  Confidential and Proprietary - Qualcomm Technologies, Inc. and/or its
+  subsidiaries.
+
+It is provided under the terms of the Qualcomm Cloud AI Platform SDK
+license, not under the MAX License or any open source license. It is
+kept, with its original notices, only in these directories:
+
+  qaic_sdk/include/ (C++ headers)
+      from QAicApi.h, QAicApiJit.h, QAicRuntimeTypes.h, QAicTypes.h and
+      QAicMLTypes.h
+  qaic_sdk/qaic_sdk/ (the qaic_sdk Mojo package)
+      host/ from QAicApi.h, QAicApiJit.h, QAicRuntimeTypes.h and
+      QAicTypes.h; device/ from jit_qshim_api.h, jit_qshmem_api.h,
+      jit_dev_exe_function.h and QAicHexagonHMX.h, and code derived from
+      QAicHexagonActivations.h
+
+2. Qualcomm QHLHub
+
+qaic_plugin/mojo/qaic_max/_qhmath/ contains code derived from QHLHub
+(https://github.com/qualcomm/QHLHub, commit c918d6f), file
+qhl/vector/inc/internal/qhmath_hvx_vector.h: the c0_coeffs_tanh_vhf to
+c4_coeffs_tanh_vhf coefficient tables and the qhmath_hvx_tanh_vhf
+algorithm. Modular reimplemented the evaluation (IEEE arithmetic, a
+different vlut sequence), clamps the index with an exact scale, and adds
+an |x| < 0.03 branch. This code is licensed under the BSD-3-Clause-Clear
+license:
+
+  Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted (subject to the limitations in the
+  disclaimer below) provided that the following conditions are met:
+
+      * Redistributions of source code must retain the above copyright
+        notice, this list of conditions and the following disclaimer.
+
+      * Redistributions in binary form must reproduce the above
+        copyright notice, this list of conditions and the following
+        disclaimer in the documentation and/or other materials provided
+        with the distribution.
+
+      * Neither the name of Qualcomm Technologies, Inc. nor the names of its
+        contributors may be used to endorse or promote products derived
+        from this software without specific prior written permission.
+
+  NO EXPRESS OR IMPLIED LICENSES TO ANY PARTY'S PATENT RIGHTS ARE
+  GRANTED BY THIS LICENSE. THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT
+  HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED
+  WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+  MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+  IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+  ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+  DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE
+  GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+  INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+  IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+  OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
+  IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+3. Qualcomm Cloud AI SDK
+
+This software does not include the Qualcomm Cloud AI Platform SDK. It loads
+the SDK runtime libraries at run time and uses the SDK device toolchain and
+libraries to build device code on your machine. Obtain the SDK from
+Qualcomm Technologies, Inc. under its own license terms, which apply to it.

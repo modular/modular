@@ -20,8 +20,8 @@ from std.random import random_ui64
 
 
 def sort_kernel(
-    data: MutPointer[UInt32, MutUntrackedOrigin],
-    hasChanged: MutPointer[UInt32, MutUntrackedOrigin],
+    data: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    hasChanged: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     N_dev: Int32,
     isOddStep_dev: Int32,
     block_dim_x_dev: Int32,
@@ -44,11 +44,11 @@ def sort_kernel(
     )
 
     if i < N - 1:
-        if data[i] > data[i + 1]:
-            var tmp = data[i]
-            data[i] = data[i + 1]
-            data[i + 1] = tmp
-            hasChanged[0] = 1
+        if data.unsafe_offset(i)[] > data.unsafe_offset(i + 1)[]:
+            var tmp = data.unsafe_offset(i)[]
+            data.unsafe_offset(i)[] = data.unsafe_offset(i + 1)[]
+            data.unsafe_offset(i + 1)[] = tmp
+            hasChanged[] = 1
 
 
 def cpu_odd_even_sort(data: MutPointer[UInt32, _], N: Int):
@@ -64,18 +64,18 @@ def cpu_odd_even_sort(data: MutPointer[UInt32, _], N: Int):
 
         # Odd phase
         for i in range(1, N - 1, 2):
-            if data[i] > data[i + 1]:
-                var tmp = data[i]
-                data[i] = data[i + 1]
-                data[i + 1] = tmp
+            if data.unsafe_offset(i)[] > data.unsafe_offset(i + 1)[]:
+                var tmp = data.unsafe_offset(i)[]
+                data.unsafe_offset(i)[] = data.unsafe_offset(i + 1)[]
+                data.unsafe_offset(i + 1)[] = tmp
                 sorted = False
 
         # Even phase
         for i in range(0, N - 1, 2):
-            if data[i] > data[i + 1]:
-                var tmp = data[i]
-                data[i] = data[i + 1]
-                data[i + 1] = tmp
+            if data.unsafe_offset(i)[] > data.unsafe_offset(i + 1)[]:
+                var tmp = data.unsafe_offset(i)[]
+                data.unsafe_offset(i)[] = data.unsafe_offset(i + 1)[]
+                data.unsafe_offset(i + 1)[] = tmp
                 sorted = False
 
 
@@ -90,7 +90,7 @@ def verify_sorted(data: Pointer[UInt32, _], N: Int) -> Bool:
         True if sorted, False otherwise.
     """
     for i in range(N - 1):
-        if data[i] > data[i + 1]:
+        if data.unsafe_offset(i)[] > data.unsafe_offset(i + 1)[]:
             return False
     return True
 

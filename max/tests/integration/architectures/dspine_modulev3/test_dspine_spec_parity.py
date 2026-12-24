@@ -57,16 +57,13 @@ from max.nn.kv_cache import (
 )
 from max.nn.legacy.comm import Signals
 from max.nn.legacy.graph_groups import DecoderGraphInputs
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures.qwen3_5_modulev3 import (
     Qwen3_5Config,
     Qwen3_5Decoder,
 )
 from max.pipelines.lib import PipelineConfig
 from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
-from max.pipelines.lib.interfaces.pipeline_model import (
-    ReturnHiddenStates,
-    ReturnLogits,
-)
 from max.pipelines.lib.module_registration import (
     _DecoderGraph,
     _signal_buffer_index,
@@ -110,7 +107,11 @@ def _host(values: np.ndarray) -> Buffer:
 
 
 def _row(buffer: Buffer) -> np.ndarray:
-    return np.array(buffer.to(CPU()).to_numpy())
+    host = buffer.to(CPU())
+    if host.dtype == DType.bfloat16:
+        # NumPy reads no bfloat16.
+        return bfloat16_as_uint16_to_float32(host.view(DType.uint16).to_numpy())
+    return np.array(host.to_numpy())
 
 
 def _seeded_weights(
@@ -149,7 +150,12 @@ def _seeded_weights(
 def _state_inputs(
     params: RecurrentStateParams, device: Accelerator, batch: int
 ) -> RecurrentStateInputsPerDevice[Buffer, Buffer]:
-    """Zero-filled state pools, one row per request, as the kernels bind."""
+    """Zero-filled state pools, one row per request, as the kernels bind.
+
+    A cache that checkpoints in the forward also takes its checkpoint
+    tables; every token is -1, so the forward writes none.
+    """
+    slots = params.checkpoint_slots
     leaves = [
         RecurrentLeafInputs(
             pool=Buffer.zeros(
@@ -158,10 +164,22 @@ def _state_inputs(
             live_row_ids=_host(
                 np.arange(batch, dtype=np.uint32).reshape(1, batch)
             ).to(device),
+            checkpoint_row_ids=_host(
+                np.full((1, batch, slots), POOL_ROWS - 1, dtype=np.uint32)
+            ).to(device)
+            if region.writes_checkpoints
+            else None,
         )
         for region in params.regions
     ]
-    return RecurrentStateInputsPerDevice(leaves=tuple(leaves))
+    return RecurrentStateInputsPerDevice(
+        leaves=tuple(leaves),
+        checkpoint_tokens=_host(np.full((batch, slots), -1, dtype=np.int32)).to(
+            device
+        )
+        if slots
+        else None,
+    )
 
 
 def _attn_at(
@@ -228,7 +246,7 @@ def test_spec_decode_commits_the_plain_greedy_tokens(
     plain_config.finalize(
         pair.config.model.huggingface_config,
         {},
-        ModelOutputConfig(ReturnLogits.LAST_TOKEN, ReturnHiddenStates.NONE, ()),
+        ModelOutputConfig(logit_row_kind=LogitRows.LAST, taps=()),
     )
     plain_kv = plain_config.kv_params
     assert isinstance(plain_kv, MultiKVCacheParams)
@@ -238,10 +256,8 @@ def test_spec_decode_commits_the_plain_greedy_tokens(
         default_device(device_mesh([device], 1)),
     ):
         plain_decoder = Qwen3_5Decoder(plain_config)
-    plain_graph = _DecoderGraph(
-        plain_decoder, return_hidden_states=ReturnHiddenStates.NONE
-    )
-    plain_types = decoder_input_types(plain_kv, ref)
+    plain_graph = _DecoderGraph(plain_decoder)
+    plain_types = decoder_input_types(plain_kv, ref, logit_rows=True)
     plain_weights = {
         name.removeprefix("target."): weight
         for name, weight in weights.items()
@@ -373,13 +389,13 @@ def test_spec_decode_commits_the_plain_greedy_tokens(
     def plain_tree(
         tokens: Buffer,
         offsets: Buffer,
-        n_logits: Buffer,
+        rows: Buffer,
         attn: KVCacheInputsPerDevice[Buffer, Buffer],
     ) -> DecoderGraphInputs:
         named = DecoderGraphInputs()
         named["tokens"] = tokens
         named["input_row_offsets"] = offsets
-        named["return_n_logits"] = n_logits
+        named["logit_rows"] = rows
         # Insertion order is the leaf order, not tree.flatten's sorted keys.
         named["kv"] = OrderedDict(attn=(attn,), state=(plain_state,))
         return named
@@ -390,12 +406,16 @@ def test_spec_decode_commits_the_plain_greedy_tokens(
     offsets_prompt = _host(np.array([0, PROMPT_LEN], np.uint32)).to(device)
     offsets_one = _host(np.array([0, 1], np.uint32)).to(device)
     one_logit = _host(np.array([1], np.int64))
+    last_prompt_row = _host(np.array([PROMPT_LEN - 1], np.int32)).to(device)
+    only_row = _host(np.array([0], np.int32)).to(device)
     window_logits = _host(np.array([WIDTH + 1], np.int64))
 
     plain_tokens: list[int] = []
     attn = _attn_at(target_attn, target_params, device, 0, PROMPT_LEN)
     (logits_buf,) = run_plain.execute_raw(
-        *tree.leaves(plain_tree(prompt_buf, offsets_prompt, one_logit, attn))
+        *tree.leaves(
+            plain_tree(prompt_buf, offsets_prompt, last_prompt_row, attn)
+        )
     )
     plain_tokens.append(int(np.argmax(_row(logits_buf)[0])))
     ctx = PROMPT_LEN
@@ -406,7 +426,7 @@ def test_spec_decode_commits_the_plain_greedy_tokens(
                 plain_tree(
                     _host(np.array([plain_tokens[-1]], np.int64)).to(device),
                     offsets_one,
-                    one_logit,
+                    only_row,
                     attn,
                 )
             )

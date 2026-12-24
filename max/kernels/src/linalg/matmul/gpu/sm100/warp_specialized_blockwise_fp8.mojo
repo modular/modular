@@ -282,25 +282,25 @@ def load_AB[
 
     if elect_one_sync():
         if elect_one_cta:
-            tma_mbar[0].expect_bytes(Int32(expected_bytes))
+            tma_mbar[].expect_bytes(Int32(expected_bytes))
 
         a_tma_op.async_multicast_load[cta_group](
             a_smem_slice,
-            tma_mbar[0],
+            tma_mbar[],
             (iter_idx * BK, a_gmem_slice_coord),
             a_multicast_mask,
         )
 
         b_tma_op.async_multicast_load[cta_group](
             b_smem_slice,
-            tma_mbar[0],
+            tma_mbar[],
             (iter_idx * BK, b_gmem_slice_coord),
             b_multicast_mask,
         )
 
         a_scales_tma_op.async_copy[cta_group](
             a_scales_smem_tile,
-            tma_mbar[0],
+            tma_mbar[],
             (work_tile_coord[0] * BM, iter_idx),
         )
 
@@ -767,7 +767,7 @@ def promote_accumulators[
 
     syncwarp()
     if lane_id() < Int(CLUSTER_SIZE):
-        _ = load_mma_pipeline.consumer_mbar(tma_load_stage_index)[0].arrive()
+        _ = load_mma_pipeline.consumer_mbar(tma_load_stage_index)[].arrive()
     syncwarp()
 
     comptime rep_frag_size = repeats * fragment_size
@@ -1171,8 +1171,8 @@ def blackwell_tma_umma_warp_specialized_blockwise_fp8_kernel[
         tmem_dealloc_mbar[].init(Int32(EPILOGUE_THREADS * config.cta_group))
 
     comptime for i in range(config.num_clc_pipeline_stages):
-        clc_full_mbar[i].init(clc_producer_arv_count)
-        clc_empty_mbar[i].init(Int32(clc_consumer_arv_count))
+        clc_full_mbar.unsafe_offset(i)[].init(clc_producer_arv_count)
+        clc_empty_mbar.unsafe_offset(i)[].init(Int32(clc_consumer_arv_count))
 
     fence_mbarrier_init()
     cluster_sync()
@@ -1244,9 +1244,9 @@ def blackwell_tma_umma_warp_specialized_blockwise_fp8_kernel[
             if is_first_cta_in_cluster and required_clc_query:
                 load_clc_pipeline.wait_consumer()
                 var load_clc_producer_state = load_clc_pipeline.producer_stage()
-                _ = load_clc_pipeline.producer_mbar(load_clc_producer_state)[
-                    0
-                ].arrive()
+                _ = load_clc_pipeline.producer_mbar(
+                    load_clc_producer_state
+                )[].arrive()
                 load_clc_pipeline.producer_step()
 
             # DO TMA LOAD
@@ -1295,9 +1295,9 @@ def blackwell_tma_umma_warp_specialized_blockwise_fp8_kernel[
             if required_clc_query:
                 load_clc_pipeline.wait_producer()
                 var load_clc_consumer_stage = load_clc_pipeline.consumer_stage()
-                _ = load_clc_pipeline.consumer_mbar(load_clc_consumer_stage)[
-                    0
-                ].arrive()
+                _ = load_clc_pipeline.consumer_mbar(
+                    load_clc_consumer_stage
+                )[].arrive()
                 load_clc_pipeline.consumer_step()
 
                 # advance to next work
@@ -1315,9 +1315,9 @@ def blackwell_tma_umma_warp_specialized_blockwise_fp8_kernel[
 
         # make sure all pipes are empty before kernel exit
         comptime for i in range(config.num_clc_pipeline_stages):
-            clc_empty_mbar[clc_pipe_producer_state.index()].wait(
-                clc_pipe_producer_state.phase()
-            )
+            clc_empty_mbar.unsafe_offset(
+                clc_pipe_producer_state.index()
+            )[].wait(clc_pipe_producer_state.phase())
             clc_pipe_producer_state.step()
 
     if WarpRole.is_mma():
@@ -1326,7 +1326,7 @@ def blackwell_tma_umma_warp_specialized_blockwise_fp8_kernel[
         # non blocking, arrives and proceeds
         named_barrier_arrive[Int32(MMA_THREADS + EPILOGUE_THREADS)](1)
 
-        var tmem_addr = ptr_tmem_addr[0]
+        var tmem_addr = ptr_tmem_addr[]
 
         while work_info.is_valid():
             # scheduler fetch next work
@@ -1394,7 +1394,7 @@ def blackwell_tma_umma_warp_specialized_blockwise_fp8_kernel[
 
     if WarpRole.is_epilogue():
         named_barrier[Int32(MMA_THREADS + EPILOGUE_THREADS)](1)
-        var tmem_addr = ptr_tmem_addr[0]
+        var tmem_addr = ptr_tmem_addr[]
 
         while work_info.is_valid():
             comptime reg_info = _get_accumulator_size[
@@ -1579,7 +1579,7 @@ def sm100_warp_specialized_blockwise_fp8[
         swizzle_mode=config.c_swizzle,
     ](ctx, c)
 
-    comptime b200_smem = B200.shared_memory_per_multiprocessor - 1024
+    comptime b200_smem = B200.gpu_info().shared_memory_per_multiprocessor - 1024
     comptime a_smem_bytes_per_stage = BM * BK * size_of[a_type]()
     comptime b_smem_bytes_per_stage = BN * BK * size_of[b_type]()
     comptime a_scales_smem_bytes_per_stage = BM * size_of[a_scales_type]()

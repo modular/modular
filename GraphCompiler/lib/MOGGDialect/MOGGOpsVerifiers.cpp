@@ -32,6 +32,7 @@
 #include "GraphCompiler/MOGGDialect/Support/MojoTraits.h"
 #include "GraphCompiler/MOGGDialect/Support/ProfileScopeLabels.h"
 #include "GraphCompiler/MOGGDialect/Support/SymbolNames.h"
+#include "GraphCompiler/MOGGDialect/Support/TypeTraits.h"
 #include "GraphCompiler/MOSHDialect/MOSHAttrs.h"
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
 #include "MLRT/GraphRT/GRTDialect/GRTOps.h"
@@ -419,6 +420,23 @@ LogicalResult CallRowwiseOp::verify() {
   // join one fold per row.
   if (!afterMap && llvm::range_size(body.getOps<RowwiseReduceOp>()) > 1)
     return emitOpError("has several folds and no map phase");
+  if (std::optional<Type> accum = getAccum()) {
+    // The folds are verified after this op, so a malformed fold is left to
+    // its own verifier.
+    for (RowwiseReduceOp fold : body.getOps<RowwiseReduceOp>()) {
+      if (fold.getBody().empty() || fold.getBody().front().empty())
+        continue;
+      auto yield = dyn_cast<YieldOp>(fold.getBody().front().back());
+      if (!yield || yield.getNumOperands() != 1)
+        continue;
+      auto contribution = dyn_cast<SimdType>(yield.getOperand(0).getType());
+      if (contribution &&
+          !convertsExactly(contribution.getElementType(), *accum))
+        return emitOpError("accumulates in ")
+               << *accum << ", which does not hold every "
+               << contribution.getElementType() << " contribution exactly";
+    }
+  }
   return success();
 }
 

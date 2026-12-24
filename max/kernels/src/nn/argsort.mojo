@@ -27,11 +27,7 @@ from max.gpu import (
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from max.gpu.host.info import is_cpu
-from max.gpu.primitives.grid_controls import (
-    PDL,
-    PDLLevel,
-    pdl_launch_attributes,
-)
+from max.gpu.primitives.grid_controls import PDL, PDLLevel, pdl_launch_config
 from layout import (
     DefaultEngine,
     TensorLayout,
@@ -393,9 +389,11 @@ def _argsort_gpu_impl[
         indices,
         input,
         Int32(n),
-        block_dim=BLOCK_SIZE,
-        grid_dim=ceildiv(n, BLOCK_SIZE),
-        attributes=pdl_launch_attributes(PDLLevel.ON),
+        execution_config=pdl_launch_config(
+            grid_dim=ceildiv(n, BLOCK_SIZE),
+            block_dim=BLOCK_SIZE,
+            pdl_level=PDLLevel.ON,
+        ),
     )
 
     # Phase 2: Global merge stages (for stages beyond BLOCK_SIZE).
@@ -411,9 +409,11 @@ def _argsort_gpu_impl[
                 Int32(n),
                 Int32(j),
                 Int32(k),
-                block_dim=BLOCK_SIZE,
-                grid_dim=ceildiv(n, BLOCK_SIZE),
-                attributes=pdl_launch_attributes(PDLLevel.ON),
+                execution_config=pdl_launch_config(
+                    grid_dim=ceildiv(n, BLOCK_SIZE),
+                    block_dim=BLOCK_SIZE,
+                    pdl_level=PDLLevel.ON,
+                ),
             )
             j //= 2
 
@@ -432,9 +432,11 @@ def _argsort_gpu_impl[
             input,
             Int32(n),
             Int32(k),
-            block_dim=BLOCK_SIZE,
-            grid_dim=ceildiv(n, BLOCK_SIZE),
-            attributes=pdl_launch_attributes(PDLLevel.ON),
+            execution_config=pdl_launch_config(
+                grid_dim=ceildiv(n, BLOCK_SIZE),
+                block_dim=BLOCK_SIZE,
+                pdl_level=PDLLevel.ON,
+            ),
         )
         k *= 2
 

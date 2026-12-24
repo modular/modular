@@ -32,12 +32,12 @@ from max.graph import DeviceRef
 from max.graph.quantization import QuantizationConfig, QuantizationEncoding
 from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParams
+from max.nn.legacy.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.legacy.rotary_embedding import (
     Llama3RotaryEmbedding,
     LongRoPERotaryEmbedding,
     RotaryEmbedding,
 )
-from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.quant_config import QuantConfig
 from max.nn.rope_scaling import Llama3RopeScalingParams, LongRoPEScalingParams
 from max.pipelines.kv_cache import cache_dtype_for_encoding
@@ -64,7 +64,7 @@ from max.pipelines.modeling.config_enums import (
 )
 from max.pipelines.speculative._dflash import parse_dflash_draft_hf_config
 from max.pipelines.weights import gptq_quant_config
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 from typing_extensions import Self, override
 
 __all__ = [
@@ -73,16 +73,23 @@ __all__ = [
     "Llama3Config",
     "create_rope_embedding",
     "dflash2_draft_width",
+    "draft_cache_window",
     "parse_dflash2_draft_hf_config",
 ]
 
-DRAFT_SLIDING_WINDOW = 2048
-"""Positions the drafter can attend to, from the checkpoint's config.
 
-The draft KV leaf is bounded at this rather than at the target's context: the
-drafter's mask is windowed, so nothing older is ever read, and the leaf's cost
-becomes a per-slot constant instead of scaling with ``--max-length``.
-"""
+def draft_cache_window(huggingface_config: PreTrainedConfig) -> int | None:
+    """Returns the window the draft's KV cache keeps.
+
+    That is the checkpoint's ``sliding_window`` when every layer's mask
+    applies it, as every layer does without ``layer_types``. A
+    ``full_attention`` layer reads the whole context, and so does a
+    checkpoint with no window: the cache then keeps it all (``None``).
+    """
+    layer_types = getattr(huggingface_config, "layer_types", None) or ()
+    if "full_attention" in layer_types:
+        return None
+    return getattr(huggingface_config, "sliding_window", None)
 
 
 def create_rope_embedding(
@@ -185,7 +192,7 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
 
     @staticmethod
     def calculate_attention_multiplier(
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
     ) -> float:
         """The attention multiplier is a scalar that scales the attention scores.
 
@@ -210,7 +217,7 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     @classmethod
     def construct_kv_params(
         cls,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
@@ -243,7 +250,7 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         )
 
     @staticmethod
-    def get_num_layers(huggingface_config: AutoConfig) -> int:
+    def get_num_layers(huggingface_config: PreTrainedConfig) -> int:
         """The checkpoint's hidden layer count."""
         return huggingface_config.num_hidden_layers
 
@@ -275,7 +282,7 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         model_config: MAXModelConfig | None = None,
         *,
         max_seq_len: int,
@@ -410,7 +417,7 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
 
     def finalize(
         self,
-        huggingface_config: AutoConfig,
+        huggingface_config: PreTrainedConfig,
         state_dict: dict[str, WeightData],
         return_logits: ReturnLogits,
         return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,

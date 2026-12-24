@@ -15,9 +15,9 @@ from std.math import align_down
 
 from max.gpu import thread_idx
 from max.gpu.sync import barrier
-from max.gpu.host import DeviceContext, get_gpu_target
+from max.gpu.host import DeviceContext
 from max.gpu.host.compile import _compile_code
-from max.gpu.host.info import MI355X
+from max.gpu.host.info import MI300X, MI355X
 from max.gpu.intrinsics import AMDBufferResource
 from max.gpu.memory import CacheOperation
 from std.testing import assert_equal, assert_true
@@ -49,7 +49,7 @@ def kernel_lds[
     var aligned_size = align_down(size, width)
     var buffer = AMDBufferResource(a, size_clip)
     for i in range(size):
-        a_shared[i] = 0
+        a_shared.unsafe_offset(i)[] = 0
     barrier()
 
     for i in range(0, aligned_size, width):
@@ -59,12 +59,14 @@ def kernel_lds[
     barrier()
 
     for i in range(size):
-        a[i] = 2 * a_shared[i]
+        a.unsafe_offset(i)[] = 2 * a_shared.unsafe_offset(i)[]
 
 
 # Assembly test kernels for different cache policies
 def cache_policy_kernel_always():
-    var dummy_ptr = MutPointer[Float32, MutUntrackedOrigin].unsafe_dangling()
+    var dummy_ptr = MutPointer[
+        Float32, MutUnsafeUntrackedOrigin
+    ].unsafe_dangling()
     var buffer = AMDBufferResource(dummy_ptr, 1024)
     var offset = Int32(thread_idx.x)  # Use dynamic offset to force offen mode
     var v = buffer.load[.float32, 4, cache_policy=CacheOperation.ALWAYS](offset)
@@ -72,7 +74,9 @@ def cache_policy_kernel_always():
 
 
 def cache_policy_kernel_streaming():
-    var dummy_ptr = MutPointer[Float32, MutUntrackedOrigin].unsafe_dangling()
+    var dummy_ptr = MutPointer[
+        Float32, MutUnsafeUntrackedOrigin
+    ].unsafe_dangling()
     var buffer = AMDBufferResource(dummy_ptr, 1024)
     var offset = Int32(thread_idx.x)  # Use dynamic offset to force offen mode
     var v = buffer.load[
@@ -82,7 +86,9 @@ def cache_policy_kernel_streaming():
 
 
 def cache_policy_kernel_global():
-    var dummy_ptr = MutPointer[Float32, MutUntrackedOrigin].unsafe_dangling()
+    var dummy_ptr = MutPointer[
+        Float32, MutUnsafeUntrackedOrigin
+    ].unsafe_dangling()
     var buffer = AMDBufferResource(dummy_ptr, 1024)
     var offset = Int32(thread_idx.x)  # Use dynamic offset to force offen mode
     var v = buffer.load[.float32, 4, cache_policy=CacheOperation.GLOBAL](offset)
@@ -90,7 +96,9 @@ def cache_policy_kernel_global():
 
 
 def cache_policy_kernel_volatile():
-    var dummy_ptr = MutPointer[Float32, MutUntrackedOrigin].unsafe_dangling()
+    var dummy_ptr = MutPointer[
+        Float32, MutUnsafeUntrackedOrigin
+    ].unsafe_dangling()
     var buffer = AMDBufferResource(dummy_ptr, 1024)
     var offset = Int32(thread_idx.x)  # Use dynamic offset to force offen mode
     var v = buffer.load[.float32, 4, cache_policy=CacheOperation.VOLATILE](
@@ -148,30 +156,22 @@ def _verify_cache_bits_volatile(asm: StringSpan) raises -> None:
 
 
 def test_cache_policy_assembly_always() raises:
-    var asm = _compile_code[
-        cache_policy_kernel_always, target=get_gpu_target["mi300x"]()
-    ]().asm
+    var asm = _compile_code[cache_policy_kernel_always, target=MI300X]().asm
     _verify_cache_bits_always(asm)
 
 
 def test_cache_policy_assembly_streaming() raises:
-    var asm = _compile_code[
-        cache_policy_kernel_streaming, target=get_gpu_target["mi300x"]()
-    ]().asm
+    var asm = _compile_code[cache_policy_kernel_streaming, target=MI300X]().asm
     _verify_cache_bits_streaming(asm)
 
 
 def test_cache_policy_assembly_global() raises:
-    var asm = _compile_code[
-        cache_policy_kernel_global, target=get_gpu_target["mi300x"]()
-    ]().asm
+    var asm = _compile_code[cache_policy_kernel_global, target=MI300X]().asm
     _verify_cache_bits_global(asm)
 
 
 def test_cache_policy_assembly_volatile() raises:
-    var asm = _compile_code[
-        cache_policy_kernel_volatile, target=get_gpu_target["mi300x"]()
-    ]().asm
+    var asm = _compile_code[cache_policy_kernel_volatile, target=MI300X]().asm
     _verify_cache_bits_volatile(asm)
 
 
@@ -233,5 +233,5 @@ def main() raises:
 
         test_buffer_lds[.float32, 1](ctx)
 
-        comptime if ctx.default_device_info == MI355X:
+        comptime if ctx.default_device_info == MI355X.gpu_info():
             test_buffer_lds[.bfloat16, 8](ctx)

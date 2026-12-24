@@ -29,7 +29,7 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import Weights
 from max.nn.kv_cache import MLAKVCacheParams
-from max.nn.legacy.transformer import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import LogitRows
 from max.pipelines.architectures.kimi_k3_modulev3.dspark.config import (
     K3_BLOCK_SIZE,
     k3_dspark_draft_width,
@@ -197,7 +197,7 @@ def test_a_foreign_block_size_is_refused_at_parse() -> None:
 
 def test_parses_the_production_huggingface_config_path() -> None:
     # Production loads the draft checkpoint through transformers' AutoConfig
-    # (a PretrainedConfig), so the parser sees to_dict()'s view of the
+    # (a PreTrainedConfig), so the parser sees to_dict()'s view of the
     # config, not the raw config.json; pin that the round trip keeps every
     # field the drafter reads.
     raw = dict(DRAFT_CONFIG)
@@ -397,8 +397,8 @@ def _load_context(
             planned_max_length=_PLAN_MAX_SEQ_LEN,
             planned_max_batch_total_tokens=None,
         ),
-        return_logits=ReturnLogits.LAST_TOKEN,
-        return_hidden_states=ReturnHiddenStates.NONE,
+        logit_row_kind=LogitRows.LAST,
+        taps=(),
     )
 
 
@@ -516,7 +516,7 @@ def test_an_unknown_key_is_refused_by_name() -> None:
     [
         {},
         # The production path reads the config through transformers, whose
-        # PretrainedConfig adds its own bookkeeping on the way out.
+        # PreTrainedConfig adds its own bookkeeping on the way out.
         {
             "_name_or_path": "",
             "chunk_size_feed_forward": 0,

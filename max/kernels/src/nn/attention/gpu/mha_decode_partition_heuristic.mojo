@@ -807,11 +807,12 @@ def mha_decoding_num_partitions(
         # TODO(rachfop): remove this clamp and the companion one in
         # `mha_decoding_max_num_partitions` once the reduction is correct at
         # 2048+ keys there.
-        if (
-            ctx.default_device_info.compute >= 12.0
-            and ctx.default_device_info.compute < 13.0
-        ):
-            return 1
+        comptime if ctx.target.is_nvidia_gpu():
+            if (
+                ctx.default_device_info.compute >= 12.0
+                and ctx.default_device_info.compute < 13.0
+            ):
+                return 1
         return cuda_mha_decoding_num_partitions(
             batch_size,
             num_keys,
@@ -855,11 +856,12 @@ def mha_decoding_max_num_partitions(
     if ctx.api() == "cuda":
         # Keep the over-launched grid in step with the GB10 clamp in
         # `mha_decoding_num_partitions`.
-        if (
-            ctx.default_device_info.compute >= 12.0
-            and ctx.default_device_info.compute < 13.0
-        ):
-            return 1
+        comptime if ctx.target.is_nvidia_gpu():
+            if (
+                ctx.default_device_info.compute >= 12.0
+                and ctx.default_device_info.compute < 13.0
+            ):
+                return 1
         var sm_count = ctx.device().multiprocessor_count()
         return cuda_mha_decoding_max_num_partitions(
             batch_size, heads_per_group, sm_count

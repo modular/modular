@@ -111,7 +111,8 @@ struct MLAConfig[
     comptime rope_mma_dtype_size: Int = size_of[Self.rope_mma_dtype]()
     comptime rope_gmem_dtype_size: Int = size_of[Self.rope_gmem_dtype]()
     comptime sm100_smem_carveout = (
-        B200.shared_memory_per_multiprocessor - SM100_RESERVED_SMEM_BYTES
+        B200.gpu_info().shared_memory_per_multiprocessor
+        - SM100_RESERVED_SMEM_BYTES
     )
     comptime sm100_tmem_cols = 512
     comptime mbar_size = size_of[DType.int64]()
@@ -594,8 +595,12 @@ struct TMAtoCvtPipeline[
     @inline(.always)
     def init(self):
         comptime for i in range(Self.num_kv_stages):
-            self.consumer_mbars[i].init(Int32(Self.num_consumer))
-            self.producer_mbars[i].init(Int32(Self.num_producer))
+            self.consumer_mbars.unsafe_offset(i)[].init(
+                Int32(Self.num_consumer)
+            )
+            self.producer_mbars.unsafe_offset(i)[].init(
+                Int32(Self.num_producer)
+            )
 
     @inline(.always)
     def producer_mbar(self) -> MBarType:
@@ -651,8 +656,12 @@ struct CvtToMMAPipeline[
     @inline(.always)
     def init(self):
         comptime for i in range(Self.num_stages):
-            self.producer_mbars[i].init(Int32(Self.num_producer))
-            self.consumer_mbars[i].init(Int32(Self.num_consumer))
+            self.producer_mbars.unsafe_offset(i)[].init(
+                Int32(Self.num_producer)
+            )
+            self.consumer_mbars.unsafe_offset(i)[].init(
+                Int32(Self.num_consumer)
+            )
 
     @inline(.always)
     def producer_mbar(self) -> MBarType:

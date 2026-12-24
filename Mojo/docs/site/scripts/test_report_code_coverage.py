@@ -214,7 +214,7 @@ def test_parse_doc_header_strips_site_prefix(cov: ModuleType) -> None:
         == "manual/get-started.mdx"
     )
     assert (
-        cov.parse_doc_header("# DOC: max/docs/site/develop/basic-ops.mdx")
+        cov.parse_doc_header("# DOC: max/docs/site/docs/develop/basic-ops.mdx")
         is None
     )
     assert cov.parse_doc_header("# DOC: manual/get-started.mdx") is None

@@ -96,18 +96,22 @@ def accepted_lengths(
     merged_offsets: TensorValue,
     num_accepted: TensorValue,
     num_draft_tokens: TensorValue,
+    merged_drafts: TensorValue | None = None,
     *,
     batch_dim: DimLike = "batch_size",
 ) -> TensorValue:
     """Returns the ``[batch]`` rows of the verify window each request keeps.
 
     This is the prompt length on a prefill and ``1 + num_accepted`` on a
-    decode.
+    decode. With ``merged_drafts`` each row is charged the drafts it
+    merged, as a per-row verify step stages them.
 
     Args:
         merged_offsets: ``[batch + 1]`` offsets of the verified sequence.
         num_accepted: ``[batch]`` accepted draft tokens per request.
         num_draft_tokens: Scalar ``K``, zero on a prefill.
+        merged_drafts: ``[batch]`` drafts each row merged, or ``None``
+            for the scalar form.
         batch_dim: The batch's dimension: ``batch_size`` for the whole
             batch, a replica's own under data parallelism
             (:func:`replica_accept_inputs`).
@@ -117,7 +121,11 @@ def accepted_lengths(
     """
     return (
         _window_lengths(merged_offsets, batch_dim)
-        - num_draft_tokens
+        - (
+            num_draft_tokens
+            if merged_drafts is None
+            else merged_drafts.cast(DType.int64).rebind([batch_dim])
+        )
         + num_accepted.cast(DType.int64).rebind([batch_dim])
     )
 
@@ -218,6 +226,7 @@ def accepted_row_plan(
     num_draft_tokens: TensorValue,
     total_rows: Dim,
     device: DeviceRef,
+    merged_drafts: TensorValue | None = None,
     *,
     plan_rows: Dim | None = None,
     batch_dim: DimLike = "batch_size",
@@ -244,6 +253,8 @@ def accepted_row_plan(
         total_rows: Row count of the captured tensors the replay gathers
             from.
         device: Device the plan is built on.
+        merged_drafts: ``[batch]`` drafts each row merged, or ``None``
+            for the scalar form.
         plan_rows: Length of the index vector, at least the accepted total.
             Defaults to ``total_rows``.
         batch_dim: The batch's dimension, as :func:`accepted_lengths`.
@@ -254,7 +265,11 @@ def accepted_row_plan(
     """
     starts = ops.rebind(merged_offsets.cast(DType.int64)[:-1], [batch_dim])
     accepted = accepted_lengths(
-        merged_offsets, num_accepted, num_draft_tokens, batch_dim=batch_dim
+        merged_offsets,
+        num_accepted,
+        num_draft_tokens,
+        merged_drafts,
+        batch_dim=batch_dim,
     )
     return _row_plan(
         starts,
@@ -724,13 +739,18 @@ class ReplicaAcceptInputs:
     """The device of the replica's ``merged_offsets_per_dev`` entry, which
     is also where :attr:`num_draft_tokens` is placed."""
 
+    merged_drafts: TensorValue | None = None
+    """The drafts each of the replica's requests merged, shape
+    ``[batch_dim]``, or ``None`` for the scalar form."""
+
 
 def replica_accept_inputs(
     merged_offsets_per_dev: Sequence[TensorValue],
     num_accepted_per_dev: Sequence[TensorValue],
-    num_draft_tokens: Dim,
+    num_draft_tokens_per_dev: Sequence[TensorValue],
     data_parallel_splits: TensorValue,
     prefix: str = "rollback",
+    merged_drafts_per_dev: Sequence[TensorValue] | None = None,
 ) -> list[ReplicaAcceptInputs]:
     """Cuts a verify's batch-wide accept into each replica's.
 
@@ -744,30 +764,44 @@ def replica_accept_inputs(
             one copy per device.
         num_accepted_per_dev: The batch's ``[batch]`` accepted draft-token
             counts, in batch order, one copy per device.
-        num_draft_tokens: The verify's draft width ``K``.
+        num_draft_tokens_per_dev: The verify's draft width as an ``int64``
+            scalar, one per device.
         data_parallel_splits: An ``int64`` host tensor of shape
             ``[replicas + 1]``: the first request of each replica, then the
             batch size.
         prefix: The prefix of the per-replica dimension names. Every
             rollback in one graph that cuts the batch needs its own.
             Defaults to ``"rollback"``.
+        merged_drafts_per_dev: The batch's ``[batch]`` per-row merged
+            draft counts, one copy per device, or ``None`` for the scalar
+            form.
 
     Returns:
         One :class:`ReplicaAcceptInputs` per device, in device order.
 
     Raises:
-        ValueError: If ``merged_offsets_per_dev`` and
-            ``num_accepted_per_dev`` have different lengths.
+        ValueError: If the per-device lists have different lengths.
     """
-    if len(merged_offsets_per_dev) != len(num_accepted_per_dev):
+    lengths = {
+        "merged_offsets_per_dev": len(merged_offsets_per_dev),
+        "num_accepted_per_dev": len(num_accepted_per_dev),
+        "num_draft_tokens_per_dev": len(num_draft_tokens_per_dev),
+    }
+    if merged_drafts_per_dev is not None:
+        lengths["merged_drafts_per_dev"] = len(merged_drafts_per_dev)
+    if len(set(lengths.values())) > 1:
         raise ValueError(
-            f"{len(merged_offsets_per_dev)} offset tensors and"
-            f" {len(num_accepted_per_dev)} accepted counts: a replica rollback"
-            " takes both on every device"
+            "a replica rollback takes one value per device, got "
+            + ", ".join(f"{name} {count}" for name, count in lengths.items())
         )
     per_replica = []
-    for replica, (offsets, num_accepted) in enumerate(
-        zip(merged_offsets_per_dev, num_accepted_per_dev, strict=True)
+    for replica, (offsets, num_accepted, num_draft_tokens) in enumerate(
+        zip(
+            merged_offsets_per_dev,
+            num_accepted_per_dev,
+            num_draft_tokens_per_dev,
+            strict=True,
+        )
     ):
         device = offsets.device
         first = data_parallel_splits[replica]
@@ -780,13 +814,22 @@ def replica_accept_inputs(
         accepted = ops.slice_tensor(
             num_accepted, [(slice(first, last), batch_dim)]
         )
+        merged_drafts = (
+            None
+            if merged_drafts_per_dev is None
+            else ops.slice_tensor(
+                merged_drafts_per_dev[replica],
+                [(slice(first, last), batch_dim)],
+            )
+        )
         per_replica.append(
             ReplicaAcceptInputs(
                 merged_offsets=offsets - offsets[0],
                 num_accepted=accepted,
-                num_draft_tokens=_shape_to_scalar(num_draft_tokens, device),
+                num_draft_tokens=num_draft_tokens,
                 batch_dim=batch_dim,
                 device=device,
+                merged_drafts=merged_drafts,
             )
         )
     return per_replica

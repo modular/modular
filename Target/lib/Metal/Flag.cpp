@@ -16,7 +16,10 @@
 #include "Device.h"
 #include "HAL/M_driver_api.h"
 
+#include "Target/lib/Support/Validate.h"
 #include <new>
+
+using M::Target::checkArgs;
 
 static NS::SharedPtr<MTL::SharedEvent> newEvent(M_driver_context &ctx) {
   NS::SharedPtr<NS::AutoreleasePool> autoreleasePool =
@@ -54,10 +57,8 @@ M_driver_status_t M_driver_flag::reset() {
 
 M_driver_status_t M_driver_flag_create(M_driver_context_t context,
                                        M_driver_flag_t *out_flag) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (out_flag == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(context, out_flag))
+    return status;
   DriverResult<M_driver_flag_t> result = M_driver_flag::create(*context);
   if (!result)
     return result.error();
@@ -67,42 +68,38 @@ M_driver_status_t M_driver_flag_create(M_driver_context_t context,
 
 M_driver_status_t M_driver_flag_destroy(M_driver_context_t context,
                                         M_driver_flag_t flag) {
-  if (context == nullptr)
-    return M_DRIVER_STATUS_BAD_CONTEXT;
-  if (flag == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(context, flag))
+    return status;
   // A queue's pending wait holds its own reference to the event.
   delete flag;
   return M_DRIVER_STATUS_SUCCESS;
 }
 
 M_driver_status_t M_driver_flag_signal(M_driver_flag_t flag, uint64_t value) {
-  if (flag == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(flag))
+    return status;
   return flag->signal(value);
 }
 
 M_driver_status_t M_driver_flag_load(M_driver_flag_t flag,
                                      uint64_t *out_value) {
-  if (flag == nullptr || out_value == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(flag, out_value))
+    return status;
   *out_value = flag->load();
   return M_DRIVER_STATUS_SUCCESS;
 }
 
 M_driver_status_t M_driver_flag_conditions(M_driver_device_t device,
                                            uint32_t *out_mask) {
-  if (device == nullptr)
-    return M_DRIVER_STATUS_BAD_DEVICE;
-  if (out_mask == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(device, out_mask))
+    return status;
   // encodeWait(event, value) only tests signaledValue >= value.
   *out_mask = M_DRIVER_FLAG_CONDITION_GEQ;
   return M_DRIVER_STATUS_SUCCESS;
 }
 
 M_driver_status_t M_driver_flag_reset(M_driver_flag_t flag) {
-  if (flag == nullptr)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  if (M_driver_status_t status = checkArgs(flag))
+    return status;
   return flag->reset();
 }

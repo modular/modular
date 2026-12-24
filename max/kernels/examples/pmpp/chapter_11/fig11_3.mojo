@@ -24,8 +24,8 @@ comptime SEG_SIZE = 256
 
 # ========================== KERNEL CODE ==========================
 def scan_kernel(
-    input: ImmPointer[Float32, ImmUntrackedOrigin],
-    output: MutPointer[Float32, MutUntrackedOrigin],
+    input: ImmPointer[Float32, ImmUnsafeUntrackedOrigin],
+    output: MutPointer[Float32, MutUnsafeUntrackedOrigin],
     N: UInt32,
 ):
     """Kogge-Stone scan kernel using shared memory.
@@ -46,23 +46,25 @@ def scan_kernel(
     var idx = block_idx.x * SEG_SIZE + tx
 
     # Read everything into shared buffer
-    buffer_s[tx] = input[idx]
+    buffer_s.unsafe_offset(tx)[] = input.unsafe_offset(idx)[]
     barrier()
 
     # Kogge-Stone scan
     var stride = 1
     while stride < Int(N):
         # Read current input from shared memory
-        var curr = buffer_s[tx]
+        var curr = buffer_s.unsafe_offset(tx)[]
         barrier()
 
         if tx + stride < SEG_SIZE:
             # Add it to buffer position
-            buffer_s[tx + stride] = Float32(buffer_s[tx + stride] + curr)
+            buffer_s.unsafe_offset(tx + stride)[] = Float32(
+                buffer_s.unsafe_offset(tx + stride)[] + curr
+            )
         barrier()
         stride *= 2
 
-    output[idx] = buffer_s[tx]
+    output.unsafe_offset(idx)[] = buffer_s.unsafe_offset(tx)[]
 
 
 # ========================== TEST CODE ==========================
@@ -78,9 +80,11 @@ def cpu_scan(
         output: Output array for scan result.
         N: Number of elements.
     """
-    output[0] = input[0]
+    output[] = input[]
     for i in range(1, Int(N)):
-        output[i] = output[i - 1] + input[i]
+        output.unsafe_offset(i)[] = (
+            output.unsafe_offset(i - 1)[] + input.unsafe_offset(i)[]
+        )
 
 
 def main() raises:

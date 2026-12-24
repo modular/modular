@@ -205,12 +205,12 @@ def fill_topk_ids[
             while clash:
                 clash = False
                 for j in range(k):
-                    if row[j] == pick:
+                    if row.unsafe_offset(j)[] == pick:
                         clash = True
                         break
                 if clash:
                     pick = draw()
-            row[k] = pick
+            row.unsafe_offset(k)[] = pick
 
 
 def routing_cdf[n_experts: Int, n_ranks: Int](out result: List[Float64]) raises:
@@ -244,7 +244,7 @@ def report_routing[
         per_expert.append(0)
     for tok in range(n_tokens):
         for k in range(top_k):
-            per_expert[Int(topk_ids[tok * top_k + k])] += 1
+            per_expert[Int(topk_ids.unsafe_offset(tok * top_k + k)[])] += 1
 
     var total = 0
     var max_expert = 0
@@ -765,8 +765,8 @@ def bench_dispatch_common[
     @inline(.always)
     def get_expert_load(dev_idx: Int, out result: ExpertLoadTally) {imm}:
         return ExpertLoadTally(
-            MutPointer[UInt64, MutUntrackedOrigin](unsafe_from_address=Int(tally_bufs_list[dev_idx].unsafe_ptr())),
-            ImmPointer[Int32, ImmUntrackedOrigin](unsafe_from_address=Int(layer_idx_bufs_list[dev_idx].unsafe_ptr())),
+            MutPointer[UInt64, MutUnsafeUntrackedOrigin](unsafe_from_address=Int(tally_bufs_list[dev_idx].unsafe_ptr())),
+            ImmPointer[Int32, ImmUnsafeUntrackedOrigin](unsafe_from_address=Int(layer_idx_bufs_list[dev_idx].unsafe_ptr())),
         )
     # fmt: on
 

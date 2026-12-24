@@ -47,7 +47,7 @@ from max.pipelines.modeling.types import RequestID
 from max.pipelines.sampling import DEFAULT_STRUCTURED_OUTPUT_BACKEND
 from max.profiler import Tracer, traced
 from max.support.math import ceildiv
-from transformers import AutoConfig
+from transformers import PreTrainedConfig
 
 if TYPE_CHECKING:
     from max.pipelines.modeling.types import PipelineTokenizer
@@ -301,7 +301,7 @@ def update_spec_decode_context_and_prepare_responses(
     return result
 
 
-def get_rope_theta(config: AutoConfig) -> float:
+def get_rope_theta(config: PreTrainedConfig) -> float:
     """Gets rope_theta from a HuggingFace config, compatible with transformers v4 and v5.
 
     Transformers v5 moved rope_theta into config.rope_parameters["rope_theta"].
@@ -928,7 +928,7 @@ class StructuredOutputHelper:
         context_batch: list[TextGenerationContextType],
         accepted_draft_tokens: npt.NDArray[np.int64],
         num_accepted: npt.NDArray[np.int64],
-        bonus_tokens: npt.NDArray[np.int64],
+        bonus_tokens: npt.NDArray[np.int32],
         next_draft_tokens: npt.NDArray[np.int64],
         bitmask_out: npt.NDArray[np.int32],
         output_context_batch: list[TextGenerationContextType] | None = None,

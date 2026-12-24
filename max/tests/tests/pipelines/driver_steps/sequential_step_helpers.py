@@ -29,8 +29,8 @@ from max.graph import (
     TensorValue,
     ops,
 )
-from max.nn._graph_ops.state_space import verify_width_operand
-from max.nn.outputs import ReturnHiddenStates
+from max.nn.outputs import LogitRows, TapSpec
+from max.pipelines.speculative.block_driver import batch_verify_width_scalar
 from max.pipelines.speculative.driver import (
     CarryDimNames,
     DecodeKVSwap,
@@ -71,7 +71,7 @@ class RecordingProposer:
     draft_cache: DraftCache = DraftCache.OWN
     split_prefix: str = "stub"
     carry_dim_names: CarryDimNames = CarryDimNames()
-    step_hidden_mode: ReturnHiddenStates = ReturnHiddenStates.ALL
+    step_hidden_tap: TapSpec = TapSpec((-1,), rows=LogitRows.ALL)
     uses_thinking_phase: bool = False
     supports_zero_draft_rows: bool = False
     # The prefill's logit slots per row: a per-row graph's static K + 1.
@@ -99,9 +99,9 @@ class RecordingProposer:
             for field in (batch.prompt_chunk, batch.verify_lengths)
             if field is not None
         )
-        if batch.verify_width is not None:
+        if batch.verify_width_scalar is not None:
             self.prefill_batch_fields += (
-                verify_width_operand(batch.verify_width),
+                batch_verify_width_scalar(batch, CPU_DEVICE),
             )
         if self.stop_at_prefill:
             raise PrefillReached

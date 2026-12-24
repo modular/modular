@@ -77,7 +77,10 @@ def legalize_topk_ids[
         def is_duplicate() {imm} -> Int:
             for i in range(top_k):
                 for j in range(i + 1, top_k):
-                    if topk_ids_for_token[i] == topk_ids_for_token[j]:
+                    if (
+                        topk_ids_for_token.unsafe_offset(i)[]
+                        == topk_ids_for_token.unsafe_offset(j)[]
+                    ):
                         return i
             return -1
 
@@ -273,12 +276,12 @@ def test_combine[
         ctx: DeviceContext[],
     ) raises {var atomic_counter, imm}:
         # the recv_buf ptrs and recv_count ptrs need to be passed in a InlinedArray
-        var recv_buf_ptrs: Array[Pointer[UInt8, MutUntrackedOrigin], 1] = [
-            recv_buf
-        ]
-        var recv_count_ptrs: Array[Pointer[UInt64, MutUntrackedOrigin], 1] = [
-            recv_count
-        ]
+        var recv_buf_ptrs: Array[
+            Pointer[UInt8, MutUnsafeUntrackedOrigin], 1
+        ] = [recv_buf]
+        var recv_count_ptrs: Array[
+            Pointer[UInt64, MutUnsafeUntrackedOrigin], 1
+        ] = [recv_count]
 
         func._call_with_pack_checked(
             ctx,
@@ -315,10 +318,10 @@ def test_combine[
     ) raises {var atomic_counter, imm}:
         # the recv_buf ptrs and recv_count ptrs need to be passed in a InlinedArray
         var combine_recv_buf_ptrs: Array[
-            Pointer[UInt8, MutUntrackedOrigin], 1
+            Pointer[UInt8, MutUnsafeUntrackedOrigin], 1
         ] = [send_buf]
         var combine_recv_count_ptrs: Array[
-            Pointer[UInt64, MutUntrackedOrigin], 1
+            Pointer[UInt64, MutUnsafeUntrackedOrigin], 1
         ] = [recv_count]
 
         ctx.enqueue_function(
@@ -425,8 +428,8 @@ def test_combine[
                     )
                     for i in range(hidden_size):
                         assert_equal(
-                            received_token[i],
-                            ref_token[i],
+                            received_token.unsafe_offset(i)[],
+                            ref_token.unsafe_offset(i)[],
                             String(token_idx)
                             + ", "
                             + String(topk_idx)

@@ -25,6 +25,7 @@ struct M_driver_memory {
   bool owning = true;
   // True only for pinned host allocations, whose `ptr` is host-dereferenceable.
   bool hostAccessible = false;
+  // Non-null only for a registered host range, whose device address is `ptr`.
   void *registeredHost = nullptr;
   // Nonzero for a range from M_driver_memory_reserve.
   uint64_t reservedSize = 0;
@@ -35,7 +36,7 @@ struct M_driver_memory {
     } else if (name == M_DRIVER_MEMORY_PROPERTY_HOST_ADDRESS) {
       if (!hostAccessible)
         return M_DRIVER_STATUS_INVALID_ARG;
-      *static_cast<void **>(value) = ptr;
+      *static_cast<void **>(value) = registeredHost ? registeredHost : ptr;
     } else if (name == M_DRIVER_MEMORY_PROPERTY_HOST_REACHABLE) {
       *static_cast<bool *>(value) = hostAccessible;
     } else {

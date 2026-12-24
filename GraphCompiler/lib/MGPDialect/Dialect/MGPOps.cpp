@@ -529,8 +529,9 @@ LogicalResult BufferGetCachedOp::canonicalize(BufferGetCachedOp op,
     rewriter.replaceAllUsesWith(op.getOutBuffer(),
                                 cachedBufferOp.getOutBuffer());
     rewriter.eraseOp(op);
+    return success();
   }
-  return success();
+  return failure();
 }
 
 //===----------------------------------------------------------------------===//
@@ -774,71 +775,6 @@ bool TensorCreateOp::extendsLifetime(size_t operandIndex, size_t resultIndex) {
 }
 
 //===----------------------------------------------------------------------===//
-// TensorSliceOp
-//===----------------------------------------------------------------------===//
-
-bool TensorSliceOp::isThrows(mlir::SymbolTable &) { return true; }
-
-LogicalResult TensorSliceOp::emitMojo(MOGG::EmitMojoState &state) {
-  using namespace MOGG;
-
-  auto primDecl = state.registry.lookupPrimitive(getOperationName());
-  MojoValue function(primitiveMojoName(primDecl));
-
-  DeviceTensorType inputType = getInput().getType();
-  MojoValue rankParam = inputType.getRank();
-  auto tensorSpec = inputType.getTensorSpec();
-  MojoValue dtypeParam =
-      state.mlirDTypeToMojoType(tensorSpec.getOptDType().value());
-
-  // input, outputSpec, and start are all runtime operands.
-  MojoValue result = state.file->var(
-      function[{rankParam, dtypeParam}](state.getMojoValuesFor(getOperands())));
-  state.setMojoValueFor(getOutput(), result);
-
-  return success();
-}
-
-LogicalResult TensorSliceOp::inferReturnTypes(
-    MLIRContext *context, std::optional<Location> location, Adaptor adaptor,
-    SmallVectorImpl<Type> &inferredReturnTypes) {
-  auto inputType = dyn_cast<DeviceTensorType>(adaptor.getInput().getType());
-  if (!inputType)
-    return mlir::emitError(location.value_or(UnknownLoc::get(context)),
-                           "expected tensor operand");
-  auto specType = dyn_cast<TensorSpecType>(adaptor.getOutputSpec().getType());
-  if (!specType)
-    return mlir::emitError(location.value_or(UnknownLoc::get(context)),
-                           "expected tensor spec operand");
-  inferredReturnTypes.emplace_back(DeviceTensorType::get(
-      context, inputType.getDevice(), specType, inputType.getMut(),
-      inputType.getStable(), inputType.getShapeOnly()));
-  return success();
-}
-
-LogicalResult TensorSliceOp::verify() {
-  DeviceTensorType inputType = getInput().getType();
-  TensorSpecType specType = getOutputSpec().getType();
-  if (inputType.getTensorSpec().getOptDType() != specType.getOptDType())
-    return emitOpError("input and output dtypes must match");
-  DeviceTensorType startType = getStart().getType();
-  if (startType.getDevice().getLabel() != kCPULabel)
-    return emitOpError("start must be on the host (cpu) device");
-  if (getDeviceContext().getType().getDevice() != inputType.getDevice())
-    return emitOpError(
-        "device context must be on the same device as the input");
-  return success();
-}
-
-bool TensorSliceOp::extendsLifetime(size_t operandIndex, size_t resultIndex) {
-  return operandIndex == getInputMutable().getOperandNumber();
-}
-
-bool TensorSliceOp::mayAlias(size_t operandIndex, size_t resultIndex) {
-  return operandIndex == getInputMutable().getOperandNumber();
-}
-
-//===----------------------------------------------------------------------===//
 // TensorExtractBufferOp
 //===----------------------------------------------------------------------===//
 
@@ -938,17 +874,11 @@ LogicalResult DebugPrintIntOp::emitMojo(MOGG::EmitMojoState &state) {
 // ModelOp
 //===----------------------------------------------------------------------===//
 
-// Builds an !mgp.opaque type with the given symbol name.
-static OpaqueType opaqueType(MLIRContext *ctx, StringRef symbol) {
-  return OpaqueType::get(ctx, StringAttr::get(ctx, symbol),
-                         /*metadata=*/{});
-}
-
 // Extends args with the weights registry and device context implicit args.
 static void appendInitExecImplicitArgs(SmallVectorImpl<Type> &args,
                                        MLIRContext *ctx,
                                        ArrayRef<DeviceRef> devices) {
-  args.push_back(opaqueType(ctx, "weights_registry"));
+  args.push_back(WeightsRegistryType::get(ctx));
 
   for (const DeviceRef &device : devices) {
     args.push_back(DeviceContextType::get(
@@ -1161,9 +1091,12 @@ LogicalResult ModelOp::verifyRegions() {
                            << numDeviceArgs << " vs " << getDevices().size()
                            << ".";
     }
-    for (auto t : initArgTypes) {
-      if (!mlir::isa<OpaqueType, DeviceContextType>(t)) {
-        return emitOpError() << "init block arguments must be !mgp.opaque or "
+    for (auto [i, t] : llvm::enumerate(initArgTypes)) {
+      bool isValid = i == 0 ? mlir::isa<WeightsRegistryType>(t)
+                            : mlir::isa<DeviceContextType>(t);
+      if (!isValid) {
+        return emitOpError() << "init block arguments must be an "
+                                "!mgp.weights_registry followed by "
                                 "!mgp.device_context, but got "
                              << t;
       }

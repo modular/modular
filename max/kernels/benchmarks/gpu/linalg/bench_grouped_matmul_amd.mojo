@@ -173,8 +173,8 @@ def _verify_buffers_gpu[
     var i = global_idx.x
     var stride = grid_dim.x * block_dim.x
     while i < Int(length):
-        var x = output[i].cast[.float32]()
-        var y = reference[i].cast[.float32]()
+        var x = output.unsafe_offset(i)[].cast[.float32]()
+        var y = reference.unsafe_offset(i)[].cast[.float32]()
         var x_nan = isnan(x)
         var y_nan = isnan(y)
         if x_nan != y_nan:
@@ -200,12 +200,12 @@ def _verify_buffers_gpu[
 
     if thread_idx.x == 0:
         var base = block_idx.x * 6
-        result[base + 0] = abs_diff_sum
-        result[base + 1] = abs_ref_sum
-        result[base + 2] = max_violation
-        result[base + 3] = out_nz
-        result[base + 4] = ref_nz
-        result[base + 5] = nan_mismatch
+        result.unsafe_offset(base + 0)[] = abs_diff_sum
+        result.unsafe_offset(base + 1)[] = abs_ref_sum
+        result.unsafe_offset(base + 2)[] = max_violation
+        result.unsafe_offset(base + 3)[] = out_nz
+        result.unsafe_offset(base + 4)[] = ref_nz
+        result.unsafe_offset(base + 5)[] = nan_mismatch
 
 
 def _block_scaled_matmul_fp8_ref(
@@ -245,18 +245,21 @@ def _block_scaled_matmul_fp8_ref(
     var accum = Float32(0)
 
     for ko in range(k_groups):
-        var a_scale = am_scales_ptr[ko].cast[.float32]()
-        var b_scale = bn_scales_ptr[ko].cast[.float32]()
+        var a_scale = am_scales_ptr.unsafe_offset(ko)[].cast[.float32]()
+        var b_scale = bn_scales_ptr.unsafe_offset(ko)[].cast[.float32]()
 
         var part = Float32(0)
         for ki in range(MXFP8_SF_VECTOR_SIZE):
-            part += am_ptr[ki].cast[.float32]() * bn_ptr[ki].cast[.float32]()
+            part += (
+                am_ptr.unsafe_offset(ki)[].cast[.float32]()
+                * bn_ptr.unsafe_offset(ki)[].cast[.float32]()
+            )
         accum += part * a_scale * b_scale
 
         am_ptr = am_ptr.unsafe_offset(MXFP8_SF_VECTOR_SIZE)
         bn_ptr = bn_ptr.unsafe_offset(MXFP8_SF_VECTOR_SIZE)
 
-    c_ptr[m * N + n] = accum
+    c_ptr.unsafe_offset(m * N + n)[] = accum
 
 
 # ===----------------------------------------------------------------------=== #

@@ -2,9 +2,9 @@
 
 # BEGIN_GENERATED
 # NOTE: Use 'update-llvm' to update these values
-LLVM_COMMIT = "c009b1ee95790ee64fe322c581221de743c5389d"
+LLVM_COMMIT = "db883809348f472bc5f16f29015581e4e2978af1"
 
-LLVM_SHA = "92c212bfa9b6589558f150eec7cec5a88251b1f5ecd5184f7a9029b290a6393c"
+LLVM_SHA = "285a73695adc87647103bab85e4609f91989bb745029a0a934c848294d3ada2b"
 # END_GENERATED
 
 PATCHES = [
@@ -30,39 +30,29 @@ PATCHES = [
     # TODO(MOTO-1590): drop once the ownership is sound across DSO boundaries.
     "//bazel/public-patches:llvm-revert-lldb-elf-section-name-string.patch",
     # llvm/llvm-project#225158 gives the llvm_libxml2_enabled config_setting
-    # group visibility to clang, lld/test and lldb, but leaves its match_any
-    # members private. Bazel checks the members' visibility from the consuming
-    # target, so lldb:ConfigHeader fails to see llvm_libxml2_auto. Let the
-    # three members inherit the package's public default.
+    # group visibility to clang, lld/test and lldb, but not all of its
+    # match_any members: llvm/llvm-project#242165 makes llvm_libxml2_auto
+    # visible to lldb only, and llvm_libxml2_external stays private. Bazel
+    # checks the members' visibility from the consuming target. Let both
+    # members inherit the package's public default.
     "//bazel/public-patches:llvm-libxml2-config-setting-visibility.patch",
     # Default the overlay's feature flags to what every build wants, so no rc
     # flag names an @llvm-project label. Parsing such a flag fetches the LLVM
     # source before analysis can start.
     "//bazel/public-patches:llvm-flag-defaults.patch",
-    # Soft-promoted half (bf16/f16) SCALAR_TO_VECTOR operands hit the
-    # "Do not know how to soft promote this operator's operand!" fatal error
-    # in SoftPromoteHalfOperand, which has no case for SCALAR_TO_VECTOR. The
-    # X86 backend forms v8bf16 = scalar_to_vector for soft-promoted bf16
-    # selects (llvm/llvm-project bec73b4b5c2f), so host code that vectorizes
-    # bf16 math crashes at DAG->DAG ISel. Promote the scalar operand to i16,
-    # build the integer vector, and bitcast back, mirroring BUILD_VECTOR.
-    "//bazel/public-patches:llvm-softpromote-scalar-to-vector.patch",
-    # llvm/llvm-project 3fdac7de5496 ("[X86] Expand f32-to-bf16 conversions
-    # without libcalls") keeps v8bf16 legal on every AVX target, but the only
-    # v8bf16/v16bf16 X86ISD::VBROADCAST selection patterns are guarded by
-    # [HasBWI, HasVLX] in X86InstrAVX512.td. On AVX2-only targets (e.g.
-    # x86-64-v3) combineBroadcasts' broadcast(bitcast(src)) ->
-    # bitcast(broadcast(src)) rewrite turns a v8i16 broadcast of a bitcast
-    # v8bf16 operand into a v8bf16-typed X86ISD::VBROADCAST, and ISel aborts
-    # with "Cannot select: v8bf16 = X86ISD::VBROADCAST". Mirror the v8f16/
-    # v16f16 patterns: select v8bf16/v16bf16 broadcasts to VPBROADCASTW(Y)
-    # under [HasAVX2, NoVLX_Or_NoBWI].
-    "//bazel/public-patches:llvm-avx2-bf16-broadcast.patch",
     # Export BranchProbability::dump() from a shared libLLVMSupport; the
     # Hexagon global scheduler calls it under LLVM_DEBUG.
     # TODO: Upstream
     "//bazel/public-patches:llvm-branchprobability-dump-abi.patch",
-    # Provides targets to enable use of `libLLVM.so` and related changes.
+    # llvm/llvm-project#242165 upstreamed libLLVM and the link_llvm_dylib flag
+    # from this patch; llvm-flag-defaults.patch turns the flag on. The rest:
+    # LLVM_ABI annotations, libLLVM linked against
+    # //bazel/internal:LLVMSupport and libLLVM.map, llc on libLLVM, the tools
+    # that stay static, clang's Basic layer as its own shared library, which
+    # liblldb links too, LLDB plugins limited to the configured targets, and
+    # two narrow pieces of mlir:Support. It also gives liblldb two things
+    # #242165 left out on macOS: -lxml2 for the system libxml2, and
+    # :HostMacOSXObjCXX as a direct dep, so it carries MemoryMonitor::Create.
     # TODO: Upstream
     "//bazel/public-patches:llvm-shared.patch",
 ]

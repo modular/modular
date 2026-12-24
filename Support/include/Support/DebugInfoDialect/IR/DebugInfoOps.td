@@ -74,7 +74,9 @@ def DebugInfo_ValueOp : DebugInfoOp<"value"> {
 
     The location expression specifies how this value relates to a source
     language variable by specifying a DI Expression that can convert the operand
-    IR value into the source language variable.
+    IR value into the source language variable. The expression is optional and
+    defaults to `#debuginfo.expr.ir_value` of the operand type; each
+    `ir_value` leaf in it must have the operand type.
 
     Example:
 

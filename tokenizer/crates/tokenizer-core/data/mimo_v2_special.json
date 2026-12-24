@@ -1,0 +1,130 @@
+{
+  "<|endoftext|>": {
+    "id": 151643,
+    "special": true
+  },
+  "<|im_start|>": {
+    "id": 151644,
+    "special": true
+  },
+  "<|im_end|>": {
+    "id": 151645,
+    "special": true
+  },
+  "<|object_ref_start|>": {
+    "id": 151646,
+    "special": true
+  },
+  "<|object_ref_end|>": {
+    "id": 151647,
+    "special": true
+  },
+  "<|box_start|>": {
+    "id": 151648,
+    "special": true
+  },
+  "<|box_end|>": {
+    "id": 151649,
+    "special": true
+  },
+  "<|quad_start|>": {
+    "id": 151650,
+    "special": true
+  },
+  "<|quad_end|>": {
+    "id": 151651,
+    "special": true
+  },
+  "<|vision_start|>": {
+    "id": 151652,
+    "special": true
+  },
+  "<|vision_end|>": {
+    "id": 151653,
+    "special": true
+  },
+  "<|vision_pad|>": {
+    "id": 151654,
+    "special": true
+  },
+  "<|image_pad|>": {
+    "id": 151655,
+    "special": true
+  },
+  "<|video_pad|>": {
+    "id": 151656,
+    "special": true
+  },
+  "<tool_call>": {
+    "id": 151657,
+    "special": false
+  },
+  "</tool_call>": {
+    "id": 151658,
+    "special": false
+  },
+  "<|fim_prefix|>": {
+    "id": 151659,
+    "special": false
+  },
+  "<|fim_middle|>": {
+    "id": 151660,
+    "special": false
+  },
+  "<|fim_suffix|>": {
+    "id": 151661,
+    "special": false
+  },
+  "<|fim_pad|>": {
+    "id": 151662,
+    "special": false
+  },
+  "<|repo_name|>": {
+    "id": 151663,
+    "special": false
+  },
+  "<|file_sep|>": {
+    "id": 151664,
+    "special": false
+  },
+  "<tool_response>": {
+    "id": 151665,
+    "special": false
+  },
+  "</tool_response>": {
+    "id": 151666,
+    "special": false
+  },
+  "<think>": {
+    "id": 151667,
+    "special": false
+  },
+  "</think>": {
+    "id": 151668,
+    "special": false
+  },
+  "<|audio_pad|>": {
+    "id": 151669,
+    "special": true
+  },
+  "<|mimo_video_start|>": {
+    "id": 151670,
+    "special": true
+  },
+  "<|mimo_video_end|>": {
+    "id": 151671,
+    "special": true
+  },
+  "<|mimo_audio_eod|>": {
+    "id": 151672,
+    "special": true
+  },
+  "<|mimo_audio_start|>": {
+    "id": 151673,
+    "special": true
+  },
+  "<|mimo_audio_end|>": {
+    "id": 151674,
+    "special": true
+  }
+}

@@ -1,0 +1,29 @@
+load("@crates//:defs.bzl", "all_crate_deps")
+load("//bazel/rust:defs.bzl", "NO_SANITIZER_COMPATIBLE_WITH", "modular_rust_test", "rust_library")
+
+# Re-export non-bazel sources (Cargo.toml, testdata, ...) so the
+# find_unreferenced_files lint still sees them; this subpackage hides them
+# from the parent workspace's exports_files glob.
+exports_files(glob(["**/*"]))
+
+# Compiles the checked-in prost/tonic output under src/gen. The cargo build
+# script only regenerates it when `buf` is installed; Bazel never does.
+rust_library(
+    name = "engine-proto",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    visibility = [
+        "//max/mach:__subpackages__",
+        "//orchestrator:__subpackages__",
+    ],
+    deps = all_crate_deps(
+        cargo_only = True,
+        normal = True,
+    ),
+)
+
+modular_rust_test(
+    name = "engine-proto_test",
+    crate = ":engine-proto",
+    target_compatible_with = NO_SANITIZER_COMPATIBLE_WITH,
+)

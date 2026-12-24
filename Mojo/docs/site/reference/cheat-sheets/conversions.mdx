@@ -223,8 +223,8 @@ a.copy() # explicit; no implicit copy
 
 ```mojo
 a[i] # ref; a constant index is checked at compile time
-a.unsafe_ptr() # -> Pointer[T] to inline, contiguous storage
-a.unsafe_ptr().unsafe_bitcast[NoneType]() # type-erased, for C void *
+a.ptr() # -> Pointer[T] to inline, contiguous storage
+a.ptr().unsafe_bitcast[NoneType]() # type-erased, for C void *
 ```
 
 Elements sit inline and back to back, like a C array, with no heap.
@@ -263,8 +263,8 @@ list.unsafe_take_allocation() # hand off the buffer as an Allocation[T]
 |--------------|----------------------------------------------------------------------------------------|---------------------------|
 | Array → List | `List(a)`                                                                              | copies                    |
 | List → Array | `l.unsafe_ptr()`<br/>&nbsp;&nbsp;&nbsp;&nbsp;`.unsafe_bitcast[Array[T, N]]()[].copy()` | `T: Copyable`             |
-| Array → SIMD | `a.unsafe_ptr()`<br/>&nbsp;&nbsp;&nbsp;&nbsp;`.unsafe_load[width=N]()`                 | numeric, `N` a power of 2 |
-| SIMD → Array | `a.unsafe_ptr()`<br/>&nbsp;&nbsp;&nbsp;&nbsp;`.unsafe_store(v)`                        | into an existing `Array`  |
+| Array → SIMD | `a.ptr()`<br/>&nbsp;&nbsp;&nbsp;&nbsp;`.unsafe_load[width=N]()`                        | numeric, `N` a power of 2 |
+| SIMD → Array | `a.ptr()`<br/>&nbsp;&nbsp;&nbsp;&nbsp;`.unsafe_store(v)`                               | into an existing `Array`  |
 | List → SIMD  | `l.unsafe_ptr()`<br/>&nbsp;&nbsp;&nbsp;&nbsp;`.unsafe_load[width=N]()`                 | numeric, `N` a power of 2 |
 | SIMD → List  | `l.unsafe_ptr()`<br/>&nbsp;&nbsp;&nbsp;&nbsp;`.unsafe_store(v)`                        | needs `len(l) >= N`       |
 
@@ -324,7 +324,8 @@ o.or_else(default) # value, or default
 <Panel title="Pointer[T]" summary="to backing buffer" table="zebra">
 
 Use `unsafe_ptr()` to access: `List`, `String`,
-`StringSpan`, `Array`, and `Span`.
+`StringSpan`, `Array`, and `Span`. For `Array`, where the compile-time
+length is greater than 0, you can use `ptr()`.
 
 <Intro>access through a pointer</Intro>
 

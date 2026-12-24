@@ -23,12 +23,10 @@ from .anytype import AnyType
 from .copyable import (
     Copyable,
     ImplicitlyCopyable,
-    IsTriviallyCopyable,
     is_trivially_copyable,
 )
 from .deinitable import (
     Deinitable,
-    IsTriviallyDeinitable,
     is_trivially_deinitable,
 )
-from .movable import Movable, IsTriviallyMovable, is_trivially_movable
+from .movable import Movable, is_trivially_movable

@@ -27,12 +27,6 @@ import extensibility
 from extensibility import (
     Fused,
     Input,
-    InputTensor,
-    InputVariadicTensors,
-    ManagedTensorSlice,
-    VariadicTensors,
-    _FusedInputVariadicTensors as FusedInputVariadicTensors,
-    _FusedOutputVariadicTensors as FusedOutputVariadicTensors,
     LoadAccess,
     Loadable,
     MutableInput,
@@ -354,25 +348,3 @@ def int_shape_fn(x: Some[Tensor]) -> Int:
 @extensibility.register_shape_function("raising_indexlist_shape_fn")
 def raising_indexlist_shape_fn(x: Some[Tensor]) raises -> IndexList[1]:
     return IndexList[1](0)
-
-
-# Unbound IO parameters must not hide a legacy shape-function tensor argument.
-@extensibility.register_shape_function("legacy_shape_tensor")
-def legacy_shape_tensor(
-    x: ManagedTensorSlice, y: InputTensor
-) -> DynamicCoord[.int, 1]:
-    return DynamicCoord[.int, 1]()
-
-
-@extensibility.register_shape_function("legacy_shape_variadic")
-def legacy_shape_variadic(
-    x: VariadicTensors, y: InputVariadicTensors
-) -> DynamicCoord[.int, 1]:
-    return DynamicCoord[.int, 1]()
-
-
-@extensibility.register_shape_function("legacy_shape_fused_variadic")
-def legacy_shape_fused_variadic(
-    x: FusedInputVariadicTensors, y: FusedOutputVariadicTensors
-) -> DynamicCoord[.int, 1]:
-    return DynamicCoord[.int, 1]()

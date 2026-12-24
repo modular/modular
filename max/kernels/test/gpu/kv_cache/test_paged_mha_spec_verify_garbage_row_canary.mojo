@@ -85,7 +85,7 @@ comptime LAYER_IDX = 0
 
 def _fill_randn[
     dtype: DType
-](buf: HostBuffer[dtype], n: Int, ctx: DeviceContext) raises:
+](mut buf: HostBuffer[dtype], n: Int, ctx: DeviceContext) raises:
     """Fills `buf` with standard normals, going through bf16 for narrow dtypes.
     """
     var tmp = ctx.enqueue_create_host_buffer[.bfloat16](n)

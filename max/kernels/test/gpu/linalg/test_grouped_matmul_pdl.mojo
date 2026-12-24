@@ -52,7 +52,8 @@ from linalg.grouped_matmul import _sm100_warp_scan, grouped_matmul
 from linalg.grouped_matmul_tile_scheduler import TileScheduler
 from linalg.matmul.gpu import _matmul_gpu
 from max.gpu import block_dim, block_idx, grid_dim, thread_idx
-from max.gpu.host import DeviceBuffer, DeviceContext, get_gpu_target
+from max.gpu.host import DeviceBuffer, DeviceContext
+from max.gpu.host.info import B200
 from max.gpu.host.compile import _compile_code
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
@@ -67,15 +68,15 @@ comptime SENTINEL = Scalar[dtype](7777.0)
 
 
 def publish_late(
-    a_dst: MutPointer[Scalar[dtype], MutUntrackedOrigin],
-    a_src: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    a_dst: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
+    a_src: MutPointer[Scalar[dtype], MutUnsafeUntrackedOrigin],
     a_len_i: Int32,
-    offsets_dst: MutPointer[UInt32, MutUntrackedOrigin],
-    offsets_src: MutPointer[UInt32, MutUntrackedOrigin],
-    ids_dst: MutPointer[Int32, MutUntrackedOrigin],
-    ids_src: MutPointer[Int32, MutUntrackedOrigin],
-    stats_dst: MutPointer[UInt32, MutUntrackedOrigin],
-    stats_src: MutPointer[UInt32, MutUntrackedOrigin],
+    offsets_dst: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    offsets_src: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    ids_dst: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    ids_src: MutPointer[Int32, MutUnsafeUntrackedOrigin],
+    stats_dst: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
+    stats_src: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
     num_experts_i: Int32,
 ):
     """Releases dependents at once, then publishes the operands late."""
@@ -86,22 +87,22 @@ def publish_late(
     var tid = block_idx.x * block_dim.x + thread_idx.x
     var stride = grid_dim.x * block_dim.x
     for i in range(tid, a_len, stride):
-        a_dst[i] = a_src[i]
+        a_dst.unsafe_offset(i)[] = a_src.unsafe_offset(i)[]
     for i in range(tid, num_experts + 1, stride):
-        offsets_dst[i] = offsets_src[i]
+        offsets_dst.unsafe_offset(i)[] = offsets_src.unsafe_offset(i)[]
     for i in range(tid, num_experts, stride):
-        ids_dst[i] = ids_src[i]
+        ids_dst.unsafe_offset(i)[] = ids_src.unsafe_offset(i)[]
     for i in range(tid, 2, stride):
-        stats_dst[i] = stats_src[i]
+        stats_dst.unsafe_offset(i)[] = stats_src.unsafe_offset(i)[]
 
 
-def stamp_around_wait(times: MutPointer[UInt64, MutUntrackedOrigin]):
+def stamp_around_wait(times: MutPointer[UInt64, MutUnsafeUntrackedOrigin]):
     """Records the device clock before and after this grid's own wait."""
     var before = global_perf_counter_ns()
     wait_on_dependent_grids()
     var after = global_perf_counter_ns()
-    times[0] = before
-    times[1] = after
+    times[] = before
+    times.unsafe_offset(1)[] = after
 
 
 def _fill_sentinel(ctx: DeviceContext, buf: DeviceBuffer[dtype], n: Int) raises:
@@ -496,9 +497,9 @@ def test_after_multiwave_dense[
 def _offsets_after_wait[
     invariant_offsets: Bool, warp_scan: Bool
 ](
-    offsets: ImmPointer[UInt32, ImmUntrackedOrigin],
+    offsets: ImmPointer[UInt32, ImmUnsafeUntrackedOrigin],
     num_active_experts: Int,
-    first_m: MutPointer[UInt32, MutUntrackedOrigin],
+    first_m: MutPointer[UInt32, MutUnsafeUntrackedOrigin],
 ):
     """Runs the grouped GEMM's scheduler on predecessor-written offsets."""
     wait_on_dependent_grids()
@@ -511,7 +512,7 @@ def _offsets_after_wait[
         num_active_experts,
         TileTensor(offsets, row_major(num_active_experts + 1)),
     )
-    first_m[0] = scheduler.fetch_next_work().m
+    first_m[] = scheduler.fetch_next_work().m
 
 
 def _offsets_ptx[
@@ -519,8 +520,8 @@ def _offsets_ptx[
 ]() raises -> String:
     return _compile_code[
         _offsets_after_wait[invariant_offsets, warp_scan],
-        emission_kind="asm",
-        target=get_gpu_target["sm_100a"](),
+        emission_kind=.asm,
+        target=B200,
     ]().asm
 
 

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import partial
 
 from max import functional as F
 from max.driver import CPU
@@ -26,7 +27,14 @@ from max.nn.common_layers.rotary_embedding import RotaryEmbedding
 from max.nn.kv_cache import KVCacheParams, MultiKVCacheParams
 from max.nn.norm import RMSNorm
 from max.nn.sequential import ModuleList
-from max.pipelines.lib import ModuleV3Outputs
+from max.pipelines.lib.output_tail import (
+    LogitRowsArg,
+    LogitsHead,
+    TailOutputs,
+    TapRecorder,
+    no_norm,
+    unified_tail,
+)
 from max.pipelines.lib.role_contracts import VisionInputs
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
 from max.tensor import Tensor
@@ -44,12 +52,13 @@ def _slot(index: int) -> Tensor:
     return F.constant(index, DType.uint32, device=CPU())
 
 
-class HYV4TextModel(Module[..., Tensor]):
+class HYV4TextModel(Module[..., TailOutputs]):
     """Embedding, iHC decoder stack, iHC head, norm and fp32-out ``lm_head``."""
 
     def __init__(self, config: HYV4Config) -> None:
         super().__init__()
         self.hc_mult = config.hc_mult
+        self.taps = tuple(config.taps)
         self.rope = RotaryEmbedding(
             dim=config.qk_rope_head_dim,
             n_heads=1,
@@ -100,11 +109,12 @@ class HYV4TextModel(Module[..., Tensor]):
         tokens: Tensor,
         kv_collection: PagedCacheValues,
         indexer_kv_collection: PagedCacheValues,
+        logit_rows: LogitRowsArg,
         input_row_offsets: Tensor,
         batch_context_length: Tensor,
         token_positions: Tensor | None = None,
         vision: VisionInputs[Tensor] | None = None,
-    ) -> Tensor:
+    ) -> TailOutputs:
         streams = self.streams(
             tokens,
             kv_collection,
@@ -114,8 +124,15 @@ class HYV4TextModel(Module[..., Tensor]):
             token_positions,
             vision,
         )
-        last = F.gather(streams, input_row_offsets[1:] - 1, axis=0)
-        return self.logits(self.head(last))
+        # The load serves the final layer only, so every tap reads the head.
+        rec = TapRecorder(self.taps, final=partial(self.head, streams))
+        return unified_tail(
+            streams,
+            logit_rows,
+            rec,
+            self.logits_head(),
+            input_row_offsets=input_row_offsets,
+        )
 
     def streams(
         self,
@@ -204,8 +221,21 @@ class HYV4TextModel(Module[..., Tensor]):
         """Collapses the streams to the final normalized hidden state."""
         return self.hc_head(streams, self.norm)
 
+    def logits_head(self, *, collapsed: bool = False) -> LogitsHead:
+        """Returns the head that projects iHC streams, or collapsed rows.
+
+        Args:
+            collapsed: Whether the rows are already :meth:`head`'s output.
+        """
+        # The tap's rows are the head's output already, so no tap norm applies.
+        return LogitsHead(
+            norm=no_norm if collapsed else self.head,
+            project=self.logits,
+            tap_norm=no_norm,
+        )
+
     def logits(self, h: Tensor) -> Tensor:
-        """Returns the float32 logits of ``h``, whole on the first device.
+        """Returns the float32 logits of ``h``, gathered over the vocabulary.
 
         The GEMM always writes its float32 accumulator, which matches the
         ``enable_lm_head_fp32`` that Hy4 checkpoints set. A split head
@@ -213,11 +243,11 @@ class HYV4TextModel(Module[..., Tensor]):
         """
         logits = F.matmul(h, self.lm_head.weight.T, out_dtype=DType.float32)
         if logits.is_distributed:
-            logits = F.allgather(logits, tensor_axis=-1).local_shards[0]
+            logits = F.allgather(logits, tensor_axis=-1)
         return logits
 
 
-class HYV4(Module[..., ModuleV3Outputs]):
+class HYV4(Module[..., TailOutputs]):
     """Unflattens the MLA and indexer cache inputs around the text model."""
 
     def __init__(self, config: HYV4Config) -> None:
@@ -236,8 +266,12 @@ class HYV4(Module[..., ModuleV3Outputs]):
         input_row_offsets: Tensor,
         batch_context_length: Tensor,
         *kv_inputs: Tensor,
-    ) -> ModuleV3Outputs:
-        """Runs the decoder stack over the tokens."""
+    ) -> TailOutputs:
+        """Runs the decoder stack over the tokens.
+
+        The positional graph keeps its logit-count slot; the head's rows are
+        each request's last token, which this wrapper derives in-graph.
+        """
         del return_n_logits
         mesh = self.language_model.embed_tokens.weight.mesh
         if mesh.num_devices > 1:
@@ -250,7 +284,11 @@ class HYV4(Module[..., ModuleV3Outputs]):
             )
             for params in self.cache_params
         )
-        logits = self.language_model(
-            tokens, mla, indexer, input_row_offsets, batch_context_length
+        return self.language_model(
+            tokens,
+            mla,
+            indexer,
+            input_row_offsets[1:] - 1,
+            input_row_offsets,
+            batch_context_length,
         )
-        return ModuleV3Outputs(next_token_logits=logits.to(mesh.devices[0]))
