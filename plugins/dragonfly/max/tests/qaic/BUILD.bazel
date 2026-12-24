@@ -66,6 +66,17 @@ modular_py_test(
     ],
 )
 
+# The grouped setup's layout checks and graph. It touches no device.
+modular_py_test(
+    name = "test_collectives_setup_groups",
+    size = "small",
+    srcs = ["test_collectives_setup_groups.py"],
+    deps = [
+        "//max/python/max/graph",
+        "//plugins/dragonfly/max/collectives",
+    ],
+)
+
 # The startup graph that sets up the qshmem group and returns each device's
 # regions. Setup lasts for the process, so the lookup without it runs in a
 # process of its own. The `-k` keyword must not appear in a target name,

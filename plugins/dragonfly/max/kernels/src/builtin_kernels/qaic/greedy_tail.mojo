@@ -204,12 +204,8 @@ struct VocabShardArgmaxOp:
 
     @staticmethod
     def workspace_size(logits_copy: Some[Tensor], logits: Some[Tensor]) -> Int:
-        """Returns the bytes of one partial key per row and compute thread.
-
-        `execute_configuration` rejects a batch of 0, but this function can't
-        raise, and a launch rejects a buffer at address 0. So the size is at
-        least 1.
-        """
+        """Returns the bytes of one partial key per row and compute thread,
+        at least 1: a launch rejects a buffer at address 0."""
         var batch = Int(logits.shape()[0].value())
         return max(1, batch * _ARGMAX_SLOTS * size_of[UInt64]())
 
@@ -221,12 +217,12 @@ struct VocabShardArgmaxOp:
         vocab_start: Int64,
         vocab_limit: Int64,
     ) raises -> LaunchConfig:
-        """Returns a launch on every core at every batch: the kernel splits
-        the columns, not the rows, over the cores, and every core reaches its
-        barrier.
+        """Returns a launch on every core at every nonzero batch: the kernel
+        splits the columns, not the rows, over the cores, and every core
+        reaches its barrier. A batch of 0 (an idle replica) launches nothing.
 
         Raises:
-            If `keys` isn't `[32 * n, 4]`, the batch isn't in `[1, n * 32]`,
+            If `keys` isn't `[32 * n, 4]`, the batch isn't in `[0, n * 32]`,
             or `logits_copy` isn't `[>= batch, vocab]`.
         """
         var batch = Int(logits.shape()[0].value())
@@ -239,9 +235,9 @@ struct VocabShardArgmaxOp:
             raise Error(
                 "dragonfly.vocab_shard_argmax: keys must be [32 * n, 4]"
             )
-        if batch < 1 or batch > key_rows:
+        if batch > key_rows:
             raise Error(
-                "dragonfly.vocab_shard_argmax: batch must be in [1, key rows]"
+                "dragonfly.vocab_shard_argmax: batch must be in [0, key rows]"
             )
         if (
             Int(logits_copy.shape()[0].value()) < batch
@@ -251,6 +247,8 @@ struct VocabShardArgmaxOp:
                 "dragonfly.vocab_shard_argmax: logits_copy must be [>= batch,"
                 " vocab]"
             )
+        if batch == 0:
+            return LaunchConfig(num_cores=0)
         return LaunchConfig(num_cores=DRAGONFLY_NUM_CORES)
 
     @staticmethod
@@ -329,10 +327,11 @@ struct PickGreedyTokenOp:
         num_ranks: Int64,
     ) raises -> LaunchConfig:
         """Returns a launch on one core; one thread of it picks every row.
+        A batch of 0 (an idle replica) launches nothing.
 
         Raises:
             If `num_ranks` is below 1, `keys` isn't `[num_ranks * n, 4]`, or
-            the batch isn't in `[1, n]`.
+            the batch isn't in `[0, n]`.
         """
         var batch = Int(out_ids.shape()[0].value())
         var rows = Int(keys.shape()[0].value())
@@ -342,11 +341,11 @@ struct PickGreedyTokenOp:
                 "dragonfly.pick_greedy_token: keys must be [num_ranks *"
                 " rows, 4]"
             )
-        if batch < 1 or batch > rows // ranks:
+        if batch > rows // ranks:
             raise Error(
                 "dragonfly.pick_greedy_token: batch exceeds a rank's keys"
             )
-        return LaunchConfig(num_cores=1)
+        return LaunchConfig(num_cores=1 if batch > 0 else 0)
 
     @staticmethod
     def execute_device(

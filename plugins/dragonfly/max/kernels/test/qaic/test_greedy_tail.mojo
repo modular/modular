@@ -21,6 +21,8 @@ equal its shard.
 """
 
 from std.sys import exit
+from extensibility import Input, Output, Tensor
+from layout.coord import Coord, CoordLike, DynamicCoord
 from max.gpu.host import DeviceContext
 
 from qaic_max import NPUExecutionConfiguration
@@ -28,6 +30,8 @@ from qaic_max import NPUExecutionConfiguration
 from builtin_kernels.qaic.utils import DRAGONFLY_NUM_CORES
 from builtin_kernels.qaic.greedy_tail import (
     GREEDY_KEY_ROW_ALIGN,
+    PickGreedyTokenOp,
+    VocabShardArgmaxOp,
     pick_greedy_token_kernel,
     vocab_shard_argmax_kernel,
 )
@@ -168,8 +172,55 @@ def check(
     return passed
 
 
+@fieldwise_init
+struct _Operand[elem_dtype: DType, n: Int](Input, Output, Tensor):
+    """An operand as far as an op's `execute_configuration` reads it."""
+
+    comptime dtype: DType = Self.elem_dtype
+    comptime rank: Int = Self.n
+    comptime _shape_types = TypeList.Splat[
+        Trait=CoordLike, Self.n, Scalar[.int]
+    ]()
+    comptime __shape_types = Self._shape_types.values
+
+    var dims: DynamicCoord[.int, Self.n]
+
+    def shape(self) -> Coord[*Self._shape_types]:
+        return self.dims
+
+
+def check_launch_cores(batch: Int, want_cores: Int) raises -> Bool:
+    """The cores both ops launch on for `batch` rows (an idle replica has
+    none, and its ops launch nothing)."""
+    print("== launch config  batch=", batch)
+    comptime vocab = 4096
+    comptime ranks = 4
+    var keys = _Operand[DType.float16, 2](DynamicCoord[.int, 2](KEY_ROWS, 4))
+    var logits = _Operand[DType.float16, 2](DynamicCoord[.int, 2](batch, vocab))
+    var argmax = VocabShardArgmaxOp.execute_configuration(
+        keys, logits, logits, Int64(0), Int64(vocab)
+    )
+    var stacked = _Operand[DType.float16, 2](
+        DynamicCoord[.int, 2](ranks * KEY_ROWS, 4)
+    )
+    var ids = _Operand[DType.int64, 1](DynamicCoord[.int, 1](batch))
+    var pick = PickGreedyTokenOp.execute_configuration(
+        ids, stacked, Int64(ranks)
+    )
+    var got = (
+        Int(argmax.get_grid_dim().x()),
+        Int(pick.get_grid_dim().x()),
+    )
+    var passed = got[0] == want_cores and got[1] == min(want_cores, 1)
+    print("  cores", got[0], got[1], " ->", "PASS" if passed else "FAIL")
+    return passed
+
+
 def main() raises:
     var results = [
+        # An idle data-parallel replica's ops launch on no core.
+        check_launch_cores(0, 0),
+        check_launch_cores(1, NUM_CORES),
         check("random", 1, 262144, 4, []),
         check("random-batch", 3, 262144, 4, []),
         # Uneven shards: the last rank holds fewer columns.

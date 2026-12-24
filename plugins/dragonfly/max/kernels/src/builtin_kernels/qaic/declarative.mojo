@@ -148,7 +148,8 @@ struct LaunchConfig(Copyable, GridBlockExecutionConfig, Movable):
         """Runs all threads of cores 0 through `num_cores - 1`.
 
         Args:
-            num_cores: How many cores to run, up to every core.
+            num_cores: How many cores to run, up to every core; 0 launches
+                nothing.
         """
         self.config = NPUExecutionConfiguration(num_cores=num_cores)
 

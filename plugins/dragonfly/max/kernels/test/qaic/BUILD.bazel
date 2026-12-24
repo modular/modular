@@ -103,6 +103,7 @@ _QSHMEM4_TESTS = [
     "test_fused_gemv_allreduce.mojo",
     "test_fused_norm_fold.mojo",
     "test_gemma4_moe_allreduce_chunks.mojo",
+    "test_grouped_collectives_4pe.mojo",
     "test_qshmem_allgather_concat_4pe.mojo",
     "test_qshmem_allgather_hier_4pe.mojo",
     "test_qshmem_collectives_4pe.mojo",

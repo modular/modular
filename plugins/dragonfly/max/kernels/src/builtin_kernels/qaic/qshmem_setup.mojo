@@ -37,6 +37,7 @@ from .qccl_comms import (
     _check_collective_group,
     _collective_group_base,
     _collective_group_stride,
+    _group_ctxs,
     _hier_forced,
     _hier_group_size,
     _launch_per_rank,
@@ -213,6 +214,7 @@ struct DragonflyCollectivesSetup:
         n_experts: Int = 0,
         max_tokens_per_rank: Int = 0,
         ep_rows: Int = 0,
+        group_size: Int = 0,
     ](
         my_rank: TensorTuple[*Outs],
         placement: TensorTuple[*Ins],
@@ -230,9 +232,13 @@ struct DragonflyCollectivesSetup:
             max_tokens_per_rank: Tokens one rank holds at most.
             ep_rows: Rows per rank the `ep_data` areas hold; 0 means
                 `max_tokens_per_rank`.
+            group_size: Devices per independent group of contiguous ranks,
+                each set up as its own collectives' devices; 0 or the device
+                count sets up one set over every device.
 
         Args:
-            my_rank: One `int32[1]` per device, set to that device's rank.
+            my_rank: One `int32[1]` per device, set to that device's rank in
+                its group.
                 `my_rank[i]` must live on `placement[i]`'s device: devices
                 share pointer bases, so a mismatch silently writes another
                 device's buffer.
@@ -260,6 +266,10 @@ struct DragonflyCollectivesSetup:
             "distributed.dragonfly.collectives.setup: one placement input per"
             " my_rank output"
         )
+        comptime assert 0 <= group_size <= num_devices, (
+            "distributed.dragonfly.collectives.setup: group_size must be 0 or"
+            " at most the device count"
+        )
         comptime assert dev_ctxs.length == num_devices, (
             "distributed.dragonfly.collectives.setup: placement inputs must be"
             " on distinct devices"
@@ -275,7 +285,16 @@ struct DragonflyCollectivesSetup:
             ep_cfg = QshmemEpConfig(
                 hidden_size, top_k, n_experts, max_tokens_per_rank, ep_rows
             )
-        qshmem_setup(dev_ctxs, ep_cfg)
+        comptime grouped = 0 < group_size < num_devices
+        comptime if grouped:
+            comptime assert group_size >= 2 and num_devices % group_size == 0, (
+                "distributed.dragonfly.collectives.setup: group_size must be"
+                " at least 2 and divide the device count"
+            )
+            comptime for g in range(num_devices // group_size):
+                qshmem_setup(_group_ctxs[group_size, g](dev_ctxs), ep_cfg)
+        else:
+            qshmem_setup(dev_ctxs, ep_cfg)
         # On each device's queue, so the write is ordered with the graph.
         comptime for i in range(num_devices):
             comptime assert conforms_to(type_of(my_rank[i]), TileTensorable)
@@ -285,7 +304,7 @@ struct DragonflyCollectivesSetup:
                 .as_unsafe_any_origin()
                 .unsafe_ptr()
                 .unsafe_mut_cast[True](),
-                i,
+                i % group_size if grouped else i,
                 dev_ctxs[i],
             )
 

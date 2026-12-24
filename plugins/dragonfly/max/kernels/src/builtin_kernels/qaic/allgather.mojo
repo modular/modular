@@ -87,6 +87,8 @@ from .qccl_comms import (
     _QCCL_MAX_RANKS,
     _HIER_MAX_GROUP,
     _graph_collective_fits,
+    _group_ctxs,
+    _group_slice,
     _hier_forced,
     _hier_group_size,
     _launch_per_rank,
@@ -332,8 +334,8 @@ struct DistributedAllGatherConcat:
             Sigs: The types of `signal_buffers` (inferred).
             _trace_name: The trace name, unused.
             axis: The axis the inputs are concatenated along; may be negative.
-            group_size: Devices per independent group; only the whole set of
-                devices, 0 or the device count, is supported.
+            group_size: Devices per independent group of contiguous ranks; 0
+                or the device count gathers over every device.
 
         Args:
             outputs: One concatenation per device.
@@ -355,9 +357,20 @@ struct DistributedAllGatherConcat:
             comptime assert (
                 Ins[i].rank == rank and Outs[i].rank == rank
             ), "an allgather takes one rank on every device"
-        comptime assert (
-            group_size == 0 or group_size == num_devices
-        ), "mo.distributed.allgather.concat on QAIC: groups are unsupported"
+        comptime assert 0 <= group_size <= num_devices, (
+            "mo.distributed.allgather.concat on QAIC: group_size must be 0 or"
+            " at most the device count"
+        )
+        comptime grouped = 0 < group_size < num_devices
+        comptime ranks = group_size if grouped else num_devices
+        comptime assert not grouped or (
+            group_size >= 2
+            and num_devices % group_size == 0
+            and group_size <= _HIER_MAX_GROUP
+        ), (
+            "mo.distributed.allgather.concat on QAIC: group_size must be at"
+            " least 2, divide the device count and fit one communicator"
+        )
         comptime assert _graph_collective_fits(num_devices), (
             "mo.distributed.allgather.concat on QAIC: at most 8 ranks on"
             " aic100 and 16 on aic200, or a rank count that splits into two"
@@ -401,28 +414,55 @@ struct DistributedAllGatherConcat:
             fill_with_unrolled=make_out_ptr
         )
 
-        # Every piece must have the same shape: the layout below comes from
-        # `inputs[0]`, and the output must hold exactly one piece per rank.
-        var elems = Int(inputs[0].shape().product())
-        comptime for i in range(num_devices):
-            if (
-                Int(inputs[i].shape().product()) != elems
-                or Int(outputs[i].shape().product()) != elems * num_devices
-            ):
-                raise Error(
-                    "mo.distributed.allgather.concat on QAIC: every input must"
-                    " have the same shape"
-                )
+        # Every group is checked before the first launch, so a bad shape
+        # leaves nothing enqueued.
+        comptime num_groups = num_devices // ranks
+        var group_rows = Array[Int, num_groups](fill=0)
+        var group_piece_row = Array[Int, num_groups](fill=0)
+        comptime for g in range(num_groups):
+            _group_gather_layout[g * ranks, ranks, gather_axis](
+                outputs, inputs, group_rows[g], group_piece_row[g]
+            )
 
-        # Rows before the gather axis, and elements per row of one piece.
-        var shape = inputs[0].shape()
-        var rows = 1
-        var piece_row = 1
-        comptime for d in range(rank):
-            comptime if d < gather_axis:
-                rows *= Int(shape[d])
-            else:
-                piece_row *= Int(shape[d])
+        comptime if grouped:
+            # Each group launches on its own devices' queues, so groups run
+            # concurrently. A group is a data-parallel replica with its own
+            # shape; an idle one is empty and gathers nothing.
+            comptime for g in range(num_groups):
+                var g_rows = group_rows[g]
+                var g_piece_row = group_piece_row[g]
+                if g_rows * g_piece_row != 0:
+                    var g_in = _group_slice[group_size, g](in_ptrs)
+                    var g_out = _group_slice[group_size, g](out_ptrs)
+                    var g_ctxs = _group_ctxs[group_size, g](dev_ctxs_input)
+                    if qshmem_enabled(dev_ctxs_input[0]):
+                        qshmem_allgather_concat[dtype](
+                            Array[
+                                MutPointer[NoneType, MutAnyOrigin], group_size
+                            ](
+                                fill_with=lambda i: (
+                                    g_in[i].unsafe_origin_cast[MutAnyOrigin]()
+                                )
+                            ),
+                            Array[
+                                MutPointer[NoneType, MutAnyOrigin], group_size
+                            ](
+                                fill_with=lambda i: (
+                                    g_out[i].unsafe_origin_cast[MutAnyOrigin]()
+                                )
+                            ),
+                            g_rows,
+                            g_piece_row,
+                            g_ctxs,
+                        )
+                    else:
+                        _allgather_concat_discrete[dtype](
+                            g_in, g_out, g_rows, g_piece_row, g_ctxs
+                        )
+            return
+
+        var rows = group_rows[0]
+        var piece_row = group_piece_row[0]
 
         comptime if num_devices == 1:
             memcopy(
@@ -482,35 +522,86 @@ struct DistributedAllGatherConcat:
             )
             return
 
-        # Without qshmem, each row's pieces are contiguous runs of the output
-        # row, so one discrete allgather per row writes them in place.
-        comptime elem_bytes = size_of[dtype]()
-        var counts = Array[Int, num_devices](fill=piece_row)
-        for row in range(rows):
-            var row_in = Array[RawPtr, num_devices](
-                fill_with=lambda i: in_ptrs[i]
+        _allgather_concat_discrete[dtype](
+            in_ptrs, out_ptrs, rows, piece_row, dev_ctxs_input
+        )
+
+
+def _group_gather_layout[
+    Outs: TypeList[Trait=Output & Tensor, ...],
+    Ins: TypeList[Trait=Input & Tensor, ...],
+    //,
+    first: Int,
+    ranks: Int,
+    gather_axis: Int,
+](
+    outputs: TensorTuple[*Outs],
+    inputs: TensorTuple[*Ins],
+    mut rows: Int,
+    mut piece_row: Int,
+) raises:
+    """Checks that the `ranks` inputs from `first` share one shape and each
+    output holds one piece per rank, then sets the rows before `gather_axis`
+    and the elements per row of one piece."""
+    var elems = Int(inputs[first].shape().product())
+    comptime for j in range(ranks):
+        if (
+            Int(inputs[first + j].shape().product()) != elems
+            or Int(outputs[first + j].shape().product()) != elems * ranks
+        ):
+            raise Error(
+                "mo.distributed.allgather.concat on QAIC: every input of a"
+                " group must have the same shape"
+            )
+    var shape = inputs[first].shape()
+    rows = 1
+    piece_row = 1
+    comptime for d in range(Ins[first].rank):
+        comptime if d < gather_axis:
+            rows *= Int(shape[d])
+        else:
+            piece_row *= Int(shape[d])
+
+
+@__allow_legacy_any_origin_fields
+def _allgather_concat_discrete[
+    num_devices: Int, //, dtype: DType
+](
+    in_ptrs: Array[Pointer[NoneType, MutUnsafeAnyOrigin], num_devices],
+    out_ptrs: Array[Pointer[NoneType, MutUnsafeAnyOrigin], num_devices],
+    rows: Int,
+    var piece_row: Int,
+    dev_ctxs_input: DeviceContextArray,
+) raises:
+    """`mo.distributed.allgather.concat` without qshmem: each row's pieces are
+    contiguous runs of the output row, so one discrete allgather per row
+    writes them in place."""
+    comptime RawPtr = Pointer[NoneType, MutUnsafeAnyOrigin]
+    comptime elem_bytes = size_of[dtype]()
+    var counts = Array[Int, num_devices](fill=piece_row)
+    for row in range(rows):
+        var row_in = Array[RawPtr, num_devices](
+            fill_with=lambda i: in_ptrs[i]
+            .unsafe_bitcast[UInt8]()
+            .unsafe_offset(row * piece_row * elem_bytes)
+            .unsafe_bitcast[NoneType]()
+        )
+
+        # Element `i` is device `i // num_devices`'s slot for rank
+        # `i % num_devices`.
+        def make_row_out(i: Int) {ref} -> RawPtr:
+            var r = i % num_devices
+            return (
+                out_ptrs[i // num_devices]
                 .unsafe_bitcast[UInt8]()
-                .unsafe_offset(row * piece_row * elem_bytes)
+                .unsafe_offset((row * num_devices + r) * piece_row * elem_bytes)
                 .unsafe_bitcast[NoneType]()
             )
 
-            # Element `i` is device `i // num_devices`'s slot for rank
-            # `i % num_devices`.
-            def make_row_out(i: Int) {ref} -> RawPtr:
-                var r = i % num_devices
-                return (
-                    out_ptrs[i // num_devices]
-                    .unsafe_bitcast[UInt8]()
-                    .unsafe_offset(
-                        (row * num_devices + r) * piece_row * elem_bytes
-                    )
-                    .unsafe_bitcast[NoneType]()
-                )
-
-            var row_out = Array[RawPtr, num_devices * num_devices](
-                fill_with=make_row_out
-            )
-            _allgather_discrete[dtype](row_in, row_out, counts, dev_ctxs_input)
+        var row_out = Array[RawPtr, num_devices * num_devices](
+            fill_with=make_row_out
+        )
+        _allgather_discrete[dtype](row_in, row_out, counts, dev_ctxs_input)
 
 
 def _qshmem_allgather_concat_hier[

@@ -1330,6 +1330,9 @@ struct Qwen4ExpPleGate:
                 ctx.target.device_kind_label(),
             )
         var rows = Int(hs.shape()[0].value())
+        # Zero rows (idle data-parallel replica): nothing to write.
+        if rows == 0:
+            return
         var embed = Int(emb.shape()[1].value())
         var hidden = Int(w_value.shape()[0].value())
         var width = Int(hs.shape()[1].value())
@@ -1508,6 +1511,9 @@ struct Qwen4ExpPleGateMxfp6:
                 ctx.target.device_kind_label(),
             )
         var rows = Int(hs.shape()[0].value())
+        # Zero rows (idle data-parallel replica): nothing to write.
+        if rows == 0:
+            return
         var embed = Int(emb.shape()[1].value())
         var width = Int(hs.shape()[1].value())
         if hidden < 1 or width % hidden != 0:
@@ -1814,6 +1820,9 @@ struct Qwen4ExpPleGateFused:
                 ctx.target.device_kind_label(),
             )
         var rows = Int(hs.shape()[0].value())
+        # Zero rows (idle data-parallel replica): nothing to write.
+        if rows == 0:
+            return
         var embed = heads * K
         var hidden = Int(w_value.shape()[0].value())
         var width = Int(hs.shape()[1].value())
@@ -2002,6 +2011,9 @@ struct Qwen4ExpPleGateFusedMxfp6:
                 ctx.target.device_kind_label(),
             )
         var rows = Int(hs.shape()[0].value())
+        # Zero rows (idle data-parallel replica): nothing to write.
+        if rows == 0:
+            return
         var embed = heads * K
         var width = Int(hs.shape()[1].value())
         if hidden < 1 or width % hidden != 0:

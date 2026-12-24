@@ -32,7 +32,9 @@ from max.nn.kv_cache import (
     RecurrentStateRegion,
 )
 from max.nn.legacy.comm import MulticastPool
+from max.pipelines import kv_cache as kv_cache_module
 from max.pipelines.lib import memory_ledger, memory_plan
+from max.pipelines.lib.interfaces import ArchConfigWithKVCache
 from max.pipelines.lib.memory_plan import FreeMemory, MemoryPlan
 from max.pipelines.lib.vision_encoder_cache import VisionCachePlan
 from test_common.mocks import DummyPipelineConfig
@@ -340,6 +342,56 @@ def test_unmeasured_budget__an_accelerator_that_reports_no_free_memory() -> (
     device.api = "npu"
     # A plugin HAL can report None: the most that could be free is the total.
     assert memory_ledger.unmeasured_budget([device], 0.7) == int(32 * GIB * 0.7)
+
+
+def test_plan_memory__subtracts_a_weight_copy_per_replica(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    device = _device_with_stats(free_memory=20 * GIB, total_memory=32 * GIB)
+    device.is_host = False
+    device.api = "npu"
+    devices = [device] * 4
+    monkeypatch.setattr(memory_plan, "load_devices", lambda specs: devices)
+    monkeypatch.setattr(memory_plan, "is_virtual_device_mode", lambda: False)
+    monkeypatch.setattr(memory_plan, "_vision_row", lambda *args: None)
+    monkeypatch.setattr(
+        memory_plan, "vision_cache_plan", lambda *args: (0, None)
+    )
+    monkeypatch.setattr(
+        kv_cache_module, "max_seq_len_fitting_in_cache", lambda **kw: None
+    )
+    arch_config = MagicMock(spec=ArchConfigWithKVCache)
+    arch_config.get_kv_params.return_value.maps_pages_on_demand = True
+    arch: Any = SimpleNamespace(
+        config=SimpleNamespace(initialize=lambda *a, **kw: arch_config),
+        requires_max_batch_context_length=False,
+        name="dp2",
+    )
+    model = SimpleNamespace(
+        device_specs=[DeviceSpec.accelerator(i) for i in range(4)],
+        max_length=1024,
+        data_parallel_degree=2,
+        weights_size=lambda: GIB,
+        kv_cache=SimpleNamespace(device_memory_utilization=0.7),
+        model_name="dp2",
+        huggingface_config=None,
+    )
+    pipeline_config: Any = SimpleNamespace(
+        models={"main": model},
+        model=model,
+        draft_model=None,
+        runtime=SimpleNamespace(
+            max_batch_size=4,
+            max_batch_input_tokens=8192,
+            max_num_input_tokens=None,
+            max_batch_total_tokens=None,
+        ),
+    )
+
+    plan = memory_plan.plan_memory(pipeline_config, arch)
+
+    # Two replicas, each holding the whole one-GiB checkpoint.
+    assert plan.available_cache_memory == 4 * int(20 * GIB * 0.7) - 2 * GIB
 
 
 def _live_device(live: int) -> MagicMock:

@@ -437,6 +437,9 @@ struct Qwen4ExpPleHashGather:
             )
         var row_bytes = ple_mxfp4_bytes_per_row(K)
         var rows = Int(emb.shape()[0].value())
+        # Zero rows (idle data-parallel replica): nothing to write.
+        if rows == 0:
+            return
         var n_seq = Int(row_offsets.shape()[0].value()) - 1
         if Int(emb.shape()[1].value()) != heads * K:
             raise Error(name, ": emb must be [T, heads * K]")
