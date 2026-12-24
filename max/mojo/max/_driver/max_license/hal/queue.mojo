@@ -335,6 +335,7 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             has_cluster_dim=_,
             has_launch_attributes=_,
             has_constant_memory=_,
+            has_shared_memory=_,
         ],
         args: UntypedKernelArgsSpan,
     ) raises HALError:
@@ -369,12 +370,16 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
                 "constant memory mappings don't reach the launch",
             )
 
+        var shared_mem_bytes = UInt32(0)
+        comptime if execution_config.has_shared_memory:
+            shared_mem_bytes = UInt32(
+                execution_config.get_near_compute_scratchpad_usage()
+            )
+
         var gpu_config = M_driver_queue_execute_config_gpu(
             grid=M_driver_dim(unchecked=grid_dim),
             block=M_driver_dim(unchecked=block_dim),
-            shared_mem_bytes=UInt32(
-                execution_config.get_near_compute_scratchpad_usage()
-            ),
+            shared_mem_bytes=shared_mem_bytes,
             attributes=attribute_span,
         )
         self._raw[].execute_function(self._handle, func, gpu_config, args)

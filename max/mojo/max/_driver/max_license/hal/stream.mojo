@@ -285,6 +285,7 @@ struct Stream[target: CompilationTarget](Deinitable, Movable):
             has_cluster_dim=_,
             has_launch_attributes=_,
             has_constant_memory=_,
+            has_shared_memory=_,
         ],
         args: UntypedKernelArgsSpan,
     ) raises HALError:

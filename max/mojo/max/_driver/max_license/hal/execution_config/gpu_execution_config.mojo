@@ -41,6 +41,7 @@ struct GPUExecutionConfiguration[
     has_cluster_dim: Bool = False,
     has_launch_attributes: Bool = False,
     has_constant_memory: Bool = False,
+    has_shared_memory: Bool = True,
 ](
     BlockExecutionConfig,
     ClusterExecutionConfig where has_cluster_dim,
@@ -51,7 +52,7 @@ struct GPUExecutionConfiguration[
     GridBlockExecutionConfig,
     LaunchAttributeHolderExecutionConfig where has_launch_attributes,
     Movable,
-    NearComputeGeneralPurposeScratchpadExecutionConfig,
+    NearComputeGeneralPurposeScratchpadExecutionConfig where has_shared_memory,
 ):
     """Describes the execution configuration of a GPU kernel launch.
 
@@ -69,7 +70,14 @@ struct GPUExecutionConfiguration[
         has_constant_memory: Whether the target supports constant memory
             mappings. If so, the configuration holds them and conforms to
             `ConstantMemoryMappingExecutionConfig`.
+        has_shared_memory: Whether the target supports dynamic shared memory.
+            If so, the configuration holds a size in bytes and conforms to
+            `NearComputeGeneralPurposeScratchpadExecutionConfig`. Unlike the
+            other flags, this one defaults to `True`.
     """
+
+    comptime _SharedMemory = Int if Self.has_shared_memory else NoneType
+    """The type of the shared memory size: `Int`, or `NoneType` without it."""
 
     # ===-------------------------------------------------------------------===#
     # Fields
@@ -78,7 +86,7 @@ struct GPUExecutionConfiguration[
     var grid_dim: Dim
     var block_dim: Dim
     var cluster_dim: Dim if Self.has_cluster_dim else NoneType
-    var shared_mem_bytes: Int
+    var shared_mem_bytes: Self._SharedMemory
     var attributes: (
         List[LaunchAttribute] if Self.has_launch_attributes else NoneType
     )
@@ -103,7 +111,7 @@ struct GPUExecutionConfiguration[
         *,
         var grid_dim: Dim,
         var block_dim: Dim,
-        var shared_mem_bytes: Int = 0,
+        var shared_mem_bytes: Self._SharedMemory = Self._SharedMemory(),
     ):
         """The 'all members' constructor with reasonable defaults set."""
         self.grid_dim = grid_dim
@@ -137,7 +145,7 @@ struct GPUExecutionConfiguration[
         var block_dim: Dim,
         var shared_mem_bytes: Int = 0,
         var attributes: List[LaunchAttribute],
-    ) where Self.has_launch_attributes:
+    ) where Self.has_launch_attributes and Self.has_shared_memory:
         """Creates a configuration with launch attributes.
 
         Args:
@@ -172,7 +180,7 @@ struct GPUExecutionConfiguration[
         var block_dim: Dim,
         var cluster_dim: Dim,
         var shared_mem_bytes: Int = 0,
-    ) where Self.has_cluster_dim:
+    ) where Self.has_cluster_dim and Self.has_shared_memory:
         """The 'all members' constructor with a cluster dimension."""
         self = Self(
             grid_dim=grid_dim,
@@ -189,7 +197,11 @@ struct GPUExecutionConfiguration[
         var cluster_dim: Dim,
         var shared_mem_bytes: Int = 0,
         var attributes: List[LaunchAttribute],
-    ) where Self.has_cluster_dim and Self.has_launch_attributes:
+    ) where (
+        Self.has_cluster_dim
+        and Self.has_launch_attributes
+        and Self.has_shared_memory
+    ):
         """Creates a cluster configuration with launch attributes.
 
         Args:
@@ -246,16 +258,21 @@ struct GPUExecutionConfiguration[
         #   hold a field, even if the runtime value of the source field is at
         #   its default value, and drop the runtime checks below. Fields that
         #   are not statically supported should always statically be rejected.
-        comptime if conforms_to(
-            U, NearComputeGeneralPurposeScratchpadExecutionConfig
-        ):
-            canonical.set_near_compute_scratchpad_usage(self.shared_mem_bytes)
-        else:
-            if self.shared_mem_bytes != 0:
-                raise HALError(
-                    STATUS_UNSUPPORTED,
-                    message="this target doesn't take dynamic shared memory",
+        comptime if Self.has_shared_memory:
+            comptime if conforms_to(
+                U, NearComputeGeneralPurposeScratchpadExecutionConfig
+            ):
+                canonical.set_near_compute_scratchpad_usage(
+                    self.shared_mem_bytes
                 )
+            else:
+                if self.shared_mem_bytes != 0:
+                    raise HALError(
+                        STATUS_UNSUPPORTED,
+                        message=(
+                            "this target doesn't take dynamic shared memory"
+                        ),
+                    )
 
         comptime if Self.has_cluster_dim:
             comptime if conforms_to(U, ClusterExecutionConfig):
@@ -342,7 +359,9 @@ struct GPUExecutionConfiguration[
         _check_launch_dims(block_dim, "block_dim")
         self.block_dim = block_dim
 
-    def get_near_compute_scratchpad_usage(self) -> Int:
+    def get_near_compute_scratchpad_usage(
+        self,
+    ) -> Int where Self.has_shared_memory:
         """Gets the near-compute scratchpad usage configuration.
 
         Returns:
@@ -352,7 +371,7 @@ struct GPUExecutionConfiguration[
 
     def set_near_compute_scratchpad_usage(
         mut self, var usage: Int
-    ) raises HALError:
+    ) raises HALError where Self.has_shared_memory:
         """Sets the near-compute scratchpad usage configuration.
 
         Args:
