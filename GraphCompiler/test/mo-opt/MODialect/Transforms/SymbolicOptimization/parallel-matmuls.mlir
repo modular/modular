@@ -3,10 +3,10 @@
 // CHECK:         @parallel_matmuls_static(%[[ACT:.*]]:{{.*}})
 // CHECK:         %[[CONCAT:.*]] = mo.concat{{.*}} : (!mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>) -> !mo.tensor<[2, 8], f32>
 // CHECK-NEXT:    %[[MATMUL:.*]] = mo.matmul(%[[ACT]], %[[CONCAT]]) : (!mo.tensor<[2, 2], f32>, !mo.tensor<[2, 8], f32>) -> !mo.tensor<[2, 8], f32>
-// CHECK-NEXT:    %[[SLICE0:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[2, 8], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[2, 2], f32>
-// CHECK-NEXT:    %[[SLICE1:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[2, 8], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[2, 2], f32>
-// CHECK-NEXT:    %[[SLICE2:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[2, 8], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[2, 2], f32>
-// CHECK-NEXT:    %[[SLICE3:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[2, 8], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[2, 2], f32>
+// CHECK-NEXT:    %[[SLICE0:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[2, 8], f32> -> !mo.tensor<[2, 2], f32>
+// CHECK-NEXT:    %[[SLICE1:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[2, 8], f32> -> !mo.tensor<[2, 2], f32>
+// CHECK-NEXT:    %[[SLICE2:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[2, 8], f32> -> !mo.tensor<[2, 2], f32>
+// CHECK-NEXT:    %[[SLICE3:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[2, 8], f32> -> !mo.tensor<[2, 2], f32>
 // CHECK-NEXT:    %[[ADD0:.*]] = mo.add({{.*}}) : !mo.tensor<[2, 2], f32>
 // CHECK-NEXT:    %[[ADD1:.*]] = mo.add({{.*}}) : !mo.tensor<[2, 2], f32>
 // CHECK-NEXT:    %[[ADD2:.*]] = mo.add({{.*}}) : !mo.tensor<[2, 2], f32>
@@ -31,10 +31,10 @@ mo.graph @parallel_matmuls_static(%A: !mo.tensor<[2, 2], f32>) -> !mo.tensor<[2,
 // CHECK:         @parallel_matmuls_static_external_constants(%[[ACT:.*]]:{{.*}})
 // CHECK:         %[[CONCAT:.*]] = mo.concat{{.*}} : (!mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>) -> !mo.tensor<[2, 8], f32>
 // CHECK-NEXT:    %[[MATMUL:.*]] = mo.matmul(%[[ACT]], %[[CONCAT]]) : (!mo.tensor<[2, 2], f32>, !mo.tensor<[2, 8], f32>) -> !mo.tensor<[2, 8], f32>
-// CHECK-NEXT:    %[[SLICE0:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[2, 8], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[2, 2], f32>
-// CHECK-NEXT:    %[[SLICE1:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[2, 8], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[2, 2], f32>
-// CHECK-NEXT:    %[[SLICE2:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[2, 8], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[2, 2], f32>
-// CHECK-NEXT:    %[[SLICE3:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[2, 8], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[2, 2], f32>
+// CHECK-NEXT:    %[[SLICE0:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[2, 8], f32> -> !mo.tensor<[2, 2], f32>
+// CHECK-NEXT:    %[[SLICE1:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[2, 8], f32> -> !mo.tensor<[2, 2], f32>
+// CHECK-NEXT:    %[[SLICE2:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[2, 8], f32> -> !mo.tensor<[2, 2], f32>
+// CHECK-NEXT:    %[[SLICE3:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[2, 8], f32> -> !mo.tensor<[2, 2], f32>
 // CHECK-NEXT:    %[[ADD0:.*]] = mo.add({{.*}}) : !mo.tensor<[2, 2], f32>
 // CHECK-NEXT:    %[[ADD1:.*]] = mo.add({{.*}}) : !mo.tensor<[2, 2], f32>
 // CHECK-NEXT:    %[[ADD2:.*]] = mo.add({{.*}}) : !mo.tensor<[2, 2], f32>
@@ -74,10 +74,10 @@ mo.graph @parallel_matmuls_static_external_constants_aliased(%A: !mo.tensor<[2, 
 // CHECK:         @parallel_batch_matmuls_static(%[[ACT:.*]]: {{.*}})
 // CHECK:    %[[CONCAT:.*]] = mo.concat[2]{{.*}} : (!mo.tensor<[2, 2, 2], f32>, !mo.tensor<[2, 2, 2], f32>, !mo.tensor<[2, 2, 2], f32>, !mo.tensor<[2, 2, 2], f32>) -> !mo.tensor<[2, 2, 8], f32>
 // CHECK-NEXT:    %[[MATMUL:.*]] = mo.batch_matmul(%[[ACT]], %[[CONCAT]]) : (!mo.tensor<[2, 2, 2], f32>, !mo.tensor<[2, 2, 8], f32>) -> !mo.tensor<[2, 2, 8], f32>
-// CHECK-NEXT:    %[[SLICE0:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[2, 2, 8], f32>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>) -> !mo.tensor<[2, 2, 2], f32>
-// CHECK-NEXT:    %[[SLICE1:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[2, 2, 8], f32>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>) -> !mo.tensor<[2, 2, 2], f32>
-// CHECK-NEXT:    %[[SLICE2:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[2, 2, 8], f32>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>) -> !mo.tensor<[2, 2, 2], f32>
-// CHECK-NEXT:    %[[SLICE3:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[2, 2, 8], f32>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>) -> !mo.tensor<[2, 2, 2], f32>
+// CHECK-NEXT:    %[[SLICE0:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[2, 2, 8], f32> -> !mo.tensor<[2, 2, 2], f32>
+// CHECK-NEXT:    %[[SLICE1:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[2, 2, 8], f32> -> !mo.tensor<[2, 2, 2], f32>
+// CHECK-NEXT:    %[[SLICE2:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[2, 2, 8], f32> -> !mo.tensor<[2, 2, 2], f32>
+// CHECK-NEXT:    %[[SLICE3:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[2, 2, 8], f32> -> !mo.tensor<[2, 2, 2], f32>
 // CHECK-NEXT:    %[[ADD0:.*]] = mo.add({{.*}}) : !mo.tensor<[2, 2, 2], f32>
 // CHECK-NEXT:    %[[ADD1:.*]] = mo.add({{.*}}) : !mo.tensor<[2, 2, 2], f32>
 // CHECK-NEXT:    %[[ADD2:.*]] = mo.add({{.*}}) : !mo.tensor<[2, 2, 2], f32>
@@ -101,10 +101,10 @@ mo.graph @parallel_batch_matmuls_static(%A: !mo.tensor<[2, 2, 2], f32>) -> !mo.t
 // CHECK:         @parallel_matmuls_insertion_point(%[[ACT:.*]]:{{.*}})
 // CHECK:         %[[CONCAT:.*]] = mo.concat{{.*}} : (!mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>) -> !mo.tensor<[2, 8], f32>
 // CHECK-NEXT:    %[[MATMUL:.*]] = mo.matmul(%[[ACT]], %[[CONCAT]]) : (!mo.tensor<[2, 2], f32>, !mo.tensor<[2, 8], f32>) -> !mo.tensor<[2, 8], f32>
-// CHECK-NEXT:    %[[SLICE0:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[2, 8], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[2, 2], f32>
-// CHECK-NEXT:    %[[SLICE1:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[2, 8], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[2, 2], f32>
-// CHECK-NEXT:    %[[SLICE2:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[2, 8], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[2, 2], f32>
-// CHECK-NEXT:    %[[SLICE3:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[2, 8], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[2, 2], f32>
+// CHECK-NEXT:    %[[SLICE0:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[2, 8], f32> -> !mo.tensor<[2, 2], f32>
+// CHECK-NEXT:    %[[SLICE1:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[2, 8], f32> -> !mo.tensor<[2, 2], f32>
+// CHECK-NEXT:    %[[SLICE2:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[2, 8], f32> -> !mo.tensor<[2, 2], f32>
+// CHECK-NEXT:    %[[SLICE3:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[2, 8], f32> -> !mo.tensor<[2, 2], f32>
 // CHECK-NEXT:    %[[ADD0:.*]] = mo.add({{.*}}) : !mo.tensor<[2, 2], f32>
 // CHECK-NEXT:    %[[ADD1:.*]] = mo.add({{.*}}) : !mo.tensor<[2, 2], f32>
 // CHECK-NEXT:    %[[ADD2:.*]] = mo.add({{.*}}) : !mo.tensor<[2, 2], f32>
@@ -127,10 +127,10 @@ mo.graph @parallel_matmuls_insertion_point(%A: !mo.tensor<[2, 2], f32>) -> !mo.t
 // CHECK:         @parallel_matmuls_static_with_device(%[[ACT:[a-zA-Z0-9_]*]]:{{.*}})
 // CHECK:         %[[CONCAT:.*]] = mo.concat{{.*}} : (!mo.tensor<[2, 2], f32, dev:0>, !mo.tensor<[2, 2], f32, dev:0>, !mo.tensor<[2, 2], f32, dev:0>, !mo.tensor<[2, 2], f32, dev:0>) -> !mo.tensor<[2, 8], f32, dev:0>
 // CHECK-NEXT:    %[[MATMUL:.*]] = mo.matmul(%[[ACT]], %[[CONCAT]]) : (!mo.tensor<[2, 2], f32, dev:0>, !mo.tensor<[2, 8], f32, dev:0>) -> !mo.tensor<[2, 8], f32, dev:0>
-// CHECK-NEXT:    %[[SLICE0:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[2, 8], f32, dev:0>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[2, 2], f32, dev:0>
-// CHECK-NEXT:    %[[SLICE1:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[2, 8], f32, dev:0>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[2, 2], f32, dev:0>
-// CHECK-NEXT:    %[[SLICE2:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[2, 8], f32, dev:0>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[2, 2], f32, dev:0>
-// CHECK-NEXT:    %[[SLICE3:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[2, 8], f32, dev:0>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[2, 2], f32, dev:0>
+// CHECK-NEXT:    %[[SLICE0:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[2, 8], f32, dev:0> -> !mo.tensor<[2, 2], f32, dev:0>
+// CHECK-NEXT:    %[[SLICE1:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[2, 8], f32, dev:0> -> !mo.tensor<[2, 2], f32, dev:0>
+// CHECK-NEXT:    %[[SLICE2:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[2, 8], f32, dev:0> -> !mo.tensor<[2, 2], f32, dev:0>
+// CHECK-NEXT:    %[[SLICE3:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[2, 8], f32, dev:0> -> !mo.tensor<[2, 2], f32, dev:0>
 // CHECK-NEXT:    %[[ADD0:.*]] = mo.add({{.*}}) : !mo.tensor<[2, 2], f32, dev:0>
 // CHECK-NEXT:    %[[ADD1:.*]] = mo.add({{.*}}) : !mo.tensor<[2, 2], f32, dev:0>
 // CHECK-NEXT:    %[[ADD2:.*]] = mo.add({{.*}}) : !mo.tensor<[2, 2], f32, dev:0>
@@ -155,10 +155,10 @@ mo.graph @parallel_matmuls_static_with_device(%A: !mo.tensor<[2, 2], f32, dev:0>
 // CHECK:         @parallel_matmuls_dynamic<[[D0:.*]]>(%[[ACT:.*]]:{{.*}})
 // CHECK:         %[[CONCAT:.*]] = mo.concat{{.*}} : (!mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>) -> !mo.tensor<[2, 8], f32>
 // CHECK-NEXT:    %[[MATMUL:.*]] = mo.matmul(%[[ACT]], %[[CONCAT]]) : (!mo.tensor<[D0, 2], f32>, !mo.tensor<[2, 8], f32>) -> !mo.tensor<[D0, 8], f32>
-// CHECK-NEXT:    %[[SLICE0:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[D0, 8], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[D0, 2], f32>
-// CHECK-NEXT:    %[[SLICE1:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[D0, 8], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[D0, 2], f32>
-// CHECK-NEXT:    %[[SLICE2:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[D0, 8], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[D0, 2], f32>
-// CHECK-NEXT:    %[[SLICE3:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[D0, 8], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[D0, 2], f32>
+// CHECK-NEXT:    %[[SLICE0:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[D0, 8], f32> -> !mo.tensor<[D0, 2], f32>
+// CHECK-NEXT:    %[[SLICE1:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[D0, 8], f32> -> !mo.tensor<[D0, 2], f32>
+// CHECK-NEXT:    %[[SLICE2:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[D0, 8], f32> -> !mo.tensor<[D0, 2], f32>
+// CHECK-NEXT:    %[[SLICE3:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[D0, 8], f32> -> !mo.tensor<[D0, 2], f32>
 // CHECK-NEXT:    %[[ADD0:.*]] = mo.add({{.*}}) : !mo.tensor<[D0, 2], f32>
 // CHECK-NEXT:    %[[ADD1:.*]] = mo.add({{.*}}) : !mo.tensor<[D0, 2], f32>
 // CHECK-NEXT:    %[[ADD2:.*]] = mo.add({{.*}}) : !mo.tensor<[D0, 2], f32>
@@ -181,7 +181,7 @@ mo.graph @parallel_matmuls_dynamic<D0>(%A: !mo.tensor<[D0, 2], f32>) -> !mo.tens
 
 // CHECK:     @parallel_matmuls_but_dynamic_weights
 // CHECK-NOT: mo.concat
-// CHECK-NOT: mo.slice
+// CHECK-NOT: mo.static.slice
 // CHECK:     mo.output
 mo.graph @parallel_matmuls_but_dynamic_weights(%A: !mo.tensor<[2, 2], f32>, %W0 : !mo.tensor<[2, 2], f32>, %W1 : !mo.tensor<[2, 2], f32>, %W2 : !mo.tensor<[2, 2], f32>, %W3 : !mo.tensor<[2, 2], f32>) -> !mo.tensor<[2, 2], f32> {
   %1 = mo.matmul(%A, %W0) : (!mo.tensor<[2, 2], f32>, !mo.tensor<[2, 2], f32>) -> !mo.tensor<[2, 2], f32>
@@ -197,10 +197,10 @@ mo.graph @parallel_matmuls_but_dynamic_weights(%A: !mo.tensor<[2, 2], f32>, %W0 
 // CHECK: @parallel_matmuls_constant_indirection
 // CHECK:         %[[CONCAT:.*]] = mo.concat
 // CHECK-NEXT:    %[[MATMUL:.*]] = mo.matmul(%[[ACT]], %[[CONCAT]]) : (!mo.tensor<[4, 768], f32>, !mo.tensor<[768, 3072], f32>) -> !mo.tensor<[4, 3072], f32>
-// CHECK-NEXT:    %[[SLICE0:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[4, 3072], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[4, 768], f32>
-// CHECK-NEXT:    %[[SLICE1:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[4, 3072], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[4, 768], f32>
-// CHECK-NEXT:    %[[SLICE2:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[4, 3072], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[4, 768], f32>
-// CHECK-NEXT:    %[[SLICE3:.*]] = mo.slice(%[[MATMUL]], {{.*}}) : (!mo.tensor<[4, 3072], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[4, 768], f32>
+// CHECK-NEXT:    %[[SLICE0:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[4, 3072], f32> -> !mo.tensor<[4, 768], f32>
+// CHECK-NEXT:    %[[SLICE1:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[4, 3072], f32> -> !mo.tensor<[4, 768], f32>
+// CHECK-NEXT:    %[[SLICE2:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[4, 3072], f32> -> !mo.tensor<[4, 768], f32>
+// CHECK-NEXT:    %[[SLICE3:.*]] = mo.static.slice[{{.*}}](%[[MATMUL]]) : !mo.tensor<[4, 3072], f32> -> !mo.tensor<[4, 768], f32>
 // CHECK-NEXT:    %[[ADD0:.*]] = mo.add({{.*}}) : !mo.tensor<[4, 768], f32>
 // CHECK-NEXT:    %[[ADD1:.*]] = mo.add({{.*}}) : !mo.tensor<[4, 768], f32>
 // CHECK-NEXT:    %[[ADD2:.*]] = mo.add({{.*}}) : !mo.tensor<[4, 768], f32>

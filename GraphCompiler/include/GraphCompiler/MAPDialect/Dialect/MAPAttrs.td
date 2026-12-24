@@ -75,6 +75,12 @@ def MAP_SliceSpecAttr : MAP_Attr<"SliceSpec", "index.slice.spec"> {
 
   let genVerifyDecl = 1;
 
+  let extraClassDeclaration = [{
+    /// Whether the spec holds every start and step. A view of such a slice
+    /// reads no bound at runtime: its extent is the out shape.
+    bool hasStaticStartsAndSteps() const;
+  }];
+
   let builders = [
     AttrBuilder<(ins
       "MOSH::ShapeAttr":$in,

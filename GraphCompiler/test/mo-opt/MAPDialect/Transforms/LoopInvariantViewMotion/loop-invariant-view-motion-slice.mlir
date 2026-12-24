@@ -336,4 +336,33 @@ mo.graph @sliceOfFusedBuffer(%buf: !mo.buffer<[10, 64], f32>,
   mo.output %output : !mo.tensor<[3, 32], f32>
 }
 
+// A map.index.static.slice holds every start and step in its spec, so it
+// hoists into a map.index.static.slice.stride, which takes no bounds.
+
+// CHECK-LABEL: mo.graph @staticSlice
+// CHECK:         map.iter.opaque
+// CHECK-NEXT:    inputs ([[INPUT9:%[^ :,]+]]: !mo.tensor<[10, 64], f32>)
+// CHECK-NEXT:    outputs ([[OUT9:%[^ :,]+]] : !mo.tensor<[3, 32], f32>) {
+// CHECK-NEXT:      [[STRIDED9:%[^ ]+]] = map.index.static.slice.stride<#map.index.slice.spec<[10, 64] -> [3, 32], starts = [1, 32], stops = [4, 64], steps = [1, 1]>> ([[INPUT9]]) : !mo.tensor<[10, 64], f32> -> !mo.tensor<[3, 32], f32>
+// CHECK-NEXT:      map.iter.elementwise.body<[3, 32]>
+// CHECK-NEXT:        index   ([[IDX9:%[^ :,]+]]: !map.index<2>)
+// CHECK-NEXT:        capturing {{{.*}}[[NEWCAP9:%[^ ]+]] = [[STRIDED9]] : !mo.tensor<[3, 32], f32>} {
+// CHECK-NOT:       map.index.static.slice
+// CHECK-NEXT:      [[VAL9:%[^ ]+]] = map.load [[NEWCAP9]]{{\[}}[[IDX9]]] : !mo.tensor<[3, 32], f32>
+mo.graph @staticSlice(%input: !mo.tensor<[10, 64], f32>) -> !mo.tensor<[3, 32], f32> {
+  %output = map.iter.opaque
+      inputs (%input : !mo.tensor<[10, 64], f32>)
+      outputs (%out : !mo.tensor<[3, 32], f32>) {
+    map.iter.elementwise.body<[3, 32]>
+        index (%idx: !map.index<2>)
+        capturing {%input0 = %input : !mo.tensor<[10, 64], f32>, %out0 = %out : !mo.tensor<[3, 32], f32>} {
+      %idx_ = map.index.static.slice<#map.index.slice.spec<[10, 64] -> [3, 32], starts = [1, 32], stops = [4, 64], steps = [1, 1]>> (%idx)
+          : !map.index<2> -> !map.index<2>
+      %val = map.load %input0[%idx_] : !mo.tensor<[10, 64], f32>
+      map.store %out0[%idx] = %val : !mo.tensor<[3, 32], f32>
+    }
+  } {device = #M.device_ref<"cpu", 0>}
+  mo.output %output : !mo.tensor<[3, 32], f32>
+}
+
 }

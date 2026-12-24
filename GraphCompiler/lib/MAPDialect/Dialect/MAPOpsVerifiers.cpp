@@ -545,24 +545,42 @@ static LogicalResult verifySliceBoundsOperandsAreRank1(
   return mlir::success();
 }
 
-LogicalResult SliceIndexOp::verify() {
-  MAP::ViewSignatureAttr signature = getSpec().getSignature();
-  auto indexTy = llvm::cast<IndexType>(getIndex().getType());
+template <typename SliceIndexOpT>
+static LogicalResult verifySliceIndexRanks(SliceIndexOpT op) {
+  MAP::ViewSignatureAttr signature = op.getSpec().getSignature();
+  auto indexTy = llvm::cast<MAP::IndexType>(op.getIndex().getType());
   if (indexTy.getRank() != signature.getOut().getRank())
-    return emitOpError() << "index rank " << indexTy.getRank()
-                         << " does not match spec's out-shape rank "
-                         << signature.getOut().getRank();
+    return op.emitOpError() << "index rank " << indexTy.getRank()
+                            << " does not match spec's out-shape rank "
+                            << signature.getOut().getRank();
 
-  auto resultTy = llvm::cast<IndexType>(getResult().getType());
+  auto resultTy = llvm::cast<MAP::IndexType>(op.getResult().getType());
   if (resultTy.getRank() != signature.getIn().getRank())
-    return emitOpError() << "result rank " << resultTy.getRank()
-                         << " does not match spec's in-shape rank "
-                         << signature.getIn().getRank();
+    return op.emitOpError() << "result rank " << resultTy.getRank()
+                            << " does not match spec's in-shape rank "
+                            << signature.getIn().getRank();
+  return mlir::success();
+}
 
+LogicalResult SliceIndexOp::verify() {
+  if (failed(verifySliceIndexRanks(*this)))
+    return mlir::failure();
   return verifySliceBoundsOperandsAreRank1(getOperation(),
                                            {std::pair{"starts", getStarts()},
                                             {"stops", getStops()},
                                             {"steps", getSteps()}});
+}
+
+//===----------------------------------------------------------------------===//
+// map.index.static.slice
+//===----------------------------------------------------------------------===//
+
+LogicalResult StaticSliceIndexOp::verify() {
+  if (failed(verifySliceIndexRanks(*this)))
+    return mlir::failure();
+  if (!getSpec().hasStaticStartsAndSteps())
+    return emitOpError() << "spec must hold every start and step";
+  return mlir::success();
 }
 
 //===----------------------------------------------------------------------===//
@@ -754,29 +772,47 @@ LogicalResult ConcatSelectOp::verify() {
 // map.index.slice.stride
 //===----------------------------------------------------------------------===//
 
-LogicalResult SliceStrideOp::verify() {
-  MAP::ViewSignatureAttr signature = getSpec().getSignature();
-  auto inputTy = M::MO::castFromTensorLike(getInput().getType());
+template <typename SliceStrideOpT>
+static LogicalResult verifySliceStrideTypes(SliceStrideOpT op) {
+  MAP::ViewSignatureAttr signature = op.getSpec().getSignature();
+  auto inputTy = M::MO::castFromTensorLike(op.getInput().getType());
   if (inputTy.getShape() != signature.getIn())
-    return emitOpError() << "input shape " << inputTy.getShape()
-                         << " does not match spec's in-shape "
-                         << signature.getIn();
+    return op.emitOpError()
+           << "input shape " << inputTy.getShape()
+           << " does not match spec's in-shape " << signature.getIn();
 
-  auto resultTy = llvm::cast<M::MO::TensorType>(getResult().getType());
+  auto resultTy = llvm::cast<M::MO::TensorType>(op.getResult().getType());
   if (resultTy.getShape() != signature.getOut())
-    return emitOpError() << "result shape " << resultTy.getShape()
-                         << " does not match spec's out-shape "
-                         << signature.getOut();
+    return op.emitOpError()
+           << "result shape " << resultTy.getShape()
+           << " does not match spec's out-shape " << signature.getOut();
 
   if (resultTy.getElementType() != inputTy.getElementType())
-    return emitOpError() << "result element type " << resultTy.getElementType()
-                         << " does not match input element type "
-                         << inputTy.getElementType();
+    return op.emitOpError()
+           << "result element type " << resultTy.getElementType()
+           << " does not match input element type " << inputTy.getElementType();
+  return mlir::success();
+}
 
+LogicalResult SliceStrideOp::verify() {
+  if (failed(verifySliceStrideTypes(*this)))
+    return mlir::failure();
   return verifySliceBoundsOperandsAreRank1(getOperation(),
                                            {std::pair{"starts", getStarts()},
                                             {"stops", getStops()},
                                             {"steps", getSteps()}});
+}
+
+//===----------------------------------------------------------------------===//
+// map.index.static.slice.stride
+//===----------------------------------------------------------------------===//
+
+LogicalResult StaticSliceStrideOp::verify() {
+  if (failed(verifySliceStrideTypes(*this)))
+    return mlir::failure();
+  if (!getSpec().hasStaticStartsAndSteps())
+    return emitOpError() << "spec must hold every start and step";
+  return mlir::success();
 }
 
 //===----------------------------------------------------------------------===//

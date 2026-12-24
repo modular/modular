@@ -1006,6 +1006,7 @@ def MAP_SliceIndexOp : MAP_Op<"index.slice", [
   Pure,
   DeclareOpInterfaceMethods<MAP_IndexTransformOpInterface, [
     "createStridedView", "mapLoopDims"]>,
+  MAP_SliceIndexOpInterface,
 ]> {
   let summary = "Project an output-shape index to the input-shape index for a slice view";
   let description = [{
@@ -1036,6 +1037,46 @@ def MAP_SliceIndexOp : MAP_Op<"index.slice", [
     `:` `(` qualified(type($index)) `,` qualified(type($starts)) `,`
         qualified(type($stops)) `,` qualified(type($steps)) `)` `->`
     qualified(type($result))
+  }];
+
+  let hasVerifier = 1;
+}
+
+//===----------------------------------------------------------------------===//
+// map.index.static.slice
+//===----------------------------------------------------------------------===//
+
+def MAP_StaticSliceIndexOp : MAP_Op<"index.static.slice", [
+  DeclareOpInterfaceMethods<MAP_FlattenableOpInterface, ["getOutputLayout"]>,
+  Pure,
+  DeclareOpInterfaceMethods<MAP_IndexTransformOpInterface, [
+    "createStridedView", "mapLoopDims"]>,
+  MAP_SliceIndexOpInterface,
+]> {
+  let summary = "Project an output-shape index to the input-shape index for a static slice view";
+  let description = [{
+    Projects the loop's output-shape index to the input-shape index of a
+    `mo.static.slice`: `result[d] = index[d] * steps[d] + starts[d]`. `spec`
+    holds every start and step, so the op takes no bounds operands. A negative
+    start counts from the end of its dimension. `spec` holds a stop only where
+    the shapes give one.
+
+    Example:
+    ```mlir
+    %idx_ = map.index.static.slice<#map.index.slice.spec<[10, 64] -> [3, 32], starts = [1, 32], stops = [4, 64], steps = [1, 1]>>(%idx)
+        : !map.index<2> -> !map.index<2>
+    ```
+  }];
+
+  let arguments = (ins
+    MAP_SliceSpecAttr:$spec,
+    MAP_AnyIndex:$index
+  );
+  let results = (outs MAP_AnyIndex:$result);
+
+  let assemblyFormat = [{
+    `<` qualified($spec) `>` `(` $index `)` attr-dict
+    `:` qualified(type($index)) `->` qualified(type($result))
   }];
 
   let hasVerifier = 1;
@@ -1207,6 +1248,45 @@ def MAP_SliceStrideOp : MAP_Op<"index.slice.stride", [
     `:` `(` qualified(type($input)) `,` qualified(type($starts)) `,`
         qualified(type($stops)) `,` qualified(type($steps)) `)` `->`
     qualified(type($result))
+  }];
+
+  let hasVerifier = 1;
+}
+
+//===----------------------------------------------------------------------===//
+// map.index.static.slice.stride
+//===----------------------------------------------------------------------===//
+
+def MAP_StaticSliceStrideOp : MAP_Op<"index.static.slice.stride", [
+  DeclareOpInterfaceMethods<MAP_FlattenableOpInterface, ["getOutputLayout"]>,
+  ParentOneOf<["IterOpaqueOp"]>,
+  Pure,
+  MAP_StrideViewOpInterface,
+  DeclareOpInterfaceMethods<LowerableToMOGGInterface>,
+]> {
+  let summary = "Materialize a slice view of `input` from the starts and steps in its spec";
+  let description = [{
+    The view `map.index.static.slice` hoists to: a `map.index.slice.stride`
+    whose `spec` holds every start and step, so it takes no bounds operands.
+    The view's extent is its result shape, and `spec`'s stops are not read. A
+    negative start counts from the end of its dimension.
+
+    Example:
+    ```mlir
+    %strided = map.index.static.slice.stride<#map.index.slice.spec<[10, 64] -> [3, 32], starts = [1, 32], stops = [?, ?], steps = [1, 1]>>(%input)
+        : !mo.tensor<[10, 64], f32> -> !mo.tensor<[3, 32], f32>
+    ```
+  }];
+
+  let arguments = (ins
+    MAP_SliceSpecAttr:$spec,
+    AnyTypeOf<[MO_Tensor, MO_Buffer]>:$input
+  );
+  let results = (outs MO_Tensor:$result);
+
+  let assemblyFormat = [{
+    `<` qualified($spec) `>` `(` $input `)` attr-dict
+    `:` qualified(type($input)) `->` qualified(type($result))
   }];
 
   let hasVerifier = 1;

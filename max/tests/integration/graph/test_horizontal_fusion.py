@@ -448,7 +448,11 @@ def test_elementwise_result_escapes_through_slice(
     a_np = np.random.randn(4, 8, 16).astype(np.float32)
     b_np = np.random.randn(4, 8, 16).astype(np.float32)
     out0, out1 = run_and_verify_fusion(
-        session, graph, a_np, b_np, fused=r"mo\.add.*mo\.slice.*mo\.relu"
+        session,
+        graph,
+        a_np,
+        b_np,
+        fused=r"mo\.add.*mo\.static\.slice.*mo\.relu",
     )
     x_np = a_np + b_np
     np.testing.assert_allclose(out0, x_np, rtol=1e-5, atol=1e-5)
@@ -475,7 +479,11 @@ def test_elementwise_result_escapes_through_slice_dynamic(
     a_np = np.random.randn(5, 8, 16).astype(np.float32)
     b_np = np.random.randn(5, 8, 16).astype(np.float32)
     out0, out1 = run_and_verify_fusion(
-        session, graph, a_np, b_np, fused=r"mo\.add.*mo\.slice.*mo\.relu"
+        session,
+        graph,
+        a_np,
+        b_np,
+        fused=r"mo\.add.*mo\.static\.slice.*mo\.relu",
     )
     x_np = a_np + b_np
     np.testing.assert_allclose(out0, x_np, rtol=1e-5, atol=1e-5)
@@ -504,7 +512,11 @@ def test_elementwise_result_escapes_through_slice_cast(
     a_np = np.random.randn(4, 8, 16).astype(np.float32)
     b_np = np.random.randn(4, 8, 16).astype(np.float32)
     out0, out1 = run_and_verify_fusion(
-        session, graph, a_np, b_np, fused=r"mo\.add.*mo\.slice.*mo\.cast"
+        session,
+        graph,
+        a_np,
+        b_np,
+        fused=r"mo\.add.*mo\.static\.slice.*mo\.cast",
     )
     x_np = a_np + b_np
     np.testing.assert_allclose(out0, x_np, rtol=1e-5, atol=1e-5)

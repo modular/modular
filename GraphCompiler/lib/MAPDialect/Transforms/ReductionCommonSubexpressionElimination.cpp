@@ -341,7 +341,7 @@ std::optional<RowPosition> findPositionAlongRow(Value index, Value phaseIndex,
       findPositionAlongRow(transform.getIndex(), phaseIndex, axis);
   if (!position)
     return std::nullopt;
-  if (auto slice = dyn_cast<SliceIndexOp>(*transform)) {
+  if (auto slice = dyn_cast<SliceIndexOpInterface>(transform.getOperation())) {
     SliceSpecAttr spec = slice.getSpec();
     for (auto [d, start, step] : llvm::enumerate(spec.getStarts().asArrayRef(),
                                                  spec.getSteps().asArrayRef()))

@@ -13,11 +13,9 @@ mo.graph @gather_to_split<D0>(
   %idx2 = mo.constant <#M.dense_array<2> : tensor<1xsi64>> : !mo.tensor<[1], si64>
 
   // The gathers become a split, which the pass then lowers to slices.
-  // CHECK-DAG: %[[START1:.*]] = mo.constant <#M.dense_array<1, 0, 0> : !M.array<3xsi64>> : !mo.tensor<[3], si64>
-  // CHECK-DAG: %[[START2:.*]] = mo.constant <#M.dense_array<2, 0, 0> : !M.array<3xsi64>> : !mo.tensor<[3], si64>
-  // CHECK: %[[PIECE0:.*]] = mo.slice(%[[INPUT]], {{.*}}) : {{.*}} -> !mo.tensor<[1, [[D0]], 10], f32>
-  // CHECK-NEXT: %[[PIECE1:.*]] = mo.slice(%[[INPUT]], %[[START1]], {{.*}}) : {{.*}} -> !mo.tensor<[1, [[D0]], 10], f32>
-  // CHECK-NEXT: %[[PIECE2:.*]] = mo.slice(%[[INPUT]], %[[START2]], {{.*}}) : {{.*}} -> !mo.tensor<[1, [[D0]], 10], f32>
+  // CHECK: %[[PIECE0:.*]] = mo.static.slice[starts = [0, 0, 0], steps = [1, 1, 1]](%[[INPUT]]) : {{.*}} -> !mo.tensor<[1, [[D0]], 10], f32>
+  // CHECK-NEXT: %[[PIECE1:.*]] = mo.static.slice[starts = [1, 0, 0], steps = [1, 1, 1]](%[[INPUT]]) : {{.*}} -> !mo.tensor<[1, [[D0]], 10], f32>
+  // CHECK-NEXT: %[[PIECE2:.*]] = mo.static.slice[starts = [2, 0, 0], steps = [1, 1, 1]](%[[INPUT]]) : {{.*}} -> !mo.tensor<[1, [[D0]], 10], f32>
   %gather0 = mo.gather(%input, %idx0) [axis = 0]
   : (!mo.tensor<[3, D0, 10], f32>, !mo.tensor<[1], si64>) -> !mo.tensor<[1, D0, 10], f32>
   %gather1 = mo.gather(%input, %idx1) [axis = 0]
@@ -54,11 +52,9 @@ mo.graph @gather_to_split_with_device<D0>(
   %idx1 = mo.constant <#M.dense_array<1> : tensor<1xsi64>> : !mo.tensor<[1], si64, dev:0>
   %idx2 = mo.constant <#M.dense_array<2> : tensor<1xsi64>> : !mo.tensor<[1], si64, dev:0>
 
-  // CHECK-DAG: %[[START1:.*]] = mo.constant <#M.dense_array<1, 0, 0> : !M.array<3xsi64>> : !mo.tensor<[3], si64>
-  // CHECK-DAG: %[[START2:.*]] = mo.constant <#M.dense_array<2, 0, 0> : !M.array<3xsi64>> : !mo.tensor<[3], si64>
-  // CHECK: %[[PIECE0:.*]] = mo.slice(%[[INPUT]], {{.*}}) : {{.*}} -> !mo.tensor<[1, [[D0]], 10], f32, dev:0>
-  // CHECK-NEXT: %[[PIECE1:.*]] = mo.slice(%[[INPUT]], %[[START1]], {{.*}}) : {{.*}} -> !mo.tensor<[1, [[D0]], 10], f32, dev:0>
-  // CHECK-NEXT: %[[PIECE2:.*]] = mo.slice(%[[INPUT]], %[[START2]], {{.*}}) : {{.*}} -> !mo.tensor<[1, [[D0]], 10], f32, dev:0>
+  // CHECK: %[[PIECE0:.*]] = mo.static.slice[starts = [0, 0, 0], steps = [1, 1, 1]](%[[INPUT]]) : {{.*}} -> !mo.tensor<[1, [[D0]], 10], f32, dev:0>
+  // CHECK-NEXT: %[[PIECE1:.*]] = mo.static.slice[starts = [1, 0, 0], steps = [1, 1, 1]](%[[INPUT]]) : {{.*}} -> !mo.tensor<[1, [[D0]], 10], f32, dev:0>
+  // CHECK-NEXT: %[[PIECE2:.*]] = mo.static.slice[starts = [2, 0, 0], steps = [1, 1, 1]](%[[INPUT]]) : {{.*}} -> !mo.tensor<[1, [[D0]], 10], f32, dev:0>
   %gather0 = mo.gather(%input, %idx0) [axis = 0]
   : (!mo.tensor<[3, D0, 10], f32, dev:0>, !mo.tensor<[1], si64, dev:0>) -> !mo.tensor<[1, D0, 10], f32, dev:0>
   %gather1 = mo.gather(%input, %idx1) [axis = 0]

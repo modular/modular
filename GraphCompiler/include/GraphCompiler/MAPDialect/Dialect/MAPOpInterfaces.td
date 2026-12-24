@@ -395,6 +395,26 @@ def MAP_IndexTransformOpInterface : OpInterface<"IndexTransformOpInterface"> {
   }];
 }
 
+def MAP_SliceIndexOpInterface : OpInterface<"SliceIndexOpInterface"> {
+  let description = [{
+    Common interface for the index transforms of a slice view:
+    `map.index.slice`, which reads its bounds from its operands, and
+    `map.index.static.slice`, whose spec holds every start and step.
+  }];
+  let cppNamespace = "::M::MAP";
+
+  let methods = [
+    InterfaceMethod<
+      "Returns the index operand this op transforms.",
+      "::mlir::Value", "getIndex", (ins), "return $_op.getIndex();"
+    >,
+    InterfaceMethod<
+      "Returns the slice's shapes and bounds.",
+      "::M::MAP::SliceSpecAttr", "getSpec", (ins), "return $_op.getSpec();"
+    >,
+  ];
+}
+
 def MAP_DynamicShapeIndexOpInterface
     : OpInterface<"DynamicShapeIndexOpInterface"> {
   let description = [{
@@ -420,8 +440,8 @@ def MAP_DynamicShapeIndexOpInterface
 def MAP_StrideViewOpInterface : OpInterface<"StrideViewOpInterface"> {
   let description = [{
     Common interface for the hoisted stride views -- `map.index.slice.stride`,
-    `map.index.broadcast.stride`, `map.index.reshape.stride`,
-    `map.index.transpose.stride` -- the form
+    `map.index.static.slice.stride`, `map.index.broadcast.stride`,
+    `map.index.reshape.stride`, `map.index.transpose.stride` -- the form
     `IndexTransformOpInterface::createStridedView` materializes. Each produces
     a tensor of its view's OUTPUT shape over storage it does not own.
   }];

@@ -536,6 +536,59 @@ LogicalResult lowerSliceToForeach(MO::SliceOp op) {
   return success();
 }
 
+// Lowers mo.static.slice like lowerSliceToForeach, via map.index.static.slice.
+// The loop reads the sliced tensor alone.
+LogicalResult lowerStaticSliceToForeach(MO::Static::SliceOp op) {
+  MLIRContext *ctx = op->getContext();
+  Location loc = op->getLoc();
+  OpBuilder builder(op);
+
+  auto inputTy = cast<MO::TensorType>(op.getInput().getType());
+  auto outputTy = cast<MO::TensorType>(op.getResult().getType());
+  MOSH::ShapeAttr outShape = outputTy.getShape();
+  int64_t rank = outShape.getRank();
+
+  // A slice spec marks a bound read at runtime with this value.
+  for (ArrayRef<int64_t> bounds : {op.getStarts(), op.getSteps()})
+    if (llvm::is_contained(bounds, ShapedType::kDynamic))
+      return op.emitOpError("MOToMAP: a start or step of ")
+             << ShapedType::kDynamic << " is not supported";
+
+  MAP::SliceSpecAttr spec = MAP::getStaticSliceSpec(
+      [&] { return op->emitOpError("MOToMAP: "); }, inputTy.getShape(),
+      outShape, op.getStarts(), op.getSteps());
+  if (!spec)
+    return failure();
+
+  auto foreachOp = MAP::IterElementwiseOp::create(
+      builder, loc,
+      /*resultTypes=*/SmallVector<Type>{outputTy},
+      /*shape=*/outShape,
+      /*inputs=*/op->getOperands(),
+      /*chain=*/Value(),
+      /*fusionInfo=*/
+      MOGG::FusionInfoAttr::get(ctx, MOGG::createFusionLeaf(op)));
+  stampAsyncLaunch(foreachOp, op);
+
+  // Body block args: [input, output, map.index<rank>].
+  Block *body = &foreachOp.getBody().emplaceBlock();
+  BlockArgument inputArg = body->addArgument(inputTy, loc);
+  BlockArgument outputArg = body->addArgument(outputTy, loc);
+  Type indexTy = MAP::IndexType::get(ctx, rank);
+  BlockArgument idxArg = body->addArgument(indexTy, loc);
+
+  OpBuilder bodyBuilder = OpBuilder::atBlockEnd(body);
+  Value innerIdx =
+      MAP::StaticSliceIndexOp::create(bodyBuilder, loc, indexTy, spec, idxArg);
+  Value loaded = MAP::LoadOp::create(
+      bodyBuilder, loc, outputTy.getElementType(), inputArg, innerIdx);
+  MAP::StoreOp::create(bodyBuilder, loc, outputArg, idxArg, loaded);
+
+  op->replaceAllUsesWith(foreachOp.getResults());
+  op->erase();
+  return success();
+}
+
 // Lowers mo.concat to a map.iter.elementwise over the output shape: the body
 // reads each element from the one input holding it, through a
 // map.index.concat.select whose region per input loads at the rebased index,
@@ -900,6 +953,9 @@ FailureOr<Operation *> lowerOp(Operation *op, MOGG::MojoRegistry &registry) {
   return TypeSwitch<Operation *, FailureOr<Operation *>>(op)
       .Case([&](MO::SliceOp view) {
         return lowerView(view, registry, lowerSliceToForeach);
+      })
+      .Case([&](MO::Static::SliceOp view) {
+        return lowerView(view, registry, lowerStaticSliceToForeach);
       })
       .Case([&](MO::TransposeOp view) {
         return lowerView(view, registry, lowerTransposeToForeach);

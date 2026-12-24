@@ -49,3 +49,42 @@
 // dim is what the walk is checked against.
 // expected-error @below{{dim 0: start/step walk out of bounds for in-shape dim 10, got start=9, step=-5, out-shape dim 3}}
 #spec = #map.index.slice.spec<[10, 64] -> [3, 32], starts = [9, 32], stops = [-1, 64], steps = [-5, 1]>
+
+// -----
+
+// map.index.static.slice.stride takes no bounds operands, so its spec can't
+// leave a start or step to be read at runtime.
+mo.graph @staticSliceStrideDynamicStart(%input: !mo.tensor<[10, 64], f32>) -> !mo.tensor<[3, 32], f32> {
+  %output = map.iter.opaque
+      inputs (%input : !mo.tensor<[10, 64], f32>)
+      outputs (%out : !mo.tensor<[3, 32], f32>) {
+    // expected-error @below{{'map.index.static.slice.stride' op spec must hold every start and step}}
+    %view = map.index.static.slice.stride<#map.index.slice.spec<[10, 64] -> [3, 32], starts = [?, 32], stops = [4, 64], steps = [1, 1]>> (%input) : !mo.tensor<[10, 64], f32> -> !mo.tensor<[3, 32], f32>
+    map.iter.elementwise.body<[3, 32]>
+        index (%idx: !map.index<2>)
+        capturing {%view0 = %view : !mo.tensor<[3, 32], f32>, %out0 = %out : !mo.tensor<[3, 32], f32>} {
+      %val = map.load %view0[%idx] : !mo.tensor<[3, 32], f32>
+      map.store %out0[%idx] = %val : !mo.tensor<[3, 32], f32>
+    }
+  } {device = #M.device_ref<"cpu", 0>}
+  mo.output %output : !mo.tensor<[3, 32], f32>
+}
+
+// -----
+
+// map.index.static.slice takes no bounds operands either.
+mo.graph @staticSliceDynamicStep(%input: !mo.tensor<[10, 64], f32>) -> !mo.tensor<[3, 32], f32> {
+  %output = map.iter.elementwise<[3, 32]>
+      inputs  (%input: !mo.tensor<[10, 64], f32>)
+      outputs (%out: !mo.tensor<[3, 32], f32>)
+      index   (%idx: !map.index<2>)
+      -> !mo.tensor<[3, 32], f32>
+  {
+    // expected-error @below{{'map.index.static.slice' op spec must hold every start and step}}
+    %idx_ = map.index.static.slice<#map.index.slice.spec<[10, 64] -> [3, 32], starts = [1, 32], stops = [4, 64], steps = [?, 1]>> (%idx)
+        : !map.index<2> -> !map.index<2>
+    %val = map.load %input[%idx_] : !mo.tensor<[10, 64], f32>
+    map.store %out[%idx] = %val : !mo.tensor<[3, 32], f32>
+  }
+  mo.output %output : !mo.tensor<[3, 32], f32>
+}

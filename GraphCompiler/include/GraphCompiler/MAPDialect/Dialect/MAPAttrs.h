@@ -22,7 +22,9 @@
 #include "GraphCompiler/MOSHDialect/MOSHAttrs.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/BuiltinAttributes.h"
+#include "mlir/IR/Diagnostics.h"
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
 //===----------------------------------------------------------------------===//
@@ -42,6 +44,17 @@ namespace M::MAP {
 llvm::SmallVector<int64_t> inferSliceSteps(MOSH::ShapeAttr out,
                                            llvm::ArrayRef<int64_t> starts,
                                            llvm::ArrayRef<int64_t> stops);
+
+/// Returns the spec of a slice that keeps `out` of `in`, read from `starts`
+/// in `steps`, or null after reporting through `emitError` when those don't
+/// describe a slice. A start is normalized against a static dim, as
+/// `mo.slice` normalizes it. The spec holds a stop where both dims are static
+/// and `?` elsewhere.
+SliceSpecAttr
+getStaticSliceSpec(llvm::function_ref<mlir::InFlightDiagnostic()> emitError,
+                   MOSH::ShapeAttr in, MOSH::ShapeAttr out,
+                   llvm::ArrayRef<int64_t> starts,
+                   llvm::ArrayRef<int64_t> steps);
 
 } // namespace M::MAP
 

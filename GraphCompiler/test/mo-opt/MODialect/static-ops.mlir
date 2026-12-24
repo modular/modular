@@ -155,3 +155,16 @@ mo.graph @static_reshape_preceding_rebind<A, B>(%arg0: !mo.tensor<[A, B], si64>)
   // CHECK-NEXT: mo.output %[[RES]] : !mo.tensor<[10], si64>
   mo.output %2 : !mo.tensor<[10], si64>
 }
+
+//===----------------------------------------------------------------------===//
+// Static_SliceOp
+//===----------------------------------------------------------------------===//
+
+// CHECK: mo.graph @static_slice<[[N:.*]]>(%[[FROM:.*]]: !mo.tensor<[[[N]], 8], f32>) -> !mo.tensor<[1, 4], f32> {
+mo.graph @static_slice<N>(%from: !mo.tensor<[N, 8], f32>) -> !mo.tensor<[1, 4], f32> {
+  // CHECK-NEXT: %[[RES:.*]] = mo.static.slice[starts = [-1, 0], steps = [1, 2]](%[[FROM]]) : !mo.tensor<[[[N]], 8], f32> -> !mo.tensor<[1, 4], f32>
+  %res = mo.static.slice[starts = [-1, 0], steps = [1, 2]](%from)
+    : !mo.tensor<[N, 8], f32> -> !mo.tensor<[1, 4], f32>
+  // CHECK-NEXT: mo.output %[[RES]] : !mo.tensor<[1, 4], f32>
+  mo.output %res : !mo.tensor<[1, 4], f32>
+}

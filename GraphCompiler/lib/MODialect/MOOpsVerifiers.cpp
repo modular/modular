@@ -1364,6 +1364,25 @@ LogicalResult Static::ReshapeOp::verify() {
 }
 
 //===----------------------------------------------------------------------===//
+// Static::SliceOp
+//===----------------------------------------------------------------------===//
+
+LogicalResult Static::SliceOp::verify() {
+  size_t rank = getInput().getType().getRank();
+  if (getType().getRank() != rank)
+    return emitOpError("input and result ranks do not match");
+
+  if (getStarts().size() != rank || getSteps().size() != rank)
+    return emitOpError("starts and steps must each have ")
+           << rank << " entries, one per dimension";
+
+  if (llvm::is_contained(getSteps(), 0))
+    return emitOpError("steps must be nonzero");
+
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
 // ShapeOfOp
 //===----------------------------------------------------------------------===//
 

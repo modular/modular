@@ -55,7 +55,8 @@ bool isOne(Value val) {
     return false;
 
   // Look through views.
-  if (isa<RebindOp, Static::BroadcastToOp, SliceOp, TransposeOp>(definingOp))
+  if (isa<RebindOp, Static::BroadcastToOp, SliceOp, Static::SliceOp,
+          TransposeOp>(definingOp))
     return isOne(definingOp->getOperand(0));
 
   if (auto asCst = dyn_cast<ConstantOp>(definingOp)) {
@@ -1472,9 +1473,41 @@ OpFoldResult SliceOp::fold(FoldAdaptor adaptor) {
   return foldSliceHelper(*this, adaptor);
 }
 
+// Returns the input of the static broadcast that a slice with `steps` and
+// result type `resTy` reads through `input`, when the slice keeps every
+// dimension the broadcast does not expand. The slice is then a smaller
+// broadcast of that input: every value along an expanded dimension is the
+// same, so the slice bounds there don't matter.
+static Value getInputOfSlicedBroadcast(TensorValue input, TensorType resTy,
+                                       ArrayRef<int64_t> steps) {
+  auto bcast = input.getDefiningOp<Static::BroadcastToOp>();
+  if (!bcast)
+    return nullptr;
+
+  TensorType srcTy = bcast.getInput().getType();
+  TensorType inTy = input.getType();
+  if (!srcTy.hasStaticShape() || !inTy.hasStaticShape() ||
+      !resTy.hasStaticShape())
+    return nullptr;
+
+  SmallVector<int64_t> srcDims = srcTy.getIntDims();
+  SmallVector<int64_t> inDims = inTy.getIntDims();
+  SmallVector<int64_t> resDims = resTy.getIntDims();
+  if (resDims.size() != inDims.size() || steps.size() != inDims.size())
+    return nullptr;
+  size_t offset = inDims.size() - srcDims.size();
+  for (auto [i, inDim, resDim, step] :
+       llvm::enumerate(inDims, resDims, steps)) {
+    size_t idx = i;
+    bool expanded = idx < offset || srcDims[idx - offset] != inDim;
+    if (!expanded && (resDim != inDim || step != 1))
+      return nullptr;
+  }
+  return bcast.getInput();
+}
+
 // A slice of a static broadcast that keeps every dimension the broadcast
-// does not expand is a smaller broadcast of the same input. Every value along
-// an expanded dimension is the same, so the slice bounds there don't matter:
+// does not expand becomes a smaller broadcast of the same input:
 //
 //   %b = mo.static.broadcast_to(%x) : !mo.tensor<[5], f32>
 //                                       -> !mo.tensor<[6, 5], f32>
@@ -1484,40 +1517,49 @@ OpFoldResult SliceOp::fold(FoldAdaptor adaptor) {
 //
 //   %s = mo.static.broadcast_to(%x) : !mo.tensor<[5], f32>
 //                                       -> !mo.tensor<[2, 5], f32>
+//
+// Any other slice with constant starts and steps becomes a `mo.static.slice`,
+// which holds them as attributes and takes its extent from its result type:
+//
+//   %s = mo.slice(%x, %start, %stop, %step)
+//
+// becomes
+//
+//   %s = mo.static.slice[starts = [0, 0], steps = [1, 1]](%x)
 LogicalResult SliceOp::canonicalize(SliceOp op, PatternRewriter &rewriter) {
-  auto bcast = op.getInput().getDefiningOp<Static::BroadcastToOp>();
-  if (!bcast)
-    return failure();
-
-  TensorType srcTy = bcast.getInput().getType();
-  TensorType inTy = op.getInput().getType();
-  TensorType resTy = op.getType();
-  if (!srcTy.hasStaticShape() || !inTy.hasStaticShape() ||
-      !resTy.hasStaticShape())
-    return failure();
-
-  auto steps = tryGetConstantIntVector(op.getStep());
+  std::optional<SmallVector<int64_t>> steps =
+      tryGetConstantIntVector(op.getStep());
   if (!steps)
     return failure();
 
-  SmallVector<int64_t> srcDims = srcTy.getIntDims();
-  SmallVector<int64_t> inDims = inTy.getIntDims();
-  SmallVector<int64_t> resDims = resTy.getIntDims();
-  if (resDims.size() != inDims.size() || steps->size() != inDims.size())
-    return failure();
-  size_t offset = inDims.size() - srcDims.size();
-  for (auto [i, inDim, resDim, step] :
-       llvm::enumerate(inDims, resDims, *steps)) {
-    size_t idx = i;
-    bool expanded = idx < offset || srcDims[idx - offset] != inDim;
-    if (!expanded && (resDim != inDim || step != 1))
-      return failure();
+  TensorType resTy = op.getType();
+  if (Value src = getInputOfSlicedBroadcast(op.getInput(), resTy, *steps)) {
+    auto smaller =
+        Static::BroadcastToOp::create(rewriter, op.getLoc(), resTy, src);
+    rewriter.replaceOpWithNewOp<RebindOp>(op, resTy, smaller.getResult(),
+                                          op.getOutputParamDecls());
+    return success();
   }
 
-  auto smaller = Static::BroadcastToOp::create(rewriter, op.getLoc(), resTy,
-                                               bcast.getInput());
-  rewriter.replaceOpWithNewOp<RebindOp>(op, resTy, smaller.getResult(),
-                                        op.getOutputParamDecls());
+  if (!op.getOutputParamDecls().empty())
+    return failure();
+
+  std::optional<SmallVector<int64_t>> starts =
+      tryGetConstantIntVector(op.getStart());
+  if (!starts)
+    return failure();
+
+  size_t rank = op.getInput().getType().getRank();
+  if (starts->size() != rank || steps->size() != rank ||
+      resTy.getRank() != rank || llvm::is_contained(*steps, 0))
+    return failure();
+  // A slice spec marks a bound read at runtime with this value.
+  if (llvm::is_contained(*starts, ShapedType::kDynamic) ||
+      llvm::is_contained(*steps, ShapedType::kDynamic))
+    return failure();
+
+  rewriter.replaceOpWithNewOp<Static::SliceOp>(op, resTy, op.getInput(),
+                                               *starts, *steps);
   return success();
 }
 
@@ -1636,6 +1678,28 @@ LogicalResult SqueezeShapeOp::canonicalize(SqueezeShapeOp op,
                               indicesValue.getType().getDtype());
   rewriter.replaceOpWithNewOp<SqueezeShapeOp>(op, op.getResult().getType(),
                                               op.getInputShape(), newIndices);
+  return success();
+}
+
+//===----------------------------------------------------------------------===//
+// Static::SliceOp
+//===----------------------------------------------------------------------===//
+OpFoldResult Static::SliceOp::fold(FoldAdaptor adaptor) {
+  // A step of -1 can also preserve the shape, so same shape is only an
+  // identity when every step is 1.
+  if (getType() == getInput().getType() &&
+      llvm::all_of(getSteps(), [](int64_t step) { return step == 1; }))
+    return getInput();
+  return {};
+}
+
+LogicalResult Static::SliceOp::canonicalize(Static::SliceOp op,
+                                            PatternRewriter &rewriter) {
+  Value src =
+      getInputOfSlicedBroadcast(op.getInput(), op.getType(), op.getSteps());
+  if (!src)
+    return failure();
+  rewriter.replaceOpWithNewOp<Static::BroadcastToOp>(op, op.getType(), src);
   return success();
 }
 

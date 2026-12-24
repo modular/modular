@@ -71,8 +71,8 @@ mo.graph @binary_elementwise_with_broadcast(%in: !mo.tensor<[2, 4], f32>) -> (!m
 }
 
 // CHECK-LABEL:  mo.graph @no_sinking_binary_elementwise_different_index
-// CHECK:         mo.slice
-// CHECK-NEXT:    mo.slice
+// CHECK:         mo.static.slice
+// CHECK-NEXT:    mo.static.slice
 // CHECK-NEXT:    mo.sub
 // CHECK-NEXT:    mo.sub
 
@@ -86,8 +86,8 @@ mo.graph @no_sinking_binary_elementwise_different_index(%in: !mo.tensor<[2, 4], 
 }
 
 // CHECK-LABEL:  mo.graph @no_sinking_binary_elementwise_different_ops
-// CHECK:         mo.slice
-// CHECK-NEXT:    mo.slice
+// CHECK:         mo.static.slice
+// CHECK-NEXT:    mo.static.slice
 // CHECK-NEXT:    mo.sub
 // CHECK-NEXT:    mo.add
 
@@ -101,8 +101,8 @@ mo.graph @no_sinking_binary_elementwise_different_ops(%in: !mo.tensor<[2, 4], f3
 }
 
 // CHECK-LABEL:  mo.graph @no_sinking_binary_elementwise_diff_broadcast
-// CHECK:         mo.slice
-// CHECK-NEXT:    mo.slice
+// CHECK:         mo.static.slice
+// CHECK-NEXT:    mo.static.slice
 // CHECK-NEXT:    mo.add
 // CHECK-NEXT:    mo.add
 
@@ -119,8 +119,8 @@ mo.graph @no_sinking_binary_elementwise_diff_broadcast(%in: !mo.tensor<[2, 4], f
 }
 
 // CHECK-LABEL:  mo.graph @no_sinking_binary_elementwise_scalar
-// CHECK:         mo.slice
-// CHECK-NEXT:    mo.slice
+// CHECK:         mo.static.slice
+// CHECK-NEXT:    mo.static.slice
 // CHECK-NEXT:    mo.add
 // CHECK-NEXT:    mo.add
 
@@ -208,8 +208,8 @@ mo.graph @reshape_1_in_middle(%in: !mo.tensor<[2, 8, 2], f32>) -> (!mo.tensor<[2
 // are contiguous, so the output may read them.
 // CHECK-LABEL:  mo.graph @reshape_mixed_but_trailing_dimensions
 // CHECK:         %[[RESHAPE:.*]] = mo.static.reshape(%arg0) : !mo.tensor<[4, 2], f32> -> !mo.tensor<[8], f32>
-// CHECK-NEXT:    %[[FIRST:.*]] = mo.slice(%[[RESHAPE]], {{.*}}) : {{.*}} -> !mo.tensor<[4], f32>
-// CHECK-NEXT:    %[[SECOND:.*]] = mo.slice(%[[RESHAPE]], {{.*}}) : {{.*}} -> !mo.tensor<[4], f32>
+// CHECK-NEXT:    %[[FIRST:.*]] = mo.static.slice[{{.*}}](%[[RESHAPE]]) : {{.*}} -> !mo.tensor<[4], f32>
+// CHECK-NEXT:    %[[SECOND:.*]] = mo.static.slice[{{.*}}](%[[RESHAPE]]) : {{.*}} -> !mo.tensor<[4], f32>
 // CHECK-NEXT:    mo.output %[[FIRST]], %[[SECOND]] : !mo.tensor<[4], f32>, !mo.tensor<[4], f32>
 
 mo.graph @reshape_mixed_but_trailing_dimensions(%in: !mo.tensor<[4, 2], f32>) -> (!mo.tensor<[4], f32>, !mo.tensor<[4], f32>) {
@@ -226,8 +226,8 @@ mo.graph @reshape_mixed_but_trailing_dimensions(%in: !mo.tensor<[4, 2], f32>) ->
 // are contiguous, so the output may read them.
 // CHECK-LABEL:  mo.graph @reshape_mixed_but_look_right
 // CHECK:         %[[RESHAPE:.*]] = mo.static.reshape(%arg0) : !mo.tensor<[2, 100], f32> -> !mo.tensor<[200], f32>
-// CHECK-NEXT:    %[[FIRST:.*]] = mo.slice(%[[RESHAPE]], {{.*}}) : {{.*}} -> !mo.tensor<[100], f32>
-// CHECK-NEXT:    %[[SECOND:.*]] = mo.slice(%[[RESHAPE]], {{.*}}) : {{.*}} -> !mo.tensor<[100], f32>
+// CHECK-NEXT:    %[[FIRST:.*]] = mo.static.slice[{{.*}}](%[[RESHAPE]]) : {{.*}} -> !mo.tensor<[100], f32>
+// CHECK-NEXT:    %[[SECOND:.*]] = mo.static.slice[{{.*}}](%[[RESHAPE]]) : {{.*}} -> !mo.tensor<[100], f32>
 // CHECK-NEXT:    mo.output %[[FIRST]], %[[SECOND]] : !mo.tensor<[100], f32>, !mo.tensor<[100], f32>
 
 mo.graph @reshape_mixed_but_look_right(%in: !mo.tensor<[2, 100], f32>) -> (!mo.tensor<[100], f32>, !mo.tensor<[100], f32>) {
@@ -239,8 +239,8 @@ mo.graph @reshape_mixed_but_look_right(%in: !mo.tensor<[2, 100], f32>) -> (!mo.t
 }
 
 // CHECK-LABEL:  mo.graph @reshape_no_sinking_1_suffix_mixed_dimensions
-// CHECK:         mo.slice
-// CHECK-NEXT:    mo.slice
+// CHECK:         mo.static.slice
+// CHECK-NEXT:    mo.static.slice
 // CHECK-NEXT:    mo.static.reshape
 // CHECK-NEXT:    mo.static.reshape
 
@@ -257,8 +257,8 @@ mo.graph @reshape_no_sinking_1_suffix_mixed_dimensions(%in: !mo.tensor<[2, 2], f
 // is transformed by SwimStaticReshapeLikeOpsThroughSliceOp.
 // CHECK-LABEL:  mo.graph @no_sinking_different_reshapes
 // CHECK:         mo.static.reshape
-// CHECK-NEXT:    mo.slice
-// CHECK-NEXT:    mo.slice
+// CHECK-NEXT:    mo.static.slice
+// CHECK-NEXT:    mo.static.slice
 // CHECK-NEXT:    mo.static.reshape
 
 mo.graph @no_sinking_different_reshapes(%in: !mo.tensor<[2, 4], f32>) -> (!mo.tensor<[1, 2, 2], f32>, !mo.tensor<[4], f32>) {
@@ -270,8 +270,8 @@ mo.graph @no_sinking_different_reshapes(%in: !mo.tensor<[2, 4], f32>) -> (!mo.te
 }
 
 // CHECK-LABEL:  mo.graph @no_sinking_dimensions_are_mixed
-// CHECK:         mo.slice
-// CHECK-NEXT:    mo.slice
+// CHECK:         mo.static.slice
+// CHECK-NEXT:    mo.static.slice
 // CHECK-NEXT:    mo.static.reshape
 // CHECK-NEXT:    mo.static.reshape
 
@@ -286,13 +286,8 @@ mo.graph @no_sinking_dimensions_are_mixed(%in: !mo.tensor<[2, 4], f32>) -> (!mo.
 // COM: 0 element tensors have ambiguous mappings between before and after dims
 // CHECK-LABEL: mo.graph
 // CHECK-SAME: @no_sinking_reshape_0ele([[VARG0:[^ ]*]]: !mo.tensor<[0, 8], f32>) -> (!mo.tensor<[0, 2, 2], f32>, !mo.tensor<[0, 2, 2], f32>) {
-// CHECK-NEXT: [[V0:[^ ]*]] = mo.constant <#M.dense_array<9223372036854775807, 8> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
-// CHECK-NEXT: [[V1:[^ ]*]] = mo.constant <#M.dense_array<0, 4> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
-// CHECK-NEXT: [[V2:[^ ]*]] = mo.constant <#M.dense_array<1, 1> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
-// CHECK-NEXT: [[V3:[^ ]*]] = mo.constant <#M.dense_array<0, 0> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
-// CHECK-NEXT: [[V4:[^ ]*]] = mo.constant <#M.dense_array<9223372036854775807, 4> : !M.array<2xsi64>> : !mo.tensor<[2], si64>
-// CHECK-NEXT: [[V5:[^ ]*]] = mo.slice([[VARG0]], [[V3]], [[V4]], [[V2]]) : (!mo.tensor<[0, 8], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[0, 4], f32>
-// CHECK-NEXT: [[V6:[^ ]*]] = mo.slice([[VARG0]], [[V1]], [[V0]], [[V2]]) : (!mo.tensor<[0, 8], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[0, 4], f32>
+// CHECK-NEXT: [[V5:[^ ]*]] = mo.static.slice[starts = [0, 0], steps = [1, 1]]([[VARG0]]) : !mo.tensor<[0, 8], f32> -> !mo.tensor<[0, 4], f32>
+// CHECK-NEXT: [[V6:[^ ]*]] = mo.static.slice[starts = [0, 4], steps = [1, 1]]([[VARG0]]) : !mo.tensor<[0, 8], f32> -> !mo.tensor<[0, 4], f32>
 // CHECK-NEXT: [[V7:[^ ]*]] = mo.static.reshape([[V5]]) : !mo.tensor<[0, 4], f32> -> !mo.tensor<[0, 2, 2], f32>
 // CHECK-NEXT: [[V8:[^ ]*]] = mo.static.reshape([[V6]]) : !mo.tensor<[0, 4], f32> -> !mo.tensor<[0, 2, 2], f32>
 // CHECK-NEXT: mo.output [[V7]], [[V8]] : !mo.tensor<[0, 2, 2], f32>, !mo.tensor<[0, 2, 2], f32>

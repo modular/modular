@@ -374,7 +374,10 @@ private:
       Operation *op = worklist.back();
       worklist.pop_back();
 
+      // TODO(GEX-4818): Hoist views after kernel fusion. A hoisted view is
+      // materialized to cross the call, and one that stays fuses into its user.
       bool allOperandsConst =
+          !isa<Static::SliceOp>(op) &&
           (op->getNumOperands() > 0 || isa<KGEN::ParamDeclareOp>(op)) &&
           allInputsConstant(op);
 

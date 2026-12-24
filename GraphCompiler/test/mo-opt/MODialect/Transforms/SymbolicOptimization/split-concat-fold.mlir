@@ -6,7 +6,7 @@
 // they are lowered back to slices.
 
 // CHECK-LABEL: mo.graph @run_of_results
-// CHECK: %[[SLICE:.*]] = mo.slice(%arg0, %{{.*}}, %{{.*}}, %{{.*}}) : (!mo.tensor<[2, 8], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[2, 5], f32>
+// CHECK: %[[SLICE:.*]] = mo.static.slice[starts = [0, 0], steps = [1, 1]](%arg0) : !mo.tensor<[2, 8], f32> -> !mo.tensor<[2, 5], f32>
 // CHECK: mo.output %[[SLICE]]
 // CHECK-NOT: mo.concat
 // CHECK-NOT: mo.split
@@ -24,7 +24,7 @@ mo.graph @run_of_results(%x: !mo.tensor<[2, 8], f32>) -> !mo.tensor<[2, 5], f32>
 // CHECK: mo.output %arg0
 // CHECK-NOT: mo.concat
 // CHECK-NOT: mo.split
-// CHECK-NOT: mo.slice
+// CHECK-NOT: mo.static.slice
 
 mo.graph @every_result(%x: !mo.tensor<[2, 8], f32>) -> !mo.tensor<[2, 8], f32> {
   %sizes = mo.constant <#M.dense_array<2, 3, 3> : tensor<3xsi64>> : !mo.tensor<[3], si64>

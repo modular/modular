@@ -201,24 +201,25 @@ bool isStridedWindow(SliceSpecAttr spec) {
 }
 
 // The slice through which a consumer reads the fused operand, when a select
-// at `selectIdx` can invert it: one load, through one `map.index.slice` of the
-// loop index, in a body with one store at the loop index; a strided window no
-// view expresses; and within the select's rules at that index. The body then
+// at `selectIdx` can invert it: one load, through one slice index transform of
+// the loop index, in a body with one store at the loop index; a strided window
+// no view expresses; and within the select's rules at that index. The body then
 // moves into the select, where the loop index is the slice's output index --
 // the consumer's own -- so elementwise work between the load and the store
 // keeps its meaning there. Null otherwise.
 // TODO(slariau): also take loads of the consumer's other inputs at the loop
 // index, which the select keeps in bounds; today they decline the merge.
-SliceIndexOp matchSelectableSlice(BlockArgument fusionArg,
-                                  BlockArgument loopIdx,
-                                  ArrayRef<StoreOp> stores, Value selectIdx) {
+SliceIndexOpInterface matchSelectableSlice(BlockArgument fusionArg,
+                                           BlockArgument loopIdx,
+                                           ArrayRef<StoreOp> stores,
+                                           Value selectIdx) {
   if (stores.size() != 1 || !fusionArg.hasOneUse())
     return nullptr;
   StoreOp store = stores.front();
   auto load = dyn_cast<LoadOp>(*fusionArg.getUsers().begin());
   if (!load)
     return nullptr;
-  auto slice = load.getIndex().getDefiningOp<SliceIndexOp>();
+  auto slice = load.getIndex().getDefiningOp<SliceIndexOpInterface>();
   if (!slice || slice.getIndex() != loopIdx || !slice->hasOneUse())
     return nullptr;
   if (store.getIndex() != loopIdx)
@@ -251,7 +252,8 @@ SliceIndexOp matchSelectableSlice(BlockArgument fusionArg,
 // Returns the merged kernel, created where `b` was, or where `a` was with
 // `atA`.
 IterElementwiseOp fuse(IterElementwiseOp a, IterElementwiseOp b,
-                       ArrayRef<Value> forwarded = {}, SliceIndexOp slice = {},
+                       ArrayRef<Value> forwarded = {},
+                       SliceIndexOpInterface slice = nullptr,
                        bool atA = false) {
   ASSERT_STREAM(!slice || forwarded.size() == 1,
                 "a slice is how `b` reads the one forwarded result");
@@ -511,7 +513,7 @@ bool fuseEscapingConsumer(IterElementwiseOp dstKernel) {
         });
       });
     };
-    SliceIndexOp slice;
+    SliceIndexOpInterface slice = nullptr;
     if (!llvm::all_of(forwarded, readsAtOwnIndex)) {
       // The body of `srcKernel` moves into one select, so only one forwarded
       // result, read once, may come through a slice.

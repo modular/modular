@@ -9,9 +9,9 @@
 // CHECK-DAG: %[[WEIGHTS:.*]] = mo.concat[0] (%{{.*}}, %{{.*}}, %{{.*}}) : (!mo.tensor<[3, 2], f32>, !mo.tensor<[3, 2], f32>, !mo.tensor<[3, 2], f32>) -> !mo.tensor<[9, 2], f32>
 // CHECK: %[[TRANSPOSED:.*]] = mo.transpose(%[[WEIGHTS]], %[[PERM]]) : (!mo.tensor<[9, 2], f32>, !mo.tensor<[2], si32>) -> !mo.tensor<[2, 9], f32>
 // CHECK: %[[MERGED:.*]] = mo.matmul(%arg0, %[[TRANSPOSED]]) : (!mo.tensor<[4, 2], f32>, !mo.tensor<[2, 9], f32>) -> !mo.tensor<[4, 9], f32>
-// CHECK: %[[FIRST:.*]] = mo.slice(%[[MERGED]], %{{.*}}, %{{.*}}, %{{.*}}) : (!mo.tensor<[4, 9], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[4, 3], f32>
-// CHECK: %[[SECOND:.*]] = mo.slice(%[[MERGED]], %{{.*}}, %{{.*}}, %{{.*}}) : (!mo.tensor<[4, 9], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[4, 3], f32>
-// CHECK: %[[THIRD:.*]] = mo.slice(%[[MERGED]], %{{.*}}, %{{.*}}, %{{.*}}) : (!mo.tensor<[4, 9], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[4, 3], f32>
+// CHECK: %[[FIRST:.*]] = mo.static.slice[{{.*}}](%[[MERGED]]) : !mo.tensor<[4, 9], f32> -> !mo.tensor<[4, 3], f32>
+// CHECK: %[[SECOND:.*]] = mo.static.slice[{{.*}}](%[[MERGED]]) : !mo.tensor<[4, 9], f32> -> !mo.tensor<[4, 3], f32>
+// CHECK: %[[THIRD:.*]] = mo.static.slice[{{.*}}](%[[MERGED]]) : !mo.tensor<[4, 9], f32> -> !mo.tensor<[4, 3], f32>
 // CHECK: mo.add(%[[FIRST]], %[[SECOND]])
 // CHECK: mo.add({{.*}}, %[[THIRD]])
 // CHECK-NOT: mo.matmul
@@ -43,7 +43,7 @@ mo.graph @transposed_weights(%arg0: !mo.tensor<[4, 2], f32>) -> !mo.tensor<[4, 3
 // CHECK: mo.output %[[MERGED]]
 // CHECK-NOT: mo.concat
 // CHECK-NOT: mo.split
-// CHECK-NOT: mo.slice
+// CHECK-NOT: mo.static.slice
 
 mo.graph @concat_of_all_results(%arg0: !mo.tensor<[4, 2], f32>) -> !mo.tensor<[4, 6], f32> {
   %perm = mo.constant <#M.dense_array<1, 0> : tensor<2xsi32>> : !mo.tensor<[2], si32>
@@ -64,11 +64,11 @@ mo.graph @concat_of_all_results(%arg0: !mo.tensor<[4, 2], f32>) -> !mo.tensor<[4
 //
 // CHECK-LABEL: mo.graph @runs_of_results
 // CHECK: %[[MERGED:.*]] = mo.matmul(%arg0, %{{.*}}) : (!mo.tensor<[4, 2], f32>, !mo.tensor<[2, 12], f32>) -> !mo.tensor<[4, 12], f32>
-// CHECK: %[[FIRST:.*]] = mo.slice(%[[MERGED]], %{{.*}}, %{{.*}}, %{{.*}}) : (!mo.tensor<[4, 12], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[4, 6], f32>
-// CHECK: %[[SECOND:.*]] = mo.slice(%[[MERGED]], %{{.*}}, %{{.*}}, %{{.*}}) : (!mo.tensor<[4, 12], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[4, 6], f32>
+// CHECK: %[[FIRST:.*]] = mo.static.slice[{{.*}}](%[[MERGED]]) : !mo.tensor<[4, 12], f32> -> !mo.tensor<[4, 6], f32>
+// CHECK: %[[SECOND:.*]] = mo.static.slice[{{.*}}](%[[MERGED]]) : !mo.tensor<[4, 12], f32> -> !mo.tensor<[4, 6], f32>
 // CHECK: mo.add(%[[FIRST]], %[[SECOND]])
 // CHECK-NOT: mo.concat
-// CHECK-NOT: mo.slice(%[[MERGED]], {{.*}}) -> !mo.tensor<[4, 3], f32>
+// CHECK-NOT: mo.static.slice[{{.*}}](%[[MERGED]]) : {{.*}} -> !mo.tensor<[4, 3], f32>
 
 mo.graph @runs_of_results(%arg0: !mo.tensor<[4, 2], f32>) -> !mo.tensor<[4, 6], f32> {
   %perm = mo.constant <#M.dense_array<1, 0> : tensor<2xsi32>> : !mo.tensor<[2], si32>
@@ -140,8 +140,8 @@ mo.graph @mixed_weights(%arg0: !mo.tensor<[4, 2], f32>) -> !mo.tensor<[4, 3], f3
 //
 // CHECK-LABEL: mo.graph @run_of_three
 // CHECK: %[[MERGED:.*]] = mo.matmul(%arg0, %{{.*}}) : (!mo.tensor<[4, 2], f32>, !mo.tensor<[2, 18], f32>) -> !mo.tensor<[4, 18], f32>
-// CHECK: %[[LEFT:.*]] = mo.slice(%[[MERGED]], %{{.*}}, %{{.*}}, %{{.*}}) : (!mo.tensor<[4, 18], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[4, 9], f32>
-// CHECK: %[[RIGHT:.*]] = mo.slice(%[[MERGED]], %{{.*}}, %{{.*}}, %{{.*}}) : (!mo.tensor<[4, 18], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[4, 9], f32>
+// CHECK: %[[LEFT:.*]] = mo.static.slice[{{.*}}](%[[MERGED]]) : !mo.tensor<[4, 18], f32> -> !mo.tensor<[4, 9], f32>
+// CHECK: %[[RIGHT:.*]] = mo.static.slice[{{.*}}](%[[MERGED]]) : !mo.tensor<[4, 18], f32> -> !mo.tensor<[4, 9], f32>
 // CHECK: mo.add(%[[LEFT]], %[[RIGHT]])
 // CHECK-NOT: mo.concat[1]
 
@@ -199,8 +199,8 @@ mo.graph @zero_added_results(%arg0: !mo.tensor<[4, 2], f32>) -> !mo.tensor<[4, 6
 // CHECK-LABEL: mo.graph @batch_matmul_transposed_weights
 // CHECK: %[[WEIGHTS:.*]] = mo.concat[1] (
 // CHECK: %[[MERGED:.*]] = mo.batch_matmul(%arg0, %{{.*}}) : (!mo.tensor<[4, 5, 2], f32>, !mo.tensor<[4, 2, 6], f32>) -> !mo.tensor<[4, 5, 6], f32>
-// CHECK: %[[FIRST:.*]] = mo.slice(%[[MERGED]], %{{.*}}, %{{.*}}, %{{.*}}) : (!mo.tensor<[4, 5, 6], f32>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>) -> !mo.tensor<[4, 5, 3], f32>
-// CHECK: %[[SECOND:.*]] = mo.slice(%[[MERGED]], %{{.*}}, %{{.*}}, %{{.*}}) : (!mo.tensor<[4, 5, 6], f32>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>, !mo.tensor<[3], si64>) -> !mo.tensor<[4, 5, 3], f32>
+// CHECK: %[[FIRST:.*]] = mo.static.slice[{{.*}}](%[[MERGED]]) : !mo.tensor<[4, 5, 6], f32> -> !mo.tensor<[4, 5, 3], f32>
+// CHECK: %[[SECOND:.*]] = mo.static.slice[{{.*}}](%[[MERGED]]) : !mo.tensor<[4, 5, 6], f32> -> !mo.tensor<[4, 5, 3], f32>
 // CHECK: mo.add(%[[FIRST]], %[[SECOND]])
 
 mo.graph @batch_matmul_transposed_weights(%arg0: !mo.tensor<[4, 5, 2], f32>) -> !mo.tensor<[4, 5, 3], f32> {

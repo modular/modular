@@ -104,14 +104,25 @@ std::optional<SmallVector<int64_t>> ReshapeIndexOp::mapIdentityLoopDims() {
 }
 
 // Each coordinate the slice moves must be `axis`'s.
-std::optional<SmallVector<int64_t>>
-SliceIndexOp::mapLoopDims(ArrayRef<int64_t> dims, std::optional<int64_t> axis) {
-  SliceSpecAttr spec = getSpec();
+static std::optional<SmallVector<int64_t>>
+mapSliceLoopDims(SliceSpecAttr spec, ArrayRef<int64_t> dims,
+                 std::optional<int64_t> axis) {
   for (auto [d, start, step] : llvm::enumerate(spec.getStarts().asArrayRef(),
                                                spec.getSteps().asArrayRef()))
     if ((start != 0 || step != 1) && dims[d] != axis)
       return std::nullopt;
   return llvm::to_vector(dims);
+}
+
+std::optional<SmallVector<int64_t>>
+SliceIndexOp::mapLoopDims(ArrayRef<int64_t> dims, std::optional<int64_t> axis) {
+  return mapSliceLoopDims(getSpec(), dims, axis);
+}
+
+std::optional<SmallVector<int64_t>>
+StaticSliceIndexOp::mapLoopDims(ArrayRef<int64_t> dims,
+                                std::optional<int64_t> axis) {
+  return mapSliceLoopDims(getSpec(), dims, axis);
 }
 
 std::optional<SmallVector<int64_t>>

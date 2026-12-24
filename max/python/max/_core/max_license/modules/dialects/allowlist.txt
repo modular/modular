@@ -121,6 +121,7 @@ MOShape_FromTensorOp                                 # ShapeFromTensorOp
 MOShape_ToTensorOp                                   # ShapeToTensorOp
 MOStatic_BroadcastToOp                               # StaticBroadcastToOp
 MOStatic_ReshapeOp                                   # StaticReshapeOp
+MOStatic_SliceOp                                     # StaticSliceOp
 MO_AbsOp                                             # AbsOp
 MO_AddOp                                             # AddOp
 MO_AllGatherConcatOp                                 # DistributedAllgatherConcatOp

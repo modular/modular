@@ -597,10 +597,10 @@ mo.graph @shape_of_static_rank(%arg: !mo.tensor<[1, 3], f32>) -> !mo.tensor<[2],
 // SliceOp
 //===----------------------------------------------------------------------===//
 
-// CHECK: mo.graph @slice_static_rank(%[[INPUT:.*]]: !mo.tensor<[10, 10], f32>) -> !mo.tensor<[8, 5], f32> {
-mo.graph @slice_static_rank(%input: !mo.tensor<[10, 10], f32>) -> !mo.tensor<[8, 5], f32> {
-  // CHECK-NEXT: %[[BEGIN:.*]] = mo.constant <#M.dense_array<1, 0> : tensor<2xsi64>> : !mo.tensor<[2], si64>
-  %start = mo.constant <#M.dense_array<1, 0> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+// The start is a graph input: a slice with constant starts and steps
+// canonicalizes to mo.static.slice.
+// CHECK: mo.graph @slice_static_rank(%[[INPUT:.*]]: !mo.tensor<[10, 10], f32>, %[[BEGIN:.*]]: !mo.tensor<[2], si64>) -> !mo.tensor<[8, 5], f32> {
+mo.graph @slice_static_rank(%input: !mo.tensor<[10, 10], f32>, %start: !mo.tensor<[2], si64>) -> !mo.tensor<[8, 5], f32> {
   // CHECK-NEXT: %[[END:.*]] = mo.constant <#M.dense_array<-1, 10> : tensor<2xsi32>> : !mo.tensor<[2], si32>
   %stop = mo.constant <#M.dense_array<-1, 10> : tensor<2xsi32>> : !mo.tensor<[2], si32>
   // CHECK-NEXT: %[[STRIDES:.*]] = mo.constant <#M.dense_array<1, 2> : tensor<2xsi64>> : !mo.tensor<[2], si64>
@@ -615,10 +615,8 @@ mo.graph @slice_static_rank(%input: !mo.tensor<[10, 10], f32>) -> !mo.tensor<[8,
   mo.output %res : !mo.tensor<[8, 5], f32>
 }
 
-// CHECK: mo.graph @slice_dyn_rank<[[D0:[^,>]*]], [[D1:[^,>]*]], [[D2:[^,>]*]], [[D3:[^,>]*]]>(%[[INPUT:.*]]: !mo.tensor<{{\[}}[[D0]], [[D1]]{{\]}}, f32>) -> !mo.tensor<{{\[}}[[D2]], [[D3]]{{\]}}, f32> {
-mo.graph @slice_dyn_rank<D0, D1, D2, D3>(%input: !mo.tensor<[D0, D1], f32>) -> !mo.tensor<[D2, D3], f32> {
-  // CHECK-NEXT: %[[BEGIN:.*]] = mo.constant <#M.dense_array<1, 0> : tensor<2xsi64>> : !mo.tensor<[2], si64>
-  %start = mo.constant <#M.dense_array<1, 0> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+// CHECK: mo.graph @slice_dyn_rank<[[D0:[^,>]*]], [[D1:[^,>]*]], [[D2:[^,>]*]], [[D3:[^,>]*]]>(%[[INPUT:.*]]: !mo.tensor<{{\[}}[[D0]], [[D1]]{{\]}}, f32>, %[[BEGIN:.*]]: !mo.tensor<[2], si64>) -> !mo.tensor<{{\[}}[[D2]], [[D3]]{{\]}}, f32> {
+mo.graph @slice_dyn_rank<D0, D1, D2, D3>(%input: !mo.tensor<[D0, D1], f32>, %start: !mo.tensor<[2], si64>) -> !mo.tensor<[D2, D3], f32> {
   // CHECK-NEXT: %[[END:.*]] = mo.constant <#M.dense_array<-1, 10> : tensor<2xsi32>> : !mo.tensor<[2], si32>
   %stop = mo.constant <#M.dense_array<-1, 10> : tensor<2xsi32>> : !mo.tensor<[2], si32>
   // CHECK-NEXT: %[[STRIDES:.*]] = mo.constant <#M.dense_array<1, 2> : tensor<2xsi64>> : !mo.tensor<[2], si64>

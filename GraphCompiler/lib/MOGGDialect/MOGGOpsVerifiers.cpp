@@ -551,6 +551,18 @@ LogicalResult TensorCreateTransposeOp::verify() {
   return success();
 }
 
+LogicalResult TensorCreateStaticSliceOp::verify() {
+  size_t rank = getStaticOutShape().getRank();
+  auto isStatic = [&](ArrayRef<int64_t> bounds) {
+    return bounds.size() == rank &&
+           llvm::none_of(bounds, ShapedType::isDynamic);
+  };
+  if (!isStatic(getStaticStart()) || !isStatic(getStaticStep()))
+    return emitOpError("needs a static start and step for each of its ")
+           << rank << " dimensions";
+  return success();
+}
+
 LogicalResult TensorCreatePrologueOp::verify() {
   Block &body = getBody().front();
   auto yield = body.empty() ? YieldOp() : dyn_cast<YieldOp>(body.back());

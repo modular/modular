@@ -3024,6 +3024,47 @@ def MOStatic_ReshapeOp : MOStatic_ShapeModifierOp<"reshape", [
   let hasFolder = 1;
 }
 
+def MOStatic_SliceOp : MOStatic_ShapeModifierOp<"slice", [
+  DeclareOpInterfaceMethods<MO_Staticization>,
+]> {
+  let summary = "Slice operation";
+  let description = [{
+    Slices `input` as `mo.slice` does, with the starts and steps as
+    attributes: dimension `i` is read from `starts[i]` in steps of `steps[i]`,
+    for as many elements as the result type has there. A negative start counts
+    from the end of its dimension. Input and result shapes must be fully known,
+    but can be parametric.
+
+    The result shape is not validated against the starts and steps at compile
+    time or runtime, so frontends should use `mo.slice` with constant bounds
+    tensors instead.
+
+    Example:
+
+    ```mlir
+      %from: !mo.tensor<[4, 8], f32>
+      %res = mo.static.slice[starts = [0, -4], steps = [1, 1]](%from)
+        : !mo.tensor<[4, 8], f32> -> !mo.tensor<[4, 4], f32>
+    ```
+  }];
+
+  let arguments = (ins
+    MO_Tensor:$input,
+    DenseI64ArrayAttr:$starts,
+    DenseI64ArrayAttr:$steps
+  );
+
+  let assemblyFormat = [{
+    `[` `starts` `=` $starts `,` `steps` `=` $steps `]`
+    `` `(` $input `)` attr-dict `:`
+    qualified(type($input)) `->` qualified(type($result))
+  }];
+
+  let hasVerifier = 1;
+  let hasCanonicalizeMethod = 1;
+  let hasFolder = 1;
+}
+
 def MO_ConcatOp : MO_TensorOp<"concat", [
   DeclareOpInterfaceMethods<MO_ParamDeclaration>,
   DeclareOpInterfaceMethods<MO_ShapeMaterialization>,

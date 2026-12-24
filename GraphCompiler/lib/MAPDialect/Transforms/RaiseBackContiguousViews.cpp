@@ -20,14 +20,18 @@
 #include "GraphCompiler/MAPDialect/Transforms/MAPTransforms.h"
 #include "GraphCompiler/MODialect/MODialect.h"
 #include "GraphCompiler/MODialect/MOOps.h"
+#include "GraphCompiler/MODialect/ShapeFunctions.h"
 #include "GraphCompiler/MOGGDialect/MOGGDialect.h"
 #include "GraphCompiler/MOGGDialect/MOGGOps.h"
 #include "GraphCompiler/MOSHDialect/MOSHAttrs.h"
 #include "GraphCompiler/MOSHDialect/MOSHDialect.h"
 #include "GraphCompiler/MOSHDialect/MOSHOps.h"
+#include "Mojo/KGENDialect/KGENAttrs.h"
+#include "Support/MDialect/MAttrs.h"
 
 #include "mlir/IR/Builders.h"
 #include "llvm/ADT/SmallVector.h"
+#include <limits>
 
 using namespace M;
 using namespace mlir;
@@ -39,10 +43,10 @@ namespace M::MAP {
 
 namespace {
 
-bool isContiguousSlice(IterElementwiseOp op, SliceIndexOp slice);
+bool isContiguousSlice(IterElementwiseOp op, SliceIndexOpInterface slice);
 
 // Returns the index-transform chain of `op`'s body if that body is a pure view:
-// a run of `map.index.slice`/`map.index.reshape` ops threading the loop index
+// a run of slice and `map.index.reshape` ops threading the loop index
 // into a single load of the sole data input, feeding the store -- i.e. exactly
 //   [t_1, ..., t_n, load, store]
 // where `t_1` consumes the loop index, each `t_{i+1}` consumes `t_i`'s result
@@ -59,7 +63,8 @@ SmallVector<Operation *> matchViewChain(IterElementwiseOp op) {
 
   SmallVector<Operation *> transforms;
   auto it = ops.begin();
-  for (; it != ops.end() && isa<SliceIndexOp, ReshapeIndexOp>(&*it); ++it)
+  for (; it != ops.end() && isa<SliceIndexOpInterface, ReshapeIndexOp>(&*it);
+       ++it)
     transforms.push_back(&*it);
   if (transforms.empty())
     return empty;
@@ -83,7 +88,7 @@ SmallVector<Operation *> matchViewChain(IterElementwiseOp op) {
 
   // Reshape is always raise-able; every slice must be contiguous.
   for (Operation *t : transforms)
-    if (auto slice = dyn_cast<SliceIndexOp>(t))
+    if (auto slice = dyn_cast<SliceIndexOpInterface>(t))
       if (!isContiguousSlice(op, slice))
         return empty;
   return transforms;
@@ -181,9 +186,40 @@ bool hasContiguousBounds(IterElementwiseOp op, SliceIndexOp slice) {
   return true;
 }
 
+// Returns true when `spec`, which holds every start and step, describes a
+// contiguous slice by the rule of `hasContiguousBounds`. It holds no stop to
+// compare, so a dimension is whole when its extent is its input's.
+bool hasContiguousStaticBounds(SliceSpecAttr spec) {
+  MOSH::ShapeAttr in = spec.getSignature().getIn();
+  MOSH::ShapeAttr out = spec.getSignature().getOut();
+  ArrayRef<int64_t> starts = spec.getStarts().asArrayRef();
+  ArrayRef<int64_t> steps = spec.getSteps().asArrayRef();
+  auto rank = static_cast<int64_t>(in.getRank());
+
+  auto isWhole = [&](int64_t i) {
+    if (out[i] != in[i])
+      return false;
+    // One element: any start or step reads it.
+    return MOSH::ShapeAttr::getStaticDim(in[i]) == 1 ||
+           (starts[i] == 0 && steps[i] == 1);
+  };
+
+  int64_t k = findContiguousSliceDim(in.getIntDims());
+  if (k == rank || steps[k] != 1)
+    return false;
+  for (int64_t i = 0; i < rank; ++i)
+    if (i != k && !isWhole(i))
+      return false;
+  return true;
+}
+
 // Returns true if `slice`, a slice in `op`'s body, is contiguous.
-bool isContiguousSlice(IterElementwiseOp op, SliceIndexOp slice) {
-  return isStaticPrefixSlice(slice.getSpec()) || hasContiguousBounds(op, slice);
+bool isContiguousSlice(IterElementwiseOp op, SliceIndexOpInterface slice) {
+  if (isStaticPrefixSlice(slice.getSpec()))
+    return true;
+  if (auto dynamic = dyn_cast<SliceIndexOp>(slice.getOperation()))
+    return hasContiguousBounds(op, dynamic);
+  return hasContiguousStaticBounds(slice.getSpec());
 }
 
 // Returns true when `op`'s readers let its view chain `chain` raise. A chain
@@ -193,8 +229,76 @@ bool isContiguousSlice(IterElementwiseOp op, SliceIndexOp slice) {
 bool readersAllowRaising(IterElementwiseOp op, ArrayRef<Operation *> chain) {
   if (chain.empty())
     return false;
-  return llvm::none_of(chain, llvm::IsaPred<SliceIndexOp>) ||
+  return llvm::none_of(chain, llvm::IsaPred<SliceIndexOpInterface>) ||
          llvm::all_of(op->getUsers(), readsViewsInPlace);
+}
+
+struct SliceBounds {
+  Value starts, stops, steps;
+};
+
+// Returns host tensors for the bounds of `spec`, a contiguous slice that holds
+// every start and step, written as `mo.slice` reads them. The spec holds no
+// stop to copy: a dimension read whole stops at the maximum, and one that is
+// cut stops at its start plus its extent.
+SliceBounds getStaticSliceBounds(OpBuilder &builder, IterElementwiseOp op,
+                                 SliceSpecAttr spec) {
+  MLIRContext *ctx = op.getContext();
+  Location loc = op.getLoc();
+  MOSH::ShapeAttr in = spec.getSignature().getIn();
+  MOSH::ShapeAttr out = spec.getSignature().getOut();
+  SmallVector<int64_t> starts(spec.getStarts().asArrayRef());
+  SmallVector<int64_t> steps(spec.getSteps().asArrayRef());
+  constexpr int64_t kEnd = std::numeric_limits<int64_t>::max();
+  MOSH::ShapeType shapeType = MOSH::ShapeType::get(ctx);
+  auto dim = [&](int64_t value) -> TypedAttr {
+    return MOSH::ShapeAttr::get(ArrayRef<int64_t>(value), shapeType)[0];
+  };
+  auto add = [](TypedAttr lhs, TypedAttr rhs) -> TypedAttr {
+    return KGEN::ParamOperatorAttr::get(KGEN::POC::Add, lhs, rhs);
+  };
+
+  SmallVector<TypedAttr> stops;
+  for (size_t d = 0; d < starts.size(); ++d) {
+    if (steps[d] != 1) {
+      // Only a dimension of extent 1 steps, and these bounds read its one
+      // element.
+      starts[d] = 0;
+      steps[d] = 1;
+      stops.push_back(dim(1));
+    } else if (out[d] == in[d]) {
+      stops.push_back(dim(kEnd));
+    } else if (std::optional<int64_t> extent =
+                   MOSH::ShapeAttr::getStaticDim(out[d])) {
+      // A start counted from the end that runs to it has no stop below 0.
+      int64_t stop = starts[d] + *extent;
+      stops.push_back(dim(starts[d] < 0 && stop >= 0 ? kEnd : stop));
+    } else if (starts[d] == 0) {
+      stops.push_back(out[d]);
+    } else {
+      // A negative start is left on a symbolic dimension, which it counts
+      // from the end of.
+      TypedAttr start = dim(starts[d]);
+      stops.push_back(add(starts[d] < 0 ? add(in[d], start) : start, out[d]));
+    }
+  }
+
+  DeviceRefAttr host = getHostDevice(op.getOperation());
+  auto constant = [&](ArrayRef<int64_t> values) -> Value {
+    return MO::ConstantOp::create(builder, loc, values, host).getResult();
+  };
+  auto stopsShape = MOSH::ShapeAttr::get(stops, shapeType);
+  Value stopsTensor;
+  if (std::optional<SmallVector<int64_t>> values =
+          MO::tryGetConstantIntVector(stopsShape)) {
+    stopsTensor = constant(*values);
+  } else {
+    Value bounds = MOSH::ParamToValueOp::create(builder, loc, stopsShape);
+    stopsTensor = MO::Shape::ToTensorOp::create(
+        builder, loc,
+        MO::TensorType::getVectorSI64Type(ctx, starts.size(), host), bounds);
+  }
+  return {constant(starts), stopsTensor, constant(steps)};
 }
 
 // Raises a `matchViewChain` kernel to standalone zero-copy ops: each slice
@@ -226,15 +330,19 @@ bool raiseViewChain(IterElementwiseOp op, unsigned &numSlicesRaised,
                 ->getResult(0);
       ++reshapesHere;
     } else {
-      auto slice = cast<SliceIndexOp>(t);
-      MAP::SliceSpecAttr spec = slice.getSpec();
+      MAP::SliceSpecAttr spec = cast<SliceIndexOpInterface>(t).getSpec();
       Type outType =
           isLast ? op.getResultTypes()[0]
                  : Type(curType.cloneWith(spec.getSignature().getOut()));
+      // A static slice has no bounds operands, so its bounds are built here.
+      auto slice = dyn_cast<SliceIndexOp>(t);
+      SliceBounds bounds = slice
+                               ? SliceBounds{getInputFor(op, slice.getStarts()),
+                                             getInputFor(op, slice.getStops()),
+                                             getInputFor(op, slice.getSteps())}
+                               : getStaticSliceBounds(builder, op, spec);
       cur = MOGG::SliceOp::create(builder, op.getLoc(), outType, cur,
-                                  getInputFor(op, slice.getStarts()),
-                                  getInputFor(op, slice.getStops()),
-                                  getInputFor(op, slice.getSteps()))
+                                  bounds.starts, bounds.stops, bounds.steps)
                 ->getResult(0);
       ++slicesHere;
     }

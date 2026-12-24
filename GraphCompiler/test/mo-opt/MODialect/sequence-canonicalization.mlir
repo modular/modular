@@ -46,11 +46,11 @@ mo.graph @keep_captured_activation(%a: !mo.tensor<[2, 2], f32, gpu:0>, %b: !mo.t
 // one body and its use in the other.
 
 // SYMOPT-LABEL: mo.graph @sharded_weight
-// SYMOPT-COUNT-2: mo.slice
+// SYMOPT-COUNT-2: mo.static.slice
 // SYMOPT: mo.sequence[1]
-// SYMOPT-NOT: mo.slice
+// SYMOPT-NOT: mo.static.slice
 // SYMOPT: mo.sequence[1]
-// SYMOPT-NOT: mo.slice
+// SYMOPT-NOT: mo.static.slice
 // SYMOPT: mo.output
 mo.graph @sharded_weight(%x0: !mo.tensor<[4, 8], f32, gpu:0>, %x1: !mo.tensor<[4, 8], f32, gpu:1>) -> (!mo.tensor<[4, 4], f32, gpu:0>, !mo.tensor<[4, 4], f32, gpu:1>) {
   %w = mo.constant.external [name = "w", align = 4, device = #M.device_ref<"cpu", 0>] : !mo.tensor<[8, 8], f32>
@@ -78,9 +78,9 @@ mo.graph @sharded_weight(%x0: !mo.tensor<[4, 8], f32, gpu:0>, %x1: !mo.tensor<[4
 // SYMOPT-LABEL: mo.graph @runtime_shaped_shared_slices
 // SYMOPT-NOT: mo.split
 // SYMOPT: mo.sequence[1]
-// SYMOPT-NEXT: mo.slice
+// SYMOPT-NEXT: mo.static.slice
 // SYMOPT: mo.sequence[1]
-// SYMOPT-NEXT: mo.slice
+// SYMOPT-NEXT: mo.static.slice
 // SYMOPT-NOT: mo.split
 // SYMOPT: mo.output
 mo.graph @runtime_shaped_shared_slices<rows>(%x0: !mo.tensor<[rows, 4], f32>, %x1: !mo.tensor<[rows, 4], f32>) -> (!mo.tensor<[rows, 4], f32>, !mo.tensor<[rows, 4], f32>) {
