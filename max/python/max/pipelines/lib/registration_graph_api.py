@@ -33,6 +33,9 @@ A registered graph-API decoder class can also set:
   the canonical ones (:func:`graph_api_decoder_input_types`);
 - ``always_signal_buffers``, when it takes allreduce signal buffers even on
   one device;
+- ``supports_pure_collectives``, when every collective it builds has a pure
+  form, so it takes no signal buffers while
+  ``MODULAR_MAX_ENABLE_PURE_DISTRIBUTED_OPS`` is ``1``;
 - ``strict_state_dict_loading``, ``False`` when the checkpoint may hold
   weights the decoder doesn't read;
 - ``override_quantization_encoding``, when the checkpoint's quantization
@@ -71,6 +74,7 @@ from max.graph import (
     Value,
 )
 from max.graph import Module as GraphModule
+from max.graph.ops._pure_collectives import use_pure_collectives
 from max.graph.weights import Weights, WeightsAdapter
 from max.nn.kv_cache import KVCacheInputs, KVCacheParamInterface
 from max.nn.legacy.comm.ep import EPCommInitializer
@@ -222,6 +226,15 @@ def _takes_signals(
     devices: Sequence[object],
     data_parallel_degree: int,
 ) -> bool:
+    # The graph compiler allocates the buffers for the pure collectives, so a
+    # second set would only take memory from the KV cache.
+    # TODO(GEX-4624): Skipping the buffers also skips the NVLS multicast pool,
+    # which is allocated with them. Allocate it on its own before a kernel
+    # reads it (MulticastPool.ENABLED).
+    if use_pure_collectives() and getattr(
+        module_cls, "supports_pure_collectives", False
+    ):
+        return False
     # Data-parallel replicas don't communicate, so only tensor parallelism
     # needs the buffers.
     tensor_parallel = len(devices) > 1 and data_parallel_degree == 1
@@ -915,6 +928,9 @@ def graph_api_pipeline_model(
         "__qualname__": name,
         "_registration": registration,
         "decoder_cls": decoder_cls,
+        "supports_pure_collectives": getattr(
+            decoder_cls, "supports_pure_collectives", False
+        ),
         "model_config_cls": config,
         "batch_processor_cls": batching or GraphApiDecoderBatchProcessor,
     }

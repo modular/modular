@@ -36,9 +36,11 @@ from max.graph import (
     TensorValue,
     Weight,
 )
+from max.graph.ops._pure_collectives import PURE_COLLECTIVES_ENV_VAR
 from max.graph.weights import WeightsFormat
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import KVCacheInputsPerDevice
+from max.nn.legacy.comm import Signals
 from max.nn.legacy.comm.ep import EPCommInitializer
 from max.nn.legacy.graph_groups import (
     BatchContext,
@@ -61,6 +63,7 @@ from max.pipelines.lib.registration_graph_api import (
     GraphApiDecoderModelInputs,
     GraphApiDecoderPipelineModel,
     _DecoderGraph,
+    _takes_signals,
     graph_api_decoder_input_types,
     graph_api_pipeline_model,
     graph_name,
@@ -168,6 +171,14 @@ class TupleOutputsDecoder(Module):
 
 class SignalDecoder(ToyDecoder):
     always_signal_buffers = True
+
+
+class PureCollectivesDecoder(ToyDecoder):
+    supports_pure_collectives = True
+
+
+class PureCollectivesSignalDecoder(SignalDecoder):
+    supports_pure_collectives = True
 
 
 class DataParallelDecoder(ToyDecoder):
@@ -482,6 +493,56 @@ def test_a_registration_builds_a_graph_api_pipeline_model() -> None:
         model
     )
     assert pickle.loads(pickle.dumps(model)) is model
+
+
+def test_a_decoder_without_pure_collectives_keeps_its_signals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(PURE_COLLECTIVES_ENV_VAR, "1")
+    assert _takes_signals(SignalDecoder, [CPU_REF], 1)
+
+
+@pytest.mark.parametrize("num_devices", [1, 2])
+@pytest.mark.parametrize(
+    ("switch", "takes_signals"), [("0", True), ("1", False)]
+)
+def test_a_decoder_with_pure_collectives_takes_signals_only_without_the_switch(
+    monkeypatch: pytest.MonkeyPatch,
+    switch: str,
+    takes_signals: bool,
+    num_devices: int,
+) -> None:
+    monkeypatch.setenv(PURE_COLLECTIVES_ENV_VAR, switch)
+    devices = [CPU_REF] * num_devices
+    assert (
+        _takes_signals(PureCollectivesSignalDecoder, devices, 1)
+        == takes_signals
+    )
+
+
+@pytest.mark.parametrize("pure", [False, True])
+@pytest.mark.parametrize(
+    "decoder", [PureCollectivesDecoder, PureCollectivesSignalDecoder]
+)
+def test_a_decoder_with_pure_collectives_allocates_signals_only_without_the_switch(
+    monkeypatch: pytest.MonkeyPatch, decoder: type[ToyDecoder], pure: bool
+) -> None:
+    monkeypatch.setenv(PURE_COLLECTIVES_ENV_VAR, "1" if pure else "0")
+    buffers = [Buffer.zeros((1,), DType.int8)] * 2
+    monkeypatch.setattr(Signals, "allocate", lambda devices: buffers)
+
+    model_cls = _arch(modules={GraphRole.DECODER: decoder}).pipeline_model
+    assert isinstance(model_cls, type)
+    assert issubclass(model_cls, GraphApiDecoderPipelineModel)
+    model = model_cls.__new__(model_cls)
+    model.devices = [CPU(), CPU()]
+    monkeypatch.setattr(
+        model,
+        "pipeline_config",
+        SimpleNamespace(multicast_pool_bytes=lambda: 0),
+        raising=False,
+    )
+    assert model.signal_buffers == ([] if pure else buffers)
 
 
 def test_a_decoder_that_always_takes_signals_allocates_them() -> None:

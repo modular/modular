@@ -253,3 +253,26 @@ def test_allreduce_group_size_one_is_noop() -> None:
         )
         assert outputs[0]._mlir_value == graph.inputs[0]._mlir_value
         assert outputs[1]._mlir_value == graph.inputs[1]._mlir_value
+
+
+def test_allreduce_takes_no_signal_buffers_only_when_pure(
+    pure_collectives: bool,
+) -> None:
+    """The pure op doesn't use signal buffers, so a model may pass none."""
+    devices = [DeviceRef.GPU(id=0), DeviceRef.GPU(id=1)]
+
+    with Graph(
+        "allreduce",
+        input_types=[
+            TensorType(dtype=DType.float32, shape=[6, 5], device=device)
+            for device in devices
+        ],
+    ) as graph:
+        inputs = [v.tensor for v in graph.inputs]
+        if not pure_collectives:
+            with pytest.raises(ValueError, match="signal buffers \\(0\\)"):
+                ops.allreduce.sum(inputs=inputs, signal_buffers=[])
+            return
+        graph.output(*ops.allreduce.sum(inputs=inputs, signal_buffers=[]))
+
+    assert "mo.distributed.pure.allreduce.sum" in str(graph)

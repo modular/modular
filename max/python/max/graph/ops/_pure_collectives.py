@@ -27,3 +27,23 @@ def use_pure_collectives() -> bool:
     switch applies without a rebuild. Only the literal ``"1"`` enables it.
     """
     return os.environ.get(PURE_COLLECTIVES_ENV_VAR, "0") == "1"
+
+
+def check_signal_buffers(num_inputs: int, num_signal_buffers: int) -> None:
+    """Checks that a collective has one signal buffer per input.
+
+    With the switch on, the pure op doesn't use them, so a model that skips
+    allocating them can pass none.
+
+    Raises:
+        ValueError: If the counts differ, and the buffers aren't omitted under
+            the switch.
+    """
+    if num_signal_buffers == num_inputs:
+        return
+    if num_signal_buffers == 0 and use_pure_collectives():
+        return
+    raise ValueError(
+        f"expected number of inputs ({num_inputs}) and number of "
+        f"signal buffers ({num_signal_buffers}) to match"
+    )

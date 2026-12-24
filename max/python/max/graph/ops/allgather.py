@@ -24,7 +24,7 @@ from max._core.dialects.builtin import IntegerAttr, IntegerType
 from ..graph import Graph
 from ..type import TensorType, _ChainType
 from ..value import BufferValueLike, TensorValue, TensorValueLike
-from ._pure_collectives import use_pure_collectives
+from ._pure_collectives import check_signal_buffers, use_pure_collectives
 from .concat import concat
 from .utils import _buffer_values, _tensor_values
 
@@ -61,9 +61,9 @@ def allgather(
         inputs: The input tensors to gather.
         signal_buffers: Device buffer values used for synchronization. When
             the ``MODULAR_MAX_ENABLE_PURE_DISTRIBUTED_OPS`` environment
-            variable is ``1``, they're unused: the graph compiler allocates
-            its own and orders this collective after the graph's earlier
-            collectives.
+            variable is ``1``, they're unused and may be empty: the graph
+            compiler allocates its own and orders this collective after the
+            graph's earlier collectives.
         axis: Dimension to concatenate the input tensors. Defaults to 0.
         group_size: Optional number of contiguous devices per independent
             allgather group. Defaults to all devices.
@@ -76,11 +76,7 @@ def allgather(
     inputs = _tensor_values(inputs)
     signal_buffers = _buffer_values(signal_buffers)
 
-    if len(inputs) != len(signal_buffers):
-        raise ValueError(
-            f"expected number of inputs ({len(inputs)}) and number of "
-            f"signal buffers ({len(signal_buffers)}) to match"
-        )
+    check_signal_buffers(len(inputs), len(signal_buffers))
 
     if not inputs:
         return inputs
@@ -163,6 +159,11 @@ def allgather(
 
         # TODO(GEX-4625): Add a pure allgather.concat. Until then, a target
         # that resolves it can't build pure collectives.
+        if not signal_buffers:
+            raise ValueError(
+                "allgather on this target needs signal buffers, because "
+                "allgather.concat has no pure form yet"
+            )
         in_chain = graph.device_chains.merge_for(devices)
         *results, out_chain = graph._add_op_generated(
             mo.DistributedAllgatherConcatOp,

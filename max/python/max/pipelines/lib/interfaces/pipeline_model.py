@@ -32,6 +32,7 @@ from max.driver import Buffer, Device
 from max.dtype import DType
 from max.engine import InferenceSession, Model
 from max.graph import DeviceRef, Graph, Value
+from max.graph.ops._pure_collectives import use_pure_collectives
 from max.graph.weights import WeightData, Weights, WeightsAdapter
 from max.nn._weight_utils import (
     _SAFE_CAST_DTYPES,
@@ -243,6 +244,11 @@ class AlwaysSignalBuffersMixin:
     pipeline_config: PipelineConfig
     """Pipeline config that must be provided by the model class."""
 
+    supports_pure_collectives: ClassVar[bool] = False
+    """Whether every collective the model builds has a pure form, so it takes
+    no signal buffers while ``MODULAR_MAX_ENABLE_PURE_DISTRIBUTED_OPS`` is
+    ``1``. Its graph must then declare no signal-buffer inputs."""
+
     @cached_property
     def signal_buffers(self) -> list[Buffer]:
         """Override to always create signal buffers.
@@ -256,8 +262,15 @@ class AlwaysSignalBuffersMixin:
 
         Returns:
             List of signal buffer tensors, one per device, or empty list
-            in compile-only mode.
+            in compile-only mode or when the graph compiler supplies them.
         """
+        # The graph compiler allocates the buffers for the pure collectives, so a
+        # second set would only take memory from the KV cache.
+        # TODO(GEX-4624): Skipping the buffers also skips the NVLS multicast pool,
+        # which is allocated with them. Allocate it on its own before a kernel
+        # reads it (MulticastPool.ENABLED).
+        if self.supports_pure_collectives and use_pure_collectives():
+            return []
         # Import here to avoid circular dependency
         from max.nn.legacy.comm import MulticastPool, Signals
 
@@ -816,6 +829,10 @@ class PipelineModel(
     #: The ModuleV3 LoRA target projections this arch wraps. Read by the base
     #: to construct ``LoRAManagerV3``; empty for non-ModuleV3-LoRA archs.
     lora_targets: ClassVar[tuple[LoRATargetModule, ...]] = ()
+    #: Whether every collective the model builds has a pure form, so it takes
+    #: no signal buffers while ``MODULAR_MAX_ENABLE_PURE_DISTRIBUTED_OPS`` is
+    #: ``1``. Its graph must then declare no signal-buffer inputs.
+    supports_pure_collectives: ClassVar[bool] = False
     #: The graphs this model runs, by role. Empty for a model that compiles
     #: its graphs without registering them (see
     #: :func:`~max.pipelines.lib.graph_specs.compile_and_init_graphs`). With
@@ -1055,9 +1072,14 @@ class PipelineModel(
 
         Returns:
             List of signal buffer tensors, one per device for multi-device setups,
-            or an empty list for single-device setups or compile-only mode.
+            or an empty list for single-device setups, compile-only mode, or
+            when the graph compiler supplies them.
         """
         if len(self.devices) <= 1:
+            return []
+        # TODO(GEX-4624): As in AlwaysSignalBuffersMixin, this also skips the
+        # NVLS multicast pool.
+        if self.supports_pure_collectives and use_pure_collectives():
             return []
 
         # Import here to avoid circular dependency

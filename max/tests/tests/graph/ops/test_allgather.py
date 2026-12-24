@@ -20,6 +20,7 @@ from hypothesis import strategies as st
 from max.dtype import DType
 from max.graph import DeviceRef, Graph, Shape, TensorType, ops
 from max.graph.graph import KernelLibrary
+from max.graph.ops._pure_collectives import PURE_COLLECTIVES_ENV_VAR
 from max.nn.legacy import Signals
 
 # Validation runs before the switch picks a form, so every test runs in both.
@@ -582,3 +583,52 @@ def test_allgather_uneven_symbolic_split_is_stable() -> None:
 
         assert len(set(shapes)) == 1, f"gathered dim drifted: {shapes}"
         graph.output(*hs)
+
+
+def test_allgather_takes_no_signal_buffers_only_when_pure(
+    pure_collectives: bool,
+) -> None:
+    """The pure op doesn't use signal buffers, so a model may pass none."""
+    devices = [DeviceRef.GPU(id=0), DeviceRef.GPU(id=1)]
+
+    with (
+        patch.object(KernelLibrary, "resolves", return_value=False),
+        Graph(
+            "allgather",
+            input_types=[
+                TensorType(dtype=DType.float32, shape=[6, 5], device=device)
+                for device in devices
+            ],
+        ) as graph,
+    ):
+        inputs = [v.tensor for v in graph.inputs]
+        if not pure_collectives:
+            with pytest.raises(ValueError, match="signal buffers \\(0\\)"):
+                ops.allgather(inputs=inputs, signal_buffers=[])
+            return
+        graph.output(*ops.allgather(inputs=inputs, signal_buffers=[]))
+
+    assert "mo.distributed.pure.allgather(" in str(graph._mlir_op)
+
+
+def test_allgather_concat_needs_signal_buffers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """allgather.concat has no pure form, so it still needs the buffers."""
+    monkeypatch.setenv(PURE_COLLECTIVES_ENV_VAR, "1")
+    devices = [DeviceRef.GPU(id=0), DeviceRef.GPU(id=1)]
+
+    with (
+        patch.object(KernelLibrary, "resolves", return_value=True),
+        Graph(
+            "allgather",
+            input_types=[
+                TensorType(dtype=DType.float32, shape=[6, 5], device=device)
+                for device in devices
+            ],
+        ) as graph,
+        pytest.raises(ValueError, match=r"allgather\.concat has no pure form"),
+    ):
+        ops.allgather(
+            inputs=[v.tensor for v in graph.inputs], signal_buffers=[]
+        )
