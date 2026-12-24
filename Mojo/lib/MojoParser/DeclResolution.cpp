@@ -997,11 +997,11 @@ LogicalResult FnSigDecorators::applyOne(ExprNode *decorator) {
         << "' closures are no longer supported; remove the decorator and "
            "declare the captures in a capture list like '{var}' or '{mut x}'";
   } else if (spelling == "__unsafe_nested_origins_read_only") {
-    applyUnsafeNestedOriginAccess(NestedOriginAccess::ReadOnly, decorator,
-                                  callNode);
+    applyUnsafeNestedOriginAccess(NestedOriginAccess::UncheckedReadOnly,
+                                  decorator, callNode);
   } else if (spelling == "__unsafe_nested_origins_read_none") {
-    applyUnsafeNestedOriginAccess(NestedOriginAccess::ReadNone, decorator,
-                                  callNode);
+    applyUnsafeNestedOriginAccess(NestedOriginAccess::UncheckedReadNone,
+                                  decorator, callNode);
   } else if (spelling == "__allow_legacy_custom_self_type") {
     applyArgumentless(spelling, callNode,
                       [&]() { tcSignature.allowCustomSelfType = true; });
@@ -1427,13 +1427,15 @@ void FnSigDecorators::applyArgumentless(StringRef spelling,
                                 << FixIt::remove(callNode->getRange());
 }
 
-// Handle the unsafe nested-origin access decorators.
+/// Record an unsafe nested-origin promise in the signature. The unchecked
+/// mode distinguishes a trusted promise from one the body must prove.
 void FnSigDecorators::applyUnsafeNestedOriginAccess(NestedOriginAccess access,
                                                     ExprNode *decorator,
                                                     const CallNode *callNode) {
-  assert(access != NestedOriginAccess::Unrestricted &&
-         "expected a nested-origin access promise");
-  StringRef spelling = access == NestedOriginAccess::ReadOnly
+  assert((access == NestedOriginAccess::UncheckedReadOnly ||
+          access == NestedOriginAccess::UncheckedReadNone) &&
+         "expected an unchecked nested-origin access promise");
+  StringRef spelling = access == NestedOriginAccess::UncheckedReadOnly
                            ? "__unsafe_nested_origins_read_only"
                            : "__unsafe_nested_origins_read_none";
   applyArgumentless(spelling, callNode, [&]() {
@@ -1442,8 +1444,11 @@ void FnSigDecorators::applyUnsafeNestedOriginAccess(NestedOriginAccess access,
                        "nested-origin access mode was already specified");
       return;
     }
-    if (static_cast<unsigned>(access) >
-        static_cast<unsigned>(tcSignature.nestedOriginAccess))
+    // Keep the stricter promise if both legacy annotations appear. Their
+    // unchecked enum values do not encode that ordering.
+    if (static_cast<unsigned>(getEffectiveNestedOriginAccess(access)) >
+        static_cast<unsigned>(
+            getEffectiveNestedOriginAccess(tcSignature.nestedOriginAccess)))
       tcSignature.nestedOriginAccess = access;
 
     // Traits do not expose a concrete Self layout, so a conforming type may
@@ -1484,7 +1489,7 @@ void FnSigDecorators::applyUnsafeNestedOriginAccess(NestedOriginAccess access,
       return;
 
     auto diag = emitWarning(decorator->getLoc())
-                << (access == NestedOriginAccess::ReadOnly
+                << (access == NestedOriginAccess::UncheckedReadOnly
                         ? "nested-origins read-only decorator"
                         : "nested-origins no-access decorator")
                 << " has no effect because this method has no nested origins; "

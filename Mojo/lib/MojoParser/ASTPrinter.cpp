@@ -1811,12 +1811,25 @@ static void printFnGeneratorType(FnOrFnLiteralTypeGeneratorType type,
       }
     }
     os << ')';
-  } else if (originMetadata.getNestedOriginAccess() ==
-             NestedOriginAccess::ReadOnly) {
-    os << " __accesses(\"__unsafe_nested_origins_read_only\")";
-  } else if (originMetadata.getNestedOriginAccess() ==
-             NestedOriginAccess::ReadNone) {
-    os << " __accesses(\"__unsafe_nested_origins_read_none\")";
+  } else {
+    // Keep unsafe promises visible in diagnostics, even though callers see
+    // the same permissions as for the checked forms.
+    switch (originMetadata.getNestedOriginAccessMode()) {
+    case NestedOriginAccess::Unrestricted:
+      break;
+    case NestedOriginAccess::ReadOnly:
+      os << " __accesses(nested_origins=.read_only)";
+      break;
+    case NestedOriginAccess::ReadNone:
+      os << " __accesses(nested_origins=.read_none)";
+      break;
+    case NestedOriginAccess::UncheckedReadOnly:
+      os << " __accesses(\"__unsafe_nested_origins_read_only\")";
+      break;
+    case NestedOriginAccess::UncheckedReadNone:
+      os << " __accesses(\"__unsafe_nested_origins_read_none\")";
+      break;
+    }
   }
 }
 

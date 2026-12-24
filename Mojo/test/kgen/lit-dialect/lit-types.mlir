@@ -72,9 +72,13 @@ kgen.generator @return_sig() -> !lit.generator<<index, index = *(0,0)>() -> ()> 
 // CHECK-LABEL: @nested_origin_access
 // CHECK-SAME: !lit.generator<no_nested_origin_exclusivity() -> ()>
 // CHECK-SAME: !lit.generator<no_nested_origin_access() -> ()>
+// CHECK-SAME: !lit.generator<nested_origin_access(3)() -> ()>
+// CHECK-SAME: !lit.generator<nested_origin_access(4)() -> ()>
 kgen.generator @nested_origin_access(
   %read_only: !lit.generator<no_nested_origin_exclusivity() -> ()>,
-  %none: !lit.generator<no_nested_origin_access() -> ()>
+  %none: !lit.generator<no_nested_origin_access() -> ()>,
+  %unchecked_read_only: !lit.generator<nested_origin_access(3)() -> ()>,
+  %unchecked_none: !lit.generator<nested_origin_access(4)() -> ()>
 ) {
   hlcf.return
 }

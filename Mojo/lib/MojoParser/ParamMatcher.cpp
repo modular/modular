@@ -110,9 +110,11 @@ static void addFnTypeMismatchReason(MojoInflightDiag &diag,
           [&](const FnMismatch::NestedOriginAccessRequired &d) {
             switch (d.expected) {
             case NestedOriginAccess::ReadOnly:
+            case NestedOriginAccess::UncheckedReadOnly:
               diag << "function may mutate nested origins";
               break;
             case NestedOriginAccess::ReadNone:
+            case NestedOriginAccess::UncheckedReadNone:
               diag << "function may access nested origins";
               break;
             case NestedOriginAccess::Unrestricted:

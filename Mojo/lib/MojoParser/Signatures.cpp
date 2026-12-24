@@ -1931,7 +1931,8 @@ ParseResult ParsedArgumentList::parseAccessesIfPresent(ParserBase &p) {
         nestedOriginAccess != NestedOriginAccess::Unrestricted ||
         !refinedAccesses.empty();
 
-    // Preserve the temporary string form used by the nested-origin promise.
+    // The legacy string form carries the same unchecked promise as the
+    // unsafe decorators, even though it uses the __accesses spelling.
     if (p.getToken().is(Token::string)) {
       StringRef spelling = p.getTokenSpelling();
       p.consumeToken();
@@ -1950,8 +1951,8 @@ ParseResult ParsedArgumentList::parseAccessesIfPresent(ParserBase &p) {
         continue;
       }
       nestedOriginAccess = access == "__unsafe_nested_origins_read_only"
-                               ? NestedOriginAccess::ReadOnly
-                               : NestedOriginAccess::ReadNone;
+                               ? NestedOriginAccess::UncheckedReadOnly
+                               : NestedOriginAccess::UncheckedReadNone;
       continue;
     }
 

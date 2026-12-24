@@ -261,25 +261,29 @@ comptime mut_ship_fn_alias_from_imm: def(mut MemType) thin -> None = imm_ship_fn
 # // -----
 
 
+# CHECK-LABEL: lit.fn @"decorated_nested_origins_read_only
+# CHECK-SAME: nested_origin_access(3)
 @__unsafe_nested_origins_read_only
 def decorated_nested_origins_read_only(x: Int):
     pass
 
 
+# CHECK-LABEL: lit.fn @"decorated_nested_origins_read_none
+# CHECK-SAME: nested_origin_access(4)
 @__unsafe_nested_origins_read_none
 def decorated_nested_origins_read_none(x: Int):
     pass
 
 
 # CHECK-LABEL: lit.fn @"explicit_nested_origins_read_only
-# CHECK-SAME: no_nested_origin_exclusivity
+# CHECK-SAME: nested_origin_access(3)
 def explicit_nested_origins_read_only(x: Int)
     __accesses("__unsafe_nested_origins_read_only"):
     pass
 
 
 # CHECK-LABEL: lit.fn @"explicit_nested_origins_read_none
-# CHECK-SAME: no_nested_origin_access
+# CHECK-SAME: nested_origin_access(4)
 def explicit_nested_origins_read_none(x: Int)
     __accesses("__unsafe_nested_origins_read_none"):
     pass
@@ -473,9 +477,9 @@ def test_nested_origins_read_only_function_conversions():
     # A function with the read-only promise converts to an unrestricted type.
     comptime unrestricted: def(Int) thin = decorated_nested_origins_read_only
     comptime unrestricted_none: def(Int) thin = decorated_nested_origins_read_none
-    # The decorator and signature clause carry the same function-type promise.
+    # Callers see the same permission for both checked and unchecked promises.
     comptime decorated: def(Int) thin __accesses(
-        "__unsafe_nested_origins_read_only"
+        nested_origins=.read_only
     ) = decorated_nested_origins_read_only
     comptime explicit: def(Int) thin __accesses(
         "__unsafe_nested_origins_read_only"
@@ -485,7 +489,7 @@ def test_nested_origins_read_only_function_conversions():
         "__unsafe_nested_origins_read_only"
     ) = decorated_nested_origins_read_none
     comptime decorated_none: def(Int) thin __accesses(
-        "__unsafe_nested_origins_read_none"
+        nested_origins=.read_none
     ) = decorated_nested_origins_read_none
     comptime explicit_none: def(Int) thin __accesses(
         "__unsafe_nested_origins_read_none"

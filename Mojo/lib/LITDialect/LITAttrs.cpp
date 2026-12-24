@@ -165,12 +165,19 @@ LogicalResult FnOriginMetadataAttr::verify(
   return success();
 }
 
-NestedOriginAccess FnOriginMetadataAttr::getNestedOriginAccess() const {
+/// Decode a concrete mode without discarding whether it is unchecked.
+/// A symbolic mode cannot yet grant a caller a narrower permission.
+NestedOriginAccess FnOriginMetadataAttr::getNestedOriginAccessMode() const {
   if (auto expression = getNestedOriginAccessExpr())
     if (auto constant = dyn_cast<IntegerAttr>(getCanonicalAttr(expression)))
       return symbolizeNestedOriginAccess(constant.getValue().getZExtValue())
           .value_or(NestedOriginAccess::Unrestricted);
   return NestedOriginAccess::Unrestricted;
+}
+
+/// Return the permission used for call effects and function conversion.
+NestedOriginAccess FnOriginMetadataAttr::getNestedOriginAccess() const {
+  return getEffectiveNestedOriginAccess(getNestedOriginAccessMode());
 }
 
 SmallVector<VariadicKind>
@@ -280,9 +287,18 @@ bool FnOriginMetadataAttr::equals(FnMetadataAttrInterface otherMetadata) const {
   if (!other)
     return false;
 
+  // Matching declarations must agree on effects, not on how a definition
+  // establishes them. Preserve symbolic expressions for comparison.
+  auto getComparableAccess = [](FnOriginMetadataAttr metadata) {
+    auto mode = metadata.getNestedOriginAccessMode();
+    auto effectiveMode = getEffectiveNestedOriginAccess(mode);
+    if (mode == effectiveMode)
+      return metadata.getNestedOriginAccessExpr();
+    return getNestedOriginAccessConstant(metadata.getContext(), effectiveMode);
+  };
   return getNumImplicitOriginDecls() == other.getNumImplicitOriginDecls() &&
          getCaptureOrigins() == other.getCaptureOrigins() &&
-         getNestedOriginAccessExpr() == other.getNestedOriginAccessExpr() &&
+         getComparableAccess(*this) == getComparableAccess(other) &&
          getDefinesInteriorOrigins() == other.getDefinesInteriorOrigins() &&
          getAccessSets() == other.getAccessSets();
 }
