@@ -15,7 +15,23 @@
 #define SUPPORT_THREADING_SIGNALALTSTACK_H
 
 #include "Support/SymbolExport.h"
+#include "llvm/Support/Compiler.h"
+
+#if defined(_WIN32) || defined(_WIN64)
+#define MODULAR_HAVE_SIGALTSTACK 0
+#else
+#define MODULAR_HAVE_SIGALTSTACK 1
 #include <cstddef>
+#include <cstdlib>
+#endif
+
+/// Sanitizer runtimes install SA_ONSTACK handlers of their own and own the
+/// crash-reporting path. Installing a stack underneath them would decide where
+/// their handlers run, so leave their signal-stack policy alone.
+#define MODULAR_INSTALL_SIGNAL_ALT_STACK                                       \
+  (MODULAR_HAVE_SIGALTSTACK && !LLVM_ADDRESS_SANITIZER_BUILD &&                \
+   !LLVM_HWADDRESS_SANITIZER_BUILD && !LLVM_MEMORY_SANITIZER_BUILD &&          \
+   !LLVM_THREAD_SANITIZER_BUILD)
 
 namespace M {
 //===----------------------------------------------------------------------===//
@@ -44,10 +60,12 @@ public:
   ScopedSignalAltStack &operator=(const ScopedSignalAltStack &) = delete;
 
 private:
+#if MODULAR_INSTALL_SIGNAL_ALT_STACK
   /// The allocation given to `sigaltstack()`, or null if none was installed.
   void *stack = nullptr;
   /// Size of `stack`. Darwin needs it again to remove the stack.
   size_t size = 0;
+#endif
 };
 
 /// Returns true if the calling thread has an alternate signal stack installed,
