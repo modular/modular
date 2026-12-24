@@ -4279,6 +4279,10 @@ def _modf_scalar(x: Scalar) -> Tuple[type_of(x), type_of(x)]:
     comptime assert (
         x.dtype.is_floating_point()
     ), "the type must be floating point"
+    if _isinf(x):
+        if x < 0:
+            return (x, -Scalar[x.dtype](0))
+        return (x, Scalar[x.dtype](0))
     if x < 1:
         if x < 0:
             var res = _modf_scalar(-x)
