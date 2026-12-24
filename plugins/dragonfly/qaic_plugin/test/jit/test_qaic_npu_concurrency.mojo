@@ -166,12 +166,12 @@ def topology_kernel(out_ptr: Pointer[UInt32, MutUnsafeAnyOrigin]):
     var gid = core * TOPO_MAX_THREADS + thread
     var base = gid * TOPO_FIELDS
     if base + TOPO_FIELDS <= TOPO_CAP:
-        out_ptr[base + 0] = UInt32(core)
-        out_ptr[base + 1] = UInt32(thread)
-        out_ptr[base + 2] = UInt32(npu_num_cores())
-        out_ptr[base + 3] = UInt32(npu_num_threads())
-        out_ptr[base + 4] = UInt32(qshim_get_num_hvx_units())
-        out_ptr[base + 5] = UInt32(npu_global_idx())
+        out_ptr.unsafe_offset(base + 0)[] = UInt32(core)
+        out_ptr.unsafe_offset(base + 1)[] = UInt32(thread)
+        out_ptr.unsafe_offset(base + 2)[] = UInt32(npu_num_cores())
+        out_ptr.unsafe_offset(base + 3)[] = UInt32(npu_num_threads())
+        out_ptr.unsafe_offset(base + 4)[] = UInt32(qshim_get_num_hvx_units())
+        out_ptr.unsafe_offset(base + 5)[] = UInt32(npu_global_idx())
 
 
 def test_npu_topology() raises:
@@ -294,9 +294,9 @@ def overlap_kernel(
     var thread_id = UInt32(npu_thread_idx())
     var is_hmx = npu_is_hmx_thread()
 
-    var mode = Int(mode_ptr[0])
-    var d_iters = Int(d_ptr[0])
-    var c_iters = Int(c_ptr[0])
+    var mode = Int(mode_ptr[])
+    var d_iters = Int(d_ptr[])
+    var c_iters = Int(c_ptr[])
 
     var flat = hmx_flat_dims_yd(OVL_M, OVL_K)
     var crouton = hmx_crouton_dims_from_flat(flat)
@@ -454,8 +454,8 @@ def scaling_kernel(
     var thread_id = UInt32(npu_thread_idx())
     var is_hmx = npu_is_hmx_thread()
 
-    var m_total = Int(m_total_ptr[0])
-    var k = Int(k_ptr[0])
+    var m_total = Int(m_total_ptr[])
+    var k = Int(k_ptr[])
     var rows = m_total // ncores
     var data_bytes = rows * k * 2
     var byte_off = core * data_bytes
@@ -857,9 +857,9 @@ def hmx_dma_overlap_kernel(
     """
     var thread_id = UInt32(npu_thread_idx())
     var is_hmx = npu_is_hmx_thread()
-    var mode = Int(mode_ptr[0])
-    var h_iters = Int(h_ptr[0])
-    var d_iters = Int(d_ptr[0])
+    var mode = Int(mode_ptr[])
+    var h_iters = Int(h_ptr[])
+    var d_iters = Int(d_ptr[])
 
     var m = OVL2_DIM
     var k = OVL2_DIM

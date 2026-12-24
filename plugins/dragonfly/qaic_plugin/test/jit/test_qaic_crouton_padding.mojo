@@ -106,8 +106,8 @@ def crouton_pad_probe_kernel(
     var thread_id = UInt32(npu_thread_idx())
     var is_hmx = npu_is_hmx_thread()
 
-    var m = Int(m_ptr[0])
-    var k = Int(k_ptr[0])
+    var m = Int(m_ptr[])
+    var k = Int(k_ptr[])
     var data_bytes = m * k * 2
 
     var flat = hmx_flat_dims_yd(m, k)
@@ -145,7 +145,7 @@ def crouton_pad_probe_kernel(
         )
         _ = qshim_udma_wait(h)
         for i in range(crouton_bytes):
-            crouton_vtcm[i] = PAD_SENTINEL
+            crouton_vtcm.unsafe_offset(i)[] = PAD_SENTINEL
     hmx_sync_hvx_and_dma_threads(thread_id)
 
     # Phase 2: pack row-major -> crouton.
@@ -366,9 +366,11 @@ def probe_shape(M: Int, K: Int, ctx: DeviceContext) raises:
     var nonzero_pads = 0
     for row in range(align_up(M, crouton_tile_rows[DType.float16]())):
         for col in range(align_up(K, crouton_tile_cols())):
-            var lane = crouton_host[Int(layout(Coord(row, col)))]
+            var lane = crouton_host.unsafe_offset(
+                Int(layout(Coord(row, col)))
+            )[]
             if row < M and col < K:
-                if lane != inp_bits[row * K + col]:
+                if lane != inp_bits.unsafe_offset(row * K + col)[]:
                     lane_mismatches += 1
             elif lane != 0:
                 nonzero_pads += 1

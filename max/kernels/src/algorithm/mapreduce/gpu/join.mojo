@@ -118,17 +118,17 @@ def lanes[
             Int(warp_id()) * WARP_SIZE + (Int(lane_id()) // group) * group
         )
         var lane = Int(lane_id()) % group
-        slots[base + lane] = state
+        slots.unsafe_offset(base + lane)[] = state
         syncwarp()
         comptime steps = log2_floor(group)
         comptime for level in range(steps):
             comptime stride = 1 << (steps - 1 - level)
             if lane < stride:
-                var joined = slots[base + lane]
-                joined.join(slots[base + lane + stride])
-                slots[base + lane] = joined
+                var joined = slots.unsafe_offset(base + lane)[]
+                joined.join(slots.unsafe_offset(base + lane + stride)[])
+                slots.unsafe_offset(base + lane)[] = joined
             syncwarp()
-        state = slots[base]
+        state = slots.unsafe_offset(base)[]
 
 
 @inline(.always)
@@ -161,31 +161,31 @@ def workers[S: ReduceOp, //, block_size: Int](mut state: S):
         var warp_index = Int(warp_id())
         var lane = Int(lane_id())
         if lane == 0:
-            slots[warp_index] = state
+            slots.unsafe_offset(warp_index)[] = state
         barrier()
         if warp_index == 0:
-            state = slots[lane] if lane < warps else S()
+            state = slots.unsafe_offset(lane)[] if lane < warps else S()
             _shuffle_join[S, WARP_SIZE](state)
             if lane == 0:
-                slots[0] = state
+                slots[] = state
         barrier()
-        state = slots[0]
+        state = slots[]
     else:
         @__address_space(.shared)
         var storage = Array[S, block_size](uninitialized=True)
         var slots = storage.unsafe_ptr()
         var thread = Int(thread_idx.x)
-        slots[thread] = state
+        slots.unsafe_offset(thread)[] = state
         barrier()
         comptime steps = log2_floor(block_size)
         comptime for level in range(steps):
             comptime stride = 1 << (steps - 1 - level)
             if thread < stride:
-                var joined = slots[thread]
-                joined.join(slots[thread + stride])
-                slots[thread] = joined
+                var joined = slots.unsafe_offset(thread)[]
+                joined.join(slots.unsafe_offset(thread + stride)[])
+                slots.unsafe_offset(thread)[] = joined
             barrier()
-        state = slots[0]
+        state = slots[]
     # The last read of `slots` has no barrier after it, so a fast warp's
     # next join could overwrite a slot a slow warp still reads. Apple GPUs
     # lose this race (seen as run-to-run differences in layer_norm).

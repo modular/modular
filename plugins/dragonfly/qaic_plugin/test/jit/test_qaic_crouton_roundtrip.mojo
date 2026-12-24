@@ -117,8 +117,8 @@ def crouton_roundtrip_kernel(
     var thread_id = UInt32(npu_thread_idx())
     var is_hmx = npu_is_hmx_thread()
 
-    var m = Int(m_ptr[0])
-    var k = Int(k_ptr[0])
+    var m = Int(m_ptr[])
+    var k = Int(k_ptr[])
     var data_bytes = m * k * 2
 
     var flat = hmx_flat_dims_yd(m, k)
@@ -208,8 +208,8 @@ def crouton_via_ddr_kernel(
     var thread_id = UInt32(npu_thread_idx())
     var is_hmx = npu_is_hmx_thread()
 
-    var m = Int(m_ptr[0])
-    var k = Int(k_ptr[0])
+    var m = Int(m_ptr[])
+    var k = Int(k_ptr[])
     var data_bytes = m * k * 2
 
     var flat = hmx_flat_dims_yd(m, k)
@@ -329,16 +329,16 @@ def count_mismatches(
     """Counts elements that differ at all (the round trip must be exact)."""
     var mismatches = 0
     for i in range(size):
-        if actual[i] != expected[i]:
+        if actual.unsafe_offset(i)[] != expected.unsafe_offset(i)[]:
             mismatches += 1
             if mismatches <= max_to_print:
                 print(
                     "    MISMATCH at",
                     i,
                     ": in=",
-                    Float32(expected[i]),
+                    Float32(expected.unsafe_offset(i)[]),
                     "out=",
-                    Float32(actual[i]),
+                    Float32(actual.unsafe_offset(i)[]),
                 )
     return mismatches
 

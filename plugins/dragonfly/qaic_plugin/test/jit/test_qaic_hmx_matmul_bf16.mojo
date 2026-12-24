@@ -52,7 +52,7 @@ comptime rel_tol = Float32(0.02)
 def fill_bf16(mut rng: Xorshift32, ptr: MutPointer[BFloat16, _], count: Int):
     """Fills `ptr` with signed values in [-1, 1), so sums can cancel."""
     for i in range(count):
-        ptr[i] = BFloat16(rng.next_float() * 2.0 - 1.0)
+        ptr.unsafe_offset(i)[] = BFloat16(rng.next_float() * 2.0 - 1.0)
 
 
 def cpu_matmul_bf16(
@@ -68,8 +68,10 @@ def cpu_matmul_bf16(
         for j in range(n):
             var acc = Float32(0)
             for l in range(k):
-                acc += Float32(a[i * k + l]) * Float32(b[l * n + j])
-            c[i * n + j] = BFloat16(acc)
+                acc += Float32(a.unsafe_offset(i * k + l)[]) * Float32(
+                    b.unsafe_offset(l * n + j)[]
+                )
+            c.unsafe_offset(i * n + j)[] = BFloat16(acc)
 
 
 def checksum(ptr: ImmPointer[BFloat16, _], count: Int) -> UInt64:
@@ -79,7 +81,7 @@ def checksum(ptr: ImmPointer[BFloat16, _], count: Int) -> UInt64:
     var bytes = ptr.unsafe_bitcast[UInt8]()
     var h = UInt64(0xCBF29CE484222325)
     for i in range(count * 2):
-        h = (h ^ UInt64(bytes[i])) * 0x100000001B3
+        h = (h ^ UInt64(bytes.unsafe_offset(i)[])) * 0x100000001B3
     return h
 
 

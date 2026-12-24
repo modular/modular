@@ -183,6 +183,9 @@ This version is still a work in progress.
 
 ## Removed
 
+- Indexing a `Pointer` like `ptr[i]`, deprecated since Mojo 1.0, is no
+  longer supported. Use `ptr.unsafe_offset(i)[]` instead.
+
 - The experimental `__guard` spelling is no longer supported. Use `guard`
   instead.
 

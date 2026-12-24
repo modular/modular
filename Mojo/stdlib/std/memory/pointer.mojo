@@ -713,32 +713,18 @@ struct Pointer[
         return self.unsafe_offset(unsafe_offset)[]
 
     @doc_hidden
-    @inline(.nodebug)
-    @deprecated(
-        "indexing a `Pointer` like `ptr[i]` is deprecated. A pointer refers to"
-        " one value, not an array, and does not know how many values follow"
-        " it, so it cannot check `i` against any bounds. Use"
+    @unavailable(
+        "`Pointer` does not support indexing like `ptr[i]`. A pointer refers"
+        " to one value, not an array, and does not know how many values"
+        " follow it, so it cannot check `i` against any bounds. Use"
         " `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and"
-        " dereference the result, or use a `Span` over the memory, which knows"
-        " its length and can check indices against it."
+        " dereference the result, or use a `Span` over the memory, which"
+        " knows its length and can check indices against it."
     )
-    def __getitem__[
-        I: Indexer, //
-    ](self, offset: I) -> ref[
-        Self.origin, Self.address_space
-    ] Self.T __accesses(none Self.origin):
-        """Returns a reference to the underlying data, offset by the given index.
-
-        Parameters:
-            I: A type that can be used as an index.
-
-        Args:
-            offset: The offset index.
-
-        Returns:
-            An offset reference.
-        """
-        return self.unsafe_offset(offset)[]
+    def __getitem__(
+        self, _index: Some[Indexer], /
+    ) -> ref[Self.origin, Self.address_space] Self.T:
+        ...
 
     @inline(.always)
     def _get_ref_with_unsafe_interior_origin[

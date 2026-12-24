@@ -109,11 +109,13 @@ def kernel[
         flags.acc[thread % 16] = True
     var folded = fold.lanes(state)
     var joined = state.join_all(SingleParticipant())
-    values[2 * thread] = folded.values[0].cast[DType.float32]()
-    values[2 * thread + 1] = joined.values[0].cast[DType.float32]()
-    indices[2 * thread] = folded.indices[0]
-    indices[2 * thread + 1] = joined.indices[0]
-    any_true[thread] = Int32(fold.lanes(flags).acc[0])
+    values.unsafe_offset(2 * thread)[] = folded.values[0].cast[DType.float32]()
+    values.unsafe_offset(2 * thread + 1)[] = joined.values[0].cast[
+        DType.float32
+    ]()
+    indices.unsafe_offset(2 * thread)[] = folded.indices[0]
+    indices.unsafe_offset(2 * thread + 1)[] = joined.indices[0]
+    any_true.unsafe_offset(thread)[] = Int32(fold.lanes(flags).acc[0])
 
 
 def main() raises:

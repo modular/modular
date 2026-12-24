@@ -90,13 +90,13 @@ def zero_then_bump(tcm: Pointer[UInt32, MutUnsafeAnyOrigin]):
         var z = SIMD[.uint32, ZERO_W](0)
         for i in range(0, ZERO_ELEMS, ZERO_W):
             tcm.unsafe_store(i, z)
-        tcm[0] = tcm[0] + 1
+        tcm[] = tcm[] + 1
 
 
 def bump_only(tcm: Pointer[UInt32, MutUnsafeAnyOrigin]):
     """Does the useful work only, trusting the persisted scratch."""
     if npu_thread_idx() == 0:
-        tcm[0] = tcm[0] + 1
+        tcm[] = tcm[] + 1
 
 
 def copy_first(
@@ -104,7 +104,7 @@ def copy_first(
     dst: Pointer[UInt32, MutUnsafeAnyOrigin],
 ):
     if npu_thread_idx() == 0:
-        dst[0] = tcm[0]
+        dst[] = tcm[]
 
 
 # ===-----------------------------------------------------------------------===#
