@@ -361,7 +361,7 @@ struct PyMethodDef(Defaultable, ImplicitlyCopyable):
     ](
         func: Variant[PyCFunction, PyCFunctionWithKeywords],
         func_name: StaticString,
-        docstring: StaticString = StaticString(),
+        docstring: Optional[StaticString] = None,
     ) -> Self:
         """Creates a PyMethodDef for a function.
 
@@ -372,7 +372,7 @@ struct PyMethodDef(Defaultable, ImplicitlyCopyable):
         Arguments:
             func: The function to wrap.
             func_name: The name of the function.
-            docstring: The docstring for the function.
+            docstring: The docstring for the function, or `None` for none.
         """
         # TODO(MSTDL-896):
         #   Support a way to get the name of the function from its parameter
@@ -392,7 +392,7 @@ struct PyMethodDef(Defaultable, ImplicitlyCopyable):
             func_name.as_c_string_span(),
             func_ptr,
             flags,
-            docstring.as_c_string_span(),
+            _docstring_c_span(docstring),
         )
 
     @staticmethod
@@ -401,7 +401,7 @@ struct PyMethodDef(Defaultable, ImplicitlyCopyable):
     ](
         func: PyCFunctionFast,
         func_name: StaticString,
-        docstring: StaticString = StaticString(),
+        docstring: Optional[StaticString] = None,
     ) -> Self:
         """Creates a PyMethodDef for a `PyCFunctionFast` registered with
         `METH_FASTCALL`.
@@ -413,15 +413,29 @@ struct PyMethodDef(Defaultable, ImplicitlyCopyable):
         Arguments:
             func: The fastcall function to wrap.
             func_name: The name of the function.
-            docstring: The docstring for the function.
+            docstring: The docstring for the function, or `None` for none.
         """
         var flags = c_int(METH_FASTCALL | (METH_STATIC if static_method else 0))
         return PyMethodDef(
             func_name.as_c_string_span(),
             _fn_ptr_as_opaque(func),
             flags,
-            docstring.as_c_string_span(),
+            _docstring_c_span(docstring),
         )
+
+
+def _docstring_c_span(
+    docstring: Optional[StaticString],
+) -> Optional[CStringSpan[ImmStaticOrigin]]:
+    """Converts a docstring to the `ml_doc` value CPython expects.
+
+    An empty `StaticString` can carry a dangling pointer that is not
+    NUL-terminated, so it maps to a null `ml_doc` instead of being passed on.
+    """
+    if case .some(docs) = docstring:
+        if docs.byte_length() > 0:
+            return docs.as_c_string_span()
+    return None
 
 
 def _null_fn_ptr[T: TrivialRegisterPassable]() -> T:

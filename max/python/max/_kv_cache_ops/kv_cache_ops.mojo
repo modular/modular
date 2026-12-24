@@ -37,28 +37,30 @@ def PyInit_kv_cache_ops() abi(.c) -> PythonObject:
         var b = PythonModuleBuilder("kv_cache_ops")
         b.def_function[mha_split_kv_decode_num_partitions](
             "mha_split_kv_decode_num_partitions",
-            docstring=(
+            docstring=StaticString(
                 "Returns the decode partition count for a split KV cache."
             ),
         )
         b.def_function[mha_decode_num_partitions](
             "mha_decode_num_partitions",
-            docstring="Returns the MHA decode partition count.",
+            docstring=StaticString("Returns the MHA decode partition count."),
         )
         b.def_function[multiprocessor_count](
             "multiprocessor_count",
-            docstring="Returns the device's multiprocessor count.",
+            docstring=StaticString(
+                "Returns the device's multiprocessor count."
+            ),
         )
         b.def_function[mla_dispatch_args_scalar](
             "mla_dispatch_args_scalar",
-            docstring=(
+            docstring=StaticString(
                 "Returns the MLA dispatch metadata scalars and the kernel"
                 " variant."
             ),
         )
         b.def_function[attn_dispatch_resolve](
             "attn_dispatch_resolve",
-            docstring=(
+            docstring=StaticString(
                 "Returns the decode dispatch of one KV cache: the key"
                 " length, then the key, then the dispatch record scalars."
             ),

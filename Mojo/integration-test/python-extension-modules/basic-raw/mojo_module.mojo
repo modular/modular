@@ -29,12 +29,14 @@ def PyInit_mojo_module() abi(.c) -> PythonObject:
         b.def_py_c_function(
             mojo_count_args,
             "mojo_count_args",
-            docstring="Count the provided arguments",
+            docstring=StaticString("Count the provided arguments"),
         )
         b.def_py_c_function(
             mojo_count_args_with_kwargs,
             "mojo_count_args_with_kwargs",
-            docstring="Count the provided arguments and keyword arguments",
+            docstring=StaticString(
+                "Count the provided arguments and keyword arguments"
+            ),
         )
 
         # Test def_py_c_method
@@ -44,22 +46,26 @@ def PyInit_mojo_module() abi(.c) -> PythonObject:
             .def_py_c_method(
                 counter_count_args,
                 "count_args",
-                docstring="Count the provided arguments",
+                docstring=StaticString("Count the provided arguments"),
             )
             .def_py_c_method(
                 counter_count_args_with_kwargs,
                 "count_args_with_kwargs",
-                docstring="Count the provided arguments and keyword arguments",
+                docstring=StaticString(
+                    "Count the provided arguments and keyword arguments"
+                ),
             )
             .def_py_c_method[static_method=True](
                 counter_static_count_args,
                 "static_count_args",
-                docstring="Count the provided arguments",
+                docstring=StaticString("Count the provided arguments"),
             )
             .def_py_c_method[static_method=True](
                 counter_static_count_args_with_kwargs,
                 "static_count_args_with_kwargs",
-                docstring="Count the provided arguments and keyword arguments",
+                docstring=StaticString(
+                    "Count the provided arguments and keyword arguments"
+                ),
             )
         )
 

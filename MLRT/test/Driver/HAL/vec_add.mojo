@@ -47,7 +47,7 @@ def PyInit_vec_add() abi(.c) -> PythonObject:
         var b = PythonModuleBuilder("vec_add")
         b.def_function[vec_add_compiled](
             "vec_add",
-            docstring="Compile the built-in vec_add test kernel.",
+            docstring=StaticString("Compile the built-in vec_add test kernel."),
         )
         return b.finalize()
     except e:
