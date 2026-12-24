@@ -37,7 +37,6 @@ from ._toolkit import _ptxas_compile, _to_sass
 from max._driver.max_license.hal.extensions.cuda import CUDAHALExtensions
 from max._driver.max_license.hal.execution_config.gpu_execution_config import (
     GPUExecutionConfiguration,
-    _to_gpu_execution_config,
 )
 from max._driver.max_license.hal.kernel_args import (
     HalKernelArgs,
@@ -46,10 +45,6 @@ from max._driver.max_license.hal.kernel_args import (
 from max._driver.max_license.hal.plugins import FunctionHandle
 from max._driver.max_license.hal.queue import Queue
 from max._driver.max_license.hal.status import HALError
-from max.gpu.host import (
-    ExecutionConfig,
-    GridBlockExecutionConfig,
-)
 
 
 @inline(.always)
@@ -242,21 +237,6 @@ struct CudaMaxPluginHooks[hooks_target: CompilationTarget](MaxPluginHooks):
                         e,
                     )
                 _write_dump(sass, stem, ".sass")
-
-    @inline(.always)
-    @staticmethod
-    def _normalize_config[
-        ExecutionConfigType: ExecutionConfig,
-        //,
-    ](config: ExecutionConfigType) raises HALError -> Self.ExecutionConfigType:
-        """Converts a grid/block config to this target's config type."""
-        comptime assert conforms_to(
-            ExecutionConfigType, GridBlockExecutionConfig
-        ), "this target only launches grid/block configs"
-        return _to_gpu_execution_config[
-            has_cluster_dim=_supports_cluster_launch[Self.hooks_target](),
-            has_constant_memory=True,
-        ](config)
 
     @staticmethod
     def enqueue[

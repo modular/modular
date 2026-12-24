@@ -52,9 +52,6 @@ from max._driver.max_license.hal import (
 )
 from max._driver.max_license.hal.extensions.traits import extension
 from max._driver.max_license.hal.extensions.occupancy import RawPluginOccupancy
-from max._driver.max_license.hal.execution_config.gpu_execution_config import (
-    _to_gpu_execution_config,
-)
 from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
 from max._driver.max_license.hal.plugins import (
     M_driver_dim,
@@ -957,7 +954,13 @@ struct DeviceExternalFunction[
 
         var dense_args = DenseArgs(*args)
 
-        var gpu_config = _to_gpu_execution_config(execution_config)
+        var gpu_config = execution_config.normalize_to[
+            GPUExecutionConfiguration[
+                has_cluster_dim=True,
+                has_launch_attributes=True,
+                has_constant_memory=True,
+            ]
+        ]()
 
         stream.execute_grid_block(
             self._impl._inner[]._func_handle,

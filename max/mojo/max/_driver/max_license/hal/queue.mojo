@@ -27,7 +27,7 @@ from .event import Event, EventFlags, EVENT_FLAG_NONE, Waitable, _EventInner
 from max._driver.max_license.device_context_dispatch.device_function import (
     _check_exec_config_launch_support,
 )
-from .status import HALError
+from .status import STATUS_INVALID_ARG, HALError
 from std.collections import Array, OptionalReg
 from std.memory import (
     ArcPointer,
@@ -36,9 +36,14 @@ from std.memory import (
 )
 from std.reflection import SourceLocation, call_location, reflect
 from max.gpu.host import (
+    Dim,
     ExecutionConfig,
 )
 from max.gpu.host import LaunchAttribute
+from max.gpu.host.nvidia.launch_config import (
+    _CLUSTER_DIM_ATTRIBUTE_ERROR,
+    _holds_cluster_dim_attribute,
+)
 from max.gpu.host._dump import _dump_launch
 from max.gpu.host._launch_args import DeviceFunctionWrapper
 from .execution_config.gpu_execution_config import GPUExecutionConfiguration
@@ -346,22 +351,25 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         var grid_dim = execution_config.get_grid_dim()
         var block_dim = execution_config.get_block_dim()
 
-        var attribute_span = Optional[
-            ImmSpan[LaunchAttribute, origin_of(execution_config)]
-        ]()
+        var attributes = List[LaunchAttribute]()
         comptime if execution_config.has_launch_attributes:
-            if execution_config.attributes:
-                attribute_span = Optional(
-                    execution_config.get_launch_attributes()
-                )
+            attributes.extend(execution_config.get_launch_attributes())
+        var cluster_dim = Optional[Dim]()
         comptime if execution_config.has_cluster_dim:
-            var cluster_dim = execution_config.get_cluster_dim()
-            debug_assert(
-                cluster_dim.x() == 1
-                and cluster_dim.y() == 1
-                and cluster_dim.z() == 1,
-                "a cluster dimension must be a launch attribute",
-            )
+            var config_cluster_dim = execution_config.get_cluster_dim()
+            if (
+                config_cluster_dim.x() != 1
+                or config_cluster_dim.y() != 1
+                or config_cluster_dim.z() != 1
+            ):
+                # The driver takes a cluster as a launch attribute, so the
+                # config's own attributes must not already hold one.
+                if _holds_cluster_dim_attribute(attributes):
+                    raise HALError(
+                        STATUS_INVALID_ARG,
+                        message=String(_CLUSTER_DIM_ATTRIBUTE_ERROR),
+                    )
+                cluster_dim = Optional(config_cluster_dim)
         comptime if execution_config.has_constant_memory:
             debug_assert(
                 len(execution_config.constant_memory) == 0,
@@ -378,7 +386,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             grid=M_driver_dim(unchecked=grid_dim),
             block=M_driver_dim(unchecked=block_dim),
             shared_mem_bytes=shared_mem_bytes,
-            attributes=attribute_span,
+            attributes_list=attributes,
+            cluster_dim=cluster_dim,
         )
         self._raw[].execute_function(self._handle, func, gpu_config, args)
 

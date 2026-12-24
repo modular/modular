@@ -278,6 +278,10 @@ struct GPUExecutionConfiguration[
             comptime if conforms_to(U, ClusterExecutionConfig):
                 canonical.set_cluster_dim(self.get_cluster_dim())
             else:
+                # A 1x1x1 cluster asks for nothing, so any destination takes it.
+                # A larger cluster needs a field to live in. A destination
+                # without one would launch without the cluster, so this
+                # raises instead.
                 var cluster_dim = self.get_cluster_dim()
                 if (
                     cluster_dim.x() != 1
@@ -290,6 +294,17 @@ struct GPUExecutionConfiguration[
                     )
 
         comptime if Self.has_launch_attributes:
+            # When one config converts to another, the cluster dimension goes
+            # through `ClusterExecutionConfig`, with `get_cluster_dim()` and
+            # `set_cluster_dim()`. It never goes as a launch attribute. A
+            # cluster attribute in this list would skip that conversion, and
+            # `Queue.execute_grid_block()` would add a second one for the
+            # cluster field.
+            if _holds_cluster_dim_attribute(self.get_launch_attributes()):
+                raise HALError(
+                    STATUS_INVALID_ARG,
+                    message=String(_CLUSTER_DIM_ATTRIBUTE_ERROR),
+                )
             comptime if conforms_to(U, LaunchAttributeHolderExecutionConfig):
                 canonical.set_launch_attributes(
                     List(self.get_launch_attributes())
@@ -509,81 +524,3 @@ def _check_launch_dim(
                 name, ".", axis, " must be in [1, Int32.max], but it is ", value
             ),
         )
-
-
-def _to_gpu_execution_config[
-    ExecutionConfigType: GridBlockExecutionConfig,
-    //,
-    *,
-    has_cluster_dim: Bool = False,
-    has_constant_memory: Bool = False,
-](
-    execution_config: ExecutionConfigType
-) raises HALError -> GPUExecutionConfiguration[
-    has_cluster_dim=has_cluster_dim,
-    has_launch_attributes=True,
-    has_constant_memory=has_constant_memory,
-]:
-    """Converts a generic execution config to a concrete GPU config.
-
-    The result holds the launch attributes the config carries, followed by one
-    for its cluster dimension if that is larger than 1x1x1.
-
-    Args:
-        execution_config: The config to convert.
-
-    Returns:
-        A config with the dimensions, scratchpad usage and launch attributes of
-        `execution_config`.
-
-    Raises:
-        If a grid or block dimension is outside `[1, Int32.max]`, the
-        near-compute scratchpad usage is outside `[0, UInt32.max]`, the config
-        holds a cluster dimension launch attribute.
-    """
-    var grid_dim = execution_config.get_grid_dim()
-    var block_dim = execution_config.get_block_dim()
-
-    _check_launch_dims(grid_dim, "grid_dim")
-    _check_launch_dims(block_dim, "block_dim")
-
-    var near_compute_scratchpad_usage: Int = 0
-    comptime if conforms_to(
-        ExecutionConfigType,
-        NearComputeGeneralPurposeScratchpadExecutionConfig,
-    ):
-        near_compute_scratchpad_usage = (
-            execution_config.get_near_compute_scratchpad_usage()
-        )
-
-    _check_scratchpad_usage(near_compute_scratchpad_usage)
-
-    # A 1x1x1 cluster, the vendor configurations' default, emits no
-    # attribute so that targets without cluster launch accept it.
-    var attributes = List[LaunchAttribute]()
-    comptime if conforms_to(
-        ExecutionConfigType, LaunchAttributeHolderExecutionConfig
-    ):
-        if _holds_cluster_dim_attribute(
-            execution_config.get_launch_attributes()
-        ):
-            raise HALError(
-                STATUS_INVALID_ARG,
-                message=String(_CLUSTER_DIM_ATTRIBUTE_ERROR),
-            )
-        attributes.extend(execution_config.get_launch_attributes())
-    comptime if conforms_to(ExecutionConfigType, ClusterExecutionConfig):
-        var cluster_dim = execution_config.get_cluster_dim()
-        if cluster_dim.x() != 1 or cluster_dim.y() != 1 or cluster_dim.z() != 1:
-            attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
-
-    return GPUExecutionConfiguration[
-        has_cluster_dim=has_cluster_dim,
-        has_launch_attributes=True,
-        has_constant_memory=has_constant_memory,
-    ](
-        grid_dim=grid_dim,
-        block_dim=block_dim,
-        shared_mem_bytes=near_compute_scratchpad_usage,
-        attributes=attributes^,
-    )
