@@ -260,7 +260,7 @@ def test_multiple_tool_calls_same_function() -> None:
 
 
 def test_text_after_a_call_is_dropped() -> None:
-    # Pins the gap the TODO on ErgoToolParser names: vLLM and the format
+    # Pins the limit ErgoToolParser's docstring names: vLLM and the format
     # spec keep this text as content.
     response = frame("f", {}) + "Done."
     result = ErgoToolParser().parse_complete(response)
@@ -778,7 +778,7 @@ def test_without_a_tool_region_a_call_in_reasoning_reaches_content(
     # grammar stays in the thinking region until <ctrl2>, but the parser,
     # which cannot see that the request has no tool region, ends reasoning
     # at <ctrl3>. The frame and the reasoning after it reach content ahead
-    # of the answer. A fix (the TODO in ``reasoning.py``) makes this fail.
+    # of the answer. ErgoReasoningParser's docstring names this limit.
     output = "Need a check." + _RECORD + "Total is 235 s.<ctrl2>" + answer
     got, content = _serve(prompt, output + "<ctrl100>", schema=schema)
     assert got == "Need a check."

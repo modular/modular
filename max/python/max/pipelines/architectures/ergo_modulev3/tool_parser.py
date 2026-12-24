@@ -239,18 +239,18 @@ def _excluded_tokens(
     return sorted(special_token_ids(delegate) - allowed)
 
 
-# TODO(alycm): keep the text after and between calls as content, as vLLM
-# and the format spec do. The base class drops it.
-# TODO(alycm): find the markers by token id, as vLLM's Rust parser and the
-# format spec do. The base class finds them in the decoded text, so text
-# that spells ``<ctrl3>`` with ordinary tokens is read as a call.
 @register("ergo")
 class ErgoToolParser(StructuralTagToolParser):
     """Parses Ergo tool calls.
 
     A call is ``<ctrl3>{"name":...,"arguments":{...}}<ctrl4>``, and a turn may
-    hold several. Arguments are returned as the model wrote them. As in the
-    other parsers on this base class, text after the first call is dropped.
+    hold several. Arguments are returned as the model wrote them.
+
+    The base class finds the markers in the decoded text, so ordinary tokens
+    that spell ``<ctrl3>`` also start the calls. It drops the text between and
+    after calls, and :meth:`parse_complete` raises ``ValueError`` when no valid
+    call follows the marker. The format spec, which reads chat output on Mach,
+    finds the markers by token id and keeps the text between and after calls.
     """
 
     CALL_BEGIN: ClassVar[str] = CALL_BEGIN

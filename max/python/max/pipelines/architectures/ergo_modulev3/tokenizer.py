@@ -138,8 +138,6 @@ def _mark(value: _T, control: re.Pattern[str]) -> _T:
     return cast(_T, marked)
 
 
-# TODO(alycm): move to max.pipelines.lib when a second checkpoint sets
-# sanitize_control_tokens; nothing here is specific to Ergo.
 class ControlTokenSanitizer:
     """Encodes the control tokens a client writes as plain text.
 
