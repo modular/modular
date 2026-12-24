@@ -464,6 +464,35 @@ def test_next_back_indic_conjunct() raises:
     assert_true(iter.next_back() is None)
 
 
+def test_next_back_prepend_before_ascii() raises:
+    # U+0600 (Prepend) joins the following ASCII digit (GB9b), so the
+    # backward scan must not restart between them.
+    var s = _string_from_codepoints(0x78, 0x0600, 0x35)  # "x" U+0600 "5"
+    var slc = StringSpan(s)
+    var iter = slc.graphemes()
+    assert_equal(
+        iter.next_back().value(), _string_from_codepoints(0x0600, 0x35)
+    )
+    assert_equal(iter.next_back().value(), "x")
+    assert_true(iter.next_back() is None)
+
+
+def test_reverse_matches_forward_long_single_line() raises:
+    # Long text with no Control/CR/LF and mixed content: every next_back()
+    # call has to find a restart point in the middle of the line.
+    var chunk = String("ab ")
+    chunk += _string_from_codepoints(0x0600, 0x31)  # Prepend + "1"
+    chunk += " "
+    chunk += _string_from_codepoints(0x65, 0x0301)  # e + combining acute
+    chunk += " "
+    chunk += _string_from_codepoints(0x1F468, 0x200D, 0x1F469)  # ZWJ emoji
+    chunk += " "
+    var s = String()
+    for _ in range(200):
+        s += chunk
+    _assert_reverse_matches(StringSpan(s))
+
+
 def test_alternating_next_and_next_back() raises:
     # "abcde" -> a, e, b, d, c when alternating.
     var iter = StringSpan("abcde").graphemes()
